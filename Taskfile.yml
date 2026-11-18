@@ -89,6 +89,11 @@ tasks:
     cmds:
       - bash reference/testbed/podman/machine.sh status
 
+  e2e:
+    desc: Run every ref:* piece in order against the cad machine; not part of verify or CI (needs the machine)
+    cmds:
+      - task: machine:status
+
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
     cmds:

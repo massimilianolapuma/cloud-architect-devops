@@ -53,6 +53,7 @@ A runnable piece proves what a chapter claims. It lives under `reference/`, is b
      cmds:
        - bash reference/<area>/<piece>/verify.sh
    ```
+   Every `ref:<piece>` starts with `- task: machine:status` as its first command and is appended, in order, to the `e2e` task (`tools/taskfile-e2e.test.mjs` enforces both).
    Keep logic in the script: `{{ }}` inside Taskfile commands is go-task's own template syntax and is silently eaten. Check with `task --dry ref:<piece>`.
 4. Run `task ref:<piece>`; see it fail for the expected reason.
 5. Implement until it passes. Then run it once more from clean state.
