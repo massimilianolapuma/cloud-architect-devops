@@ -148,10 +148,11 @@ Regole che il capitolo fissa e l'implementazione dimostra:
 4. Quattro livelli di rollback, dal più economico: flag spento → rollback app (schema resta) →
    down-migration provata in CI. I primi tre **non perdono dati**: sono la regola. Quarto livello,
    ripristino point-in-time per tenant: perde dati, quindi ammesso solo come eccezione approvata e registrata.
-5. Migrazione a **ondate per tenant** dove il tenant ha schema o database proprio: tenant canarino →
-   standard → premium, stop al primo errore, versione schema tracciata per tenant. Nel tier condiviso
-   con RLS lo schema è uno solo: lì l'ondata non esiste e il ripristino di un singolo tenant richiede
-   export/import logico filtrato — limite dichiarato nella matrice di scelta del modello dati.
+5. Migrazione a **ondate per tenant**: tenant canarino → standard → premium, stop al primo errore,
+   versione schema tracciata per tenant. Il tier standard ha un database per tenant (decisione dell'utente
+   del 2026-11-18, ADR 0005), quindi l'ondata vale anche lì. Solo nell'eccezione dichiarata con RLS lo
+   schema è uno: lì l'ondata non esiste e il ripristino di un singolo tenant richiede export/import
+   logico filtrato.
 6. Tra microservizi: nessun DB condiviso; contratti API/eventi versionati, outbox + saga, test di contratto.
    Eventi già emessi dalla v2 non si ritirano: consumatori tolleranti alla versione + compensazione.
 7. Backfill lunghi e DDL su tabelle grandi fuori dagli hook: Job separato a lotti, riprendibile, senza

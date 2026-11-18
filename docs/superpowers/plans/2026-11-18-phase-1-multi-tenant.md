@@ -112,32 +112,22 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 - Consumes: `task machine:status`, profilo minikube `cad` con Calico (come `testbed:smoke`).
 - Produces: `task ref:isolation`, exit 0 solo se tutte le asserzioni passano; namespace `tenant-<id>` con etichetta `tenant.cad/id=<id>` (convenzione riusata dai Task 10–11).
 
-- [ ] **Step 1:** `topic-build` (`impl-builder` attivo). Le asserzioni che `check.sh` deve contenere, nell'ordine:
-  1. un Pod in `tenant-a` raggiunge un Service in `tenant-a` (controllo positivo);
-  2. lo stesso Pod verso un Service in `tenant-b` fallisce con curl exit 28;
-  3. un Pod senza `resources.limits` in `tenant-a` è rifiutato da Kyverno, con il nome della policy nel messaggio;
-  4. una richiesta oltre la ResourceQuota di `tenant-a` è rifiutata con `exceeded quota`;
-  5. un Pod di `tenant-b` alla saturazione della sua quota non impedisce a `tenant-a` di creare un Pod.
+- [ ] **Step 1:** `topic-build` (`impl-builder` attivo). Le asserzioni di `check.sh` sono quelle approvate dall'utente il 2026-11-18 nel design, sezione "Planned runnable piece" di `.work/tenancy-models/design.md`: preflight P1–P6, attese W1 e W2, namespace `isolation-control`, asserzioni A0–A6 (A0, A1/A1b, A2/A2b, A3a, A3, A3b, A4, A5, A6a, A6b, A6), quota 500m CPU / 512Mi / `pods: 8`, LimitRange con il solo `defaultRequest`, etichetta `tenant.cad/tier`. Il design prevale su questo piano dove differiscono. Le cinque asserzioni originali del piano sono incluse (A1, A2, A3, A4, A5).
 - [ ] **Step 2:** con `cad` attiva, `task ref:isolation` → exit 0; `RESULTS.md` con data e output. Con `cad` spenta, il capitolo dice "non provato dal vivo" e il task resta non eseguito.
 - [ ] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenancy-models chapter, ADR 0004 and isolation proof`.
 
 ### Task 6: Costruire `tenant-data` con la prova sui database
 
 **Files (dal design; qui l'ipotesi):**
-- Create: `reference/tenant-data/postgres/` (schema con RLS, ruolo applicativo senza `BYPASSRLS`), `reference/tenant-data/sqlserver/` (security policy con predicato), `reference/tenant-data/mongo/` (un database per tenant), `reference/tenant-data/check.sh`, `RESULTS.md`
+- Create: `reference/tenant-data/postgres/` (un database per tenant con `CONNECT` revocato a `PUBLIC`; per l'eccezione, tabelle con RLS e ruolo applicativo senza `BYPASSRLS`), `reference/tenant-data/sqlserver/` (un database per tenant; per l'eccezione, security policy con predicato filtro e blocchi `AFTER INSERT` / `AFTER UPDATE`, `DENY UPDATE` sulla colonna del tenant), `reference/tenant-data/mongo/` (un database per tenant), un container PgBouncer in modalità transazione, `reference/tenant-data/check.sh`, `RESULTS.md`
+- Decisioni dell'utente del 2026-11-18 (design `tenant-data`, TD-D1–TD-D10): tier standard e unità interne = un database per tenant su server condiviso; premium = istanza propria; row-level security solo come eccezione dichiarata; PostgreSQL del tier standard su cloud = CloudNativePG.
 - Modify: `Taskfile.yml` (`ref:tenant-data`, in `e2e`)
 
 **Interfaces:**
 - Consumes: i container del banco di prova (`postgres:17`, `mongo:8`, SQL Server 2022) nella connessione `cad`.
 - Produces: `task ref:tenant-data`; convenzione del contesto tenant: in PostgreSQL `set_config('app.tenant_id', <id>, true)` dentro la transazione; in SQL Server `sp_set_session_context @key=N'tenant_id', @value=<id>, @read_only=1`.
 
-- [ ] **Step 1:** `topic-build`. Asserzioni di `check.sh`, per PostgreSQL e SQL Server:
-  1. con contesto `a`, la query vede solo le righe di `a`;
-  2. senza contesto, la query vede zero righe (non tutte);
-  3. un `INSERT` con `tenant_id` di un altro tenant è rifiutato;
-  4. sulla stessa connessione, una transazione col contesto `a` seguita da una col contesto `b` vede solo le righe di `b` (Review Focus 2);
-  5. il ruolo applicativo non può disattivare la policy.
-  Per MongoDB: l'utente del tenant `a` non può leggere il database del tenant `b` (`Unauthorized`).
+- [ ] **Step 1:** `topic-build`. Le asserzioni di `check.sh` sono quelle approvate nel design, sezione "Planned runnable piece" di `.work/tenant-data/design.md`: P1–P15 (PostgreSQL, database per tenant e RLS), Q1–Q10 (SQL Server), M1–M4 (MongoDB), B1–B2 (PgBouncer), più il preflight che ferma la prova come errore di setup. Ogni rifiuto ha il suo controllo positivo e il codice d'errore atteso. Le cinque asserzioni originali del piano restano come prova dell'eccezione RLS (Review Focus 2 = P10, con il controllo negativo P11). Se SQL Server non parte su `cad`, la prova va avanti con PostgreSQL e MongoDB e SQL Server è "non provato dal vivo" (TD-D6). Il design prevale su questo piano dove differiscono.
 - [ ] **Step 2:** `task ref:tenant-data` → exit 0 con `cad` attiva; `RESULTS.md`.
 - [ ] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenant-data chapter, ADR 0005 and data isolation proof`.
 
@@ -195,16 +185,16 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 ### Task 10: Argo CD, ApplicationSet e provisioning su minikube
 
 **Files:**
-- Create: `reference/gitops/bootstrap/` (installazione Argo CD fissata a una versione, server git nel cluster, PostgreSQL nel cluster nel namespace `data` per il registro e per i database dei tenant), `reference/charts/tenant-manager/` (il servizio nel namespace `control-plane`, immagine costruita con `minikube -p cad image build`, raggiunto dai test con `kubectl --context cad port-forward`; il suo remoto git è il server nel cluster), `reference/gitops/applicationset.yaml` (generatore git sui file `tenants/*.yaml`), `reference/charts/tenant/` (chart per tenant: namespace `tenant-<id>` con le risorse di isolamento del Task 5; per `dedicated` anche il proprio database), `reference/control-plane/provisioning/` (Job idempotente: crea schema o database del tenant; in offboarding li rimuove)
+- Create: `reference/gitops/bootstrap/` (installazione Argo CD fissata a una versione, server git nel cluster, l'operatore CloudNativePG con un cluster PostgreSQL condiviso nel namespace `data` per il registro e per i database dei tenant `shared`), `reference/charts/tenant-manager/` (il servizio nel namespace `control-plane`, immagine costruita con `minikube -p cad image build`, raggiunto dai test con `kubectl --context cad port-forward`; il suo remoto git è il server nel cluster), `reference/gitops/applicationset.yaml` (generatore git sui file `tenants/*.yaml`), `reference/charts/tenant/` (chart per tenant: namespace `tenant-<id>` con le risorse di isolamento del Task 5; per `dedicated` anche il proprio database), `reference/control-plane/provisioning/` (Job idempotente: crea schema o database del tenant; in offboarding li rimuove)
 - Modify: `Taskfile.yml` (`charts:check` = `helm lint` + `helm template` + `kubeconform` sul chart, aggiunto a `verify` e alla CI)
 
 **Interfaces:**
 - Consumes: convenzioni di namespace ed etichette del Task 5; file `tenants/<id>.yaml` del Task 9; contesto dati del Task 6.
-- Produces: per ogni file tenant, un'Application Argo CD `tenant-<id>`; `shared` → schema `t_<id>` (trattini → underscore) nel database condiviso; `dedicated` → database `tenant_<id>` (trattini → underscore anche qui). I container del banco di prova restano per il Task 6; il control plane usa solo il PostgreSQL nel cluster.
+- Produces: per ogni file tenant, un'Application Argo CD `tenant-<id>`; `shared` → database e ruolo `tenant_<id>` (trattini → underscore) sul cluster CloudNativePG condiviso, con `CONNECT` revocato a `PUBLIC`; `dedicated` → un cluster CloudNativePG proprio nel namespace `tenant-<id>` (in locale; su cloud il premium usa un'istanza gestita, non provata dal vivo). Il LimitRange del chart imposta solo `defaultRequest` (design `tenancy-models`). Ogni tenant dedicato aggiunge memoria su `cad`: il margine non è misurato, il Task 1 lo misura. I container del banco di prova restano per il Task 6; il control plane usa solo il PostgreSQL nel cluster.
 
 - [ ] **Step 1: Test statici** — `task charts:check` con due valori di esempio (`shared`, `dedicated`) → oggi FAIL (chart assente).
 - [ ] **Step 2: Chart e manifest** finché `task charts:check` passa.
-- [ ] **Step 3: Test del Job** (`reference/control-plane/provisioning/`, stesso linguaggio del servizio, test contro il PostgreSQL del banco di prova): `Provision_Twice_SecondIsNoOp`, `Deprovision_RemovesSchemaAndRole`, `Provision_AfterDeprovision_StartsEmpty` (Review Focus 5, 4).
+- [ ] **Step 3: Test del Job** (`reference/control-plane/provisioning/`, stesso linguaggio del servizio, test contro il PostgreSQL del banco di prova): `Provision_Twice_SecondIsNoOp`, `Deprovision_RemovesDatabaseAndRole`, `Provision_AfterDeprovision_StartsEmpty` (Review Focus 5, 4).
 - [ ] **Step 4:** con `cad` attiva, Argo CD installato dal bootstrap risulta `Healthy`. **Commit** — `feat(gitops): add argo cd bootstrap, tenant applicationset and provisioning job`.
 
 ### Task 11: Costruire `control-plane` e la prova end-to-end
@@ -216,9 +206,9 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 - [ ] **Step 1: `topic-build`** del tema; `impl-builder` trova il pezzo già costruito e aggiunge solo `check.sh`, il task e `RESULTS.md`. Asserzioni di `check.sh`:
   1. `POST /tenants` `{ id: "acme", tier: "shared" }` e `{ id: "globex", tier: "dedicated" }` → `202`;
   2. entro 5 minuti entrambi `state: ready`, senza interventi manuali; nel repo GitOps due commit `tenant(acme): onboard`, `tenant(globex): onboard`;
-  3. `acme` ha lo schema `t_acme` nel database condiviso, `globex` il database `tenant_globex`;
+  3. `acme` ha il database `tenant_acme` sul cluster CloudNativePG condiviso e il suo ruolo non apre altri database; `globex` ha un cluster CloudNativePG proprio nel namespace `tenant-globex`;
   4. un Pod di `tenant-acme` non raggiunge un Service di `tenant-globex` (curl 28);
-  5. `PUT /tenants/acme/tier` a `dedicated` → `ready`; il tempo di fermo misurato è scritto in `RESULTS.md` (dichiarato, non promesso a zero);
+  5. `PUT /tenants/acme/tier` a `dedicated` → `ready`: il database `tenant_acme` passa dal cluster condiviso a un cluster proprio con i dati intatti; il tempo di fermo misurato è scritto in `RESULTS.md` (dichiarato, non promesso a zero);
   6. `DELETE /tenants/globex` → namespace e database rimossi; un nuovo onboarding di `globex` parte vuoto.
 - [ ] **Step 2:** `task ref:control-plane` → exit 0. **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add control-plane chapter and ADR`.
 
