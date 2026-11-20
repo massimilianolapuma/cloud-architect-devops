@@ -18,9 +18,11 @@
 /website/docs/00-foundations/ @massilp
 /website/docs/adr/ @massilp
 /website/docs/compliance/ @massilp
+/website/docs/01-multi-tenant/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/00-foundations/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/adr/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/compliance/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/ @massilp
 
 # Chapter 00-foundations/docs-as-code: the chapter and its folder of exception records.
 /website/docs/00-foundations/docs-as-code.mdx @massilp
@@ -33,3 +35,21 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/00-foundations/governance.md @massilp
 /website/docs/exceptions/00-foundations/governance/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/00-foundations/governance/ @massilp
+
+# Chapter 01-multi-tenant/agnostic-vs-native: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/agnostic-vs-native.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/agnostic-vs-native.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
+
+# Chapter 01-multi-tenant/tenancy-models: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenancy-models.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenancy-models.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenancy-models/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenancy-models/ @massilp
+
+# Chapter 01-multi-tenant/tenant-data: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenant-data.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-data.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenant-data/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-data/ @massilp
