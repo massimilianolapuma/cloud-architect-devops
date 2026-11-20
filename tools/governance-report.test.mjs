@@ -305,9 +305,11 @@ test('without a date the report uses the current local date', async () => {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    const r = await run(root, [], undefined);
-    assert.equal(r.code, 0);
-    assert.match(r.lines.at(-1), new RegExp(today));
+    // Call main directly: run() fills in a fixed date when `today` is undefined.
+    const lines = [];
+    const code = await main([], { root, log: (l) => lines.push(l), error: () => {} });
+    assert.equal(code, 0);
+    assert.match(lines.at(-1), new RegExp(today));
   });
 });
 
