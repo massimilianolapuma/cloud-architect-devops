@@ -1,0 +1,645 @@
+---
+doc_type: chapter
+title: 'Agnostic or native: choosing per capability'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-11-20
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import agnosticOrNative from '@site/src/data/flows/agnostic-or-native.json';
+
+# Agnostic or native: choosing per capability
+
+## Understand
+
+**The problem.** The platform runs tenants on Azure (AKS), on Google Cloud (GKE) and on-premises on Kubernetes clusters built with RKE2 and managed with Rancher. For every capability it needs (the cluster itself, the image registry, telemetry, the gateway, secrets, certificates, databases, object storage and more) the platform team can either use the service the cloud provider runs, or install an open component and run it the same way on every target. This chapter gives the rule for that choice, applies it to thirteen capabilities, and says what each choice commits the platform to.
+
+**What "agnostic" means here.** The project specification (`docs/superpowers/specs/2026-11-10-cloud-architect-devops-design.md`) defines the goal as being able to move to another provider with minimal effort, not as running one platform on several clouds at the same time. "Agnostic" is therefore about the cost of leaving, not about using every cloud at once.
+
+**Why it matters.** Two pulls meet here, and both have a regulatory side:
+
+- *Towards portability.* Under the EU's Digital Operational Resilience Act (DORA), financial entities must ["develop exit strategies for ICT services supporting critical or important functions"](https://learn.microsoft.com/compliance/assurance/assurance-fsi-resilience), and they ["remain accountable for compliance with all obligations under DORA"](https://learn.microsoft.com/compliance/dora/dora-what-is-dora) even when the provider is designated a critical third party. Microsoft's own sovereign design guidance says to avoid proprietary runtime dependencies "unless there's a clear business justification", to ["document them explicitly and define mitigation plans"](https://learn.microsoft.com/azure/azure-sovereign-clouds/sovereignty-implementation), and to "periodically validate portability through migration or exit rehearsals". For tenants in healthcare and in infrastructure or public administration, the research behind this chapter found no equivalent exit duty; that is a gap, not an absence.
+- *Towards native.* Native services come with ready-made compliance evidence, for example audit logging, customer-managed keys and built-in policy definitions on [Azure Database for PostgreSQL flexible server](https://learn.microsoft.com/azure/postgresql/security/security-azure-policy). The Azure landing-zone principles advise to ["Avoid dependency on abstraction layers such as customer-developed portals or tooling"](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/landing-zone/design-principles), and Google's Architecture Center says ["Before deciding to develop tooling and automation, explore the managed services your cloud provider offers"](https://docs.cloud.google.com/architecture/hybrid-multicloud-patterns/other-considerations) and that portability "shouldn't conflict with the workload being cloud-first".
+
+**The outcome.** A fixed rule, applied capability by capability: workloads always talk to an open interface where one exists; the product behind it is chosen by gates and a weighted score; every provider-specific dependency is written down with its way out. With on-prem tenants, the rule picks open components in most capabilities, keeps native the controls that only a provider offers (such as a per-tenant database key for premium tenants), and says exactly which verdicts turn native if the platform drops its on-prem target.
+
+### Three words: native, agnostic, split
+
+- **Native**: a service the provider runs or ships and supports: an AKS add-on, an Azure Arc extension, a GKE feature, a managed database.
+- **Agnostic**: an open component the platform team installs and runs the same way on every target.
+- **Split**: native on cloud and an open component on-prem, for the same capability. Most native services have no form that runs on RKE2, so a "native" choice on a platform that also serves on-prem tenants is usually a split in practice.
+
+### Interface and implementation
+
+The **interface** is what workloads and manifests talk to: the Kubernetes API, the OCI format for images, OTLP for telemetry, the Gateway API for traffic, the PostgreSQL protocol, the S3 API for objects. The **implementation** is the product that serves it. Native services often speak the open interface and then add objects of their own on top: GKE adds its own [Gateway policy resources](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api) to the standard Gateway API, and an annotation for certificate maps that [cannot be combined](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/secure-gateway) with the standard TLS references on the same Gateway; Application Gateway for Containers uses [Azure-specific resources](https://learn.microsoft.com/azure/application-gateway/for-containers/how-to-end-to-end-tls-gateway-api). The research lanes, in their own analysis, place most of the exit cost in those additions, in workload identity and in the data; that is the lanes' reading, and the scoring below measures it capability by capability.
+
+**Exit cost** is the work needed to move a capability, with its data, to another target. Data is where it usually hurts: a managed PostgreSQL service [cannot export or restore its backups outside the service](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), so leaving it means a logical copy, while the open operator CloudNativePG can [switch a replica cluster in another provider over to primary](https://cloudnative-pg.io/docs/1.29/replica_cluster) without a rebuild.
+
+### Why a split rarely pays when on-prem is real
+
+If at least one tenant runs on-prem, the team must run an open component there anyway, because the providers' managed services do not run on RKE2 (for example, Azure Arc-enabled PostgreSQL was [retired in July 2025](https://learn.microsoft.com/azure/azure-arc/data/what-is-azure-arc-enabled-postgresql)). A split then adds a second implementation, a second exit path and a second lifecycle on top of the open component. So when on-prem is real, a split is judged only as good as its weaker half, and it can never come out ahead of simply running the on-prem component everywhere; the Decide section gives the exact rule.
+
+### The support boundary
+
+Running an open component on a managed cluster does not make it the provider's problem. On AKS, ["Software that you deploy is excluded from AKS service-level agreements, limited warranty, and Azure support"](https://learn.microsoft.com/azure/aks/integrations); Microsoft supports open components only when it ships them itself as add-ons or extensions. On Google Cloud the research records Google's position only for its own build of the OpenTelemetry Collector, handled on a ["best-effort" basis](https://docs.cloud.google.com/stackdriver/docs/instrumentation/google-built-otel), and for open-source Gatekeeper, which is [not supported](https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller). Every open component the rule picks therefore needs a named support source of its own; for regulated tenants that is a contract question as well as a technical one.
+
+### Terms used in this chapter
+
+- **Managed service**: a service the provider operates for you, usually with a service-level agreement (SLA), such as AKS, whose API server has a [99.95% uptime SLA with availability zones](https://learn.microsoft.com/azure/aks/free-standard-pricing-tiers#uptime-sla-terms-and-conditions) on the Standard and Premium tiers.
+- **Open standard**: an interface that several independent products implement, so a workload written against it can move between them. OCI for images and distribution is an example: Azure Container Registry describes the OCI Distribution Specification as ["a vendor-neutral, cloud-agnostic spec"](https://learn.microsoft.com/azure/container-registry/container-registry-image-formats).
+- **Conformance**: a test that a product implements a standard fully. The CNCF's Kubernetes conformance programme aims to ensure that ["every vendor's version of Kubernetes supports the required APIs"](https://www.cncf.io/training/certification/software-conformance/); the Gateway API project [lists which implementations are conformant](https://gateway-api.sigs.k8s.io/implementations/), and at which version.
+- **Operator**: software that runs inside Kubernetes and does the routine work of a human operator for one product. CloudNativePG, for example, [automates failover, switchover, replica re-creation and backup](https://cloudnative-pg.io/docs/1.29/) of PostgreSQL.
+- **Sidecar**: a helper container that runs next to the application in the same pod. Dapr works this way: [a sidecar on every pod](https://docs.dapr.io/overview/) that uses it.
+- **CNCF maturity levels**: the Cloud Native Computing Foundation (CNCF) places its projects at one of three levels, Sandbox, Incubating or Graduated. Its [project listing](https://www.cncf.io/projects/) shows, for example, Kubernetes and cert-manager as Graduated and CloudNativePG as Incubating; External Secrets Operator was ["accepted to CNCF on July 26, 2022 at the Sandbox maturity level"](https://www.cncf.io/projects/external-secrets/).
+- **Gate**: a yes-or-no check applied before any scoring; a candidate that fails a gate is not scored.
+- **Lock-in register**: the list of every provider-specific dependency the platform uses, each with its exit path and the date of its last exit rehearsal, which is what Microsoft's sovereign guidance asks for when it says to [document proprietary dependencies and rehearse exits](https://learn.microsoft.com/azure/azure-sovereign-clouds/sovereignty-implementation).
+
+![Capability map: for each capability C1 to C13, its open interface and the verdict on Azure, Google Cloud and on-prem Rancher/RKE2, coloured native, open component, tie decided by a topic or out of the substrate](pathname:///diagrams/01-multi-tenant/capability-map.svg)
+
+## Decide
+
+### The rule
+
+The rule has six steps (P1 to P6) and three gates (G1 to G3). The flow below steps one capability through it, with PostgreSQL as the worked example.
+
+<FlowExplorer flow={agnosticOrNative} />
+
+- **P1. Interface first.** Workloads and manifests use the open interface where one exists: the conformant [Kubernetes API](https://www.cncf.io/training/certification/software-conformance/), [OCI](https://opencontainers.org/), [OTLP](https://opentelemetry.io/docs/specs/status/) and PromQL, the [Gateway API standard channel](https://gateway-api.sigs.k8s.io/docs/), PostgreSQL through its standard tools, [ACME and X.509](https://cert-manager.io/docs/configuration/), Kubernetes Secrets, and the S3 API. For PostgreSQL the standard tools are `pg_dump` and logical replication, which work against the managed services ([Azure](https://learn.microsoft.com/azure/postgresql/configure-maintain/concepts-logical), [Google](https://docs.cloud.google.com/sql/docs/postgres/replication/configure-logical-replication)) and against CloudNativePG, which runs ["vanilla PostgreSQL"](https://github.com/cloudnative-pg/cloudnative-pg), alike (an inference from those sources). Provider-only objects (GatewayClass names, GKE `GCP*` policies and `networking.gke.io/*` annotations, `alb.networking.azure.io` resources, `SecretProviderClass` parameters, workload identity bindings, RKE2 `registries.yaml`) live only in a per-provider overlay and are listed in the lock-in register. On the S3 API: Cloud Storage takes S3 tools [through its XML API](https://docs.cloud.google.com/storage/docs/interoperability) with HMAC keys; on Azure, S3 access was found only on [Azure NetApp Files](https://learn.microsoft.com/azure/azure-netapp-files/object-rest-api-introduction) and through read-only [blob access points](https://learn.microsoft.com/azure/storage/blobs/blob-access-points-overview). UNVERIFIED: whether Blob Storage itself has an S3 API (neither found nor stated absent). UNVERIFIED: the Azure side of the Kafka protocol; on Google Cloud, the managed Kafka service runs ["open source Apache Kafka clusters"](https://docs.cloud.google.com/managed-service-for-apache-kafka/docs/overview).
+- **P2. Gates**, applied before scoring:
+  - **G1. Admissible open component.** An open-source licence, not a source-available one such as HashiCorp's [Business Source License](https://www.hashicorp.com/en/blog/hashicorp-adopts-business-source-license); maintained, not archived; and a support path, which a finding must name: a foundation that hosts the project, or a vendor that packages a current build of it. A trademark holder, a commercial edition of a different product, or a vendor image that is no longer updated is not a support path. A component whose licence the research did not confirm is scored, and its verdict is **conditional** until the licence is confirmed and recorded. A component whose licence and maintenance pass but whose support path is not documented passes **with a flag**: it is usable, this chapter states the missing support, and for regulated tenants a support path is found before production. A commercial product (for example EDB, AlloyDB Omni, SUSE Private Registry) is scored as a vendor product. AGPLv3 passes the licence test by the decider's choice of 2026-11-20.
+  - **G2. A control only a provider offers.** When a tenant's regulation or tier requires a control that, in the research, only a provider's service gives, that service is used native for that tenant and the control is recorded as one to re-establish on exit. Examples: [Assured Workloads](https://docs.cloud.google.com/assured-workloads/docs/overview) control packages, the [Italy Data Boundary by PSN](https://docs.cloud.google.com/sovereign-controls-by-partners/docs/locations), [Access Transparency and Access Approval](https://docs.cloud.google.com/assured-workloads/access-transparency/docs/overview), [Cloud External Key Manager](https://docs.cloud.google.com/kms/docs/ekm), [Azure Policy regulatory compliance](https://learn.microsoft.com/azure/aks/security-controls-policy), and a customer-managed key per PostgreSQL instance, which the research shows on the managed services ([Azure](https://learn.microsoft.com/azure/postgresql/security/security-azure-policy), [Google](https://docs.cloud.google.com/kms/docs/ekm)) and, in the CloudNativePG family, [only in EDB's commercial operands](https://www.enterprisedb.com/docs/postgres_for_kubernetes/latest/tde/).
+  - **G3. No agnostic alternative.** Workload identity federation is per provider by design ([Entra Workload ID](https://learn.microsoft.com/azure/aks/workload-identity-overview), [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity)). It is used native; the portable part is the mechanism, Kubernetes service-account tokens exchanged through OIDC federation; exit means re-binding every identity.
+- **P3. Score** the deployable candidates on the five criteria below, recording the basis of every cell; the higher total wins.
+  - *Tie band.* A difference of 15 points or less is a tie; in a tie the higher exit-cost score (K2) wins, then the higher operational gain (K1), and if both are equal the topic that uses the capability decides.
+  - *Eligibility.* The leader must also be ahead on the **evidence-only comparison**: the weighted difference over the criteria where neither candidate's cell is a definition (`D`) or UNVERIFIED (`U`). If it is not, the candidate whose `D` or `U` cells made the difference is ineligible in that row and the ranking is repeated without it. A candidate that no research covers, or whose cells are mostly definitions, is ineligible outright. The test applies to native and open candidates alike.
+  - *Split.* With on-prem as a target, a native candidate whose K3 is 1, or 2 only through the provider's own on-prem stack, cannot run alone and is scored as a split S (native on cloud, the row's best open or vendor candidate on-prem): S takes the on-prem part's on-prem availability (K3) and, on every other criterion, the lower of its two parts, because the platform carries both parts' operations, exit paths, interfaces and lifecycles. A native candidate whose K3 is 2 because it is a cloud service that a finding documents for use from on-prem stays a candidate on its own, with that K3. Like every native cell, K3 is the lower of the Azure and Google levels, so both providers need such a finding. The secret stores of C7 have one on both sides, so they stay candidates on their own. The telemetry backends of C4 do not: Google documents its collectors on-prem, but no finding covers Azure Monitor as a target for collectors outside Azure, so their K3 is 1 (a research gap, see [Sensitivity](#sensitivity)).
+- **P4. Threshold.** If the best eligible total is below 300 (an average score below 3), the capability stays out of the common substrate until a topic needs it, and that topic decides with its own matrix. A capability that another verdict depends on is not left out: its winner is kept, flagged in the register and re-scored first.
+- **P5. Obligations of the winner.**
+  - A native winner keeps the open interface (P1), names its on-prem counterpart, and gets an entry in the lock-in register with its exit path, how its data moves and its last rehearsal.
+  - An open winner has G1 confirmed; is pinned to a supported minor version; is installed from a supported build where one exists; is upgraded on a calendar set by the slowest component; names its **support source**; and has a written fallback when its licence and support score (K5) is 2 or less.
+- **P6. Re-score** on a trigger (a retirement or deprecation notice, a licence or distribution change, a change of CNCF maturity, a new on-prem or regulatory requirement, the on-prem target added or dropped, a research gap closed) and at least once a year.
+
+The steps, gates, weights, levels, threshold and tie band are the design's choices, not research findings; the decider confirmed them with the design on 2026-11-20.
+
+### Criteria and scales
+
+| Id | Criterion | Weight |
+|---|---|---|
+| K1 | Operational gain: the work the candidate takes off the platform team | 25 |
+| K2 | Exit cost (5 = cheapest to leave) | 30 |
+| K3 | Availability on-prem (RKE2 under Rancher) | 15 |
+| K4 | Equivalent open standard | 15 |
+| K5 | Licence and support risk (5 = lowest risk) | 15 |
+
+Weights sum to 100 (25 + 30 + 15 + 15 + 15). Scores run from 1 to 5, higher is better on every criterion, and a total is the sum of weight x score (maximum 500). A native candidate takes, on every criterion, the lower of its Azure and Google levels, because the platform must be able to land on either.
+
+- **K1, operational gain.** 5: a managed service that a finding shows the provider runs (an SLA, "managed", a hosted service). 4: an add-on or extension the provider ships and supports; a managed service with a notable gap; or a library in application code. 3: a stateless component the team installs and upgrades, outside the provider's support. 2: a stateful component, control plane or management plane the team runs, with an operator or a vendor subscription for recovery named in a finding. 1: the same, with neither in the research.
+- **K2, exit cost** is the lower of two levels:
+
+  | Level | Artefacts (manifests, configuration, code) | State (what must move for the capability to run on the target) |
+  |---|---|---|
+  | 5 | Only endpoints, credentials or one provider block (an issuer, a store, an exporter, a GatewayClass) change | None, or derived state regenerated on the target (certificates re-issued; telemetry history kept at the source for its retention) |
+  | 4 | Workload manifests carry over; the provider part is separate objects or values kept in an overlay | Moves in its own format with a replication or switchover feature documented for this candidate |
+  | 3 | Provider-only fields, annotations or mechanisms sit inside the standard objects or the code, which are rewritten | Moves in its own format between instances of the same software, but no tool for it is in the research |
+  | 2 | A provider-specific API is rewritten | Logical export, re-creation of values, or replication into a different product |
+  | 1 | The capability's artefacts are rewritten in full | No export path |
+
+  State is the row's own data only; registrations in a management plane count as configuration (artefacts).
+- **K3, availability on-prem.** 5: runs on RKE2 with a supported build named in a finding. 4: an open component that runs on any conformant cluster, with community support only or no supported build in the research. 3: a provider's hybrid offer validated on RKE2. 2: a provider or vendor offer for on-prem that runs only on the provider's own stack or does not list RKE2, or a cloud service documented for use from on-prem. 1: not available on-prem, or nothing on-prem in the research.
+- **K4, equivalent open standard** (what the manifests and workloads talk to). 5: a vendor-neutral standard with several conformant implementations. 4: a standard interface plus extensions the platform can avoid. 3: an open project's own API (its custom resources), or a standard with provider-specific parameters. 2: a provider API reached through an open client. 1: proprietary API only.
+- **K5, licence and support risk.**
+  - Open component: 5 CNCF Graduated, two or more support sources, no notable limitation; 4 Graduated or Incubating with one notable limitation; 3 Graduated or Incubating with two or more notable limitations, or a project with no CNCF level of its own; 2 CNCF Sandbox, an alpha integration the verdict depends on, or a maintainer, licence or distribution event that already happened; 1 unmaintained or archived. A notable limitation is one a finding states: a support window of two versions or fewer; a part the verdict uses that is alpha, beta or of mixed stability; a needed feature only in a commercial edition; fewer than two support sources in the research; only vanilla Kubernetes tested.
+  - Native service or vendor product: 5 generally available (GA), no retirement in the product family; 4 GA with forced upgrades or retirements elsewhere in the family, or support terms or launch stage not confirmed; 3 preview parts relied on, or an announced retirement touching it; 2 a retirement announced for the service itself; 1 retired.
+
+**Basis of a cell.** Each score below carries its basis: `F` a research finding; `I` an inference from cited findings; `A` a level the scale gives when the research holds nothing (it can only lower a score); `P` a choice applied equally to every candidate of the row; `D` a definition (a score set by what the candidate is, with no finding); `U` an UNVERIFIED fact. Only `D` and `U` cells are marked in the matrix; the full basis is under [Scoring basis, cell by cell](#scoring-basis-cell-by-cell).
+
+### Options
+
+The options are policies, each applied to the same thirteen capabilities and scored by what it actually deploys on the three targets, with on-prem a real target.
+
+- **O1. Native first.** On each cloud every capability uses the provider's native service; on-prem, the provider's hybrid plane ([Azure Arc](https://learn.microsoft.com/azure/azure-arc/kubernetes/validation-program), [GKE attached clusters](https://docs.cloud.google.com/kubernetes-engine/multi-cloud/docs/attached/generic/how-to/attach-cluster)) manages RKE2 and open components fill the gaps, so most capabilities deploy a split. Both providers point this way for their own estates (see [Understand](#understand)).
+- **O2. Agnostic everywhere.** Managed Kubernetes on each cloud and RKE2 on-prem, and above the Kubernetes API the same open components on all three targets: Harbor, a self-run telemetry stack, Traefik, External Secrets with OpenBao, cert-manager, CloudNativePG, Ceph RGW via Rook, Dapr between application code and backing services, Crossplane for infrastructure, Rancher over on-prem.
+- **O3. Per-capability rule.** The rule above: an open interface first, the implementation chosen per capability by gates, an eligibility test and a weighted score with a threshold; every native choice in the lock-in register with its exit path; every open choice with a named support source. This is the shape of Microsoft's sovereign guidance (prefer open standards, justify and document proprietary dependencies, rehearse exits) and of Google's "portable shouldn't conflict with cloud-first".
+
+A fourth policy found in the research, **the provider's own on-prem stack** ([AKS on Azure Local](https://learn.microsoft.com/azure/architecture/example-scenario/hybrid/aks-baseline), [Google Distributed Cloud](https://docs.cloud.google.com/distributed-cloud/docs/overview)) instead of RKE2, is not scored, because the brief of this topic fixes Rancher with RKE2 on-prem. It is a condition under [When to deviate](#when-to-deviate).
+
+### Weighted matrix
+
+#### Policy totals
+
+Each policy's total is the sum, over the thirteen capabilities, of the candidate it deploys there (per-capability scores in the next table), whether or not O3's eligibility test would admit that candidate. O1 deploys the split wherever its native service has no on-prem form, and the native service alone in C7, C11 and C12; its C10 cell is the split of provider SDKs and Dapr (255), which rests on two definitions. O2 deploys the best open candidate everywhere. O3 deploys the rule's winner, taking the top of each tie. O3 leaves C11 out of the substrate and deploys nothing there; its C11 cell counts Crossplane (250), the leading candidate a topic would start from. Without C11 in any sum the totals are 3,715, 4,290 and 4,305, in the same order.
+
+| Policy | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 | C13 | Total |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| O1 Native first | 365 | 355 | 360 | 295 | 345 | 315 | 280 | 345 | 290 | 255 | 210 | 265 | 245 | **3,925** |
+| O2 Agnostic everywhere | 365 | 340 | 435 | 325 | 420 | 375 | 290 | 405 | 350 | 345 | 250 | 305 | 335 | **4,540** |
+| O3 Per-capability rule | 365 | 355 | 435 | 325 | 420 | 375 | 290 | 405 | 350 | 345 | 250 | 305 | 335 | **4,555** |
+
+- **O2 beats O1 by 615.** Row by row (O2 minus O1): C1 0, C2 -15, C3 +75, C4 +30, C5 +75, C6 +60, C7 +10, C8 +60, C9 +60, C10 +90, C11 +40, C12 +40, C13 +90. O1 leads only in C2, inside the tie band.
+- **O3 beats O2 by 15**, in C2 only, inside one tie band: on the five criteria the two are equal. Much of what the rule adds does not separate them either. O2's components (OpenBao, Ceph RGW via Rook, Traefik and the rest) are ones that pass G1, so G1's rejections (HashiCorp Vault, the original MinIO, ingress-nginx) do not touch O2. O2 also runs the same five G1-conditional components, the same AGPLv3 telemetry stack and the same secret store below 300. What does separate them:
+  - *Threshold.* O2 adopts Crossplane at 250; O3 leaves C11 out of the substrate until a topic needs it.
+  - *G2.* O2 has no place for a control only a provider offers, so premium and own-key PostgreSQL tenants get no managed instance; O3 gives them one.
+  - *Scope.* O2 puts Dapr between every service and its backing services; O3 only where no open interface exists.
+  - *Ties.* O2 fixes Harbor and Traefik; O3 leaves the two ties to the topic that uses the capability.
+  - *Re-scoring.* O3 re-scores on the triggers of P6, including a fresh G1 check, and follows the conditions under which verdicts flip (see [Sensitivity](#sensitivity)). Without on-prem, the telemetry backend, the secret store and PostgreSQL turn native; with an operational-gain weight of 35, the secret store does. O2 cannot follow these changes.
+- **What no sum measures.** A split saves the provider-run instances on cloud and adds a second implementation, a second exit path and a replication path between them; the criteria count neither. A store that holds backups (CloudNativePG backups through the [Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/), OpenBao [snapshots](https://openbao.org/docs/commands/operator/raft/)) protects the data only if it sits outside the failure domain of what it backs up (inference); no criterion counts this either, so it is an obligation of the object-storage verdict.
+
+#### Matrix per capability
+
+Weights 25, 30, 15, 15, 15; on-prem a real target. "N alone" is the native service on its own: it is what a platform without on-prem tenants would compare, and with on-prem it is deployable alone only in C7, C11 and C12. A total in brackets is shown for reference only (not deployable alone, or ineligible). Candidates: N native, A open component, V vendor product, S split.
+
+| Capability | Candidate | K1 (25) | K2 (30) | K3 (15) | K4 (15) | K5 (15) | Total |
+|---|---|---|---|---|---|---|---|
+| C1 Kubernetes cluster | S: AKS, GKE on cloud; RKE2 on-prem (fixed by the brief) | 2 | 4 | 5 | 5 | 3 | **365** (the only eligible candidate) |
+| | N alone: AKS, GKE | 5 | 4 | 2 | 5 U | 4 | (410) |
+| | A: RKE2 on cloud VMs (ineligible: not researched; its lead rests on K2, a definition) | 2 | 5 D | 5 | 5 | 3 | (395) |
+| C2 OCI registry | V: SUSE Private Registry | 1 | 4 | 5 | 5 | 4 | **355** (tie, decided by a topic) |
+| | S: ACR, Artifact Registry on cloud; SUSE Private Registry on-prem | 1 | 4 | 5 | 5 | 4 | **355** (tie) |
+| | A: Harbor (upstream) | 1 | 4 | 4 | 5 | 4 | **340** (tie) |
+| | N alone: ACR, Artifact Registry (ineligible: K1 is a definition) | 5 D | 4 | 1 | 5 | 4 | (395) |
+| C3 Telemetry instrumentation and collection | A: OpenTelemetry SDKs and Collector | 3 | 5 | 5 | 5 | 4 | **435** |
+| | S: native on cloud; Collector on-prem | 3 | 3 | 5 | 4 | 4 | 360 |
+| | N alone: Azure Monitor distro and agent; Managed OpenTelemetry for GKE | 4 | 3 | 1 | 4 | 4 U | (325) |
+| C4 Telemetry backend | A: self-run stack (kube-prometheus-stack, Grafana, Loki, Tempo) | 1 | 5 | 4 | 4 | 2 | **325** |
+| | S: provider backends on cloud; self-run stack on-prem | 1 | 4 | 4 | 4 | 2 | 295 |
+| | N alone: Azure Monitor with managed Prometheus; Cloud Observability with Managed Service for Prometheus (not deployable alone: K3 1, no finding for Azure from on-prem) | 5 | 4 | 1 | 4 | 4 | (380) |
+| C5 Gateway API implementation | A1: Traefik | 3 | 5 | 5 | 5 | 3 | **420** (tie, decided by a topic) |
+| | A2: Envoy Gateway | 3 | 5 | 4 | 5 | 3 | **405** (tie) |
+| | S: native on cloud; Traefik on-prem | 3 | 3 | 5 | 4 | 3 | 345 |
+| | N alone: AKS application routing or Application Gateway for Containers; GKE Gateway | 4 | 3 | 1 | 4 | 4 | (325) |
+| C6 Secret delivery into the cluster | A: External Secrets Operator | 3 | 5 | 5 | 3 | 2 | **375** |
+| | S: provider CSI add-ons on cloud; External Secrets on-prem | 3 | 3 | 5 | 3 | 2 | 315 |
+| | N alone: Key Vault CSI add-on; Secret Manager add-on and sync | 4 | 3 | 1 | 3 | 4 | (310) |
+| C7 Secret store | A2: OpenBao on its PostgreSQL storage backend, on a CloudNativePG cluster | 2 | 3 | 4 | 3 | 3 | **290** (tie with N, won on K2; below 300, kept and flagged: C6 depends on it) |
+| | N: Key Vault, Secret Manager, also read from on-prem | 4 | 2 | 2 | 2 | 4 | **280** (tie, loses on K2) |
+| | A1: OpenBao on Integrated Storage (Raft) | 1 | 3 | 4 | 3 | 3 | 265 |
+| | S: Key Vault, Secret Manager on cloud; A2 on-prem | 2 | 2 | 4 | 2 | 3 | 245 |
+| C8 Certificates | A: cert-manager | 3 | 5 | 5 | 3 | 4 | **405** |
+| | S: native on cloud; cert-manager on-prem | 3 | 3 | 5 | 3 | 4 | 345 |
+| | N alone: Key Vault certificates through CSI; Certificate Manager certificate maps | 4 | 3 | 1 | 3 | 4 | (310) |
+| C9 PostgreSQL | A: CloudNativePG | 2 | 4 | 5 | 4 | 3 | **350** |
+| | S: flexible server, Cloud SQL on cloud; CloudNativePG on-prem | 2 | 2 | 5 | 4 | 3 | 290 |
+| | V: AlloyDB Omni | 2 | 3 | 2 | 4 | 4 U | 290 |
+| | N alone: flexible server, Cloud SQL | 5 | 2 | 1 | 4 | 4 | (320) |
+| C10 Application access to backing services with no shared open interface | A: Dapr building blocks on Stable components | 3 | 4 | 4 | 3 | 3 | **345** (the only eligible candidate) |
+| | S: provider SDKs on cloud; Dapr on-prem (ineligible: its native part is not researched) | 3 | 2 D | 4 | 1 D | 3 | (255) |
+| | N alone: provider SDKs (ineligible: four cells are definitions) | 4 D | 2 D | 1 | 1 D | 4 D | (250) |
+| C11 Provisioning cloud resources from Kubernetes | A: Crossplane with `crossplane-contrib` providers | 1 | 3 | 4 | 3 | 2 | **250** (below 300: out of the substrate) |
+| | N: Azure Service Operator, Config Connector | 3 | 1 | 1 | 2 | 4 | 210 |
+| C12 Management plane for on-prem clusters | A: Rancher Prime | 2 | 3 | 5 | 3 | 3 | **305** |
+| | N: provider hybrid plane (Azure Arc, GKE attached clusters) | 4 | 2 | 2 | 2 | 3 | 265 |
+| C13 Object storage behind the S3 API | A1: Ceph RGW via Rook | 2 | 4 | 4 | 4 | 3 | **335** |
+| | A6: RustFS | 1 | 4 | 4 | 4 | 3 | 310 |
+| | A2: SeaweedFS | 2 | 3 | 4 | 4 | 3 | 305 |
+| | A5: Zenko CloudServer | 1 | 3 | 4 | 4 U | 3 | 280 |
+| | A8: PGSTY Silo, a MinIO fork (G1 flagged) | 1 | 3 | 4 | 4 D | 3 | 280 |
+| | A3: Garage (G1 flagged) | 1 | 3 | 4 | 3 | 3 | 265 |
+| | A4: Apache Ozone | 1 | 3 | 4 | 3 | 3 | 265 |
+| | A7: Versity Gateway | 1 | 3 | 4 | 3 U | 3 | 265 |
+| | S: Blob Storage, Cloud Storage on cloud; Ceph RGW via Rook on-prem | 2 | 2 | 4 | 2 | 3 | 245 |
+| | N alone: Azure Blob Storage, Google Cloud Storage (not deployable alone; K1 is a definition, and it trails Rook with or without it) | 5 D | 2 | 1 | 2 | 4 | (290) |
+
+C11 and C12 have no split: C11 provisions cloud resources and has [nothing to manage on-prem](https://docs.crossplane.io/latest/packages/providers/) without a provider for the local infrastructure; C12 is the on-prem plane itself, and cloud clusters keep their provider's fleet tooling ([ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md)).
+
+Listed, not scored, because their cells would be definitions or UNVERIFIED:
+
+- **SUSE Observability** (C4): the research has its [collector guide](https://documentation.suse.com/cloudnative/suse-observability/latest/en/setup/otel/getting-started/README.html) only; its licence, support terms, storage, OTLP coverage and exit are not in the research.
+- **NGINX Gateway Fabric and Cilium** (C5): both [conformant](https://gateway-api.sigs.k8s.io/implementations/), and Microsoft names NGINX Gateway Fabric as a [self-managed alternative](https://learn.microsoft.com/azure/architecture/reference-architectures/containers/aks/baseline-aks); licence, governance and support are not in the research.
+- **EDB Postgres for Kubernetes** (C9): transparent data encryption ["*only* for operands that support it: EPAS and PG Extended, versions 15 and newer"](https://www.enterprisedb.com/docs/postgres_for_kubernetes/latest/tde/), and EDB is among the [CloudNativePG support vendors](https://cloudnative-pg.io/support/); licence, support terms, price and RKE2 support are UNVERIFIED. It is the only researched route to transparent data encryption in the CloudNativePG family.
+- **AlloyDB (managed)** (C9): no finding covers it; only [AlloyDB Omni](https://docs.cloud.google.com/alloydb/omni/docs/overview) is researched. [ADR 0005](/adr/0005-tenant-data-isolation-model.md) names it as a premium instance option.
+
+<details>
+<summary>Arithmetic of every total (weights 25, 30, 15, 15, 15)</summary>
+
+- C1 N: 25x5 + 30x4 + 15x2 + 15x5 + 15x4 = 125 + 120 + 30 + 75 + 60 = 410; A: 25x2 + 30x5 + 15x5 + 15x5 + 15x3 = 50 + 150 + 75 + 75 + 45 = 395; S: 25x2 + 30x4 + 15x5 + 15x5 + 15x3 = 50 + 120 + 75 + 75 + 45 = 365
+- C2 N: 25x5 + 30x4 + 15x1 + 15x5 + 15x4 = 125 + 120 + 15 + 75 + 60 = 395; A: 25x1 + 30x4 + 15x4 + 15x5 + 15x4 = 25 + 120 + 60 + 75 + 60 = 340; V and S: 25x1 + 30x4 + 15x5 + 15x5 + 15x4 = 25 + 120 + 75 + 75 + 60 = 355
+- C3 N: 25x4 + 30x3 + 15x1 + 15x4 + 15x4 = 100 + 90 + 15 + 60 + 60 = 325; A: 25x3 + 30x5 + 15x5 + 15x5 + 15x4 = 75 + 150 + 75 + 75 + 60 = 435; S: 25x3 + 30x3 + 15x5 + 15x4 + 15x4 = 75 + 90 + 75 + 60 + 60 = 360
+- C4 N: 25x5 + 30x4 + 15x1 + 15x4 + 15x4 = 125 + 120 + 15 + 60 + 60 = 380; A: 25x1 + 30x5 + 15x4 + 15x4 + 15x2 = 25 + 150 + 60 + 60 + 30 = 325; S: 25x1 + 30x4 + 15x4 + 15x4 + 15x2 = 25 + 120 + 60 + 60 + 30 = 295
+- C5 N: 25x4 + 30x3 + 15x1 + 15x4 + 15x4 = 100 + 90 + 15 + 60 + 60 = 325; A1: 25x3 + 30x5 + 15x5 + 15x5 + 15x3 = 75 + 150 + 75 + 75 + 45 = 420; A2: 25x3 + 30x5 + 15x4 + 15x5 + 15x3 = 75 + 150 + 60 + 75 + 45 = 405; S: 25x3 + 30x3 + 15x5 + 15x4 + 15x3 = 75 + 90 + 75 + 60 + 45 = 345
+- C6 N: 25x4 + 30x3 + 15x1 + 15x3 + 15x4 = 100 + 90 + 15 + 45 + 60 = 310; A: 25x3 + 30x5 + 15x5 + 15x3 + 15x2 = 75 + 150 + 75 + 45 + 30 = 375; S: 25x3 + 30x3 + 15x5 + 15x3 + 15x2 = 75 + 90 + 75 + 45 + 30 = 315
+- C7 N: 25x4 + 30x2 + 15x2 + 15x2 + 15x4 = 100 + 60 + 30 + 30 + 60 = 280; A2: 25x2 + 30x3 + 15x4 + 15x3 + 15x3 = 50 + 90 + 60 + 45 + 45 = 290; A1: 25x1 + 30x3 + 15x4 + 15x3 + 15x3 = 25 + 90 + 60 + 45 + 45 = 265; S: 25x2 + 30x2 + 15x4 + 15x2 + 15x3 = 50 + 60 + 60 + 30 + 45 = 245
+- C8 N: 25x4 + 30x3 + 15x1 + 15x3 + 15x4 = 100 + 90 + 15 + 45 + 60 = 310; A: 25x3 + 30x5 + 15x5 + 15x3 + 15x4 = 75 + 150 + 75 + 45 + 60 = 405; S: 25x3 + 30x3 + 15x5 + 15x3 + 15x4 = 75 + 90 + 75 + 45 + 60 = 345
+- C9 N: 25x5 + 30x2 + 15x1 + 15x4 + 15x4 = 125 + 60 + 15 + 60 + 60 = 320; A: 25x2 + 30x4 + 15x5 + 15x4 + 15x3 = 50 + 120 + 75 + 60 + 45 = 350; V: 25x2 + 30x3 + 15x2 + 15x4 + 15x4 = 50 + 90 + 30 + 60 + 60 = 290; S: 25x2 + 30x2 + 15x5 + 15x4 + 15x3 = 50 + 60 + 75 + 60 + 45 = 290
+- C10 N: 25x4 + 30x2 + 15x1 + 15x1 + 15x4 = 100 + 60 + 15 + 15 + 60 = 250; A: 25x3 + 30x4 + 15x4 + 15x3 + 15x3 = 75 + 120 + 60 + 45 + 45 = 345; S: 25x3 + 30x2 + 15x4 + 15x1 + 15x3 = 75 + 60 + 60 + 15 + 45 = 255
+- C11 N: 25x3 + 30x1 + 15x1 + 15x2 + 15x4 = 75 + 30 + 15 + 30 + 60 = 210; A: 25x1 + 30x3 + 15x4 + 15x3 + 15x2 = 25 + 90 + 60 + 45 + 30 = 250
+- C12 N: 25x4 + 30x2 + 15x2 + 15x2 + 15x3 = 100 + 60 + 30 + 30 + 45 = 265; A: 25x2 + 30x3 + 15x5 + 15x3 + 15x3 = 50 + 90 + 75 + 45 + 45 = 305
+- C13 N: 25x5 + 30x2 + 15x1 + 15x2 + 15x4 = 125 + 60 + 15 + 30 + 60 = 290; Rook: 25x2 + 30x4 + 15x4 + 15x4 + 15x3 = 50 + 120 + 60 + 60 + 45 = 335; RustFS: 25x1 + 30x4 + 15x4 + 15x4 + 15x3 = 25 + 120 + 60 + 60 + 45 = 310; SeaweedFS: 25x2 + 30x3 + 15x4 + 15x4 + 15x3 = 50 + 90 + 60 + 60 + 45 = 305; CloudServer and Silo: 25x1 + 30x3 + 15x4 + 15x4 + 15x3 = 25 + 90 + 60 + 60 + 45 = 280 each; Garage, Ozone and Versity Gateway: 25x1 + 30x3 + 15x4 + 15x3 + 15x3 = 25 + 90 + 60 + 45 + 45 = 265 each; S: 25x2 + 30x2 + 15x4 + 15x2 + 15x3 = 50 + 60 + 60 + 30 + 45 = 245
+
+</details>
+
+#### Eligibility tests and tie-band decisions
+
+Eligibility (evidence-only comparison: criteria with a `D` or `U` cell on either side dropped):
+
+- **C2, native alone against SUSE Private Registry** (the comparison of a platform without on-prem): dropping K1, native 30x4 + 15x1 + 15x5 + 15x4 = 270 against 30x4 + 15x5 + 15x5 + 15x4 = 330. Native's 40-point lead rests only on K1, so it is ineligible. With on-prem it is not deployable alone anyway, and in the split its K1 is replaced by the on-prem part's.
+- **C13, native alone against Ceph RGW via Rook**: dropping K1, native 165 against Rook 285; Rook leads with or without K1, so the test removes nobody. Native simply loses, and with on-prem it is not deployable alone anyway (K3 1). **Rook against PGSTY Silo**: dropping K4 (Silo's is a definition), Rook 275 against Silo 220; Rook leads by 55 either way.
+- **C10, provider SDKs**: four of five cells are definitions, so they are ineligible outright. Their split carries two of those cells (K2, K4): dropping both, Dapr and the split are both 180, so Dapr's 90-point lead over the split rests only on the split's definitions, and the split is ineligible too. Dapr is the only eligible candidate.
+- **C1, RKE2 on cloud VMs** against the split: dropping K2, both 245, so its 30-point lead rests only on a definition; it is also not researched. Ineligible.
+- **C7**: no cell of any candidate is `D` or `U`, so nobody is removed; native is an eligible candidate.
+- **C9, CloudNativePG against AlloyDB Omni**: dropping K5 (Omni's support entitlement is UNVERIFIED), CloudNativePG 305 against 230; it leads either way.
+- **C1 and C3, native alone**: their `U` cells (GKE's current conformance certificate in C1 K4; the launch stage of Managed OpenTelemetry for GKE in C3 K5) sit in candidates that are not deployable alone with on-prem; in the splits the same level comes from the on-prem part (RKE2's own statement that it is "fully conformant"; the Collector's Graduated status), which rests on a finding. No verdict depends on them.
+- Every other winner is ahead of its runner-up on the evidence-only comparison too (no `D` or `U` cell in either).
+
+Tie-band decisions (on-prem a target):
+
+- **C2**: SUSE Private Registry 355, the split 355, Harbor 340, all within 15. K2 is 4 and K1 is 1 for all three, so the topic that uses the capability decides: the delivery section's image supply-chain topic. In every case the on-prem registry is Harbor-based.
+- **C5**: Traefik 420, Envoy Gateway 405, a margin of 15, inside the band. K2 and K1 are equal, so the topic `01-multi-tenant/identity-routing`, which covers Gateway API, decides.
+- **C7**: OpenBao on PostgreSQL storage 290, native 280, a margin of 10. K2 decides: 3 against 2. The tie rule and the total agree.
+- Every other margin between a winner and its eligible runner-up is 25 or more (C13 25, C4 30, C11 40, C12 40, C6 60, C8 60, C9 60, C3 75); C1 and C10 have no eligible runner-up.
+
+Threshold: C7 (290) and C11 (250) are below 300. C7 is kept and flagged because External Secrets (C6) needs a store behind it; C11 is out of the common substrate.
+
+#### G1 status of the open candidates
+
+| Candidate | Licence in the research | Maintenance and support path | G1 |
+|---|---|---|---|
+| RKE2, Rancher | Apache-2.0 ([RKE2](https://github.com/rancher/rke2), [Rancher](https://github.com/rancher/rancher)) | [SUSE lifecycle](https://www.suse.com/lifecycle/) and subscription | passed |
+| Harbor (upstream) | not confirmed (UNVERIFIED) | [CNCF Graduated](https://www.cncf.io/projects/harbor/); no support source for upstream Harbor in the research | conditional |
+| OpenTelemetry SDKs and Collector | Google calls its build ["open-source"](https://docs.cloud.google.com/stackdriver/docs/instrumentation/google-built-otel); upstream licence UNVERIFIED | [Graduated](https://www.cncf.io/projects/opentelemetry/); [SUSE build](https://apps.rancher.io/applications/opentelemetry-collector) | conditional |
+| Self-run telemetry stack | Grafana, Loki, Tempo [AGPLv3](https://grafana.com/blog/grafana-loki-tempo-relicensing-to-agplv3/), which passes; Prometheus and kube-prometheus-stack UNVERIFIED | Prometheus [Graduated](https://www.cncf.io/projects/); Rancher installs the stack [separately](https://documentation.suse.com/cloudnative/rancher-manager/v2.15/en/observability/monitoring-and-dashboards/monitoring-and-dashboards.html) | conditional (Prometheus parts only) |
+| Traefik | [MIT](https://github.com/traefik/traefik) | [RKE2 bundles it](https://docs.rke2.io/networking/networking_services) | passed |
+| Envoy Gateway | not in the research | Envoy Graduated, Envoy Gateway [not listed separately](https://www.cncf.io/projects/) | conditional |
+| External Secrets Operator | [Apache-2.0](https://github.com/external-secrets/external-secrets) | releases [resumed](https://github.com/external-secrets/external-secrets/issues/5084); [SUSE build](https://apps.rancher.io/applications/external-secrets-operator) | passed |
+| OpenBao | [MPL-2.0](https://github.com/openbao/openbao) | a Sandbox project of the Linux Foundation's [OpenSSF](https://openbao.org/); v2.7.2 [on 2026-10-26](https://openbao.org/community/release-notes/); support ["A best effort"](https://openbao.org/community/policies/support/), no stated window; commercial support UNVERIFIED | passed |
+| cert-manager | not confirmed (UNVERIFIED) | [Graduated](https://www.cncf.io/projects/cert-manager/); [SUSE chart](https://documentation.suse.com/cloudnative/rancher-manager/v2.15/en/installation-and-upgrade/install-rancher.html); [Microsoft Arc build](https://learn.microsoft.com/azure/azure-arc/kubernetes/cert-manager-overview) | conditional |
+| CloudNativePG | [Apache-2.0](https://github.com/cloudnative-pg/cloudnative-pg) | [15 support vendors](https://cloudnative-pg.io/support/); [SUSE Ready](https://www.enterprisedb.com/docs/supported-open-source/cloud_native_pg/rancher/) | passed |
+| Dapr | [Apache-2.0](https://github.com/dapr/dapr) | [Graduated](https://www.cncf.io/projects/dapr/); [Microsoft extension](https://learn.microsoft.com/azure/aks/dapr-overview) | passed |
+| Crossplane, `crossplane-contrib` providers | [Apache-2.0](https://github.com/crossplane/crossplane) | [Graduated](https://www.cncf.io/projects/crossplane/); [community support](https://docs.upbound.io/providers/policies/) for contrib providers | passed |
+| HashiCorp Vault | [BSL 1.1](https://www.hashicorp.com/en/blog/hashicorp-adopts-business-source-license), "a source-available license" | | fails |
+| MinIO community edition (the original) | AGPLv3, source only | [archived, "NO LONGER MAINTAINED"](https://github.com/minio/minio) | fails; also excluded by the decider |
+| ingress-nginx | not fetched | best-effort maintenance [ended in March 2026](https://kubernetes.github.io/ingress-nginx/); [removed from RKE2 1.37](https://docs.rke2.io/networking/networking_services) | fails |
+| Rook with Ceph RGW | Rook [Apache-2.0](https://github.com/rook/rook); Ceph mostly [LGPL 2.1 or 3.0](https://github.com/ceph/ceph) | Rook [Graduated](https://github.com/rook/rook); Ceph [releases with end-of-life dates](https://docs.ceph.com/en/latest/releases/) | passed |
+| SeaweedFS | [Apache-2.0](https://github.com/seaweedfs/seaweedfs) | "an independent Apache-licensed open source project" funded by backers, [4.54 in November 2026](https://github.com/seaweedfs/seaweedfs/releases); a vendor sells a separate Enterprise Edition, a commercial product, and no support for the Apache edition is in the research | passed with a flag: support path missing |
+| Garage | [AGPLv3](https://github.com/deuxfleurs-org/garage), which passes | Deuxfleurs, [2.5.0 on 2026-10-24](https://docs.rs/crate/garage/latest); no foundation or vendor in the research | passed with a flag: support path missing |
+| Apache Ozone | [Apache-2.0](https://github.com/apache/ozone) | an Apache Software Foundation project, [2.2.2 on 2026-10-29](https://ozone.apache.org/download/) | passed |
+| Zenko CloudServer | [Apache-2.0](https://github.com/scality/cloudserver) | maintained by Scality, [releases in November 2026](https://github.com/scality/cloudserver/releases); its user management "is proprietary"; the vendor's only published image, [`zenko/cloudserver`](https://hub.docker.com/r/zenko/cloudserver/tags), is amd64 only and about four years old, and no support offer is in the research | passed with a flag: support path missing |
+| RustFS | [Apache-2.0](https://github.com/rustfs/rustfs) | "a community-driven project"; "RustFS is a trademark of RustFS, Inc."; [1.0.6 in November 2026](https://github.com/rustfs/rustfs/releases); no vendor build or support offer is in the research | passed with a flag: support path missing |
+| Versity Gateway | [Apache-2.0](https://github.com/versity/versitygw) | published by Versity Software, with the `versity/versitygw` image and release assets of [v1.11.0 in November 2026](https://github.com/versity/versitygw/releases); a support offer is not in the research | passed (support path: the vendor's current build) |
+| PGSTY Silo, a MinIO fork | [AGPL-3.0-or-later, "derived from minio/minio"](https://github.com/pgsty/minio), which passes | ["independent, community-maintained fork"](https://github.com/pgsty/minio), a release every one to two months | passed with a flag: support path missing |
+
+The decider's exclusion of MinIO covers the original MinIO only, not its forks, so PGSTY Silo is an ordinary candidate; it does not win (280, 55 behind Rook). Five object stores are flagged: RustFS, SeaweedFS, Zenko CloudServer, Garage and Silo. None of them wins a row, and a regulated tenant may use any of them only once a support path is found. The flag does not touch the local test bed, which uses RustFS to exercise S3 clients and serves no tenant (inference from the gate's wording, which concerns regulated tenants in production).
+
+#### Scoring basis, cell by cell
+
+"Lower" means the lower of the Azure and Google levels. Each block gives score, basis and source.
+
+<details>
+<summary>C1 Kubernetes cluster and C2 OCI registry</summary>
+
+- **C1 N (AKS, GKE).** K1 5 F: API-server SLA [99.95% with zones](https://learn.microsoft.com/azure/aks/free-standard-pricing-tiers#uptime-sla-terms-and-conditions); GKE is ["a managed implementation"](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kubernetes-engine-overview) of Kubernetes. K2 4 F: the API is [conformant](https://learn.microsoft.com/azure/aks/what-is-aks); exit cost sits in add-ons Microsoft [does not support elsewhere](https://learn.microsoft.com/azure/aks/support-policies) and in [workload identity bindings](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity), both kept in the overlay. K3 2 F: the providers' own on-prem Kubernetes runs only on their own stacks ([AKS on Azure Local](https://learn.microsoft.com/azure/architecture/example-scenario/hybrid/aks-baseline), [Google Distributed Cloud](https://docs.cloud.google.com/kubernetes-engine/distributed-cloud/bare-metal/docs/concepts/about-bare-metal)). K4 5 U: AKS is CNCF-certified; GKE was among the certified offerings [at the programme's launch](https://www.cncf.io/announcements/2017/11/13/cloud-native-computing-foundation-launches-certified-kubernetes-program-32-conformant-distributions-platforms/), but its current certificate is UNVERIFIED, so the lower level rests on it; no verdict depends on it. K5 4 F: AKS [force-upgrades unsupported versions from 2027-06-01](https://learn.microsoft.com/azure/aks/long-term-support), ignoring maintenance windows and Pod Disruption Budgets, and AKS add-ons [have been retired](https://learn.microsoft.com/azure/aks/long-term-support#add-on-and-feature-lifecycle-considerations); GKE gives [at least 14 months per minor](https://docs.cloud.google.com/kubernetes-engine/versioning).
+- **C1 on-prem part (RKE2).** K1 2 F: control plane and etcd run by the team, under a SUSE subscription. K2 4 I: conformant API; RKE2-only node configuration ([`registries.yaml`](https://docs.rke2.io/install/private_registry), the [audit policy and CIS profile](https://docs.rke2.io/security/hardening_guide)) stays outside the workload manifests. K3 5 F, K4 5 F ([RKE2](https://docs.rke2.io/)). K5 3 F: Apache-2.0, SUSE-led with no CNCF level of its own; minors reach end of life [about 17 to 18 months after GA](https://www.suse.com/lifecycle/) (1.34 to 1.37). K4 rests on RKE2's own statement that it is "fully conformant"; its entry in the CNCF conformance repository is UNVERIFIED. The split takes K1 2 and K5 3 from this part.
+- **C1 A (RKE2 on cloud VMs), ineligible.** No research lane covers running or supporting RKE2 on Azure or Google VMs; Rancher's [support matrix](https://www.suse.com/suse-rancher/support-matrix/all-supported-versions/rancher-v2-15-3/) does not name cloud VMs. K2 5 is a definition.
+- **C2 N (ACR, Artifact Registry), ineligible.** K1 5 D: no finding states how ACR or Artifact Registry are operated. K2 4 F: artefacts 5, OCI on [both](https://docs.cloud.google.com/artifact-registry/docs/supported-formats); state 4, images move by [Harbor replication](https://goharbor.io/docs/main/administration/configuring-replication/create-replication-endpoints/), which takes both as endpoints. K3 1: Azure's [connected registry](https://learn.microsoft.com/azure/container-registry/intro-connected-registry) is Premium-only and does not state RKE2; no Google on-prem registry is in the research. K4 5 F. K5 4 F: `az acr helm` [was retired](https://learn.microsoft.com/azure/container-registry/container-registry-helm-repos).
+- **C2 A (Harbor, upstream).** K1 1 A: a stateful registry the team runs; no operator or subscription in the research. K2 4 F: replication. K3 4 A: installable on any conformant cluster; the only supported build in the research is SUSE Private Registry. K4 5 F. K5 4 F: [Graduated](https://www.cncf.io/projects/harbor/); no support source for upstream Harbor.
+- **C2 V (SUSE Private Registry).** K1 1 A: a SUSE product ["based on the Harbor project"](https://documentation.suse.com/cloudnative/suse-private-registry/html/private-registry/pr-introduction.html) that the team runs. K2 4 F: image replication between instances and to other registries. K3 5 F: deploys on SUSE Rancher Prime: RKE2. K4 5 F. K5 4 A: support terms not confirmed. On-prem nodes also carry RKE2 registry mirrors with the [default endpoint disabled](https://docs.rke2.io/install/private_registry), so they pull only from the platform registry.
+
+</details>
+
+<details>
+<summary>C3 Telemetry collection and C4 Telemetry backend</summary>
+
+- **C3 N (Azure Monitor distro and agent; Managed OpenTelemetry for GKE).** K1 4 F: GKE [runs the collector](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/managed-otel-gke) for the customer; Microsoft supports its [distro and agent](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-options); lower. K2 3 F: the supported distro is a library in application code for .NET, Node.js and Python only; the agent listens on [non-canonical ports 4319 and 4320](https://learn.microsoft.com/azure/azure-monitor/containers/collect-use-observability-data); the GKE page states no export outside Google. K3 1 A. K4 4 F: OTLP with those deviations. K5 4 U: launch stages not stated (UNVERIFIED), scored as support terms not confirmed.
+- **C3 A (OpenTelemetry SDKs and Collector).** K1 3 F: stateless; support only ["exclusively through community channels"](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion) on Azure, best effort for Google's build. K2 5 I: changing backend is an exporter change; Google's build [exports to non-Google backends](https://docs.cloud.google.com/stackdriver/docs/instrumentation/google-built-otel). K3 5 F: [SUSE build](https://apps.rancher.io/applications/opentelemetry-collector). K4 5 F: OTLP is [stable for traces, metrics and logs](https://opentelemetry.io/docs/specs/status/). K5 4 F: [Graduated](https://www.cncf.io/projects/opentelemetry/); Collector components have [mixed stability](https://opentelemetry.io/status/).
+- **C4 N (provider backends).** K1 5 F: Azure Monitor [managed service for Prometheus](https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-migrate), 18 months of retention; Google's is [fully managed](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus). K2 4 F: monitors in the open-source format; from Grafana 13 Azure needs its own plugin; history kept at the source (`P`, the same for every candidate). K3 1: Google's collectors ["can run everywhere, including other clouds and on-prem deployments"](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus) (level 2); Azure Monitor takes OTLP from the open-source Collector and [acts as a Prometheus remote-write target](https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-migrate), but no finding says where the sender may run, so Azure's level is 1 (`A`); lower. With K3 1 the native backends cannot run alone with on-prem as a target (P3, split), unlike the secret stores of C7. K4 4 F: OTLP in, PromQL out; logs and traces queried in the providers' own tools. K5 4 F.
+- **C4 A (self-run stack).** K1 1 A: stateful storage the team runs, no operator or subscription in the research. K2 5 I: the same stack everywhere, OTLP in and PromQL out. K3 4 A: from Rancher 2.15 kube-prometheus-stack is [installed separately](https://documentation.suse.com/cloudnative/rancher-manager/v2.15/en/observability/monitoring-and-dashboards/monitoring-and-dashboards.html). K4 4 I: no standard query interface for logs and traces in the research, as for native. K5 2 F: Grafana, Loki and Tempo [moved from Apache 2.0 to AGPLv3](https://grafana.com/blog/grafana-loki-tempo-relicensing-to-agplv3/), a licence event; the legacy Rancher monitoring chart gets no updates.
+
+</details>
+
+<details>
+<summary>C5 Gateway API and C6 Secret delivery</summary>
+
+- **C5 N (AKS application routing or Application Gateway for Containers; GKE Gateway).** K1 4 F: the AKS baseline uses the [application routing add-on](https://learn.microsoft.com/azure/aks/app-routing-gateway-api); lower. K2 3 F: the [certificate-map annotation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/secure-gateway) excludes standard TLS references; GKE-only [GatewayClasses and policy resources](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api); Azure-specific resources under [`alb.networking.azure.io`](https://learn.microsoft.com/azure/application-gateway/for-containers/how-to-end-to-end-tls-gateway-api). K3 1 A. K4 4 F: Gateway API, but Application Gateway for Containers allows [only ports 80 and 443](https://learn.microsoft.com/azure/application-gateway/for-containers/overview) and GRPCRoute and TCPRoute are [absent from GKE's capability page](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities). K5 4 F: AGIC customers are told to ["Begin transitioning"](https://learn.microsoft.com/azure/aks/long-term-support#add-on-and-feature-lifecycle-considerations).
+- **C5 A1 (Traefik).** K1 3 F: stateless; a [self-managed alternative](https://learn.microsoft.com/azure/architecture/reference-architectures/containers/aks/baseline-aks) that means "owning manifests, ... version lifecycle"; AKS marks `traefik` ["Customer ⚠️ Unsupported"](https://learn.microsoft.com/azure/aks/support-policies). K2 5 I: the [Standard channel](https://gateway-api.sigs.k8s.io/docs/) resources are implemented by every conformant implementation, so only the GatewayClass changes (routes port only within the Standard channel and the core features). K3 5 F: the RKE2 default from 1.36, and ["In RKE2, to leverage Gateway API you must use Traefik"](https://docs.rke2.io/networking/networking_services). K4 5 F: [conformant](https://gateway-api.sigs.k8s.io/implementations/). K5 3 I: MIT, no CNCF level or foundation in the research.
+- **C5 A2 (Envoy Gateway).** As Traefik, except K3 4 I: installable on any conformant cluster, but RKE2's documentation names only Traefik; K5 3 F: Envoy is Graduated, Envoy Gateway [not listed separately](https://www.cncf.io/projects/).
+- **C6 N (Key Vault CSI add-on; Secret Manager add-on and sync).** K1 4 F: supported add-ons ([Azure](https://learn.microsoft.com/azure/aks/csi-secrets-store-driver), [Google](https://docs.cloud.google.com/secret-manager/docs/secret-manager-managed-csi-component)). K2 3 F: `SecretProviderClass` parameters are provider-specific; the GKE add-on ["doesn't support the Sync as Kubernetes Secret feature"](https://docs.cloud.google.com/secret-manager/docs/secret-manager-managed-csi-component), and the separate [sync needs GKE 1.33](https://docs.cloud.google.com/secret-manager/docs/sync-k8-secrets). K3 1: the Arc Secret Store extension [does not list RKE2](https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release); on its own on-prem stack Google documents [External Secrets](https://docs.cloud.google.com/distributed-cloud/connected/latest/docs/external-secrets), not its add-on. K4 3 F. K5 4: a retirement elsewhere in the family (the Arc Key Vault Secrets Provider extension, 2027-10-09).
+- **C6 A (External Secrets Operator).** K1 3 F: stateless; Microsoft's guidance [names it](https://learn.microsoft.com/azure/aks/stateful-workloads-overview). K2 5 F: the `ExternalSecret` objects stay; only the store definition and its identity change ([Azure](https://external-secrets.io/latest/provider/azure-key-vault/), [Google](https://docs.cloud.google.com/distributed-cloud/connected/latest/docs/external-secrets)). This holds on one condition, an obligation of the verdict: `ExternalSecret` objects use only what every store's provider offers (find by name on KV v2 paths), because each `SecretStore` [maps to exactly one provider](https://external-secrets.io/latest/api/secretstore/) and the OpenBao provider lacks several features the stable providers have. K3 5 F: [SUSE build](https://apps.rancher.io/applications/external-secrets-operator). K4 3 I: the project's own resources; workloads read standard Kubernetes Secrets. K5 2 F: [CNCF Sandbox](https://www.cncf.io/projects/external-secrets/); releases [paused from July to September 2025](https://github.com/external-secrets/external-secrets/issues/5084) for lack of maintainers; [only the latest minor is supported](https://external-secrets.io/latest/introduction/stability-support/).
+- **Two paths from External Secrets to OpenBao.** The dedicated `openBao` provider is ["alpha"](https://external-secrets.io/latest/introduction/stability-support/), maintained by one individual, read-only with [gaps listed in an open issue](https://github.com/external-secrets/external-secrets/issues/6446), and on `main` supports [AppRole, Kubernetes, Token and UserPass](https://github.com/external-secrets/external-secrets/blob/main/apis/externalsecrets/v1/secretstore_openbao_types.go) authentication only; whether it ships in the released 2.15.0 is UNVERIFIED. The stable `vault` provider is how External Secrets' own [OpenBao page](https://external-secrets.io/latest/provider/openbao/) integrates OpenBao, but "The integration was tested with External Secrets Operator v0.16.1 and OpenBao v2.2.0", against ESO 2.15 and OpenBao 2.7 today, and it supports the [KV engine only](https://external-secrets.io/latest/provider/hashicorp-vault/). The verdict uses the stable `vault` provider, conditional on a test-bed check of the current versions.
+
+</details>
+
+<details>
+<summary>C7 Secret store</summary>
+
+- **C7 N (Key Vault, Secret Manager).** K1 4 F: Key Vault is zone-redundant by default and ["You don't need to take any action during a zone failure"](https://learn.microsoft.com/azure/reliability/reliability-key-vault#resilience-to-availability-zone-failures), but regional failover is [best effort and can take "several hours ... or longer"](https://learn.microsoft.com/azure/reliability/reliability-key-vault#resilience-to-region-wide-failures); Google runs replication and chooses the regions under [automatic replication](https://docs.cloud.google.com/secret-manager/docs/overview), but its documentation describes no backup, disaster recovery or regional-outage behaviour, and deleting a secret deletes all its versions [immediately](https://docs.cloud.google.com/secret-manager/docs/delay-destruction-of-secret-versions); a managed service with a notable gap, so lower 4. Both SLA percentages are UNVERIFIED and no score uses them. K2 2 F: artefacts 5 (only the `SecretStore` changes); state 2: values leave only by re-creation, read back in plaintext one version at a time ([Azure](https://learn.microsoft.com/cli/azure/keyvault/secret?view=azure-cli-latest), [Google](https://docs.cloud.google.com/secret-manager/docs/access-secret-version)); Key Vault backups ["can't be decrypted outside of Azure"](https://learn.microsoft.com/azure/key-vault/general/backup#limitations); keys [cannot be exported](https://learn.microsoft.com/azure/key-vault/general/migrate-key-workloads) at all. K3 2 F: a cloud service read from on-prem through External Secrets. K4 2 F. K5 4 F.
+- **C7 A1 (OpenBao on Raft).** K1 1 F: the team runs storage, unseal, ordered upgrades and snapshots: every server ["starts in a sealed state"](https://openbao.org/docs/concepts/seal/), the [Helm chart](https://openbao.org/docs/platform/k8s/helm/run/) upgrades standbys first, there are no ["true zero-downtime upgrades"](https://openbao.org/docs/guides/upgrade/ha/), and no commercial support is named. K2 3 F: data moves in OpenBao's own format by [Raft snapshot](https://openbao.org/docs/commands/operator/raft/) or the offline [`bao operator migrate`](https://openbao.org/docs/commands/operator/migrate/), but cross-cluster replication is a non-goal a maintainer [called unlikely](https://github.com/openbao/openbao/issues/1462); restoring a snapshot into another cluster is UNVERIFIED. K3 4 F. K4 3 F. K5 3 F: a foundation project outside the CNCF ([OpenSSF Sandbox](https://openbao.org/)); the alpha integration is no longer one the verdict depends on, and the [v2.7.0 repackaging](https://openbao.org/community/release-notes/2-7-0/) is read as not a distribution event, because the on-prem auto-unseal options [Transit](https://openbao.org/docs/configuration/seal/transit/) and [KMIP](https://openbao.org/docs/configuration/seal/kmip/) are built in. The decider took this reading on 2026-11-20; under the other reading K5 is 2.
+- **C7 A2 (OpenBao on its PostgreSQL storage backend).** OpenBao's documentation says ["we recommend PostgreSQL as an easier storage backend to safely operate than Raft"](https://openbao.org/docs/configuration/storage/); the backend is ["considered production ready"](https://openbao.org/docs/configuration/storage/postgresql/) with high availability since v2.7.0. K1 2 I: its storage is recovered by an operator named in a finding, [CloudNativePG](https://cloudnative-pg.io/docs/1.29/); the servers still need unsealing and ordered upgrades. K2 3 I: the database can move by [replica-cluster switchover](https://cloudnative-pg.io/docs/1.29/replica_cluster), but whether an OpenBao server on the target opens it with the same seal is not documented. K3 4 F. K4 3 F. K5 3 F, as A1. Not counted by the score (inference): the secret store then depends on the PostgreSQL stack of C9, and the CloudNativePG cluster that holds OpenBao cannot take its own credentials from OpenBao.
+- **C7 S.** Native on cloud, A2 on-prem: K3 4 from A2; K1 min(4, 2) = 2, K2 min(2, 3) = 2, K4 min(2, 3) = 2, K5 min(4, 3) = 3.
+- **Workload authentication on-prem.** OpenBao's [Kubernetes auth](https://openbao.org/docs/auth/kubernetes/) validates service-account tokens through the TokenReview API, and its [JWT auth](https://openbao.org/docs/auth/jwt/oidc-providers/kubernetes/) validates them through OIDC discovery or public keys, but accepts revoked tokens until they expire.
+
+</details>
+
+<details>
+<summary>C8 Certificates and C9 PostgreSQL</summary>
+
+- **C8 N (Key Vault certificates through CSI; Certificate Manager certificate maps).** K1 4 F: a [supported add-on](https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls) path; certificate maps through a GKE annotation. K2 3 F: the annotation excludes standard TLS references; the Azure path ties Key Vault, the CSI driver and the add-on to the Gateway listeners; certificates are re-issued on the target. K3 1. K4 3 F. K5 4 F.
+- **C8 A (cert-manager).** K1 3 F: stateless; documented by Google with the [CA Service issuer](https://docs.cloud.google.com/service-mesh/v1.20/docs/automate-tls) and by Microsoft with [Application Gateway for Containers](https://learn.microsoft.com/azure/application-gateway/for-containers/how-to-cert-manager-lets-encrypt-gateway-api). K2 5 F: [issuers are swapped](https://cert-manager.io/docs/configuration/issuers/) (ACME, CA, Vault, google-cas-issuer); state is derived. K3 5 F: SUSE chart with a FIPS variant; Microsoft's [Arc build](https://learn.microsoft.com/azure/azure-arc/kubernetes/cert-manager-overview) validated on RKE2. K4 3 I: the project's own resources; ACME and X.509 towards the CA. K5 4 F: [Graduated](https://www.cncf.io/projects/cert-manager/); each release is [supported only until the second subsequent one](https://cert-manager.io/docs/releases/).
+- **C9 N (flexible server, Cloud SQL).** K1 5 F: [99.99% SLA](https://learn.microsoft.com/azure/reliability/reliability-database-postgresql) with zone-redundant HA, failover [in 60 to 120 seconds "with zero data loss"](https://learn.microsoft.com/azure/postgresql/high-availability/concepts-high-availability), point-in-time restore, pgaudit and customer-managed keys; ["reduced operational overhead"](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/database-options) on Google. K2 2 F: a [restricted extension set](https://docs.cloud.google.com/sql/docs/postgres/extensions) and [no superuser](https://docs.cloud.google.com/sql/docs/postgres/users); backups [cannot leave the service](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), so exit is logical replication or `pg_dump`. K3 1 F: Arc-enabled PostgreSQL [retired in July 2025](https://learn.microsoft.com/azure/azure-arc/data/what-is-azure-arc-enabled-postgresql). K4 4 I: standard tools work against both. K5 4 F: standard support [to 2030 for PostgreSQL 18](https://learn.microsoft.com/azure/postgresql/configure-maintain/concepts-version-policy); a retirement in the same family.
+- **C9 A (CloudNativePG).** K1 2 F: the operator [automates failover, switchover, replica re-creation and backup](https://cloudnative-pg.io/docs/1.29/), but the team owns HA, DR and upgrades and the database is [outside AKS SLAs and support](https://learn.microsoft.com/azure/aks/postgresql-ha-overview). K2 4 F: the same operator and manifests everywhere, the backup store and its identity in an overlay; a replica cluster in another provider is [switched over with a demotion and promotion token](https://cloudnative-pg.io/docs/1.29/replica_cluster), without a rebuild. K3 5 F: [SUSE Ready from 1.28](https://www.enterprisedb.com/docs/supported-open-source/cloud_native_pg/rancher/). K4 4 I: ["vanilla PostgreSQL"](https://github.com/cloudnative-pg/cloudnative-pg). K5 3 F: [CNCF Incubating](https://www.cncf.io/projects/cloudnativepg/); [two minors supported and only vanilla Kubernetes tested](https://cloudnative-pg.io/docs/1.29/supported_releases); TDE only in EDB's commercial operands; [15 support vendors](https://cloudnative-pg.io/support/).
+- **C9 V (AlloyDB Omni).** K1 2 F: an operator for ["most CNCF-compliant Kubernetes environments"](https://docs.cloud.google.com/alloydb/omni/docs/overview), with a [licence subscription for production](https://docs.cloud.google.com/alloydb/omni/containers/current/docs/run-alloydb-omni-production). K2 3 I: the same software on both sides, no move tool in the research. K3 2 F: runs in environments you manage, RKE2 not listed. K4 4 F: "100% PostgreSQL-compatible". K5 4 U: the support entitlement is UNVERIFIED. The licence is per production vCPU; cost is not one of the five criteria.
+
+</details>
+
+<details>
+<summary>C10 Dapr, C11 Crossplane and C12 On-prem management</summary>
+
+- **C10 N (provider SDKs), ineligible.** No research lane covers provider SDKs; four cells are definitions.
+- **C10 A (Dapr on Stable components).** K1 3 F: a [sidecar on every pod](https://docs.dapr.io/overview/) that uses it; on AKS the extension covers [extension operations while runtime bugs and CVEs go to the open-source project](https://learn.microsoft.com/azure/aks/dapr-overview). K2 4 I: ["All of the components are interchangeable"](https://docs.dapr.io/concepts/components-concept/) among Stable components with the same features; component definitions per provider sit in the overlay (inference); GCP Firestore has [no transactions, ETag or TTL](https://docs.dapr.io/reference/components-reference/supported-state-stores/). K3 4 A. K4 3 F: Dapr's own HTTP and gRPC API. K5 3 F: [Graduated](https://www.cncf.io/projects/dapr/); the AKS extension supports [only the current and previous versions](https://learn.microsoft.com/azure/aks/dapr); no support source for the runtime in the research.
+- **C11 N (Azure Service Operator, Config Connector).** K1 3 F: ASO lists only [GitHub issues and Slack](https://azure.github.io/azure-service-operator/) as support; the Config Connector add-on [lags "by up to 12 months or more"](https://docs.cloud.google.com/config-connector/docs/concepts/installation-types). K2 1 F: each covers only its own provider's resources ([Config Connector](https://docs.cloud.google.com/config-connector/docs/overview)). K3 1. K4 2 F. K5 4 A.
+- **C11 A (Crossplane with `crossplane-contrib` providers).** K1 1 A: a [control-plane framework](https://docs.crossplane.io/latest/whats-crossplane/) the team runs; the scored providers have [community support only](https://docs.upbound.io/providers/policies/); Upbound's official providers ["run exclusively on UXP"](https://www.upbound.io/blog/uxp-2-0-and-crossplane). K2 3 I: managed resources differ per provider ([Azure](https://github.com/crossplane-contrib/provider-upjet-azure), [Google](https://github.com/crossplane-contrib/provider-upjet-gcp)), so portability exists only in the Compositions the platform writes. K3 4 A. K4 3 F. K5 2 F: Graduated, but a distribution event happened: a 12-month free pull window and paid backports, and free builds are unsigned and have no SBOM.
+- **C12 N (Azure Arc, GKE attached clusters).** K1 4 F: Policy and cert-manager extensions [validated on RKE2](https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release). K2 2 I: leaving means re-registering the clusters and replacing extensions configured through provider APIs; the Flux extension [needs Azure reachable within 48 hours](https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2). K3 2 F: Arc's validation [lists RKE2](https://learn.microsoft.com/azure/azure-arc/kubernetes/validation-program) (level 3); Google ["does not verify every distribution"](https://docs.cloud.google.com/kubernetes-engine/multi-cloud/docs/attached/generic/how-to/attach-cluster) and does not name RKE2 (level 2); lower. K4 2 F. K5 3 F: Fleet Manager's Arc integration [is in preview](https://learn.microsoft.com/azure/kubernetes-fleet/concepts-fleet-arc-integration); Policy Controller is [deprecated](https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller).
+- **C12 A (Rancher Prime).** K1 2 F: a management plane the team runs, supported by SUSE under subscription. K2 3 I: RBAC and quotas are set at [Rancher project level](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/manage-clusters/projects-and-namespaces) and inherited by the namespaces, so designs that rely on Projects are rebuilt on exit; a registered cluster [is not destroyed](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/kubernetes-clusters-in-rancher-setup/register-existing-clusters) when it is removed. K3 5 F: [support matrix](https://www.suse.com/suse-rancher/support-matrix/all-supported-versions/rancher-v2-15-3/). K4 3 F. K5 3 F: SUSE-led, no CNCF level of its own; an [18-month lifecycle](https://www.suse.com/lifecycle/).
+
+</details>
+
+<details>
+<summary>C13 Object storage behind the S3 API</summary>
+
+The row's own data are the objects; what workloads talk to is the S3 API (P1). Tenant and quota provisioning differs per product and maps to no cloud IAM; it is platform configuration, the same on every target for an open candidate.
+
+- **C13 N (Blob Storage, Cloud Storage), not deployable alone with on-prem; loses with or without its K1.** K1 5 D: no finding states how either is operated. K2 2 F: Google's artefacts are 4 (an S3 workload [changes its endpoint and uses HMAC keys](https://docs.cloud.google.com/storage/docs/aws-simple-migration); [multipart is compatible](https://docs.cloud.google.com/storage/docs/multipart-uploads)); Azure's are 2 U (no S3 API on Blob Storage was found); state 2: objects leave by copy into a different product ([Storage Transfer Service](https://docs.cloud.google.com/storage-transfer/docs/s3-compatible), [AzCopy](https://learn.microsoft.com/azure/storage/common/storage-use-azcopy-s3), [Storage Mover in preview](https://learn.microsoft.com/azure/storage-mover/on-premises-s3-compatible-migration)), which sets the level, so the `U` cell decides nothing. K3 1 A. K4 2 F. K5 4 A.
+- **C13 A1 (Ceph RGW via Rook).** K1 2 F: an operator that creates [buckets from ObjectBucketClaims](https://rook.io/docs/rook/latest/Storage-Configuration/Object-Storage-RGW/object-storage/) and [RGW users](https://rook.io/docs/rook/latest/CRDs/Object-Storage/ceph-object-store-user-crd/). K2 4 F: the same Rook objects everywhere, with the [raw devices or block-mode volumes](https://rook.io/docs/rook/latest/Getting-Started/Prerequisites/prerequisites/) Ceph needs kept per target in the overlay; [multi-site replication](https://docs.ceph.com/en/latest/radosgw/multisite/) between zones, each with its own Ceph cluster. K3 4 F: Kubernetes v1.32 to v1.37, no supported RKE2 build in the research. K4 4 F: the [broadest S3 coverage](https://docs.ceph.com/en/latest/radosgw/s3/) of the candidates, with [object lock](https://docs.ceph.com/en/latest/radosgw/s3/bucketops/) and bucket policies that are ["a subset of the Amazon S3 policy language"](https://docs.ceph.com/en/latest/radosgw/bucketpolicy/). K5 3 F: Rook is Graduated, Ceph has no CNCF level of its own; no support source in the research. Encryption at rest: [SSE-S3 is implemented with Vault only, SSE-KMS with Barbican, Vault or KMIP](https://docs.ceph.com/en/latest/radosgw/encryption/); Vault fails G1, and RGW against OpenBao is not in the research, so the verdict sets encryption through SSE-KMS by KMIP, or through SSE-C.
+- **C13 A6 (RustFS).** K1 1 F: a [Helm chart](https://docs.rustfs.com/installation/cloud-native/helm-chart) with standalone and distributed modes; an operator is UNVERIFIED. K2 4 F: [bucket replication](https://docs.rustfs.com/administration/data/bucket/replication) to a reachable S3-compatible target. K3 4 F. K4 4 F: versioning, object lock, encryption, replication and IAM policies [listed as available](https://github.com/rustfs/rustfs). K5 3 F: 1.0.x [only since October 2026](https://github.com/rustfs/rustfs/releases); quotas ["degrade to allow"](https://docs.rustfs.com/administration/data/bucket/quota) when their configuration cannot be read.
+- **C13 A2 (SeaweedFS).** K1 2 F: an [operator](https://github.com/seaweedfs/seaweedfs-operator) with no maturity label and no release. K2 3 I: [bucket replication is unsupported](https://github.com/seaweedfs/seaweedfs/wiki/Amazon-S3-API); `weed filer.backup` [copies to other products](https://github.com/seaweedfs/seaweedfs/wiki/Async-Backup). K3 4 F. K4 4 F. K5 3 F: recovery features only in the [Enterprise Edition](https://github.com/seaweedfs/seaweedfs).
+- **C13 A5 (Zenko CloudServer).** K1 1 F: on Kubernetes only as the [full Zenko stack](https://github.com/scality/Zenko) with MongoDB and Redis. K2 3 I. K3 4 I. K4 4 U: the only API table is [for Zenko 1.2.1](https://zenko.readthedocs.io/en/latest/reference/introduction/supported_apis.html). K5 3 F: the [Docker Hub image](https://hub.docker.com/r/zenko/cloudserver/tags) is amd64 only and about four years old.
+- **C13 A8 (PGSTY Silo).** K1 1 A. K2 3 I. K3 4 I: a [multi-arch image](https://github.com/pgsty/minio). K4 4 D: an S3 server by what it is; its S3 coverage is not in the research. K5 3 F: an independent community fork, no CNCF level. With replication counted it would total 310, still 25 behind Rook.
+- **C13 A3 (Garage).** K1 1 F: no operator, an [in-repository Helm chart](https://garagehq.deuxfleurs.fr/documentation/cookbook/kubernetes/). K2 3 F: data leaves only through [ordinary S3 clients](https://garagehq.deuxfleurs.fr/documentation/connect/cli/). K3 4 F. K4 3 F: [no versioning, object lock or bucket policies](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/), and [no encryption at rest of its own](https://garagehq.deuxfleurs.fr/documentation/cookbook/encryption/). K5 3 F.
+- **C13 A4 (Apache Ozone).** K1 1 F: several services through a [Helm chart](https://ozone.apache.org/docs/quick-start/installation/kubernetes); [multi-tenancy needs Ranger and Kerberos](https://ozone.apache.org/docs/administrator-guide/operations/s3-multi-tenancy/overview). K2 3 I. K3 4 F. K4 3 F: [no versioning, object lock or server-side encryption](https://ozone.apache.org/docs/user-guide/client-interfaces/s3/s3-api). K5 3 I.
+- **C13 A7 (Versity Gateway).** K1 1 F: an S3 front end over a POSIX backend; its flat-file accounts are ["for testing"](https://github.com/versity/versitygw). K2 3 I. K3 4 I. K4 3 U. K5 3 F.
+- **C13 S.** Native on cloud, Rook on-prem: K3 4 from Rook; K1 min(5, 2) = 2, K2 min(2, 4) = 2, K4 min(2, 4) = 2, K5 min(4, 3) = 3.
+
+</details>
+
+### Sensitivity
+
+Four other weight sets (K1 to K5): **S1** operational gain heavier (35, 20, 15, 15, 15); **S2** no on-prem target (30, 35, 0, 20, 15), where the candidates are the native services alone, the open components and the vendor products, and no split exists; **S3** equal weights (20 each); **S4** exit cost heavier (15, 40, 15, 15, 15). Every weight set sums to 100. Totals of the winner and its closest eligible rival:
+
+| Capability | Base | S1 | S2 (no on-prem) | S3 | S4 |
+|---|---|---|---|---|---|
+| C1 | split 365 | split 345 | native 450 | split 380 | split 385 |
+| C2 | tie 355, 355, 340 | tie 325, 325, 310 | tie, SUSE and Harbor 330 each (native ineligible) | tie 380, 380 | tie 385, 385, 370 |
+| C3 | OpenTelemetry 435 vs split 360 | 415 vs 360 | 425 vs native 365 | 440 vs 380 | 455 vs 360 |
+| C4 | self-run 325 vs split 295 | self-run 285 (below 300, kept and flagged) vs 265 | **native 430** vs 315 | 320 vs 300 | 365 vs 325 |
+| C5 | tie Traefik 420, Envoy 405 | tie 400, 385 | tie 410, 410 | **Traefik outright** 420 vs 400 | tie 440, 425 |
+| C6 | External Secrets 375 vs split 315 | 355 vs 315 | tie 355 vs native 345, won on K2 | 360 vs 320 | 395 vs 315 |
+| C7 | tie OpenBao (A2) 290 vs native 280, won on K2 | **native 300** vs 280 | **native 290** vs 270 (below 300, kept and flagged) | OpenBao 300 vs 280 | OpenBao (A2) 300 vs A1 285, tie won on K1; native 260 |
+| C8 | cert-manager 405 vs split 345 | 385 vs 345 | 385 vs native 345 | 400 vs 360 | 425 vs 345 |
+| C9 | CloudNativePG 350 vs split and AlloyDB Omni 290 | 330 vs 290 | **managed 360** vs 325 | 360 vs 320 | 370 vs 300 |
+| C10 | Dapr 345 (only eligible) | 335 | 335 | 340 | 355 |
+| C11 | Crossplane 250 vs 210, out | tie 230, 230, out | tie 225, 225, out | 260 vs 220, out | 270 vs 190, out |
+| C12 | Rancher 305 vs 265 | tie 295 vs 285, Rancher on K2 (below 300, kept and flagged) | no on-prem plane needed | 320 vs 260 | 315 vs 245 |
+| C13 | Rook 335 vs RustFS 310 | Rook 315 vs SeaweedFS 295 | tie Rook 325 vs native 320, won on K2 | Rook 340 vs 320 | tie Rook 355 vs RustFS 340, won on K1 |
+
+<details>
+<summary>Products behind the rows that move (K1 to K5)</summary>
+
+- S1, C7: native 140 + 40 + 30 + 30 + 60 = 300; OpenBao on PostgreSQL storage 70 + 60 + 60 + 45 + 45 = 280.
+- S1, C4: self-run 35 + 100 + 60 + 60 + 30 = 285; split 35 + 80 + 60 + 60 + 30 = 265. C12: Rancher 70 + 60 + 75 + 45 + 45 = 295; native 140 + 40 + 30 + 30 + 45 = 285.
+- S2, C4: native 150 + 140 + 0 + 80 + 60 = 430; self-run 30 + 175 + 0 + 80 + 30 = 315.
+- S2, C7: native 120 + 70 + 0 + 40 + 60 = 290; OpenBao on PostgreSQL storage 60 + 105 + 0 + 60 + 45 = 270.
+- S2, C9: managed 150 + 70 + 0 + 80 + 60 = 360; CloudNativePG 60 + 140 + 0 + 80 + 45 = 325.
+- S2, C13: Rook 60 + 140 + 0 + 80 + 45 = 325; native 150 + 70 + 0 + 40 + 60 = 320 (native's K1 is a definition; Rook leads without it too).
+- S2, C6: External Secrets 90 + 175 + 0 + 60 + 30 = 355; native 120 + 105 + 0 + 60 + 60 = 345.
+- S3, C5: Traefik 60 + 100 + 100 + 100 + 60 = 420; Envoy Gateway 60 + 100 + 80 + 100 + 60 = 400.
+- S4, C7: OpenBao on PostgreSQL storage 30 + 120 + 60 + 45 + 45 = 300; on Raft 15 + 120 + 60 + 45 + 45 = 285; native 60 + 80 + 30 + 30 + 60 = 260.
+
+</details>
+
+**What moves.** With on-prem as a target, C1, C3, C6, C8, C9, C10, C11 and C13 hold in every run. C2 is always a tie decided by a topic; C5 is a tie except under equal weights. **C7 turns native when operational gain weighs 35 (S1).** C4 and C12 fall below 300 under S1 and are kept only because another verdict depends on them (C3 needs a backend; [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md)'s on-prem premium fleet needs Rancher). **Without on-prem (S2), the telemetry backend, the secret store and PostgreSQL turn native**; object storage does not.
+
+**Verdicts that rest on one cell** (at the base weights):
+
+- **C4**: with the self-run stack's K2 at 4 (dashboards and alert rules counted as overlay), it totals 295, equal to the split; the topic decides, both below 300. The row also rests on a research gap: if a finding documents Azure Monitor as a target for collectors outside Azure, native's K3 becomes 2, the provider backends become a candidate on their own (25x5 + 30x4 + 15x2 + 15x4 + 15x4 = 395) and win by 70 against the self-run stack's 325, with on-prem collectors sending to the cloud backends. A disconnected on-prem site would still need the self-run stack (inference).
+- **C7**: three readings decide the row. The decider took the first line on 2026-11-20.
+
+  | OpenBao configuration | OpenBao K5 | Native K1 | OpenBao | Native | Verdict |
+  |---|---|---|---|---|---|
+  | A2, PostgreSQL storage | 3 | 4 | 290 | 280 | tie (10), OpenBao on K2 |
+  | A2 | 3 | 5 | 290 | 305 | tie (15), OpenBao on K2 |
+  | A2 | 2 | 4 | 275 | 280 | tie (5), OpenBao on K2 |
+  | A2 | 2 | 5 | 275 | 305 | native by 30 |
+  | A1, Raft | 3 | 4 | 265 | 280 | tie (15), OpenBao on K2 |
+  | A1 | 3 | 5 | 265 | 305 | native by 40 |
+  | A1 | 2 | 4 | 250 | 280 | native by 30 |
+  | A1 | 2 | 5 | 250 | 305 | native by 55 |
+
+  A documented way for an OpenBao server to open a switched-over database with the same seal (A2 K2 4) would give A2 320, above the threshold and outside the band.
+- **C13**: with Rook's K1 at 1 it totals 310, equal to RustFS, and the topic that first needs object storage decides; with Rook's K2 at 3 it totals 305 against RustFS 310, a tie RustFS wins on K2.
+- **C9**: if CloudNativePG's replica switchover were scored like a logical migration (K2 2), it would total 290, equal to the split and AlloyDB Omni; AlloyDB Omni would then win the tie on K2.
+- **C12**: with Rancher's K2 at 2 it totals 275 against 265, a tie the native plane wins on K1.
+- **C1**: RKE2 on cloud VMs, if research confirmed its exit cost, would total 395 against the split's 365 (research gap).
+
+### Recommendation
+
+**O3: choose per capability with a fixed rule, open interface first.** The deciding reasons:
+
+1. **The verdicts depend on conditions that no blanket policy can express.** With on-prem as a real target, a native service on cloud never outscores the open component the team must run on-prem anyway, so the scored verdicts are open components in eleven capabilities and a tie in one (the registry). "Agnostic everywhere" reaches the same sum (4,540 against 4,555), and "native first" trails by 615 to 630, mostly where native offers put provider-only objects into the manifests or have no on-prem form. Without on-prem tenants the same rule turns the telemetry backend, the secret store and PostgreSQL native, and an operational-gain weight of 35 turns the secret store native too. O2 cannot follow any of these changes, O1 none of those that go towards open components.
+2. **Gates, eligibility and the threshold do what a weighted sum cannot**, and they take both regulatory pulls. The rule rejects source-available or unmaintained components (G1: HashiCorp Vault, the original MinIO, ingress-nginx); keeps provider-only controls native and recorded (G2), which is how premium and own-key PostgreSQL tenants get a managed instance; keeps identity native (G3); refuses wins that rest on definitions (the native registry, provider SDKs); and keeps sub-300 capabilities out of the substrate unless another verdict needs them (Crossplane out, the secret store flagged).
+3. **"Native" is not the low-risk default either.** In the period the research covers, native wrappers were retired (pod-managed identity, [ended September 2025](https://learn.microsoft.com/azure/aks/long-term-support#add-on-and-feature-lifecycle-considerations); [Arc-enabled PostgreSQL](https://learn.microsoft.com/azure/azure-arc/data/what-is-azure-arc-enabled-postgresql), July 2025), announced for retirement (Open Service Mesh, support ends 2027-09-30; the [Arc Key Vault Secrets Provider extension](https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release), 2027-10-09), superseded (AGIC, customers told to "Begin transitioning") or deprecated with removal enforced by blocked upgrades ([GKE Policy Controller](https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller), whose replacement is the upstream API). The rule re-scores a capability on such a trigger instead of assuming a native choice is permanent.
+
+### Capability map: Azure, Google Cloud and on-prem
+
+"Outside AKS support" marks an open component that runs on AKS without Microsoft's support ([AKS support policies](https://learn.microsoft.com/azure/aks/support-policies)); Google's position on the same components is not in the research except where stated.
+
+| Capability | Open interface | Azure | Google Cloud | On-prem (Rancher, RKE2) | Verdict |
+|---|---|---|---|---|---|
+| C1 Kubernetes | Conformant Kubernetes API | AKS Standard or Premium; Standard, not Automatic, [for regulated environments](https://learn.microsoft.com/azure/architecture/reference-architectures/containers/aks-start-here#path-to-production) | GKE | RKE2 | Split fixed by the brief (365); no add-on that only one provider has, unless listed in the register |
+| C2 OCI registry | OCI image and distribution | ACR, or the Harbor-based registry | Artifact Registry, or the Harbor-based registry | SUSE Private Registry or Harbor; `registries.yaml` mirrors with the default endpoint disabled | Tie (355, 355, 340): Harbor-based on-prem in every case; on cloud decided by the delivery section's supply-chain topic; replication is the exit path; Harbor G1 conditional |
+| C3 Telemetry collection | OTLP | Collector to Azure Monitor or the self-run stack ([0.132.0 or later](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion) for Azure Monitor) | Collector, upstream or Google-built | Collector | Agnostic everywhere (435); outside AKS support; Google: best effort for its build; G1 conditional |
+| C4 Telemetry backend | OTLP in, PromQL | self-run stack | self-run stack | self-run stack | Agnostic everywhere (325); native wins without on-prem (430 under S2), and would win with on-prem (395) if research documented Azure Monitor as a target for on-prem collectors; rests on one cell; outside AKS support; G1 conditional; fallback: the provider backends, which take OTLP and PromQL |
+| C5 Gateway | Gateway API standard channel | Traefik or Envoy Gateway behind the provider load balancer | same | Traefik, RKE2's bundled path; Envoy Gateway installable | Agnostic (Traefik 420, Envoy Gateway 405: tie, decided by `01-multi-tenant/identity-routing`); outside AKS support; ingress-nginx fails G1 |
+| C6 Secret delivery | Kubernetes Secret | External Secrets with Workload ID | External Secrets | External Secrets to OpenBao through the stable `vault` provider | Agnostic (375); outside AKS support; find by name on KV v2 only; on-prem path conditional on a test-bed check of the current versions; fallback on cloud: the provider CSI driver; on-prem: no researched fallback |
+| C7 Secret store | none | OpenBao | OpenBao | OpenBao | OpenBao everywhere on its PostgreSQL storage backend on CloudNativePG (290), a tie with Key Vault and Secret Manager (280) won on K2; below 300, kept and flagged because C6 needs it; native wins under S1 and S2 |
+| C8 Certificates | ACME, X.509 | cert-manager; ACME or a private CA (the Key Vault issuer is [unmaintained](https://cert-manager.io/docs/configuration/issuers/)) | cert-manager with google-cas-issuer | cert-manager, FIPS variant where needed | Agnostic everywhere (405); outside AKS support except Microsoft's Arc build on Arc clusters; G1 conditional |
+| C9 PostgreSQL | PostgreSQL through its standard tools | CloudNativePG on AKS | CloudNativePG on GKE | CloudNativePG | CloudNativePG for the standard tier on every target (350); a managed instance per tenant on cloud for premium, own-key and own-restore tenants (G2, [ADR 0005](/adr/0005-tenant-data-isolation-model.md)); outside AKS support; managed (360) wins only without on-prem |
+| C10 Application access | none shared | Dapr components | Dapr components | Dapr components | Dapr on Stable components (345); where P1 gives an open interface, code uses it directly; on AKS the extension is supported, the runtime is not |
+| C11 Provisioning from Kubernetes | none | not in the substrate | not in the substrate | not in the substrate | Out of the substrate (Crossplane 250, ASO and Config Connector 210); the topic `01-multi-tenant/control-plane` decides with its own matrix if it needs in-cluster provisioning |
+| C12 On-prem management | Kubernetes API | provider fleet tooling ([ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md)) | GKE fleets | Rancher Prime | Agnostic on-prem (305 against 265); rests on one cell; cloud clusters keep their provider's fleet tooling |
+| C13 Object storage | S3 API | Ceph RGW via Rook; Blob Storage has no S3 API in the research (UNVERIFIED) | Ceph RGW via Rook; Cloud Storage speaks S3 through the XML API | Ceph RGW via Rook | Agnostic everywhere (335); outside AKS support; backups of the platform's own data go to a store outside the failure domain they protect; encryption at rest through SSE-KMS by KMIP or through SSE-C; RustFS, SeaweedFS, Zenko CloudServer, Garage and Silo G1 flagged |
+
+Rows decided elsewhere, by a gate, or not scored:
+
+- **Workload identity** (G3): Entra Workload ID and Workload Identity Federation for GKE; on-prem through OpenBao's own Kubernetes or JWT auth.
+- **Admission policy**: Kyverno, decided in [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md). Context: the Azure Policy add-on [forbids a separate Gatekeeper](https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes); GKE Policy Controller is deprecated.
+- **GitOps**: Argo CD is the project specification's hypothesis, decided in the delivery section. Context: the Arc Flux extension needs Azure reachable within 48 hours; [Config Sync](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/overview) accepts Git, OCI and Helm sources.
+- **Compliance controls** (G2): native, recorded as controls to re-establish on exit.
+- **Block storage**: CSI; Longhorn is [CNCF Incubating](https://www.cncf.io/projects/longhorn/); not scored, because the research has Longhorn's maturity only and nothing on the providers' block storage beyond customer-managed keys on GKE VM disks (research gap).
+- **Cache**: Memorystore for Valkey supports ["a subset of the total Valkey command library"](https://docs.cloud.google.com/memorystore/docs/valkey/product-overview); the Azure and on-prem sides are not in the research. A topic that needs a cache decides with this rule.
+- **Base images and charts**: from a maintained, supported source ([SUSE Application Collection](https://docs.apps.rancher.io/get-started/subscriptions) on-prem); the free Bitnami catalogue now carries [only `latest` tags](https://github.com/bitnami/charts/issues/35164).
+- **SQL Server and MongoDB**: decided in the topic `01-multi-tenant/tenant-data` ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)), with this rule as its method.
+
+### Managed PostgreSQL or CloudNativePG
+
+- **Default: CloudNativePG on all three targets for the standard tier and internal units**, 350 against 290 for the split and for AlloyDB Omni; the decider set this on 2026-11-18 and confirmed it on 2026-11-20. It decides on exit cost and on-prem availability: on-prem neither provider offers managed PostgreSQL (Arc-enabled PostgreSQL retired; AlloyDB Omni is a separate licensed product), so the team runs CloudNativePG on-prem anyway, and on cloud the same operator gives one database stack and an exit by replica-cluster switchover instead of a logical migration.
+- **What the default costs**: no financially backed SLA and no provider support on AKS ([Microsoft's CloudNativePG guide](https://learn.microsoft.com/azure/aks/postgresql-ha-overview); Google's position is not in the research, though Google publishes a [CloudNativePG tutorial](https://docs.cloud.google.com/kubernetes-engine/docs/tutorials/stateful-workloads/cloudnativepg)); the team owns HA, backup, DR, upgrades and switchover, and Microsoft calls its own patterns ["planning frameworks, not availability or data durability guarantees"](https://learn.microsoft.com/azure/aks/stateful-workload-upgrades); the community supports two minors and tests only vanilla Kubernetes. The support source on cloud, for regulated tenants, is a commercial support contract, from one of the [15 listed vendors](https://cloudnative-pg.io/support/) or SUSE's [Extended tier](https://apps.rancher.io/applications/cloudnative-pg), which carries the operator; UNVERIFIED: whether SUSE itself supports the operator.
+- **Declared limits of the default** (stated by the decider's choice of 2026-11-20):
+  - UNVERIFIED: a customer-managed storage key for CloudNativePG volumes on AKS and GKE. Cloud External Key Manager [covers GKE VM disks](https://docs.cloud.google.com/kms/docs/ekm); whether that reaches a CloudNativePG volume, and anything on Azure disks, is not in the research.
+  - No per-database restore in the research: CloudNativePG recovers [the whole cluster](https://cloudnative-pg.io/docs/1.29/) (full and point-in-time recovery), so restoring one tenant of the shared cluster is a recovery to a new cluster plus a copy of that tenant's database (inference).
+  - No researched import path from the shared CloudNativePG cluster into a managed premium instance, for a tenant that moves to premium.
+- **AlloyDB Omni** (290) runs the same product on every target but needs a [licence for every production vCPU](https://docs.cloud.google.com/alloydb/omni/containers/current/docs/run-alloydb-omni-production), is not listed for RKE2 and has no documented move tool in the research. Against CloudNativePG it ties on K1, loses on K2 and K3 and wins on K5.
+- **Where managed wins**: only when no tenant runs on-prem (S2: 360 against 325). With on-prem a target, an operational-gain weight of 35 no longer flips the row (330 against the split's 290), because the split carries CloudNativePG's work anyway.
+- **Premium, own-key and own-restore tenants** (G2). [ADR 0005](/adr/0005-tenant-data-isolation-model.md) gives them an instance per tenant with a customer-managed key chosen at creation, managed on cloud. Flexible server and Cloud SQL encrypt with customer-managed keys ([Azure](https://learn.microsoft.com/azure/postgresql/security/security-azure-policy), [Google](https://docs.cloud.google.com/kms/docs/ekm)); that the key is set at creation and cannot be added later is ADR 0005's evidence, not this research's. For CloudNativePG a per-tenant key is in the research only in EDB's commercial operands. So on cloud these tenants get a managed instance, recorded in the lock-in register with its logical-replication exit path; on-prem their key needs a commercial operand (EDB) or the edition ADR 0005 names.
+- **Exit from managed, where it is used**: logical replication or `pg_dump`, never a physical backup; no superuser on either service; `pg_dumpall --global` is [not supported on Cloud SQL](https://docs.cloud.google.com/sql/docs/postgres/import-export); Google [waives network transfer fees on exit](https://cloud.google.com/blog/products/networking/eliminating-data-transfer-fees-when-migrating-off-google-cloud), service by service.
+- **SQL Server and MongoDB** are not scored here: this topic's research covers PostgreSQL only.
+
+### Dapr as a portability layer
+
+- **The row is narrowed** to backing services that have no shared open interface on the targets in use (provider messaging, state and secret APIs). Where P1 gives an open interface (PostgreSQL), code uses it directly, without Dapr.
+- **Dapr is the only eligible candidate (345)**: provider SDKs are not covered by any research lane. Its portability holds for the Stable components that share features, for example PostgreSQL state stores, and [GCP Pub/Sub, Azure Service Bus Topics and Apache Kafka](https://docs.dapr.io/reference/components-reference/supported-pubsub/) pub/sub. GCP Firestore has no transactions, ETag or TTL: code that needs them is not portable to it.
+- **What it costs**: a sidecar on every pod that uses it; a support window of [three versions](https://docs.dapr.io/operations/support/support-release-policy/), two on the AKS extension; on AKS, Microsoft handles the extension but sends runtime bugs and CVEs to the project; a first-party Google guide is UNVERIFIED. Dapr is itself an abstraction layer the platform would then depend on, the kind the Azure landing-zone principles warn against (inference).
+- **Not mandatory for every service**: Dapr is the default where code would otherwise call a provider-only API (the decider's choice of 2026-11-20).
+- **Not for traffic management**: Dapr ["doesn't provide capabilities for traffic behavior, such as routing or traffic splitting"](https://learn.microsoft.com/azure/aks/dapr-overview).
+- **Not on Alpha or Beta components** for business-critical use: Dapr recommends both levels ["for only non-business-critical uses"](https://docs.dapr.io/operations/components/certification-lifecycle/).
+
+### Crossplane
+
+- **Not in the common substrate**: 250, below the threshold, with K1 1 and K5 2. Its managed resources are per provider, so portability exists only in the Compositions the platform writes. The free providers are unsigned and have no SBOM, which weakens audit evidence for regulated tenants (inference); signed official providers need Upbound's UXP and a subscription. It is also a second control plane, the kind of multivendor control plane the Azure landing-zone principles say ["might introduce integration and feature support complexity"](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/landing-zone/design-principles) (inference: the principle does not name Crossplane).
+- **If the topic `01-multi-tenant/control-plane` chooses in-cluster provisioning**, it decides with its own matrix (P4); on this one Crossplane leads Azure Service Operator and Config Connector (250 against 210), with `crossplane-contrib` providers pinned and mirrored into the platform registry.
+- **Pipeline infrastructure as code** (Terraform, OpenTofu) is not scored: the research has nothing on either beyond the HashiCorp licence change and Upjet's [use of Terraform providers](https://github.com/crossplane/upjet). Research gap.
+
+### Regulated tenants
+
+- **Exit duty and exit aids.** Financial entities must have exit strategies for ICT services supporting critical or important functions, and the UK PRA adds ["stressed exits"](https://learn.microsoft.com/compliance/assurance/assurance-fsi-resilience). For healthcare and infrastructure or public administration, no exit-duty finding is in this research (gap). Provider-side aids: Microsoft's [EBA Financial Services Amendment](https://learn.microsoft.com/compliance/regulatory/offering-eba-eu) with audit rights, a 180-day notice of new subcontractors with a right to terminate and "transition assistance"; Google's [free network transfer on exit](https://cloud.google.com/blog/products/networking/eliminating-data-transfer-fees-when-migrating-off-google-cloud) and [Data Transfer Essentials](https://cloud.google.com/blog/products/networking/new-for-the-uk-and-eu-no-cost-multicloud-data-transfer-essentials) for in-parallel EU and UK multicloud processing. These lower the network cost of moving data, not the re-engineering.
+- **Native compliance evidence**: AKS states [SOC, ISO, PCI DSS and HIPAA compliance](https://learn.microsoft.com/azure/aks/what-is-aks), with a [PCI responsibility matrix](https://learn.microsoft.com/azure/aks/pci-intro); flexible server has [pgaudit](https://learn.microsoft.com/azure/postgresql/security/security-audit), Entra authentication, customer-managed keys and built-in policy definitions; [regulatory compliance mappings](https://learn.microsoft.com/azure/aks/security-controls-policy) exist for AKS. An open winner on cloud has to produce this evidence itself (inference).
+- **Controls only a provider offers** (G2): Assured Workloads packages, the Italy Data Boundary by PSN in Milan and Turin, Access Transparency and Access Approval, Cloud EKM, Azure Policy regulatory compliance, and the per-instance PostgreSQL key of premium and own-key tenants.
+- **Support boundary**: on AKS, the open verdicts (C3, C4, C5, C6, C7, C8, C9, C13, and the Dapr runtime in C10) run outside Microsoft's support. On GKE, the research records best effort for Google's Collector build and no statement either way on External Secrets; Google's position on the others is UNVERIFIED. The lock-in register names the support source of every open winner (P5), for example the SUSE Application Collection tiers, a CloudNativePG support vendor or Microsoft's Arc cert-manager build on Arc clusters.
+- **Version windows**: AKS Premium adds Long Term Support for 24 months in total, described as suited to ["Regulated environments requiring extended maintenance windows"](https://learn.microsoft.com/azure/aks/free-standard-pricing-tiers); GKE's Extended channel gives [up to 24 months for an extra fee](https://docs.cloud.google.com/kubernetes-engine/versioning); AKS force-upgrades unsupported versions from 2027-06-01. Microsoft recommends AKS Standard following the regulated PCI DSS architecture, not AKS Automatic, for regulated environments; GKE recommends [Autopilot](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kubernetes-engine-overview), but some add-ons run on Standard only, for example the [Config Connector add-on](https://docs.cloud.google.com/config-connector/docs/concepts/installation-types).
+- **Audit defaults to change**: RKE2's default audit policy logs nothing in the API server (`level: None`), and without `profile: cis` Pod Security is `privileged` ([hardening guide](https://docs.rke2.io/security/hardening_guide)); the Rancher API audit log [defaults to level 0](https://ranchermanager.docs.rancher.com/how-to-guides/advanced-user-guides/enable-api-audit-log) (metadata); on Google Cloud, [Data Access audit logs are disabled by default](https://docs.cloud.google.com/logging/docs/audit) except for BigQuery; on flexible server, pgaudit is checked by the built-in policy "Auditing with PgAudit should be enabled".
+- **Hardening available on-prem**: RKE2 passes the CIS benchmark with its defaults and builds [FIPS 140-2 components](https://docs.rke2.io/security/fips_support) with BoringCrypto; [secrets encryption at rest](https://docs.rke2.io/security/secrets_encryption) defaults to `aescbc` (whether KMS is supported is UNVERIFIED).
+
+### When to deviate
+
+- **A premium tenant, or a tenant that needs a key of its own, a key it owns or its own restore that only an instance gives** → G2: a managed PostgreSQL instance per tenant on cloud ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)), recorded in the lock-in register with its logical-replication exit path.
+- **No tenant will run on-prem in the planning horizon** → the candidates are the native services alone: the telemetry backend turns native (430 against 315), the secret store too (290 against 270), and PostgreSQL would (360 against 325), in which case the decider takes the PostgreSQL decision again; the rest of the map holds. Re-score when the first on-prem tenant is signed (P6).
+- **A finding documents Azure Monitor as a target for collectors outside Azure** → the provider backends become a candidate on their own with on-prem (395 against the self-run stack's 325) and the telemetry backend turns native, with on-prem collectors sending to the cloud backends and a disconnected site keeping the self-run stack (inference); record the backends in the lock-in register.
+- **The secret store's weights or readings change** → it turns native everywhere, with on-prem reading the cloud store through External Secrets' stable `azurekv` or `gcpsm` providers, when operational gain weighs 35 (300 against 280), when OpenBao's K5 is read as 2 and the native K1 as 5 (305 against 275), or when OpenBao must run on Raft and either reading applies. A disconnected on-prem site still needs OpenBao. Native's exit then re-creates every secret by reading it back one version at a time, and Key Vault keys never leave.
+- **The test-bed check of External Secrets' stable `vault` provider against current OpenBao fails** → the on-prem path falls back to the alpha `openBao` provider, OpenBao's K5 returns to 2, and the secret store turns native on any of the conditions above.
+- **OpenBao's PostgreSQL backend cannot be used** (for example because the secret store must not depend on the database stack) → OpenBao on Raft (265) against native (280): a tie still won by OpenBao on K2, lost to native under any other condition above.
+- **A finding shows that ACR and Artifact Registry are run by the provider** → the registry verdict is unchanged while on-prem is a target; it changes only without on-prem.
+- **The platform team cannot staff database or telemetry-store operations** → with on-prem as a target the criteria do not turn this into native: S1 keeps CloudNativePG (330 against 290) and the self-run stack (285, flagged), because the team runs both on-prem anyway. The way out is a support contract or dropping on-prem, not a score.
+- **A tenant's regulation requires a control only one provider offers** → G2: that provider, native, with the control recorded as non-portable.
+- **The organisation replaces Rancher with the provider's own on-prem stack** (AKS on Azure Local, Google Distributed Cloud) → the cluster and the on-prem management plane move to that provider; on AKS on Azure Local Microsoft [does not support third-party open-source projects](https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/aks-on-azure-local-support-policy) such as Istio, Helm or Envoy, and Distributed Cloud is [billed per vCPU](https://docs.cloud.google.com/kubernetes-engine/distributed-cloud/bare-metal/docs/concepts/about-bare-metal).
+- **A tenant requires a provider-supported on-prem site with no connection to the cloud** → Google Distributed Cloud air-gapped runs ["completely disconnected from the public internet and Google Cloud"](https://docs.cloud.google.com/distributed-cloud/docs/overview); the Azure research covered only semi-disconnected Arc scenarios (the Flux extension, and the [Secret Store extension](https://learn.microsoft.com/azure/azure-arc/kubernetes/secret-store-extension), which syncs for offline access), so no Azure equivalent is assessed. Without that requirement, the open on-prem column needs no cloud connection and stands.
+- **Rancher should manage the AKS clusters too** → AKS can be registered only [with local accounts enabled](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/kubernetes-clusters-in-rancher-setup/register-existing-clusters), which a regulated baseline may forbid; keep the provider fleet tooling there.
+- **External Secrets stops shipping again** → on cloud, fall back to the provider's CSI driver; on-prem the SUSE-packaged build keeps it installable, and there is no researched fallback for External Secrets itself; workloads could read OpenBao directly with its Kubernetes auth, which puts the OpenBao API into application code (inference).
+- **A topic needs object storage on Azure where an S3 workload would otherwise run on Blob Storage** → Blob Storage has no S3 API in the research (UNVERIFIED), so the native choice means a Blob code path or an overlay in the consumer (CloudNativePG's backup plugin [takes Azure Blob natively](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/)); record it in the lock-in register.
+- **Backups of the platform's own data need a store outside the cluster or site they protect** (inference) → keep the backup target off the failure domain: a second cluster or site running the object store, or the provider's object store on cloud, recorded in the register.
+- **A service needs a feature that no Dapr Stable component offers on a target** (for example transactions on Firestore) → the provider SDK for that service, recorded in the register.
+- **The licence of a G1-conditional component turns out not to be open** → the row is re-scored without it.
+- **A regulated tenant would run a G1-flagged component** (RustFS, SeaweedFS, Zenko CloudServer, Garage or Silo among the researched candidates, none a winner) → a support path is found before production, or the row's next candidate is used.
+- **A capability scores below 300 for every eligible candidate but a topic needs it** → that topic decides with its own matrix (P4).
+
+### Decision record
+
+The decision is recorded in [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) (status proposed). Related: [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md) (tenancy model, Kyverno, fleet tooling per platform) and [ADR 0005](/adr/0005-tenant-data-isolation-model.md) (tenant data; CloudNativePG for the standard tier, an instance with its own key for the premium tier).
+
+## Copy
+
+**There is no runnable piece for this topic.** The rule is a decision method: its output is the matrix and the capability map, not a running system. The components it selects are exercised where they are used: Kyverno and namespaces in `reference/isolation/`, PostgreSQL in `reference/tenant-data/`, the GitOps path in `reference/control-plane/` (all three planned by the phase 1 plan, none present on 2026-11-20). The end-to-end proof of "agnostic" is the migration proof of the project specification, done locally, whose playbook belongs to phase 5. What a delivery team copies from this chapter is the overlay convention, the scoring sheet, the lock-in register template and the version floor below.
+
+### Provider overlay convention
+
+One set of base manifests serves every target; each target has an overlay that holds only the objects that change. Everything in an overlay is, by definition, a provider-specific dependency and has an entry in the lock-in register.
+
+![Provider overlay: one set of base manifests, an Azure, a Google Cloud and an on-prem overlay listing the only objects that change, all feeding the lock-in register](pathname:///diagrams/01-multi-tenant/provider-overlay.svg)
+
+| Base (the same on every target) | Overlay (per target) |
+|---|---|
+| `Deployment`, `Service`, `HTTPRoute` | `GatewayClass` name and provider gateway policies or annotations |
+| `ExternalSecret` (find by name on KV v2 paths only) | `SecretStore` provider and its workload identity binding |
+| `Certificate` | `ClusterIssuer` (ACME, private CA, CA Service) |
+| Collector pipelines | Exporter endpoint and authentication |
+| CloudNativePG `Cluster` | Backup object store and its credentials or identity |
+| Dapr component names used by code | Dapr component definitions |
+| Workload manifests | On-prem: RKE2 `registries.yaml` mirrors |
+
+### Scoring sheet
+
+Copy this for every new capability and for every re-score trigger (P6). Each cell carries its basis and its source; the pull request that adds the sheet also updates the capability map.
+
+```markdown
+## Capability: <capability title>
+
+Open interface (P1): <interface, or "none">
+Targets: Azure / Google Cloud / on-prem (RKE2) · On-prem a target: yes / no
+Date: YYYY-MM-DD · Trigger: <new capability, retirement notice, licence change, ...>
+
+### Gates
+- G1 (each open candidate): licence <licence, source> · maintained <yes/no, source> ·
+  support path <source, or "missing: flagged"> · result <passed / conditional / flagged / fails>
+- G2 (provider-only control needed by a tenant?): <control, tenant, or "none">
+- G3 (no agnostic alternative?): <yes/no>
+
+### Scores (weights 25 / 30 / 15 / 15 / 15)
+| Candidate | K1 | K2 | K3 | K4 | K5 | Total | Arithmetic |
+|---|---|---|---|---|---|---|---|
+| <N alone, or S if N cannot run on-prem> | 4 F | 3 F | 1 A | 4 F | 4 F | 325 | 100 + 90 + 15 + 60 + 60 |
+
+Basis per cell: F finding, I inference, A level for "not in the research", P choice applied to all,
+D definition, U UNVERIFIED. One line per cell with its source.
+
+### Decision
+- Tie band (15 points or less): <none / decided on K2 / K1 / by topic>
+- Evidence-only comparison (drop criteria with D or U on either side): <leader still ahead? yes/no>
+- Threshold (300): <above / below, and does another verdict depend on it?>
+- Verdict: <candidate> · Obligations (P5): <register entry or support source, version pin, fallback>
+```
+
+### Lock-in register template
+
+One row per provider-specific dependency, including every overlay object, every G2 control and every native winner.
+
+| Dependency | Capability | Target | Why native (rule step) | Exit path | How the data moves | Support source | Last exit rehearsal | Re-score trigger |
+|---|---|---|---|---|---|---|---|---|
+| Managed PostgreSQL instance of a premium tenant | C9 | Azure | G2: customer-managed key per instance (set at creation, per ADR 0005) | Logical replication into CloudNativePG or another managed service | Logical replication or `pg_dump` | Microsoft | not yet rehearsed | Key available on CloudNativePG; tenant leaves premium |
+| GKE `GCPBackendPolicy` on the gateway | C5 | Google Cloud | Overlay object (P1) | Replace with the target implementation's policy | none | Google | not yet rehearsed | Gateway topic changes implementation |
+
+The two rows are examples of the format, not entries of a real register.
+
+### Version floor of the substrate
+
+The versions and windows the research names; pin each open winner to a supported minor and upgrade on a calendar set by the slowest component (P5).
+
+| Component | What the research gives |
+|---|---|
+| RKE2 | Traefik is the default for new clusters [from v1.36](https://docs.rke2.io/networking/networking_services); ingress-nginx is removed in v1.37, and from v1.37 the Gateway API CRDs ship in a standalone chart; minors reach end of life [about 17 to 18 months after GA](https://www.suse.com/lifecycle/) |
+| Rancher | 2.15 is certified [up to Kubernetes 1.36](https://www.suse.com/suse-rancher/support-matrix/all-supported-versions/rancher-v2-15-3/) while RKE2 1.37 is GA; 18-month lifecycle |
+| AKS | Gateway API bundle [v1.6.1 for Kubernetes 1.37 and later](https://learn.microsoft.com/azure/aks/managed-gateway-api), standard channel only; unsupported versions force-upgraded from 2027-06-01 |
+| GKE | At least 14 months per minor; Secret Manager sync [needs GKE 1.33](https://docs.cloud.google.com/secret-manager/docs/sync-k8-secrets) |
+| Gateway API implementations | Traefik and Envoy Gateway conformant at [v1.6.1](https://gateway-api.sigs.k8s.io/implementations/) |
+| OpenTelemetry Collector | 0.132.0 or later for Azure Monitor, 0.148.0 or later for the `azure_auth` managed-identity syntax |
+| External Secrets Operator | Only the [latest minor is supported](https://external-secrets.io/latest/introduction/stability-support/); 2.15 is tested against Kubernetes 1.37 |
+| OpenBao | 2.7.0 or later for [high availability on the PostgreSQL backend](https://openbao.org/docs/configuration/storage/postgresql/); 2.7.2 current on 2026-10-26 |
+| cert-manager | Each release supported until the [second subsequent release](https://cert-manager.io/docs/releases/) |
+| CloudNativePG | Two minors supported; SUSE Ready certified from 1.28 |
+| Dapr | Three versions supported by the project, current and previous on the AKS extension |
+| Rook | Kubernetes [v1.32 to v1.37](https://rook.io/docs/rook/latest/Getting-Started/Prerequisites/prerequisites/), amd64 and arm64 |
+
+### Adoption checklist
+
+- [ ] Confirm whether at least one tenant will run on-prem in the planning horizon; if not, re-score with the native services as candidates (S2) before adopting the map.
+- [ ] Put every provider-only object in a per-provider overlay and nowhere else; review every overlay change against the lock-in register.
+- [ ] Open a lock-in register with one entry per native winner, overlay object and G2 control, each with its exit path, data movement, support source and last rehearsal.
+- [ ] For each G1-conditional component (Harbor, the OpenTelemetry Collector, the Prometheus parts of the telemetry stack, Envoy Gateway, cert-manager), confirm and record the licence before adoption.
+- [ ] Name the support source of every open winner; for regulated tenants on cloud, sign the CloudNativePG support contract and find a support path for any G1-flagged component before production.
+- [ ] Before External Secrets reads OpenBao on-prem, run the test-bed check of its stable `vault` provider against the current OpenBao release, and review `ExternalSecret` objects for find by name on KV v2 only.
+- [ ] Write the fallback of every open winner whose K5 is 2 or less (External Secrets, the self-run telemetry stack).
+- [ ] Keep backups of CloudNativePG and OpenBao in an object store outside the failure domain they protect; set encryption at rest on Ceph RGW through SSE-KMS by KMIP or through SSE-C.
+- [ ] Give premium, own-key and own-restore PostgreSQL tenants a managed instance on cloud (G2) and record it in the register.
+- [ ] Change the audit defaults: RKE2 audit policy and CIS profile, the Rancher API audit level, Data Access audit logs on Google Cloud, pgaudit on managed PostgreSQL.
+- [ ] Re-score on every trigger in P6 and at least once a year, with a scoring sheet and a pull request that updates the capability map.
+
+## Verification status
+
+This topic has no runnable piece; every product statement in this chapter was read from documentation by the research lanes on 2026-11-18 and 2026-11-20.
+
+- **Exercised live locally:** offline checks of this page only, run on 2026-11-20 in the repository root; none needs a container, a cluster or a cloud account, and none tests the rule or any product.
+  - `task content:lint`: printed `content lint OK`; exit 0. It shows that this chapter and ADR 0003 have the required fields and sections; it says nothing about the rule.
+  - `task site:build`: exit 0; printed `[SUCCESS] Generated static files in "build".` and `[SUCCESS] Generated static files in "build/it".`, with no broken-link or broken-anchor warning (its only warning is a Node.js `ExperimentalWarning` about `localStorage`). It ran with the interactive flow `agnostic-or-native` and the two diagram images as they stood in the working tree at that moment, and with no Italian file for this chapter yet on 2026-11-20, so the Italian site built this page as the English fallback.
+  - `task verify`, run on 2026-11-20 after this chapter and ADR 0003 had their Italian files: exit 0. Its steps ran in order: `doctor`; `test:tools`, all tests passed; then `content lint OK`, `codeowners OK`, `i18n parity OK`, `diagrams OK`, `flows OK`, `agentic lint OK`, and the site build printed `[SUCCESS] Generated static files in "build".` and `[SUCCESS] Generated static files in "build/it".`. It is the only run in this list made with the Italian files in place.
+- **Not exercised:**
+  - Every product behaviour in the matrix and the capability map: every cloud service (AKS, GKE, ACR, Artifact Registry, Azure Monitor, Cloud Observability, Key Vault, Secret Manager, flexible server, Cloud SQL, Blob Storage, Cloud Storage, Azure Service Operator, Config Connector), Azure Arc and GKE attached clusters, Rancher and RKE2, SUSE Private Registry, Harbor, the OpenTelemetry Collector, the self-run telemetry stack, Traefik, Envoy Gateway, External Secrets with its `vault` and `openBao` providers against OpenBao, OpenBao (Raft and PostgreSQL storage, unseal, snapshots), cert-manager, CloudNativePG (replica switchover, backups, recovery), AlloyDB Omni, Dapr, Crossplane, and every object store scored in C13.
+  - The arithmetic of the matrix: no script in the repository recomputes the totals, policy sums or sensitivity runs. The base totals are written out under "Arithmetic of every total", and the sensitivity products of the rows that move under "Products behind the rows that move", so that a reader can check them by hand; that is a check by reading, not an executed test.
+  - The overlay convention, the scoring sheet and the lock-in register template: not yet applied to a real capability or tenant.
+  - The local test-bed substitute for object storage, RustFS (`rustfs/rustfs:1.0.6` in Helm standalone mode), planned for `reference/testbed/` by another task: it would prove S3 clients locally, not the object-storage verdict, and no test may rely on its quota enforcement. Running Rook on the project Podman machine `cad` is a later, separate check. Neither has been run as of 2026-11-20.
