@@ -59,8 +59,10 @@ lo stesso flusso gestito da un orchestratore, e le stesse skill servono poi ai t
 13. **Prova di "agnostico" = prova di migrazione, fatta in locale**: lo stesso carico, dati compresi,
     spostato tra due cluster minikube distinti cambiando solo il modulo infrastruttura, con lo sforzo
     misurato e scritto. DR attivo-attivo tra cloud resta scenario documentato, non costruito.
-14. **Sostituti locali dei servizi cloud**, tutti in container: MinIO (object storage), Keycloak
-    (identità), Vault (segreti, via External Secrets), registry locale, i tre database.
+14. **Sostituti locali dei servizi cloud**, tutti in container: un object storage compatibile S3 (da
+    scegliere dopo una ricerca: MinIO community è archiviato), Keycloak (identità), OpenBao (segreti, via
+    External Secrets; sostituisce Vault, ora sotto licenza BSL 1.1 — decisione dell'utente del 2026-11-20,
+    ADR 0003), registry locale, i tre database.
     Modulo `infra/local` applicato per davvero su minikube, con la stessa interfaccia dei moduli
     `azure/` e `gcp/`. Questi ultimi in locale si verificano senza credenziali né risorse:
     `validate`, tflint, trivy e `terraform test` con provider simulati.
@@ -262,7 +264,7 @@ di feature; niente push senza tua conferma.
   revisore, non ancora verificati da me):
   - `docker` gira su Podman Desktop, macchina con circa 7,5 GiB: stretta per Argo CD + tre motori →
     alzare la memoria o avviare i motori a turno. Con tutto in locale (due cluster nella prova di
-    migrazione, più Keycloak, Vault, MinIO) questo è il vincolo principale: `task e2e` va diviso in
+    migrazione, più Keycloak, OpenBao, object storage S3) questo è il vincolo principale: `task e2e` va diviso in
     scenari che girano uno alla volta, ciascuno entro la memoria disponibile.
   - Mac arm64: l'immagine Linux di SQL Server potrebbe essere solo amd64 → emulazione, oppure test
     SQL Server spostati su CI/sandbox.
