@@ -112,9 +112,9 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 - Consumes: `task machine:status`, profilo minikube `cad` con Calico (come `testbed:smoke`).
 - Produces: `task ref:isolation`, exit 0 solo se tutte le asserzioni passano; namespace `tenant-<id>` con etichetta `tenant.cad/id=<id>` (convenzione riusata dai Task 10–11).
 
-- [ ] **Step 1:** `topic-build` (`impl-builder` attivo). Le asserzioni di `check.sh` sono quelle approvate dall'utente il 2026-11-18 nel design, sezione "Planned runnable piece" di `.work/tenancy-models/design.md`: preflight P1–P6, attese W1 e W2, namespace `isolation-control`, asserzioni A0–A6 (A0, A1/A1b, A2/A2b, A3a, A3, A3b, A4, A5, A6a, A6b, A6), quota 500m CPU / 512Mi / `pods: 8`, LimitRange con il solo `defaultRequest`, etichetta `tenant.cad/tier`. Il design prevale su questo piano dove differiscono. Le cinque asserzioni originali del piano sono incluse (A1, A2, A3, A4, A5).
-- [ ] **Step 2:** con `cad` attiva, `task ref:isolation` → exit 0; `RESULTS.md` con data e output. Con `cad` spenta, il capitolo dice "non provato dal vivo" e il task resta non eseguito.
-- [ ] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenancy-models chapter, ADR 0004 and isolation proof`.
+- [x] **Step 1:** `topic-build` (`impl-builder` attivo). Le asserzioni di `check.sh` sono quelle approvate dall'utente il 2026-11-18 nel design, sezione "Planned runnable piece" di `.work/tenancy-models/design.md`: preflight P1–P6, attese W1 e W2, namespace `isolation-control`, asserzioni A0–A6 (A0, A1/A1b, A2/A2b, A3a, A3, A3b, A4, A5, A6a, A6b, A6), quota 500m CPU / 512Mi / `pods: 8`, LimitRange con il solo `defaultRequest`, etichetta `tenant.cad/tier`. Il design prevale su questo piano dove differiscono. Le cinque asserzioni originali del piano sono incluse (A1, A2, A3, A4, A5).
+- [x] **Step 2:** con `cad` attiva, `task ref:isolation` → exit 0; `RESULTS.md` con data e output. Con `cad` spenta, il capitolo dice "non provato dal vivo" e il task resta non eseguito.
+- [x] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenancy-models chapter, ADR 0004 and isolation proof`.
 
 ### Task 6: Costruire `tenant-data` con la prova sui database
 

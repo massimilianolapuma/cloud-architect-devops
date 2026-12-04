@@ -93,6 +93,14 @@ tasks:
     desc: Run every ref:* piece in order against the cad machine; not part of verify or CI (needs the machine)
     cmds:
       - task: machine:status
+      - task: ref:isolation
+
+  ref:isolation:
+    desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
+    cmds:
+      - task: machine:status
+      - bash reference/isolation/up.sh
+      - bash reference/isolation/check.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

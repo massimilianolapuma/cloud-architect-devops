@@ -1,0 +1,30 @@
+# Two standard-tier tenants. Namespace name tenant-<id>, label tenant.cad/id=<id>
+# (convention reused by the tenant chart), Pod Security `restricted` enforced.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-a
+  labels:
+    tenant.cad/id: a
+    tenant.cad/tier: standard
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-b
+  labels:
+    tenant.cad/id: b
+    tenant.cad/tier: standard
+    pod-security.kubernetes.io/enforce: restricted
+---
+# Test fixture only, NOT a pattern for tenants: carries tenant.cad/id so that
+# require-limits applies, but Pod Security `privileged` and no quota,
+# LimitRange or NetworkPolicy. check.sh uses it for W1 and A6a.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: isolation-control
+  labels:
+    tenant.cad/id: isolation-control
+    pod-security.kubernetes.io/enforce: privileged

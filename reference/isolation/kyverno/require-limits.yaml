@@ -1,0 +1,31 @@
+# Rejects a Pod in a tenant namespace (label tenant.cad/id) unless every
+# container and init container sets resources.limits.cpu and
+# resources.limits.memory. Kyverno itself enforces it: no native
+# ValidatingAdmissionPolicy is generated (spec.autogen left unset).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-limits
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: tenant.cad/id
+          operator: Exists
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.limits) &&
+          'cpu' in c.resources.limits && 'memory' in c.resources.limits) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+          has(c.resources) && has(c.resources.limits) &&
+          'cpu' in c.resources.limits && 'memory' in c.resources.limits))
+      message: >-
+        require-limits: every container and init container must set
+        resources.limits.cpu and resources.limits.memory

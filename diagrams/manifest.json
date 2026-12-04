@@ -3,5 +3,8 @@
   "00-foundations/governance-exception-lifecycle.drawio": "8899e12de23a354aefaa7e3226030f02bd5576d26dcce9532f79683109bc8350",
   "00-foundations/repo-map.drawio": "ec60a88546662b5d1c90e0782dd439c5cbba52201d22aef3dc083934be7a4db2",
   "01-multi-tenant/capability-map.drawio": "8ad9548a66f7adb62f9c1abc983c13041cf3f550ab5d93fcba645a2186034874",
-  "01-multi-tenant/provider-overlay.drawio": "ecd3042db4c9132e6e7a4d9b38a050ce665ab1e8a1c6e4e3bf927168e9c99239"
+  "01-multi-tenant/isolation-ladder.drawio": "1e97b68faa656e865073ca24ec8f5d98bb79ef152b855341156224f935a12ad8",
+  "01-multi-tenant/namespace-guardrails.drawio": "946611b77d325ede56e40e780a42fe45b754fd614d0286203ae365b91fb49884",
+  "01-multi-tenant/provider-overlay.drawio": "ecd3042db4c9132e6e7a4d9b38a050ce665ab1e8a1c6e4e3bf927168e9c99239",
+  "01-multi-tenant/tenancy-tiers.drawio": "e9de10ee0fd490e13d2083203412f4658d53ac4eb5b289e348fdd7aa45242ff4"
 }
