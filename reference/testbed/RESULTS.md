@@ -1,9 +1,102 @@
 # Local test bed results
 
-Observed on 2026-11-10 with `task testbed:smoke` (script: `smoke.sh`).
-Only facts seen in this run are recorded here.
+Observed with `task testbed:smoke` (script: `smoke.sh`). Only facts seen in a
+run are recorded here. The run of 2026-12-04 on the dedicated machine `cad` is
+the current one; the run of 2026-11-10 on the user's default machine is kept
+below as history.
 
-## Environment
+## Run of 2026-12-04 on machine `cad` (current)
+
+### Environment
+
+- macOS 27.2.1 arm64; Podman 6.1.4 (client and server), machine `cad`
+  (applehv, 6 CPUs, 16384 MiB, 60 GB disk, Fedora CoreOS 44.20260928.3.2,
+  kernel 7.2.7, aarch64 guest), rootless connection `cad`.
+- minikube v1.39.0, kubectl client v1.37.3.
+- Cluster: profile `cad`, driver podman (rootless), containerd 2.3.4,
+  Kubernetes v1.37.0, `--memory=6g --cpus=4`, CNI Calico (node image
+  `quay.io/calico/node:v3.32.2`).
+- Databases: PostgreSQL 17.12 (aarch64), MongoDB 8.3.17, SQL Server 2022
+  RTM-CU28 16.0.4325.4 (`mcr.microsoft.com/mssql/server:2022-latest`, amd64).
+
+### Assertions
+
+Two runs on the same day. The first ran with Rosetta off in the machine (see
+"Rosetta is decided at every start"); the second with Rosetta on.
+
+| # | Assertion | Run 1, 16:51, Rosetta off | Run 2, 17:10, Rosetta on |
+|---|-----------|---------------------------|--------------------------|
+| 1 | `minikube start -p cad` with Calico | PASS | PASS (node Ready, age 31 s) |
+| 2 | `t-a` -> Service in `t-b` succeeds without policy | PASS (first success after 0 s) | PASS (first success after 0 s) |
+| 3 | After default-deny ingress in `t-b`, same request fails with curl exit 28; after deleting the policy it succeeds again | PASS (exit code 28, then success) | PASS (exit code 28, then success) |
+| 4 | `postgres:17` answers `SELECT 1` | PASS | PASS |
+| 5 | `mongo:8` answers `ping` | PASS | PASS |
+| 6 | SQL Server 2022 (`linux/amd64`) answers `SELECT 1` | FAIL (container exit 139) | PASS |
+| 7 | Free memory with cluster and three databases | NOT REACHED | PASS (figures below) |
+
+Run 1: `task testbed:smoke` exited non-zero, 16:51:40 to 16:54:01, images
+pulled. Run 2: exit 0, "All 7 assertions passed (cni=calico,
+sqlserver=amd64+rosetta)", 17:10:19 to 17:11:23, images already in the machine.
+After each run `task testbed:down` removed the three containers and the
+minikube profile `cad`; `podman --connection cad ps -a` then listed nothing.
+
+### SQL Server
+
+- Run 1, under QEMU: the container exits with code 139 right after start
+  (`/opt/mssql/bin/launch_sqlservr.sh: line 28: 9 Segmentation fault (core
+  dumped)`). The machine's `binfmt_misc` held `qemu-x86_64` and no `rosetta`.
+  This is the same failure as on 2026-11-10 in the `libkrun` machine.
+- Run 2, under Rosetta: `SELECT 1` answers `1`. `binfmt_misc` entries:
+  `qemu-aarch64_be qemu-i386 qemu-i486 register rosetta status` (no
+  `qemu-x86_64`). The process list of the container shows
+  `/mnt/rosetta /opt/mssql/bin/sqlservr`.
+
+### Memory (assertion 7, run 2: cluster and three databases up)
+
+`free -m` in the machine:
+
+    total 15941  used 2572  free 9282  buff/cache 4329  available 13369
+
+`podman stats`: minikube node `cad` 696.8 MB (limit 6.442 GB),
+`cad-smoke-postgres` 21.61 MB, `cad-smoke-mongo` 115 MB, `cad-smoke-mssql`
+984.4 MB. After `task testbed:down`: available 15282 MiB.
+
+The cluster in this measure runs only Calico and one nginx Pod. Argo CD,
+Keycloak, OpenBao and the operators that later phases add are not measured.
+
+### Findings that shape later phases
+
+- **Rosetta is decided at every start, not at init.** `podman machine start`
+  copies `[machine] rosetta` from the active `containers.conf` into the
+  machine (Podman 6.1.4, `pkg/machine/applehv/stubber.go`, `StartVM`), and the
+  default is false. `cad` was created with Rosetta, was started with a plain
+  `podman machine start cad`, and came up with `"Rosetta": false` (run 1).
+  Stopped and started again with
+  `CONTAINERS_CONF_OVERRIDE=<repo>/reference/testbed/podman/containers.rosetta.conf podman machine start cad`
+  it came up with Rosetta (run 2). The user's own `containers.conf` was not
+  changed. `machine.sh init` and `machine.sh status` now print that start
+  command; `machine.sh rosetta` exits 1 when Rosetta is off, and `smoke.sh`
+  refuses to start in that case.
+- Rule for `task e2e`: on `cad` one 6 GiB cluster and the three databases run
+  together and leave about 13 GiB available. The rule of 2026-11-10 (one
+  cluster and at most two databases, no SQL Server) no longer applies on this
+  machine. What the cluster holds in later phases still has to be measured.
+- Pod DNS: the script still uses absolute Service names (trailing dot).
+  Relative names were not tried again in this run, so the finding of
+  2026-11-10 is neither confirmed nor withdrawn for `cad`.
+- minikube runs in the rootless connection `cad` (`CONTAINER_CONNECTION=cad`,
+  `MINIKUBE_ROOTLESS=true`); the databases run in the same connection. The
+  split between a rootless and a root connection described on 2026-11-10 does
+  not exist on this machine.
+- The kube contexts `dol-lab-aks` and `minikube` and the minikube profile
+  `minikube` were not touched; the context `cad` exists only while the test
+  bed is up.
+
+## Run of 2026-11-10 on machine `podman-machine-default` (history)
+
+Superseded by the run above. Kept as it was written.
+
+### Environment
 
 - macOS arm64; Podman 6.1.4, machine `podman-machine-default` (libkrun, 9 CPUs,
   7349 MiB RAM, 4 KiB pages, aarch64 guest).
@@ -14,7 +107,7 @@ Only facts seen in this run are recorded here.
 - Databases: PostgreSQL 17.11 (aarch64), MongoDB 8.3.13, SQL Server
   `mcr.microsoft.com/mssql/server:2022-latest`.
 
-## Assertions
+### Assertions
 
 | # | Assertion | Result |
 |---|-----------|--------|
@@ -31,7 +124,7 @@ The script requires curl exit code 28 under the policy and a successful
 request again after the policy is deleted, so the timeout is attributable to
 the policy and not to a DNS, kubectl or pod fault.
 
-## SQL Server
+### SQL Server
 
 - The image has no arm64 variant: `docker image inspect` reports
   `amd64`. So "native" and `--platform linux/amd64` ran the same emulated image.
@@ -39,7 +132,7 @@ the policy and not to a DNS, kubectl or pod fault.
   (`launch_sqlservr.sh: line 28: Segmentation fault (core dumped)`), so
   `sqlcmd` never connected. No substitute was tried; the choice is open.
 
-## Memory (assertion 7 not reached; measured with cluster + PostgreSQL + MongoDB, no SQL Server)
+### Memory (assertion 7 not reached; measured with cluster + PostgreSQL + MongoDB, no SQL Server)
 
 `free -m` in the Podman machine, with the user's own `minikube` profile also
 running plus three unrelated containers:
@@ -51,7 +144,7 @@ running plus three unrelated containers:
 this test bed the same machine showed available 2890 MiB with the user's
 profile running.
 
-## Findings that shape later phases
+### Findings that shape later phases
 
 - Rule for `task e2e`: on this 7.3 GiB machine, with another minikube profile
   already running, one 3 GiB cluster plus PostgreSQL plus MongoDB fits and
@@ -73,7 +166,7 @@ profile running.
   cluster runs in the rootless connection); `docker` containers run in the
   root connection.
 
-## Incident: Podman default connection changed during this task
+### Incident: Podman default connection changed during this task
 
 - Before: `podman system connection list` showed no connection as default
   (both `Default` false). The user's `minikube` container was visible through

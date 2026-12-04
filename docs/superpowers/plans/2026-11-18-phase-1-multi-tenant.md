@@ -58,10 +58,10 @@ Il playbook di migrazione tra provider resta alla fase 5, come da spec. Ogni des
 **Interfaces:**
 - Produces: `task machine:status` esce con 0 quando `cad` è la macchina attiva; i task `testbed:*`, `ref:*` ed `e2e` sono eseguibili dagli agenti solo in quel caso.
 
-- [ ] **Step 1: Cancello umano** — chiedere all'utente di fermare `podman-machine-default` e avviare `cad` (si fermano il suo `minikube` e i suoi container). Non procedere senza il suo via. Poi `task machine:status` → exit 0.
-- [ ] **Step 2: Eseguire** — `task testbed:smoke`. Atteso: exit 0, sette asserzioni PASS, compresa SQL Server (6) e la memoria con tutto acceso (7).
-- [ ] **Step 3: Registrare** — `RESULTS.md`: nuova esecuzione con data, macchina, esito delle 7 asserzioni, memoria misurata. `CLAUDE.md`, regola 2: togliere le due frasi "The machine `cad` and the `machine:status` task are not available yet" e "The existing `testbed:*` tasks still target the user's default Podman machine…". Spec: riga "Macchina Podman dedicata" fra le decisioni dell'utente; tolti i rischi chiusi dai prerequisiti. Phase-0 plan: spuntare 10b step 3–6.
-- [ ] **Step 4: Smontare** — `task testbed:down`; dire all'utente che può tornare alla sua macchina.
+- [x] **Step 1: Cancello umano** — chiedere all'utente di fermare `podman-machine-default` e avviare `cad` (si fermano il suo `minikube` e i suoi container). Non procedere senza il suo via. Poi `task machine:status` → exit 0.
+- [x] **Step 2: Eseguire** — `task testbed:smoke`. Atteso: exit 0, sette asserzioni PASS, compresa SQL Server (6) e la memoria con tutto acceso (7).
+- [x] **Step 3: Registrare** — `RESULTS.md`: nuova esecuzione con data, macchina, esito delle 7 asserzioni, memoria misurata. `CLAUDE.md`, regola 2: togliere le due frasi "The machine `cad` and the `machine:status` task are not available yet" e "The existing `testbed:*` tasks still target the user's default Podman machine…". Spec: riga "Macchina Podman dedicata" fra le decisioni dell'utente; tolti i rischi chiusi dai prerequisiti. Phase-0 plan: spuntare 10b step 3–6.
+- [x] **Step 4: Smontare** — `task testbed:down`; dire all'utente che può tornare alla sua macchina.
 - [ ] **Step 5: `task verify`** → exit 0. **Commit** — `test: run test bed in dedicated podman machine cad`.
 
 Se SQL Server fallisce anche sotto Rosetta: fermarsi, registrare l'esito in `RESULTS.md` e chiedere all'utente se `tenant-data` prosegue con PostgreSQL e MongoDB soli (SQL Server "non provato dal vivo").

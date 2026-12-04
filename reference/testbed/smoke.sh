@@ -12,6 +12,12 @@ if ! bash "${HERE}/podman/machine.sh" status; then
   echo "refusing to run: stop your running machine and start cad first (see CLAUDE.md)" >&2
   exit 1
 fi
+# Assertion 6 needs Rosetta; without it SQL Server segfaults under QEMU after
+# minutes of setup. Fail now and print the start command instead.
+if ! bash "${HERE}/podman/machine.sh" rosetta >&2; then
+  echo "refusing to run: assertion 6 (SQL Server) needs Rosetta" >&2
+  exit 1
+fi
 
 MACHINE="cad"
 # Every container command and minikube use this connection explicitly; the
