@@ -62,7 +62,7 @@ Il playbook di migrazione tra provider resta alla fase 5, come da spec. Ogni des
 - [x] **Step 2: Eseguire** — `task testbed:smoke`. Atteso: exit 0, sette asserzioni PASS, compresa SQL Server (6) e la memoria con tutto acceso (7).
 - [x] **Step 3: Registrare** — `RESULTS.md`: nuova esecuzione con data, macchina, esito delle 7 asserzioni, memoria misurata. `CLAUDE.md`, regola 2: togliere le due frasi "The machine `cad` and the `machine:status` task are not available yet" e "The existing `testbed:*` tasks still target the user's default Podman machine…". Spec: riga "Macchina Podman dedicata" fra le decisioni dell'utente; tolti i rischi chiusi dai prerequisiti. Phase-0 plan: spuntare 10b step 3–6.
 - [x] **Step 4: Smontare** — `task testbed:down`; dire all'utente che può tornare alla sua macchina.
-- [ ] **Step 5: `task verify`** → exit 0. **Commit** — `test: run test bed in dedicated podman machine cad`.
+- [x] **Step 5: `task verify`** → exit 0. **Commit** — `test: run test bed in dedicated podman machine cad`.
 
 Se SQL Server fallisce anche sotto Rosetta: fermarsi, registrare l'esito in `RESULTS.md` e chiedere all'utente se `tenant-data` prosegue con PostgreSQL e MongoDB soli (SQL Server "non provato dal vivo").
 
