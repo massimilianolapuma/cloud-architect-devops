@@ -18,7 +18,9 @@ MSSQL="${PREFIX}-mssql"
 PG_IMAGE="docker.io/library/postgres:17"
 PGB_IMAGE="docker.io/edoburu/pgbouncer:v1.26.1-p0"
 MONGO_IMAGE="docker.io/library/mongo:8"
-MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-latest"
+# Pinned: the floating tag 2022-latest moved from CU28 back to CU27-GDR2 between
+# 2026-12-04 and 2026-12-05, and no 2022-CU28 tag exists in the registry.
+MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 
 # Seeded rows per tenant, in every engine and in both models.
 SEED_A=3

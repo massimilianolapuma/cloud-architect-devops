@@ -31,7 +31,8 @@ CTX="cad"
 CNI="${CAD_CNI:-calico}"
 PG_IMAGE="postgres:17"
 MONGO_IMAGE="mongo:8"
-MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-latest"
+# Pinned: the floating tag 2022-latest changed build overnight (RESULTS.md).
+MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 # Throwaway, local-only password (containers are not published on any port).
 DB_PASSWORD="Cad-Smoke-Local-1!"
 

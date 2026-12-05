@@ -84,6 +84,20 @@ task were written before the setup files.
     digest `sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd`. Run 11 used 16.0.4325.4 RTM CU28. So the checks passed on
     two builds of SQL Server 2022, and the tag is not a fixed version: with
     `--platform`, `podman run` asked the registry at every run.
+14. Image pinned in `lib.sh` to
+    `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04`. Read from
+    the registry on 2026-12-05 before the change: that tag and `2022-latest`
+    answer with the same digest
+    (`sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd`);
+    the tag list of `mssql/server` holds no `2022-CU28` tag and a manifest
+    request for `2022-CU28-ubuntu-22.04` answers 404, so the build of run 11
+    (16.0.4325.4) can no longer be asked for by a version tag. Then
+    `task ref:tenant-data` from a clean state, finished at 16:15:30 (start
+    not recorded): exit 0, `MS-SETUP: setup.sql applied (16.0.4315.2 RTM
+    CU27 Developer Edition (64-bit))`, last line `All tenant-data checks
+    passed (P1-P15, B1-B2, Q1-Q10, M1-M4).`, `teardown: 0 cad-tenant-data
+    containers left`. The server reports the build as "CU27"; the tag names
+    it CU27-GDR2.
 
 ### Final run, 21:32:33 to 21:33:02: every check PASS
 

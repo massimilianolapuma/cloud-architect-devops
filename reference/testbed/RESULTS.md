@@ -1,11 +1,47 @@
 # Local test bed results
 
 Observed with `task testbed:smoke` (script: `smoke.sh`). Only facts seen in a
-run are recorded here. The run of 2026-12-04 on the dedicated machine `cad` is
-the current one; the run of 2026-11-10 on the user's default machine is kept
-below as history.
+run are recorded here. The run of 2026-12-05 on the dedicated machine `cad` is
+the current one: it is the only one made with the SQL Server image the script
+now pins. The runs of 2026-12-04 on `cad`, with the full record of the
+environment and of the findings, and the run of 2026-11-10 on the user's
+default machine are kept below.
 
-## Run of 2026-12-04 on machine `cad` (current)
+## Run of 2026-12-05 on machine `cad`, SQL Server image pinned (current)
+
+`smoke.sh` used the floating tag `mcr.microsoft.com/mssql/server:2022-latest`.
+Between 2026-12-04 and 2026-12-05 that tag moved from build 16.0.4325.4 (CU28)
+back to 16.0.4315.2 (see `reference/tenant-data/RESULTS.md`, runs 13 and 14),
+and on 2026-12-05 the registry held no `2022-CU28` tag. The script now pins
+`mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04`, which on that
+day had the same digest as `2022-latest`
+(`sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd`).
+
+One run, same machine, Podman, minikube, Kubernetes and Calico as on
+2026-12-04, Rosetta on: `task testbed:smoke`, 16:15:38 to 16:19:17, exit 0,
+"All 7 assertions passed (cni=calico, sqlserver=amd64+rosetta)". The cluster
+was created by the run (no profile `cad` before it).
+
+| # | Assertion | Result |
+|---|-----------|--------|
+| 1 | `minikube start -p cad` with Calico | PASS |
+| 2 | `t-a` -> Service in `t-b` succeeds without policy | PASS (first success after 0 s) |
+| 3 | After default-deny ingress in `t-b`, same request fails with curl exit 28; after deleting the policy it succeeds again | PASS (exit code 28, then success) |
+| 4 | `postgres:17` answers `SELECT 1` | PASS |
+| 5 | `mongo:8` answers `ping` | PASS |
+| 6 | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04` (`linux/amd64`) answers `SELECT 1` | PASS; `binfmt_misc` entries `qemu-aarch64_be qemu-i386 qemu-i486 register rosetta status` |
+| 7 | Free memory with cluster and three databases | PASS (figures below) |
+
+`free -m` in the machine:
+
+    total 15941  used 2956  free 4349  buff/cache 8907  available 12984
+
+`podman stats`: minikube node `cad` 733.2 MB (limit 6.442 GB),
+`cad-smoke-postgres` 20.91 MB, `cad-smoke-mongo` 114.2 MB, `cad-smoke-mssql`
+980.5 MB. `task testbed:down` then exited 0 (16:19:57) and removed the three
+containers and the profile `cad`.
+
+## Runs of 2026-12-04 on machine `cad`
 
 ### Environment
 

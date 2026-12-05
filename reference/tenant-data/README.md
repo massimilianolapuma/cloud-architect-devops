@@ -54,7 +54,7 @@ start (leftovers) and at the end of every run:
 |---|---|
 | `cad-tenant-data-postgres` (pod `cad-tenant-data`) | `docker.io/library/postgres:17` |
 | `cad-tenant-data-pgbouncer` (same pod, so 127.0.0.1 reaches PostgreSQL) | `docker.io/edoburu/pgbouncer:v1.26.1-p0` |
-| `cad-tenant-data-mssql` | `mcr.microsoft.com/mssql/server:2022-latest` (linux/amd64, under Rosetta) |
+| `cad-tenant-data-mssql` | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04` (linux/amd64, under Rosetta) |
 | `cad-tenant-data-mongo` | `docker.io/library/mongo:8` |
 
 No port is published and no cluster is used. Passwords are generated for
