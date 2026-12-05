@@ -266,9 +266,12 @@ addFiles('build: architect-author', [chapterPath, adrPath, ...chapter.files])
 phase('Verify')
 // Italian files do not exist yet, so i18n:check is excluded by design; the final verify runs it.
 const firstVerify = await agent(
-  `Mode: pre-translation. Run every gate except task i18n:check.`,
+  `Mode: pre-translation. Run every gate except task i18n:check. List in "gates" only the gates you ran: leave task i18n:check out.`,
   { agentType: 'verifier', model: 'haiku', label: 'verify (pre-translation)', phase: 'Verify', schema: VERIFY_SCHEMA },
 )
+// A verifier may still list the gate it was told not to run (seen on 2026-12-04: exit -1, "not run"),
+// which made a PASS count as a failure. Whatever it reports for i18n:check is ignored here.
+if (firstVerify) firstVerify.gates = firstVerify.gates.filter((g) => !/i18n:check/.test(g.gate))
 const firstPassed = !!firstVerify && passed(firstVerify)
 if (!firstVerify) log('pre-translation verify did not complete; continuing to review')
 else log(`pre-translation verify: ${firstPassed ? 'PASS' : `FAIL (${failingGates(firstVerify).map((g) => g.gate).join(', ') || 'verdict FAIL'})`}`)
