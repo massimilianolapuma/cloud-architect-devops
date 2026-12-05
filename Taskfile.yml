@@ -94,6 +94,7 @@ tasks:
     cmds:
       - task: machine:status
       - task: ref:isolation
+      - task: ref:tenant-data
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -101,6 +102,12 @@ tasks:
       - task: machine:status
       - bash reference/isolation/up.sh
       - bash reference/isolation/check.sh
+
+  ref:tenant-data:
+    desc: Prove tenant data isolation on PostgreSQL, SQL Server and MongoDB (database per tenant, row-level security, PgBouncer transaction mode)
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-data/check.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

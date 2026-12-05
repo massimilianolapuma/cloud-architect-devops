@@ -127,9 +127,9 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 - Consumes: i container del banco di prova (`postgres:17`, `mongo:8`, SQL Server 2022) nella connessione `cad`.
 - Produces: `task ref:tenant-data`; convenzione del contesto tenant: in PostgreSQL `set_config('app.tenant_id', <id>, true)` dentro la transazione; in SQL Server `sp_set_session_context @key=N'tenant_id', @value=<id>, @read_only=1`.
 
-- [ ] **Step 1:** `topic-build`. Le asserzioni di `check.sh` sono quelle approvate nel design, sezione "Planned runnable piece" di `.work/tenant-data/design.md`: P1–P15 (PostgreSQL, database per tenant e RLS), Q1–Q10 (SQL Server), M1–M4 (MongoDB), B1–B2 (PgBouncer), più il preflight che ferma la prova come errore di setup. Ogni rifiuto ha il suo controllo positivo e il codice d'errore atteso. Le cinque asserzioni originali del piano restano come prova dell'eccezione RLS (Review Focus 2 = P10, con il controllo negativo P11). Se SQL Server non parte su `cad`, la prova va avanti con PostgreSQL e MongoDB e SQL Server è "non provato dal vivo" (TD-D6). Il design prevale su questo piano dove differiscono.
-- [ ] **Step 2:** `task ref:tenant-data` → exit 0 con `cad` attiva; `RESULTS.md`.
-- [ ] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenant-data chapter, ADR 0005 and data isolation proof`.
+- [x] **Step 1:** `topic-build`. Le asserzioni di `check.sh` sono quelle approvate nel design, sezione "Planned runnable piece" di `.work/tenant-data/design.md`: P1–P15 (PostgreSQL, database per tenant e RLS), Q1–Q10 (SQL Server), M1–M4 (MongoDB), B1–B2 (PgBouncer), più il preflight che ferma la prova come errore di setup. Ogni rifiuto ha il suo controllo positivo e il codice d'errore atteso. Le cinque asserzioni originali del piano restano come prova dell'eccezione RLS (Review Focus 2 = P10, con il controllo negativo P11). Se SQL Server non parte su `cad`, la prova va avanti con PostgreSQL e MongoDB e SQL Server è "non provato dal vivo" (TD-D6). Il design prevale su questo piano dove differiscono.
+- [x] **Step 2:** `task ref:tenant-data` → exit 0 con `cad` attiva; `RESULTS.md`.
+- [x] **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add tenant-data chapter, ADR 0005 and data isolation proof`.
 
 ### Task 7: Design del secondo lotto (in parallelo)
 

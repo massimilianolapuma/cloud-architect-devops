@@ -1,0 +1,111 @@
+{
+  "id": "tenant-context",
+  "title": {
+    "en": "How the tenant travels with a request and a job",
+    "it": "Come il tenant viaggia con una richiesta e con un job"
+  },
+  "nodes": [
+    { "id": "token", "label": { "en": "Token validated", "it": "Token validato" }, "x": 0, "y": 0 },
+    { "id": "resolve", "label": { "en": "Tenant resolved", "it": "Tenant risolto" }, "x": 154, "y": 0 },
+    { "id": "catalog", "label": { "en": "Tenant catalog", "it": "Catalogo dei tenant" }, "x": 308, "y": 0 },
+    { "id": "pool", "label": { "en": "Tenant's pool", "it": "Pool del tenant" }, "x": 308, "y": 70 },
+    { "id": "query", "label": { "en": "Query", "it": "Query" }, "x": 154, "y": 70 },
+    { "id": "response", "label": { "en": "Response", "it": "Risposta" }, "x": 0, "y": 70 },
+    { "id": "message", "label": { "en": "Message + tenant_id", "it": "Messaggio + tenant_id" }, "x": 0, "y": 270 },
+    { "id": "consumer", "label": { "en": "Consumer re-resolves", "it": "Il consumer risolve" }, "x": 154, "y": 270 },
+    { "id": "job-pool", "label": { "en": "Tenant's pool (job)", "it": "Pool del tenant (job)" }, "x": 308, "y": 270 },
+    { "id": "job-query", "label": { "en": "Query (job)", "it": "Query (job)" }, "x": 308, "y": 340 }
+  ],
+  "edges": [
+    { "from": "token", "to": "resolve" },
+    { "from": "resolve", "to": "catalog" },
+    { "from": "catalog", "to": "pool" },
+    { "from": "pool", "to": "query" },
+    { "from": "query", "to": "response" },
+    { "from": "message", "to": "consumer" },
+    { "from": "consumer", "to": "job-pool" },
+    { "from": "job-pool", "to": "job-query" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Request: validate the token", "it": "Richiesta: valida il token" },
+      "body": {
+        "en": "The tenant comes from a validated token, never from a URL, a host name or a header alone. If this step goes wrong, the database refuses nothing: it never sees the token, and a request with a forged tenant would reach that tenant's data with that tenant's own credential.",
+        "it": "Il tenant arriva da un token validato, mai da un URL, da un nome host o da un header da soli. Se questo passo sbaglia, il database non rifiuta nulla: non vede mai il token, e una richiesta con un tenant falsificato raggiungerebbe i dati di quel tenant con la credenziale di quel tenant."
+      },
+      "highlight": ["token"]
+    },
+    {
+      "title": { "en": "Request: resolve the tenant", "it": "Richiesta: risolvi il tenant" },
+      "body": {
+        "en": "The API takes the tenant from the validated token and carries it through the request. No database model removes this duty. If the API resolves the wrong tenant, the database still refuses nothing: the application then asks for the other tenant's placement and credential, and both are valid.",
+        "it": "L'API prende il tenant dal token validato e lo porta con sé per tutta la richiesta. Nessun modello di database toglie questo compito. Se l'API risolve il tenant sbagliato, il database continua a non rifiutare nulla: l'applicazione chiede allora la collocazione e la credenziale dell'altro tenant, ed entrambe sono valide."
+      },
+      "highlight": ["resolve"]
+    },
+    {
+      "title": { "en": "Request: look up the tenant catalog", "it": "Richiesta: consulta il catalogo dei tenant" },
+      "body": {
+        "en": "The tenant catalog maps each tenant to its placement: server, database and secret path of its credential. If an entry points to another tenant's database but the credential is still this tenant's, the database refuses the connection: on PostgreSQL CONNECT on every tenant database is revoked from PUBLIC and granted only to that tenant's role; on MongoDB the user has roles on its own database only; on SQL Server the login has a user only in its own database. The runnable piece checks each refusal; the Verification status says which ones ran. If the whole entry is wrong, credential included, the database cannot tell.",
+        "it": "Il catalogo dei tenant associa ogni tenant alla sua collocazione: server, database e percorso del segreto con la sua credenziale. Se una voce punta al database di un altro tenant ma la credenziale è ancora quella di questo tenant, il database rifiuta la connessione: su PostgreSQL il CONNECT su ogni database di tenant è revocato a PUBLIC e concesso solo al ruolo di quel tenant; su MongoDB l'utente ha ruoli solo sul proprio database; su SQL Server il login ha un utente solo nel proprio database. Il pezzo eseguibile controlla ogni rifiuto; lo stato di verifica dice quali sono stati eseguiti. Se è sbagliata l'intera voce, credenziale compresa, il database non può accorgersene."
+      },
+      "highlight": ["catalog"]
+    },
+    {
+      "title": { "en": "Request: open the tenant's pool", "it": "Richiesta: apri il pool del tenant" },
+      "body": {
+        "en": "Each tenant database has its own connection pool, capped so that one tenant cannot take every connection, and the sum of the caps is checked against the server limit. A connection of this pool carries only this tenant's credential, so it cannot open another tenant's database. In the row-level security deviation the pool is shared: a session-level SET survives transaction pooling and passes to the next client, so the context is set only inside each transaction, and the policy is written so that a missing context matches no tenant.",
+        "it": "Ogni database di tenant ha il suo pool di connessioni, con un limite perché un tenant non possa prendere tutte le connessioni, e la somma dei limiti è confrontata con il limite del server. Una connessione di questo pool porta solo la credenziale di questo tenant, quindi non può aprire il database di un altro tenant. Nella deviazione con row-level security il pool è condiviso: un SET a livello di sessione sopravvive al transaction pooling e passa al client successivo, quindi il contesto si imposta solo dentro ogni transazione, e la policy è scritta in modo che, senza contesto, nessun tenant corrisponda."
+      },
+      "highlight": ["pool"]
+    },
+    {
+      "title": { "en": "Request: run the query", "it": "Richiesta: esegui la query" },
+      "body": {
+        "en": "The query runs in the tenant's database. On PostgreSQL a connection reaches one database only, so a query that names another tenant's database fails. On SQL Server a query can name another database, so no application login may reach every tenant database; a query that names another tenant's database is then refused, because the login has no user there. The runnable piece checks both; the Verification status says which ones ran.",
+        "it": "La query gira nel database del tenant. Su PostgreSQL una connessione raggiunge un solo database, quindi una query che nomina il database di un altro tenant fallisce. Su SQL Server una query può nominare un altro database, quindi nessun login applicativo può raggiungere tutti i database dei tenant; una query che nomina il database di un altro tenant viene allora rifiutata, perché il login lì non ha un utente. Il pezzo eseguibile li controlla entrambi; lo stato di verifica dice quali sono stati eseguiti."
+      },
+      "highlight": ["query"]
+    },
+    {
+      "title": { "en": "Request: return the response", "it": "Richiesta: restituisci la risposta" },
+      "body": {
+        "en": "The response carries only this tenant's data. From here on the database refuses nothing: a cache key without the tenant prefix, or a response cache that does not vary by tenant, can serve this data to another tenant. Outside the database, every store keeps one unit per tenant.",
+        "it": "La risposta porta solo i dati di questo tenant. Da qui in poi il database non rifiuta nulla: una chiave di cache senza il prefisso del tenant, o una cache delle risposte che non varia per tenant, può servire questi dati a un altro tenant. Fuori dal database, ogni archivio tiene un'unità per tenant."
+      },
+      "highlight": ["response"]
+    },
+    {
+      "title": { "en": "Job: put the tenant on the message", "it": "Job: metti il tenant nel messaggio" },
+      "body": {
+        "en": "The producer writes the tenant id from the validated context into a message property or a CloudEvents extension attribute. OpenTelemetry baggage has no built-in integrity checks and is not a trust source. If an untrusted client sets the attribute, the database refuses nothing: the job would run with that tenant's own credential.",
+        "it": "Il producer scrive l'id del tenant, preso dal contesto validato, in una proprietà del messaggio o in un attributo di estensione CloudEvents. Il baggage di OpenTelemetry non ha controlli di integrità propri e non è una fonte fidata. Se l'attributo lo imposta un client non fidato, il database non rifiuta nulla: il job girerebbe con la credenziale di quel tenant."
+      },
+      "highlight": ["message"]
+    },
+    {
+      "title": { "en": "Job: the consumer resolves the tenant again", "it": "Job: il consumer risolve di nuovo il tenant" },
+      "body": {
+        "en": "For each job the consumer reads the tenant from the message and looks it up in the tenant catalog again; it never reuses the tenant of the previous job. Where isolation is needed, each tenant gets its own queue, topic or subscription with a scoped identity: a subscription filter selects messages but is not an access control. If the consumer keeps the previous job's tenant, the database refuses nothing, because that tenant's credential is valid.",
+        "it": "Per ogni job il consumer legge il tenant dal messaggio e lo cerca di nuovo nel catalogo dei tenant; non riusa mai il tenant del job precedente. Dove serve isolamento, ogni tenant ha la sua coda, il suo topic o la sua subscription con un'identità limitata: un filtro di subscription seleziona i messaggi ma non è un controllo di accesso. Se il consumer tiene il tenant del job precedente, il database non rifiuta nulla, perché la credenziale di quel tenant è valida."
+      },
+      "highlight": ["consumer"]
+    },
+    {
+      "title": { "en": "Job: open the tenant's pool", "it": "Job: apri il pool del tenant" },
+      "body": {
+        "en": "The consumer opens the pool of the tenant it has just resolved, for each job. As in the request, this pool's credential opens only this tenant's database, so the database refuses a connection to another tenant's database made with it. In the row-level security deviation the context is set inside each transaction of the job; once that transaction ends the context is gone, and the policy is written so that a statement without context sees no rows.",
+        "it": "Il consumer apre il pool del tenant che ha appena risolto, per ogni job. Come nella richiesta, la credenziale di questo pool apre solo il database di questo tenant, quindi il database rifiuta una connessione al database di un altro tenant fatta con essa. Nella deviazione con row-level security il contesto si imposta dentro ogni transazione del job; finita la transazione il contesto non c'è più, e la policy è scritta in modo che un'istruzione senza contesto non veda alcuna riga."
+      },
+      "highlight": ["job-pool"]
+    },
+    {
+      "title": { "en": "Job: run the query", "it": "Job: esegui la query" },
+      "body": {
+        "en": "The job's query runs in the tenant's database, with the same refusals as the request's query: on PostgreSQL a query that names another tenant's database fails, and on SQL Server the login has no user in another tenant's database. A background job gets no exception from the rules that hold for a request.",
+        "it": "La query del job gira nel database del tenant, con gli stessi rifiuti della query della richiesta: su PostgreSQL una query che nomina il database di un altro tenant fallisce, e su SQL Server il login non ha un utente nel database di un altro tenant. Un job in background non ha alcuna eccezione alle regole che valgono per una richiesta."
+      },
+      "highlight": ["job-query"]
+    }
+  ]
+}
