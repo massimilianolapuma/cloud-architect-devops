@@ -451,13 +451,14 @@ Runnable piece: `reference/isolation/`. It sets up two standard-tier tenants, `t
 What the piece checks, and what that run showed:
 
 - Traffic between the two namespaces is blocked in both directions with the policy set in place, and was open before it. Traffic inside each namespace and name resolution through the cluster DNS still work with the policy set in place.
+- Egress from a tenant namespace is denied on its own: with the policy set in place, a request from each tenant to a Service in a namespace that has no NetworkPolicy times out, and it succeeded before the policies.
 - Quotas are enforced per namespace at admission: a request beyond one tenant's quota is rejected, and one tenant at its quota does not stop the other from creating a Pod.
 - A Pod without limits is rejected by `require-limits`, in a namespace whose stored LimitRange carries no `default`, `max` or `min`.
 - A privileged Pod is rejected by Pod Security.
 
 What it does not prove:
 
-- **That egress is denied, or that the DNS allow is needed.** No check sends traffic that only an egress rule would stop. Each cross-tenant request is already stopped by the default-deny ingress of the destination namespace, and name resolution is never tried with egress denied and the DNS allow absent. From a reading of `check.sh` and `networkpolicy.yaml`, every check would still pass in a namespace with no egress restriction at all (reasoned, not run). The network checks show that the policy set as a whole blocks cross-tenant traffic. They do not separate its ingress half from its egress half.
+- **That the DNS allow is needed.** Name resolution is never tried with egress denied and the DNS allow absent. A2c shows that egress is denied where the destination has no ingress rule of its own; no check shows what the DNS allow adds.
 - **That a LimitRange `default` would hide the limits rule.** A3a shows that no `default` is stored and A3 that the rule rejects in that state. No Pod was submitted with a `default` in place.
 - **Other cases of `require-limits`.** The piece submits one: a Pod with no `resources` block. It does not submit a Pod with only one of the two limits, an init container without limits, an UPDATE, or a Deployment or other controller whose Pod template lacks limits.
 - **Anything at run time or on another platform**: contention for node CPU, memory, disk or network; the scheduling of the admitted Pods; any behaviour of Cilium, of GKE Dataplane V2, of RKE2 with Canal or of a managed platform.
@@ -469,8 +470,10 @@ The checks of `reference/isolation/check.sh`, in order, after a preflight (machi
 | Id | Check | Positive control |
 |---|---|---|
 | A0 | Before the NetworkPolicies exist, each tenant reaches the other tenant's Service, by absolute name and by ClusterIP | It is the control for A2 and A2b: the path works without policy |
-| A1, A1b | With the policies enforced, each tenant reaches its own Service, by absolute name and by ClusterIP | They show that same-namespace traffic and name resolution work with the policy set in place. They do not show that egress is denied or that the DNS allow is needed |
+| A0c | Before the NetworkPolicies exist, each tenant reaches a Service in the fixture namespace `isolation-control`, which never gets a NetworkPolicy, by absolute name and by ClusterIP | It is the control for A2c |
+| A1, A1b | With the policies enforced, each tenant reaches its own Service, by absolute name and by ClusterIP | They show that same-namespace traffic and name resolution work with the policy set in place. They do not show that the DNS allow is needed |
 | A2, A2b | `tenant-a` to `tenant-b` and `tenant-b` to `tenant-a` fail with curl exit code 28 exactly, by ClusterIP and by name | A0, A1 and A1b |
+| A2c | Each tenant to the Service in `isolation-control` fails with curl exit code 28 exactly, by ClusterIP and by name. The destination has no ingress rule, so only the egress deny of the tenant's namespace can stop the request | A0c; in the same step, `isolation-control` holds no NetworkPolicy and its own client reaches the Service |
 | A3a | The stored LimitRange carries the expected `defaultRequest` and no `default`, `max` or `min` | Read back from the API, so that A3 can be trusted |
 | A3 | A Pod with no `resources` block is rejected, with `require-limits:` in the message | A3b |
 | A3b | The same Pod with requests and limits is admitted | |
@@ -483,7 +486,7 @@ Every refusal is paired with a positive control, so that a rejection or a timeou
 
 - A6 against A6b: the privileged Pod sets `privileged: true` and omits `allowPrivilegeEscalation: false`, which its compliant twin sets. The rejection recorded on 2026-12-04 names both fields.
 - A4 against A3b: the CPU request and the CPU limit both change to 600m. The recorded rejection names `requests.cpu`.
-- A2 and A2b against A0, A1 and A1b: the timeouts are attributed to the NetworkPolicy set as a whole, not to its ingress or its egress half.
+- A2 and A2b against A0, A1 and A1b: the timeouts are attributed to the NetworkPolicy set as a whole, not to its ingress or its egress half. A2c against A0c isolates the egress half. On 2026-12-05, with the egress rules of `tenant-a` removed, A2 and A2b still passed and A2c failed.
 
 The quota values of the piece (`requests.cpu: 500m`, `requests.memory: 512Mi`, `pods: 8`) are sized for the test, not for a real tenant.
 
@@ -521,6 +524,9 @@ Every product statement in this chapter was read from documentation by the resea
     - Two earlier runs of the same day, recorded as build steps, show that the checks can fail: with a NetworkPolicy that selects no Pod in place of the real set, the script stopped with `FAIL W2: not enforced after 15 tries`; with a `default` added to the LimitRange, it stopped with `FAIL A3a: default is set`.
     - Limits of this run, as recorded: the cluster and Kyverno were reused from the earlier runs of the day (profile already running, Helm release upgraded in place at revision 6); Kyverno ran with one admission-controller replica; enforcement was seen on the first try of each wait, which is a single observation and not a timing.
     - A later run of the same day started from a cluster that did not exist: the profile `cad` was deleted with `task testbed:down`, then `task ref:isolation` ran from 18:09:18 to 18:12:28. `up.sh` created the cluster and installed Kyverno (Helm revision 1); every check passed; task exit code 0. The cold start before it, at 18:07:31, stopped in `up.sh`: applying `require-limits` failed with `failed calling webhook "validate-policy.kyverno.svc"` and `connection refused`, because the Kyverno Deployment was Available before its policy webhook accepted connections. `up.sh` now retries that apply.
+  - From the same file, the egress control added on 2026-12-05 (checks A0c and A2c), two runs of `task ref:isolation` on the Podman machine `cad`, same versions:
+    - 16:20:12 to 16:28:31, from a cluster that did not exist, with the egress rules of `tenant-a` removed from `reference/isolation/networkpolicy.yaml` on purpose: every check up to A2b passed, then the script stopped with `FAIL A2c: tenant-a -> http://10.96.82.234:8080/: curl exit 0, expected 28`. The checks that existed before did not see the open egress.
+    - 16:28:31 to 16:31:14, with the file restored (its `git diff` empty), on the cluster left by the run before: task exit code 0, every check PASS. A0c: before the policies, both tenants reached the Service in `isolation-control` by name and by ClusterIP (curl exit 0). A2c: `isolation-control` held no NetworkPolicy, its own client reached the Service (exit 0), and both tenants failed with curl exit 28 by ClusterIP and by name.
   - From `reference/testbed/RESULTS.md`, the test bed and not this chapter's piece: `task testbed:smoke`, run on 2026-12-04 on the Podman machine `cad` (minikube v1.39.0, profile `cad`, Kubernetes v1.37.0, Calico node image v3.32.2). In both runs of that day, assertion 2 passed (a client in namespace `t-a` reaches a Service in `t-b` when no policy exists) and assertion 3 passed (after a default-deny ingress NetworkPolicy in `t-b` the same request fails with curl exit code 28, and succeeds again once the policy is deleted). The second run exited 0 with all 7 assertions passed. This shows that Calico on the test bed enforces a standard NetworkPolicy. It does not exercise the guardrails of this chapter: no default-deny egress, no DNS allow, no quota, no LimitRange, no Kyverno, no Pod Security.
   - Offline checks of this page, run on 2026-12-04 in the repository root; none needs a container, a cluster or a cloud account, and none tests a guardrail or a product:
     - `task content:lint`: printed `content lint OK`; exit 0. It shows that this chapter and ADR 0004 have the required fields and sections.
@@ -531,7 +537,7 @@ Every product statement in this chapter was read from documentation by the resea
       ```
 - **Not exercised:**
   - The retry in `up.sh` for a policy webhook that does not accept connections yet: it was added after the failed cold start of 18:07:31 on 2026-12-04, and in the cold start that followed the first try succeeded.
-  - The egress half of the network guardrail: no check fails if egress is not denied, and none shows that the DNS allow is needed (see [Copy](#copy)).
+  - That the DNS egress allow is needed: no check and no run removed it alone and tried name resolution (see [Copy](#copy)).
   - That a LimitRange `default` hides the limits rule: an inference from the admission order; no Pod without limits was submitted with a `default` in place.
   - `require-limits` on anything but a Pod with no `resources` block: a Pod with one of the two limits, an init container without limits, an UPDATE, and a Deployment, StatefulSet or Job whose Pod template lacks limits.
   - A privileged Pod that also sets `allowPrivilegeEscalation: false`; Kyverno with two or more admission-controller replicas.

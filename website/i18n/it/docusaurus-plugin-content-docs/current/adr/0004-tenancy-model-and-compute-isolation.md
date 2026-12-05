@@ -4,7 +4,7 @@ title: Modello di tenancy e isolamento del calcolo, con un pool di namespace per
 status: proposed
 date: 2026-11-18
 deciders: Massimiliano La Puma
-source_sha256: f142ef431cd52ba4da3e75cb6890fe8696cb4236ce2c73e31dda3fa4e22cbc8d
+source_sha256: e2650517f3573afaa05d524f2ecf19d7aaa48c6f1fef80160f2df71650a81cff
 ---
 
 # ADR 0004: Modello di tenancy e isolamento del calcolo, con un pool di namespace per i tenant condivisi e un cluster dedicato per ogni tenant premium
@@ -70,7 +70,7 @@ Dentro questa opzione:
 - Negativo, perché il LimitRange non dà limiti predefiniti: ogni team deve dichiarare i limiti nei propri manifest, e un Pod senza limiti è rifiutato, non riempito silenziosamente con un default. Per un Deployment o altro controller il risultato non è stato provato: quello atteso è che l'oggetto sia accettato e i suoi Pod rifiutati dopo, cosa che l'apply non segnala (inferenza).
 - Negativo, perché AKS Automatic e GKE Autopilot, che Microsoft e Google promuovono, sono una deroga per i cluster di tenant condivisi.
 - Negativo, perché la prova locale gira solo su minikube con Calico. I guardrail non sono stati provati su AKS, su GKE né su RKE2 con Canal; Cilium su AKS e GKE Dataplane V2 trattano `ipBlock` in modo diverso, e con egress default-deny AKS con LocalDNS e GKE con Workload Identity richiedono ciascuno un allow in più in un overlay per piattaforma (l'indirizzo LocalDNS, il metadata server), quindi i manifest non sono identici sulle tre.
-- Negativo, perché la prova ha lacune proprie: nessuna verifica fallisce se l'uscita non è negata, e l'affermazione che un `default` del LimitRange nasconderebbe la regola sui limiti è un'inferenza che nessuna esecuzione ha provato.
+- Negativo, perché la prova ha lacune proprie: nessuna verifica mostra che l'allow del DNS in uscita serva, e l'affermazione che un `default` del LimitRange nasconderebbe la regola sui limiti è un'inferenza che nessuna esecuzione ha provato.
 - Negativo, perché l'API NetworkPolicy non può registrare le connessioni negate; l'audit delle decisioni di rete è un'aggiunta per piattaforma (su GKE solo con Dataplane V2).
 - Neutro, perché la guida enterprise di Google raccomanda di avviare i cluster GKE condivisi con GKE Sandbox; questa decisione tiene la sandbox per workload e come deroga, fuori dalla base portabile (una scelta del progetto).
 
@@ -78,8 +78,10 @@ Dentro questa opzione:
 
 - `task ref:isolation`, eseguito sulla macchina `cad`, supera ogni verifica di `reference/isolation/check.sh`, in ordine, dopo il suo preflight e due attese limitate (Kyverno in enforcement, NetworkPolicy applicate):
   - A0: prima delle network policy, ogni tenant raggiunge il Service dell'altro tenant per nome e per ClusterIP;
+  - A0c: prima di esse, ogni tenant raggiunge anche un Service in un namespace di fixture che non riceve mai una NetworkPolicy;
   - A1 e A1b: dopo di esse, ogni tenant raggiunge il proprio Service per nome e per ClusterIP;
   - A2 e A2b: `tenant-a` verso `tenant-b` e `tenant-b` verso `tenant-a` falliscono con curl exit 28 esattamente, per ClusterIP e per nome;
+  - A2c: ogni tenant verso il Service nel namespace di fixture fallisce con curl exit 28 esattamente, per ClusterIP e per nome, mentre un client di quel namespace lo raggiunge: il solo deny in uscita ferma la richiesta;
   - A3a: il LimitRange memorizzato esiste, porta il `defaultRequest` atteso e non porta `default`, `max` né `min`;
   - A3: un Pod senza limiti è rifiutato con `require-limits:` nel messaggio;
   - A3b: lo stesso Pod con i limiti è ammesso;

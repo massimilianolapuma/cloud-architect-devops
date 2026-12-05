@@ -144,7 +144,43 @@ A6 (Pod Security Admission):
   installed (the design keeps Kyverno installed between runs). The three test
   namespaces were deleted. Remove the cluster with `task testbed:down`.
 
+## Runs of 2026-12-05 on machine `cad`: egress control A0c and A2c
+
+`check.sh` gained two checks, after a review finding that no check failed if
+egress was not denied. SETUP now also starts `web` and `client` in
+`isolation-control`, the fixture namespace that never gets a NetworkPolicy.
+A0c: before the policies, both tenants reach that `web` by name and by
+ClusterIP. A2c, after A2b: the namespace holds no NetworkPolicy, its own
+client reaches `web` (control), and both tenants fail with curl exit 28 by
+ClusterIP and by name. The target has no ingress rule, so the refusal can only
+come from the egress deny of the tenant's namespace. Same machine, minikube,
+Kubernetes, Calico and Kyverno versions as on 2026-12-04.
+
+12. 16:20:12 to 16:28:31, mutation run from a cluster that did not exist. In
+    `networkpolicy.yaml`, for `tenant-a` only, `Egress` was removed from the
+    `policyTypes` of `default-deny` and of `allow-same-namespace` (with its
+    egress rule) and `allow-dns-egress` was deleted; `tenant-b` was left as it
+    is. `up.sh` created the cluster and installed Kyverno (`require-limits
+    applied after 1 tries`). P1-P6, SETUP, W1, A0, A0c, NETPOL, W2 (both exit
+    28 after 1 tries), A1, A1b, A2 and A2b all PASS: the checks that existed
+    before did not see the open egress. Then `control: isolation-control ->
+    http://10.96.82.234:8080/: curl exit 0 after 1 tries` and `FAIL A2c:
+    tenant-a -> http://10.96.82.234:8080/: curl exit 0, expected 28`. Task
+    exit non-zero. The file was restored from a copy; `git diff` on it is
+    empty.
+13. 16:28:31 to 16:31:14, with the restored file, on the cluster left by run
+    12 (`profile cad is running; not restarted`): every check PASS, among
+    them `PASS A0c: all four curls exit 0` and `PASS A2c: control exit 0; all
+    four tenant curls exit 28` (`networkpolicies in isolation-control:
+    <none>`), last line `All isolation checks passed (P1-P6, W1, W2,
+    A0-A6).`, exit 0. Enforcement was seen on the first try of W1 and W2.
+
+The kube current context was `minikube` before and after both runs.
+
 ## Not exercised live
+
+- That the DNS egress allow is needed: no check and no run removed
+  `allow-dns-egress` alone and tried name resolution.
 
 - The retry in `up.sh` for a policy webhook that does not accept connections
   yet: added after run 10; in run 11 the first apply succeeded.

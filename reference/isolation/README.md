@@ -26,7 +26,7 @@ Cilium behaviour. Results: `RESULTS.md`. Design: chapter
 | `limitrange.yaml` | per tenant: `defaultRequest` only (50m / 64Mi); no `default`, `max`, `min` |
 | `kyverno/require-limits.yaml` | `ValidatingPolicy` (Deny) requiring CPU and memory limits on every container in namespaces labelled `tenant.cad/id` |
 | `up.sh` | starts profile `cad` with Calico if it is not running, installs Kyverno chart 3.10.0 (app v1.20.0) with one admission-controller replica, applies the policy; restores the kube context |
-| `check.sh` | preflight P1-P6, setup, waits W1/W2, assertions A0-A6, teardown of the namespaces; `PASS`/`FAIL` per id, exits at the first failure |
+| `check.sh` | preflight P1-P6, setup, waits W1/W2, assertions A0-A6 (with A0c and A2c, the egress control), teardown of the namespaces; `PASS`/`FAIL` per id, exits at the first failure |
 
 ## Prerequisites
 

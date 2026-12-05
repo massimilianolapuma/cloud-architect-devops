@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-04
-source_sha256: b5fc6975850439ab387d949770e0f3a5220dd5ef44cdaf2824621e84cb464f2a
+source_sha256: 195170936ae451edc5bf597a38eb4ccbbb17618117cd66ee5eecc57f2d7325d1
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -452,13 +452,14 @@ Pezzo eseguibile: `reference/isolation/`. Predispone due tenant di livello stand
 Che cosa verifica il pezzo, e che cosa ha mostrato quell'esecuzione:
 
 - Il traffico tra i due namespace è bloccato in entrambe le direzioni con l'insieme di policy in vigore, ed era aperto prima. Il traffico dentro ogni namespace e la risoluzione dei nomi tramite il DNS del cluster funzionano ancora con l'insieme di policy in vigore.
+- L'uscita da un namespace tenant è negata di per sé: con l'insieme di policy in vigore, una richiesta di ciascun tenant verso un Service in un namespace senza alcuna NetworkPolicy va in timeout, e riusciva prima delle policy.
 - Le quote sono applicate per namespace in fase di admission: una richiesta oltre la quota di un tenant è rifiutata, e un tenant alla sua quota non impedisce all'altro di creare un Pod.
 - Un Pod senza limiti è rifiutato da `require-limits`, in un namespace il cui LimitRange memorizzato non ha `default`, `max` né `min`.
 - Un Pod privilegiato è rifiutato da Pod Security.
 
 Che cosa non dimostra:
 
-- **Che l'uscita sia negata, o che l'allow del DNS serva.** Nessuna verifica invia traffico che solo una regola di uscita fermerebbe. Ogni richiesta tra tenant è già fermata dal default-deny in ingresso del namespace di destinazione, e la risoluzione dei nomi non è mai provata con l'uscita negata e l'allow del DNS assente. Da una lettura di `check.sh` e `networkpolicy.yaml`, ogni verifica passerebbe comunque in un namespace senza alcuna restrizione di uscita (ragionato, non eseguito). Le verifiche di rete mostrano che l'insieme di policy nel complesso blocca il traffico tra tenant. Non separano la sua metà in ingresso da quella in uscita.
+- **Che l'allow del DNS serva.** La risoluzione dei nomi non è mai provata con l'uscita negata e l'allow del DNS assente. A2c mostra che l'uscita è negata dove la destinazione non ha una propria regola di ingresso; nessuna verifica mostra che cosa aggiunga l'allow del DNS.
 - **Che un `default` del LimitRange nasconderebbe la regola sui limiti.** A3a mostra che nessun `default` è memorizzato e A3 che la regola rifiuta in quello stato. Nessun Pod è stato inviato con un `default` presente.
 - **Altri casi di `require-limits`.** Il pezzo ne invia uno: un Pod senza alcun blocco `resources`. Non invia un Pod con uno solo dei due limiti, un init container senza limiti, un UPDATE, né un Deployment o altro controller il cui template di Pod non ha limiti.
 - **Qualunque cosa a run time o su un'altra piattaforma**: contesa per CPU, memoria, disco o rete del nodo; lo scheduling dei Pod ammessi; qualunque comportamento di Cilium, di GKE Dataplane V2, di RKE2 con Canal o di una piattaforma gestita.
@@ -470,8 +471,10 @@ Le verifiche di `reference/isolation/check.sh`, in ordine, dopo un preflight (ma
 | Id | Verifica | Controllo positivo |
 |---|---|---|
 | A0 | Prima che esistano le NetworkPolicy, ogni tenant raggiunge il Service dell'altro tenant, per nome assoluto e per ClusterIP | È il controllo per A2 e A2b: il percorso funziona senza policy |
-| A1, A1b | Con le policy applicate, ogni tenant raggiunge il proprio Service, per nome assoluto e per ClusterIP | Mostrano che il traffico nello stesso namespace e la risoluzione dei nomi funzionano con l'insieme di policy in vigore. Non mostrano che l'uscita sia negata né che l'allow del DNS serva |
+| A0c | Prima che esistano le NetworkPolicy, ogni tenant raggiunge un Service nel namespace di fixture `isolation-control`, che non riceve mai una NetworkPolicy, per nome assoluto e per ClusterIP | È il controllo per A2c |
+| A1, A1b | Con le policy applicate, ogni tenant raggiunge il proprio Service, per nome assoluto e per ClusterIP | Mostrano che il traffico nello stesso namespace e la risoluzione dei nomi funzionano con l'insieme di policy in vigore. Non mostrano che l'allow del DNS serva |
 | A2, A2b | `tenant-a` verso `tenant-b` e `tenant-b` verso `tenant-a` falliscono con codice di uscita di curl esattamente 28, per ClusterIP e per nome | A0, A1 e A1b |
+| A2c | Ogni tenant verso il Service in `isolation-control` fallisce con codice di uscita di curl esattamente 28, per ClusterIP e per nome. La destinazione non ha alcuna regola di ingresso, quindi solo il deny in uscita del namespace del tenant può fermare la richiesta | A0c; nello stesso passo, `isolation-control` non contiene alcuna NetworkPolicy e il suo client raggiunge il Service |
 | A3a | Il LimitRange memorizzato porta il `defaultRequest` atteso e nessun `default`, `max` o `min` | Riletto dall'API, così che A3 sia affidabile |
 | A3 | Un Pod senza blocco `resources` è rifiutato, con `require-limits:` nel messaggio | A3b |
 | A3b | Lo stesso Pod con request e limit è ammesso | |
@@ -484,7 +487,7 @@ Ogni rifiuto è abbinato a un controllo positivo, così che un rifiuto o un time
 
 - A6 contro A6b: il Pod privilegiato imposta `privileged: true` e omette `allowPrivilegeEscalation: false`, che il suo gemello conforme imposta. Il rifiuto registrato il 2026-12-04 nomina entrambi i campi.
 - A4 contro A3b: la request di CPU e il limite di CPU cambiano entrambi a 600m. Il rifiuto registrato nomina `requests.cpu`.
-- A2 e A2b contro A0, A1 e A1b: i timeout sono attribuiti all'insieme di NetworkPolicy nel complesso, non alla sua metà in ingresso né a quella in uscita.
+- A2 e A2b contro A0, A1 e A1b: i timeout sono attribuiti all'insieme di NetworkPolicy nel complesso, non alla sua metà in ingresso né a quella in uscita. A2c contro A0c isola la metà in uscita. Il 2026-12-05, con le regole di uscita di `tenant-a` rimosse, A2 e A2b sono passate comunque e A2c è fallita.
 
 I valori di quota del pezzo (`requests.cpu: 500m`, `requests.memory: 512Mi`, `pods: 8`) sono dimensionati per il test, non per un tenant reale.
 
@@ -522,6 +525,9 @@ Ogni affermazione sui prodotti in questo capitolo è stata letta dalla documenta
     - Due esecuzioni precedenti dello stesso giorno, registrate come passi di costruzione, mostrano che le verifiche possono fallire: con una NetworkPolicy che non seleziona alcun Pod al posto dell'insieme reale, lo script si è fermato con `FAIL W2: not enforced after 15 tries`; con un `default` aggiunto al LimitRange, si è fermato con `FAIL A3a: default is set`.
     - Limiti di questa esecuzione, come registrati: il cluster e Kyverno sono stati riusati dalle esecuzioni precedenti del giorno (profilo già in esecuzione, release Helm aggiornata sul posto alla revisione 6); Kyverno ha girato con una replica dell'admission controller; l'enforcement è stato visto al primo tentativo di ogni attesa, che è un'osservazione singola e non una misura di tempo.
     - Un'esecuzione successiva dello stesso giorno è partita da un cluster inesistente: il profilo `cad` è stato eliminato con `task testbed:down`, poi `task ref:isolation` è stato eseguito dalle 18:09:18 alle 18:12:28. `up.sh` ha creato il cluster e installato Kyverno (revisione Helm 1); ogni verifica è passata; codice di uscita del task 0. L'avvio a freddo precedente, alle 18:07:31, si è fermato in `up.sh`: l'applicazione di `require-limits` è fallita con `failed calling webhook "validate-policy.kyverno.svc"` e `connection refused`, perché il Deployment di Kyverno era Available prima che il webhook delle policy accettasse connessioni. Ora `up.sh` ritenta quell'applicazione.
+  - Dallo stesso file, il controllo sull'uscita aggiunto il 2026-12-05 (verifiche A0c e A2c), due esecuzioni di `task ref:isolation` sulla macchina Podman `cad`, stesse versioni:
+    - dalle 16:20:12 alle 16:28:31, da un cluster che non esisteva, con le regole di uscita di `tenant-a` rimosse di proposito da `reference/isolation/networkpolicy.yaml`: ogni verifica fino ad A2b è passata, poi lo script si è fermato con `FAIL A2c: tenant-a -> http://10.96.82.234:8080/: curl exit 0, expected 28`. Le verifiche che esistevano prima non hanno visto l'uscita aperta.
+    - dalle 16:28:31 alle 16:31:14, con il file ripristinato (il suo `git diff` vuoto), sul cluster lasciato dall'esecuzione precedente: codice di uscita del task 0, ogni verifica PASS. A0c: prima delle policy, entrambi i tenant hanno raggiunto il Service in `isolation-control` per nome e per ClusterIP (curl exit 0). A2c: `isolation-control` non conteneva alcuna NetworkPolicy, il suo client ha raggiunto il Service (exit 0), ed entrambi i tenant sono falliti con curl exit 28 per ClusterIP e per nome.
   - Da `reference/testbed/RESULTS.md`, il test bed e non il pezzo di questo capitolo: `task testbed:smoke`, eseguito il 2026-12-04 sulla macchina Podman `cad` (minikube v1.39.0, profilo `cad`, Kubernetes v1.37.0, immagine nodo Calico v3.32.2). In entrambe le esecuzioni di quel giorno, l'asserzione 2 è passata (un client nel namespace `t-a` raggiunge un Service in `t-b` quando non esiste alcuna policy) e l'asserzione 3 è passata (dopo una NetworkPolicy default-deny in ingresso in `t-b` la stessa richiesta fallisce con curl exit code 28, e riesce di nuovo una volta cancellata la policy). La seconda esecuzione è terminata con 0 con tutte e 7 le asserzioni superate. Questo mostra che Calico sul test bed applica una NetworkPolicy standard. Non prova i guardrail di questo capitolo: nessun default-deny in uscita, nessun allow del DNS, nessuna quota, nessun LimitRange, nessun Kyverno, nessun Pod Security.
   - Verifiche offline di questa pagina, eseguite il 2026-12-04 nella radice del repository; nessuna richiede un container, un cluster o un account cloud, e nessuna prova un guardrail o un prodotto:
     - `task content:lint`: ha stampato `content lint OK`; exit 0. Mostra che questo capitolo e l'ADR 0004 hanno i campi e le sezioni richiesti.
@@ -532,7 +538,7 @@ Ogni affermazione sui prodotti in questo capitolo è stata letta dalla documenta
       ```
 - **Non provato:**
   - Il nuovo tentativo in `up.sh` per un webhook delle policy che non accetta ancora connessioni: è stato aggiunto dopo l'avvio a freddo fallito delle 18:07:31 del 2026-12-04, e nell'avvio a freddo successivo il primo tentativo è riuscito.
-  - La metà di uscita del guardrail di rete: nessuna verifica fallisce se l'uscita non è negata, e nessuna mostra che l'allow del DNS serva (vedi [Copiare](#copiare)).
+  - Che l'allow del DNS in uscita serva: nessuna verifica e nessuna esecuzione lo ha rimosso da solo e ha provato la risoluzione dei nomi (vedi [Copiare](#copiare)).
   - Che un `default` del LimitRange nasconda la regola sui limiti: un'inferenza dall'ordine di admission; nessun Pod senza limiti è stato inviato con un `default` presente.
   - `require-limits` su qualunque cosa che non sia un Pod senza blocco `resources`: un Pod con uno dei due limiti, un init container senza limiti, un UPDATE, e un Deployment, StatefulSet o Job il cui template di Pod non ha limiti.
   - Un Pod privilegiato che imposti anche `allowPrivilegeEscalation: false`; Kyverno con due o più repliche dell'admission controller.

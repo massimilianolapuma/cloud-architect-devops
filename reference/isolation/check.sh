@@ -4,8 +4,8 @@
 # namespace with NetworkPolicy, ResourceQuota, LimitRange, Pod Security
 # `restricted` and the Kyverno ValidatingPolicy `require-limits`.
 #
-# Order: P1-P6, setup, W1, A0, NetworkPolicies, W2, A1, A1b, A2, A2b, A3a, A3,
-# A3b, A4, A5, A6a, A6b, A6, teardown. Prints PASS/FAIL per id with the
+# Order: P1-P6, setup, W1, A0, A0c, NetworkPolicies, W2, A1, A1b, A2, A2b, A2c,
+# A3a, A3, A3b, A4, A5, A6a, A6b, A6, teardown. Prints PASS/FAIL per id with the
 # observed exit code or message and exits non-zero at the first failure.
 # Every kubectl call uses --context cad. Kyverno and the cluster stay up;
 # the three namespaces are deleted at the start and at the end.
@@ -187,11 +187,15 @@ for ns in tenant-a tenant-b; do
   web_yaml "$ns" | kc apply -f -
   pod_yaml client "$ns" small | kc apply -f -
 done
-for ns in tenant-a tenant-b; do
+# Egress fixture for A0c and A2c: a web and a client in isolation-control,
+# the namespace that never gets a NetworkPolicy.
+web_yaml isolation-control | kc apply -f -
+pod_yaml client isolation-control small | kc apply -f -
+for ns in tenant-a tenant-b isolation-control; do
   kc -n "$ns" rollout status deployment/web --timeout=300s
   kc -n "$ns" wait --for=condition=Ready pod/client --timeout=300s
 done
-pass "web and client Ready in tenant-a and tenant-b"
+pass "web and client Ready in tenant-a, tenant-b and isolation-control"
 
 # --- W1 ----------------------------------------------------------------------
 step W1 "Kyverno is enforcing (gate-no-limits in isolation-control is rejected)"
@@ -212,6 +216,23 @@ IP_A="$(ip_url tenant-a)"; IP_B="$(ip_url tenant-b)"
 NAME_A="$(name_url tenant-a)"; NAME_B="$(name_url tenant-b)"
 echo "    ${NAME_A} = ${IP_A}; ${NAME_B} = ${IP_B}"
 for pair in "tenant-a ${NAME_B}" "tenant-a ${IP_B}" "tenant-b ${NAME_A}" "tenant-b ${IP_A}"; do
+  from="${pair%% *}"; url="${pair#* }"
+  tries=0; rc=1
+  while [ "$tries" -lt 15 ]; do
+    tries=$((tries + 1)); rc="$(probe "$from" "$url")"
+    [ "$rc" -eq 0 ] && break
+    sleep 2
+  done
+  echo "    ${from} -> ${url}: curl exit ${rc} after ${tries} tries"
+  [ "$rc" -eq 0 ] || fail "${from} -> ${url}: curl exit ${rc}"
+done
+pass "all four curls exit 0"
+
+# --- A0c ---------------------------------------------------------------------
+step A0c "before any NetworkPolicy, both tenants reach web in isolation-control (name and ClusterIP)"
+IP_C="$(ip_url isolation-control)"; NAME_C="$(name_url isolation-control)"
+echo "    ${NAME_C} = ${IP_C}"
+for pair in "tenant-a ${NAME_C}" "tenant-a ${IP_C}" "tenant-b ${NAME_C}" "tenant-b ${IP_C}"; do
   from="${pair%% *}"; url="${pair#* }"
   tries=0; rc=1
   while [ "$tries" -lt 15 ]; do
@@ -279,6 +300,26 @@ pass "both exit 28"
 step A2b "tenant-b -> web in tenant-a fails (ClusterIP and name, exit 28)"
 cross_ns tenant-b "$IP_A" "$NAME_A"
 pass "both exit 28"
+
+# --- A2c ---------------------------------------------------------------------
+# A2 and A2b pass on the target's ingress deny alone. Here the target has no
+# NetworkPolicy, so a refusal can only come from the egress deny of the
+# tenant's own namespace.
+step A2c "tenant egress is denied: tenant-a and tenant-b -> web in isolation-control (no NetworkPolicy there) fail with exit 28"
+nps="$(kc -n isolation-control get networkpolicy -o name)"
+echo "    networkpolicies in isolation-control: ${nps:-<none>}"
+[ -z "$nps" ] || fail "isolation-control has a NetworkPolicy: ${nps}"
+tries=0; rc=1
+while [ "$tries" -lt 15 ]; do
+  tries=$((tries + 1)); rc="$(probe isolation-control "$IP_C")"
+  [ "$rc" -eq 0 ] && break
+  sleep 2
+done
+echo "    control: isolation-control -> ${IP_C}: curl exit ${rc} after ${tries} tries"
+[ "$rc" -eq 0 ] || fail "control: web in isolation-control not reachable from its own namespace: curl exit ${rc}"
+cross_ns tenant-a "$IP_C" "$NAME_C"
+cross_ns tenant-b "$IP_C" "$NAME_C"
+pass "control exit 0; all four tenant curls exit 28"
 
 # --- A3a ---------------------------------------------------------------------
 step A3a "LimitRange in tenant-a carries defaultRequest only"

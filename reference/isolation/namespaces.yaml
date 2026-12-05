@@ -20,7 +20,8 @@ metadata:
 ---
 # Test fixture only, NOT a pattern for tenants: carries tenant.cad/id so that
 # require-limits applies, but Pod Security `privileged` and no quota,
-# LimitRange or NetworkPolicy. check.sh uses it for W1 and A6a.
+# LimitRange or NetworkPolicy. check.sh uses it for W1, A6a and, as the target
+# with no ingress rule, for the egress control A0c and A2c.
 apiVersion: v1
 kind: Namespace
 metadata:

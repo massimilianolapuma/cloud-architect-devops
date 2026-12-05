@@ -69,7 +69,7 @@ Within this option:
 - Bad, because the LimitRange gives no default limits: every team must declare limits in its manifests, and a Pod without limits is rejected, not silently defaulted. For a Deployment or another controller the result was not tested: the expected one is that the object is accepted and its Pods are refused afterwards, which the apply does not report (inference).
 - Bad, because AKS Automatic and GKE Autopilot, which Microsoft and Google promote, are a deviation for shared tenant clusters.
 - Bad, because the local proof runs on minikube with Calico only. The guardrails were not exercised on AKS, on GKE or on RKE2 with Canal; Cilium on AKS and GKE Dataplane V2 treat `ipBlock` differently, and under default-deny egress AKS with LocalDNS and GKE with Workload Identity each need one more allow in a per-platform overlay (the LocalDNS address, the metadata server), so the manifests are not identical across the three.
-- Bad, because the proof has gaps of its own: no check fails if egress is not denied, and the statement that a LimitRange `default` would hide the limits rule is an inference that no run tested.
+- Bad, because the proof has gaps of its own: no check shows that the DNS egress allow is needed, and the statement that a LimitRange `default` would hide the limits rule is an inference that no run tested.
 - Bad, because the NetworkPolicy API cannot log denied connections; network-decision audit is a per-platform addition (on GKE only with Dataplane V2).
 - Neutral, because Google's enterprise guide recommends starting shared GKE clusters with GKE Sandbox; this decision keeps the sandbox per workload and as a deviation, outside the portable base (a choice of the design).
 
@@ -77,8 +77,10 @@ Within this option:
 
 - `task ref:isolation`, run on the machine `cad`, passes every check of `reference/isolation/check.sh`, in order, after its preflight and two bounded waits (Kyverno enforcing, NetworkPolicies enforced):
   - A0: before the network policies, each tenant reaches the other tenant's Service by name and by ClusterIP;
+  - A0c: before them, each tenant also reaches a Service in a fixture namespace that never gets a NetworkPolicy;
   - A1 and A1b: after them, each tenant reaches its own Service by name and by ClusterIP;
   - A2 and A2b: `tenant-a` to `tenant-b` and `tenant-b` to `tenant-a` fail with curl exit 28 exactly, by ClusterIP and by name;
+  - A2c: each tenant to the Service in the fixture namespace fails with curl exit 28 exactly, by ClusterIP and by name, while a client of that namespace reaches it: the egress deny alone stops the request;
   - A3a: the stored LimitRange exists, carries the expected `defaultRequest`, and carries no `default`, `max` or `min`;
   - A3: a Pod without limits is rejected with `require-limits:` in the message;
   - A3b: the same Pod with limits is admitted;
