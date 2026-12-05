@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Pubblicare i capitoli e gli ADR del tema A (multi-tenant agnostico) e provare in locale, su minikube nella macchina `cad`, Argo CD, il servizio `tenant-manager`, due tenant creati via API (uno condiviso, uno dedicato) e l'isolamento fra tenant.
+**Goal:** Pubblicare i capitoli e gli ADR del tema A (multi-tenant agnostico) e provare in locale, su minikube nella macchina `cad`, Argo CD, il servizio `tenant-manager`, quattro tenant creati via API (tre `standard`, uno `premium`) e l'isolamento fra tenant.
 
 **Architecture:** I capitoli passano per la catena collaudata in fase 0: `topic-design` → cancello umano → `topic-build`, un tema per volta per la costruzione, i design anche in parallelo. I pezzi eseguibili stanno in `reference/` con un task `ref:<pezzo>` ciascuno; `task e2e` li esegue tutti e parte sempre da `task machine:status`. Il control plane è troppo grande per un solo `impl-builder`: dopo l'approvazione del suo design viene costruito con task TDD propri (Task 8–11), e `topic-build` lo trova già fatto.
 
@@ -23,6 +23,7 @@
 - Modelli: `researcher`, `diagrammer`, `impl-builder` su opus; `translator` su sonnet; `verifier` su haiku; `architect-author` e `adversarial-reviewer` sul modello di sessione. Ogni workflow sotto i 10 agenti.
 - Il design di un tema si chiude come in fase 0: al massimo due giri revisione → controllo avversario; se i rilievi non calano, si porta all'utente come scelta dichiarata (precedente: ADR 0001, ADR 0002).
 - Il repository è pubblico: nessun segreto, password o dato reale nei file, nei log dei workflow o nelle descrizioni delle PR. Le password dei database di prova si generano a ogni esecuzione e non si scrivono su disco.
+- Ovunque sia un valore, `shared` diventa `standard` e `dedicated` diventa `premium`: corpo di `POST /tenants` (`"tier": "standard" | "premium"`), `PUT /tenants/{id}/tier`, colonna `tier`, file del tenant, messaggio `change tier to <tier>`, valori del chart e i due valori di esempio di `charts:check`, etichetta `tenant.cad/tier`, asserzioni del Task 11.
 
 ## Review Focus
 
@@ -30,7 +31,7 @@
 2. **Contesto tenant che passa da una richiesta all'altra sul pool di connessioni.** Un `SET app.tenant_id` di sessione resta sulla connessione riusata e la richiesta successiva legge i dati di un altro tenant. Atteso: il contesto vale solo per la transazione (`SET LOCAL` / `set_config(..., true)`), e un test riusa la stessa connessione per due tenant. (Task 6)
 3. **Identificatore di tenant non valido per Kubernetes o per SQL.** `Acme`, `a_b`, 64 caratteri, `x;drop table t`. Atteso: `400` dall'API, nessun commit, nessun namespace. (Task 8)
 4. **Onboarding ripetuto o concorrente dello stesso tenant.** Due `POST /tenants` uguali, anche in parallelo. Atteso: uno `202`, l'altro `409`, un solo commit nel repo GitOps; il Job di provisioning rieseguito non cambia nulla. (Task 8, Task 10)
-5. **Offboarding che lascia dati.** Dopo `DELETE /tenants/{id}` restano lo schema o il database, o il namespace. Atteso: nessuno dei due resta; un nuovo onboarding con lo stesso id parte vuoto. (Task 10, Task 11)
+5. **Offboarding che lascia dati, o file rimosso che li elimina.** Dopo l'offboarding approvato e il purge restano il database, il ruolo, il namespace o un volume. Atteso: nessuno resta; un nuovo onboarding con lo stesso id parte vuoto. E il contrario: un file di tenant rimosso senza purge non elimina nulla. (Task 10, Task 11)
 
 ---
 
@@ -137,79 +138,108 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 - [ ] **Step 2–4:** come Task 3 (numeri ADR in ordine, al massimo due giri di revisione, cancello umano).
 - [ ] **Step 5: Se l'ADR del control plane non sceglie `tenant-manager`**, fermarsi e riscrivere i Task 8–11 su ciò che ha scelto prima di eseguirli.
 
+### Punti da sciogliere prima dei Task 8–11 (dopo gli emendamenti del 2026-12-05)
+
+Gli emendamenti PC1–PC19 del design di `control-plane` (revisione 4) sono applicati qui sotto parola per parola. Rilette insieme al resto del piano, lasciano questi punti, che chi esegue il task risolve prima di scrivere i test e riporta al coordinatore:
+
+1. **Task 8, test con registro finto.** Il `409` e il nuovo onboarding di un id cancellato vengono da un `INSERT ... ON CONFLICT` di PostgreSQL: i due test in parallelo non lo provano contro un registro finto. Servono contro un PostgreSQL vero (macchina `cad`), oppure vanno dichiarati test del solo contratto HTTP.
+2. **Task 8, commit e outbox.** `Post_DuplicateId_Returns409_AndWritesOneCommit`, `Post_SameIdInParallel_OneAcceptedOneConflict` e `Approve_…_AndWritesPurgeCommit` presuppongono che la richiesta scriva il commit; dopo PC4 lo scrive un worker dopo il `202`. I test contano le voci di outbox o attendono il worker.
+3. **Task 8, `generation`.** A7 e A7b del design controllano la generazione 2, ma `GET /tenants/{id}` non la espone: o entra nella risposta, o il controllo legge il registro o il file del tenant.
+4. **Task 9, `IGitOpsWriter`.** `RemoveTenantAsync(string id, …)` non ha un ingresso da cui sapere che il purge è verificato (`Remove_BeforePurgeVerified_IsRefused`); il piano non dice per quale metodo passano i commit di sospensione e di purge.
+5. **Task 10, Step 3.** Dopo PC2 il Job non crea né rimuove database e ruolo: "test contro il PostgreSQL del banco di prova" e `Provision_AfterDeprovision_StartsEmpty` vanno riscritti su ciò che il Job fa ancora.
+6. **Task 11.** Nel punto sulla memoria "quella somma" è la somma definita nel Task 10 (`charts:check`); "Nessun limite di 5 minuti" si riferisce al limite che PC9 ha tolto.
+7. **Vincoli globali e PC14.** "Le password … non si scrivono su disco" accanto al Job che scrive la credenziale in OpenBao: vale per file e log del repository; lo storage di OpenBao nella prova è effimero, da confermare quando il design fissa come si installa.
+8. **Task 11, Step 2.** L'ADR 0006 è già nel repository (`47bb6d8`): il commit del task aggiunge il capitolo e aggiorna l'ADR.
+
 ### Task 8: `tenant-manager` — API e registro
+
+Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC4, PC6, PC11, PC13.
 
 **Files:**
 - Create: `reference/control-plane/tenant-manager/` (`TenantManager.sln`, `src/TenantManager.Api/`, `tests/TenantManager.Tests/`), `reference/control-plane/README.md`
 - Modify: `Taskfile.yml` (`services:test` = `dotnet test reference/control-plane/tenant-manager`, aggiunto a `verify`), `.github/workflows/verify.yml` (passo `actions/setup-dotnet` fissato per SHA, `dotnet-version: 11.0.100`, poi `task services:test`)
 
 **Interfaces (ipotesi della spec, valida se l'ADR la conferma):**
-- `POST /tenants` body `{ "id": string, "displayName": string, "tier": "shared" | "dedicated" }` → `202` `{ id, tier, state: "provisioning" }`; `400` se `id` non rispetta `^[a-z][a-z0-9-]{1,28}[a-z0-9]$` o `tier` non è ammesso; `409` se `id` esiste.
-- `GET /tenants/{id}` → `200` `{ id, displayName, tier, state }` con `state` ∈ `provisioning | ready | failed | deleting`; `404`.
+- `POST /tenants` body `{ "id": string, "displayName": string, "tier": "standard" | "premium" }` → `202` `{ id, tier, state: "provisioning" }`; `400` se `id` non rispetta `^[a-z][a-z0-9-]{1,28}[a-z0-9]$`, se contiene due trattini consecutivi o se `tier` non è ammesso; `409` se `id` esiste.
+- `GET /tenants/{id}` → `200` `{ id, displayName, tier, state }` con `state` ∈ `provisioning | ready | migrating | suspended | deleting | deleted | failed`; `404`.
 - `GET /tenants` → `200` lista ordinata per `id`.
 - `PUT /tenants/{id}/tier` body `{ "tier": … }` → `202`; `409` se lo stato non è `ready`.
-- `DELETE /tenants/{id}` → `202`, stato `deleting`.
-- Registro in PostgreSQL, tabella `tenants(id text primary key, display_name text not null, tier text not null, state text not null, updated_at timestamptz not null)`; l'unicità di `id` la garantisce il vincolo, non un controllo prima dell'insert.
+- `DELETE /tenants/{id}` (ruolo `offboarder`) → `202`: registra la richiesta di offboarding e non cambia altro (stato invariato, nessun commit). `POST /tenants/{id}/offboarding/approval` (ruolo `offboarder`, soggetto del token diverso da quello del richiedente; lo stesso soggetto → `403`) → `202`: stato `suspended`, oppure `deleting` se il periodo di grazia è 0.
+- Registro in PostgreSQL, tabella `tenants(id text primary key, display_name text not null, tier text not null, state text not null, generation integer not null, updated_at timestamptz not null)`: una riga per id per sempre, la riga in stato `deleted` resta; tabella `tenant_events` di sola aggiunta (chi, cosa, quando, id della richiesta, generation, SHA del commit, esito); tabella `outbox`. L'unicità di `id` la garantisce il vincolo, non un controllo prima dell'insert.
 - Interfaccia `IGitOpsWriter` con `Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct)` e `Task<string> RemoveTenantAsync(string id, CancellationToken ct)`, che restituiscono lo SHA del commit (implementata nel Task 9).
+- Il commit non è scritto dentro la richiesta: la transazione che registra il tenant inserisce una voce di outbox, l'API risponde `202`, un worker scrive il file e fa il push.
+- Ogni chiamata richiede un token bearer con un ruolo: `reader`, `operator` (onboarding, cambio di tier), `offboarder`; senza token `401`, con ruolo insufficiente `403`. Nella prova la chiave che firma i token è generata a ogni esecuzione e non è scritta su disco.
 
 - [ ] **Step 1: Test che falliscono** (xUnit, `WebApplicationFactory`, registro e `IGitOpsWriter` finti):
   - `Post_ValidTenant_Returns202AndProvisioning`
-  - `Post_InvalidId_Returns400` con `[Theory]` su `Acme`, `a_b`, `ab`, 31 caratteri, `x;drop table t`, `-ab` (Review Focus 3)
+  - `Post_InvalidId_Returns400` con `[Theory]` su `Acme`, `a_b`, `ab`, 31 caratteri, `x;drop table t`, `-ab`, `a--b` (Review Focus 3)
   - `Post_UnknownTier_Returns400`
   - `Post_DuplicateId_Returns409_AndWritesOneCommit`
   - `Post_SameIdInParallel_OneAcceptedOneConflict` (due richieste concorrenti; il finto `IGitOpsWriter` registra un solo commit) (Review Focus 4)
+  - `Post_DeletedIdInParallel_OneAcceptedOneConflict`
   - `Get_Unknown_Returns404`
   - `PutTier_WhenNotReady_Returns409`
-  - `Delete_SetsStateDeleting_AndRemovesFromGitOps`
+  - `Delete_WithoutApproval_ChangesNothing`
+  - `Approve_BySameSubject_Returns403`
+  - `Approve_BySecondOffboarder_GraceZero_SetsStateDeleting_AndWritesPurgeCommit`
+  - `Post_WithoutToken_Returns401`
+  - `Post_AsReader_Returns403`
+  - `Delete_AsOperator_Returns403`
 - [ ] **Step 2:** `task services:test` → FAIL (progetto vuoto).
-- [ ] **Step 3: Implementare** l'API minimale ASP.NET Core, `net11.0`, accesso a PostgreSQL con Npgsql; il `409` viene dalla violazione del vincolo (`23505`), non da una lettura preventiva.
+- [ ] **Step 3: Implementare** l'API minimale ASP.NET Core, `net11.0`, accesso a PostgreSQL con Npgsql; onboarding e re-onboarding sono un solo `INSERT ... ON CONFLICT (id) DO UPDATE`, che aggiorna soltanto una riga in stato `deleted` e ne aumenta `generation`; il `409` viene dal conflitto che non aggiorna alcuna riga, non da una lettura preventiva: l'unicità resta del vincolo.
 - [ ] **Step 4:** `task services:test` → PASS; `task verify` → exit 0.
 - [ ] **Step 5: Commit** — `feat(control-plane): add tenant-manager API and registry`.
 
 ### Task 9: Scrittura nel repo GitOps
+
+Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC3, PC5, PC15.
 
 **Files:**
 - Create: `reference/gitops/tenants/README.md`, `reference/control-plane/tenant-manager/src/TenantManager.Api/GitOps/GitCliWriter.cs`, test in `tests/TenantManager.Tests/GitOps/`
 
 **Interfaces:**
 - Consumes: `IGitOpsWriter` (Task 8).
-- Produces: nel repo GitOps, un file per tenant `tenants/<id>.yaml` con `id`, `tier` e nient'altro; commit con messaggio `tenant(<id>): onboard|change tier to <tier>|offboard` e autore `tenant-manager <tenant-manager@cad.local>`.
+- Produces: nel repo GitOps, un file per tenant `tenants/<id>.yaml` con `id`, `generation`, `tier` (`standard` | `premium`), `class` (`customer` | `internal`), `cluster`, `lifecycle` (`active` | `suspended` | `purge`) e, solo durante un cambio di tier, `move`; nient'altro; commit con messaggio `tenant(<id>): onboard|change tier to <tier>|suspend|purge|offboard` e autore `tenant-manager <tenant-manager@cad.local>`.
 
 - [ ] **Step 1: Test che falliscono** (repo git temporaneo, `git init --bare` + clone):
   - `Write_CreatesFileAndOneCommit`
   - `Write_SameSpecTwice_SecondIsNoOp` (nessun commit vuoto)
   - `Remove_DeletesFileWithOffboardMessage`
+  - `Remove_BeforePurgeVerified_IsRefused`
   - `Write_PushRejected_RebasesAndRetriesOnce` (un commit concorrente sul remoto)
-- [ ] **Step 2:** FAIL. **Step 3:** `GitCliWriter` con `git` lanciato via `ProcessStartInfo` con `ArgumentList` (mai una stringa a una shell). **Step 4:** PASS. **Step 5: Commit** — `feat(control-plane): write tenant state to the gitops repository`.
+  - `Write_CommitIsSigned`
+  - `Write_OnHeadNotSignedByService_DoesNotPush`
+- [ ] **Step 2:** FAIL. **Step 3:** `GitCliWriter` con `git` lanciato via `ProcessStartInfo` con `ArgumentList` (mai una stringa a una shell). `GitCliWriter` firma ogni commit (`git commit -S`) con la chiave GnuPG del servizio; l'autore resta `tenant-manager <tenant-manager@cad.local>`; prima del push verifica che la testa su cui costruisce sia un commit firmato con la stessa chiave, altrimenti non scrive e lo segnala. **Step 4:** PASS. **Step 5: Commit** — `feat(control-plane): write tenant state to the gitops repository`.
 
 ### Task 10: Argo CD, ApplicationSet e provisioning su minikube
 
+Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC1, PC2, PC5, PC7, PC8, PC10, PC13, PC14, PC15, PC16, PC18, PC19.
+
 **Files:**
-- Create: `reference/gitops/bootstrap/` (installazione Argo CD fissata a una versione, server git nel cluster, l'operatore CloudNativePG con un cluster PostgreSQL condiviso nel namespace `data` per il registro e per i database dei tenant `shared`), `reference/charts/tenant-manager/` (il servizio nel namespace `control-plane`, immagine costruita con `minikube -p cad image build`, raggiunto dai test con `kubectl --context cad port-forward`; il suo remoto git è il server nel cluster), `reference/gitops/applicationset.yaml` (generatore git sui file `tenants/*.yaml`), `reference/charts/tenant/` (chart per tenant: namespace `tenant-<id>` con le risorse di isolamento del Task 5; per `dedicated` anche il proprio database), `reference/control-plane/provisioning/` (Job idempotente: crea schema o database del tenant; in offboarding li rimuove)
-- Modify: `Taskfile.yml` (`charts:check` = `helm lint` + `helm template` + `kubeconform` sul chart, aggiunto a `verify` e alla CI)
+- Create: `reference/gitops/bootstrap/` (installazione Argo CD fissata a una versione, 3.5 o successiva; l'AppProject dei tenant ha `sourceIntegrity` sul repository dei tenant in modalità `strict`, con la chiave pubblica del servizio fra le chiavi fidate. Nella prova la coppia di chiavi è generata a ogni esecuzione e la chiave privata non entra nel repository né nei log, server git nel cluster, l'operatore CloudNativePG (1.30 o successivo, versione fissata) con due cluster PostgreSQL: uno nel namespace `control-plane` per il solo registro, uno condiviso nel namespace `data` per i soli database dei tenant `standard`; OpenBao ed External Secrets, a versioni fissate e registrate in `RESULTS.md`), `reference/charts/tenant-manager/` (il servizio nel namespace `control-plane`, immagine costruita con `minikube -p cad image build`, raggiunto dai test con `kubectl --context cad port-forward`; il suo remoto git è il server nel cluster; con un Role di sola lettura sulle risorse `Application` nel namespace di Argo CD), `reference/gitops/applicationset.yaml` (generatore git sui file `tenants/*.yaml`, `requeueAfterSeconds: 30`, `project` fisso; dal generatore il template prende solo l'id, e il chart legge gli altri campi dal file del tenant come file di valori dello stesso repository), `reference/charts/tenant/` (chart per tenant: namespace `tenant-<id>` con le risorse di isolamento del Task 5; per `premium` anche il proprio database; il chart mette `Prune=false` e `Delete=false` su Namespace, `Database`, `DatabaseRole` e, per un tenant `premium`, sul suo `Cluster`; con `lifecycle: purge` toglie i due contrassegni, mette `ensure: absent` sul `Database` e `databaseRoleReclaimPolicy: delete` sul `DatabaseRole`. L'offboarding è: `suspended` (saltato con periodo di grazia 0), commit di purge, verifica di ogni assenza, rimozione del file), `reference/control-plane/provisioning/` (Job idempotente per ciò che nessuna risorsa dichiara: `REVOKE CONNECT ... FROM PUBLIC` sul database del tenant, oggetti del tenant in OpenBao, verifica delle postcondizioni prima di uscire; database e ruolo di un tenant `standard` sono risorse `Database` e `DatabaseRole` del chart del tenant). Il bootstrap crea una StorageClass `tenant-data-retain` con `reclaimPolicy: Retain` e lo stesso provisioner della StorageClass predefinita del profilo, letto dal cluster; i cluster CloudNativePG dei tenant `premium` la usano. Ogni workload installato dal pezzo dichiara richieste e limiti di CPU e memoria, con una replica.
+- Modify: `Taskfile.yml` (`charts:check` = `helm lint` + `helm template` + `kubeconform` sul chart, aggiunto a `verify` e alla CI). `charts:check` stampa la somma delle richieste di memoria dei manifest renderizzati.
 
 **Interfaces:**
 - Consumes: convenzioni di namespace ed etichette del Task 5; file `tenants/<id>.yaml` del Task 9; contesto dati del Task 6.
-- Produces: per ogni file tenant, un'Application Argo CD `tenant-<id>`; `shared` → database e ruolo `tenant_<id>` (trattini → underscore) sul cluster CloudNativePG condiviso, con `CONNECT` revocato a `PUBLIC`; `dedicated` → un cluster CloudNativePG proprio nel namespace `tenant-<id>` (in locale; su cloud il premium usa un'istanza gestita, non provata dal vivo). Il LimitRange del chart imposta solo `defaultRequest` (design `tenancy-models`). Ogni tenant dedicato aggiunge memoria su `cad`: il margine non è misurato, il Task 1 lo misura. I container del banco di prova restano per il Task 6; il control plane usa solo il PostgreSQL nel cluster.
+- Produces: per ogni file tenant, un'Application Argo CD `tenant-<id>`; `standard` → database e ruolo `tenant_<id>` (trattini → underscore) sul cluster CloudNativePG condiviso, con `CONNECT` revocato a `PUBLIC`; `premium` → un cluster CloudNativePG proprio nel namespace `tenant-<id>` (in locale; su cloud il premium usa un'istanza gestita, non provata dal vivo). Il LimitRange del chart imposta solo `defaultRequest` (design `tenancy-models`). Ogni tenant dedicato aggiunge memoria su `cad`: il Task 1 ha misurato il banco di prova senza i componenti di questo pezzo (nodo 733 MB su 6,4 GB); il margine per questo pezzo non è misurato e lo misura la prova stessa (PC18). I container del banco di prova restano per il Task 6; il control plane usa solo il PostgreSQL nel cluster. Nel namespace del tenant le protezioni di ADR 0004 valgono anche per il cluster CloudNativePG dedicato: limiti sui Pod e quota che li contiene, regole di rete per l'operatore e, durante uno spostamento, fra `data` e il namespace del tenant, Pod Security `restricted`. Se CloudNativePG non gira sotto queste protezioni, fermarsi e riferire. Per ogni tenant il Job crea in OpenBao una policy e un ruolo dell'autenticazione Kubernetes legato al service account e al namespace del tenant, e scrive la credenziale del database in un percorso KV v2 del tenant; il chart crea nel namespace del tenant un `SecretStore` e un `ExternalSecret`. Il Job non copia il Secret di connessione. Al purge il Job elimina policy, ruolo e percorso e ne verifica l'assenza. Al purge un passo esplicito elimina le PVC, poi i PersistentVolume rilasciati, poi i dati dietro di essi, e verifica ogni assenza.
 
-- [ ] **Step 1: Test statici** — `task charts:check` con due valori di esempio (`shared`, `dedicated`) → oggi FAIL (chart assente).
+- [ ] **Step 1: Test statici** — `task charts:check` con due valori di esempio (`standard`, `premium`) → oggi FAIL (chart assente).
 - [ ] **Step 2: Chart e manifest** finché `task charts:check` passa.
-- [ ] **Step 3: Test del Job** (`reference/control-plane/provisioning/`, stesso linguaggio del servizio, test contro il PostgreSQL del banco di prova): `Provision_Twice_SecondIsNoOp`, `Deprovision_RemovesDatabaseAndRole`, `Provision_AfterDeprovision_StartsEmpty` (Review Focus 5, 4).
+- [ ] **Step 3: Test del Job** (`reference/control-plane/provisioning/`, stesso linguaggio del servizio, test contro il PostgreSQL del banco di prova): `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty` (Review Focus 5, 4); `Deprovision_RemovesDatabaseAndRole` è sostituito dall'asserzione A7b di `check.sh` (Task 11).
 - [ ] **Step 4:** con `cad` attiva, Argo CD installato dal bootstrap risulta `Healthy`. **Commit** — `feat(gitops): add argo cd bootstrap, tenant applicationset and provisioning job`.
 
 ### Task 11: Costruire `control-plane` e la prova end-to-end
+
+Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC9, PC12, PC17, PC18.
 
 **Files:**
 - Create: `reference/control-plane/check.sh`, `reference/control-plane/RESULTS.md`
 - Modify: `Taskfile.yml` (`ref:control-plane`, in `e2e`)
 
-- [ ] **Step 1: `topic-build`** del tema; `impl-builder` trova il pezzo già costruito e aggiunge solo `check.sh`, il task e `RESULTS.md`. Asserzioni di `check.sh`:
-  1. `POST /tenants` `{ id: "acme", tier: "shared" }` e `{ id: "globex", tier: "dedicated" }` → `202`;
-  2. entro 5 minuti entrambi `state: ready`, senza interventi manuali; nel repo GitOps due commit `tenant(acme): onboard`, `tenant(globex): onboard`;
-  3. `acme` ha il database `tenant_acme` sul cluster CloudNativePG condiviso e il suo ruolo non apre altri database; `globex` ha un cluster CloudNativePG proprio nel namespace `tenant-globex`;
-  4. un Pod di `tenant-acme` non raggiunge un Service di `tenant-globex` (curl 28);
-  5. `PUT /tenants/acme/tier` a `dedicated` → `ready`: il database `tenant_acme` passa dal cluster condiviso a un cluster proprio con i dati intatti; il tempo di fermo misurato è scritto in `RESULTS.md` (dichiarato, non promesso a zero);
-  6. `DELETE /tenants/globex` → namespace e database rimossi; un nuovo onboarding di `globex` parte vuoto.
+- [ ] **Step 1: `topic-build`** del tema; `impl-builder` trova il pezzo già costruito e aggiunge solo `check.sh`, il task e `RESULTS.md`. Asserzioni di `check.sh`: A0–A9, A7b e A11 del design (`.work/control-plane/design.md`, sezione "Planned runnable piece"); il design prevale su questo piano dove differiscono. Tenant della prova: `acme` (`standard`, poi `premium`), `globex` (`premium`), `initech` (`standard`, resta tale), `umbrella` (`standard`, eliminato in A7b).
+  - `RESULTS.md` registra il fermo di A6 sotto il titolo "tier change, data move inside one Kubernetes cluster", con una riga che dice che workload, instradamento e registrazione del cluster non si sono spostati; non è il fermo di una migrazione fra cluster. SQL Server e MongoDB: "not measured".
+  - Nessun limite di 5 minuti: l'unico limite di tempo asserito è la scadenza di `failed`, 30 minuti; ogni altra durata è misurata e scritta in `RESULTS.md`. Nessuna prova di scala: la scala è "not exercised" fino alla fase cloud.
+  - `check.sh` inizia con un preflight che confronta quella somma con la memoria allocabile del nodo e si ferma come errore di setup se non basta; un Pod `Pending` per memoria insufficiente o un container `OOMKilled` ferma la prova come errore di setup, mai come asserzione saltata o superata. `RESULTS.md` registra la memoria del nodo e della macchina dopo il bootstrap, dopo A2 e dopo A6.
 - [ ] **Step 2:** `task ref:control-plane` → exit 0. **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add control-plane chapter and ADR`.
 
 ### Task 12: Costruire `operator-access` e `tenant-releases`
