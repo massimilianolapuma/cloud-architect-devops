@@ -140,6 +140,23 @@ public sealed class RegistryDatabaseTests : IDisposable
         Assert.Equal(1, await Scalar("SELECT count(*) FROM tenants WHERE id = @id AND state = 'deleting'", id));
     }
     [Fact]
+    public async Task Suspend_ThenResume_OnPostgres()
+    {
+        var id = NewId("sus");
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+
+        var suspend = await _factory.ClientAs("operator", "olga").PostAsync($"/tenants/{id}/suspension", null);
+        var again = await _factory.ClientAs("operator", "olga").PostAsync($"/tenants/{id}/suspension", null);
+        var resume = await _factory.ClientAs("operator", "oscar").DeleteAsync($"/tenants/{id}/suspension");
+
+        Assert.Equal(HttpStatusCode.Accepted, suspend.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, resume.StatusCode);
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'suspend'", id));
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'resume'", id));
+    }
+
+    [Fact]
     public async Task Outbox_Complete_RecordsCommitShaOnce()
     {
         var id = NewId("obx");

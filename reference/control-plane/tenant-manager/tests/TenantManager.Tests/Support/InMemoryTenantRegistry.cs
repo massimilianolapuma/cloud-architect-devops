@@ -67,12 +67,19 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
         Apply(id, audit, t => TenantRules.ChangeTier(t, tier), t => t with { Tier = tier });
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.RequestOffboarding(t, OpenRequestSubject(t)), t => t);
+        Apply(id, audit, t => TenantRules.RequestOffboarding(
+            t, TenantRules.OpenRequestSubject(History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
         Apply(id, audit,
-            t => TenantRules.ApproveOffboarding(t, OpenRequestSubject(t), audit.Subject, graceDays),
+            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(History(t)), audit.Subject, graceDays),
             t => t);
+
+    public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, TenantRules.Suspend, t => t);
+
+    public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.Resume(t, TenantRules.SuspendedByOperator(History(t))), t => t);
 
     /// <summary>Test seeding: puts a row as it would be after earlier lifecycle steps.</summary>
     public void Seed(Tenant tenant)
@@ -104,18 +111,14 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
         }
     }
 
-    private string? OpenRequestSubject(Tenant? t)
-    {
-        if (t is null)
-        {
-            return null;
-        }
-        var history = _events
-            .Where(e => e.TenantId == t.Id && e.Generation == t.Generation)
-            .Reverse()
-            .Select(e => (e.Kind, e.Subject));
-        return TenantRules.OpenRequestSubject(history);
-    }
+    private List<(string Kind, string Subject)> History(Tenant? t) =>
+        t is null
+            ? []
+            : _events
+                .Where(e => e.TenantId == t.Id && e.Generation == t.Generation)
+                .Reverse()
+                .Select(e => (e.Kind, e.Subject))
+                .ToList();
 
     private void Record(Tenant t, string eventKind, Audit audit, string? outboxKind)
     {

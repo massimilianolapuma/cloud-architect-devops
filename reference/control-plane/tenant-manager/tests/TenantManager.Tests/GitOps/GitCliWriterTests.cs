@@ -104,6 +104,18 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
     }
 
     [Fact]
+    public async Task Write_BackToActiveAfterSuspend_IsResume()
+    {
+        var writer = Writer();
+        await writer.WriteTenantAsync(Acme(), CancellationToken.None);
+        await writer.WriteTenantAsync(Acme(Lifecycle.Suspended), CancellationToken.None);
+
+        await writer.WriteTenantAsync(Acme(), CancellationToken.None);
+
+        Assert.Equal("tenant(acme): resume", _repo.Log()[^1][41..]);
+    }
+
+    [Fact]
     public async Task Remove_DeletesFileWithOffboardMessage()
     {
         var writer = Writer();

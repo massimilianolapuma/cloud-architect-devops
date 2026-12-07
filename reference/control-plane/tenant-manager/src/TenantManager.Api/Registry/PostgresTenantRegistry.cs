@@ -76,13 +76,22 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         Apply(id, audit, (t, _) => TenantRules.ChangeTier(t, tier), tier, ct);
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, TenantRules.RequestOffboarding, null, ct);
+        Apply(id, audit, (t, h) => TenantRules.RequestOffboarding(
+            t, TenantRules.OpenRequestSubject(h), TenantRules.SuspendedByOperator(h)), null, ct);
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
-        Apply(id, audit, (t, open) => TenantRules.ApproveOffboarding(t, open, audit.Subject, graceDays), null, ct);
+        Apply(id, audit, (t, h) => TenantRules.ApproveOffboarding(
+            t, TenantRules.OpenRequestSubject(h), audit.Subject, graceDays), null, ct);
+
+    public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, _) => TenantRules.Suspend(t), null, ct);
+
+    public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, h) => TenantRules.Resume(t, TenantRules.SuspendedByOperator(h)), null, ct);
 
     private async Task<RegistryResult> Apply(
-        string id, Audit audit, Func<Tenant?, string?, Decision> decide, string? newTier, CancellationToken ct)
+        string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide,
+        string? newTier, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
@@ -90,9 +99,9 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var select = new NpgsqlCommand($"SELECT {Columns} FROM tenants WHERE id = @id FOR UPDATE", connection, tx);
         select.Parameters.AddWithValue("id", id);
         var current = await ReadSingle(select, ct);
-        var open = current is null ? null : await OpenRequestSubject(connection, tx, current, ct);
+        var history = current is null ? [] : await History(connection, tx, current, ct);
 
-        var decision = decide(current, open);
+        var decision = decide(current, history);
         if (decision.Kind != ResultKind.Accepted)
         {
             await tx.RollbackAsync(ct);
@@ -120,14 +129,14 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         return RegistryResult.Accepted(updated);
     }
 
-    private static async Task<string?> OpenRequestSubject(
+    /// <summary>The events of the tenant's current generation, newest first.</summary>
+    private static async Task<IReadOnlyList<(string Kind, string Subject)>> History(
         NpgsqlConnection connection, NpgsqlTransaction tx, Tenant tenant, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
             """
             SELECT kind, subject FROM tenant_events
              WHERE tenant_id = @id AND generation = @generation
-               AND kind IN ('offboarding-requested', 'offboarding-approved')
              ORDER BY id DESC
             """, connection, tx);
         command.Parameters.AddWithValue("id", tenant.Id);
@@ -138,7 +147,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         {
             history.Add((reader.GetString(0), reader.GetString(1)));
         }
-        return TenantRules.OpenRequestSubject(history);
+        return history;
     }
 
     private static async Task Record(

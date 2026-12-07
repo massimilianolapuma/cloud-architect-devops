@@ -155,9 +155,9 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     };
 
     /// <summary>
-    /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|suspend|purge</c>, from
-    /// what changes against the file on the head; <c>offboard</c> is the removal.
-    /// A change outside these (such as a return to active) is <c>update</c>.
+    /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|suspend|resume|purge</c>,
+    /// from what changes against the file on the head; <c>offboard</c> is the
+    /// removal. A change outside these is <c>update</c>.
     /// </summary>
     private static string Message(TenantSpec spec, string? old)
     {
@@ -165,6 +165,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             ? "onboard"
             : spec.Lifecycle == Lifecycle.Suspended && Field(old, "lifecycle") != "suspended" ? "suspend"
             : spec.Lifecycle == Lifecycle.Purge && Field(old, "lifecycle") != "purge" ? "purge"
+            : spec.Lifecycle == Lifecycle.Active && Field(old, "lifecycle") == "suspended" ? "resume"
             : spec.Tier != Field(old, "tier") || spec.Move != Field(old, "move") ? $"change tier to {spec.Tier}"
             : "update";
         return $"tenant({spec.Id}): {verb}";

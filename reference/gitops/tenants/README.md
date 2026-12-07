@@ -40,9 +40,10 @@ twice gives the same bytes and no commit.
 | `tenant(<id>): onboard` | The file appears |
 | `tenant(<id>): change tier to <tier>` | `tier` or `move` changes |
 | `tenant(<id>): suspend` | `lifecycle` becomes `suspended` |
+| `tenant(<id>): resume` | `lifecycle` returns from `suspended` to `active` (an operator lifted the suspension) |
 | `tenant(<id>): purge` | `lifecycle` becomes `purge` |
 | `tenant(<id>): offboard` | The file is removed. Only after a purge verification event, and only from `lifecycle: purge` |
-| `tenant(<id>): update` | Any other change, such as a return to `active`. The API has no call that leads to it yet |
+| `tenant(<id>): update` | Any other change. The API has no call that leads to it yet |
 
 - **Author and signature:** every commit has the author
   `tenant-manager <tenant-manager@cad.local>` and is signed with the service's

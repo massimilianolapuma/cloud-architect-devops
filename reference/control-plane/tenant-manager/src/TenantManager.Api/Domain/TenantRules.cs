@@ -49,13 +49,14 @@ public static class TenantRules
     /// One offboarder records the request; nothing else changes and no commit is
     /// written until a second offboarder approves (ADR 0006, CP-D12).
     /// </summary>
-    public static Decision RequestOffboarding(Tenant? tenant, string? openRequestSubject)
+    public static Decision RequestOffboarding(Tenant? tenant, string? openRequestSubject, bool suspendedByOperator = false)
     {
         if (tenant is null)
         {
             return Decision.NotFound();
         }
-        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed))
+        var fromOperatorSuspension = tenant.State == TenantStates.Suspended && suspendedByOperator;
+        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !fromOperatorSuspension)
         {
             return Decision.Conflict($"no offboarding from state {tenant.State}");
         }
@@ -88,6 +89,67 @@ public static class TenantRules
         return graceDays == 0
             ? new Decision(ResultKind.Accepted, TenantStates.Deleting, EventKinds.OffboardingApproved, OutboxKinds.Purge)
             : new Decision(ResultKind.Accepted, TenantStates.Suspended, EventKinds.OffboardingApproved, OutboxKinds.Suspend);
+    }
+
+    /// <summary>
+    /// One operator suspends a tenant alone, without a second approver, so that
+    /// access can be cut in an incident (ADR 0006, CP-D24). Not during a tier
+    /// change, whose data move must finish or fail first.
+    /// </summary>
+    public static Decision Suspend(Tenant? tenant)
+    {
+        if (tenant is null)
+        {
+            return Decision.NotFound();
+        }
+        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed))
+        {
+            return Decision.Conflict($"no suspension from state {tenant.State}");
+        }
+        return new Decision(ResultKind.Accepted, TenantStates.Suspended, EventKinds.Suspended, OutboxKinds.Suspend);
+    }
+
+    /// <summary>
+    /// Lifts a suspension made by an operator. A suspension that an approved
+    /// offboarding made is not lifted here. The tenant returns to
+    /// <c>provisioning</c>, and readiness is established again by whatever
+    /// observes the cluster.
+    /// </summary>
+    public static Decision Resume(Tenant? tenant, bool suspendedByOperator)
+    {
+        if (tenant is null)
+        {
+            return Decision.NotFound();
+        }
+        if (tenant.State != TenantStates.Suspended)
+        {
+            return Decision.Conflict($"tenant is not suspended but {tenant.State}");
+        }
+        if (!suspendedByOperator)
+        {
+            return Decision.Conflict("suspended by an approved offboarding, not by an operator");
+        }
+        return new Decision(ResultKind.Accepted, TenantStates.Provisioning, EventKinds.Resumed, OutboxKinds.Resume);
+    }
+
+    /// <summary>
+    /// Whether the tenant's current suspension was made by an operator: the
+    /// newest of the events that start or end a suspension is a <c>suspended</c>.
+    /// </summary>
+    public static bool SuspendedByOperator(IEnumerable<(string Kind, string Subject)> newestFirst)
+    {
+        foreach (var (kind, _) in newestFirst)
+        {
+            if (kind == EventKinds.Suspended)
+            {
+                return true;
+            }
+            if (kind is EventKinds.Resumed or EventKinds.OffboardingApproved)
+            {
+                return false;
+            }
+        }
+        return false;
     }
 
     /// <summary>

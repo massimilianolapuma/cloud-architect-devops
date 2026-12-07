@@ -16,6 +16,8 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 | `POST /tenants` `{ id, displayName, tier }` | `operator` | `202` state `provisioning`; `400` on an invalid id, tier or display name; `409` if the id exists and is not `deleted` |
 | `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with `id`, `displayName`, `tier`, `state`, `generation`; `404` |
 | `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`; `409` if not `ready` or already on that tier |
+| `POST /tenants/{id}/suspension` | `operator`, alone | `202` state `suspended`, to cut access in an incident (CP-D24); `409` from `migrating`, `suspended`, `deleting` or `deleted` |
+| `DELETE /tenants/{id}/suspension` | `operator` | `202` state `provisioning`; `409` if not suspended, or if the suspension came from an approved offboarding |
 | `DELETE /tenants/{id}` | `offboarder` | `202`: records the offboarding request and changes nothing else |
 | `POST /tenants/{id}/offboarding/approval` | `offboarder`, another subject | `202` state `suspended`, or `deleting` with a grace period of 0; `403` for the requester's own subject; `409` without an open request |
 
@@ -41,10 +43,9 @@ No token gives `401`, a token without the role `403`.
   - `Registry:ApplySchema` applies `Registry/schema.sql` at startup. A migration tool is the database-release topic's choice.
   - `Offboarding:GraceDays` defaults to 30 (CP-D7). The proof sets it to 0.
 - **Not in the API yet:**
-  - suspension by one `operator` alone (CP-D24);
   - recording the `purge-verified` event (the verification hook of Task 10 writes it);
   - a `class` field (every tenant is `customer`);
-  - cancelling an offboarding during the grace period;
+  - cancelling an offboarding during the grace period (an operator cannot lift that suspension);
   - the move from `suspended` to `deleting` at the end of the grace period;
   - the transitions to `ready` and `failed`.
 

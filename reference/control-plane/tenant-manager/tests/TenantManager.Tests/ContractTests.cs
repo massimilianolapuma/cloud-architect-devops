@@ -304,4 +304,103 @@ public sealed class ContractTests : IDisposable
 
         Assert.Equal("req-123", Assert.Single(_factory.Fake.Events).RequestId);
     }
+
+    [Fact]
+    public async Task Suspend_AsOperator_SetsSuspended_AndQueuesSuspend()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator", "olga").PostAsync("/tenants/acme/suspension", null);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("suspended", (await Json(response)).GetProperty("state").GetString());
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Suspend), Assert.Single(_factory.Fake.Outbox));
+        Assert.Contains(_factory.Fake.Events, e => e.Kind == EventKinds.Suspended && e.Subject == "olga");
+    }
+
+    [Theory]
+    [InlineData("reader")]
+    [InlineData("offboarder")]
+    public async Task Suspend_WithoutOperatorRole_Returns403(string role)
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs(role).PostAsync("/tenants/acme/suspension", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Theory]
+    [InlineData(TenantStates.Suspended)]
+    [InlineData(TenantStates.Deleting)]
+    [InlineData(TenantStates.Deleted)]
+    [InlineData(TenantStates.Migrating)]
+    public async Task Suspend_FromStateThatCannotBeSuspended_Returns409(string state)
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, state, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Resume_AfterOperatorSuspension_SetsProvisioning_AndQueuesResume()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        await _factory.ClientAs("operator", "olga").PostAsync("/tenants/acme/suspension", null);
+
+        var response = await _factory.ClientAs("operator", "oscar").DeleteAsync("/tenants/acme/suspension");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("provisioning", (await Json(response)).GetProperty("state").GetString());
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Resume), _factory.Fake.Outbox[^1]);
+    }
+
+    [Fact]
+    public async Task Resume_WhenNotSuspended_Returns409()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Offboarding_OfOperatorSuspendedTenant_IsAllowed()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
+
+        var request = await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+        var approval = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal(HttpStatusCode.Accepted, request.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, approval.StatusCode);
+        Assert.Equal("deleting", (await Json(approval)).GetProperty("state").GetString());
+    }
+}
+
+/// <summary>With a grace period, an approved offboarding suspends; an operator cannot undo it.</summary>
+public sealed class GracePeriodContractTests : IDisposable
+{
+    private readonly ApiFactory _factory = new(graceDays: 30);
+
+    public void Dispose() => _factory.Dispose();
+
+    [Fact]
+    public async Task Resume_AfterOffboardingApproval_Returns409()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+        var approval = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+        Assert.Equal(HttpStatusCode.Accepted, approval.StatusCode);
+
+        var response = await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(OutboxKinds.Suspend, _factory.Fake.Outbox[^1].Kind);
+    }
 }

@@ -32,4 +32,8 @@ public interface ITenantRegistry
     Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct);
 
     Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct);
+
+    Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct);
+
+    Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
 }

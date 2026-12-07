@@ -15,10 +15,12 @@ namespace TenantManager.Tests.Support;
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     private readonly string? _connectionString;
+    private readonly int _graceDays;
 
-    public ApiFactory(string? connectionString = null)
+    public ApiFactory(string? connectionString = null, int graceDays = 0)
     {
         _connectionString = connectionString;
+        _graceDays = graceDays;
     }
 
     public TestTokens Tokens { get; } = new();
@@ -30,7 +32,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Auth:SigningKey", Tokens.KeyBase64);
         builder.UseSetting("Auth:Issuer", TestTokens.Issuer);
         builder.UseSetting("Auth:Audience", TestTokens.Audience);
-        builder.UseSetting("Offboarding:GraceDays", "0");
+        builder.UseSetting("Offboarding:GraceDays", _graceDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (_connectionString is not null)
         {
             builder.UseSetting("ConnectionStrings:Registry", _connectionString);

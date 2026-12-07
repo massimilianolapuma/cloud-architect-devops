@@ -201,6 +201,8 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC4, P
 
 Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC3, PC5, PC15.
 
+Emendato il 2026-12-07 per decisione dell'utente: la sospensione da parte di un solo `operator` (ADR 0006, CP-D24) entra in questo task. Proposta del coordinatore, applicata: `POST /tenants/{id}/suspension` (ruolo `operator`) → `202`, stato `suspended`, voce di outbox `suspend`; `DELETE /tenants/{id}/suspension` (ruolo `operator`) → `202`, stato `provisioning`, voce di outbox `resume`, commit `tenant(<id>): resume`, rifiutato con `409` se la sospensione viene da un offboarding approvato; un tenant sospeso da un operatore può essere messo in offboarding.
+
 **Files:**
 - Create: `reference/gitops/tenants/README.md`, `reference/control-plane/tenant-manager/src/TenantManager.Api/GitOps/GitCliWriter.cs`, test in `tests/TenantManager.Tests/GitOps/`
 

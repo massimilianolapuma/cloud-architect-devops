@@ -65,6 +65,15 @@ public static partial class TenantEndpoints
             return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, AuditOf(http), ct));
         }).RequireAuthorization(AuthSetup.Operate);
 
+        // One operator alone, to cut access in an incident (CP-D24); lifted by an operator.
+        tenants.MapPost("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+            ToHttp(await registry.SuspendAsync(id, AuditOf(http), ct)))
+            .RequireAuthorization(AuthSetup.Operate);
+
+        tenants.MapDelete("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+            ToHttp(await registry.ResumeAsync(id, AuditOf(http), ct)))
+            .RequireAuthorization(AuthSetup.Operate);
+
         tenants.MapDelete("/{id}", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
             ToHttp(await registry.RequestOffboardingAsync(id, AuditOf(http), ct)))
             .RequireAuthorization(AuthSetup.Offboard);

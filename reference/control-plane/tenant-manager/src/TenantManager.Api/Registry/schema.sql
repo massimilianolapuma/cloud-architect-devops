@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id    text        NOT NULL REFERENCES tenants (id),
     generation   integer     NOT NULL,
-    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'suspend', 'purge')),
+    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'suspend', 'resume', 'purge')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     processed_at timestamptz
 );
