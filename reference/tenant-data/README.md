@@ -20,9 +20,11 @@ away from another's:
 
 Every refusal is matched on its error code (SQLSTATE, SQL Server error
 number, MongoDB code), not on its message, and has a control next to it that
-must succeed. Three refusals have no control that runs the same statement:
-`DROP SECURITY POLICY` in Q10, `find` in M3, and the `UPDATE` of the tenant
-column in Q7. A preflight confirms every object the assertions rely
+must succeed. Since 2026-12-07 every refusal also has a control that runs
+the same statement where it is allowed: `DROP SECURITY POLICY` in Q10 (dbo,
+inside a transaction rolled back), `find` in M3 (on the tenant's own
+database) and the `UPDATE` of the tenant column in Q7 (as `app_probe`, which
+has no column `DENY`, to the value the row already holds). A preflight confirms every object the assertions rely
 on; its failure is reported as `SETUP FAILURE`, never as a passed refusal.
 
 It does not prove anything on a managed service (Azure, Google Cloud),

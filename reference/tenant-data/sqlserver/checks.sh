@@ -233,14 +233,23 @@ ms_rls() {
   ms_expect_seed_intact
   pass "control inserted 1 row (rolled back); refusal: $(first_msg_line "$OUT"); seeds intact"
 
-  step Q7 "under context a, app_user's UPDATE of tenant_id fails on the column DENY (error 230)"
+  step Q7 "under context a, app_user's UPDATE of tenant_id fails on the column DENY (error 230); the same UPDATE succeeds as app_probe"
   capture ms_as app_user PW_APP_USER shared -Q "SET NOCOUNT ON; $(sctx a ro) BEGIN TRAN; UPDATE dbo.items SET payload = payload WHERE id = ${MS_A_ID}; SELECT @@ROWCOUNT; ROLLBACK;"
   ms_expect_ok "control UPDATE of payload"
   expect_eq "$OUT" "1" "rows updated by the control"
+  # Same-statement control: app_probe holds no column DENY. It sets the tenant
+  # column to the value it already has ('a'), which the AFTER UPDATE block
+  # predicate allows under context a; rolled back.
+  capture ms_as app_probe PW_APP_PROBE shared -Q "SET NOCOUNT ON; $(sctx a ro) BEGIN TRAN; UPDATE dbo.items SET tenant_id = N'a' WHERE id = ${MS_A_ID}; SELECT @@ROWCOUNT; ROLLBACK;"
+  ms_expect_ok "same-statement control: UPDATE tenant_id to a as app_probe"
+  expect_eq "$OUT" "1" "rows updated by the same-statement control"
+  capture ms_as app_user PW_APP_USER shared -Q "SET NOCOUNT ON; $(sctx a ro) UPDATE dbo.items SET tenant_id = N'a' WHERE id = ${MS_A_ID};"
+  ms_expect_refusal 230 "UPDATE tenant_id to a as app_user"
+  r1="$(first_msg_line "$OUT")"
   capture ms_as app_user PW_APP_USER shared -Q "SET NOCOUNT ON; $(sctx a ro) UPDATE dbo.items SET tenant_id = N'b' WHERE id = ${MS_A_ID};"
   ms_expect_refusal 230 "UPDATE tenant_id as app_user"
   ms_expect_seed_intact
-  pass "control updated 1 row (rolled back); refusal: $(first_msg_line "$OUT")"
+  pass "control updated 1 row (rolled back); same statement (tenant_id to a) as app_probe updated 1 row (rolled back) and as app_user was refused: ${r1}; refusal (tenant_id to b): $(first_msg_line "$OUT")"
 
   step Q8 "app_probe (no column DENY): the AFTER UPDATE block predicate refuses moving a's row to b (error 33504)"
   capture ms_as app_probe PW_APP_PROBE shared -Q "SET NOCOUNT ON; $(sctx a ro) BEGIN TRAN; UPDATE dbo.items SET payload = payload WHERE id = ${MS_A_ID}; SELECT @@ROWCOUNT; ROLLBACK;"
@@ -288,5 +297,10 @@ ms_rls() {
   capture ms_sa shared -Q "SET NOCOUNT ON; ALTER SECURITY POLICY security.tenant_policy WITH (STATE = ON); SELECT is_enabled FROM sys.security_policies WHERE name = 'tenant_policy';"
   ms_expect_ok "set the policy back on"
   expect_eq "$OUT" "1" "policy enabled again"
-  pass "ALTER: ${r1}| DROP: ${got}| dbo switched it off (is_enabled 0) and back on (is_enabled 1)"
+  # Same-statement control for DROP: dbo (sa) drops the policy inside a
+  # transaction, sees it gone, and rolls back; the policy must be back and on.
+  capture ms_sa shared -Q "SET NOCOUNT ON; BEGIN TRAN; DROP SECURITY POLICY security.tenant_policy; SELECT COUNT(*) FROM sys.security_policies WHERE name = 'tenant_policy'; ROLLBACK; SELECT CONCAT(COUNT(*), '|', MAX(CAST(is_enabled AS int))) FROM sys.security_policies WHERE name = 'tenant_policy';"
+  ms_expect_ok "control: DROP as dbo (sa), rolled back"
+  expect_eq "$OUT" "$(printf '0\n1|1')" "policies inside the transaction, then count|enabled after the rollback"
+  pass "ALTER: ${r1}| DROP: ${got}| dbo switched it off (is_enabled 0) and back on (is_enabled 1); dbo's DROP inside a transaction removed it (0 policies) and the rollback restored it, enabled"
 }

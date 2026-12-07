@@ -85,12 +85,15 @@ mg_assert() {
   expect_eq "$(json_field "$got" inserted),$(json_field "$got" deleted),$(json_field "$got" count)" "1,1,${SEED_B}" "inserted, deleted, count after"
   pass "count=${SEED_B}; inserted 1, deleted 1, count back to ${SEED_B}"
 
-  step M3 "tenant_a running find on tenant_b.items fails with code 13 (Unauthorized)"
+  step M3 "tenant_a running find on tenant_b.items fails with code 13 (Unauthorized); the same find on tenant_a.items succeeds"
+  got="$(mg_probe tenant_a PW_TENANT_A tenant_a find)"
+  expect_eq "$(json_field "$got" ok)" "true" "same-statement control: find on tenant_a as tenant_a (${got})"
+  expect_eq "$(json_field "$got" found)" "$SEED_A" "documents found by the control"
   got="$(mg_probe tenant_a PW_TENANT_A tenant_b find)"
   expect_eq "$(json_field "$got" ok)" "false" "find succeeded (${got})"
   expect_eq "$(json_field "$got" code)" "13" "error code (${got})"
   r1="$got"
-  pass "${r1}"
+  pass "control: find on tenant_a found ${SEED_A}; refusal: ${r1}"
 
   step M4 "tenant_a running insertOne on tenant_b.items fails with code 13"
   got="$(mg_probe tenant_a PW_TENANT_A tenant_b insert)"

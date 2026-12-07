@@ -99,6 +99,27 @@ task were written before the setup files.
     containers left`. The server reports the build as "CU27"; the tag names
     it CU27-GDR2.
 
+### Controller run, 2026-12-07: same-statement controls added
+
+15. The three refusals that had no control running the same statement got
+    one: Q7, `app_probe` (no column `DENY`) runs `UPDATE dbo.items SET
+    tenant_id = N'a'` on a's row under context a, inside a transaction
+    rolled back, and `app_user` runs the same statement and is refused with
+    230; Q10, `sa` (dbo) runs `DROP SECURITY POLICY security.tenant_policy`
+    inside a transaction, counts 0 policies, rolls back, and the policy is
+    back and enabled; M3, `tenant_a` runs the same `find` on its own
+    `tenant_a.items`. Then `task ref:tenant-data` from a clean state, 10:56:27
+    to 10:56:55, image `2022-CU27-GDR2-ubuntu-22.04` (`MS-SETUP: setup.sql
+    applied (16.0.4315.2 RTM CU27 Developer Edition (64-bit))`): exit 0.
+    Observed: `PASS Q7: ... same statement (tenant_id to a) as app_probe
+    updated 1 row (rolled back) and as app_user was refused: Msg 230 ...`;
+    `PASS Q10: ... dbo's DROP inside a transaction removed it (0 policies)
+    and the rollback restored it, enabled`; `PASS M3: control: find on
+    tenant_a found 3; refusal: {"ok":false,"code":13,...}`. Last line `All
+    tenant-data checks passed (P1-P15, B1-B2, Q1-Q10, M1-M4).`, `teardown: 0
+    cad-tenant-data containers left`. Not run: a mutation that removes the
+    column `DENY` to see Q7's refusal turn into a success.
+
 ### Final run, 21:32:33 to 21:33:02: every check PASS
 
 | Id | Result | Observed |
