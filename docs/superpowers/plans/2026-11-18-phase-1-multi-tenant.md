@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Pubblicare i capitoli e gli ADR del tema A (multi-tenant agnostico) e provare in locale, su minikube nella macchina `cad`, Argo CD, il servizio `tenant-manager`, quattro tenant creati via API (tre `standard`, uno `premium`) e l'isolamento fra tenant.
+**Goal:** Pubblicare i capitoli e gli ADR del tema A (multi-tenant agnostico) e provare in locale, su minikube nella macchina `cad`, Argo CD, il servizio `tenant-manager`, quattro tenant creati via API (tre `standard`, uno `premium`) e l'isolamento fra tenant, e l'accesso di un operatore ai dati di un solo tenant con approvazione di una seconda persona, scadenza e registrazioni (`reference/operator-access/`), e il rilascio per anelli di tenant con Argo CD: una versione per tenant nello stesso cluster, una migrazione fallita che ferma solo il suo tenant, un tenant `premium` trattenuto da una finestra `deny` e poi aggiornato un rilascio alla volta (`reference/tenant-releases/`).
 
 **Architecture:** I capitoli passano per la catena collaudata in fase 0: `topic-design` → cancello umano → `topic-build`, un tema per volta per la costruzione, i design anche in parallelo. I pezzi eseguibili stanno in `reference/` con un task `ref:<pezzo>` ciascuno; `task e2e` li esegue tutti e parte sempre da `task machine:status`. Il control plane è troppo grande per un solo `impl-builder`: dopo l'approvazione del suo design viene costruito con task TDD propri (Task 8–11), e `topic-build` lo trova già fatto.
 
-**Tech Stack:** catena di fase 0 (Docusaurus 3.10.2, `tools/*.mjs`, workflow in `.claude/workflows/`) · minikube profilo `cad` (driver podman, containerd, CNI Calico) · Argo CD con ApplicationSet · .NET SDK 11.0.100 (`net11.0`, l'unico runtime installato) · PostgreSQL 17 · SQL Server 2022 (Rosetta) · MongoDB 8 · Helm · Kyverno.
+**Tech Stack:** catena di fase 0 (Docusaurus 3.10.2, `tools/*.mjs`, workflow in `.claude/workflows/`) · minikube profilo `cad` (driver podman, containerd, CNI Calico) · Argo CD con ApplicationSet · .NET SDK 11.0.100 (`net11.0`, l'unico runtime installato) · PostgreSQL 17 · SQL Server 2022 (Rosetta) · MongoDB 8 · Helm · Kyverno · OpenBao 2.7.3 o successivo · CloudNativePG · RustFS (prova di `operator-access`).
 
 **Spec:** `docs/superpowers/specs/2026-11-10-cloud-architect-devops-design.md`, sezioni "Contenuti → A", "Fasi" (riga 1), "Verifica" (`task e2e`). Leggerla prima di iniziare, insieme a `CLAUDE.md`.
 
@@ -44,8 +44,8 @@
 | `tenant-data` | database / schema / riga con RLS (PostgreSQL, SQL Server); MongoDB senza RLS; chiavi per tenant; isolamento oltre il database (storage, cache, ricerca, job ed eventi, pool di connessioni) | `reference/tenant-data/` (Task 6) |
 | `control-plane` | registro tenant, onboarding/offboarding automatici, cancellazione dati, passaggio di tier con fermo misurato | `reference/control-plane/` + `reference/gitops/` (Task 8–11) |
 | `identity-routing` | OIDC con claim tenant (Entra ID / Keycloak), Gateway API, sottodominio o header | `reference/identity/` (Task 13), deciso dal design |
-| `operator-access` | break-glass, accesso just-in-time, audit per tenant | nessuno, salvo diversa decisione del design |
-| `tenant-releases` | deployment stamp / celle, anelli di rilascio per tenant, tenant dedicati su versioni diverse, finestre di manutenzione | nessuno |
+| `operator-access` | break-glass, accesso just-in-time, audit per tenant | `reference/operator-access/` (Task 12), deciso dal design (decisione dell'utente OA-D2 del 2026-12-05) |
+| `tenant-releases` | deployment stamp / celle, anelli di rilascio per tenant, tenant dedicati su versioni diverse, finestre di manutenzione | `reference/tenant-releases/` (Task 12, dopo l'Argo CD del Task 10), deciso dal design (decisione dell'utente TR-D7 del 2026-12-05) |
 
 Il playbook di migrazione tra provider resta alla fase 5, come da spec. Ogni design può cambiare il pezzo eseguibile proposto qui; se lo toglie o lo sposta, il task corrispondente di questo piano si aggiorna prima di eseguirlo.
 
@@ -97,11 +97,13 @@ Se SQL Server fallisce anche sotto Rosetta: fermarsi, registrare l'esito in `RES
 
 ### Task 4: Costruire `agnostic-vs-native`
 
+Emendato il 2026-12-07 secondo i design di `operator-access` (revisione 4.1) e `tenant-releases` (revisione 4): PA6.
+
 - [ ] **Step 1:** `topic-build` con `scriptPath`, `{ topic: "01-multi-tenant/agnostic-vs-native", title: "…" }`. Atteso: `verify: "pass"`, `openFindings` vuoto o solo `minor`.
 - [ ] **Step 2: Controlli del coordinatore** — modelli effettivi degli agenti nel journal; `followUps` portati all'utente; nessuna frase nello Stato di verifica che diventi falsa dopo la traduzione; `task verify` eseguito di persona → exit 0.
 - [ ] **Step 3: Commit** — `docs(multi-tenant): add agnostic-vs-native chapter and ADR 0003`.
 
-Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6, 11, 13, 14).
+Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6, 11, 12, 13, 14).
 
 ### Task 5: Costruire `tenancy-models` con la prova di isolamento
 
@@ -242,9 +244,37 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC9, P
   - `check.sh` inizia con un preflight che confronta quella somma con la memoria allocabile del nodo e si ferma come errore di setup se non basta; un Pod `Pending` per memoria insufficiente o un container `OOMKilled` ferma la prova come errore di setup, mai come asserzione saltata o superata. `RESULTS.md` registra la memoria del nodo e della macchina dopo il bootstrap, dopo A2 e dopo A6.
 - [ ] **Step 2:** `task ref:control-plane` → exit 0. **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add control-plane chapter and ADR`.
 
-### Task 12: Costruire `operator-access` e `tenant-releases`
+### Task 12: Costruire `operator-access` con la prova di accesso, e `tenant-releases` con la prova di rilascio per anelli
 
-- [ ] **Step 1:** `topic-build` per ciascuno, uno dopo l'altro (pezzo eseguibile `none` salvo diversa decisione del design). **Step 2–3:** come Task 4.
+Emendato il 2026-12-07 secondo i design di `operator-access` (revisione 4.1) e `tenant-releases` (revisione 4): PA2, TRA2.
+
+**Files (dal design `operator-access`):**
+- Create: `reference/operator-access/` (`up.sh`, `check.sh`, `down.sh`, manifest e configurazioni, `README.md`, `RESULTS.md`)
+- Modify: `Taskfile.yml` (`ref:operator-access`, primo comando `task: machine:status`, aggiunto in coda a `e2e`)
+
+**Interfaces:**
+- Consumes: `task machine:status`; profilo minikube `cad` con Calico. Non usa i container di database del banco di prova né i namespace `tenant-a` e `tenant-b` di `reference/isolation/`.
+- Produces: `task ref:operator-access`, exit 0 solo se tutte le asserzioni passano; namespace `tenant-oa-a`, `tenant-oa-b`, `oa-data` e `operator-access`, rimossi a fine prova; `RESULTS.md` con versioni, esiti, memoria misurata e l'osservazione E12. Il profilo `cad` resta avviato con la policy di audit finché non viene eliminato (`task testbed:down`).
+
+Decisione dell'utente del 2026-12-05 (design `operator-access`, OA-D2): la prova locale si costruisce; E10 (policy di audit sul profilo `cad`) è nella prova; E11 (accesso a OpenBao tramite Keycloak) si aggiunge dopo il Task 13.
+
+Decisioni dell'utente del 2026-12-07 (design `operator-access`, OA-D19–OA-D21), che prevalgono sul design dove differiscono: un solo OpenBao per le prove, installato dal bootstrap del Task 10 e condiviso con il pezzo del control plane (questo pezzo aspetta il Task 10 e non installa un OpenBao proprio); il Job di accesso al database condiviso gira in un namespace runner per tenant; `up.sh` può fermare e riavviare il profilo `cad` per i flag di audit e può scrivere il file della policy sotto `~/.minikube/files` nella home dell'utente, rimuovendolo a fine prova.
+
+**Files (dal design `tenant-releases`):**
+- Create: `reference/tenant-releases/` (`up.sh`, `check.sh`, `down.sh`, manifest, chart dei tenant della prova, repository dei rilasci, `README.md`, `RESULTS.md`)
+- Modify: `Taskfile.yml` (`ref:tenant-releases`, primo comando `task: machine:status`, inserito in `e2e` subito dopo `ref:control-plane`)
+
+**Interfaces:**
+- Consumes: `task machine:status`; profilo minikube `cad`; l'Argo CD installato dal bootstrap del Task 10 (`reference/gitops/bootstrap/`), alla versione lì fissata, con i controller ApplicationSet e notifications. Non usa i namespace `tenant-a` e `tenant-b` di `reference/isolation/`, né i tenant, i namespace, l'AppProject o il repository del `control-plane`, né quelli di `operator-access`.
+- Produces: `task ref:tenant-releases`, exit 0 solo se il preflight e le asserzioni E1–E5 passano e l'osservazione E6 è registrata; i tenant `tr-int`, `tr-early`, `tr-std-a`, `tr-std-b`, `tr-prem` nei namespace `tenant-<id>` e il namespace `tenant-releases`, con AppProject, ApplicationSet e repository propri, rimossi a fine prova; le impostazioni condivise di Argo CD toccate dalla prova (voci di notifica `tr-`, progressive syncs per E6) ripristinate; `RESULTS.md` con versioni, esiti, tempi e memoria misurata. Argo CD resta installato.
+
+Decisione dell'utente del 2026-12-05 (design `tenant-releases`, TR-D7): la prova locale si costruisce, dopo che Argo CD è in piedi (Task 10).
+
+- [ ] **Step 1:** `topic-build` di `operator-access` (`impl-builder` attivo). Le asserzioni di `check.sh` sono quelle del design, sezione "Planned runnable piece" di `.work/operator-access/design.md`: preflight, E1–E10 e l'osservazione E12. Ogni rifiuto ha il suo controllo positivo. Ogni workload installato dal pezzo dichiara richieste e limiti di CPU e memoria, con una replica; un Pod `Pending` per risorse insufficienti o un container `OOMKilled` ferma la prova come errore di setup, mai come asserzione saltata o superata. Il design prevale su questo piano dove differiscono.
+- [ ] **Step 2:** con `cad` attiva, `task ref:operator-access` → exit 0; `RESULTS.md` con data e output. Con `cad` spenta, il capitolo dice "non provato dal vivo" e il task resta non eseguito. La condizione C1 del design (token emesso da OpenBao accettato da AKS e da GKE) non è provabile in locale: resta "non provato dal vivo" in ogni caso.
+- [ ] **Step 3:** `topic-build` di `tenant-releases` (`impl-builder` attivo), dopo i Task 10 e 11 e dopo gli Step 1–2 di questo task. Le asserzioni di `check.sh` sono quelle del design, sezione "Planned runnable piece" di `.work/tenant-releases/design.md`: preflight, E1–E5 e l'osservazione E6. Ogni rifiuto ha il suo controllo positivo. Ogni workload installato dal pezzo dichiara richieste e limiti di CPU e memoria, con una replica; un Pod `Pending` per risorse insufficienti o un container `OOMKilled` ferma la prova come errore di setup, mai come asserzione saltata o superata. Se Argo CD non è installato, o non è alla versione fissata dal bootstrap del Task 10, la prova si ferma come errore di setup. Il design prevale su questo piano dove differiscono.
+- [ ] **Step 4:** con `cad` attiva, `task ref:tenant-releases` → exit 0; `RESULTS.md` con data e output. Con `cad` spenta, il capitolo dice "non provato dal vivo" e il task resta non eseguito. Lo strumento di promozione, le attese, lo slot, il gate, i limiti sulle finestre saltate, l'approvazione, le patch e i cluster dedicati non sono provati da questa prova: restano "non provati dal vivo" in ogni caso.
+- [ ] **Step 5:** per ciascuno dei due, Step 2–3 del Task 4. Commit di `operator-access` — `docs(multi-tenant): add operator-access chapter, ADR 0008 and access proof`; di `tenant-releases` — `docs(multi-tenant): add tenant-releases chapter, ADR 0009 and release proof`.
 
 ### Task 13: Costruire `identity-routing` con il rifiuto cross-tenant
 
@@ -255,7 +285,9 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC9, P
 
 ### Task 14: Chiusura della fase
 
-- [ ] **Step 1:** con `cad` attiva, `task e2e` → exit 0 (guardia, `ref:isolation`, `ref:tenant-data`, `ref:control-plane`, `ref:identity`); output in `reference/RESULTS-phase-1.md`.
+Emendato il 2026-12-07 secondo i design di `operator-access` (revisione 4.1) e `tenant-releases` (revisione 4): PA3, TRA3.
+
+- [ ] **Step 1:** con `cad` attiva, `task e2e` → exit 0 (guardia, `ref:isolation`, `ref:tenant-data`, `ref:control-plane`, `ref:tenant-releases`, `ref:identity`, `ref:operator-access`); output in `reference/RESULTS-phase-1.md`.
 - [ ] **Step 2:** `task verify` → exit 0; CI della PR verde.
 - [ ] **Step 3: Controllo a mano** con `task site:dev`: i sette capitoli in EN e IT, diagrammi leggibili in tema chiaro e scuro, ADR raggiungibili.
 - [ ] **Step 4: Correzioni alla catena** emerse in fase (primo uso reale di `impl-builder` e della skill `reference-impl`): correggere skill o agente responsabile, elencarle nel commit.
