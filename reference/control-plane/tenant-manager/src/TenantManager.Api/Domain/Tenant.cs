@@ -38,6 +38,12 @@ public static class EventKinds
     public const string ChangeTier = "change-tier";
     public const string OffboardingRequested = "offboarding-requested";
     public const string OffboardingApproved = "offboarding-approved";
+
+    /// <summary>The outbox worker pushed the commit for an entry; the event carries its SHA.</summary>
+    public const string Committed = "committed";
+
+    /// <summary>Every absence after a purge was verified; a removal of the tenant file must name this event.</summary>
+    public const string PurgeVerified = "purge-verified";
 }
 
 /// <summary>Kinds of entries in the outbox; each becomes one commit in the GitOps repository (Task 9).</summary>

@@ -7,6 +7,7 @@
   { "name": "kubectl", "cmd": "kubectl", "versionArgs": ["version", "--client"], "versionPattern": "Client Version: v(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install kubernetes-cli" },
   { "name": "helm", "cmd": "helm", "versionArgs": ["version", "--short"], "versionPattern": "v(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install helm" },
   { "name": "drawio", "cmd": "drawio", "versionArgs": ["--version"], "versionPattern": "(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew reinstall --cask drawio", "note": "Probe is `drawio --version`; the desktop binary may open a GUI, so the probe runs under a timeout." },
+  { "name": "gpg", "cmd": "gpg", "versionArgs": ["--version"], "versionPattern": "gpg \\(GnuPG\\) (\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install gnupg", "note": "Required since the tenant-manager GitOps writer tests (signed commits, task services:test)." },
   { "name": "terraform", "cmd": "terraform", "versionArgs": ["version"], "versionPattern": "Terraform v(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install terraform" },
   { "name": "dotnet", "cmd": "dotnet", "versionArgs": ["--version"], "versionPattern": "(\\d+\\.\\d+\\.\\d+)", "min": "11.0.100", "required": true, "install": "brew install --cask dotnet-sdk", "note": "Required since tenant-manager (task services:test, in verify)." },
   { "name": "uv", "cmd": "uv", "versionArgs": ["--version"], "versionPattern": "uv (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install uv" },

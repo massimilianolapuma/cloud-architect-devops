@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TenantManager.Tests" />
     <EmbeddedResource Include="Registry/schema.sql" LogicalName="TenantManager.Api.Registry.schema.sql" />
   </ItemGroup>
 

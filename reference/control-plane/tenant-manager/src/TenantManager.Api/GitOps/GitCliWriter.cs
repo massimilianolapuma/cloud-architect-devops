@@ -1,0 +1,280 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using TenantManager.Api.Domain;
+
+namespace TenantManager.Api.GitOps;
+
+/// <summary>
+/// Writes <c>tenants/&lt;id&gt;.yaml</c> with the <c>git</c> command line (plan
+/// Task 9, ADR 0006). Every write starts from the remote head, which must be a
+/// commit signed with the service's key; every commit is signed with that key.
+/// The file is a pure function of the spec, so writing the same spec twice
+/// writes no commit. A rejected push is retried once on the new head: since the
+/// file does not depend on the rest of the tree, rebuilding the commit there is
+/// the rebase, without conflicts to resolve.
+/// </summary>
+public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges) : IGitOpsWriter
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>Test seam: runs before each push, to make the remote move under the writer.</summary>
+    internal Func<Task>? BeforePushForTests { get; set; }
+
+    public async Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct)
+    {
+        var content = Render(spec);
+        var path = FilePath(spec.Id);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                await SyncAsync(ct);
+                var full = Path.Combine(options.WorkDir, path);
+                var old = File.Exists(full) ? await File.ReadAllTextAsync(full, ct) : null;
+                if (old == content)
+                {
+                    return await HeadAsync(ct);
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), ct);
+                await GitOk(ct, "add", "--", path);
+                var sha = await CommitAsync(Message(spec, old), ct);
+                if (await PushAsync(ct))
+                {
+                    return sha;
+                }
+                if (attempt == 1)
+                {
+                    throw new GitPushRejectedException($"push of {path} rejected twice");
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<string> RemoveTenantAsync(string id, PurgeVerified proof, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(proof);
+        if (!TenantIds.IsValid(id))
+        {
+            throw new ArgumentException($"invalid tenant id {id}", nameof(id));
+        }
+        if (!await purges.IsPurgeVerifiedAsync(id, proof, ct))
+        {
+            throw new PurgeNotVerifiedException($"no purge verification event {proof.EventId} for tenant {id}");
+        }
+
+        var path = FilePath(id);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                await SyncAsync(ct);
+                var full = Path.Combine(options.WorkDir, path);
+                if (!File.Exists(full))
+                {
+                    return await HeadAsync(ct);
+                }
+                if (!(await File.ReadAllTextAsync(full, ct)).Contains("lifecycle: \"purge\"\n", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"{path} is not in lifecycle purge; the purge commit comes first");
+                }
+
+                await GitOk(ct, "rm", "--quiet", "--", path);
+                var sha = await CommitAsync($"tenant({id}): offboard", ct);
+                if (await PushAsync(ct))
+                {
+                    return sha;
+                }
+                if (attempt == 1)
+                {
+                    throw new GitPushRejectedException($"push removing {path} rejected twice");
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>The file, fields in a fixed order, every string quoted.</summary>
+    public static string Render(TenantSpec spec)
+    {
+        if (!TenantIds.IsValid(spec.Id))
+        {
+            throw new ArgumentException($"invalid tenant id {spec.Id}", nameof(spec));
+        }
+        if (spec.Generation < 1)
+        {
+            throw new ArgumentException("generation must be positive", nameof(spec));
+        }
+        if (!Tiers.IsKnown(spec.Tier))
+        {
+            throw new ArgumentException($"invalid tier {spec.Tier}", nameof(spec));
+        }
+        if (spec.Class is not ("customer" or "internal"))
+        {
+            throw new ArgumentException($"invalid class {spec.Class}", nameof(spec));
+        }
+        if (!ClusterName().IsMatch(spec.Cluster))
+        {
+            throw new ArgumentException("invalid cluster name", nameof(spec));
+        }
+        if (spec.Move is not (null or "standard-to-premium" or "premium-to-standard"))
+        {
+            throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
+        }
+
+        var sb = new StringBuilder();
+        sb.Append($"id: \"{spec.Id}\"\n");
+        sb.Append($"generation: {spec.Generation}\n");
+        sb.Append($"tier: \"{spec.Tier}\"\n");
+        sb.Append($"class: \"{spec.Class}\"\n");
+        sb.Append($"cluster: \"{spec.Cluster}\"\n");
+        sb.Append($"lifecycle: \"{LifecycleValue(spec.Lifecycle)}\"\n");
+        if (spec.Move is not null)
+        {
+            sb.Append($"move: \"{spec.Move}\"\n");
+        }
+        return sb.ToString();
+    }
+
+    private static string LifecycleValue(Lifecycle lifecycle) => lifecycle switch
+    {
+        Lifecycle.Active => "active",
+        Lifecycle.Suspended => "suspended",
+        Lifecycle.Purge => "purge",
+        _ => throw new ArgumentOutOfRangeException(nameof(lifecycle)),
+    };
+
+    /// <summary>
+    /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|suspend|purge</c>, from
+    /// what changes against the file on the head; <c>offboard</c> is the removal.
+    /// A change outside these (such as a return to active) is <c>update</c>.
+    /// </summary>
+    private static string Message(TenantSpec spec, string? old)
+    {
+        var verb = old is null
+            ? "onboard"
+            : spec.Lifecycle == Lifecycle.Suspended && Field(old, "lifecycle") != "suspended" ? "suspend"
+            : spec.Lifecycle == Lifecycle.Purge && Field(old, "lifecycle") != "purge" ? "purge"
+            : spec.Tier != Field(old, "tier") || spec.Move != Field(old, "move") ? $"change tier to {spec.Tier}"
+            : "update";
+        return $"tenant({spec.Id}): {verb}";
+    }
+
+    private static string? Field(string yaml, string name)
+    {
+        var prefix = name + ": \"";
+        var line = yaml.Split('\n').FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal));
+        return line?[prefix.Length..^1];
+    }
+
+    private static string FilePath(string id) => $"tenants/{id}.yaml";
+
+    private string RemoteRef => $"refs/remotes/origin/{options.Branch}";
+
+    /// <summary>
+    /// Brings the working clone to the remote head, discarding anything local,
+    /// and refuses a head that is not signed with the service's key. An empty
+    /// remote (no branch yet) is accepted: the first commit has no parent.
+    /// </summary>
+    private async Task SyncAsync(CancellationToken ct)
+    {
+        if (!Directory.Exists(Path.Combine(options.WorkDir, ".git")))
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(options.WorkDir))!;
+            Directory.CreateDirectory(parent);
+            var clone = await GitCli.RunAsync(parent, ["clone", "--quiet", options.Remote, options.WorkDir], options.GnupgHome, ct);
+            if (clone.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"git clone failed: {clone.StdErr}");
+            }
+        }
+
+        await GitOk(ct, "fetch", "--quiet", "--prune", "origin");
+        var remoteHead = await Git(ct, "rev-parse", "--verify", "-q", RemoteRef);
+        if (remoteHead.ExitCode == 0)
+        {
+            await GitOk(ct, "checkout", "--quiet", "--force", "-B", options.Branch, RemoteRef);
+            await GitOk(ct, "reset", "--quiet", "--hard", RemoteRef);
+            await GitOk(ct, "clean", "--quiet", "-fdx");
+            await VerifyHeadAsync(ct);
+        }
+        else
+        {
+            await GitOk(ct, "symbolic-ref", "HEAD", $"refs/heads/{options.Branch}");
+            await Git(ct, "update-ref", "-d", $"refs/heads/{options.Branch}");
+            await Git(ct, "rm", "-r", "--quiet", "--cached", "--ignore-unmatch", ".");
+            await GitOk(ct, "clean", "--quiet", "-fdx");
+        }
+    }
+
+    private async Task VerifyHeadAsync(CancellationToken ct)
+    {
+        var result = await GitOk(ct, "log", "-1", "--format=%G?|%GF|%GP", RemoteRef);
+        var parts = result.Trim().Split('|');
+        var status = parts[0];
+        var signedByService = (status is "G" or "U") && parts.Skip(1)
+            .Any(fpr => string.Equals(fpr, options.SigningKey, StringComparison.OrdinalIgnoreCase));
+        if (!signedByService)
+        {
+            throw new UnsignedHeadException(
+                $"head of {options.Branch} is not signed by the service key (signature status {status}); nothing written");
+        }
+    }
+
+    private async Task<string> CommitAsync(string message, CancellationToken ct)
+    {
+        await GitOk(ct,
+            "-c", $"user.name={options.AuthorName}",
+            "-c", $"user.email={options.AuthorEmail}",
+            "commit", "--quiet", $"-S{options.SigningKey}", "-m", message);
+        return await HeadAsync(ct);
+    }
+
+    private async Task<bool> PushAsync(CancellationToken ct)
+    {
+        if (BeforePushForTests is not null)
+        {
+            await BeforePushForTests();
+        }
+        var push = await Git(ct, "push", "--porcelain", "origin", $"HEAD:refs/heads/{options.Branch}");
+        if (push.ExitCode == 0)
+        {
+            return true;
+        }
+        var output = push.StdOut + push.StdErr;
+        if (output.Contains("[rejected]", StringComparison.Ordinal) || output.Contains("fetch first", StringComparison.Ordinal)
+            || output.Contains("non-fast-forward", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        throw new InvalidOperationException($"git push failed: {push.StdErr}");
+    }
+
+    private async Task<string> HeadAsync(CancellationToken ct) => (await GitOk(ct, "rev-parse", "HEAD")).Trim();
+
+    private Task<GitResult> Git(CancellationToken ct, params string[] args) =>
+        GitCli.RunAsync(options.WorkDir, args, options.GnupgHome, ct);
+
+    private async Task<string> GitOk(CancellationToken ct, params string[] args)
+    {
+        var result = await Git(ct, args);
+        if (result.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"git {args.FirstOrDefault(a => !a.StartsWith('-') && !a.Contains('='))} failed: {result.StdErr.Trim()}");
+        }
+        return result.StdOut;
+    }
+
+    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant)]
+    private static partial Regex ClusterName();
+}

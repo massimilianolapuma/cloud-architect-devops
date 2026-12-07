@@ -208,7 +208,7 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC3, P
 - Consumes: `IGitOpsWriter` (Task 8).
 - Produces: nel repo GitOps, un file per tenant `tenants/<id>.yaml` con `id`, `generation`, `tier` (`standard` | `premium`), `class` (`customer` | `internal`), `cluster`, `lifecycle` (`active` | `suspended` | `purge`) e, solo durante un cambio di tier, `move`; nient'altro; commit con messaggio `tenant(<id>): onboard|change tier to <tier>|suspend|purge|offboard` e autore `tenant-manager <tenant-manager@cad.local>`.
 
-- [ ] **Step 1: Test che falliscono** (repo git temporaneo, `git init --bare` + clone):
+- [x] **Step 1: Test che falliscono** (repo git temporaneo, `git init --bare` + clone):
   - `Write_CreatesFileAndOneCommit`
   - `Write_SameSpecTwice_SecondIsNoOp` (nessun commit vuoto)
   - `Remove_DeletesFileWithOffboardMessage`
@@ -219,7 +219,7 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC3, P
   - `Write_PushRejected_RebasesAndRetriesOnce` (un commit concorrente sul remoto)
   - `Write_CommitIsSigned`
   - `Write_OnHeadNotSignedByService_DoesNotPush`
-- [ ] **Step 2:** FAIL. **Step 3:** `GitCliWriter` con `git` lanciato via `ProcessStartInfo` con `ArgumentList` (mai una stringa a una shell). `GitCliWriter` firma ogni commit (`git commit -S`) con la chiave GnuPG del servizio; l'autore resta `tenant-manager <tenant-manager@cad.local>`; prima del push verifica che la testa su cui costruisce sia un commit firmato con la stessa chiave, altrimenti non scrive e lo segnala. **Step 4:** PASS. **Step 5: Commit** — `feat(control-plane): write tenant state to the gitops repository`.
+- [x] **Step 2:** FAIL. **Step 3:** `GitCliWriter` con `git` lanciato via `ProcessStartInfo` con `ArgumentList` (mai una stringa a una shell). `GitCliWriter` firma ogni commit (`git commit -S`) con la chiave GnuPG del servizio; l'autore resta `tenant-manager <tenant-manager@cad.local>`; prima del push verifica che la testa su cui costruisce sia un commit firmato con la stessa chiave, altrimenti non scrive e lo segnala. **Step 4:** PASS. **Step 5: Commit** — `feat(control-plane): write tenant state to the gitops repository`.
 
 ### Task 10: Argo CD, ApplicationSet e provisioning su minikube
 

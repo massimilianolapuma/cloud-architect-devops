@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using Npgsql;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Registry;
 using TenantManager.Tests.Support;
 
 namespace TenantManager.Tests;
@@ -136,5 +138,46 @@ public sealed class RegistryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'purge'", id));
         Assert.Equal(1, await Scalar("SELECT count(*) FROM tenants WHERE id = @id AND state = 'deleting'", id));
+    }
+    [Fact]
+    public async Task Outbox_Complete_RecordsCommitShaOnce()
+    {
+        var id = NewId("obx");
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+        await using var dataSource = NpgsqlDataSource.Create(_connectionString);
+        var outbox = new PostgresOutbox(dataSource);
+        var item = Assert.Single(await outbox.PendingAsync(10_000, CancellationToken.None), i => i.TenantId == id);
+        var sha = new string('a', 40);
+
+        await outbox.CompleteAsync(item, sha, CancellationToken.None);
+        await outbox.CompleteAsync(item, sha, CancellationToken.None); // a retry after a crash
+
+        Assert.DoesNotContain(await outbox.PendingAsync(10_000, CancellationToken.None), i => i.TenantId == id);
+        Assert.Equal(1, await Scalar(
+            $"SELECT count(*) FROM tenant_events WHERE tenant_id = @id AND kind = 'committed' AND commit_sha = '{sha}'", id));
+    }
+
+    [Fact]
+    public async Task PurgeLookup_AcceptsOnlyAVerificationEventOfTheSameTenant()
+    {
+        var id = NewId("prg");
+        var other = NewId("prg");
+        await using var dataSource = NpgsqlDataSource.Create(_connectionString);
+        var outbox = new PostgresOutbox(dataSource);
+        async Task<long> Insert(string tenant, string kind)
+        {
+            await using var command = dataSource.CreateCommand(
+                "INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, outcome) " +
+                "VALUES (@t, 1, @k, 'hook', 'r', 'accepted') RETURNING id");
+            command.Parameters.AddWithValue("t", tenant);
+            command.Parameters.AddWithValue("k", kind);
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+        var verified = await Insert(id, "purge-verified");
+        var approval = await Insert(id, "offboarding-approved");
+
+        Assert.True(await outbox.IsPurgeVerifiedAsync(id, new PurgeVerified(verified), CancellationToken.None));
+        Assert.False(await outbox.IsPurgeVerifiedAsync(other, new PurgeVerified(verified), CancellationToken.None));
+        Assert.False(await outbox.IsPurgeVerifiedAsync(id, new PurgeVerified(approval), CancellationToken.None));
     }
 }
