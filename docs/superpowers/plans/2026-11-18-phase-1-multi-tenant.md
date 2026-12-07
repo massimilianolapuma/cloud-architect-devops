@@ -136,9 +136,9 @@ Gli stessi Step 2 e 3 valgono per ogni `topic-build` di questo piano (Task 5, 6,
 
 ### Task 7: Design del secondo lotto (in parallelo)
 
-- [ ] **Step 1:** tre `topic-design` come nel Task 3: `01-multi-tenant/control-plane` ("Tenant control plane"), `01-multi-tenant/identity-routing` ("Tenant identity and routing"), `01-multi-tenant/operator-access` ("Operator access to tenant data"); poi, appena uno finisce, `01-multi-tenant/tenant-releases` ("Tenant release rings and versions") per restare sotto i 10 agenti per workflow. Il brief di `control-plane` riporta l'ipotesi della spec (scelta 10: servizio `tenant-manager` .NET + PostgreSQL che scrive lo stato desiderato nel repo GitOps, Argo CD ApplicationSet, Job di provisioning idempotente; alternative: operator con CRD `Tenant`, Crossplane) e chiede che l'ADR la confermi o la sostituisca.
-- [ ] **Step 2–4:** come Task 3 (numeri ADR in ordine, al massimo due giri di revisione, cancello umano).
-- [ ] **Step 5: Se l'ADR del control plane non sceglie `tenant-manager`**, fermarsi e riscrivere i Task 8–11 su ciò che ha scelto prima di eseguirli.
+- [x] **Step 1:** tre `topic-design` come nel Task 3: `01-multi-tenant/control-plane` ("Tenant control plane"), `01-multi-tenant/identity-routing` ("Tenant identity and routing"), `01-multi-tenant/operator-access` ("Operator access to tenant data"); poi, appena uno finisce, `01-multi-tenant/tenant-releases` ("Tenant release rings and versions") per restare sotto i 10 agenti per workflow. Il brief di `control-plane` riporta l'ipotesi della spec (scelta 10: servizio `tenant-manager` .NET + PostgreSQL che scrive lo stato desiderato nel repo GitOps, Argo CD ApplicationSet, Job di provisioning idempotente; alternative: operator con CRD `Tenant`, Crossplane) e chiede che l'ADR la confermi o la sostituisca.
+- [x] **Step 2–4:** come Task 3 (numeri ADR in ordine, al massimo due giri di revisione, cancello umano).
+- [x] **Step 5: Se l'ADR del control plane non sceglie `tenant-manager`**, fermarsi e riscrivere i Task 8–11 su ciò che ha scelto prima di eseguirli.
 
 ### Punti da sciogliere prima dei Task 8–11 (dopo gli emendamenti del 2026-12-05)
 
@@ -152,6 +152,8 @@ Gli emendamenti PC1–PC19 del design di `control-plane` (revisione 4) sono appl
 6. **Task 11.** Nel punto sulla memoria "quella somma" è la somma definita nel Task 10 (`charts:check`); "Nessun limite di 5 minuti" si riferisce al limite che PC9 ha tolto.
 7. **Vincoli globali e PC14.** "Le password … non si scrivono su disco" accanto al Job che scrive la credenziale in OpenBao: vale per file e log del repository; lo storage di OpenBao nella prova è effimero, da confermare quando il design fissa come si installa.
 8. **Task 11, Step 2.** L'ADR 0006 è già nel repository (`47bb6d8`): il commit del task aggiunge il capitolo e aggiorna l'ADR.
+
+Chiuso il 2026-12-07: i quattro design sono alla revisione 4 (o 4.1) con le decisioni dell'utente del 2026-11-21, 2026-12-05 e 2026-12-07; ADR 0006–0009 pubblicati come `proposed` (commit `47bb6d8`, `eb1cf09`, `d2ab533`, `a060fd9`). L'ADR del control plane sceglie `tenant-manager`: lo Step 5 non si applica.
 
 ### Task 8: `tenant-manager` — API e registro
 
