@@ -195,7 +195,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             var clone = await GitCli.RunAsync(parent, ["clone", "--quiet", options.Remote, options.WorkDir], options.GnupgHome, ct);
             if (clone.ExitCode != 0)
             {
-                throw new InvalidOperationException($"git clone failed: {clone.StdErr}");
+                throw new InvalidOperationException($"git clone failed: {Redact(clone.StdErr)}");
             }
         }
 
@@ -257,7 +257,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             return false;
         }
-        throw new InvalidOperationException($"git push failed: {push.StdErr}");
+        throw new InvalidOperationException($"git push failed: {Redact(push.StdErr)}");
     }
 
     private async Task<string> HeadAsync(CancellationToken ct) => (await GitOk(ct, "rev-parse", "HEAD")).Trim();
@@ -270,11 +270,21 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         var result = await Git(ct, args);
         if (result.ExitCode != 0)
         {
-            throw new InvalidOperationException($"git {args.FirstOrDefault(a => !a.StartsWith('-') && !a.Contains('='))} failed: {result.StdErr.Trim()}");
+            throw new InvalidOperationException($"git {args.FirstOrDefault(a => !a.StartsWith('-') && !a.Contains('='))} failed: {Redact(result.StdErr.Trim())}");
         }
         return result.StdOut;
     }
 
     [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant)]
     private static partial Regex ClusterName();
+
+    [GeneratedRegex(@"(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", RegexOptions.CultureInvariant)]
+    private static partial Regex UrlUserInfo();
+
+    /// <summary>
+    /// Removes the user information (user, password or token) from every URL in
+    /// git's output before it enters an exception message and so the logs: the
+    /// remote may be configured with credentials in its URL.
+    /// </summary>
+    internal static string Redact(string text) => UrlUserInfo().Replace(text, "${scheme}***@");
 }

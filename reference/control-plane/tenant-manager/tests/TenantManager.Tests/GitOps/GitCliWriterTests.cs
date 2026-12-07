@@ -215,6 +215,32 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
         Assert.Equal(before, _repo.Log());
     }
 
+    [Theory]
+    [InlineData("fatal: unable to access 'https://x-access-token:tok_secret123@example.test/o/r.git/': 403",
+        "fatal: unable to access 'https://***@example.test/o/r.git/': 403")]
+    [InlineData("remote: https://user:p%40ss@git.local/r.git and ssh://git@host/r.git",
+        "remote: https://***@git.local/r.git and ssh://***@host/r.git")]
+    [InlineData("no url here", "no url here")]
+    public void Redact_RemovesUserInfoFromUrls(string input, string expected)
+    {
+        Assert.Equal(expected, GitCliWriter.Redact(input));
+    }
+
+    // git 2.54 already strips the credentials from this message; the test guards
+    // the whole path. Redact_RemovesUserInfoFromUrls proves the redaction itself,
+    // for output that git does not clean (remote messages, other versions).
+    [Fact]
+    public async Task Write_CloneFailure_MessageHasNoCredentials()
+    {
+        var options = _repo.Options("cred");
+        options.Remote = "https://user:s3cr3t-token@127.0.0.1:1/tenants.git";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new GitCliWriter(options, _purges).WriteTenantAsync(Acme(), CancellationToken.None));
+
+        Assert.DoesNotContain("s3cr3t-token", error.Message);
+    }
+
     [Fact]
     public async Task Write_InvalidSpec_IsRefused()
     {
