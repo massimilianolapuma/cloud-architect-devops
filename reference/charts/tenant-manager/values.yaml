@@ -1,0 +1,36 @@
+# tenant-manager in the proof. No secret value lives here: the bootstrap creates the
+# Secrets named below with values generated for each run (reference/gitops/bootstrap/up.sh).
+image: localhost/cad/tenant-manager:0.1.0
+
+# Registry: the CloudNativePG cluster "registry" in this namespace (design D1, PC1).
+registry:
+  host: registry-rw.control-plane.svc.cluster.local.
+  appSecret: registry-app
+
+auth:
+  # Secret with key signing-key: base64 of 32 random bytes, generated per run.
+  secret: tenant-manager-auth
+  issuer: cad-proof
+  audience: tenant-manager
+
+offboarding:
+  graceDays: 30
+
+gitops:
+  # Secret with key remote: the URL of the tenants repository, with the write credential.
+  remoteSecret: tenant-manager-git
+  # Secret with keys private-key (ASCII armored) and fingerprint: the service's GnuPG key.
+  gpgSecret: tenant-manager-gpg
+  branch: main
+  pollSeconds: 5
+
+placement:
+  standardCluster: cad
+  premiumCluster: "premium-{id}"
+
+argocd:
+  namespace: argocd
+
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 256Mi}

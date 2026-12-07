@@ -17,6 +17,7 @@ tasks:
       - task: doctor
       - task: test:tools
       - task: services:test
+      - task: charts:check
       - task: content:lint
       - task: codeowners:check
       - task: i18n:check
@@ -26,15 +27,21 @@ tasks:
       - task: site:build
 
   services:test:
-    desc: Run the tests of the .NET services that need no database (HTTP contract, fake registry)
+    desc: Run the tests of the .NET services that need no database or cluster (HTTP contract, fake registry, provisioning Job arguments)
     cmds:
       - dotnet test reference/control-plane/tenant-manager --filter "Category!=Database"
+      - dotnet test reference/control-plane/provisioning --filter "Category!=Cluster"
 
   services:test:db:
     desc: Run the tenant-manager tests that need a real PostgreSQL, in a container of machine cad; not part of verify or CI
     cmds:
       - task: machine:status
       - bash reference/control-plane/tenant-manager/test-db.sh
+
+  charts:check:
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, sum of memory requests
+    cmds:
+      - bash reference/charts/check.sh
 
   i18n:check:
     desc: Fail if any Italian doc is missing, orphaned or stale versus English
@@ -108,6 +115,7 @@ tasks:
       - task: ref:isolation
       - task: ref:tenant-data
       - task: services:test:db
+      - task: ref:gitops-bootstrap
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -121,6 +129,26 @@ tasks:
     cmds:
       - task: machine:status
       - bash reference/tenant-data/check.sh
+
+  controlplane:up:
+    desc: Bring up the control-plane bootstrap on minikube cad (Argo CD, CloudNativePG, OpenBao, External Secrets, git server, tenant-manager); idempotent; remove with testbed:down
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+
+  provisioning:test:
+    desc: Run the provisioning Job tests in cad against the bootstrap's shared PostgreSQL and OpenBao (needs controlplane:up)
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/provisioning/test-cluster.sh
+
+  ref:gitops-bootstrap:
+    desc: Prove the control-plane bootstrap on minikube cad (components healthy, source integrity strict, OpenBao not in dev mode, memory) and the provisioning Job tests
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/gitops/bootstrap/check.sh
+      - bash reference/control-plane/provisioning/test-cluster.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

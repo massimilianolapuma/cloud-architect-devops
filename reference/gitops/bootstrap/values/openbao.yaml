@@ -1,0 +1,45 @@
+# OpenBao, NOT in dev mode (plan point 7): standalone server, storage pebbledb on an
+# emptyDir (it disappears with the pod), TLS off inside the cluster. up.sh initialises and
+# unseals it; the unseal key and the root token exist only in that script's environment,
+# and the root token is revoked at the end of the bootstrap.
+injector:
+  enabled: false
+csi:
+  enabled: false
+ui:
+  enabled: false
+server:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  dataStorage:
+    enabled: false
+  auditStorage:
+    enabled: false
+  authDelegator:
+    enabled: true
+  volumes:
+    - name: data
+      emptyDir: {sizeLimit: 256Mi}
+  volumeMounts:
+    - name: data
+      mountPath: /openbao/data
+  standalone:
+    enabled: true
+    config: |
+      ui = false
+      listener "tcp" {
+        tls_disable = 1
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+      }
+      storage "pebbledb" {
+        path = "/openbao/data/pebbledb"
+      }
+      # Declarative audit device (API creation is off by default in OpenBao 2.x).
+      audit "file" "to-stdout" {
+        description = "Audit log of the proof, to the pod's standard output."
+        options {
+          file_path = "stdout"
+        }
+      }

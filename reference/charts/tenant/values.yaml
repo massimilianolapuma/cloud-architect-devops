@@ -1,0 +1,52 @@
+# The tenant's own fields (id, generation, tier, class, cluster, lifecycle, move) come
+# only from its file tenants/<id>.yaml in the tenants repository, read by Argo CD as a
+# values file at the revision it verified (design D5). They have no defaults here: a
+# render without the tenant file fails on values.schema.json. `expectedId` is the id
+# that the ApplicationSet takes from the file name; the chart refuses a file whose id
+# differs. Everything under `platform` is set by the platform, never by a tenant file.
+platform:
+  # Shared CloudNativePG cluster of the standard tier (bootstrap, namespace data).
+  sharedDatabase:
+    namespace: data
+    cluster: shared
+    host: shared-rw.data.svc.cluster.local.
+  # Namespace and identity of the provisioning Job (plan Task 10, D6 step 4).
+  provisioning:
+    namespace: provisioning
+    serviceAccount: provisioner
+    image: localhost/cad/tenant-provisioner:0.1.0
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 192Mi}
+  openbao:
+    namespace: openbao
+    address: http://openbao.openbao.svc.cluster.local.:8200
+    kvMount: secret
+    transitMount: transit
+    authMount: kubernetes
+    provisionerRole: provisioner
+  # Service account of the tenant namespace that the tenant's OpenBao role is bound to.
+  secretsServiceAccount: tenant-secrets
+  cnpgOperatorNamespace: cnpg-system
+  # Quota per tier (ADR 0004). Requests only; limits are required per container.
+  quota:
+    standard: {cpu: 500m, memory: 512Mi, pods: "8"}
+    premium: {cpu: "1", memory: 1Gi, pods: "10"}
+  defaultRequest: {cpu: 50m, memory: 64Mi}
+  # The premium tenant's own CloudNativePG cluster (locally; on cloud a managed instance).
+  premium:
+    image: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+    instances: 1
+    storage: 1Gi
+    storageClass: tenant-data-retain
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "30"
+  # API server endpoint of this cluster, for the egress of CloudNativePG instances
+  # (Calico applies policy after the Service address is translated). Set per cluster.
+  apiServer:
+    cidr: ""
+    port: 8443

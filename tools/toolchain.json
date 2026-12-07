@@ -13,7 +13,8 @@
   { "name": "uv", "cmd": "uv", "versionArgs": ["--version"], "versionPattern": "uv (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install uv" },
   { "name": "trivy", "cmd": "trivy", "versionArgs": ["--version"], "versionPattern": "Version: (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install trivy" },
   { "name": "argocd", "cmd": "argocd", "versionArgs": ["version", "--client", "--short"], "versionPattern": "v(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install argocd" },
-  { "name": "kubeconform", "cmd": "kubeconform", "versionArgs": ["-v"], "versionPattern": "v?(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install kubeconform" },
+  { "name": "kubeconform", "cmd": "kubeconform", "versionArgs": ["-v"], "versionPattern": "v?(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install kubeconform", "note": "Required since task charts:check (in verify)." },
+  { "name": "yq", "cmd": "yq", "versionArgs": ["--version"], "versionPattern": "version v(\\d+\\.\\d+\\.\\d+)", "min": "4.0.0", "required": true, "install": "brew install yq", "note": "mikefarah/yq; required since task charts:check (in verify)." },
   { "name": "tflint", "cmd": "tflint", "versionArgs": ["--version"], "versionPattern": "TFLint version (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install tflint" },
   { "name": "act", "cmd": "act", "versionArgs": ["--version"], "versionPattern": "act version (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install act" }
 ]

@@ -1,0 +1,99 @@
+{{- if eq .Values.tier "standard" }}
+{{- $data := .Values.platform.sharedDatabase.namespace -}}
+{{- $db := include "tenant.db" . -}}
+{{- $purge := include "tenant.purge" . -}}
+# Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
+# Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3).
+#
+# Wave 1: the role's password, generated once by External Secrets' Password generator
+# and never rewritten (refreshPolicy CreatedOnce + immutable target).
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: tenant-{{ .Values.id }}-db
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tenant-{{ .Values.id }}-db
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: tenant-{{ .Values.id }}-db
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels:
+          cnpg.io/reload: "true"
+          tenant.cad/id: {{ .Values.id | quote }}
+      data:
+        username: {{ $db }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: tenant-{{ .Values.id }}-db
+---
+# Wave 2: the role. retain (the default) leaves the role in PostgreSQL if the object is
+# deleted; the purge switches to delete, so removing the file drops it (design D9).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: tenant-{{ .Values.id }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 2) | nindent 4 }}
+spec:
+  cluster:
+    name: {{ .Values.platform.sharedDatabase.cluster }}
+  name: {{ $db }}
+  login: {{ ne .Values.lifecycle "suspended" }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  connectionLimit: 20
+  passwordSecret:
+    name: tenant-{{ .Values.id }}-db
+  databaseRoleReclaimPolicy: {{ if $purge }}delete{{ else }}retain{{ end }}
+---
+# Wave 3: the database, owned by the role. The purge declares it absent.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: tenant-{{ .Values.id }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 3) | nindent 4 }}
+spec:
+  cluster:
+    name: {{ .Values.platform.sharedDatabase.cluster }}
+  name: {{ $db }}
+  owner: {{ $db }}
+  ensure: {{ if $purge }}absent{{ else }}present{{ end }}
+  databaseReclaimPolicy: retain
+{{- end }}

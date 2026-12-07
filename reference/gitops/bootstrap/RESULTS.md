@@ -1,0 +1,176 @@
+# Results: control-plane bootstrap and provisioning Job (plan Task 10)
+
+Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
+
+## Environment
+
+- **Podman machine:** `cad` (applehv, Rosetta, 6 CPUs, 16384 MiB), Podman 6.1.4. `task machine:status` printed `project machine "cad" is active` before each container or cluster command.
+- **Cluster:** minikube v1.39.0, profile `cad`, created by `up.sh`:
+  - podman driver (rootless: `MINIKUBE_ROOTLESS=true`), containerd 2.3.4, Kubernetes v1.37.0, Calico;
+  - flags `--memory=6g --cpus=4`, the same as `reference/isolation/up.sh` and `reference/testbed/smoke.sh`.
+- **Kube context:** `minikube` before and after every run. `up.sh` restores it after `minikube start -p cad`.
+- **Mac:** kubectl client v1.37.3, helm v4.3.2, kubeconform v0.8.0 (installed with `brew install kubeconform` for this task), yq v4.54.3, .NET SDK 11.0.100, git 2.54.0, Node 26.14.0.
+
+## Versions pinned (`versions.sh`) and observed running (B3)
+
+| Component | Pinned | Observed |
+|---|---|---|
+| Argo CD | v3.6.4, chart `argo-cd` 10.20.4 | `quay.io/argoproj/argocd:v3.6.4` |
+| CloudNativePG operator | 1.30.2, chart `cloudnative-pg` 0.29.2 | `ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2` |
+| PostgreSQL (registry, shared, premium tenants) | `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie` | `server_version 17.12 (Debian 17.12-1.pgdg13+1)` |
+| OpenBao | v2.7.3, chart `openbao` 0.30.8 | `quay.io/openbao/openbao:2.7.3`, `version 2.7.3, storage pebbledb` |
+| External Secrets | v2.15.0, chart 2.15.0 | `ghcr.io/external-secrets/external-secrets:v2.15.0` |
+| Git server (built in the cluster) | `docker.io/library/alpine:3.24.4` + `git`, `git-daemon`, `lighttpd`, `lighttpd-mod_auth` | build log: `git version 2.54.1`, `lighttpd/1.4.85` |
+| tenant-manager, tenant-provisioner (built in the cluster) | `mcr.microsoft.com/dotnet/sdk:11.0.100-alpine3.24` → `aspnet:11.0.0-alpine3.24` / `runtime:11.0.0-alpine3.24` | build log: `git version 2.54.1`, `gpg (GnuPG) 2.4.9` in the tenant-manager image |
+
+The Alpine packages are not pinned to a version: the build installs what Alpine 3.24 serves on the day, and the build log above records it.
+
+## `task charts:check` (in `task verify`, 2026-12-07)
+
+Exit 0. From the output:
+
+```
+Summary: 16 resources found in 1 file - Valid: 16, Invalid: 0, Errors: 0, Skipped: 0      (tenant/premium)
+Summary: 17 resources found in 1 file - Valid: 17, Invalid: 0, Errors: 0, Skipped: 0      (tenant/standard)
+tenant chart: all assertions passed
+Summary: 5 resources found in 1 file - Valid: 5, Invalid: 0, Errors: 0, Skipped: 0        (tenant-manager/proof)
+tenant-manager chart: all assertions passed
+Summary: 17 resources found in 7 files - Valid: 17, Invalid: 0, Errors: 0, Skipped: 0     (ApplicationSet, bootstrap manifests)
+Sum of memory requests per render (PC18):
+  memory requests (tenant/premium): 352 MiB (369098752 bytes)
+  memory requests (tenant/standard): 96 MiB (100663296 bytes)
+  memory requests (tenant-manager/proof): 128 MiB (134217728 bytes)
+charts:check OK
+```
+
+What the per-tenant sums count:
+
+- **Standard (96 MiB):** the provisioning Job only. The tenant's database is inside the shared cluster, already counted by the bootstrap.
+- **Premium (352 MiB):** the Job and the tenant's own PostgreSQL instance (256 MiB).
+- **Not counted:** CloudNativePG's `initdb` pod, which runs before the instance and ends.
+
+## Clean runs: `task testbed:down`, then `task ref:gitops-bootstrap`
+
+Run twice from a deleted profile, both on 2026-12-07.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Exit code | 0 | 0 |
+| `up.sh` | `bootstrap done in 150 s` | `bootstrap done in 156 s` |
+| Whole task (cluster, bootstrap, assertions, Job tests) | not timed | 22:17:55 to 22:22:57 |
+| Service key generated for the run | `F635DAC6C4F64F06` | `A91E4C28D133B94C` |
+| `check.sh` | `All 13 bootstrap assertions passed.` | `All 13 bootstrap assertions passed.` |
+| Job tests | `Total tests: 3`, `Passed: 3` | `Total tests: 3`, `Passed: 3` |
+
+Raw tail of run 2:
+
+```
+PASS B1: Argo CD, CloudNativePG (operator, registry, shared), OpenBao, External Secrets, git server and tenant-manager ready, one replica each
+PASS B2: requests and limits on every container of the running pods in: argocd cnpg-system external-secrets openbao gitops control-plane data provisioning
+PASS B3: images match versions.sh
+PASS B4: OpenBao initialised and unsealed, not dev mode, pebbledb on emptyDir
+PASS B5: kubernetes auth works; the provisioner's rights stop at tenant-* objects
+PASS B6: AppProject tenants: strict, key A91E4C28D133B94C, in argocd-gpg-keys-cm and in the repo-server keyring; argocd not a destination
+PASS B7: ApplicationSet tenants present (its condition is recorded, not asserted: the tenants repository starts empty)
+PASS B8: reads anonymous, pushes to tenants.git refused without tenant-manager's credential
+PASS B9: an unsigned commit of tenants.git is refused by source integrity; probe branch and Application removed
+PASS B10: REVOKE CONNECT ... FROM PUBLIC holds on postgres, template1 and the initdb database of both clusters
+PASS B11: tenant-data-retain: Retain, provisioner k8s.io/minikube-hostpath (the default StorageClass's)
+PASS B12: tenant-manager: 401 without a token; read-only on Applications in argocd, nothing else there
+PASS B13: memory recorded
+All 13 bootstrap assertions passed.
+  Passed TenantProvisioner.Tests.ClusterTests.Deprovision_WhileDatabaseExists_FailsVerification [6 s]
+  Passed TenantProvisioner.Tests.ClusterTests.Provision_AfterDeprovision_StartsEmpty [1 m 3 s]
+  Passed TenantProvisioner.Tests.ClusterTests.Provision_Twice_SecondIsNoOp [1 m 1 s]
+Test Run Successful.
+Total tests: 3
+     Passed: 3
+exit=0
+```
+
+Details printed by the assertions, the same in both runs except where noted:
+
+- **B7, ApplicationSet:** `ErrorOccurred: True: error generating params from git: error retrieving Git files: rpc error: code = Internal desc = unable to resolve git revision : failed to list refs: remote repository is empty`, and `Applications: 0`. The tenants repository is created empty. In the smoke run below, the generator produced Applications once tenant-manager had written its first commits; the condition itself was not read again.
+- **B8, Git server:** `tenants.git refs: 0`. Anonymous push and push as another user both answered `401`.
+- **B9, source integrity:**
+  - run 1: `ComparisonError: GIT/GPG: Failed verifying revision 10d013658e8d... by 'probe <probe@cad.local>': unsigned (key_id=)`, sync status `OutOfSync`;
+  - run 2: the same message for revision `9cbbaa5d79b8...`.
+- **B10, CONNECT:**
+  - `data/shared-1`: no database grants CONNECT to PUBLIC (`app,postgres,template1`);
+  - `control-plane/registry-1`: the same (`postgres,registry,template1`).
+- **API server endpoint** written into the platform repository: `192.168.49.2:8443`.
+
+## Memory after the bootstrap (B13)
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Node capacity and allocatable (`kubectl get node`) | `16324240Ki` / `16324240Ki` | `16324240Ki` / `16324240Ki` |
+| Requests / limits on the node (`kubectl describe node`) | cpu `1610m` / `6950m`, memory `1754Mi` / `3274Mi` | cpu `1610m` / `6950m`, memory `1754Mi` / `3274Mi` |
+| Node container `cad` (`podman stats`) | `2.243GB / 6.442GB` | `2.219GB / 6.442GB` |
+| Machine `cad` (`free -m`) | total 15941, used 3254, available 12686 | total 15941, used 3244, available 12697 |
+
+Observed, and it matters for Task 11's preflight: with the rootless podman driver the node reports the machine's memory as allocatable (16324240Ki, about 15.6 GiB), not the node container's limit of 6.442 GB. Kubernetes therefore schedules against 15.6 GiB, and a shortage below that would not leave a Pod `Pending`.
+
+The piece fits the 6 GiB node:
+
+- after the bootstrap: 2.2 GB of 6.4 GB used, 1754 MiB requested;
+- after the smoke run (one standard tenant and one premium tenant, below): `2.432GB / 6.442GB`, and requests of 2010 MiB.
+
+The node was not made larger, so CP-D21 did not apply. `reference/isolation/up.sh`, `reference/testbed/smoke.sh` and `task ref:isolation` were not changed or run.
+
+## Exploratory run through the whole chain (not an assertion of Task 11)
+
+Run once on the bootstrap of 2026-12-07 at 22:03, before the clean runs, to check that the pieces fit together. Service key `A2921DB3879C5970`. The profile was deleted afterwards.
+
+| Step | Observed |
+|---|---|
+| `POST /tenants` `smoke-std` (`standard`) and `smoke-prem` (`premium`), `operator` token | `202`, `"state":"provisioning","generation":1` for each |
+| tenant-manager log | `outbox: 2 entries committed` |
+| Applications | `tenant-smoke-std` and `tenant-smoke-prem` created at 22:05:04 |
+| Job `provision-smoke-std` | First attempts failed (bug 4 below). After the fix: `changed: database tenant_smoke_std: REVOKE CONNECT FROM PUBLIC; policy tenant-smoke-std; kubernetes role tenant-smoke-std; transit key tenant-smoke-std; credential secret/tenants/smoke-std/db`, then `verified: ... opens with the tenant's credential; PUBLIC has no CONNECT; role tenant_smoke_std cannot open database postgres (42501); OpenBao: ... as declared` |
+| Job `provision-smoke-prem` | The same, for `tenant_smoke_prem` on the tenant's own cluster |
+| Applications at 22:06:46 | both `sync=Synced health=Healthy op=Succeeded`, `successfully synced (all tasks run)` |
+| Tenant namespaces | `SecretStore openbao`: `Valid`, `ReadWrite`, `True`. `ExternalSecret db-credentials`: `SecretSynced`, `True`. Secret `db-credentials` owned by `ExternalSecret/db-credentials`, keys `dbname,host,password,port,username` |
+| Connection with the delivered Secret, from a restricted Pod in each tenant namespace (`sslmode=require`) | `tenant_smoke_std\|tenant_smoke_std` and `tenant_smoke_prem\|tenant_smoke_prem` |
+| Premium cluster under the tenant guardrails (PC10) | `tenant-smoke-prem` reached `Cluster in healthy state` in the namespace with `pod-security.kubernetes.io/enforce: restricted`, the quota, the LimitRange and default-deny NetworkPolicies. Pod `tenant-smoke-prem-1` with `runAsNonRoot: true`, `seccompProfile RuntimeDefault`, requests `100m/256Mi`, limits `500m/256Mi`. Quota used `{"pods":"1","requests.cpu":"100m","requests.memory":"256Mi"}`. No `FailedCreate` event |
+| Offboarding of both (`DELETE` by `off-1`, approval by `off-2`, grace 0) | `202`, then `"state":"deleting"` |
+| Purge sync, finished by 22:10:23 | Database `tenant-smoke-std` `ensure: absent`; DatabaseRole reclaim `delete`; no protection marks left |
+| Job, deprovision of `smoke-std` | `changed: credential ... deleted, all versions; kubernetes role ... deleted; policy ... deleted; transit key ... deleted`. `verified: OpenBao: ... absent; database absent: tenant_smoke_std (3D000)` |
+| Job, deprovision of `smoke-prem` | The same OpenBao deletions and absences |
+| `tenants.git` history (`git log --format='%h %G? %GK %an'`) | 4 commits, each `U A2921DB3879C5970 tenant-manager <tenant-manager@cad.local>`: `tenant(smoke-std): onboard`, `tenant(smoke-prem): onboard`, `tenant(smoke-std): purge`, `tenant(smoke-prem): purge` |
+
+The files were not removed: removal needs a `purge-verified` event in the registry, which nothing writes yet (Task 11). PC10 did not stop the work: CloudNativePG ran under ADR 0004's guardrails in the tenant namespace.
+
+## Found and fixed during the build
+
+1. **lighttpd's auth module was missing in the Git server image.** The first `up.sh` on a fresh profile stopped: the Git server crash-looped with `dlopen() failed for: /usr/lib/lighttpd/mod_auth.so`. Alpine ships the module in `lighttpd-mod_auth`. The Dockerfile now installs it and checks that the file exists.
+2. **The registry's own database granted CONNECT to PUBLIC.** B10 (then numbered B9) failed with `databases open to PUBLIC on control-plane/registry-1: expected '', got 'registry'`. `manifests/postgres.yaml` now revokes it at `initdb`. Both clean runs pass B10.
+3. **The Mac's TLS refuses CloudNativePG's PostgreSQL.** The first Job test run failed with `Interop+AppleCrypto+SslException : bad protocol version`. The shared cluster has `ssl_min_protocol_version = TLSv1.3` (`SHOW`, observed). The cluster tests on the Mac now connect without TLS, through the port-forward. The in-cluster Job always uses TLS (`SslMode=Require`): the smoke run above went through it.
+4. **The Job loaded the cluster CA with an API that expects a private key.** In the cluster: `CryptographicException: The key contents do not contain a PEM, the content is malformed, or the key does not match the certificate`. Fixed with a test first (`LoadCa_ReadsEveryCertificateOfAPemBundleWithoutAKey`) and `X509Certificate2Collection.ImportFromPemFile`.
+
+5. **Port-forwards outlived the scripts.** After the clean runs, seven `kubectl ... port-forward` processes were still running. `pf_start` recorded the PID of the subshell running the `kc` function, not of `kubectl`. `lib.sh` now starts `kubectl` directly. The seven processes, all started by this work, were killed. After the fix, each of these exited 0 and left `port-forwards left: 0`:
+   - `check.sh`: `All 13 bootstrap assertions passed.`;
+   - `task provisioning:test`: `Total tests: 3`, `Passed: 3`;
+   - an idempotent `task controlplane:up` on the running bootstrap: `profile cad is running; not restarted`, the three Secrets `exists; kept`, `OpenBao is initialised and unsealed; configuration kept`, `platform repository unchanged`, `bootstrap done in 24 s`.
+
+   The two clean runs above ran before this fix.
+
+## State left behind
+
+The profile `cad` is left running and healthy after the idempotent rerun: 21 Pods `Running`, 1 `Completed`, no tenant. The kube context is `minikube`.
+
+## Not exercised live
+
+- **Task 11 assertions:** A0 to A11 of the design; the observer that moves a tenant to `ready` or `failed`; the reconciler; the `purge-verified` event and the removal of a tenant file; the tier change and its data move.
+- **The 30-minute `failed` deadline.** Nothing measures time from `202` to `ready`. The 79 seconds from `POST` to Application in the smoke run came with an ApplicationSet in error on an empty repository, and are not a measurement.
+- **The explicit deletion of a premium tenant's volumes:** claims, released PersistentVolumes of `tenant-data-retain`, the directory on the node.
+- **A premium tenant after the file is removed:** the CloudNativePG cluster deleted, the volume left `Released`.
+- **OpenBao:**
+  - a restart of the OpenBao pod: by design it then stays sealed, since the unseal key has gone;
+  - the audit device: declared in the server configuration and enabled at start, but its output was not inspected.
+- **Platform components left out:**
+  - External Secrets' admission webhook and certificate controller (not installed);
+  - Kyverno and ADR 0004's `require-limits` policy (not installed by this bootstrap).
+- **TLS verification:** of PostgreSQL's certificate by the Job and by tenant-manager (encryption only, CA not distributed).
+- **Platform layout:** a separate management cluster (CP-D4), and anything on AKS, GKE or Rancher.
+- **Scale beyond two tenants.**

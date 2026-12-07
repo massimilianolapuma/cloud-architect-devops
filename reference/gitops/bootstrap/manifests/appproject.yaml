@@ -1,0 +1,49 @@
+# The AppProject of every tenant Application (design D11 point 2, D13; PC15).
+# - Sources: the platform repository (the tenant chart) and the tenants repository.
+# - Destinations: tenant namespaces, the shared database namespace and the provisioning
+#   namespace; never argocd.
+# - Only the kinds the tenant chart renders.
+# - sourceIntegrity: every commit of the tenants repository, back to the first, must be
+#   signed with the service's GnuPG key (mode strict). up.sh replaces __SERVICE_KEY_ID__
+#   with the id of the key generated for the run and adds the public key to
+#   argocd-gpg-keys-cm. The platform repository matches no policy and is not verified in
+#   the proof (it is pushed by the bootstrap, unsigned).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: tenants
+  namespace: argocd
+spec:
+  description: Tenants created by tenant-manager (ADR 0006)
+  sourceRepos:
+    - http://git.gitops.svc.cluster.local.:8080/git/platform.git
+    - http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "tenant-*"}
+    - {server: https://kubernetes.default.svc, namespace: data}
+    - {server: https://kubernetes.default.svc, namespace: provisioning}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "", kind: ResourceQuota}
+    - {group: "", kind: LimitRange}
+    - {group: "", kind: ServiceAccount}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: rbac.authorization.k8s.io, kind: Role}
+    - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+    - {group: batch, kind: Job}
+    - {group: postgresql.cnpg.io, kind: Cluster}
+    - {group: postgresql.cnpg.io, kind: Database}
+    - {group: postgresql.cnpg.io, kind: DatabaseRole}
+    - {group: external-secrets.io, kind: ExternalSecret}
+    - {group: external-secrets.io, kind: SecretStore}
+    - {group: generators.external-secrets.io, kind: Password}
+  sourceIntegrity:
+    git:
+      policies:
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+          gpg:
+            mode: strict
+            keys:
+              - __SERVICE_KEY_ID__

@@ -1,0 +1,29 @@
+# Read-only access to Argo CD Applications (design D7, PC7): the service learns a
+# tenant's sync and health status from the Application, and can change nothing there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tenant-manager-read-applications
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-manager-read-applications
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tenant-manager-read-applications
+subjects:
+  - kind: ServiceAccount
+    name: tenant-manager
+    namespace: {{ .Release.Namespace }}

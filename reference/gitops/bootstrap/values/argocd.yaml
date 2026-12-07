@@ -1,0 +1,65 @@
+# Argo CD in the proof: one replica of each component, requests and limits on each,
+# no Dex, no notifications controller, no commit server. The GnuPG public key of
+# tenant-manager is added by up.sh (configs.gpg.keys) with --set-file.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+commitServer:
+  enabled: false
+configs:
+  params:
+    server.insecure: true
+  cm:
+    # CloudNativePG DatabaseRole: Healthy once the current generation is applied. Argo CD
+    # ships health checks for Cluster and Database, not for DatabaseRole (checked in the
+    # v3.6.4 tree); without one the role would count as healthy at once and wave 3
+    # (the Database it owns) would not wait for it.
+    resource.customizations.health.postgresql.cnpg.io_DatabaseRole: |
+      local hs = { status = "Progressing", message = "Waiting for CloudNativePG to reconcile DatabaseRole" }
+      if obj.status == nil then
+        return hs
+      end
+      local observed = obj.metadata == nil or obj.metadata.generation == nil or
+        obj.status.observedGeneration == obj.metadata.generation
+      if obj.status.applied == true and observed then
+        hs.status = "Healthy"
+        hs.message = obj.status.message or ""
+        return hs
+      end
+      if obj.status.message ~= nil and obj.status.message ~= "" then
+        hs.message = obj.status.message
+      end
+      return hs
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+repoServer:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 384Mi}
+  copyutil:
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+server:
+  replicas: 1
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 192Mi}
+applicationSet:
+  replicas: 1
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 192Mi}
+redis:
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+redisSecretInit:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 64Mi}

@@ -1,0 +1,11 @@
+# Volumes of premium tenants (CP-D17, PC16): the provisioner of the profile's default
+# StorageClass, read from the cluster by up.sh (it replaces __DEFAULT_PROVISIONER__), with
+# reclaimPolicy Retain, so deleting a claim or a namespace leaves the volume and its data;
+# the purge deletes them in an explicit step.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: tenant-data-retain
+provisioner: __DEFAULT_PROVISIONER__
+reclaimPolicy: Retain
+volumeBindingMode: Immediate

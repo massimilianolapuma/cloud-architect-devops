@@ -1,0 +1,129 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tenant-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tenant-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+spec:
+  selector:
+    app.kubernetes.io/name: tenant-manager
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tenant-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+spec:
+  replicas: 1
+  # One writer at a time: the outbox worker and the GitOps writer assume a single instance.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tenant-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tenant-manager
+    spec:
+      serviceAccountName: tenant-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Imports the service's private signing key into a GnuPG home on an emptyDir;
+        # the key is never in the image or the repository.
+        - name: import-signing-key
+          image: {{ .Values.image }}
+          imagePullPolicy: Never
+          command: [gpg, --batch, --quiet, --import, /keys/private-key]
+          env:
+            - {name: GNUPGHOME, value: /gnupg}
+            - {name: HOME, value: /tmp}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: gnupg, mountPath: /gnupg}
+            - {name: signing-key, mountPath: /keys, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: tenant-manager
+          image: {{ .Values.image }}
+          imagePullPolicy: Never
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: ASPNETCORE_HTTP_PORTS, value: "8080"}
+            - {name: REGISTRY_HOST, value: {{ .Values.registry.host | quote }}}
+            - name: REGISTRY_USER
+              valueFrom: {secretKeyRef: {name: {{ .Values.registry.appSecret }}, key: username}}
+            - name: REGISTRY_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ .Values.registry.appSecret }}, key: password}}
+            - name: REGISTRY_DB
+              valueFrom: {secretKeyRef: {name: {{ .Values.registry.appSecret }}, key: dbname}}
+            - name: ConnectionStrings__Registry
+              value: "Host=$(REGISTRY_HOST);Username=$(REGISTRY_USER);Password=$(REGISTRY_PASSWORD);Database=$(REGISTRY_DB);Timeout=10"
+            - {name: Registry__ApplySchema, value: "true"}
+            - name: Auth__SigningKey
+              valueFrom: {secretKeyRef: {name: {{ .Values.auth.secret }}, key: signing-key}}
+            - {name: Auth__Issuer, value: {{ .Values.auth.issuer | quote }}}
+            - {name: Auth__Audience, value: {{ .Values.auth.audience | quote }}}
+            - {name: Offboarding__GraceDays, value: {{ .Values.offboarding.graceDays | quote }}}
+            - name: GitOps__Remote
+              valueFrom: {secretKeyRef: {name: {{ .Values.gitops.remoteSecret }}, key: remote}}
+            - {name: GitOps__Branch, value: {{ .Values.gitops.branch | quote }}}
+            - {name: GitOps__WorkDir, value: /work/tenants}
+            - name: GitOps__SigningKey
+              valueFrom: {secretKeyRef: {name: {{ .Values.gitops.gpgSecret }}, key: fingerprint}}
+            - {name: GitOps__GnupgHome, value: /gnupg}
+            - {name: GitOps__PollSeconds, value: {{ .Values.gitops.pollSeconds | quote }}}
+            - {name: Placement__StandardCluster, value: {{ .Values.placement.standardCluster | quote }}}
+            - {name: Placement__PremiumCluster, value: {{ .Values.placement.premiumCluster | quote }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: gnupg, mountPath: /gnupg}
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: gnupg, emptyDir: {sizeLimit: 16Mi}}
+        - {name: work, emptyDir: {sizeLimit: 256Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - name: signing-key
+          secret:
+            secretName: {{ .Values.gitops.gpgSecret }}
+            defaultMode: 0400
+            items:
+              - {key: private-key, path: private-key}

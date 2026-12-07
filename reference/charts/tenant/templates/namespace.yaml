@@ -1,0 +1,47 @@
+{{- include "tenant.check" . -}}
+# Wave 0: the namespace and its guardrails (ADR 0004; design D6 step 1). The chart
+# creates the namespace itself, not CreateNamespace=true.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 0) | nindent 4 }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tenant-quota
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  hard:
+    {{- $q := index .Values.platform.quota .Values.tier }}
+    requests.cpu: {{ $q.cpu | quote }}
+    requests.memory: {{ $q.memory | quote }}
+    pods: {{ $q.pods | quote }}
+---
+# defaultRequest ONLY (design tenancy-models, reference/isolation/limitrange.yaml).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tenant-defaults
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: {{ .Values.platform.defaultRequest.cpu | quote }}
+        memory: {{ .Values.platform.defaultRequest.memory | quote }}

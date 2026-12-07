@@ -1,0 +1,32 @@
+# Namespaces of the platform in the proof. Everything runs on one cluster (the separate
+# management cluster of CP-D4 is not exercised). Argo CD, CloudNativePG, OpenBao and
+# External Secrets get theirs from `helm --create-namespace`.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: control-plane
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# The shared CloudNativePG cluster of the standard tier: tenant databases only (PC1).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitops
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# The provisioning Jobs of every tenant run here, with one service account.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: provisioning
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

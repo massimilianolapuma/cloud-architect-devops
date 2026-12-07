@@ -1,0 +1,6 @@
+# Settings of the local proof (plan Task 10): grace period 0, everything on cluster cad.
+offboarding:
+  graceDays: 0
+placement:
+  standardCluster: cad
+  premiumCluster: cad

@@ -1,0 +1,44 @@
+{{- if eq .Values.tier "premium" }}
+{{- $db := include "tenant.db" . -}}
+{{- $p := .Values.platform.premium -}}
+# Premium tier, locally: a CloudNativePG cluster of the tenant's own in its namespace,
+# under the namespace's Pod Security, quota and network policies (PC10). On cloud the
+# premium tier is a managed instance (not exercised live). Volumes use the StorageClass
+# tenant-data-retain (reclaimPolicy Retain, PC16) and are deleted by an explicit step.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: tenant-{{ .Values.id }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+    {{- if eq .Values.lifecycle "suspended" }}
+    cnpg.io/hibernation: "on"
+    {{- end }}
+spec:
+  instances: {{ $p.instances }}
+  imageName: {{ $p.image }}
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: {{ $db }}
+      owner: {{ $db }}
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+  storage:
+    size: {{ $p.storage }}
+    storageClass: {{ $p.storageClass }}
+  resources:
+    {{- toYaml $p.resources | nindent 4 }}
+  postgresql:
+    parameters:
+      {{- range $k, $v := $p.parameters }}
+      {{ $k }}: {{ $v | quote }}
+      {{- end }}
+  inheritedMetadata:
+    labels:
+      {{- include "tenant.labels" . | nindent 6 }}
+{{- end }}

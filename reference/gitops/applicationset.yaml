@@ -1,0 +1,63 @@
+# One Argo CD Application per tenant file tenants/<id>.yaml (ADR 0006; design D5, D11; PC8).
+# - The generator polls every 30 s (requeueAfterSeconds), a setting of the proof.
+# - `project` is fixed, never templated: signature verification is not supported with a
+#   templated project, and the AppProject `tenants` verifies the tenants repository in
+#   mode strict (reference/gitops/bootstrap/manifests/appproject.yaml).
+# - From the generator the template takes the id only, from the file name. The chart reads
+#   every other field from the tenant file itself, as a values file of the tenants
+#   repository at the revision Argo CD verified ($values), and refuses a file whose id is
+#   not its file name (expectedId).
+# - Repository URLs are fixed here; values-cluster.yaml (per-cluster platform values) is
+#   written into the platform repository by the bootstrap.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: tenants
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+        revision: main
+        requeueAfterSeconds: 30
+        files:
+          - path: "tenants/*.yaml"
+  template:
+    metadata:
+      name: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+      labels:
+        tenant.cad/id: '{{ trimSuffix ".yaml" .path.filename }}'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: tenants
+      sources:
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/platform.git
+          targetRevision: main
+          path: charts/tenant
+          helm:
+            releaseName: tenant
+            valueFiles:
+              - values-cluster.yaml
+              - '$values/tenants/{{ .path.filename }}'
+            parameters:
+              - name: expectedId
+                value: '{{ trimSuffix ".yaml" .path.filename }}'
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+          targetRevision: main
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 2m

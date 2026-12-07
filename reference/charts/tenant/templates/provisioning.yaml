@@ -1,0 +1,110 @@
+{{- $prov := .Values.platform.provisioning -}}
+{{- $bao := .Values.platform.openbao -}}
+{{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
+# The provisioner may read one Secret: the tenant role's credential.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provision-tenant-{{ .Values.id }}
+  namespace: {{ index $cred 0 }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ index $cred 1 }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision-tenant-{{ .Values.id }}
+  namespace: {{ index $cred 0 }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision-tenant-{{ .Values.id }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $prov.serviceAccount }}
+    namespace: {{ $prov.namespace }}
+{{- if ne .Values.lifecycle "suspended" }}
+---
+# Wave 4, a Sync hook: what no resource declares (design D6 step 4, plan Task 10):
+# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's policy,
+# Kubernetes-auth role and transit key, and the database credential at its KV v2 path;
+# postconditions verified before exit. With lifecycle purge it removes the OpenBao
+# objects and verifies their absence and the database's. Idempotent: run on every sync.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-{{ .Values.id }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "4"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+    spec:
+      serviceAccountName: {{ $prov.serviceAccount }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: provision
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - {{ if include "tenant.purge" . }}deprovision{{ else }}provision{{ end }}
+            - --tenant
+            - {{ .Values.id | quote }}
+            - --tier
+            - {{ .Values.tier | quote }}
+            - --credential-secret
+            - {{ include "tenant.credentialSecret" . }}
+            - --db-host
+            - {{ include "tenant.dbHost" . }}
+            - --db-name
+            - {{ include "tenant.db" . }}
+            - --tenant-namespace
+            - {{ include "tenant.ns" . }}
+            - --tenant-service-account
+            - {{ .Values.platform.secretsServiceAccount }}
+            - --openbao-address
+            - {{ $bao.address }}
+            - --openbao-auth-mount
+            - {{ $bao.authMount }}
+            - --openbao-role
+            - {{ $bao.provisionerRole }}
+            - --kv-mount
+            - {{ $bao.kvMount }}
+            - --transit-mount
+            - {{ $bao.transitMount }}
+          resources:
+            {{- toYaml $prov.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+{{- end }}

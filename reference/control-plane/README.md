@@ -3,9 +3,11 @@
 The service that ADR 0006 decides: it keeps the registry of tenants and writes
 each tenant's desired state to the GitOps repository, which Argo CD applies.
 This folder grows over plan Tasks 8 to 11. Today it holds the API and the
-registry (Task 8) and the GitOps writer with its outbox worker (Task 9). Not
-built yet: the Argo CD bootstrap and the tenant chart (Task 10), and the
-end-to-end proof `check.sh` (Task 11).
+registry (Task 8), the GitOps writer with its outbox worker (Task 9), and the
+provisioning Job `provisioning/` with the image `tenant-manager/Dockerfile`
+(Task 10). The Argo CD bootstrap is in `reference/gitops/bootstrap/`; the
+charts are in `reference/charts/`. Not built yet: the end-to-end proof
+`check.sh` (Task 11).
 
 ## `tenant-manager/`
 
