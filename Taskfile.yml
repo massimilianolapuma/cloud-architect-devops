@@ -16,6 +16,7 @@ tasks:
     cmds:
       - task: doctor
       - task: test:tools
+      - task: services:test
       - task: content:lint
       - task: codeowners:check
       - task: i18n:check
@@ -23,6 +24,17 @@ tasks:
       - task: flows:check
       - task: agentic:lint
       - task: site:build
+
+  services:test:
+    desc: Run the tests of the .NET services that need no database (HTTP contract, fake registry)
+    cmds:
+      - dotnet test reference/control-plane/tenant-manager --filter "Category!=Database"
+
+  services:test:db:
+    desc: Run the tenant-manager tests that need a real PostgreSQL, in a container of machine cad; not part of verify or CI
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/tenant-manager/test-db.sh
 
   i18n:check:
     desc: Fail if any Italian doc is missing, orphaned or stale versus English
@@ -95,6 +107,7 @@ tasks:
       - task: machine:status
       - task: ref:isolation
       - task: ref:tenant-data
+      - task: services:test:db
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)

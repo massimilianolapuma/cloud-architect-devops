@@ -1,0 +1,307 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using TenantManager.Api.Domain;
+using TenantManager.Tests.Support;
+
+namespace TenantManager.Tests;
+
+/// <summary>
+/// HTTP contract with the fake registry (task services:test). What depends on
+/// the database's uniqueness constraint is in <see cref="RegistryDatabaseTests"/>.
+/// </summary>
+public sealed class ContractTests : IDisposable
+{
+    private readonly ApiFactory _factory = new();
+
+    public void Dispose() => _factory.Dispose();
+
+    private static object Body(string id, string tier = "standard", string displayName = "Acme S.p.A.") =>
+        new { id, displayName, tier };
+
+    private static async Task<JsonElement> Json(HttpResponseMessage response) =>
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+
+    [Fact]
+    public async Task Post_ValidTenant_Returns202AndProvisioning_AndQueuesOneOutboxEntry()
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var json = await Json(response);
+        Assert.Equal("acme", json.GetProperty("id").GetString());
+        Assert.Equal("standard", json.GetProperty("tier").GetString());
+        Assert.Equal("provisioning", json.GetProperty("state").GetString());
+        Assert.Equal("/tenants/acme", response.Headers.Location?.OriginalString);
+        var entry = Assert.Single(_factory.Fake.Outbox);
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Onboard), entry);
+    }
+
+    [Theory]
+    [InlineData("Acme")]
+    [InlineData("a_b")]
+    [InlineData("ab")]
+    [InlineData("abcdefghijklmnopqrstuvwxyz01234")] // 31 characters
+    [InlineData("x;drop table t")]
+    [InlineData("-ab")]
+    [InlineData("a--b")]
+    [InlineData("ab-")]
+    [InlineData("")]
+    public async Task Post_InvalidId_Returns400(string id)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Theory]
+    [InlineData("abc")] // 3 characters, the shortest valid
+    [InlineData("abcdefghijklmnopqrstuvwxyz0123")] // 30 characters, the longest valid
+    [InlineData("a-b")]
+    public async Task Post_BoundaryIds_Returns202(string id)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("dedicated")]
+    [InlineData("Standard")]
+    [InlineData("")]
+    public async Task Post_UnknownTier_Returns400(string tier)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme", tier));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Post_EmptyDisplayName_Returns400(string displayName)
+    {
+        var response = await _factory.ClientAs("operator")
+            .PostAsJsonAsync("/tenants", Body("acme", displayName: displayName));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Get_Unknown_Returns404()
+    {
+        var response = await _factory.ClientAs("reader").GetAsync("/tenants/nobody");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Get_ReturnsGeneration()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme", "premium"));
+
+        var response = await _factory.ClientAs("reader").GetAsync("/tenants/acme");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await Json(response);
+        Assert.Equal("acme", json.GetProperty("id").GetString());
+        Assert.Equal("Acme S.p.A.", json.GetProperty("displayName").GetString());
+        Assert.Equal("premium", json.GetProperty("tier").GetString());
+        Assert.Equal("provisioning", json.GetProperty("state").GetString());
+        Assert.Equal(1, json.GetProperty("generation").GetInt32());
+    }
+
+    [Fact]
+    public async Task List_IsOrderedById()
+    {
+        var operatorClient = _factory.ClientAs("operator");
+        foreach (var id in new[] { "umbrella", "acme", "globex" })
+        {
+            await operatorClient.PostAsJsonAsync("/tenants", Body(id));
+        }
+
+        var json = await Json(await _factory.ClientAs("reader").GetAsync("/tenants"));
+
+        Assert.Equal(["acme", "globex", "umbrella"],
+            json.EnumerateArray().Select(t => t.GetProperty("id").GetString()!).ToArray());
+    }
+
+    [Fact]
+    public async Task PutTier_WhenNotReady_Returns409()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        var response = await _factory.ClientAs("operator")
+            .PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Single(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task PutTier_WhenReady_Returns202_SetsMigrating_AndQueuesChangeTier()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator")
+            .PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var json = await Json(response);
+        Assert.Equal("premium", json.GetProperty("tier").GetString());
+        Assert.Equal("migrating", json.GetProperty("state").GetString());
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.ChangeTier), Assert.Single(_factory.Fake.Outbox));
+    }
+
+    [Fact]
+    public async Task PutTier_Unknown_Returns404()
+    {
+        var response = await _factory.ClientAs("operator")
+            .PutAsJsonAsync("/tenants/nobody/tier", new { tier = "premium" });
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_WithoutApproval_ChangesNothing()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        var response = await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var tenant = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+        Assert.Equal("provisioning", tenant.GetProperty("state").GetString());
+        Assert.Single(_factory.Fake.Outbox); // only the onboarding entry
+        Assert.Contains(_factory.Fake.Events, e => e.Kind == EventKinds.OffboardingRequested && e.Subject == "alice");
+    }
+
+    [Fact]
+    public async Task Approve_WithoutRequest_Returns409()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        var response = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Approve_BySameSubject_Returns403()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var response = await _factory.ClientAs("offboarder", "alice").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Single(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task Approve_BySecondOffboarder_GraceZero_SetsStateDeleting_AndQueuesPurgeEntry()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var response = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("deleting", (await Json(response)).GetProperty("state").GetString());
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Purge), _factory.Fake.Outbox[^1]);
+        Assert.Equal(2, _factory.Fake.Outbox.Count);
+        var approval = Assert.Single(_factory.Fake.Events, e => e.Kind == EventKinds.OffboardingApproved);
+        Assert.Equal("bob", approval.Subject);
+    }
+
+    [Fact]
+    public async Task Delete_Twice_SecondReturns409()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var response = await _factory.ClientAs("offboarder", "carol").DeleteAsync("/tenants/acme");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_WithoutToken_Returns401()
+    {
+        var response = await _factory.CreateClient().PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task Get_WithoutToken_Returns401()
+    {
+        var response = await _factory.CreateClient().GetAsync("/tenants");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_WithTokenSignedByAnotherKey_Returns401()
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", new TestTokens().For("operator"));
+
+        var response = await client.PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_AsReader_Returns403()
+    {
+        var response = await _factory.ClientAs("reader").PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task Post_AsOffboarder_Returns403()
+    {
+        var response = await _factory.ClientAs("offboarder").PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_AsOperator_Returns403()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        var response = await _factory.ClientAs("operator").DeleteAsync("/tenants/acme");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Approve_AsOperator_Returns403()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var response = await _factory.ClientAs("operator", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RequestId_IsRecordedOnTheEvent()
+    {
+        var client = _factory.ClientAs("operator");
+        client.DefaultRequestHeaders.Add("X-Request-Id", "req-123");
+
+        await client.PostAsJsonAsync("/tenants", Body("acme"));
+
+        Assert.Equal("req-123", Assert.Single(_factory.Fake.Events).RequestId);
+    }
+}

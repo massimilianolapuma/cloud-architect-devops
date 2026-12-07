@@ -1,0 +1,61 @@
+-- Registry of tenant-manager (ADR 0006). Applied at startup when
+-- Registry:ApplySchema is true; every statement is idempotent.
+
+-- One row per id for ever: a deleted tenant keeps its row in state 'deleted',
+-- and onboarding the same id again raises its generation. Uniqueness of id is
+-- the primary key's, never a read before the insert.
+CREATE TABLE IF NOT EXISTS tenants (
+    id           text        PRIMARY KEY
+                 CHECK (id ~ '^[a-z][a-z0-9-]{1,28}[a-z0-9]$' AND position('--' IN id) = 0),
+    display_name text        NOT NULL CHECK (length(btrim(display_name)) > 0),
+    tier         text        NOT NULL CHECK (tier IN ('standard', 'premium')),
+    state        text        NOT NULL CHECK (state IN ('provisioning', 'ready', 'migrating',
+                                                       'suspended', 'deleting', 'deleted', 'failed')),
+    generation   integer     NOT NULL CHECK (generation > 0),
+    updated_at   timestamptz NOT NULL
+);
+
+-- Append-only: who, what, when, request id, generation, commit SHA, outcome.
+CREATE TABLE IF NOT EXISTS tenant_events (
+    id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_id  text        NOT NULL,
+    generation integer     NOT NULL,
+    kind       text        NOT NULL,
+    subject    text        NOT NULL,
+    request_id text        NOT NULL,
+    at         timestamptz NOT NULL DEFAULT now(),
+    commit_sha text,
+    outcome    text        NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
+
+CREATE OR REPLACE FUNCTION tenant_events_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'tenant_events is append-only: % refused', TG_OP;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS tenant_events_no_change ON tenant_events;
+CREATE TRIGGER tenant_events_no_change
+    BEFORE UPDATE OR DELETE ON tenant_events
+    FOR EACH ROW EXECUTE FUNCTION tenant_events_append_only();
+
+DROP TRIGGER IF EXISTS tenant_events_no_truncate ON tenant_events;
+CREATE TRIGGER tenant_events_no_truncate
+    BEFORE TRUNCATE ON tenant_events
+    FOR EACH STATEMENT EXECUTE FUNCTION tenant_events_append_only();
+
+-- One entry per change of the GitOps repository; the worker (Task 9) turns
+-- each into one commit and sets processed_at.
+CREATE TABLE IF NOT EXISTS outbox (
+    id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_id    text        NOT NULL REFERENCES tenants (id),
+    generation   integer     NOT NULL,
+    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'suspend', 'purge')),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    processed_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE processed_at IS NULL;

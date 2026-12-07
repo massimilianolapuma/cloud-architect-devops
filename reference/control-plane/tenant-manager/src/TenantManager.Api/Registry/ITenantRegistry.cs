@@ -1,0 +1,35 @@
+using TenantManager.Api.Domain;
+
+namespace TenantManager.Api.Registry;
+
+public sealed record NewTenant(string Id, string DisplayName, string Tier);
+
+/// <summary>Who asked, and the request id written with the event.</summary>
+public sealed record Audit(string Subject, string RequestId);
+
+public sealed record RegistryResult(ResultKind Kind, Tenant? Tenant = null, string? Reason = null)
+{
+    public static RegistryResult Accepted(Tenant tenant) => new(ResultKind.Accepted, tenant);
+
+    public static RegistryResult Conflict(string reason) => new(ResultKind.Conflict, Reason: reason);
+}
+
+/// <summary>
+/// The registry. Every accepted change writes, in one transaction, the tenant
+/// row, an event in <c>tenant_events</c> and, when the GitOps repository must
+/// change, one outbox entry; the commit is written later by a worker (Task 9).
+/// </summary>
+public interface ITenantRegistry
+{
+    Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct);
+
+    Task<Tenant?> GetAsync(string id, CancellationToken ct);
+
+    Task<IReadOnlyList<Tenant>> ListAsync(CancellationToken ct);
+
+    Task<RegistryResult> ChangeTierAsync(string id, string tier, Audit audit, CancellationToken ct);
+
+    Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct);
+
+    Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct);
+}

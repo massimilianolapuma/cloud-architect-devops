@@ -1,0 +1,99 @@
+using System.Security.Claims;
+using System.Text.RegularExpressions;
+using TenantManager.Api.Auth;
+using TenantManager.Api.Domain;
+using TenantManager.Api.Registry;
+
+namespace TenantManager.Api.Endpoints;
+
+public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Tier);
+
+public sealed record PutTierRequest(string? Tier);
+
+public sealed record TenantView(string Id, string DisplayName, string Tier, string State, int Generation)
+{
+    public static TenantView From(Tenant t) => new(t.Id, t.DisplayName, t.Tier, t.State, t.Generation);
+}
+
+public static partial class TenantEndpoints
+{
+    private const int MaxDisplayName = 200;
+
+    [GeneratedRegex("^[A-Za-z0-9._-]{1,64}$", RegexOptions.CultureInvariant)]
+    private static partial Regex RequestIdPattern();
+
+    public static void MapTenantEndpoints(this IEndpointRouteBuilder app)
+    {
+        var tenants = app.MapGroup("/tenants");
+
+        tenants.MapGet("/", async (ITenantRegistry registry, CancellationToken ct) =>
+            Results.Ok((await registry.ListAsync(ct)).Select(TenantView.From)))
+            .RequireAuthorization(AuthSetup.Read);
+
+        tenants.MapGet("/{id}", async (string id, ITenantRegistry registry, CancellationToken ct) =>
+            await registry.GetAsync(id, ct) is { } tenant
+                ? Results.Ok(TenantView.From(tenant))
+                : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "tenant not found"))
+            .RequireAuthorization(AuthSetup.Read);
+
+        tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        {
+            if (!TenantIds.IsValid(body.Id))
+            {
+                return BadRequest("id must be 3 to 30 characters: a lowercase letter, then lowercase letters, digits or single hyphens, ending with a letter or digit");
+            }
+            if (!Tiers.IsKnown(body.Tier))
+            {
+                return BadRequest("tier must be standard or premium");
+            }
+            var displayName = body.DisplayName?.Trim();
+            if (string.IsNullOrEmpty(displayName) || displayName.Length > MaxDisplayName || displayName.Any(char.IsControl))
+            {
+                return BadRequest($"displayName must be 1 to {MaxDisplayName} printable characters");
+            }
+
+            var result = await registry.OnboardAsync(new NewTenant(body.Id!, displayName, body.Tier!), AuditOf(http), ct);
+            return ToHttp(result);
+        }).RequireAuthorization(AuthSetup.Operate);
+
+        tenants.MapPut("/{id}/tier", async (string id, PutTierRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        {
+            if (!Tiers.IsKnown(body.Tier))
+            {
+                return BadRequest("tier must be standard or premium");
+            }
+            return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, AuditOf(http), ct));
+        }).RequireAuthorization(AuthSetup.Operate);
+
+        tenants.MapDelete("/{id}", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+            ToHttp(await registry.RequestOffboardingAsync(id, AuditOf(http), ct)))
+            .RequireAuthorization(AuthSetup.Offboard);
+
+        tenants.MapPost("/{id}/offboarding/approval", async (string id, HttpContext http, ITenantRegistry registry, IConfiguration config, CancellationToken ct) =>
+        {
+            var graceDays = config.GetValue("Offboarding:GraceDays", 30);
+            return ToHttp(await registry.ApproveOffboardingAsync(id, AuditOf(http), graceDays, ct));
+        }).RequireAuthorization(AuthSetup.Offboard);
+    }
+
+    private static IResult BadRequest(string detail) =>
+        Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);
+
+    private static IResult ToHttp(RegistryResult result) => result.Kind switch
+    {
+        ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant)),
+        ResultKind.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: result.Reason),
+        ResultKind.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: result.Reason),
+        ResultKind.SameSubject => Results.Problem(statusCode: StatusCodes.Status403Forbidden, detail: result.Reason),
+        _ => throw new InvalidOperationException($"unknown result {result.Kind}"),
+    };
+
+    private static Audit AuditOf(HttpContext http)
+    {
+        var subject = http.User.FindFirstValue("sub")
+            ?? throw new InvalidOperationException("authenticated request without subject");
+        var header = http.Request.Headers["X-Request-Id"].ToString();
+        var requestId = RequestIdPattern().IsMatch(header) ? header : Guid.NewGuid().ToString("N");
+        return new Audit(subject, requestId);
+    }
+}

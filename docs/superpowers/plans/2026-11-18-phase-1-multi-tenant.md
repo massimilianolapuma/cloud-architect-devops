@@ -174,7 +174,7 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC4, P
 - Il commit non è scritto dentro la richiesta: la transazione che registra il tenant inserisce una voce di outbox, l'API risponde `202`, un worker scrive il file e fa il push.
 - Ogni chiamata richiede un token bearer con un ruolo: `reader`, `operator` (onboarding, cambio di tier), `offboarder`; senza token `401`, con ruolo insufficiente `403`. Nella prova la chiave che firma i token è generata a ogni esecuzione e non è scritta su disco.
 
-- [ ] **Step 1: Test che falliscono** (xUnit, `WebApplicationFactory`).
+- [x] **Step 1: Test che falliscono** (xUnit, `WebApplicationFactory`).
   - Contratto HTTP, registro e `IGitOpsWriter` finti (`services:test`):
     - `Post_ValidTenant_Returns202AndProvisioning_AndQueuesOneOutboxEntry`
     - `Post_InvalidId_Returns400` con `[Theory]` su `Acme`, `a_b`, `ab`, 31 caratteri, `x;drop table t`, `-ab`, `a--b` (Review Focus 3)
@@ -192,10 +192,10 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC4, P
     - `Post_DuplicateId_Returns409_AndQueuesOneOutboxEntry`
     - `Post_SameIdInParallel_OneAcceptedOneConflict` (due richieste concorrenti; una sola voce di outbox) (Review Focus 4)
     - `Post_DeletedIdInParallel_OneAcceptedOneConflict` (la riga `deleted` torna attiva una volta sola, `generation` aumenta di uno)
-- [ ] **Step 2:** `task services:test` e `task services:test:db` → FAIL (progetto vuoto).
-- [ ] **Step 3: Implementare** l'API minimale ASP.NET Core, `net11.0`, accesso a PostgreSQL con Npgsql; onboarding e re-onboarding sono un solo `INSERT ... ON CONFLICT (id) DO UPDATE`, che aggiorna soltanto una riga in stato `deleted` e ne aumenta `generation`; il `409` viene dal conflitto che non aggiorna alcuna riga, non da una lettura preventiva: l'unicità resta del vincolo.
-- [ ] **Step 4:** `task services:test` → PASS; con `cad` attiva `task services:test:db` → PASS; `task verify` → exit 0.
-- [ ] **Step 5: Commit** — `feat(control-plane): add tenant-manager API and registry`.
+- [x] **Step 2:** `task services:test` e `task services:test:db` → FAIL (progetto vuoto).
+- [x] **Step 3: Implementare** l'API minimale ASP.NET Core, `net11.0`, accesso a PostgreSQL con Npgsql; onboarding e re-onboarding sono un solo `INSERT ... ON CONFLICT (id) DO UPDATE`, che aggiorna soltanto una riga in stato `deleted` e ne aumenta `generation`; il `409` viene dal conflitto che non aggiorna alcuna riga, non da una lettura preventiva: l'unicità resta del vincolo.
+- [x] **Step 4:** `task services:test` → PASS; con `cad` attiva `task services:test:db` → PASS; `task verify` → exit 0.
+- [x] **Step 5: Commit** — `feat(control-plane): add tenant-manager API and registry`.
 
 ### Task 9: Scrittura nel repo GitOps
 
