@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 
 namespace TenantManager.Api.Registry;
@@ -6,6 +7,19 @@ public sealed record NewTenant(string Id, string DisplayName, string Tier);
 
 /// <summary>Who asked, and the request id written with the event.</summary>
 public sealed record Audit(string Subject, string RequestId);
+
+/// <summary>One row of the append-only table <c>tenant_events</c>.</summary>
+public sealed record TenantEvent(
+    long Id,
+    string TenantId,
+    int Generation,
+    string Kind,
+    string Subject,
+    string RequestId,
+    DateTimeOffset At,
+    string? CommitSha,
+    string Outcome,
+    JsonObject? Detail = null);
 
 public sealed record RegistryResult(ResultKind Kind, Tenant? Tenant = null, string? Reason = null)
 {
@@ -36,4 +50,7 @@ public interface ITenantRegistry
     Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct);
 
     Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
+
+    /// <summary>Every event of the tenant, all generations, oldest first.</summary>
+    Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct);
 }

@@ -8,6 +8,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
     tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
+    tenant.cad/generation: {{ .Values.generation | quote }}
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
   annotations:

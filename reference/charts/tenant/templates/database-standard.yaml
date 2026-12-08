@@ -1,9 +1,12 @@
-{{- if eq .Values.tier "standard" }}
+{{- if or (eq .Values.tier "standard") (include "tenant.hasSource" .) }}
 {{- $data := .Values.platform.sharedDatabase.namespace -}}
 {{- $db := include "tenant.db" . -}}
-{{- $purge := include "tenant.purge" . -}}
+{{- $retire := include "tenant.retire" . -}}
+{{- $purge := or (include "tenant.purge" .) $retire -}}
 # Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
-# Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3).
+# Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3). The same
+# objects are the source of a tier change to premium: kept as they are while the data is
+# copied, dropped like a purge in the retire phase (design D10).
 #
 # Wave 1: the role's password, generated once by External Secrets' Password generator
 # and never rewritten (refreshPolicy CreatedOnce + immutable target).
@@ -15,7 +18,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
 spec:
   length: 32
   digits: 8
@@ -31,7 +34,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
 spec:
   refreshPolicy: CreatedOnce
   target:
@@ -64,7 +67,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 2) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" 2 "drop" $retire) | nindent 4 }}
 spec:
   cluster:
     name: {{ .Values.platform.sharedDatabase.cluster }}
@@ -88,7 +91,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 3) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" 3 "drop" $retire) | nindent 4 }}
 spec:
   cluster:
     name: {{ .Values.platform.sharedDatabase.cluster }}

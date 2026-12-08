@@ -20,7 +20,21 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// <summary>Test seam: runs before each push, to make the remote move under the writer.</summary>
     internal Func<Task>? BeforePushForTests { get; set; }
 
-    public async Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct)
+    public async Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct) =>
+        (await WriteAsync(spec, verb: null, ct)).Sha;
+
+    /// <summary>
+    /// The reconciler's repair (design D3): writes the file of a live tenant back when it is
+    /// missing or differs, with the message <c>tenant(&lt;id&gt;): restore</c>. Null when the
+    /// file on the head is already the wanted one, so nothing was written.
+    /// </summary>
+    public async Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct)
+    {
+        var (sha, written) = await WriteAsync(spec, verb: "restore", ct);
+        return written ? sha : null;
+    }
+
+    private async Task<(string Sha, bool Written)> WriteAsync(TenantSpec spec, string? verb, CancellationToken ct)
     {
         var content = Render(spec);
         var path = FilePath(spec.Id);
@@ -34,16 +48,16 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
                 var old = File.Exists(full) ? await File.ReadAllTextAsync(full, ct) : null;
                 if (old == content)
                 {
-                    return await HeadAsync(ct);
+                    return (await HeadAsync(ct), false);
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
                 await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), ct);
                 await GitOk(ct, "add", "--", path);
-                var sha = await CommitAsync(Message(spec, old), ct);
+                var sha = await CommitAsync(verb is null ? Message(spec, old) : $"tenant({spec.Id}): {verb}", ct);
                 if (await PushAsync(ct))
                 {
-                    return sha;
+                    return (sha, true);
                 }
                 if (attempt == 1)
                 {
@@ -127,7 +141,8 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException("invalid cluster name", nameof(spec));
         }
-        if (spec.Move is not (null or "standard-to-premium" or "premium-to-standard"))
+        // Only the move from standard to premium is built (design D10): its copy and retire phases.
+        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire"))
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
         }
@@ -146,13 +161,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         return sb.ToString();
     }
 
-    private static string LifecycleValue(Lifecycle lifecycle) => lifecycle switch
-    {
-        Lifecycle.Active => "active",
-        Lifecycle.Suspended => "suspended",
-        Lifecycle.Purge => "purge",
-        _ => throw new ArgumentOutOfRangeException(nameof(lifecycle)),
-    };
+    private static string LifecycleValue(Lifecycle lifecycle) => LifecycleNames.Of(lifecycle);
 
     /// <summary>
     /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|suspend|resume|purge</c>,

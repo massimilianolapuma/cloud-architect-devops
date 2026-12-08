@@ -1,0 +1,184 @@
+# Results: tenant control plane, end to end (plan Task 11)
+
+Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task. Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
+
+## Environment
+
+- **Machine:** Podman machine `cad` (applehv, 6 CPUs, 16 GiB), Podman 6.1.4 client and server. `task machine:status` printed `project machine "cad" is active` before every run (it is the first command of `ref:control-plane`).
+- **Cluster:** minikube v1.39.0, profile `cad`, podman driver, Kubernetes v1.37.0, containerd 2.3.4, node Debian GNU/Linux 12 (bookworm), kernel 7.2.7-200.fc44.aarch64, arm64, Calico `quay.io/calico/node:v3.32.2`. Node container limit 6442450944 bytes (6 GiB) and 4 CPUs, as created by `up.sh`.
+- **Kube context:** `minikube` before and after every run.
+- **Mac:** kubectl client v1.37.3, helm v4.3.2, .NET SDK 11.0.100, git 2.54.0, Node v26.14.0.
+- **Images** (`kubectl get pods -A` during run 5; the three built ones from the build log of runs 4 and 5, `naming to localhost/cad/...`):
+  - Argo CD `quay.io/argoproj/argocd:v3.6.4`;
+  - CloudNativePG `ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2`, PostgreSQL `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie`;
+  - OpenBao `quay.io/openbao/openbao:2.7.3`, External Secrets `ghcr.io/external-secrets/external-secrets:v2.15.0` (the versions A11 records, the test-bed check that ADR 0003 makes a condition);
+  - built in the cluster by `up.sh` at every run: `localhost/cad/tenant-manager:0.1.0`, `localhost/cad/tenant-provisioner:0.1.0` (the Jobs and the probe), `localhost/cad/git-server:0.1.0`;
+  - A4 probes: `nginxinc/nginx-unprivileged:1.31-alpine`, `curlimages/curl:8.23.0`.
+- **Settings of the proof:** grace period 0; `failed` deadline 30 minutes (CP-D18; for `globex` a setting of the proof, Q22); observer poll 10 s; reconciler period 150 s with two confirmations; ApplicationSet requeue 30 s; Argo CD `timeout.reconciliation` 30 s.
+
+## Runs that passed
+
+| | Run 4 | Run 5 |
+|---|---|---|
+| Started, finished (`check.sh`) | 2026-12-08T00:05:11Z, 00:32:42Z (1651 s) | 2026-12-08T00:35:59Z, 01:06:01Z (1802 s) |
+| `up.sh` from a deleted profile | `bootstrap done in 137 s` | `bootstrap done in 132 s` |
+| Exit of `task ref:control-plane` | 0 | 0 |
+| Last line | `All 13 control-plane assertions passed.` | `All 13 control-plane assertions passed.` |
+
+Raw tail of run 4:
+
+```
+PASS A7b: database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched
+PASS A8: with both Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; both files restored within two reconciler periods; both ready again
+PASS A9: after 394 s no tenant-intruder and tenant_initech intact; nothing written on the unsigned head; intruder.yaml reported, not removed; the service wrote again once the commit was gone (control: A2 and A6 applied signed commits)
+
+Measured:
+  202 to ready, acme (standard): 166 s
+  202 to ready, globex (premium): 177 s
+  202 to ready, initech (standard): 197 s
+  202 to ready, umbrella (standard): 197 s
+  A6 tier change, data move inside one Kubernetes cluster: downtime 92418 ms (first refused write to first accepted write on the destination); data size 26 MB (27776691 bytes; 200000 bulk rows + 316 writer rows); PUT to ready 215 s
+  202 to ready, globex generation 2 (premium): 62 s
+  202 to ready, umbrella generation 2 (standard): 51 s
+  A8 push to both files restored: 227 s (reconciler period 150 s)
+  A8 restore to both ready: 20 s
+
+Started 2026-12-08T00:05:11Z, finished 2026-12-08T00:32:42Z, 1651 s.
+All 13 control-plane assertions passed.
+```
+
+Raw tail of run 5:
+
+```
+PASS A9: after 396 s no tenant-intruder and tenant_initech intact; nothing written on the unsigned head; intruder.yaml reported, not removed; the service wrote again once the commit was gone (control: A2 and A6 applied signed commits)
+
+Measured:
+  202 to ready, acme (standard): 198 s
+  202 to ready, globex (premium): 177 s
+  202 to ready, initech (standard): 167 s
+  202 to ready, umbrella (standard): 198 s
+  A6 tier change, data move inside one Kubernetes cluster: downtime 87838 ms (first refused write to first accepted write on the destination); data size 26 MB (27776691 bytes; 200000 bulk rows + 298 writer rows); PUT to ready 215 s
+  202 to ready, globex generation 2 (premium): 51 s
+  202 to ready, umbrella generation 2 (standard): 41 s
+  A8 push to both files restored: 207 s (reconciler period 150 s)
+  A8 restore to both ready: 51 s
+
+Started 2026-12-08T00:35:59Z, finished 2026-12-08T01:06:01Z, 1802 s.
+All 13 control-plane assertions passed.
+```
+
+## Per assertion (what each run showed)
+
+| Id | Run 4 | Run 5 |
+|---|---|---|
+| Preflight | node limit 6144 MiB; running requests 1754 MiB; per tenant 96 MiB (standard), 352 MiB (premium), 448 MiB (premium during the move); the script's pods 352 MiB; planned peak 3194 MiB | the same figures: 6144 MiB; 1754 MiB; 96, 352, 448 MiB; 352 MiB; peak 3194 MiB |
+| A0 | 401 without a token, 403 for `reader` on `POST`, 403 for `operator` on `DELETE`; no tenant | the same three codes; no tenant |
+| A1 | four `202`, state `provisioning`, generation 1 | the same |
+| A2 | all four `ready`, never `failed`; `409` on the second `POST` for `acme`; four onboarding commits, one per tenant, all signed with the run's key (`%G?` `U`, fingerprint `4C04DC7B…EEC18C`), before and after the duplicate; head unchanged | the same, key `ADE55404…4CACF8` |
+| A3 | `tenant_acme` on `data/shared`; acme's credential opens `tenant_acme`; on `tenant_initech` `sqlstate 42501`, on `postgres` `sqlstate 42501` (the predicted code); `globex`'s cluster healthy in `tenant-globex` | the same: `sqlstate 42501` twice |
+| A4 | curl from `tenant-acme` to its own Service exit 0, to `tenant-globex`'s exit 28 | exit 0, exit 28 |
+| A5 | `Acme`, `a_b`, a 64-character id, `x;drop table t`, `a--b`: five `400`; head unchanged; 4 tenant namespaces before and after | five `400`; head and the 4 namespaces unchanged |
+| A11 | `db-credentials` owned by `ExternalSecret/db-credentials`, values equal to OpenBao `secret/tenants/acme/db` (digest compared, values never printed), opens `tenant_acme`; every Secret in `tenant-acme` owned by an ExternalSecret; the provisioner may not create, update or patch Secrets there. Own path: `Ready=True`, Secret created. initech's path through acme's `SecretStore`: `Ready=False`, `SecretSyncedError: could not get secret data from provider`, no Secret | the same; the same `SecretSyncedError` text |
+| A6 | see "Tier change" below | see below |
+| A7 | after the `DELETE` by `offboarder-1`: `202`, `globex` still `ready`, head unchanged; approval by the same subject `403`, nothing changed; approval by `offboarder-2` `202`, `deleting`. Namespace gone 139 s after the approval; volume purge (claim, `Released` PV of `tenant-data-retain`, `/tmp/hostpath-provisioner/tenant-globex/tenant-globex-1` and its parent, each verified absent); OpenBao policy, role and secret path `404`; `deleted` 143 s after the approval; evidence record with `requestedBy` `offboarder-1`, `approvedBy` `offboarder-2`, purge commit, removal commit, the purge Job `provision-globex-<digest>` and its completion. `POST` again: `ready` in 62 s, generation 2, no user table in `tenant_globex` | the same steps; namespace gone 164 s, `deleted` 173 s after the approval; generation 2 `ready` in 51 s |
+| A7b | `deleted` 108 s after the approval; `tenant_umbrella` and role `tenant_umbrella` absent on `data/shared`; Database, DatabaseRole, ExternalSecret, Password and Secret `tenant-umbrella-db` gone, nothing `Terminating` in `data`; namespace gone; OpenBao objects `404`; evidence names both subjects. `POST` again: `ready` in 51 s, generation 2, no user table; `tenant_initech` `marks` still 1 row | `deleted` 118 s after the approval; the same absences; generation 2 `ready` in 41 s |
+| A8 | commit `2acac81db7fd` signed with the service key by author `fault`, removing `tenants/acme.yaml` and `tenants/initech.yaml`. Both Applications gone 47 s after the push. Then still there: both namespaces; initech's Database, DatabaseRole, Secret `tenant-initech-db` and database; acme's CloudNativePG cluster and its bound claim; one row readable in each with the tenant's credential copied before the removal. Nothing else was left in the two namespaces (recorded): the NetworkPolicies, quota, LimitRange, `SecretStore` and `ExternalSecret` went with the Applications. Restore commits `tenant(acme): restore`, `tenant(initech): restore`, signed by the service, 227 s after the push (period 150 s); both `ready` 20 s later; the rows still there | commit `c2cc2cc6dd8a`; Applications gone 53 s after the push; the same objects stayed and nothing else was left; restore 207 s after the push; both `ready` 51 s later |
+| A9 | unsigned commit `3ed9a44df432` (author `intruder`) adds `tenants/intruder.yaml` and sets `lifecycle: "purge"` in `tenants/initech.yaml`; umbrella suspended through the API meanwhile. Wait 394 s (twice 197 s). No namespace `tenant-intruder`, no Application `tenant-intruder`; `tenant_initech` with its row; head still `3ed9a44df432`; reconciler report `headSignedByService: false`, `orphanFiles: ["tenants/intruder.yaml"]`, `differing: ["initech"]`, `restored: []`, `blocked: "head 3ed9a44… is not signed by the service key: nothing written"`. Branch moved back with a lease: the service's next commit `tenant(umbrella): suspend`, signed, parent the last signed commit; umbrella resumed and `ready`; reconciler then `headSignedByService: true`, no orphan | unsigned commit `60e9da712fde`; wait 396 s (twice 198 s); the same outcome and report; the service's next commit `tenant(umbrella): suspend`, signed |
+
+Recorded in A9 and not asserted (the design: whether other tenants keep synchronising with an unsigned head). At +123 s, the same in runs 4 and 5:
+
+- the two Applications recorded, `tenant-initech` and `tenant-acme`, had `ComparisonError: GIT/GPG: source 2 of 2: Failed verifying revision 3ed9a44df… by 'intruder <intruder@cad.local>': unsigned (key_id=)`: they did not synchronise while the unsigned commit was the head (`globex` and `umbrella` were not recorded);
+- the ApplicationSet had `ErrorOccurred: error generating params from git: … GIT/GPG: Failed verifying revision 3ed9a44df… unsigned`: its git generator refuses an unsigned head of the tenants repository and generates no Application. The design left open whether the generator verifies the files it reads (D5); with the fixed project and the `strict` policy it does;
+- the log of tenant-manager: `not signed by the service key (signature status N); nothing written`.
+
+## Times from `202` to `ready`
+
+| Tenant | Tier | Run 4 | Run 5 |
+|---|---|---|---|
+| acme | standard | 166 s | 198 s |
+| globex | premium | 177 s | 177 s |
+| initech | standard | 197 s | 167 s |
+| umbrella | standard | 197 s | 198 s |
+| globex, generation 2 (A7) | premium | 62 s | 51 s |
+| umbrella, generation 2 (A7b) | standard | 51 s | 41 s |
+
+The first four include the ApplicationSet's first pass over a repository that was empty until the first commit. No time limit other than the 30-minute `failed` deadline was asserted.
+
+## Tier change, data move inside one Kubernetes cluster (A6)
+
+`PUT /tenants/acme/tier` to `premium`, with a writer in `tenant-acme` inserting one row every 200 ms with the credential read again from the mounted `db-credentials` at each attempt.
+
+| | Run 4 | Run 5 |
+|---|---|---|
+| Downtime: first refused write on the source to first accepted write on the destination | 92 418 ms | 87 838 ms |
+| Data size of `tenant_acme` on the source (`pg_database_size`) | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 316 writer rows | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 298 writer rows |
+| Writer attempts | 316 accepted on the source, 400 refused (`25006` x396, `57P01` x1, `connect` x3), 765 accepted on the destination | 298 accepted on the source, 406 refused (`25006` x404, `57P01` x1, `connect` x1), 805 accepted on the destination |
+| `PUT` to `ready` | 215 s | 215 s |
+| Commits of `acme` | `onboard`, then three `change tier to premium` (copy, retire, the source objects pruned), all signed | the same four commits, all signed |
+
+After the move, in both runs: every row the writer wrote on the source is on the destination; the 200 000 `bulk` rows too; `db-credentials` names `tenant-acme-rw.tenant-acme.svc.cluster.local.` and reaches a server whose `cluster_name` is `tenant-acme`; `tenant_acme` and role `tenant_acme` are gone from the shared cluster, and so are acme's Database and DatabaseRole objects.
+
+**Workloads, routing and cluster registration did not move.** Locally a premium tenant is a namespace with its own CloudNativePG cluster on the same Kubernetes cluster: only the database moved, inside one cluster. This is not the downtime of a migration between clusters, which ADR 0004 records as not measured and which stays not exercised.
+
+What the downtime is made of, from the order of the steps (the parts were not timed separately): the freeze; the new cluster's bootstrap with the import; the provisioning Job's comparison of the copy and its write of the new credential to OpenBao; External Secrets' refresh (1 minute); the kubelet's update of the mounted Secret. The refusals were `25006` (read-only transaction) once the source was frozen, one `57P01` (the writer's session ended by the freeze) and `connect` while the credential switched.
+
+**SQL Server and MongoDB: not measured.** PostgreSQL's online method (logical replication): not measured (CP-D23).
+
+## Memory (PC18)
+
+Node: `kubectl describe node`, requests and limits of the running pods. Node container: `podman stats`. Machine: `free -m` in machine `cad`.
+
+| When | Node requests / limits (memory) | Node container | Machine used / available (MiB) |
+|---|---|---|---|
+| Run 4, after the bootstrap | 1754Mi / 3274Mi | 2.204GB / 6.442GB | 3362 / 12578 |
+| Run 4, after A2 | 2010Mi / 3530Mi | 2.566GB / 6.442GB | 3504 / 12436 |
+| Run 4, after A6 | 2330Mi / 3946Mi | 2.715GB / 6.442GB | 3619 / 12321 |
+| Run 4, at the end | 2522Mi / 4426Mi | 2.651GB / 6.442GB | 3551 / 12390 |
+| Run 5, after the bootstrap | 1754Mi / 3274Mi | 2.296GB / 6.442GB | 3370 / 12571 |
+| Run 5, after A2 | 2010Mi / 3530Mi | 2.589GB / 6.442GB | 3527 / 12413 |
+| Run 5, after A6 | 2330Mi / 3946Mi | 2.68GB / 6.442GB | 3586 / 12355 |
+| Run 5, at the end | 2522Mi / 4426Mi | 2.637GB / 6.442GB | 3500 / 12441 |
+
+No Pod was left `Pending` for memory and no container was `OOMKilled` in either run (the guard runs in every wait loop and would have stopped the run). The node's 6 GiB was enough: CP-D21 did not apply, and `reference/isolation/up.sh`, `reference/testbed/smoke.sh` and the bootstrap were not changed for size.
+
+The node reports the machine's memory as allocatable (`16324240Ki`), so the preflight compares the planned requests with the node container's limit, read with `podman inspect`.
+
+## How the piece was built (runs that failed, same days)
+
+1. **Run 1 (2026-12-07, from a deleted profile): an Application stayed in deletion.** A0 to A6 passed. In A7, after the purge was verified and the file removed, the Application `tenant-globex` stayed with its finalizer for minutes (`13 objects remaining for deletion` every 30 s), and the namespace stayed `Active`. The provisioning Job, then an Argo CD `Sync` hook, had a `deletionTimestamp` and the finalizer `argocd.argoproj.io/hook-finalizer`. Argo CD deletes an Application's resources in reverse sync-wave order and waited on it. Removing that finalizer by hand let the namespace and the Application go within about 45 s, which confirmed the cause. That run then had a manual step, so it was stopped and does not count. Fix: the provisioning and freeze Jobs are plain resources of the Application, named after the tenant file's state (`provision-<id>-<8 hex digits>`), and tenant-manager finds them by label.
+2. **Run 2 (from a deleted profile): the reconciler was faster than Argo CD.** A0 to A7b passed. In A8 the commit was pushed at 23:27:08Z. The ApplicationSet deleted both Applications at 23:27:48Z, and their finalizers removed one wave about every 5 s. The reconciler, then at 45 s, restored both files at 23:28:02Z, before the Applications were gone, and `check.sh` failed (`a file was restored before both Applications were gone`). Fix: reconciler period 150 s in the proof; see `README.md`.
+3. **Run 3 (from a deleted profile): an unsigned commit was applied.** A0 to A8 passed. In A9 the database `tenant_initech` was dropped within the first minute: `FAIL: database tenant_initech during A9: expected '1', got '0'`. The Application `tenant-initech` had synced revision `2c2538831677…`, the unsigned commit, at 23:55:09Z, and its Database was `ensure: absent`. The tenants repository was a `ref`-only source of the multi-source Application. The repo-server's code at v3.6.4 (`reposerver/repository/repository.go`, `runManifestGen`) checks out referenced sources for their values files without calling `sourceintegrity.VerifyGit`. Three throwaway Applications on that unsigned head, without automated sync, showed the difference: with `path: .` and `directory.include: verify-only.none` on the tenants source, `ComparisonError: GIT/GPG: source 2 of 2: Failed verifying revision 2c2538… unsigned`; with the `ref`-only source, no such error. Fix: the ApplicationSet's tenants source has that path (`reference/charts/README.md`). Runs 4 and 5 show the fix: A2 (signed commits applied) and A9 (unsigned commit refused) both pass.
+
+The code was built test-first: each batch of tests failed before the code that makes it pass existed. The C# batches failed to compile; the chart tests failed on their assertions. The final counts are under "Checks after the runs"; `task provisioning:test` (5 cluster tests, the freeze and the copy check among them) passed on 2026-12-07 and again inside `task ref:gitops-bootstrap` on 2026-12-08. Mutations of the observer's and the reconciler's rules were each caught by a test, except one: the Job's `move` label, for which a test was then added.
+
+## Checks after the runs (2026-12-08)
+
+- `task services:test:db`: `Total tests: 15`, `Passed: 15`.
+- `task ref:gitops-bootstrap` on the cluster left by run 5 (Task 10's proof, with this task's changes to the charts, the ApplicationSet and Argo CD's settings): `All 13 bootstrap assertions passed.`, Job tests `Passed: 5`, exit 0.
+- `task verify`: exit 0 (`services:test` 134 and 27 passed, `charts:check OK`, `content lint OK`, site built in both languages).
+- Left running: profile `cad` with the four tenants of run 5, all `Synced` and `Healthy`; no Pod of `check.sh` left; kube context `minikube`.
+
+## Not exercised live
+
+From the design ("Planned runnable piece"), and what this proof leaves out:
+
+- a dedicated cluster on AKS, GKE or RKE2 and its registration in Argo CD; the move of a tenant's workloads and routing to another cluster, so the downtime of a migration between clusters;
+- provisioning adapters (D8), including the volume purge's last step on cloud storage;
+- managed database instances and every move into them;
+- SQL Server and MongoDB onboarding, deletion and tier change ("not measured", CP-D9); the online PostgreSQL tier change (CP-D23); the move from `premium` to `standard` (refused with `409`, not built);
+- the Keycloak steps of the Job; transit keys in OpenBao used for data, and crypto-shredding on any provider;
+- Git hosts, their credentials and their audit logs;
+- Kubernetes API audit logging on any target;
+- a control plane on a management cluster of its own (CP-D4), and its recovery from a lost registry or a lost repository (D15);
+- the grace period of 30 days (the proof uses 0) and the cancellation of an offboarding; the move from `suspended` to `deleting` at its end;
+- backup retention after deletion and every provider deletion window (no backup is configured in the proof; the evidence record says so);
+- scale beyond the four tenants of the proof (CP-D16);
+- a `failed` deadline for premium tenants on cloud; the `failed` deadline itself firing (no tenant reached it: it is covered by `services:test` only);
+- Argo CD's notification webhooks as a faster signal for the observer (D7);
+- a commit pushed between the two resolutions of `main` by the tenants source and its values file (the remaining window after the fix of run 3);
+- a writer that sets `default_transaction_read_only` off in its own session during the freeze;
+- TLS verification of PostgreSQL's certificate by the Job and the probe (encryption only).
+
+## Open
+
+- A9's note line on tenant-manager's log prints the matched text and then `none`: `grep -m1` closes the pipe early and `pipefail` then trips the `|| echo none`. Cosmetic, not an assertion; not changed after the recorded runs.

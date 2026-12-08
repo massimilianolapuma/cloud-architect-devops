@@ -2,14 +2,30 @@ using System.Text.RegularExpressions;
 
 namespace TenantManager.Api.Domain;
 
-/// <summary>One row of the registry. A row stays for ever; a deleted tenant keeps its row in state <c>deleted</c>.</summary>
+/// <summary>
+/// One row of the registry. A row stays for ever; a deleted tenant keeps its row in state
+/// <c>deleted</c>. <paramref name="MovePhase"/> is set only during a tier change (design D10).
+/// </summary>
 public sealed record Tenant(
     string Id,
     string DisplayName,
     string Tier,
     string State,
     int Generation,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? MovePhase = null);
+
+/// <summary>
+/// The phases of a tier change from standard to premium (design D10), each one commit:
+/// <c>copy</c> (the source is frozen and imported into the tenant's own cluster, the
+/// credential switched), <c>retire</c> (the source is dropped), then no phase while the
+/// tenant is still <c>migrating</c> (the source objects are pruned).
+/// </summary>
+public static class MovePhases
+{
+    public const string Copy = "copy";
+    public const string Retire = "retire";
+}
 
 public static class TenantStates
 {
@@ -50,6 +66,27 @@ public static class EventKinds
 
     /// <summary>Every absence after a purge was verified; a removal of the tenant file must name this event.</summary>
     public const string PurgeVerified = "purge-verified";
+
+    /// <summary>The observer removed the tenant file after the purge was verified; the event carries the SHA.</summary>
+    public const string FileRemoved = "file-removed";
+
+    /// <summary>The observer saw the tenant's desired state applied (design D7).</summary>
+    public const string Ready = "ready";
+
+    /// <summary>A sync failed for the current state, or the deadline passed (design D7).</summary>
+    public const string Failed = "failed";
+
+    /// <summary>The copy phase of a tier change was applied: the data is on the new cluster.</summary>
+    public const string MoveCopied = "move-copied";
+
+    /// <summary>The retire phase of a tier change was applied: the source database is gone.</summary>
+    public const string MoveRetired = "move-retired";
+
+    /// <summary>Every absence was verified; the evidence of the deletion is in the event's detail.</summary>
+    public const string Deleted = "deleted";
+
+    /// <summary>The reconciler wrote back a missing or differing tenant file (design D3).</summary>
+    public const string Restored = "restored";
 }
 
 /// <summary>Kinds of entries in the outbox; each becomes one commit in the GitOps repository (Task 9).</summary>

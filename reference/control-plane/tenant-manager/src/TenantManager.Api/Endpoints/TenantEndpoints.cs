@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Endpoints;
@@ -34,6 +35,20 @@ public static partial class TenantEndpoints
             await registry.GetAsync(id, ct) is { } tenant
                 ? Results.Ok(TenantView.From(tenant))
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "tenant not found"))
+            .RequireAuthorization(AuthSetup.Read);
+
+        tenants.MapGet("/{id}/events", async (string id, ITenantRegistry registry, CancellationToken ct) =>
+            await registry.GetAsync(id, ct) is null
+                ? Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "tenant not found")
+                : Results.Ok(await registry.EventsAsync(id, ct)))
+            .RequireAuthorization(AuthSetup.Read);
+
+        // The reconciler's last report (design D3): files without a registry row, files that
+        // differ, what it wrote back, and whether the head is signed by the service.
+        app.MapGet("/reconciliation", (ReconciliationStatus status) =>
+            status.Last is { } report
+                ? Results.Ok(report)
+                : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no reconciliation round yet"))
             .RequireAuthorization(AuthSetup.Read);
 
         tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>

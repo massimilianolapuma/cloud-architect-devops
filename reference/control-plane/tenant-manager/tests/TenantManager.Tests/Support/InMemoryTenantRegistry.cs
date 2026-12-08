@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 using TenantManager.Api.Registry;
 
@@ -8,11 +9,12 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
 {
+    private int _processedOutbox;
     private readonly object _gate = new();
     private readonly Dictionary<string, Tenant> _tenants = new(StringComparer.Ordinal);
-    private readonly List<RegistryEvent> _events = [];
+    private readonly List<TenantEvent> _events = [];
     private readonly List<OutboxEntry> _outbox = [];
 
     public IReadOnlyList<OutboxEntry> Outbox
@@ -20,7 +22,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
         get { lock (_gate) { return _outbox.ToList(); } }
     }
 
-    public IReadOnlyList<RegistryEvent> Events
+    public IReadOnlyList<TenantEvent> Events
     {
         get { lock (_gate) { return _events.ToList(); } }
     }
@@ -66,6 +68,15 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
     public Task<RegistryResult> ChangeTierAsync(string id, string tier, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.ChangeTier(t, tier), t => t with { Tier = tier });
 
+    public Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<TenantEvent> list = _events.Where(e => e.TenantId == id).ToList();
+            return Task.FromResult(list);
+        }
+    }
+
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.RequestOffboarding(
             t, TenantRules.OpenRequestSubject(History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
@@ -80,6 +91,65 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
 
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.Resume(t, TenantRules.SuspendedByOperator(History(t))), t => t);
+
+    public Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
+        string? commitSha, JsonObject? detail, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (!_tenants.TryGetValue(from.Id, out var current) || current.Generation != from.Generation
+                || current.State != from.State || current.MovePhase != from.MovePhase)
+            {
+                return Task.FromResult(false);
+            }
+            var updated = current with { State = toState, MovePhase = toMovePhase, UpdatedAt = DateTimeOffset.UtcNow };
+            _tenants[from.Id] = updated;
+            Record(updated, eventKind, new Audit("tenant-manager", "observer"), outboxKind, commitSha, detail);
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<long> RecordEventAsync(string tenantId, int generation, string kind, string? commitSha, JsonObject? detail, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(AddEventLocked(tenantId, generation, kind, "tenant-manager", commitSha, detail));
+        }
+    }
+
+    public Task<IReadOnlySet<string>> TenantsWithPendingOutboxAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlySet<string> set = _outbox.Skip(_processedOutbox).Select(e => e.TenantId).ToHashSet(StringComparer.Ordinal);
+            return Task.FromResult(set);
+        }
+    }
+
+    /// <summary>Test seeding: every outbox entry so far counts as committed.</summary>
+    public void CompleteOutbox()
+    {
+        lock (_gate)
+        {
+            _processedOutbox = _outbox.Count;
+        }
+    }
+
+    /// <summary>Test seeding: an event as an earlier request or round would have written it.</summary>
+    public long AddEvent(string tenantId, int generation, string kind, string subject, string? commitSha = null, JsonObject? detail = null)
+    {
+        lock (_gate)
+        {
+            return AddEventLocked(tenantId, generation, kind, subject, commitSha, detail);
+        }
+    }
+
+    private long AddEventLocked(string tenantId, int generation, string kind, string subject, string? commitSha, JsonObject? detail)
+    {
+        var id = _events.Count + 1;
+        _events.Add(new TenantEvent(id, tenantId, generation, kind, subject, "seed", DateTimeOffset.UtcNow, commitSha, "accepted", detail));
+        return id;
+    }
 
     /// <summary>Test seeding: puts a row as it would be after earlier lifecycle steps.</summary>
     public void Seed(Tenant tenant)
@@ -104,6 +174,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
             {
                 State = decision.NewState ?? current!.State,
                 UpdatedAt = DateTimeOffset.UtcNow,
+                MovePhase = decision.NewMovePhase ?? current!.MovePhase,
             };
             _tenants[id] = updated;
             Record(updated, decision.EventKind!, audit, decision.OutboxKind);
@@ -120,16 +191,15 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry
                 .Select(e => (e.Kind, e.Subject))
                 .ToList();
 
-    private void Record(Tenant t, string eventKind, Audit audit, string? outboxKind)
+    private void Record(Tenant t, string eventKind, Audit audit, string? outboxKind, string? commitSha = null, JsonObject? detail = null)
     {
-        _events.Add(new RegistryEvent(t.Id, t.Generation, eventKind, audit.Subject, audit.RequestId));
+        _events.Add(new TenantEvent(_events.Count + 1, t.Id, t.Generation, eventKind, audit.Subject, audit.RequestId,
+            DateTimeOffset.UtcNow, commitSha, "accepted", detail));
         if (outboxKind is not null)
         {
             _outbox.Add(new OutboxEntry(t.Id, t.Generation, outboxKind));
         }
     }
 }
-
-public sealed record RegistryEvent(string TenantId, int Generation, string Kind, string Subject, string RequestId);
 
 public sealed record OutboxEntry(string TenantId, int Generation, string Kind);

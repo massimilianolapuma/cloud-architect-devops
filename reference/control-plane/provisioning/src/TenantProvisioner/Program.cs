@@ -1,25 +1,68 @@
 using TenantProvisioner;
 
-// The provisioning Job of the tenant chart (plan Task 10). Exit 0 only when every
+// The provisioning Job of the tenant chart (plan Task 10), its freeze Job (tier change,
+// design D10), and the probe of reference/control-plane/check.sh. Exit 0 only when every
 // postcondition holds; the report names what changed and what was verified, never a
 // password or a token.
+if (args.Length > 0 && args[0] == "probe")
+{
+    try
+    {
+        return await Probe.RunAsync(args[1..]);
+    }
+    catch (Exception e)
+    {
+        Console.Error.WriteLine($"probe FAILED: {e.GetType().Name}: {e.Message}");
+        return 2;
+    }
+}
+
 try
 {
-    var options = JobOptions.Parse(args);
-    Console.WriteLine($"tenant-provisioner: {options}");
     using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
     var ct = cts.Token;
+    Report report;
+    var mode = Array.IndexOf(args, "--mode") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : "";
+    if (mode == "freeze")
+    {
+        var freeze = FreezeOptions.Parse(args);
+        Console.WriteLine($"tenant-provisioner: {freeze}");
+        var source = await KubernetesSecrets.ReadCredentialAsync(freeze.SecretNamespace, freeze.SecretName, ct);
+        report = await Provisioner.FreezeAsync(new DbEndpoint(freeze.DbHost, 5432), source, freeze.DbName, TimeSpan.FromMinutes(3), ct);
+    }
+    else
+    {
+        var options = JobOptions.Parse(args);
+        Console.WriteLine($"tenant-provisioner: {options}");
+        var credential = await KubernetesSecrets.ReadCredentialAsync(options.SecretNamespace, options.SecretName, ct);
+        using var http = new HttpClient { BaseAddress = new Uri(options.OpenBaoAddress), Timeout = TimeSpan.FromSeconds(30) };
+        var bao = new OpenBaoClient(http);
+        await bao.LoginKubernetesAsync(options.OpenBaoAuthMount, options.OpenBaoRole, KubernetesSecrets.ServiceAccountToken(), ct);
 
-    var credential = await KubernetesSecrets.ReadCredentialAsync(options.SecretNamespace, options.SecretName, ct);
-    using var http = new HttpClient { BaseAddress = new Uri(options.OpenBaoAddress), Timeout = TimeSpan.FromSeconds(30) };
-    var bao = new OpenBaoClient(http);
-    await bao.LoginKubernetesAsync(options.OpenBaoAuthMount, options.OpenBaoRole, KubernetesSecrets.ServiceAccountToken(), ct);
-
-    var provisioner = new Provisioner(bao, options.Bao, TimeSpan.FromMinutes(3));
-    var connect = new DbEndpoint(options.Target.DbHost, options.Target.DbPort);
-    var report = options.Mode == JobMode.Provision
-        ? await provisioner.ProvisionAsync(options.Target, credential, connect, ct)
-        : await provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
+        var provisioner = new Provisioner(bao, options.Bao, TimeSpan.FromMinutes(3));
+        var connect = new DbEndpoint(options.Target.DbHost, options.Target.DbPort);
+        var first = new Report();
+        DbCredential? sourceCredential = null;
+        if (options.Source is { } src)
+        {
+            sourceCredential = await KubernetesSecrets.ReadCredentialAsync(src.SecretNamespace, src.SecretName, ct);
+        }
+        if (options.Mode == JobMode.Provision && options.Move == MovePhase.Copy)
+        {
+            // The copy is verified before the credential in OpenBao is switched to the new cluster.
+            first = await Provisioner.VerifyCopyAsync(new DbEndpoint(options.Source!.Host, 5432), sourceCredential!, options.Target.DbName,
+                connect, credential, options.Target.DbName, ct, TimeSpan.FromMinutes(5));
+        }
+        report = options.Mode == JobMode.Provision
+            ? await provisioner.ProvisionAsync(options.Target, credential, connect, ct)
+            : await provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
+        report.Verified.InsertRange(0, first.Verified);
+        if (options.Mode == JobMode.Provision && options.Move == MovePhase.Retire)
+        {
+            await Provisioner.VerifyAbsentAsync(new DbEndpoint(options.Source!.Host, 5432), sourceCredential!, options.Target.DbName,
+                TimeSpan.FromMinutes(3), report, ct);
+        }
+    }
 
     Console.WriteLine(report.Changes.Count == 0 ? "changed: nothing" : "changed:");
     report.Changes.ForEach(c => Console.WriteLine($"  - {c}"));

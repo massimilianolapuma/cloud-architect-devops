@@ -15,7 +15,7 @@
     "class": { "enum": ["customer", "internal"] },
     "cluster": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
-    "move": { "enum": ["standard-to-premium", "premium-to-standard"] },
+    "move": { "enum": ["standard-to-premium", "standard-to-premium-retire"] },
     "expectedId": { "type": "string" },
     "platform": { "type": "object" }
   }

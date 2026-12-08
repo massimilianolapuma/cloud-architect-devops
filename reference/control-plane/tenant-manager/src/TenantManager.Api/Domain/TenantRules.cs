@@ -14,7 +14,8 @@ public sealed record Decision(
     string? NewState = null,
     string? EventKind = null,
     string? OutboxKind = null,
-    string? Reason = null)
+    string? Reason = null,
+    string? NewMovePhase = null)
 {
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
 
@@ -42,7 +43,13 @@ public static class TenantRules
         {
             return Decision.Conflict($"tenant is already {tier}");
         }
-        return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier);
+        if (tier != Tiers.Premium)
+        {
+            // Only the move from standard to premium is built (design D10, CP-D9).
+            return Decision.Conflict("the move from premium to standard is not built");
+        }
+        return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier,
+            NewMovePhase: MovePhases.Copy);
     }
 
     /// <summary>

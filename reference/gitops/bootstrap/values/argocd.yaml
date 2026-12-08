@@ -11,6 +11,12 @@ configs:
   params:
     server.insecure: true
   cm:
+    # A setting of the proof, like the ApplicationSet's requeueAfterSeconds: Argo CD looks
+    # at the repositories of existing Applications every 30 s instead of every 120 s (plus
+    # up to 60 s of jitter), so that each commit of a tier change or an offboarding is
+    # applied without waiting minutes. No assertion checks it.
+    timeout.reconciliation: 30s
+    timeout.reconciliation.jitter: 5s
     # CloudNativePG DatabaseRole: Healthy once the current generation is applied. Argo CD
     # ships health checks for Cluster and Database, not for DatabaseRole (checked in the
     # v3.6.4 tree); without one the role would count as healthy at once and wave 3

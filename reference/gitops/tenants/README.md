@@ -14,7 +14,7 @@ tier: "standard"
 class: "customer"
 cluster: "cad"
 lifecycle: "active"
-move: "standard-to-premium"   # only during a tier change
+move: "standard-to-premium"   # only during a tier change: copy, then retire phase
 ```
 
 The file holds these fields, in this order, and nothing else. Every string is
@@ -28,7 +28,7 @@ quoted.
 | `class` | `customer`, `internal` | Internal units go to their own shared cluster (ADR 0004). The API does not take it yet: always `customer` |
 | `cluster` | DNS label | The shared cluster or the tenant's own, from the service's `Placement` settings |
 | `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart removes the protection marks and declares the database absent |
-| `move` | `standard-to-premium`, `premium-to-standard` | Present only while the registry state is `migrating` |
+| `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
 
 The file is a pure function of the tenant's row in the registry: writing it
 twice gives the same bytes and no commit.
@@ -38,11 +38,12 @@ twice gives the same bytes and no commit.
 | Message | When |
 |---|---|
 | `tenant(<id>): onboard` | The file appears |
-| `tenant(<id>): change tier to <tier>` | `tier` or `move` changes |
+| `tenant(<id>): change tier to <tier>` | `tier` or `move` changes: three commits for one tier change |
 | `tenant(<id>): suspend` | `lifecycle` becomes `suspended` |
 | `tenant(<id>): resume` | `lifecycle` returns from `suspended` to `active` (an operator lifted the suspension) |
 | `tenant(<id>): purge` | `lifecycle` becomes `purge` |
 | `tenant(<id>): offboard` | The file is removed. Only after a purge verification event, and only from `lifecycle: purge` |
+| `tenant(<id>): restore` | The reconciler wrote back the missing or differing file of a live tenant (design D3) |
 | `tenant(<id>): update` | Any other change. The API has no call that leads to it yet |
 
 - **Author and signature:** every commit has the author

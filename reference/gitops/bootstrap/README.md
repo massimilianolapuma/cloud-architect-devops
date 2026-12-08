@@ -4,7 +4,7 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 
 | Component | Namespace | Version (`versions.sh`) | How |
 |---|---|---|---|
-| Argo CD with the ApplicationSet controller | `argocd` | v3.6.4, chart `argo-cd` 10.20.4 | Helm, `values/argocd.yaml`: one replica each; no Dex, no notifications, no commit server; health check for `DatabaseRole`; the service's public key in `argocd-gpg-keys-cm` |
+| Argo CD with the ApplicationSet controller | `argocd` | v3.6.4, chart `argo-cd` 10.20.4 | Helm, `values/argocd.yaml`: one replica each; no Dex, no notifications, no commit server; health check for `DatabaseRole`; the service's public key in `argocd-gpg-keys-cm`; repositories of existing Applications looked at every 30 s (`timeout.reconciliation`, a setting of the proof added for Task 11) |
 | AppProject `tenants` | `argocd` | | `manifests/appproject.yaml`: `sourceIntegrity` on the tenants repository, mode `strict`, trusting the service's key; destinations `tenant-*`, `data`, `provisioning`; only the kinds of the tenant chart |
 | ApplicationSet `tenants` | `argocd` | | `../applicationset.yaml` |
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
@@ -71,6 +71,8 @@ It also records the memory of node and machine (**B13**).
 Facts observed: `RESULTS.md`.
 
 ## For Task 11
+
+Task 11 is built: `reference/control-plane/check.sh` (`task ref:control-plane`). The notes below were the facts it started from; the volume purge and the `purge-verified` event are now in `reference/control-plane/README.md`.
 
 - **API:** port-forward to `control-plane/svc/tenant-manager` (port 80). Mint tokens with the key in `tenant-manager-auth`: HS256, issuer `cad-proof`, audience `tenant-manager`, claims `sub` and `role`.
 - **Commits from outside the service (A8, A9):** use the `tenant-manager` credential in `tenant-manager-git`. For A8 the commit is signed with the key in `tenant-manager-gpg`.

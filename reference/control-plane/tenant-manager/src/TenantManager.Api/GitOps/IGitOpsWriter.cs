@@ -8,6 +8,18 @@ public enum Lifecycle
     Purge,
 }
 
+public static class LifecycleNames
+{
+    /// <summary>The value of <c>lifecycle</c> in the tenant file and in the Jobs' labels.</summary>
+    public static string Of(Lifecycle lifecycle) => lifecycle switch
+    {
+        Lifecycle.Active => "active",
+        Lifecycle.Suspended => "suspended",
+        Lifecycle.Purge => "purge",
+        _ => throw new ArgumentOutOfRangeException(nameof(lifecycle)),
+    };
+}
+
 /// <summary>
 /// The content of <c>tenants/&lt;id&gt;.yaml</c> and nothing else (plan Task 9).
 /// <paramref name="Move"/> is set only during a tier change.
@@ -41,4 +53,7 @@ public interface IGitOpsWriter
     Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct);
 
     Task<string> RemoveTenantAsync(string id, PurgeVerified proof, CancellationToken ct);
+
+    /// <summary>The reconciler's repair of a missing or differing file; null when nothing was written.</summary>
+    Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct);
 }

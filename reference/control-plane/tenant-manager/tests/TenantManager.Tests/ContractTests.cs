@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
 using TenantManager.Tests.Support;
 
 namespace TenantManager.Tests;
@@ -380,6 +382,93 @@ public sealed class ContractTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, request.StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, approval.StatusCode);
         Assert.Equal("deleting", (await Json(approval)).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task PutTier_ToPremium_StartsTheCopyPhaseOfTheMove()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
+
+        var row = (await _factory.Fake.GetAsync("acme", CancellationToken.None))!;
+        Assert.Equal(MovePhases.Copy, row.MovePhase);
+    }
+
+    [Fact]
+    public async Task PutTier_PremiumToStandard_Returns409_NotBuilt()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Premium, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "standard" });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task Events_ListsEveryEventOfTheTenant_OldestFirst()
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var response = await _factory.ClientAs("reader").GetAsync("/tenants/acme/events");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var events = (await Json(response)).EnumerateArray().ToArray();
+        Assert.Equal(["onboard", "offboarding-requested"], events.Select(e => e.GetProperty("kind").GetString()!).ToArray());
+        Assert.Equal("alice", events[1].GetProperty("subject").GetString());
+        Assert.Equal(1, events[1].GetProperty("generation").GetInt32());
+    }
+
+    [Fact]
+    public async Task Events_Unknown_Returns404()
+    {
+        var response = await _factory.ClientAs("reader").GetAsync("/tenants/nobody/events");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Events_WithoutToken_Returns401()
+    {
+        var response = await _factory.CreateClient().GetAsync("/tenants/acme/events");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Reconciliation_BeforeTheFirstRound_Returns404()
+    {
+        var response = await _factory.ClientAs("reader").GetAsync("/reconciliation");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Reconciliation_ReturnsTheLastReport()
+    {
+        var status = _factory.Services.GetRequiredService<ReconciliationStatus>();
+        status.Publish(new ReconciliationReport(
+            DateTimeOffset.UtcNow, "abc123", false, ["tenants/intruder.yaml"], ["initech"], [], "head abc123 is not signed by the service key"));
+
+        var response = await _factory.ClientAs("reader").GetAsync("/reconciliation");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await Json(response);
+        Assert.Equal("abc123", json.GetProperty("head").GetString());
+        Assert.False(json.GetProperty("headSignedByService").GetBoolean());
+        Assert.Equal("tenants/intruder.yaml", Assert.Single(json.GetProperty("orphanFiles").EnumerateArray()).GetString());
+        Assert.Equal("initech", Assert.Single(json.GetProperty("differing").EnumerateArray()).GetString());
+        Assert.Empty(json.GetProperty("restored").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Reconciliation_WithoutToken_Returns401()
+    {
+        var response = await _factory.CreateClient().GetAsync("/reconciliation");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 }
 

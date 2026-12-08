@@ -116,6 +116,7 @@ tasks:
       - task: ref:tenant-data
       - task: services:test:db
       - task: ref:gitops-bootstrap
+      - task: ref:control-plane
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -149,6 +150,13 @@ tasks:
       - bash reference/gitops/bootstrap/up.sh
       - bash reference/gitops/bootstrap/check.sh
       - bash reference/control-plane/provisioning/test-cluster.sh
+
+  ref:control-plane:
+    desc: Prove the tenant control plane end to end on minikube cad (assertions A0-A11 of the design; needs an empty registry, so run after testbed:down and controlplane:up)
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/control-plane/check.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

@@ -4,7 +4,7 @@ The idempotent Job of the tenant chart, for what no Kubernetes resource declares
 
 ## What it does
 
-The chart renders it as an Argo CD `Sync` hook in sync wave 4, in namespace `provisioning`, with service account `provisioner`. It runs at every sync of the tenant's Application and reads before it writes, so a second run changes nothing.
+The chart renders it as a Job in sync wave 4 of the tenant's Application, in namespace `provisioning`, with service account `provisioner`, named `provision-<id>-<digest>` after the tenant file's state: it runs once per state, and a new state (generation, tier, lifecycle or move) is a new Job. Until 2026-12-07 it was an Argo CD `Sync` hook run at every sync; a hook's finalizer then kept a removed tenant's Application in deletion (`reference/control-plane/RESULTS.md`). It reads before it writes, so a second run changes nothing.
 
 **`--mode provision`** (`lifecycle: active`):
 
@@ -25,16 +25,34 @@ The chart renders it as an Argo CD `Sync` hook in sync wave 4, in namespace `pro
 
 1. Deletes the credential (all versions, through its metadata), the role, the policy and the transit key. The transit key gets `deletion_allowed` first.
 2. Verifies each absence.
-3. For a standard tenant, verifies that the database is gone: the tenant's own role gets SQLSTATE 3D000 for it. A premium tenant's database goes with its own cluster when the file is removed. That is checked by the volume purge step of Task 11, not here.
+3. For a standard tenant, verifies that the database is gone: the tenant's own role gets SQLSTATE 3D000 for it. A premium tenant's database goes with its own cluster when the file is removed; its retained volumes are deleted by `reference/control-plane/purge-volumes.sh`, not here.
+
+**During a tier change from standard to premium** (design D10; chart values `move`):
+
+- **`--mode freeze`**, Job `freeze-<id>-<digest>`, wave 4 of the copy phase: with the source's credential (`data/tenant-<id>-db`), as the database's owner, `ALTER DATABASE ... SET default_transaction_read_only = on` (built by the server with `format('%I')`), then ends the role's other sessions on that database. Verifies that a new session is read-only. Idempotent. It stops well-behaved writers; a client that sets the parameter off in its own session could still write.
+- **`--move-phase copy`** (with `--source-credential-secret`, `--source-db-host`), wave 6: before anything else, checks that the source is frozen and that every table outside the system schemas has the same row count on the source and on the tenant's new cluster. Only then does it provision the new cluster as above, which writes the new credential to OpenBao: that is the cutover of the credential.
+- **`--move-phase retire`**: provisions as above (no change), then verifies that the source database is gone (SQLSTATE 3D000, waiting up to 3 minutes).
+
+**Labels:** every Job carries `tenant.cad/generation`, `tenant.cad/tier`, `tenant.cad/lifecycle` and `tenant.cad/move` (or `none`) from the tenant file it was rendered from. tenant-manager reads them, with the Job's completion, to know that the Job of the current state succeeded. The Job reports nothing to the registry and holds no registry credential.
 
 The report lists what changed and what was verified. It never contains a password or a token.
+
+## The probe (`tenant-provisioner probe`)
+
+A test tool in the same image, for `reference/control-plane/check.sh`. It runs in a Pod of a tenant's namespace with a credential Secret mounted (one file per key: `host`, `port`, `username`, `password`, `dbname`) and never prints the password.
+
+| Command | Prints |
+|---|---|
+| `probe connect --credential-dir D --db NAME` | `ok`, or `sqlstate XXXXX` (psql prints no SQLSTATE for a refused connection) |
+| `probe exec --credential-dir D --db NAME --sql SQL` | the first column of the first row of the last result set with rows, or `sqlstate XXXXX` |
+| `probe write-loop --credential-dir D --interval-ms N` | the writer of A6: creates `writes(seq, at, host)` once, then one `INSERT` per interval with the credential read again from the files; one line per attempt, `ok <seq> <unix ms> <host>` or `err <seq> <unix ms> <host> <sqlstate or connect>` |
 
 ## Tests
 
 | Command | What | Where |
 |---|---|---|
-| `task services:test` (second command) | Arguments, identifier rule, derived names, the exact text of the tenant policy (`Category!=Cluster`) | Mac and CI, in `task verify` |
-| `task provisioning:test` | `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty`, `Deprovision_WhileDatabaseExists_FailsVerification` (`Category=Cluster`) | Machine `cad` only, after `task controlplane:up`; part of `task ref:gitops-bootstrap` and `task e2e` |
+| `task services:test` (second command) | Arguments (move phase and source, freeze), identifier rule, derived names, the exact text of the tenant policy, the probe's arguments, credential files and output (`Category!=Cluster`) | Mac and CI, in `task verify` |
+| `task provisioning:test` | `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty`, `Deprovision_WhileDatabaseExists_FailsVerification`; the freeze (other sessions ended, new sessions read-only with SQLSTATE 25006 on a write, reads go on, a second run changes nothing) and the copy check (passes on equal tables, fails on a missing row or an unfrozen source) (`Category=Cluster`) | Machine `cad` only, after `task controlplane:up`; part of `task ref:gitops-bootstrap` and `task e2e` |
 
 The cluster tests create the tenant's role and database the way the chart does: a `basic-auth` Secret, a `DatabaseRole` and a `Database` in namespace `data`, applied with `kubectl --context cad`. Each test uses a fresh id `jt<6 hex>` and removes what it made.
 

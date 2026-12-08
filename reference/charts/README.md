@@ -4,12 +4,14 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 
 | Chart | What it installs | Example values |
 |---|---|---|
-| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml` | `examples/standard.yaml`, `examples/premium.yaml`: tenant files in the format of `reference/gitops/tenants/README.md` |
-| `tenant-manager/` | The service in namespace `control-plane`, with a read-only Role on Argo CD `Application` resources | `examples/proof.yaml`: grace period 0, everything placed on cluster `cad` |
+| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml` | `examples/standard.yaml`, `examples/premium.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
+| `tenant-manager/` | The service in namespace `control-plane`, with read-only access to Argo CD `Application` resources, the provisioning Jobs, namespaces and PersistentVolumes | `examples/proof.yaml`: grace period 0, everything placed on cluster `cad` |
 
 ## `tenant/`
 
-The tenant's own fields come only from its file `tenants/<id>.yaml`. Argo CD reads that file as a values file of the tenants repository, at the revision it verified (design D5). The mechanism, which the design left to the builder: a multi-source Application. The chart comes from the platform repository, the tenants repository is a second source with `ref: values`, and `valueFiles` names `$values/tenants/<id>.yaml`. This is from Argo CD's "Multiple Sources for an Application" page at v3.6.4. The source-integrity page of the same version says each source of a multi-source Application is checked against the policy that matches its repository. The ApplicationSet adds `expectedId`, taken from the file name. Everything else is under `platform`, set by the platform. `values-cluster.yaml` (the API server endpoint) is written by the bootstrap into the platform repository.
+The tenant's own fields come only from its file `tenants/<id>.yaml`. Argo CD reads that file as a values file of the tenants repository, at the revision it verified (design D5). The mechanism, which the design left to the builder: a multi-source Application. The chart comes from the platform repository, the tenants repository is a second source with `ref: values`, and `valueFiles` names `$values/tenants/<id>.yaml`. This is from Argo CD's "Multiple Sources for an Application" page at v3.6.4. The ApplicationSet adds `expectedId`, taken from the file name. Everything else is under `platform`, set by the platform. `values-cluster.yaml` (the API server endpoint) is written by the bootstrap into the platform repository.
+
+**A `ref`-only source is not verified.** With the tenants repository as a `ref`-only source, Argo CD v3.6.4 applied an unsigned commit: on 2026-12-07 (assertion A9) a commit not signed by the service set `lifecycle: purge` in `tenants/initech.yaml`, the Application synced it, and the database `tenant_initech` was dropped. The repo-server's code at v3.6.4 (`reposerver/repository/repository.go`, `runManifestGen`) checks out referenced sources for their values files without calling `sourceintegrity.VerifyGit`; only a generated source is verified. The tenants source therefore also has `path: .` with `directory.include: verify-only.none`: Argo CD generates it (it renders nothing) and verifies its revision under the AppProject's `strict` policy. Seen on the same day with throwaway Applications on that unsigned head: with the path, `ComparisonError: GIT/GPG: source 2 of 2: Failed verifying revision ... unsigned`; without it, no error. The values file and the verified source resolve `main` separately: a push between the two resolutions could still slip through (not exercised). The ApplicationSet's git generator refuses an unsigned head of the tenants repository by itself (`error generating params from git: ... GIT/GPG: Failed verifying revision ... unsigned`), so no Application is generated from an unsigned file.
 
 `values.schema.json` refuses a tenant file with:
 
@@ -30,12 +32,22 @@ The chart also fails when the id is not the file name.
 | `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended) | `data` | standard | 2 | yes |
 | `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 | yes |
 | CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended | `tenant-<id>` | premium | 1 | yes |
-| `Job` `provision-<id>`, an Argo CD `Sync` hook (`reference/control-plane/provisioning/`); not rendered while suspended | `provisioning` | both | 4 | no (hook) |
+| `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase) | no |
 | `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`; not rendered at purge | `tenant-<id>` | both | 0, 5, 6 | no |
 
 With `lifecycle: purge` every mark goes, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
 
-What the chart does not do yet (Task 11 or later): the objects of a tier change (`move`), apart from the egress the move needs; the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
+**Tier change from standard to premium** (design D10; `move` in the tenant file, `reference/control-plane/README.md`):
+
+| `move` | Source objects in `data` (Database, DatabaseRole, password) | Tenant's own `Cluster` | Other objects |
+|---|---|---|---|
+| `standard-to-premium` (copy) | as for a standard tenant, with their marks | wave 5, `initdb.import` (type `microservice`) of `tenant_<id>` from the external cluster `source` (the shared cluster, user `tenant_<id>`, password from the delivered `db-credentials`) | Job `freeze-<id>-<digest>` in wave 4; provisioning Job in wave 6 with `--move-phase copy`; a second Role lets the provisioner read the source's Secret; egress to the shared cluster kept |
+| `standard-to-premium-retire` (retire) | no marks, Database `ensure: absent`, role reclaim `delete` | wave 1, as for any premium tenant | Job with `--move-phase retire`; no egress to the shared cluster |
+| none, tier `premium` | not rendered: pruned, the role dropped | wave 1 | |
+
+A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.
+
+What the chart does not do yet: the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
 
 ## `tenant-manager/`
 
@@ -43,6 +55,7 @@ What the chart does not do yet (Task 11 or later): the objects of a tier change 
 - **Signing key:** an init container imports it from Secret `tenant-manager-gpg` into a GnuPG home on an `emptyDir`.
 - **Registry connection string:** assembled from the CloudNativePG Secret `registry-app`, with the absolute host name `registry-rw.control-plane.svc.cluster.local.`.
 - **Other Secrets:** `tenant-manager-auth` (token signing key) and `tenant-manager-git` (remote URL with the write credential). `reference/gitops/bootstrap/up.sh` creates both per run; the chart renders no Secret.
+- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, all read-only: get, list and watch on Applications in `argocd`; list on Jobs in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole). `tests.sh` checks that no Role or ClusterRole of the chart has a write verb.
 
 ## Check
 

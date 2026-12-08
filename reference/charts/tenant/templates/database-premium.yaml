@@ -1,6 +1,7 @@
 {{- if eq .Values.tier "premium" }}
 {{- $db := include "tenant.db" . -}}
 {{- $p := .Values.platform.premium -}}
+{{- $copy := include "tenant.copy" . -}}
 # Premium tier, locally: a CloudNativePG cluster of the tenant's own in its namespace,
 # under the namespace's Pod Security, quota and network policies (PC10). On cloud the
 # premium tier is a managed instance (not exercised live). Volumes use the StorageClass
@@ -13,7 +14,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 1) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" (ternary 5 1 (eq $copy "true"))) | nindent 4 }}
     {{- if eq .Values.lifecycle "suspended" }}
     cnpg.io/hibernation: "on"
     {{- end }}
@@ -28,6 +29,30 @@ spec:
       postInitSQL:
         - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
         - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      {{- if $copy }}
+      # Copy phase of a tier change (design D10, CP-D9): CloudNativePG's offline import of
+      # one database (pg_dump and pg_restore over the network). The source's writes were
+      # frozen by the Job of wave 4. Roles are not imported; the owner is tenant_<id>.
+      # Argo CD ignores spec.bootstrap after creation (ApplicationSet ignoreDifferences).
+      import:
+        type: microservice
+        databases: [{{ $db }}]
+        source:
+          externalCluster: source
+      {{- end }}
+  {{- if $copy }}
+  externalClusters:
+    # The source, reached with the tenant's own credential as delivered to its namespace.
+    - name: source
+      connectionParameters:
+        host: {{ .Values.platform.sharedDatabase.host }}
+        user: {{ $db }}
+        dbname: {{ $db }}
+        sslmode: require
+      password:
+        name: db-credentials
+        key: password
+  {{- end }}
   storage:
     size: {{ $p.storage }}
     storageClass: {{ $p.storageClass }}

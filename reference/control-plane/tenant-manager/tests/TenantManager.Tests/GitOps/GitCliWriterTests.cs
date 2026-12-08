@@ -254,6 +254,51 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
     }
 
     [Fact]
+    public async Task Restore_MissingFile_WritesItWithRestoreMessage_Signed()
+    {
+        var writer = Writer();
+        await writer.WriteTenantAsync(Acme(), CancellationToken.None);
+        _repo.PushFromOtherClone("tenants/other.yaml", "x\n", _keys.Fingerprint);
+        var dir = Path.Combine(_repo.Root, "other");
+        _repo.Git(dir, "rm", "--quiet", "tenants/acme.yaml");
+        _repo.Git(dir, "-c", "user.name=P", "-c", "user.email=p@cad.local", "commit", "--quiet", $"-S{_keys.Fingerprint}", "-m", "lose acme");
+        _repo.Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+
+        var sha = await writer.RestoreTenantAsync(Acme(), CancellationToken.None);
+
+        Assert.Equal($"{sha} tenant(acme): restore", _repo.Log()[^1]);
+        Assert.Equal(GitCliWriter.Render(Acme()), _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal($"G {_keys.Fingerprint}", _repo.Git(_repo.Remote, "log", "-1", "--format=%G? %GF", "main"));
+    }
+
+    [Fact]
+    public async Task Restore_FileAlreadyAsWanted_WritesNothing()
+    {
+        var writer = Writer();
+        await writer.WriteTenantAsync(Acme(), CancellationToken.None);
+
+        var sha = await writer.RestoreTenantAsync(Acme(), CancellationToken.None);
+
+        Assert.Null(sha);
+        Assert.Single(_repo.Log());
+    }
+
+    [Fact]
+    public async Task Write_RetirePhaseOfTheMove_IsAccepted()
+    {
+        await Writer().WriteTenantAsync(Acme(tier: "premium", move: "standard-to-premium-retire"), CancellationToken.None);
+
+        Assert.Contains("move: \"standard-to-premium-retire\"\n", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
+    [Fact]
+    public async Task Write_MoveFromPremiumToStandard_IsRefused_NotBuilt()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            Writer().WriteTenantAsync(Acme(tier: "standard", move: "premium-to-standard"), CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Write_InvalidSpec_IsRefused()
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>

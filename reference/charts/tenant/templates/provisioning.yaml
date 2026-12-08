@@ -1,6 +1,9 @@
 {{- $prov := .Values.platform.provisioning -}}
 {{- $bao := .Values.platform.openbao -}}
 {{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
+{{- $copy := include "tenant.copy" . -}}
+{{- $hasSource := include "tenant.hasSource" . -}}
+{{- $sourceSecret := printf "%s/tenant-%s-db" .Values.platform.sharedDatabase.namespace .Values.id -}}
 # The provisioner may read one Secret: the tenant role's credential.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -34,24 +37,128 @@ subjects:
   - kind: ServiceAccount
     name: {{ $prov.serviceAccount }}
     namespace: {{ $prov.namespace }}
-{{- if ne .Values.lifecycle "suspended" }}
+{{- if $hasSource }}
 ---
-# Wave 4, a Sync hook: what no resource declares (design D6 step 4, plan Task 10):
-# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's policy,
-# Kubernetes-auth role and transit key, and the database credential at its KV v2 path;
-# postconditions verified before exit. With lifecycle purge it removes the OpenBao
-# objects and verifies their absence and the database's. Idempotent: run on every sync.
-apiVersion: batch/v1
-kind: Job
+# During a tier change the provisioner also reads the source's credential: to freeze the
+# source, to compare the copy with it, and to verify that it is gone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
 metadata:
-  name: provision-{{ .Values.id }}
-  namespace: {{ $prov.namespace }}
+  name: provision-tenant-{{ .Values.id }}-source
+  namespace: {{ .Values.platform.sharedDatabase.namespace }}
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [tenant-{{ .Values.id }}-db]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision-tenant-{{ .Values.id }}-source
+  namespace: {{ .Values.platform.sharedDatabase.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision-tenant-{{ .Values.id }}-source
+subjects:
+  - kind: ServiceAccount
+    name: {{ $prov.serviceAccount }}
+    namespace: {{ $prov.namespace }}
+{{- end }}
+{{- if $copy }}
+---
+# Copy phase of a tier change, wave 4, before the new cluster (wave 5): the source stops
+# accepting writes. The Job sets default_transaction_read_only on the tenant's database,
+# as its owner, ends the tenant role's other sessions there and verifies that a new
+# session is read-only. Reads go on; CloudNativePG's import reads the frozen source.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: freeze-{{ .Values.id }}-{{ include "tenant.stateDigest" . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    {{- include "tenant.jobLabels" . | nindent 4 }}
+    app.kubernetes.io/component: freeze
+  annotations:
     argocd.argoproj.io/sync-wave: "4"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+    spec:
+      serviceAccountName: {{ $prov.serviceAccount }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: freeze
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - freeze
+            - --tenant
+            - {{ .Values.id | quote }}
+            - --credential-secret
+            - {{ $sourceSecret }}
+            - --db-host
+            - {{ .Values.platform.sharedDatabase.host }}
+            - --db-name
+            - {{ include "tenant.db" . }}
+          resources:
+            {{- toYaml $prov.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+{{- end }}
+{{- if ne .Values.lifecycle "suspended" }}
+---
+# Wave 4: what no resource declares (design D6 step 4, plan Task 10):
+# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's policy,
+# Kubernetes-auth role and transit key, and the database credential at its KV v2 path;
+# postconditions verified before exit. With lifecycle purge it removes the OpenBao
+# objects and verifies their absence and the database's. Idempotent.
+# A plain resource of the Application, not an Argo CD hook: Argo CD puts a finalizer on a
+# hook that nothing removes when the Application is deleted, and the Application of a
+# removed tenant stayed in deletion (seen on 2026-12-07). The Job is named after the
+# tenant file's state, so it runs once per state: a new state is a new Job, the old one is
+# pruned, and Argo CD waits for it (Job health) before the next wave.
+# During a tier change it also compares the copy with the frozen source before it writes
+# the new credential (copy), or verifies that the source database is gone (retire).
+# Its labels name the tenant file it was rendered from (generation, tier, lifecycle,
+# move): tenant-manager reads them, and the Job's completion, to know that the Job of
+# the current state succeeded (design D7), without the Job holding a registry credential.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-{{ .Values.id }}-{{ include "tenant.stateDigest" . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    {{- include "tenant.jobLabels" . | nindent 4 }}
+    app.kubernetes.io/component: provision
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ if $copy }}"6"{{ else }}"4"{{ end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 900
@@ -97,6 +204,14 @@ spec:
             - {{ $bao.kvMount }}
             - --transit-mount
             - {{ $bao.transitMount }}
+            {{- if $hasSource }}
+            - --move-phase
+            - {{ if $copy }}copy{{ else }}retire{{ end }}
+            - --source-credential-secret
+            - {{ $sourceSecret }}
+            - --source-db-host
+            - {{ .Values.platform.sharedDatabase.host }}
+            {{- end }}
           resources:
             {{- toYaml $prov.resources | nindent 12 }}
           securityContext:

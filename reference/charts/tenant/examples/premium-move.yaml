@@ -1,0 +1,7 @@
+id: "acme"
+generation: 1
+tier: "premium"
+class: "customer"
+cluster: "cad"
+lifecycle: "active"
+move: "standard-to-premium"

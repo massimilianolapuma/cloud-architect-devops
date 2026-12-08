@@ -27,8 +27,8 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
     private OutboxProcessor Processor() =>
         new(_registry, _outbox, new GitCliWriter(_repo.Options(), new FakePurgeLookup()), _placement);
 
-    private void Seed(string state, string tier = Tiers.Standard) =>
-        _registry.Seed(new Tenant("acme", "Acme", tier, state, 1, DateTimeOffset.UtcNow));
+    private void Seed(string state, string tier = Tiers.Standard, string? movePhase = null) =>
+        _registry.Seed(new Tenant("acme", "Acme", tier, state, 1, DateTimeOffset.UtcNow, movePhase));
 
     [Fact]
     public async Task Worker_OneOutboxEntry_WritesOneCommit()
@@ -73,7 +73,7 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
         _outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Onboard));
         await Processor().ProcessPendingAsync(CancellationToken.None);
 
-        Seed(TenantStates.Migrating, Tiers.Premium);
+        Seed(TenantStates.Migrating, Tiers.Premium, MovePhases.Copy);
         _outbox.Add(new OutboxItem(2, "acme", 1, OutboxKinds.ChangeTier));
         await Processor().ProcessPendingAsync(CancellationToken.None);
         var migrating = _repo.FileAtHead("tenants/acme.yaml")!;
@@ -90,6 +90,20 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
         Assert.Equal(
             ["tenant(acme): onboard", "tenant(acme): change tier to premium", "tenant(acme): purge"],
             _repo.Log().Select(l => l[41..]).ToArray());
+    }
+
+    [Theory]
+    [InlineData(TenantStates.Migrating, MovePhases.Copy, "standard-to-premium")]
+    [InlineData(TenantStates.Migrating, MovePhases.Retire, "standard-to-premium-retire")]
+    [InlineData(TenantStates.Migrating, null, null)]
+    [InlineData(TenantStates.Failed, MovePhases.Copy, "standard-to-premium")]
+    [InlineData(TenantStates.Ready, null, null)]
+    public void SpecOf_MoveComesFromTheMovePhase(string state, string? phase, string? move)
+    {
+        var spec = OutboxProcessor.SpecOf(
+            new Tenant("acme", "Acme", Tiers.Premium, state, 1, DateTimeOffset.UtcNow, phase), _placement);
+
+        Assert.Equal(move, spec.Move);
     }
 
     [Fact]

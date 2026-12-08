@@ -9,6 +9,12 @@
 #   not its file name (expectedId).
 # - Repository URLs are fixed here; values-cluster.yaml (per-cluster platform values) is
 #   written into the platform repository by the bootstrap.
+# - spec.bootstrap and spec.externalClusters of a premium tenant's CloudNativePG Cluster
+#   matter only when the cluster is created: during a tier change they are an import from
+#   the source, afterwards the chart renders a plain initdb and no external cluster. Argo
+#   CD ignores both after creation and does not send them on sync
+#   (RespectIgnoreDifferences), so the cluster is not asked to change how it was
+#   bootstrapped, nor to drop the source its bootstrap names.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -48,10 +54,27 @@ spec:
         - repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
           targetRevision: main
           ref: values
+          # The path makes Argo CD generate this source too, and so verify its revision
+          # against the AppProject's sourceIntegrity policy (strict); the include pattern
+          # matches no file, so it renders nothing. A ref-only source is checked out for its
+          # values files without any verification: an unsigned commit that set a tenant's
+          # lifecycle to purge was applied (2026-12-07, assertion A9; repo-server v3.6.4,
+          # runManifestGen checks out referenced sources without sourceintegrity.VerifyGit).
+          path: .
+          directory:
+            include: verify-only.none
       destination:
         server: https://kubernetes.default.svc
         namespace: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+      ignoreDifferences:
+        - group: postgresql.cnpg.io
+          kind: Cluster
+          jsonPointers:
+            - /spec/bootstrap
+            - /spec/externalClusters
       syncPolicy:
+        syncOptions:
+          - RespectIgnoreDifferences=true
         automated:
           prune: true
           selfHeal: true

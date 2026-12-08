@@ -2,6 +2,7 @@ using Npgsql;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Endpoints;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Observer;
 using TenantManager.Api.Registry;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -9,12 +10,15 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddTenantManagerAuth(builder.Configuration);
+builder.Services.AddSingleton<ReconciliationStatus>();
 
 var connectionString = builder.Configuration.GetConnectionString("Registry");
 if (!string.IsNullOrEmpty(connectionString))
 {
     builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-    builder.Services.AddSingleton<ITenantRegistry, PostgresTenantRegistry>();
+    builder.Services.AddSingleton<PostgresTenantRegistry>();
+    builder.Services.AddSingleton<ITenantRegistry>(sp => sp.GetRequiredService<PostgresTenantRegistry>());
+    builder.Services.AddSingleton<ILifecycleStore>(sp => sp.GetRequiredService<PostgresTenantRegistry>());
 }
 else
 {
@@ -42,6 +46,22 @@ if (!string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddSingleton<IGitOpsWriter, GitCliWriter>();
     builder.Services.AddSingleton<OutboxProcessor>();
     builder.Services.AddHostedService<OutboxWorker>();
+
+    // The reconciler of design D3: reads the repository in a clone of its own.
+    builder.Services.AddSingleton(builder.Configuration.GetSection("Reconciler").Get<ReconcilerOptions>() ?? new ReconcilerOptions());
+    builder.Services.AddSingleton<ITenantRepository, GitTenantRepository>();
+    builder.Services.AddSingleton<TenantReconciler>();
+    builder.Services.AddHostedService<ReconcilerWorker>();
+
+    // The observer of design D7, D9 and D10: needs the cluster's API, so only in a pod.
+    var observer = builder.Configuration.GetSection("Observer").Get<ObserverOptions>() ?? new ObserverOptions();
+    if (observer.Enabled)
+    {
+        builder.Services.AddSingleton(observer);
+        builder.Services.AddSingleton<IClusterReader, KubernetesClusterReader>();
+        builder.Services.AddSingleton<TenantObserver>();
+        builder.Services.AddHostedService<ObserverWorker>();
+    }
 }
 
 var app = builder.Build();

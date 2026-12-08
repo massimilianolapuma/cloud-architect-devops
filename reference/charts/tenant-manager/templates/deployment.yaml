@@ -100,6 +100,13 @@ spec:
             - {name: GitOps__PollSeconds, value: {{ .Values.gitops.pollSeconds | quote }}}
             - {name: Placement__StandardCluster, value: {{ .Values.placement.standardCluster | quote }}}
             - {name: Placement__PremiumCluster, value: {{ .Values.placement.premiumCluster | quote }}}
+            - {name: Observer__Enabled, value: {{ .Values.observer.enabled | quote }}}
+            - {name: Observer__ArgoNamespace, value: {{ .Values.argocd.namespace | quote }}}
+            - {name: Observer__ProvisioningNamespace, value: {{ .Values.observer.provisioningNamespace | quote }}}
+            - {name: Observer__FailedAfterMinutes, value: {{ .Values.observer.failedAfterMinutes | quote }}}
+            - {name: Observer__PollSeconds, value: {{ .Values.observer.pollSeconds | quote }}}
+            - {name: Reconciler__PeriodSeconds, value: {{ .Values.reconciler.periodSeconds | quote }}}
+            - {name: Reconciler__Confirmations, value: {{ .Values.reconciler.confirmations | quote }}}
           readinessProbe:
             tcpSocket: {port: http}
             periodSeconds: 5

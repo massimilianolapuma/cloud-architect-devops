@@ -47,10 +47,14 @@ public sealed class OutboxProcessor(
             TenantStates.Deleting => Lifecycle.Purge,
             _ => Lifecycle.Active,
         };
-        // During a tier change the row already holds the target tier.
-        var move = tenant.State == TenantStates.Migrating
-            ? tenant.Tier == Tiers.Premium ? "standard-to-premium" : "premium-to-standard"
-            : null;
+        // During a tier change the row already holds the target tier, and the phase says
+        // which commit of the move the file is (design D10). Only standard to premium is built.
+        var move = tenant.MovePhase switch
+        {
+            MovePhases.Copy => "standard-to-premium",
+            MovePhases.Retire => "standard-to-premium-retire",
+            _ => null,
+        };
         var cluster = tenant.Tier == Tiers.Premium
             ? placement.PremiumCluster.Replace("{id}", tenant.Id, StringComparison.Ordinal)
             : placement.StandardCluster;

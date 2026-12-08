@@ -8,6 +8,19 @@ public enum JobMode
     Deprovision,
 }
 
+/// <summary>The phase of a tier change from standard to premium the Job runs in (design D10).</summary>
+public enum MovePhase
+{
+    /// <summary>Compare the copy with the frozen source, then switch the credential to the new cluster.</summary>
+    Copy,
+
+    /// <summary>Verify that the source database is gone.</summary>
+    Retire,
+}
+
+/// <summary>Where the source of a tier change is: its credential Secret and its host.</summary>
+public sealed record SourceRef(string SecretNamespace, string SecretName, string Host);
+
 /// <summary>The Job's arguments, as the tenant chart renders them (templates/provisioning.yaml).</summary>
 public sealed record JobOptions(
     JobMode Mode,
@@ -17,25 +30,20 @@ public sealed record JobOptions(
     string OpenBaoAddress,
     string OpenBaoAuthMount,
     string OpenBaoRole,
-    BaoSettings Bao)
+    BaoSettings Bao,
+    MovePhase? Move = null,
+    SourceRef? Source = null)
 {
     private static readonly string[] Flags =
     [
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
         "--tenant-service-account", "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
+        "--move-phase", "--source-credential-secret", "--source-db-host",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
     {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var i = 0; i < args.Count; i += 2)
-        {
-            if (!Flags.Contains(args[i]) || i + 1 >= args.Count)
-            {
-                throw new ArgumentException($"unknown or incomplete argument {args[i]}");
-            }
-            values[args[i]] = args[i + 1];
-        }
+        var values = Read(args, Flags);
         string Get(string flag) => values.TryGetValue(flag, out var v) && v.Length > 0
             ? v
             : throw new ArgumentException($"missing {flag}");
@@ -46,10 +54,20 @@ public sealed record JobOptions(
             "deprovision" => JobMode.Deprovision,
             var m => throw new ArgumentException($"unknown mode {m}"),
         };
-        var secret = Get("--credential-secret").Split('/');
-        if (secret.Length != 2 || secret.Any(s => s.Length == 0))
+        var secret = SecretRef(Get("--credential-secret"), "--credential-secret");
+        MovePhase? move = values.TryGetValue("--move-phase", out var phase)
+            ? phase switch
+            {
+                "copy" => MovePhase.Copy,
+                "retire" => MovePhase.Retire,
+                _ => throw new ArgumentException($"unknown move phase {phase}"),
+            }
+            : null;
+        SourceRef? source = null;
+        if (move is not null)
         {
-            throw new ArgumentException("--credential-secret is <namespace>/<name>");
+            var s = SecretRef(Get("--source-credential-secret"), "--source-credential-secret");
+            source = new SourceRef(s[0], s[1], Get("--source-db-host"));
         }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
@@ -57,9 +75,70 @@ public sealed record JobOptions(
         return new JobOptions(
             mode, target, secret[0], secret[1],
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
-            new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")));
+            new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
+            move, source);
+    }
+
+    internal static Dictionary<string, string> Read(IReadOnlyList<string> args, IReadOnlyCollection<string> flags)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < args.Count; i += 2)
+        {
+            if (!flags.Contains(args[i]) || i + 1 >= args.Count)
+            {
+                throw new ArgumentException($"unknown or incomplete argument {args[i]}");
+            }
+            values[args[i]] = args[i + 1];
+        }
+        return values;
+    }
+
+    internal static string[] SecretRef(string value, string flag)
+    {
+        var parts = value.Split('/');
+        if (parts.Length != 2 || parts.Any(p => p.Length == 0))
+        {
+            throw new ArgumentException($"{flag} is <namespace>/<name>");
+        }
+        return parts;
     }
 
     public override string ToString() =>
-        string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}");
+        string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}")
+        + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "");
+}
+
+/// <summary>
+/// The freeze Job of a tier change (copy phase, wave 4): only the source's credential, host
+/// and database. It needs no OpenBao login.
+/// </summary>
+public sealed record FreezeOptions(string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName)
+{
+    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name"];
+
+    public static FreezeOptions Parse(IReadOnlyList<string> args)
+    {
+        var values = JobOptions.Read(args, Flags);
+        string Get(string flag) => values.TryGetValue(flag, out var v) && v.Length > 0
+            ? v
+            : throw new ArgumentException($"missing {flag}");
+        if (Get("--mode") != "freeze")
+        {
+            throw new ArgumentException("--mode must be freeze");
+        }
+        var id = Get("--tenant");
+        if (!TenantIds.IsValid(id))
+        {
+            throw new ArgumentException($"invalid tenant id {id}");
+        }
+        var db = Get("--db-name");
+        if (db != TenantIds.DatabaseName(id))
+        {
+            throw new ArgumentException($"database {db} is not tenant {id}'s");
+        }
+        var secret = JobOptions.SecretRef(Get("--credential-secret"), "--credential-secret");
+        return new FreezeOptions(id, secret[0], secret[1], Get("--db-host"), db);
+    }
+
+    public override string ToString() => $"freeze tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";
 }

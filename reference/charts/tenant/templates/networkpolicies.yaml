@@ -57,10 +57,12 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-{{- if eq .Values.tier "standard" }}
+{{- if or (eq .Values.tier "standard") (include "tenant.copy" .) }}
 ---
 # Standard tier: the tenant's workloads reach the shared cluster's instances on 5432;
 # the database grants CONNECT to the tenant's own role only (REVOKE ... FROM PUBLIC).
+# During the copy phase of a tier change the workloads still use the source, and the new
+# cluster's import reads from it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

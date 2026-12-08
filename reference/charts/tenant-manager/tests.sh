@@ -36,6 +36,14 @@ expect "private key imported by an init container" "$(q "${dep} | .spec.template
 expect "Role in the Argo CD namespace" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-applications") | .metadata.namespace')" "argocd"
 expect "Role reads Applications only" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-applications") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(","))')" "argoproj.io applications get,list,watch"
 expect "RoleBinding to the service account" "$(q 'select(.kind == "RoleBinding" and .metadata.name == "tenant-manager-read-applications") | .subjects[0].namespace + "/" + .subjects[0].name')" "control-plane/tenant-manager"
+expect "observer enabled" "$(env Observer__Enabled)" "true"
+expect "failed deadline 30 minutes (D7, CP-D18)" "$(env Observer__FailedAfterMinutes)" "30"
+expect "reconciler period" "$(env Reconciler__PeriodSeconds)" "150"
+expect "reconciler confirmations" "$(env Reconciler__Confirmations)" "2"
+expect "Role in provisioning lists Jobs only" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-jobs") | .metadata.namespace + " " + (.rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(",")))')" "provisioning batch jobs list"
+expect "ClusterRole reads namespaces and lists volumes" "$(q 'select(.kind == "ClusterRole" and .metadata.name == "tenant-manager-observe") | [.rules[] | (.resources | join(",")) + ":" + (.verbs | join(","))] | join(" ")')" "namespaces:get persistentvolumes:list"
+expect "ClusterRoleBinding to the service account" "$(q 'select(.kind == "ClusterRoleBinding" and .metadata.name == "tenant-manager-observe") | .subjects[0].namespace + "/" + .subjects[0].name')" "control-plane/tenant-manager"
+expect "no write verb anywhere" "$(q 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[].verbs[]' | grep -vE '^(get|list|watch)$' || true)" ""
 expect "no Secret rendered by the chart" "$(q 'select(.kind == "Secret") | .metadata.name')" ""
 
 if [ "$fails" -ne 0 ]; then

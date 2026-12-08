@@ -1,0 +1,245 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+using TenantManager.Tests.Support;
+
+namespace TenantManager.Tests.GitOps;
+
+/// <summary>The tenants repository as the reconciler reads it: files of the head, and whether the service signed it.</summary>
+public sealed class GitTenantRepositoryTests : IClassFixture<SigningKeyFixture>, IDisposable
+{
+    private readonly SigningKeyFixture _keys;
+    private readonly GitTestRepo _repo;
+
+    public GitTenantRepositoryTests(SigningKeyFixture keys)
+    {
+        _keys = keys;
+        _repo = new GitTestRepo(keys);
+    }
+
+    public void Dispose() => _repo.Dispose();
+
+    private GitTenantRepository Reader() => new(_repo.Options());
+
+    [Fact]
+    public async Task ReadHead_EmptyRemote_HasNoHeadAndNoFiles()
+    {
+        var head = await Reader().ReadHeadAsync(CancellationToken.None);
+
+        Assert.Null(head.Sha);
+        Assert.Empty(head.Files);
+    }
+
+    [Fact]
+    public async Task ReadHead_ListsEveryFileWithItsContent_SignedByTheService()
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", "id: \"acme\"\n", _keys.Fingerprint);
+        _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", _keys.Fingerprint);
+
+        var head = await Reader().ReadHeadAsync(CancellationToken.None);
+
+        Assert.Equal(_repo.Log()[^1][..40], head.Sha);
+        Assert.True(head.SignedByService);
+        Assert.Equal(["tenants/acme.yaml", "tenants/globex.yaml"], head.Files.Keys.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal("id: \"acme\"\n", head.Files["tenants/acme.yaml"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadHead_HeadNotSignedByTheService_IsReadButNotVerified(bool signedByOtherKey)
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", "id: \"acme\"\n", _keys.Fingerprint);
+        _repo.PushFromOtherClone("tenants/intruder.yaml", "id: \"intruder\"\n", signedByOtherKey ? _keys.OtherFingerprint : null);
+
+        var head = await Reader().ReadHeadAsync(CancellationToken.None);
+
+        Assert.False(head.SignedByService);
+        Assert.Contains("tenants/intruder.yaml", head.Files.Keys);
+    }
+
+    [Fact]
+    public async Task ReadHead_SecondRead_SeesTheNewHead()
+    {
+        var reader = Reader();
+        _repo.PushFromOtherClone("tenants/acme.yaml", "a\n", _keys.Fingerprint);
+        await reader.ReadHeadAsync(CancellationToken.None);
+        _repo.PushFromOtherClone("tenants/acme.yaml", "b\n", _keys.Fingerprint);
+
+        var head = await reader.ReadHeadAsync(CancellationToken.None);
+
+        Assert.Equal("b\n", head.Files["tenants/acme.yaml"]);
+    }
+}
+
+/// <summary>
+/// The reconciler of design D3: registry against repository, repair in one direction and
+/// only by adding. A live tenant whose file is missing or differs gets it back, once the
+/// difference is seen in two rounds in a row; a file without a live row is reported and
+/// never removed; nothing is written on a head the service did not sign.
+/// </summary>
+public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, IDisposable
+{
+    private readonly SigningKeyFixture _keys;
+    private readonly GitTestRepo _repo;
+    private readonly InMemoryTenantRegistry _registry = new();
+    private readonly ReconciliationStatus _status = new();
+    private readonly PlacementOptions _placement = new() { StandardCluster = "cad", PremiumCluster = "cad" };
+    private readonly GitCliWriter _writer;
+    private readonly TenantReconciler _reconciler;
+
+    public TenantReconcilerTests(SigningKeyFixture keys)
+    {
+        _keys = keys;
+        _repo = new GitTestRepo(keys);
+        _writer = new GitCliWriter(_repo.Options(), new FakePurgeLookup());
+        _reconciler = new TenantReconciler(_registry, _registry, new GitTenantRepository(_repo.Options()), _writer, _placement,
+            new ReconcilerOptions { Confirmations = 2 }, _status, NullLogger<TenantReconciler>.Instance);
+    }
+
+    public void Dispose() => _repo.Dispose();
+
+    private Tenant Seed(string id, string state, string tier = Tiers.Standard, int generation = 1)
+    {
+        var t = new Tenant(id, id, tier, state, generation, DateTimeOffset.UtcNow);
+        _registry.Seed(t);
+        return t;
+    }
+
+    private Task Write(Tenant t) => _writer.WriteTenantAsync(OutboxProcessor.SpecOf(t, _placement), CancellationToken.None);
+
+    /// <summary>A commit outside the service, signed with its key (the A8 fault): removes a file.</summary>
+    private void RemoveOutsideTheService(string path)
+    {
+        var dir = Path.Combine(_repo.Root, "fault");
+        _repo.Git(_repo.Root, "clone", "--quiet", _repo.Remote, dir);
+        _repo.Git(dir, "rm", "--quiet", path);
+        _repo.Git(dir, "-c", "user.name=F", "-c", "user.email=f@cad.local", "commit", "--quiet", $"-S{_keys.Fingerprint}", "-m", "fault");
+        _repo.Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    }
+
+    private string Round() => _reconciler.ReconcileOnceAsync(CancellationToken.None).GetAwaiter().GetResult().Head ?? "";
+
+    [Fact]
+    public async Task MissingFileOfAReadyTenant_IsRestoredOnTheSecondRound_AndTheTenantIsProvisioningAgain()
+    {
+        var acme = Seed("acme", TenantStates.Ready);
+        await Write(acme);
+        await Write(Seed("initech", TenantStates.Ready));
+        RemoveOutsideTheService("tenants/acme.yaml");
+
+        var first = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+        Assert.Equal(["acme"], first.Differing);
+        Assert.Empty(first.Restored);
+        Assert.Null(_repo.FileAtHead("tenants/acme.yaml"));
+
+        var second = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        var restored = Assert.Single(second.Restored);
+        Assert.Equal("acme", restored.TenantId);
+        Assert.Equal(GitCliWriter.Render(OutboxProcessor.SpecOf(acme, _placement)), _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.EndsWith("tenant(acme): restore", _repo.Log()[^1]);
+        Assert.Equal(TenantStates.Provisioning, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
+        var evt = Assert.Single(_registry.Events, e => e.Kind == EventKinds.Restored);
+        Assert.Equal(restored.Commit, evt.CommitSha);
+        Assert.Same(second, _status.Last);
+    }
+
+    [Fact]
+    public async Task DifferingFile_IsRestored_AfterTwoRounds()
+    {
+        var acme = Seed("acme", TenantStates.Ready);
+        await Write(acme);
+        _repo.PushFromOtherClone("tenants/acme.yaml", GitCliWriter.Render(OutboxProcessor.SpecOf(acme, _placement)).Replace("active", "purge"), _keys.Fingerprint);
+
+        Round();
+        Round();
+
+        Assert.Contains("lifecycle: \"active\"", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
+    [Fact]
+    public async Task FileWithoutALiveRow_IsReported_AndNeverRemoved()
+    {
+        await Write(Seed("acme", TenantStates.Ready));
+        var gone = Seed("umbrella", TenantStates.Ready);
+        await Write(gone);
+        _registry.Seed(gone with { State = TenantStates.Deleted });
+        _repo.PushFromOtherClone("tenants/intruder.yaml", "id: \"intruder\"\n", _keys.Fingerprint);
+        var commits = _repo.Log().Length;
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Equal(["tenants/intruder.yaml", "tenants/umbrella.yaml"], report.OrphanFiles);
+        Assert.NotNull(_repo.FileAtHead("tenants/intruder.yaml"));
+        Assert.NotNull(_repo.FileAtHead("tenants/umbrella.yaml"));
+        Assert.Equal(commits, _repo.Log().Length);
+    }
+
+    [Fact]
+    public async Task UnsignedHead_NothingIsWritten_TheHeadIsReported()
+    {
+        var acme = Seed("acme", TenantStates.Ready);
+        await Write(acme);
+        await Write(Seed("initech", TenantStates.Ready));
+        _repo.PushFromOtherClone("tenants/intruder.yaml", "id: \"intruder\"\n", signingKey: null);
+        _repo.PushFromOtherClone("tenants/initech.yaml", "lifecycle: \"purge\"\n", signingKey: null);
+        var head = _repo.Log()[^1][..40];
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.False(report.HeadSignedByService);
+        Assert.Equal(head, report.Head);
+        Assert.Equal(["initech"], report.Differing);
+        Assert.Equal(["tenants/intruder.yaml"], report.OrphanFiles);
+        Assert.Empty(report.Restored);
+        Assert.Contains("not signed", report.Blocked);
+        Assert.Equal(head, _repo.Log()[^1][..40]);
+        Assert.Equal(TenantStates.Ready, (await _registry.GetAsync("initech", CancellationToken.None))!.State);
+    }
+
+    [Fact]
+    public async Task TenantWithAPendingOutboxEntry_IsLeftToTheWorker()
+    {
+        var acme = Seed("acme", TenantStates.Ready);
+        await Write(acme);
+        await _registry.SuspendAsync("acme", new Api.Registry.Audit("olga", "r"), CancellationToken.None); // file still active
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Empty(report.Differing);
+        Assert.Contains("lifecycle: \"active\"", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
+    [Fact]
+    public async Task DeletingTenantWithoutItsFile_IsNotRestored()
+    {
+        await Write(Seed("anchor", TenantStates.Ready));
+        Seed("globex", TenantStates.Deleting, Tiers.Premium); // its file was removed after the verified purge
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Empty(report.Differing);
+        Assert.Null(_repo.FileAtHead("tenants/globex.yaml"));
+    }
+
+    [Fact]
+    public async Task SuspendedTenantMissingItsFile_IsRestored_StateKept()
+    {
+        var acme = Seed("acme", TenantStates.Suspended);
+        await Write(acme);
+        await Write(Seed("anchor", TenantStates.Ready));
+        RemoveOutsideTheService("tenants/acme.yaml");
+
+        Round();
+        Round();
+
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal(TenantStates.Suspended, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
+        Assert.Contains(_registry.Events, e => e.Kind == EventKinds.Restored);
+    }
+}

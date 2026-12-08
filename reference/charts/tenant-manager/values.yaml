@@ -31,6 +31,23 @@ placement:
 argocd:
   namespace: argocd
 
+# The observer (design D7, D9, D10): reads Applications, the provisioning Jobs, namespaces
+# and PersistentVolumes, and moves tenants to ready, failed or deleted.
+observer:
+  enabled: true
+  provisioningNamespace: provisioning
+  # The failed deadline: 30 minutes (CP-D18); for a premium tenant a setting of the proof (Q22).
+  failedAfterMinutes: 30
+  pollSeconds: 10
+
+# The reconciler (design D3): registry against repository, repairs by adding only. The
+# design proposes 30 s. The proof waits longer so that, in A8, Argo CD has deleted the
+# Applications of the removed files before the files come back (measured on 2026-12-07:
+# deletion started 40 s after the push and removed one sync wave about every 5 s).
+reconciler:
+  periodSeconds: 150
+  confirmations: 2
+
 resources:
   requests: {cpu: 50m, memory: 128Mi}
   limits: {cpu: 500m, memory: 256Mi}

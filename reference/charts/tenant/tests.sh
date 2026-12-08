@@ -10,14 +10,15 @@ TMP="${1:?usage: tests.sh <tmpdir>}"
 CASE="(none)"
 fails=0
 
-tenant_file() { # tenant_file <id> <tier> <lifecycle> [generation]
+tenant_file() { # tenant_file <id> <tier> <lifecycle> [generation] [move]
   printf 'id: "%s"\ngeneration: %s\ntier: "%s"\nclass: "customer"\ncluster: "cad"\nlifecycle: "%s"\n' \
     "$1" "${4:-1}" "$2" "$3"
+  if [ -n "${5:-}" ]; then printf 'move: "%s"\n' "$5"; fi
 }
 
-render() { # render <id> <tier> <lifecycle>  -> sets OUT to the rendered file
-  local f="${TMP}/t-$1-$2-$3.yaml"
-  tenant_file "$1" "$2" "$3" > "${f}.values"
+render() { # render <id> <tier> <lifecycle> [generation] [move]  -> sets OUT to the rendered file
+  local f="${TMP}/t-$1-$2-$3-${4:-1}-${5:-none}.yaml"
+  tenant_file "$1" "$2" "$3" "${4:-1}" "${5:-}" > "${f}.values"
   OUT="${f}"
   helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${HERE}/testdata/cluster.yaml" -f "${f}.values" \
     --set "expectedId=$1" > "$OUT"
@@ -36,6 +37,10 @@ expect() { # expect <description> <actual> <expected>
 
 MARKS='Prune=false,Delete=false'
 sel() { echo "select(.kind == \"$1\" and .metadata.name == \"$2\")"; }
+# The Jobs are found by component, not by name: the name carries a digest of the tenant
+# file's state (generation, tier, lifecycle, move).
+PJOB='select(.kind == "Job" and .metadata.labels["app.kubernetes.io/component"] == "provision")'
+FJOB='select(.kind == "Job" and .metadata.labels["app.kubernetes.io/component"] == "freeze")'
 
 # ---------------------------------------------------------------- standard
 CASE="standard"
@@ -67,7 +72,13 @@ expect "password Secret is basic-auth" "$(q "$(sel ExternalSecret tenant-acme-db
 wave() { q "$(sel "$1" "$2") | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]"; }
 expect "waves: secret, role, database" "$(wave ExternalSecret tenant-acme-db) $(wave DatabaseRole tenant-acme) $(wave Database tenant-acme)" "1 2 3"
 expect "no CloudNativePG Cluster for standard" "$(q 'select(.kind == "Cluster") | .metadata.name')" ""
-expect "provisioning Job is a Sync hook" "$(q 'select(.kind == "Job") | .metadata.annotations["argocd.argoproj.io/hook"]')" "Sync"
+# A plain resource of the Application, not a hook: Argo CD puts a finalizer on hooks that
+# nothing removes when the Application is deleted, which left a removed tenant's
+# Application stuck (seen on 2026-12-07). One Job per tenant-file state.
+expect "provisioning Job is not a hook" "$(q "${PJOB} | .metadata.annotations[\"argocd.argoproj.io/hook\"]")" "null"
+expect "provisioning Job in wave 4" "$(q "${PJOB} | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")" "4"
+NAME_ACTIVE="$(q "${PJOB} | .metadata.name")"
+expect "provisioning Job named after the state" "$(printf '%s' "$NAME_ACTIVE" | grep -cE '^provision-acme-[0-9a-f]{8}$')" "1"
 expect "provisioning Job runs in namespace provisioning" "$(q 'select(.kind == "Job") | .metadata.namespace')" "provisioning"
 expect "provisioning Job mode" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode provision"
 expect "provisioning Job reads the role Secret in data" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--credential-secret [a-z0-9/-]*')" "--credential-secret data/tenant-acme-db"
@@ -75,6 +86,18 @@ expect "provisioner may read that one Secret" "$(q "$(sel Role provision-tenant-
 expect "SecretStore uses the tenant's role" "$(q "$(sel SecretStore openbao) | .spec.provider.vault.auth.kubernetes.role")" "tenant-acme"
 expect "SecretStore service account" "$(q "$(sel SecretStore openbao) | .spec.provider.vault.auth.kubernetes.serviceAccountRef.name")" "tenant-secrets"
 expect "ExternalSecret reads the tenant's path" "$(q "$(sel ExternalSecret db-credentials) | .spec.dataFrom[0].extract.key")" "tenants/acme/db"
+
+job_label() { q "${PJOB} | .metadata.labels[\"tenant.cad/$2\"]"; }
+expect "Job labelled with the generation" "$(job_label acme generation)" "1"
+expect "Job labelled with the lifecycle" "$(job_label acme lifecycle)" "active"
+expect "Job labelled with the tier" "$(job_label acme tier)" "standard"
+expect "Job labelled with no move" "$(job_label acme move)" "none"
+expect "namespace labelled with the generation" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/generation\"]")" "1"
+render acme standard active 3
+expect "generation 3 on the Job and the namespace" "$(job_label acme generation) $(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/generation\"]")" "3 3"
+expect "another generation, another Job" "$( [ "$(q "${PJOB} | .metadata.name")" != "$NAME_ACTIVE" ] && echo differs)" "differs"
+render acme standard active
+expect "the same state, the same Job" "$(q "${PJOB} | .metadata.name")" "$NAME_ACTIVE"
 
 # ----------------------------------------------------------------- premium
 CASE="premium"
@@ -110,6 +133,53 @@ expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.arg
 expect "Cluster still declared until the file goes" "$(q "$(sel Cluster tenant-globex) | .metadata.name")" "tenant-globex"
 expect "Job deprovisions" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode deprovision"
 
+# ------------------------------------------------------- tier change, copy phase
+# standard -> premium, design D10 with the offline import (CP-D9): the source stays as it was
+# (protected), the writes on it are frozen by a hook, the tenant's own cluster is created by
+# importing the database, and the provisioning Job verifies the copy before it switches the
+# credential in OpenBao to the new cluster.
+CASE="move copy"
+render acme premium active 1 standard-to-premium
+expect "namespace now premium" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/tier\"]")" "premium"
+expect "quota memory (premium)" "$(q 'select(.kind == "ResourceQuota") | .spec.hard["requests.memory"]')" "1Gi"
+expect "source Database kept and protected" "$(q "$(sel Database tenant-acme) | .spec.ensure + \" \" + .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "present $MARKS"
+expect "source DatabaseRole kept, retain" "$(q "$(sel DatabaseRole tenant-acme) | (.spec.login|tostring) + \" \" + .spec.databaseRoleReclaimPolicy")" "true retain"
+expect "source password ExternalSecret protected" "$(q "$(sel ExternalSecret tenant-acme-db) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+expect "Cluster imports from the source" "$(q "$(sel Cluster tenant-acme) | .spec.bootstrap.initdb.import | .type + \" \" + (.databases | join(\",\")) + \" \" + .source.externalCluster")" "microservice tenant_acme source"
+expect "Cluster owner" "$(q "$(sel Cluster tenant-acme) | .spec.bootstrap.initdb.database + \"/\" + .spec.bootstrap.initdb.owner")" "tenant_acme/tenant_acme"
+expect "source connection" "$(q "$(sel Cluster tenant-acme) | .spec.externalClusters[0] | .name + \" \" + .connectionParameters.host + \" \" + .connectionParameters.user + \" \" + .connectionParameters.dbname + \" \" + .connectionParameters.sslmode")" "source shared-rw.data.svc.cluster.local. tenant_acme tenant_acme require"
+expect "source password from the tenant's delivered credential" "$(q "$(sel Cluster tenant-acme) | .spec.externalClusters[0].password | .name + \"/\" + .key")" "db-credentials/password"
+expect "Cluster protected" "$(q "$(sel Cluster tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+expect "freeze Job, not a hook" "$(q "${FJOB} | .metadata.namespace + \" \" + (.metadata.annotations[\"argocd.argoproj.io/hook\"] // \"none\")")" "provisioning none"
+expect "freeze Job named after the state" "$(q "${FJOB} | .metadata.name" | grep -cE '^freeze-acme-[0-9a-f]{8}$')" "1"
+expect "freeze Job mode and source" "$(q "${FJOB} | .spec.template.spec.containers[0].args | join(\" \")" | grep -o -- '--mode [a-z]* .*--credential-secret [a-z0-9/-]*' | awk '{print $2, $NF}')" "freeze data/tenant-acme-db"
+wave() { q "$(sel "$1" "$2") | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]"; }
+expect "waves: freeze, cluster, provisioning Job" "$(q "${FJOB} | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]") $(wave Cluster tenant-acme) $(q "${PJOB} | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")" "4 5 6"
+pjob() { q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")"; }
+expect "provisioning Job targets the new cluster" "$(pjob | grep -o -- '--credential-secret [a-z0-9/-]*')" "--credential-secret tenant-acme/tenant-acme-app"
+expect "provisioning Job verifies the copy from the source" "$(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*') $(pjob | grep -o -- '--source-db-host [a-z0-9.-]*')" "--move-phase copy --source-credential-secret data/tenant-acme-db --source-db-host shared-rw.data.svc.cluster.local."
+expect "provisioner reads the new credential" "$(q "$(sel Role provision-tenant-acme) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\"))")" "tenant-acme tenant-acme-app"
+expect "provisioner reads the source credential" "$(q "$(sel Role provision-tenant-acme-source) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\"))")" "data tenant-acme-db"
+expect "network policies (premium and the egress to the source)" "$(q 'select(.kind == "NetworkPolicy") | .metadata.name' | sort | tr '\n' ' ')" "allow-cnpg-apiserver-egress allow-cnpg-operator allow-dns-egress allow-provisioner allow-same-namespace allow-shared-database-egress default-deny "
+expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premium"
+
+# ----------------------------------------------------- tier change, retire phase
+CASE="move retire"
+render acme premium active 1 standard-to-premium-retire
+expect "no protection marks on the source objects" "$(q 'select(.metadata.namespace == "data" and .metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
+expect "source Database declared absent" "$(q "$(sel Database tenant-acme) | .spec.ensure")" "absent"
+expect "source DatabaseRole dropped with its object" "$(q "$(sel DatabaseRole tenant-acme) | .spec.databaseRoleReclaimPolicy")" "delete"
+expect "Cluster still protected" "$(q "$(sel Cluster tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+expect "no freeze Job" "$(q "${FJOB} | .metadata.name")" ""
+expect "provisioning Job verifies the source is gone" "$(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*')" "--move-phase retire --source-credential-secret data/tenant-acme-db"
+expect "no egress to the shared cluster" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .metadata.name")" ""
+expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premium-retire"
+
+CASE="move done"
+render acme premium active
+expect "no source objects once the move is over" "$(q 'select(.metadata.namespace == "data") | .kind + "/" + .metadata.name')" ""
+expect "provisioning Job without a source" "$(pjob | grep -c -- '--source-' || true)" "0"
+
 # --------------------------------------------------------------- suspended
 CASE="standard suspended"
 render initech standard suspended
@@ -137,6 +207,8 @@ refused "invalid id" "$(tenant_file 'Acme' standard active)" "Acme"
 refused "double hyphen" "$(tenant_file 'a--b' standard active)" "a--b"
 refused "unknown tier" "$(tenant_file acme gold active)" "acme"
 refused "unknown lifecycle" "$(tenant_file acme standard deleted)" "acme"
+refused "move from premium to standard (not built)" "$(tenant_file acme standard active 1 premium-to-standard)" "acme"
+refused "move on a standard tier" "$(tenant_file acme standard active 1 standard-to-premium)" "acme"
 refused "unknown field" "$(tenant_file acme standard active; echo 'project: "default"')" "acme"
 
 if [ "$fails" -ne 0 ]; then

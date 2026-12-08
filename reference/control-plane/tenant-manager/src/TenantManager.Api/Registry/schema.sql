@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS tenants (
     updated_at   timestamptz NOT NULL
 );
 
+-- The phase of a tier change (design D10): 'copy', then 'retire', then NULL while the
+-- state is still 'migrating'; NULL outside a tier change.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase IN ('copy', 'retire'));
+
 -- Append-only: who, what, when, request id, generation, commit SHA, outcome.
 CREATE TABLE IF NOT EXISTS tenant_events (
     id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -27,6 +31,10 @@ CREATE TABLE IF NOT EXISTS tenant_events (
     commit_sha text,
     outcome    text        NOT NULL
 );
+
+-- What the service observed, for its own events: the evidence of a deletion, the Job that
+-- verified a purge, the reason of a failure. Never tenant data, never a credential.
+ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
 

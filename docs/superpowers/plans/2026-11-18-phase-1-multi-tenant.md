@@ -244,6 +244,8 @@ Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC1, P
 
 Emendato il 2026-12-05 secondo il design di `control-plane`, revisione 4: PC9, PC12, PC17, PC18.
 
+Stato al 2026-12-08: il pezzo eseguibile è costruito prima di `topic-build` (osservatore, riconciliatore, purge dei volumi, cambio di tier, `check.sh` A0–A11 e `RESULTS.md`); `task ref:control-plane` è uscito 0 due volte da profilo pulito. Restano lo Step 1 (`topic-build`: capitolo, diagrammi, revisione, traduzione), con le quattro scoperte di `reference/control-plane/RESULTS.md` da riportare in design, ADR 0006 e capitolo (la sorgente `ref` non verificata da Argo CD, il generatore che verifica le firme, il finalizer dei Job hook, il periodo del riconciliatore), e gli Step 2–3.
+
 **Files:**
 - Create: `reference/control-plane/check.sh`, `reference/control-plane/RESULTS.md`
 - Modify: `Taskfile.yml` (`ref:control-plane`, in `e2e`)

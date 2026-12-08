@@ -175,32 +175,112 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     }
 
     /// <summary>The database is gone when the tenant's own role gets 3D000 (invalid_catalog_name) for it.</summary>
-    private async Task VerifyDatabaseAbsentAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, Report report, CancellationToken ct)
+    private Task VerifyDatabaseAbsentAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, Report report, CancellationToken ct) =>
+        VerifyAbsentAsync(connect, credential, t.DbName, databaseWait, report, ct);
+
+    public static async Task VerifyAbsentAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, Report report, CancellationToken ct)
     {
-        var end = DateTime.UtcNow + databaseWait;
+        var end = DateTime.UtcNow + wait;
         while (true)
         {
             try
             {
-                await using var c = await OpenAsync(connect, credential.Username, credential.Password, t.DbName, ct);
+                await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
             }
             catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
             {
-                report.Verified.Add($"database absent: {t.DbName} ({e.SqlState})");
+                report.Verified.Add($"database absent: {db} on {connect.Host} ({e.SqlState})");
                 return;
             }
             if (DateTime.UtcNow > end)
             {
-                throw new PostconditionException($"database {t.DbName} still exists");
+                throw new PostconditionException($"database {db} still exists on {connect.Host}");
             }
             await Task.Delay(TimeSpan.FromSeconds(2), ct);
         }
     }
 
-    /// <summary>Waits for the database and the role's password (CloudNativePG applies them asynchronously).</summary>
-    private async Task<NpgsqlConnection> WaitForDatabaseAsync(DbEndpoint connect, DbCredential credential, string db, CancellationToken ct)
+    /// <summary>True when new sessions of the current database start read-only (a setting of the database).</summary>
+    public const string FrozenSql = """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase
+          WHERE d.datname = current_database() AND s.setrole = 0
+            AND 'default_transaction_read_only=on' = ANY (s.setconfig))
+        """;
+
+    /// <summary>
+    /// The freeze of a tier change's source (design D10, copy phase), as the database's owner:
+    /// new sessions start read-only (<c>ALTER DATABASE ... SET default_transaction_read_only</c>,
+    /// built by the server with <c>format('%I')</c>), and the role's other sessions on the
+    /// database are ended, so that writers reconnect into read-only sessions. Reads, and the
+    /// import's <c>pg_dump</c>, go on. A client that sets the parameter off in its own session
+    /// could still write: it stops well-behaved writers, it is not a lock. Idempotent.
+    /// </summary>
+    public static async Task<Report> FreezeAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
     {
-        var end = DateTime.UtcNow + databaseWait;
+        var report = new Report();
+        await using (var c = await OpenWhenReadyAsync(connect, credential, db, wait, ct))
+        {
+            if (!await ScalarAsync<bool>(c, FrozenSql, ct))
+            {
+                var sql = await ScalarAsync<string>(c, "SELECT format('ALTER DATABASE %I SET default_transaction_read_only = on', current_database())", ct);
+                await ExecuteAsync(c, sql, ct);
+                report.Changes.Add($"database {db}: default_transaction_read_only = on for new sessions");
+            }
+            var ended = await ScalarAsync<long>(c, """
+                SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+                 WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()
+                """, ct);
+            if (ended > 0)
+            {
+                report.Changes.Add($"database {db}: ended {ended} other session(s) of {credential.Username}");
+            }
+        }
+        await using (var fresh = await OpenAsync(connect, credential.Username, credential.Password, db, ct))
+        {
+            Check(await ScalarAsync<string>(fresh, "SHOW default_transaction_read_only", ct) == "on", $"a new session on {db} is not read-only");
+        }
+        report.Verified.Add($"database {db}: a new session is read-only");
+        return report;
+    }
+
+    /// <summary>
+    /// The copy is complete (design D10, before the cutover): the source is frozen, and the
+    /// two databases have the same tables (outside the system schemas) with the same number
+    /// of rows each. Table names come from the catalog, quoted by the server.
+    /// </summary>
+    public static async Task<Report> VerifyCopyAsync(DbEndpoint sourceConnect, DbCredential source, string sourceDb,
+        DbEndpoint destinationConnect, DbCredential destination, string destinationDb, CancellationToken ct, TimeSpan? wait = null)
+    {
+        var report = new Report();
+        await using var dst = await OpenWhenReadyAsync(destinationConnect, destination, destinationDb, wait ?? TimeSpan.Zero, ct);
+        await using var src = await OpenAsync(sourceConnect, source.Username, source.Password, sourceDb, ct);
+        Check(await ScalarAsync<string>(src, "SHOW default_transaction_read_only", ct) == "on",
+            $"source {sourceDb} is not frozen: new sessions are not read-only");
+
+        const string TablesSql = """
+            SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
+             WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1
+            """;
+        var tables = await ListAsync(src, TablesSql, ct);
+        var copied = await ListAsync(dst, TablesSql, ct);
+        var missing = tables.Except(copied, StringComparer.Ordinal).ToList();
+        Check(missing.Count == 0, $"tables missing on the destination: {string.Join(", ", missing)}");
+        long rows = 0;
+        foreach (var table in tables)
+        {
+            var a = await ScalarAsync<long>(src, $"SELECT count(*) FROM {table}", ct);
+            var b = await ScalarAsync<long>(dst, $"SELECT count(*) FROM {table}", ct);
+            Check(a == b, $"table {table}: {a} rows on the source, {b} on the destination");
+            rows += a;
+        }
+        report.Verified.Add($"copy: {tables.Count} tables, {rows} rows, equal on {sourceDb}@{sourceConnect.Host} and {destinationDb}@{destinationConnect.Host}; source frozen");
+        return report;
+    }
+
+    private static async Task<NpgsqlConnection> OpenWhenReadyAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
+    {
+        var end = DateTime.UtcNow + wait;
         while (true)
         {
             try
@@ -213,6 +293,22 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             }
         }
     }
+
+    private static async Task<List<string>> ListAsync(NpgsqlConnection c, string sql, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(sql, c);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var list = new List<string>();
+        while (await reader.ReadAsync(ct))
+        {
+            list.Add(reader.GetString(0));
+        }
+        return list;
+    }
+
+    /// <summary>Waits for the database and the role's password (CloudNativePG applies them asynchronously).</summary>
+    private Task<NpgsqlConnection> WaitForDatabaseAsync(DbEndpoint connect, DbCredential credential, string db, CancellationToken ct) =>
+        OpenWhenReadyAsync(connect, credential, db, databaseWait, ct);
 
     /// <summary>
     /// What CloudNativePG has not applied yet: the database (3D000), the role or its password

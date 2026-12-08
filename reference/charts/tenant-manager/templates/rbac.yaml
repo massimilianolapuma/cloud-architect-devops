@@ -27,3 +27,66 @@ subjects:
   - kind: ServiceAccount
     name: tenant-manager
     namespace: {{ .Release.Namespace }}
+---
+# The observer learns that a tenant's provisioning Job succeeded for its current tenant
+# file by reading the Jobs of the tenant (found by label; their labels name the state, and
+# their completion is the Job's verdict): the Job holds no registry credential and reports
+# nothing itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tenant-manager-read-jobs
+  namespace: {{ .Values.observer.provisioningNamespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-manager-read-jobs
+  namespace: {{ .Values.observer.provisioningNamespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tenant-manager-read-jobs
+subjects:
+  - kind: ServiceAccount
+    name: tenant-manager
+    namespace: {{ .Release.Namespace }}
+---
+# Before a tenant is recorded deleted, the observer checks that its namespace is gone and
+# that no PersistentVolume claimed there is left (design D9, CP-D17). Read-only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenant-manager-observe
+  labels:
+    app.kubernetes.io/name: tenant-manager
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenant-manager-observe
+  labels:
+    app.kubernetes.io/name: tenant-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenant-manager-observe
+subjects:
+  - kind: ServiceAccount
+    name: tenant-manager
+    namespace: {{ .Release.Namespace }}
