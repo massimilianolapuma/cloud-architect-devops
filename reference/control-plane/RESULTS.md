@@ -1,6 +1,6 @@
 # Results: tenant control plane, end to end (plan Task 11)
 
-Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task. Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
+Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
 ## Environment
 
@@ -67,6 +67,50 @@ Started 2026-12-08T00:35:59Z, finished 2026-12-08T01:06:01Z, 1802 s.
 All 13 control-plane assertions passed.
 ```
 
+### Run 6 (2026-12-08, after the fix of the A9 log note)
+
+Run from a deleted profile: `task testbed:down` (exit 0), then `task ref:control-plane`, under `caffeinate -i`. `task machine:status` printed `project machine "cad" is active`; kube context `minikube` before and after. `up.sh`: `bootstrap done in 273 s`. `check.sh` started 2026-12-08T17:52:22Z, finished 18:24:53Z (1951 s); exit of the task 0. The only change since run 5 is the A9 log note (see "Open"): it now prints `not signed by the service key (signature status N); nothing written` and no trailing `none`.
+
+Raw tail of run 6:
+
+```
+PASS A9: after 450 s no tenant-intruder and tenant_initech intact; nothing written on the unsigned head; intruder.yaml reported, not removed; the service wrote again once the commit was gone (control: A2 and A6 applied signed commits)
+
+==> clean up this script's pods; the tenants stay
+  memory at the end:
+    node requests/limits: cpu                1850m (30%)   9950m (165%)
+    node requests/limits: memory             2522Mi (15%)  4426Mi (27%)
+    node container cad: 2.633GB / 6.442GB
+    machine:                total        used        free      shared  buff/cache   available
+    machine: Mem:           15941        3506         523         154       12315       12434
+
+Measured:
+  202 to ready, acme (standard): 200 s
+  202 to ready, globex (premium): 210 s
+  202 to ready, initech (standard): 200 s
+  202 to ready, umbrella (standard): 225 s
+  A6 tier change, data move inside one Kubernetes cluster: downtime 164888 ms (first refused write to first accepted write on the destination); data size 26 MB (27776691 bytes; 200000 bulk rows + 361 writer rows); PUT to ready 230 s
+  202 to ready, globex generation 2 (premium): 47 s
+  202 to ready, umbrella generation 2 (standard): 46 s
+  A8 push to both files restored: 207 s (reconciler period 150 s)
+  A8 restore to both ready: 21 s
+
+Started 2026-12-08T17:52:22Z, finished 2026-12-08T18:24:53Z, 1951 s.
+All 13 control-plane assertions passed.
+```
+
+What run 6 showed per assertion, where it differs from runs 4 and 5 or adds a figure:
+
+- Preflight: the same figures (6144 MiB; 1754 MiB; 96, 352, 448 MiB; 352 MiB; peak 3194 MiB).
+- A0, A1, A3, A4, A5, A11: the same codes and messages as runs 4 and 5 (`401`, `403`, `403`; four `202`; `sqlstate 42501` twice; curl exit 0, exit 28; five `400`; `SecretSyncedError: could not get secret data from provider`).
+- A2: four onboarding commits, all signed with the run's key (fingerprint `EA2DF3FD…02849CC`, long id `109E7D1DA02849CC`), before and after the duplicate.
+- A6: writer 361 accepted on the source, 412 refused (`25006` x385, `57P01` x1, `connect` x26), 479 accepted on the destination; downtime 164 888 ms; four signed commits of `acme` (`onboard`, three `change tier to premium`). The downtime is about 70 s longer than in runs 4 and 5, with 26 `connect` refusals against 3 and 1; the parts of the downtime were not timed separately, so the run does not show which step took longer.
+- A7: namespace gone 123 s after the approval; one `Released` PV of `tenant-data-retain` and `/tmp/hostpath-provisioner/tenant-globex/tenant-globex-1` deleted and verified absent; `deleted` 138 s after the approval; evidence record with `requestedBy` `offboarder-1`, `approvedBy` `offboarder-2`, purge Job `provision-globex-b778606d`; generation 2 `ready` in 47 s.
+- A7b: `deleted` 113 s after the approval; generation 2 `ready` in 46 s.
+- A8: commit `4adb429d4422` signed with the service key; both Applications gone 58 s after the push; nothing else left in either namespace (recorded); restore 207 s after the push; both `ready` 21 s later.
+- A9: unsigned commit `7a6a48f2b137`; wait 450 s (twice 225 s). At +122 s the ApplicationSet and `tenant-initech`, `tenant-acme` reported the same `GIT/GPG: … Failed verifying revision … unsigned` errors as runs 4 and 5; `tenant-intruder` absent. Reconciler report `headSignedByService: false`, `orphanFiles: ["tenants/intruder.yaml"]`, `differing: ["initech"]`, `restored: []`. The service's next commit `tenant(umbrella): suspend`, signed.
+- At the end the four tenants' Applications were `Synced` and `Healthy`; the script's four probe Pods were gone about 30 s after the run (their grace period).
+
 ## Per assertion (what each run showed)
 
 | Id | Run 4 | Run 5 |
@@ -93,14 +137,14 @@ Recorded in A9 and not asserted (the design: whether other tenants keep synchron
 
 ## Times from `202` to `ready`
 
-| Tenant | Tier | Run 4 | Run 5 |
-|---|---|---|---|
-| acme | standard | 166 s | 198 s |
-| globex | premium | 177 s | 177 s |
-| initech | standard | 197 s | 167 s |
-| umbrella | standard | 197 s | 198 s |
-| globex, generation 2 (A7) | premium | 62 s | 51 s |
-| umbrella, generation 2 (A7b) | standard | 51 s | 41 s |
+| Tenant | Tier | Run 4 | Run 5 | Run 6 |
+|---|---|---|---|---|
+| acme | standard | 166 s | 198 s | 200 s |
+| globex | premium | 177 s | 177 s | 210 s |
+| initech | standard | 197 s | 167 s | 200 s |
+| umbrella | standard | 197 s | 198 s | 225 s |
+| globex, generation 2 (A7) | premium | 62 s | 51 s | 47 s |
+| umbrella, generation 2 (A7b) | standard | 51 s | 41 s | 46 s |
 
 The first four include the ApplicationSet's first pass over a repository that was empty until the first commit. No time limit other than the 30-minute `failed` deadline was asserted.
 
@@ -108,15 +152,15 @@ The first four include the ApplicationSet's first pass over a repository that wa
 
 `PUT /tenants/acme/tier` to `premium`, with a writer in `tenant-acme` inserting one row every 200 ms with the credential read again from the mounted `db-credentials` at each attempt.
 
-| | Run 4 | Run 5 |
-|---|---|---|
-| Downtime: first refused write on the source to first accepted write on the destination | 92 418 ms | 87 838 ms |
-| Data size of `tenant_acme` on the source (`pg_database_size`) | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 316 writer rows | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 298 writer rows |
-| Writer attempts | 316 accepted on the source, 400 refused (`25006` x396, `57P01` x1, `connect` x3), 765 accepted on the destination | 298 accepted on the source, 406 refused (`25006` x404, `57P01` x1, `connect` x1), 805 accepted on the destination |
-| `PUT` to `ready` | 215 s | 215 s |
-| Commits of `acme` | `onboard`, then three `change tier to premium` (copy, retire, the source objects pruned), all signed | the same four commits, all signed |
+| | Run 4 | Run 5 | Run 6 |
+|---|---|---|---|
+| Downtime: first refused write on the source to first accepted write on the destination | 92 418 ms | 87 838 ms | 164 888 ms |
+| Data size of `tenant_acme` on the source (`pg_database_size`) | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 316 writer rows | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 298 writer rows | 26 MB (27 776 691 bytes): 200 000 `bulk` rows plus 361 writer rows |
+| Writer attempts | 316 accepted on the source, 400 refused (`25006` x396, `57P01` x1, `connect` x3), 765 accepted on the destination | 298 accepted on the source, 406 refused (`25006` x404, `57P01` x1, `connect` x1), 805 accepted on the destination | 361 accepted on the source, 412 refused (`25006` x385, `57P01` x1, `connect` x26), 479 accepted on the destination |
+| `PUT` to `ready` | 215 s | 215 s | 230 s |
+| Commits of `acme` | `onboard`, then three `change tier to premium` (copy, retire, the source objects pruned), all signed | the same four commits, all signed | the same four commits, all signed |
 
-After the move, in both runs: every row the writer wrote on the source is on the destination; the 200 000 `bulk` rows too; `db-credentials` names `tenant-acme-rw.tenant-acme.svc.cluster.local.` and reaches a server whose `cluster_name` is `tenant-acme`; `tenant_acme` and role `tenant_acme` are gone from the shared cluster, and so are acme's Database and DatabaseRole objects.
+After the move, in runs 4 to 6 (asserted by `check.sh`): every row the writer wrote on the source is on the destination; the 200 000 `bulk` rows too; `db-credentials` names `tenant-acme-rw.tenant-acme.svc.cluster.local.` and reaches a server whose `cluster_name` is `tenant-acme`; `tenant_acme` and role `tenant_acme` are gone from the shared cluster, and so are acme's Database and DatabaseRole objects.
 
 **Workloads, routing and cluster registration did not move.** Locally a premium tenant is a namespace with its own CloudNativePG cluster on the same Kubernetes cluster: only the database moved, inside one cluster. This is not the downtime of a migration between clusters, which ADR 0004 records as not measured and which stays not exercised.
 
@@ -138,8 +182,12 @@ Node: `kubectl describe node`, requests and limits of the running pods. Node con
 | Run 5, after A2 | 2010Mi / 3530Mi | 2.589GB / 6.442GB | 3527 / 12413 |
 | Run 5, after A6 | 2330Mi / 3946Mi | 2.68GB / 6.442GB | 3586 / 12355 |
 | Run 5, at the end | 2522Mi / 4426Mi | 2.637GB / 6.442GB | 3500 / 12441 |
+| Run 6, after the bootstrap | 1754Mi / 3274Mi | 2.065GB / 6.442GB | 3148 / 12792 |
+| Run 6, after A2 | 2010Mi / 3530Mi | 2.461GB / 6.442GB | 3425 / 12515 |
+| Run 6, after A6 | 2330Mi / 3946Mi | 2.571GB / 6.442GB | 3497 / 12443 |
+| Run 6, at the end | 2522Mi / 4426Mi | 2.633GB / 6.442GB | 3506 / 12434 |
 
-No Pod was left `Pending` for memory and no container was `OOMKilled` in either run (the guard runs in every wait loop and would have stopped the run). The node's 6 GiB was enough: CP-D21 did not apply, and `reference/isolation/up.sh`, `reference/testbed/smoke.sh` and the bootstrap were not changed for size.
+No Pod was left `Pending` for memory and no container was `OOMKilled` in any of runs 4 to 6 (the guard runs in every wait loop and would have stopped the run). The node's 6 GiB was enough: CP-D21 did not apply, and `reference/isolation/up.sh`, `reference/testbed/smoke.sh` and the bootstrap were not changed for size.
 
 The node reports the machine's memory as allocatable (`16324240Ki`), so the preflight compares the planned requests with the node container's limit, read with `podman inspect`.
 
@@ -156,7 +204,7 @@ The code was built test-first: each batch of tests failed before the code that m
 - `task services:test:db`: `Total tests: 15`, `Passed: 15`.
 - `task ref:gitops-bootstrap` on the cluster left by run 5 (Task 10's proof, with this task's changes to the charts, the ApplicationSet and Argo CD's settings): `All 13 bootstrap assertions passed.`, Job tests `Passed: 5`, exit 0.
 - `task verify`: exit 0 (`services:test` 134 and 27 passed, `charts:check OK`, `content lint OK`, site built in both languages).
-- Left running: profile `cad` with the four tenants of run 5, all `Synced` and `Healthy`; no Pod of `check.sh` left; kube context `minikube`.
+- Left running: profile `cad` with the four tenants of run 6, all `Synced` and `Healthy`; no Pod of `check.sh` left; kube context `minikube`.
 
 ## Not exercised live
 
@@ -181,4 +229,5 @@ From the design ("Planned runnable piece"), and what this proof leaves out:
 
 ## Open
 
-- A9's note line on tenant-manager's log prints the matched text and then `none`: `grep -m1` closes the pipe early and `pipefail` then trips the `|| echo none`. Cosmetic, not an assertion; not changed after the recorded runs.
+- Fixed before run 6: A9's note line on tenant-manager's log printed the matched text and then `none` in runs 4 and 5 (`grep -m1` closed the pipe early, `kubectl logs` ended on SIGPIPE and `pipefail` tripped the `|| echo none`). The `kubectl logs` call is now grouped with `|| true`; reproduced and checked on a local pipeline before the change, and run 6 printed the matched text only. Cosmetic, not an assertion.
+- The A6 downtime varies between runs: 92.4 s, 87.8 s and 164.9 s in runs 4, 5 and 6 for the same 26 MB. Its parts are not timed separately.

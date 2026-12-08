@@ -250,11 +250,11 @@ Stato al 2026-12-08: il pezzo eseguibile è costruito prima di `topic-build` (os
 - Create: `reference/control-plane/check.sh`, `reference/control-plane/RESULTS.md`
 - Modify: `Taskfile.yml` (`ref:control-plane`, in `e2e`)
 
-- [ ] **Step 1: `topic-build`** del tema; `impl-builder` trova il pezzo già costruito e aggiunge solo `check.sh`, il task e `RESULTS.md`. Asserzioni di `check.sh`: A0–A9, A7b e A11 del design (`.work/control-plane/design.md`, sezione "Planned runnable piece"); il design prevale su questo piano dove differiscono. Tenant della prova: `acme` (`standard`, poi `premium`), `globex` (`premium`), `initech` (`standard`, resta tale), `umbrella` (`standard`, eliminato in A7b).
+- [x] **Step 1: `topic-build`** del tema; `impl-builder` trova il pezzo già costruito e aggiunge solo `check.sh`, il task e `RESULTS.md`. Asserzioni di `check.sh`: A0–A9, A7b e A11 del design (`.work/control-plane/design.md`, sezione "Planned runnable piece"); il design prevale su questo piano dove differiscono. Tenant della prova: `acme` (`standard`, poi `premium`), `globex` (`premium`), `initech` (`standard`, resta tale), `umbrella` (`standard`, eliminato in A7b).
   - `RESULTS.md` registra il fermo di A6 sotto il titolo "tier change, data move inside one Kubernetes cluster", con una riga che dice che workload, instradamento e registrazione del cluster non si sono spostati; non è il fermo di una migrazione fra cluster. SQL Server e MongoDB: "not measured".
   - Il limite di 5 minuti del piano originale è tolto (PC9): l'unico limite di tempo asserito è la scadenza di `failed`, 30 minuti; ogni altra durata è misurata e scritta in `RESULTS.md`. Nessuna prova di scala: la scala è "not exercised" fino alla fase cloud.
   - `check.sh` inizia con un preflight che confronta la somma delle richieste di memoria stampata da `charts:check` (Task 10) con la memoria allocabile del nodo e si ferma come errore di setup se non basta; un Pod `Pending` per memoria insufficiente o un container `OOMKilled` ferma la prova come errore di setup, mai come asserzione saltata o superata. `RESULTS.md` registra la memoria del nodo e della macchina dopo il bootstrap, dopo A2 e dopo A6.
-- [ ] **Step 2:** `task ref:control-plane` → exit 0. **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add control-plane chapter and update ADR 0006` (l'ADR è già nel repository, `47bb6d8`).
+- [x] **Step 2:** `task ref:control-plane` → exit 0. **Step 3:** Step 2–3 del Task 4. Commit — `docs(multi-tenant): add control-plane chapter and update ADR 0006` (l'ADR è già nel repository, `47bb6d8`).
 
 ### Task 12: Costruire `operator-access` con la prova di accesso, e `tenant-releases` con la prova di rilascio per anelli
 

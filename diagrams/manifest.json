@@ -3,10 +3,14 @@
   "00-foundations/governance-exception-lifecycle.drawio": "8899e12de23a354aefaa7e3226030f02bd5576d26dcce9532f79683109bc8350",
   "00-foundations/repo-map.drawio": "ec60a88546662b5d1c90e0782dd439c5cbba52201d22aef3dc083934be7a4db2",
   "01-multi-tenant/capability-map.drawio": "8ad9548a66f7adb62f9c1abc983c13041cf3f550ab5d93fcba645a2186034874",
+  "01-multi-tenant/control-plane-overview.drawio": "b31f50abaf6e03dad9f064372d46492b1f319776aca4dcfb7f8d8021e1c15ab2",
   "01-multi-tenant/isolation-ladder.drawio": "1e97b68faa656e865073ca24ec8f5d98bb79ef152b855341156224f935a12ad8",
   "01-multi-tenant/namespace-guardrails.drawio": "946611b77d325ede56e40e780a42fe45b754fd614d0286203ae365b91fb49884",
   "01-multi-tenant/provider-overlay.drawio": "ecd3042db4c9132e6e7a4d9b38a050ce665ab1e8a1c6e4e3bf927168e9c99239",
   "01-multi-tenant/tenancy-tiers.drawio": "e9de10ee0fd490e13d2083203412f4658d53ac4eb5b289e348fdd7aa45242ff4",
   "01-multi-tenant/tenant-context-path.drawio": "bc7cb6574de6ef7e72f464e6c2eb93fec0269e37959f7abb99c44499c8a26a81",
-  "01-multi-tenant/tenant-data-placement.drawio": "3b0d21856123d4b99cdb900179029a1523e004dc525512bbb3f478b4e6d81c8d"
+  "01-multi-tenant/tenant-data-placement.drawio": "3b0d21856123d4b99cdb900179029a1523e004dc525512bbb3f478b4e6d81c8d",
+  "01-multi-tenant/tenant-deletion-timeline.drawio": "8d1c49e08b813c15a6e653ab42a0466664fbc89f49356d195bfbd5bccc4ad60c",
+  "01-multi-tenant/tenant-lifecycle-states.drawio": "8b52916c3d01d0b2825be0eb9da2c0ea6bcb03a475940b2523c752ac62144d72",
+  "01-multi-tenant/tenant-onboarding-sequence.drawio": "7ab2806ab2626dbbd19beb5748653d18a9444cf414661f2398af66b832959243"
 }

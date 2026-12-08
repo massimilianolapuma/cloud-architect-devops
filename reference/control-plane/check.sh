@@ -726,7 +726,8 @@ expect_eq "$(printf '%s' "$BODY" | jq -r '.head')" "$HU" "reconciler: the head i
 expect_eq "$(printf '%s' "$BODY" | jq -r '.orphanFiles | join(",")')" "tenants/intruder.yaml" "reconciler: files without a registry row"
 expect_eq "$(printf '%s' "$BODY" | jq -r '.restored | length')" 0 "reconciler: files written while the head is unsigned"
 expect_eq "$(git ls-remote "$GIT_URL" >/dev/null; fresh_clone; [ -f "${WORK}/tenants/tenants/intruder.yaml" ] && echo kept)" kept "tenants/intruder.yaml in the repository"
-note "tenant-manager log on the unsigned head: $(kc -n control-plane logs deploy/tenant-manager --since=$(( $(date +%s) - T9 + 5 ))s | grep -m1 -o 'not signed by the service key[^"]*' || echo none)"
+# grep -m1 closes the pipe early; the group keeps kubectl's SIGPIPE from tripping pipefail.
+note "tenant-manager log on the unsigned head: $( { kc -n control-plane logs deploy/tenant-manager --since=$(( $(date +%s) - T9 + 5 ))s || true; } | grep -m1 -o 'not signed by the service key[^"]*' || echo none)"
 step "A9 end: the unsigned commit is removed from the branch; the service writes again"
 g_push -C "${WORK}/tenants" push --quiet --force-with-lease="main:${HU}" origin "${H0}:refs/heads/main"
 expect_eq "$(head_sha)" "$H0" "head after removing the unsigned commit"

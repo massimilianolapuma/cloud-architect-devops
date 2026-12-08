@@ -42,6 +42,12 @@
 /website/docs/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
 
+# Chapter 01-multi-tenant/control-plane: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/control-plane.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/control-plane.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/control-plane/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/control-plane/ @massilp
+
 # Chapter 01-multi-tenant/tenancy-models: the chapter and its folder of exception records.
 /website/docs/01-multi-tenant/tenancy-models.mdx @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenancy-models.mdx @massilp
