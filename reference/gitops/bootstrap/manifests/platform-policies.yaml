@@ -81,3 +81,11 @@ kind: ServiceAccount
 metadata:
   name: provisioner
   namespace: provisioning
+---
+# The administrative identity of reference/operator-access in OpenBao (role
+# operator-access-admin, policy oa-admin; OA-D26). No RoleBinding in Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: operator-access-admin
+  namespace: operator-access

@@ -75,6 +75,7 @@ pass "images match versions.sh"
 
 step "B4 OpenBao is initialised, unsealed, not in dev mode, storage pebbledb"
 pf_start openbao svc/openbao 8200
+BAO_PF_PORT="$PF_PORT" # B14 uses it again after other port-forwards
 status="$(curl -fsS "http://127.0.0.1:${PF_PORT}/v1/sys/seal-status")"
 expect_eq "$(printf '%s' "$status" | jq -r .initialized)" "true" "OpenBao initialized"
 expect_eq "$(printf '%s' "$status" | jq -r .sealed)" "false" "OpenBao sealed"
@@ -219,6 +220,76 @@ podman --connection "$MACHINE" stats --no-stream --format '  {{.Name}} {{.MemUsa
 echo "  machine ${MACHINE} (free -m):"
 podman machine ssh "$MACHINE" free -m | sed 's/^/  /' || true
 pass "memory recorded"
+
+step "B14 OpenBao: operator-access-admin holds only run-time paths of oa- objects; the provisioner none"
+# B5's style, plus real write attempts: each refusal is the HTTP status of a request that would
+# widen the role's reach, and each has a positive control of the same kind.
+login() { # login <namespace> <service account> <role>: an OpenBao token for that identity
+  local jwt t
+  jwt="$(kc -n "$1" create token "$2" --duration=10m)"
+  t="$(printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | curl -fsS -X POST --data-binary @- \
+    "http://127.0.0.1:${BAO_PF_PORT}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
+  printf '%s' "$t"
+}
+cap_of() { # cap_of <token> <path>
+  printf '{"paths":["%s"]}' "$2" | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
+    "http://127.0.0.1:${BAO_PF_PORT}/v1/sys/capabilities-self" | jq -r --arg p "$2" '.[$p] | sort | join(",")'
+}
+write_code() { # write_code <token> <method> <path>, JSON body on stdin: the HTTP status
+  curl -s -o /dev/null -w '%{http_code}' -X "$2" -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
+    "http://127.0.0.1:${BAO_PF_PORT}/v1/$3"
+}
+kc -n operator-access get serviceaccount operator-access-admin >/dev/null \
+  || fail "service account operator-access/operator-access-admin is missing"
+oa_token="$(login operator-access operator-access-admin operator-access-admin)"
+[ -n "$oa_token" ] && [ "$oa_token" != "null" ] || fail "operator-access-admin cannot log in"
+# Positive controls: what the role is for.
+expect_eq "$(cap_of "$oa_token" oa-db/roles/oa-a-l1)" "create,delete,list,read,update" "operator-access-admin on a database role"
+expect_eq "$(cap_of "$oa_token" oa-db/config/oa-a)" "create,delete,list,read,update" "operator-access-admin on a database connection"
+expect_eq "$(cap_of "$oa_token" oa-k8s/roles/oa-a-l1)" "create,delete,list,read,update" "operator-access-admin on a Kubernetes role"
+expect_eq "$(cap_of "$oa_token" sys/policies/acl/oa-req-oa-a)" "read" "operator-access-admin on an oa- policy"
+expect_eq "$(printf '{"password":"%s"}' "$(gen_secret)" | write_code "$oa_token" POST auth/oa-userpass/users/oa-outsider/password)" "204" \
+  "operator-access-admin sets a user's password"
+# Refused writes, each one an attempt to widen the reach.
+expect_eq "$(printf '{"policy":"path \\"*\\" { capabilities = [\\"read\\"] }"}' | write_code "$oa_token" PUT sys/policies/acl/oa-x)" "403" \
+  "operator-access-admin writes a new policy oa-x"
+expect_eq "$(printf '{"policy":"path \\"*\\" { capabilities = [\\"read\\"] }"}' | write_code "$oa_token" PUT sys/policies/acl/oa-req-oa-a)" "403" \
+  "operator-access-admin rewrites the requesters' policy"
+expect_eq "$(echo '{"token_policies":["provisioner"]}' | write_code "$oa_token" POST auth/oa-userpass/users/oa-req-1)" "403" \
+  "operator-access-admin attaches provisioner to a user"
+expect_eq "$(echo '{"token_policies":["oa-unlisted"]}' | write_code "$oa_token" POST auth/oa-userpass/users/oa-x)" "403" \
+  "operator-access-admin creates a user with an unlisted policy"
+expect_eq "$(printf '{"password":"%s","token_policies":["provisioner"]}' "$(gen_secret)" | write_code "$oa_token" POST auth/oa-userpass/users/oa-req-1/password)" "403" \
+  "operator-access-admin passes token_policies with a password (allowed_parameters)"
+expect_eq "$(echo '{"policies":["provisioner"]}' | write_code "$oa_token" POST identity/entity/name/oa-req-1)" "403" \
+  "operator-access-admin attaches provisioner to an entity"
+expect_eq "$(echo '{"policies":["provisioner"]}' | write_code "$oa_token" POST identity/group/name/oa-approvers)" "403" \
+  "operator-access-admin attaches provisioner to a group"
+expect_eq "$(echo '{"member_entity_ids":[]}' | write_code "$oa_token" POST identity/group/name/oa-approvers)" "403" \
+  "operator-access-admin changes the approvers' members"
+expect_eq "$(echo '{"name":"oa-x","canonical_id":"x","mount_accessor":"x"}' | write_code "$oa_token" POST identity/entity-alias)" "403" \
+  "operator-access-admin creates an entity alias"
+expect_eq "$(echo '{"type":"userpass"}' | write_code "$oa_token" POST sys/auth/oa-other)" "403" "operator-access-admin enables an auth method"
+expect_eq "$(echo '{"type":"kv"}' | write_code "$oa_token" POST sys/mounts/oa-other)" "403" "operator-access-admin enables a secrets engine"
+for p in sys/policies/acl/oa-admin sys/policies/acl/provisioner sys/policies/acl/tenant-acme \
+         auth/kubernetes/role/provisioner auth/kubernetes/role/operator-access-admin auth/kubernetes/config \
+         secret/data/tenants/acme/db secret/metadata/tenants/acme/db transit/keys/tenant-acme transit/encrypt/tenant-acme \
+         sys/mounts/secret sys/mounts/oa-db sys/auth/kubernetes sys/auth/oa-userpass sys/audit sys/audit/to-file \
+         oa-db/creds/oa-a-l1 oa-k8s/creds/oa-a-l1 auth/oa-userpass/users/oa-req-1 identity/entity-alias; do
+  c="$(cap_of "$oa_token" "$p")"
+  case "$c" in deny|read) ;; *) fail "operator-access-admin on ${p}: expected deny (or read), got ${c}" ;; esac
+  case "$p" in sys/policies/acl/oa-admin|sys/mounts/oa-db) ;; *) expect_eq "$c" "deny" "operator-access-admin on ${p}" ;; esac
+done
+echo "  operator-access-admin: database connections and roles, Kubernetes roles, user passwords; read on oa- policies,"
+echo "  mounts and identities; every policy write, policy attachment, alias, auth method and mount refused (403)"
+prov_token="$(login provisioning provisioner provisioner)"
+for p in sys/policies/acl/oa-req-oa-a sys/policies/acl/oa-admin sys/mounts/oa-db oa-db/creds/oa-a-l1 oa-db/roles/oa-a-l1 \
+         oa-k8s/creds/oa-a-l1 sys/auth/oa-userpass auth/oa-userpass/users/oa-req-1 identity/group/name/oa-approvers; do
+  expect_eq "$(cap_of "$prov_token" "$p")" "deny" "provisioner on ${p}"
+done
+echo "  provisioner: denied on every oa- object tried"
+unset oa_token prov_token
+pass "operator-access-admin: run-time paths only, no policy writes or attachments; the provisioner cannot touch oa- objects"
 
 echo
 echo "All ${N} bootstrap assertions passed."

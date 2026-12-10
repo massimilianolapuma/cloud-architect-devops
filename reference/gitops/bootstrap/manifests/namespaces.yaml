@@ -30,3 +30,12 @@ metadata:
   name: provisioning
   labels:
     pod-security.kubernetes.io/enforce: restricted
+---
+# reference/operator-access: the namespace of the one service account that the OpenBao role
+# operator-access-admin is bound to (OA-D26). The piece's own objects in it are the piece's.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: operator-access
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

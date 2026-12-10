@@ -33,14 +33,9 @@ trap restore_context EXIT
 
 kc() { kubectl --context "$CTX" "$@"; }
 
-echo "==> cluster: minikube profile ${PROFILE} with Calico"
-if minikube status -p "$PROFILE" >/dev/null 2>&1; then
-  echo "profile ${PROFILE} is running; not restarted"
-else
-  minikube start -p "$PROFILE" --driver=podman --container-runtime=containerd \
-    --cni=calico --memory=6g --cpus=4 --wait=all --wait-timeout=10m
-  restore_context
-fi
+echo "==> cluster: minikube profile ${PROFILE} with Calico (reference/testbed/profile.sh)"
+bash "${ROOT}/reference/testbed/profile.sh"
+restore_context
 kc get nodes -o wide
 
 echo "==> Kyverno chart ${KYVERNO_CHART_VERSION} (app ${KYVERNO_APP_VERSION}), one admission-controller replica"

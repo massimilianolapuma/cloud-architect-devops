@@ -17,21 +17,14 @@ ROOT="$(cd "${HERE}/../../.." && pwd)"
 require_machine "$ROOT"
 trap cleanup EXIT
 
-# Same size as reference/isolation/up.sh and reference/testbed/smoke.sh (CP-D21: if the
-# piece does not fit, the three change together).
-NODE_MEMORY="6g"
-NODE_CPUS="4"
 GIT_SVC="git.gitops.svc.cluster.local.:8080"
 started=$SECONDS
 
-step "cluster: minikube profile ${PROFILE} (podman, containerd, Calico, ${NODE_MEMORY}, ${NODE_CPUS} CPUs)"
-if mk status >/dev/null 2>&1; then
-  echo "profile ${PROFILE} is running; not restarted"
-else
-  mk start --driver=podman --container-runtime=containerd --cni=calico \
-    --memory="$NODE_MEMORY" --cpus="$NODE_CPUS" --wait=all --wait-timeout=10m
-  restore_context
-fi
+# One helper creates the profile for the three scripts that can (OA-D27): same size as
+# before (6 GiB, 4 CPUs; CP-D21), with the API-server audit flags and policy.
+step "cluster: minikube profile ${PROFILE} (reference/testbed/profile.sh)"
+bash "${ROOT}/reference/testbed/profile.sh"
+restore_context
 kc get nodes -o wide
 
 step "images, built in the cluster"
@@ -145,6 +138,40 @@ path "transit/keys/tenant-*" { capabilities = ["create", "read", "update", "dele
 ' '{policy: $p}' | bao_root PUT sys/policies/acl/provisioner
   echo '{"bound_service_account_names":["provisioner"],"bound_service_account_namespaces":["provisioning"],"token_policies":["provisioner"],"token_ttl":900}' \
     | bao_root POST auth/kubernetes/role/provisioner
+  # reference/operator-access (OA-D26). Everything that can be fixed in advance is created
+  # here, with the root token, from the files in openbao/: the piece's ACL policies, its two
+  # secrets engines with the response keys left in clear in the audit log, the Kubernetes
+  # engine's connection, its userpass mount and users (policies fixed here; passwords random
+  # and not kept), one entity and alias per user, and the approvers' group. The role
+  # operator-access-admin (policy oa-admin) keeps only what needs run-time values.
+  for p in oa-admin oa-req-oa-a oa-req-oa-b oa-approver; do
+    jq -n --rawfile p "${HERE}/openbao/${p}.hcl" '{policy: $p}' | bao_root PUT "sys/policies/acl/${p}"
+  done
+  echo '{"type":"database","config":{"audit_non_hmac_response_keys":["username"]}}' | bao_root POST sys/mounts/oa-db
+  echo '{"type":"kubernetes","config":{"audit_non_hmac_response_keys":["service_account_name","service_account_namespace"]}}' \
+    | bao_root POST sys/mounts/oa-k8s
+  printf '{"kubernetes_host":"https://%s:443"}' "$api_ip" | bao_root POST oa-k8s/config
+  echo '{"type":"userpass"}' | bao_root POST sys/auth/oa-userpass
+  oa_accessor="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/auth" | jq -r '.data["oa-userpass/"].accessor // .["oa-userpass/"].accessor')"
+  approver_ids=()
+  while read -r user; do
+    name="$(printf '%s' "$user" | jq -r .name)"
+    # The password is random and dropped at once: the piece sets its own per run.
+    printf '%s' "$user" | jq -c --rawfile pw <(gen_secret) '{password: ($pw | rtrimstr("\n")), token_policies, token_ttl, token_max_ttl}' \
+      | bao_root POST "auth/oa-userpass/users/${name}"
+    echo '{}' | bao_root POST "identity/entity/name/${name}" >/dev/null
+    eid="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/identity/entity/name/${name}" | jq -r .data.id)"
+    jq -n --arg n "$name" --arg c "$eid" --arg a "$oa_accessor" '{name: $n, canonical_id: $c, mount_accessor: $a}' \
+      | bao_root POST identity/entity-alias >/dev/null
+    if [ "$(printf '%s' "$user" | jq -r .approver_group)" = "true" ]; then approver_ids+=("$eid"); fi
+    echo "userpass user ${name}: policies $(printf '%s' "$user" | jq -r '.token_policies | join(",")'), entity ${eid}"
+  done < <(jq -c '.[]' "${HERE}/openbao/oa-users.json")
+  printf '%s\n' "${approver_ids[@]}" | jq -R . | jq -sc '{type: "internal", member_entity_ids: .}' \
+    | bao_root POST identity/group/name/oa-approvers >/dev/null
+  echo '{"bound_service_account_names":["operator-access-admin"],"bound_service_account_namespaces":["operator-access"],"token_policies":["oa-admin"],"token_ttl":3600}' \
+    | bao_root POST auth/kubernetes/role/operator-access-admin
+  curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/audit" \
+    | jq -r '.data // . | to_entries[] | select(.value | type == "object" and has("type")) | "audit device \(.key) type \(.value.type) file_path \(.value.options.file_path)"' || true
   echo '{}' | bao_root POST auth/token/revoke-self
   unset BAO_ROOT_TOKEN
   echo "initialised, unsealed and configured; root token revoked"

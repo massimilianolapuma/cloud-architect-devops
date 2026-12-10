@@ -2,6 +2,28 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-10: profile with audit flags (OA-D27) and the administrative path of operator-access (OA-D26)
+
+Seen in this session; the 2026-12-07 sections below are unchanged and describe the bootstrap before these changes.
+
+**Commands, in order.**
+
+1. `bash reference/testbed/profile.sh` against the profile made by the old bootstrap: exit 1, `SETUP FAILURE: profile cad is running WITHOUT the API-server audit flags (OA-D27).` `It is not restarted here, because it may have workloads. Run: task testbed:down, then this again.`
+2. `bash check.sh` with the new B14, against that old bootstrap: B1 to B12 passed, then `FAIL: service account operator-access/operator-access-admin is missing` (exit 1). This is the failing test before the change.
+3. `task testbed:down` (the one deletion the user allowed, OA-D28): `Removed all traces of the "cad" cluster.`
+4. `task ref:gitops-bootstrap`, first run. `profile.sh` created the profile in two starts. The first was plain. Then `minikube -p cad cp` put the policy into the node at `/etc/ssl/certs/cad-audit-policy.yaml`. The second start, with the flags, printed `apiserver.audit-policy-file=/etc/ssl/certs/cad-audit-policy.yaml` and `apiserver.audit-log-path=-` under "Preparing Kubernetes v1.37.0 on containerd 2.3.4". The API server then ran with `--audit-log-path=-` and `--audit-policy-file=/etc/ssl/certs/cad-audit-policy.yaml`; policy sha256 `439ce56e65f2bb9bc20890a8f7952d9a2d4ca5143408bbb8cb577d52af5fba09`. **Nothing was written under `~/.minikube/files`:** the way that stays inside profile `cad` worked. The builder stopped this run before OpenBao was initialised, to apply a correction to `oa-admin` from the controller; OpenBao had been installed and not initialised.
+5. `task ref:gitops-bootstrap`, second run, with the narrowed `oa-admin`: up.sh exit 0; B14 failed because of a bug in the test (it used the port-forward of B12, HTTP 404); fixed, then `bash check.sh`: all 14 passed. In this run the piece's policies had been written with `control_group = { ... }`. OpenBao accepted them without error and did not hold any request; the documented syntax is a block, `control_group { ... }`. The root token was already revoked, so they could not be rewritten.
+6. `kubectl --context cad -n openbao delete pod openbao-0`. The pod came back with a new `emptyDir`, so OpenBao was uninitialised. No profile was deleted.
+7. `task ref:gitops-bootstrap`, third run, 01:41 to 01:43: **exit 0**. `profile cad is running with the audit flags; not restarted`. OpenBao initialised again; the init branch printed the five `oa-userpass` users with their policies, `audit device to-file/ type file file_path /openbao/audit/audit.log` and `audit device to-stdout/ type file file_path stdout` (**both audit devices from the server configuration; none was enabled through the API**), and `initialised, unsealed and configured; root token revoked`. B1 to B14 passed (`All 14 bootstrap assertions passed.`); provisioning tests `Total tests: 5`, `Passed: 5`.
+
+**B14 as run** (third run): `operator-access-admin: database connections and roles, Kubernetes roles, user passwords; read on oa- policies, mounts and identities; every policy write, policy attachment, alias, auth method and mount refused (403)`, `provisioner: denied on every oa- object tried`. Each refusal was a real request answered 403. The positive control, setting the password of `oa-outsider`, was answered 204.
+
+**Memory after the bootstrap (B13, third run):** node container `2.549GB / 6.442GB` (podman stats); sum of memory requests of running pods 1754 MiB; the Kubernetes node reports capacity and allocatable `16324240Ki`, which is the machine's memory and not the 6 GiB limit of the profile; machine `cad` `free -m`: total 15941, available 12392.
+
+**What `oa-admin` still reaches**, and the provisioner's reach observed while building it: see `README.md`, "The administrative path of `reference/operator-access`". In short: its holder can sign in as every `oa-` user, the approver included, so the two-person control of the proof does not hold against it. It runs any SQL that the engine's users run on the operator-access cluster. It defines Kubernetes roles that are bounded by OpenBao's service account. It hashes values with the audit key. The provisioner can write `tenant-*` policies of any content and bind them to its own service account. That was not exercised.
+
+**Not exercised live (2026-12-10):** `reference/testbed/smoke.sh` and `reference/isolation/up.sh` with the new helper (only the bootstrap created the profile); the `Stopped` branch of `profile.sh` (start of an existing, stopped profile); `task ref:control-plane` on the new bootstrap (left to `task e2e`, OA-D28).
+
 ## Environment
 
 - **Podman machine:** `cad` (applehv, Rosetta, 6 CPUs, 16384 MiB), Podman 6.1.4. `task machine:status` printed `project machine "cad" is active` before each container or cluster command.

@@ -10,7 +10,9 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
 | PostgreSQL cluster `registry` (registry only, PC1) | `control-plane` | PostgreSQL 17.12, `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie` | `manifests/postgres.yaml` |
 | PostgreSQL cluster `shared` (standard tenants' databases only) | `data` | as above | `manifests/postgres.yaml`; CONNECT revoked from PUBLIC on `postgres`, `template1`, `app` |
-| OpenBao, not in dev mode | `openbao` | 2.7.3, chart `openbao` 0.30.8 | Helm, `values/openbao.yaml`: standalone, storage `pebbledb` on an `emptyDir`, declarative audit device to standard output |
+| OpenBao, not in dev mode | `openbao` | 2.7.3, chart `openbao` 0.30.8 | Helm, `values/openbao.yaml`: standalone, storage `pebbledb` on an `emptyDir`, two audit devices declared in the server configuration: `to-stdout` and `to-file` (`/openbao/audit/audit.log` on its own `emptyDir`, read by `reference/operator-access`) |
+| OpenBao objects of `reference/operator-access` (OA-D26) | `openbao` | | `up.sh` with the root token, from `openbao/`: policies `oa-admin`, `oa-req-oa-a`, `oa-req-oa-b`, `oa-approver`; mounts `oa-db/` and `oa-k8s/` with their non-HMAC response keys, and the Kubernetes engine's connection; auth mount `oa-userpass/` with the users of `oa-users.json`, one entity and alias each; identity group `oa-approvers`; Kubernetes-auth role `operator-access-admin` |
+| Namespace `operator-access` and service account `operator-access-admin` | `operator-access` | | `manifests/namespaces.yaml`, `manifests/platform-policies.yaml`: the identity that role `operator-access-admin` is bound to |
 | External Secrets Operator (controller only) | `external-secrets` | 2.15.0, chart 2.15.0 | Helm, `values/external-secrets.yaml`; webhook and cert controller not installed |
 | Git server: lighttpd with `git-http-backend` | `gitops` | Alpine 3.24.4, built in the cluster | `git-server/`, `manifests/git-server.yaml`: repositories `platform.git` (the tenant chart) and `tenants.git` (empty, written by `tenant-manager` only) on a 1 GiB volume |
 | `tenant-manager` | `control-plane` | image built in the cluster | `reference/charts/tenant-manager` with `examples/proof.yaml` |
@@ -36,7 +38,20 @@ No secret is in the repository. `up.sh` makes each one when it is absent, keeps 
 | `control-plane/tenant-manager-auth` | The key that signs API tokens (32 random bytes) | the cluster |
 | OpenBao unseal key and root token | | `up.sh`'s environment only, for the length of the script. The root token is revoked at the end |
 
-OpenBao's storage is an `emptyDir`. It goes with the pod, and its unseal key goes with the script. So OpenBao is a temporary proof, not an installation to copy (plan point 7). If its pod restarts, OpenBao is sealed and cannot be unsealed: run `task testbed:down`, then `task controlplane:up` again. `up.sh` stops and says so if it finds OpenBao sealed.
+OpenBao's storage is an `emptyDir`. It goes with the pod, and its unseal key goes with the script. A restarted container keeps the `emptyDir` and comes back sealed. A deleted pod gets a new, empty one: OpenBao then starts uninitialised, and `up.sh` initialises and configures it again. That was done once on 2026-12-10 (see `RESULTS.md`); everything stored in it before is lost. So OpenBao is a temporary proof, not an installation to copy (plan point 7). If its pod restarts, OpenBao is sealed and cannot be unsealed: run `task testbed:down`, then `task controlplane:up` again. `up.sh` stops and says so if it finds OpenBao sealed.
+
+## The administrative path of `reference/operator-access` (OA-D26)
+
+The root token is revoked at the end of the bootstrap, so `up.sh` creates beforehand, with the root token, every OpenBao object that the operator-access proof can fix in advance. The files are in `openbao/`. The proof gets one Kubernetes-auth role, `operator-access-admin`, bound to service account `operator-access/operator-access-admin`, with policy `oa-admin` (`openbao/oa-admin.hcl`). The policy keeps only what needs run-time values: database connections (the engine's database user and its password exist only once the proof's cluster is up), database roles, root rotation, Kubernetes roles, the users' passwords (with `allowed_parameters` limited to `password`), read on the `oa-` objects, and `sys/audit-hash/to-file`. It writes no ACL policy, attaches no policy, creates no alias, auth method or mount, and holds no `sudo` (B14).
+
+What `oa-admin` still reaches, stated as a convenience of the proof and not a pattern to copy:
+
+- It sets the passwords of the five `oa-` users, so its holder can sign in as a requester and as the approver. **The two-person control of the proof does not hold against the holder of this role.**
+- Through database connections and roles under `oa-db/`, it runs any SQL that the engine's users `oa_bao_a` and `oa_bao_b` can run. Those users exist only on the proof's own cluster in `oa-data`. A connection can name any PostgreSQL that OpenBao's Pod reaches, with credentials that the role holder supplies. The shared cluster in `data` admits no traffic from namespace `openbao` (NetworkPolicy `openbao-clients` lists the clients of OpenBao, `shared-database-clients` those of the shared cluster).
+- Through Kubernetes roles under `oa-k8s/`, it defines roles with any namespace and Role names. OpenBao can create only what its service account's Roles in `tenant-oa-a` and `tenant-oa-b` allow (`bind` on Role `oa-l1` only). The proof asserts that a RoleBinding to `cluster-admin` is refused.
+- `sys/audit-hash/to-file`: the HMAC of any value under the key of the file audit device.
+
+**The provisioner has a reach of the same kind.** This was observed on 2026-12-10, not exercised and not changed. Its policy writes any policy named `tenant-*` and any Kubernetes-auth role named `tenant-*`, and the name of a policy does not limit its content. It can therefore write a `tenant-` policy with every capability and bind it to its own service account. B5 shows that its paths stop at `tenant-*` names; it does not show what those policies may contain.
 
 ## Commands
 
@@ -49,7 +64,7 @@ task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
 
-The profile is created with the same flags as `reference/isolation/up.sh` and `reference/testbed/smoke.sh`: podman driver, containerd, Calico, 6 GiB, 4 CPUs. A profile that is already running is used as it is.
+The profile is created by `reference/testbed/profile.sh`, the one helper that `reference/isolation/up.sh` and `reference/testbed/smoke.sh` call too (OA-D27). It uses the podman driver, containerd, Calico, 6 GiB and 4 CPUs, and adds the API-server audit flags `--extra-config=apiserver.audit-policy-file=/etc/ssl/certs/cad-audit-policy.yaml` and `--extra-config=apiserver.audit-log-path=-`. The policy is `reference/testbed/audit-policy.yaml`, copied into the node of profile `cad` only. Whichever script runs first creates the profile with them. A running profile with the audit flags is used as it is. A running profile without them is a setup error that asks for `task testbed:down`. No script stops or restarts a profile.
 
 `check.sh` asserts:
 
@@ -66,7 +81,9 @@ The profile is created with the same flags as `reference/isolation/up.sh` and `r
 - **B11:** the StorageClass is right;
 - **B12:** `tenant-manager` answers `401` without a token and has read-only access to Applications.
 
-It also records the memory of node and machine (**B13**).
+It also records the memory of node and machine (**B13**), and asserts:
+
+- **B14:** the role `operator-access-admin` holds only the run-time paths of `reference/operator-access`. Every write that would widen its reach is attempted and refused with HTTP 403: a new policy `oa-x`, a rewrite of `oa-req-oa-a`, `token_policies` set to `provisioner` or to an unlisted policy on a user, `token_policies` passed with a password (`allowed_parameters`), `policies` on an entity or group, a change to the approvers' members, an entity alias, an auth method, a mount. Positive controls: setting a user's password (HTTP 204), and its capabilities on database roles and connections and on Kubernetes roles. It is denied on the provisioner's and its own policy, `secret/*/tenants/*`, `transit/keys/tenant-*`, `transit/encrypt/tenant-*`, `auth/kubernetes/*`, `sys/mounts/secret`, `sys/auth/*`, `sys/audit*` and the `oa-` credential paths. The provisioner is denied on every `oa-` object tried.
 
 Facts observed: `RESULTS.md`.
 

@@ -111,6 +111,45 @@ What run 6 showed per assertion, where it differs from runs 4 and 5 or adds a fi
 - A9: unsigned commit `7a6a48f2b137`; wait 450 s (twice 225 s). At +122 s the ApplicationSet and `tenant-initech`, `tenant-acme` reported the same `GIT/GPG: … Failed verifying revision … unsigned` errors as runs 4 and 5; `tenant-intruder` absent. Reconciler report `headSignedByService: false`, `orphanFiles: ["tenants/intruder.yaml"]`, `differing: ["initech"]`, `restored: []`. The service's next commit `tenant(umbrella): suspend`, signed.
 - At the end the four tenants' Applications were `Synced` and `Healthy`; the script's four probe Pods were gone about 30 s after the run (their grace period).
 
+### Run 7 (2026-12-10, on the changed bootstrap)
+
+On 2026-12-10 the bootstrap changed for the operator-access piece (`reference/gitops/bootstrap/README.md`): the profile is created with the API server's audit flags by `reference/testbed/profile.sh`, OpenBao declares a second audit device (`to-file`), and before the root token is revoked the bootstrap creates the fixed `oa-` objects and the Kubernetes-auth role `operator-access-admin`. `task ref:control-plane` was run once more on it, by the controller. Unlike runs 4 to 6 it did not start from a deleted profile: the profile had been created earlier the same night by the changed `up.sh`, and `task ref:gitops-bootstrap` and `task ref:operator-access` had run on it first (the latter removes what it installs). The run's `up.sh` printed `profile cad is running with the audit flags; not restarted` and `bootstrap done in 24 s`; the preflight printed `registry and tenants repository empty`.
+
+| | Run 7 |
+|---|---|
+| Started, finished (`check.sh`) | 2026-12-10T01:10:34Z, 01:38:04Z (1650 s) |
+| Exit of `task ref:control-plane` | 0 |
+| Last line | `All 13 control-plane assertions passed.` |
+
+Raw tail:
+
+```
+PASS A9: after 312 s no tenant-intruder and tenant_initech intact; nothing written on the unsigned head; intruder.yaml reported, not removed; the service wrote again once the commit was gone (control: A2 and A6 applied signed commits)
+
+==> clean up this script's pods; the tenants stay
+  memory at the end:
+    node requests/limits: cpu                1850m (30%)   9950m (165%)
+    node requests/limits: memory             2522Mi (15%)  4426Mi (27%)
+    node container cad: 2.721GB / 6.442GB
+    machine: Mem:           15941        3638        1033         154       11673       12303
+
+Measured:
+  202 to ready, acme (standard): 130 s
+  202 to ready, globex (premium): 131 s
+  202 to ready, initech (standard): 156 s
+  202 to ready, umbrella (standard): 155 s
+  A6 tier change, data move inside one Kubernetes cluster: downtime 104355 ms (first refused write to first accepted write on the destination); data size 26 MB (27776691 bytes; 200000 bulk rows + 274 writer rows); PUT to ready 220 s
+  202 to ready, globex generation 2 (premium): 51 s
+  202 to ready, umbrella generation 2 (standard): 46 s
+  A8 push to both files restored: 249 s (reconciler period 150 s)
+  A8 restore to both ready: 41 s
+
+Started 2026-12-10T01:10:34Z, finished 2026-12-10T01:38:04Z, 1650 s.
+All 13 control-plane assertions passed.
+```
+
+The sections below ("Per assertion", the times, the tier change, memory) describe runs 4 to 6 and were not rewritten for run 7; its figures are the ones in the tail above. The chapter's figures are those of runs 4 to 6.
+
 ## Per assertion (what each run showed)
 
 | Id | Run 4 | Run 5 |
