@@ -24,6 +24,38 @@ Seen in this session; the 2026-12-07 sections below are unchanged and describe t
 
 **Not exercised live (2026-12-10):** `reference/testbed/smoke.sh` and `reference/isolation/up.sh` with the new helper (only the bootstrap created the profile); the `Stopped` branch of `profile.sh` (start of an existing, stopped profile); `task ref:control-plane` on the new bootstrap (left to `task e2e`, OA-D28).
 
+## 2026-12-10, later: the notifications controller is on
+
+`values/argocd.yaml` now sets `notifications.enabled: true`, one replica, requests 10m / 64Mi and limits 250m / 128Mi. The tenant-releases proof (ADR 0009) shares this Argo CD and its preflight asks for the notifications controller, which the bootstrap had left off; the controller is given no service, template or subscription here. Changed by the controller of the session before that proof was built.
+
+`task ref:gitops-bootstrap` was run once on the profile already up (created that night by the changed `up.sh`, with the four tenants of run 7 of the control-plane proof on it): the Helm release `argocd` was upgraded in place, `up.sh` printed `bootstrap done in 31 s`, and the task exited 0: `All 14 bootstrap assertions passed.`, with `argocd/Deployment/argocd-notifications-controller: 1/1` under B1 and B2 covering its container; provisioning tests `Total tests: 5`, `Passed: 5`. Not a clean run: the profile was not deleted first. B13 as printed:
+
+```
+==> B13 memory after the bootstrap (recorded, not asserted)
+  node capacity memory: 16324240Ki, allocatable: 16324240Ki
+  Allocated resources:
+    (Total limits may be over 100 percent, i.e., overcommitted.)
+    Resource           Requests      Limits
+    --------           --------      ------
+    cpu                1820m (30%)   8200m (136%)
+    memory             2330Mi (14%)  3914Mi (24%)
+    ephemeral-storage  0 (0%)        0 (0%)
+    hugepages-1Gi      0 (0%)        0 (0%)
+    hugepages-2Mi      0 (0%)        0 (0%)
+    hugepages-32Mi     0 (0%)        0 (0%)
+    hugepages-64Ki     0 (0%)        0 (0%)
+  sum of memory requests of running pods (all namespaces): 2330 MiB
+  minikube node container (podman stats):
+  cad 3.105GB / 6.442GB
+  machine cad (free -m):
+                 total        used        free      shared  buff/cache   available
+  Mem:           15941        4052         723         148       11563       11889
+  Swap:              0           0           0
+PASS B13: memory recorded
+```
+
+The sections below were not rewritten for this run.
+
 ## Environment
 
 - **Podman machine:** `cad` (applehv, Rosetta, 6 CPUs, 16384 MiB), Podman 6.1.4. `task machine:status` printed `project machine "cad" is active` before each container or cluster command.

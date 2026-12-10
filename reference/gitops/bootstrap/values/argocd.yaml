@@ -1,10 +1,16 @@
 # Argo CD in the proof: one replica of each component, requests and limits on each,
-# no Dex, no notifications controller, no commit server. The GnuPG public key of
-# tenant-manager is added by up.sh (configs.gpg.keys) with --set-file.
+# no Dex, no commit server. The GnuPG public key of tenant-manager is added by up.sh
+# (configs.gpg.keys) with --set-file.
+# The notifications controller is on since 2026-12-10 with no service, template or
+# subscription of its own: the tenant-releases proof (ADR 0009) shares this Argo CD and
+# adds and removes its own entries, named with the prefix tr-.
 dex:
   enabled: false
 notifications:
-  enabled: false
+  enabled: true
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
 commitServer:
   enabled: false
 configs:
