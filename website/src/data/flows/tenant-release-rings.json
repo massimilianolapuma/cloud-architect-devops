@@ -1,0 +1,135 @@
+{
+  "id": "tenant-release-rings",
+  "title": {
+    "en": "One release through the rings, and a premium tenant's window",
+    "it": "Una release attraverso i ring, e la finestra di un tenant premium"
+  },
+  "nodes": [
+    { "id": "slot", "label": { "en": "Monday slot", "it": "Slot del lunedì" }, "x": 0, "y": 0 },
+    { "id": "commit", "label": { "en": "Commit per wave", "it": "Commit per ondata" }, "x": 154, "y": 0 },
+    { "id": "step1", "label": { "en": "Step 1: internal", "it": "Passo 1: internal" }, "x": 308, "y": 0 },
+    { "id": "current", "label": { "en": "Becomes current", "it": "Diventa corrente" }, "x": 0, "y": 70 },
+    { "id": "step3", "label": { "en": "Step 3: standard", "it": "Passo 3: standard" }, "x": 154, "y": 70 },
+    { "id": "step2", "label": { "en": "Step 2: early", "it": "Passo 2: early" }, "x": 308, "y": 70 },
+    { "id": "gate", "label": { "en": "Wait and gate", "it": "Attesa e gate" }, "x": 154, "y": 140 },
+    { "id": "fail", "label": { "en": "Migration Job fails", "it": "Job di migrazione fallito" }, "x": 0, "y": 340 },
+    { "id": "halt", "label": { "en": "Release halted", "it": "Release fermata" }, "x": 154, "y": 340 },
+    { "id": "siblings", "label": { "en": "Rest of the wave", "it": "Resto dell'ondata" }, "x": 308, "y": 340 },
+    { "id": "patch", "label": { "en": "Patch build", "it": "Patch build" }, "x": 0, "y": 410 },
+    { "id": "withdraw", "label": { "en": "Withdrawal", "it": "Ritiro" }, "x": 154, "y": 410 },
+    { "id": "schema", "label": { "en": "Schema stays", "it": "Lo schema resta" }, "x": 154, "y": 480 },
+    { "id": "window", "label": { "en": "Premium window", "it": "Finestra premium" }, "x": 0, "y": 680 },
+    { "id": "hold", "label": { "en": "Tenant on hold", "it": "Tenant in sospensione" }, "x": 154, "y": 680 },
+    { "id": "approve", "label": { "en": "Approve: deadline", "it": "Approve: scadenza" }, "x": 308, "y": 680 },
+    { "id": "backup", "label": { "en": "Backup first", "it": "Prima il backup" }, "x": 154, "y": 750 },
+    { "id": "catchup", "label": { "en": "Catch-up, in order", "it": "Recupero, in ordine" }, "x": 308, "y": 750 }
+  ],
+  "edges": [
+    { "from": "slot", "to": "commit" },
+    { "from": "commit", "to": "step1" },
+    { "from": "step1", "to": "step2" },
+    { "from": "step2", "to": "step3" },
+    { "from": "step3", "to": "current" },
+    { "from": "gate", "to": "step2" },
+    { "from": "gate", "to": "step3" },
+    { "from": "fail", "to": "halt" },
+    { "from": "halt", "to": "patch" },
+    { "from": "halt", "to": "withdraw" },
+    { "from": "withdraw", "to": "schema" },
+    { "from": "current", "to": "window" },
+    { "from": "window", "to": "hold" },
+    { "from": "hold", "to": "approve" },
+    { "from": "hold", "to": "backup" },
+    { "from": "backup", "to": "catchup" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "The release enters at the slot", "it": "La release entra allo slot" },
+      "body": {
+        "en": "At the Monday slot, and only when no other release is in the rollout rings, the release enters as the candidate. The promotion step makes one commit that changes the version of the waves of step 1: the internal units' stamp and the synthetic tenant of every standard stamp, together. Each tenant's migration runs as a Job before that tenant's application is updated.",
+        "it": "Allo slot del lunedì, e solo quando nessun'altra release è nei ring di rilascio, la release entra come candidata. Il passo di promozione fa un commit che cambia la versione delle ondate del passo 1: lo stamp delle unità interne e il tenant sintetico di ogni stamp standard, insieme. La migrazione di ogni tenant gira come Job prima che l'applicazione di quel tenant sia aggiornata."
+      },
+      "highlight": ["slot", "commit", "step1"]
+    },
+    {
+      "title": { "en": "Wait 24 hours, with the gate held", "it": "Attesa di 24 ore, con il gate mantenuto" },
+      "body": {
+        "en": "The wait of 24 hours starts when every tenant of step 1 is synced and healthy. Step 2 starts only when the wait has passed and the gate has held for the whole of it: every Application synced and healthy, every migration Job succeeded, error rate and latency no worse than those of the tenants still on the previous release, real or synthetic traffic, no open incident. A step starts only in business hours, Monday to Friday.",
+        "it": "L'attesa di 24 ore inizia quando ogni tenant del passo 1 è sincronizzato e sano. Il passo 2 inizia solo quando l'attesa è trascorsa e il gate ha tenuto per tutta la sua durata: ogni Application sincronizzata e sana, ogni Job di migrazione riuscito, tasso di errore e latenza non peggiori di quelli dei tenant ancora sulla release precedente, traffico reale o sintetico, nessun incidente aperto. Un passo inizia solo in orario lavorativo, dal lunedì al venerdì."
+      },
+      "highlight": ["step1", "gate", "step2"]
+    },
+    {
+      "title": { "en": "Early, then standard", "it": "Early, poi standard" },
+      "body": {
+        "en": "Step 2 updates the tenants that opted in to the early ring, in every standard stamp together, and waits 48 hours with the gate held. Step 3 updates the standard tenants of the first standard stamp and waits 72 hours. With the one standard stamp of the start this is the last step and the waits total 144 hours; a second standard stamp brings back step 4, the remaining stamps together with another 72 hours, 216 hours in all.",
+        "it": "Il passo 2 aggiorna i tenant che hanno scelto il ring early, in tutti gli stamp standard insieme, e attende 48 ore con il gate mantenuto. Il passo 3 aggiorna i tenant standard del primo stamp standard e attende 72 ore. Con l'unico stamp standard dell'inizio questo è l'ultimo passo e le attese sommano 144 ore; un secondo stamp standard riporta il passo 4, gli altri stamp insieme con altre 72 ore, 216 ore in tutto."
+      },
+      "highlight": ["step2", "gate", "step3"]
+    },
+    {
+      "title": { "en": "A migration fails in the standard wave", "it": "Una migrazione fallisce nell'ondata standard" },
+      "body": {
+        "en": "One tenant's migration Job fails. Its sync stops and is marked as failed, and that tenant stays on the application it ran. The gate fails, so the release is halted: no later step starts. What the failure does not stop: the other tenants of the same wave, since a failed hook stops only its own tenant's sync. An operator can block those that have not started with a deny sync window. Until a tool stops a wave by itself, the size of a wave is the blast radius of a bad migration, which is why every stamp's first wave is one synthetic tenant.",
+        "it": "Il Job di migrazione di un tenant fallisce. La sua sincronizzazione si ferma ed è marcata come fallita, e quel tenant resta sull'applicazione che aveva. Il gate fallisce, quindi la release è fermata: nessun passo successivo inizia. Cosa il fallimento non ferma: gli altri tenant della stessa ondata, perché un hook fallito ferma solo la sincronizzazione del proprio tenant. Un operatore può bloccare quelli non ancora partiti con una sync window di tipo deny. Finché uno strumento non ferma un'ondata da solo, la dimensione di un'ondata è il raggio d'impatto di una migrazione difettosa, ed è per questo che la prima ondata di ogni stamp è un solo tenant sintetico."
+      },
+      "highlight": ["step3", "fail", "halt", "siblings"]
+    },
+    {
+      "title": { "en": "Fixed by a patch build", "it": "Corretta con una patch build" },
+      "body": {
+        "en": "One way out is a patch build of the same release: it keeps the release's number and starts again from step 1, through every wait and gate. Tenants that received the halted build keep it until the patch build reaches them. A migration that is itself the defect is corrected by a later migration, not removed: roll forward.",
+        "it": "Una via d'uscita è una patch build della stessa release: mantiene il numero della release e riparte dal passo 1, attraverso ogni attesa e ogni gate. I tenant che hanno ricevuto la build fermata la tengono finché la patch build non li raggiunge. Una migrazione che è essa stessa il difetto si corregge con una migrazione successiva, non si rimuove: roll forward."
+      },
+      "highlight": ["halt", "patch", "step1"]
+    },
+    {
+      "title": { "en": "Or withdrawn, and the schema it leaves", "it": "Oppure ritirata, e lo schema che lascia" },
+      "body": {
+        "en": "The other way out is a withdrawal: the waves that received the candidate are returned to the current release's application. The schema stays where its migrations left it, which works because the schema of release N works with application N-1. Those migrations stay in the chain of every later release, which brings every tenant through them in order. Until a later release becomes current, a standard stamp can hold three schema states and the fleet six. A withdrawn release never becomes current, and its number is not reused.",
+        "it": "L'altra via d'uscita è il ritiro: le ondate che hanno ricevuto la candidata tornano all'applicazione della release corrente. Lo schema resta dove le sue migrazioni lo hanno lasciato, e funziona perché lo schema della release N funziona con l'applicazione N-1. Quelle migrazioni restano nella catena di ogni release successiva, che porta ogni tenant attraverso di esse in ordine. Finché una release successiva non diventa corrente, uno stamp standard può avere tre stati di schema e la flotta sei. Una release ritirata non diventa mai corrente e il suo numero non viene riusato."
+      },
+      "highlight": ["halt", "withdraw", "schema"]
+    },
+    {
+      "title": { "en": "The release becomes current", "it": "La release diventa corrente" },
+      "body": {
+        "en": "The release becomes current at the first Monday slot at which the wait of its last step has ended with the gate passed, and not less than 14 days after the previous release became current: at most one release becomes current in any 14 days. At that slot the next release may enter step 1. No standard-tier tenant runs anything older than the current release.",
+        "it": "La release diventa corrente al primo slot del lunedì in cui l'attesa del suo ultimo passo è terminata con il gate superato, e non meno di 14 giorni dopo che la release precedente è diventata corrente: al massimo una release diventa corrente in 14 giorni. A quello slot la release successiva può entrare nel passo 1. Nessun tenant del livello standard esegue qualcosa di più vecchio della release corrente."
+      },
+      "highlight": ["step3", "gate", "current"]
+    },
+    {
+      "title": { "en": "A premium tenant's window", "it": "La finestra di un tenant premium" },
+      "body": {
+        "en": "A premium tenant takes releases only in its own weekly window, which it chooses and which never contains the Monday slot. The target is fixed when the window opens: the newest complete build of the release that is current then. A tenant under notify received the notice when the release entered step 1, at least 7 days before the window that applies it.",
+        "it": "Un tenant premium riceve le release solo nella propria finestra settimanale, che sceglie lui e che non contiene mai lo slot del lunedì. Il target è fissato all'apertura della finestra: la build completa più recente della release corrente in quel momento. Un tenant in notify ha ricevuto il preavviso quando la release è entrata nel passo 1, almeno 7 giorni prima della finestra che la applica."
+      },
+      "highlight": ["current", "window"]
+    },
+    {
+      "title": { "en": "A tenant on hold", "it": "Un tenant in sospensione" },
+      "body": {
+        "en": "A premium tenant may skip windows: a pin (one window, asked with a reason before it opens), a freeze (at most 4 consecutive windows) or a non-approval. A run of skipped windows is at most 4, whatever its causes, and at most 8 windows are skipped in any 12 months; a window that would exceed either limit is taken. During the hold its version does not advance, and it can fall up to 3 releases behind the current one.",
+        "it": "Un tenant premium può saltare finestre: un pin (una finestra, chiesto con un motivo prima che si apra), un freeze (al massimo 4 finestre consecutive) o una mancata approvazione. Una serie di finestre saltate è al massimo di 4, qualunque ne siano le cause, e in 12 mesi si saltano al massimo 8 finestre; una finestra che supererebbe uno dei due limiti viene usata. Durante la sospensione la sua versione non avanza, e può restare indietro fino a 3 release rispetto alla corrente."
+      },
+      "highlight": ["window", "hold"]
+    },
+    {
+      "title": { "en": "Under approve, at the deadline", "it": "In approve, alla scadenza" },
+      "body": {
+        "en": "For a tenant under approve the provider applies no release that the tenant's named approver has not accepted, until a limit on skipped windows is reached. At the limit the window is taken: a named operator of the provider applies the target, with the notice the contract states, and the deployment is recorded as applied at the deadline without the tenant's approval.",
+        "it": "Per un tenant in approve il provider non applica alcuna release che l'approvatore nominato del tenant non abbia accettato, finché non si raggiunge un limite sulle finestre saltate. Al limite la finestra viene usata: un operatore nominato del provider applica il target, con il preavviso previsto dal contratto, e il deployment è registrato come applicato alla scadenza senza l'approvazione del tenant."
+      },
+      "highlight": ["hold", "approve"]
+    },
+    {
+      "title": { "en": "Backup, then catch-up one release at a time", "it": "Backup, poi recupero una release alla volta" },
+      "body": {
+        "en": "Before a catch-up of two or three releases in one window, a backup of the tenant's database is taken; without it the catch-up does not start. The tenant then moves one release at a time, in order, each step verified before the next. Once the clean-up of the second step runs, rollback to the release it ran before the window ends: from there, roll forward or restore the backup. A step that fails, or a window that closes first, leaves the tenant on the last verified release, and that is an incident.",
+        "it": "Prima di un recupero di due o tre release in una finestra si fa un backup del database del tenant; senza di esso il recupero non inizia. Il tenant poi avanza una release alla volta, in ordine, e ogni passo è verificato prima del successivo. Appena gira la pulizia del secondo passo, il rollback alla release che aveva prima della finestra non è più possibile: da lì si va in roll forward o si ripristina il backup. Un passo che fallisce, o una finestra che si chiude prima, lascia il tenant sull'ultima release verificata, ed è un incidente."
+      },
+      "highlight": ["hold", "backup", "catchup"]
+    }
+  ]
+}

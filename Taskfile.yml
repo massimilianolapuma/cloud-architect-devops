@@ -117,6 +117,7 @@ tasks:
       - task: services:test:db
       - task: ref:gitops-bootstrap
       - task: ref:control-plane
+      - task: ref:tenant-releases
       - task: ref:operator-access
 
   ref:isolation:
@@ -158,6 +159,15 @@ tasks:
       - task: machine:status
       - bash reference/gitops/bootstrap/up.sh
       - bash reference/control-plane/check.sh
+
+  ref:tenant-releases:
+    desc: Prove release rings per tenant with Argo CD on minikube cad (a version per tenant, a failed migration stops its tenant only, a deny window, a catch-up one release at a time, an event per deployment, RollingSync observed); needs ref:gitops-bootstrap; about 25 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-releases/down.sh
+      - bash reference/tenant-releases/up.sh
+      - bash reference/tenant-releases/check.sh
+      - bash reference/tenant-releases/down.sh
 
   ref:operator-access:
     desc: Prove operator access to one tenant's data on minikube cad (approval by a second person, expiry, audit join, object lock, Kubernetes audit); needs ref:gitops-bootstrap; about 20 minutes

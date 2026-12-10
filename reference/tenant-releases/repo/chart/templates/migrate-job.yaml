@@ -1,0 +1,45 @@
+{{- include "tr.checked" . }}
+# The release's migration: a PreSync hook, one Job per release (migrate-<release>), run at
+# every sync before the Deployment is applied. A stub: it writes the release it migrates
+# to and exits 1 when the release file asks it to fail (migration.fail), 0 otherwise.
+# BeforeHookCreation replaces the Job of the same release at the next sync; the Jobs of
+# earlier releases stay as the tenant's record.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-{{ .Values.release }}
+  labels:
+    tenant.cad/id: {{ .Values.id | quote }}
+    tenant.cad/release: {{ .Values.release | quote }}
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        tenant.cad/id: {{ .Values.id | quote }}
+        tenant.cad/release: {{ .Values.release | quote }}
+    spec:
+      restartPolicy: Never
+      {{- include "tr.podSecurity" . | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ .Values.image | quote }}
+          command:
+            - sh
+            - -c
+            - |
+              echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) tenant ${TENANT} migrates to ${RELEASE}"
+              if [ "${FAIL}" = "true" ]; then echo "migration to ${RELEASE} failed (asked by the release file)"; exit 1; fi
+              echo "migration to ${RELEASE} done"
+          env:
+            - {name: TENANT, value: {{ .Values.id | quote }}}
+            - {name: RELEASE, value: {{ .Values.release | quote }}}
+            - {name: FAIL, value: {{ .Values.migration.fail | toString | quote }}}
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 16Mi}
+          {{- include "tr.containerSecurity" . | nindent 10 }}

@@ -1,0 +1,37 @@
+{{- include "tr.checked" . }}
+# The tenant's application: one replica, its release a label and an environment value of
+# the Pod, no real application. Recreate, so that a release change never runs two Pods.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels:
+    tenant.cad/id: {{ .Values.id | quote }}
+    tenant.cad/release: {{ .Values.release | quote }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        tenant.cad/id: {{ .Values.id | quote }}
+        tenant.cad/release: {{ .Values.release | quote }}
+    spec:
+      {{- include "tr.podSecurity" . | nindent 6 }}
+      containers:
+        - name: app
+          image: {{ .Values.image | quote }}
+          command: ["sh", "-c", "echo \"tenant ${TENANT} runs release ${RELEASE}\"; exec sleep 2147483647"]
+          env:
+            - {name: TENANT, value: {{ .Values.id | quote }}}
+            - {name: RELEASE, value: {{ .Values.release | quote }}}
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 16Mi}
+          {{- include "tr.containerSecurity" . | nindent 10 }}

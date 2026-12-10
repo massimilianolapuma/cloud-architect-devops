@@ -1,0 +1,23 @@
+# The piece's own AppProject (design point 2): its repository is the only source, the
+# five tenant namespaces the only destinations, a Deployment and the PreSync Job the only
+# kinds. It carries the piece's sync windows only (E3 adds and removes a deny window), so a
+# window of the piece cannot reach another piece's Applications.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: tenant-releases
+  namespace: argocd
+spec:
+  description: Release rings proof (ADR 0009), reference/tenant-releases
+  sourceRepos:
+    - http://git.tenant-releases.svc.cluster.local.:8080/git/releases.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: tenant-tr-int}
+    - {server: https://kubernetes.default.svc, namespace: tenant-tr-early}
+    - {server: https://kubernetes.default.svc, namespace: tenant-tr-std-a}
+    - {server: https://kubernetes.default.svc, namespace: tenant-tr-std-b}
+    - {server: https://kubernetes.default.svc, namespace: tenant-tr-prem}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+    - {group: batch, kind: Job}

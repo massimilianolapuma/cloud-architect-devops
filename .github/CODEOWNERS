@@ -65,3 +65,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-data.mdx @massilp
 /website/docs/exceptions/01-multi-tenant/tenant-data/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-data/ @massilp
+
+# Chapter 01-multi-tenant/tenant-releases: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenant-releases.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-releases.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenant-releases/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-releases/ @massilp
