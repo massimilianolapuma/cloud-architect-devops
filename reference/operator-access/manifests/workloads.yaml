@@ -1,0 +1,210 @@
+# Workloads of the proof. Every container declares CPU and memory requests and limits, one
+# replica each (design point 6). Images are pinned in reference/operator-access/versions.sh;
+# up.sh substitutes the __PLACEHOLDERS__.
+#
+# The piece's own CloudNativePG cluster (point 2): one instance, the standard operand image
+# (it carries pgaudit), pgaudit on through the pgaudit.* parameters, superuser without a
+# password (enableSuperuserAccess stays false, its default).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: oa-pg
+  namespace: oa-data
+spec:
+  instances: 1
+  imageName: __PG_IMAGE__
+  storage:
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  postgresql:
+    parameters:
+      shared_buffers: 64MB
+      pgaudit.log: "all, -misc"
+      pgaudit.log_relation: "on"
+      pgaudit.log_parameter: "off"
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+---
+# Only OpenBao (its database engine), the runner namespaces and the operator reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-pg-clients
+  namespace: oa-data
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+        - namespaceSelector:
+            matchExpressions:
+              - {key: operator-access.cad/runner-for, operator: Exists}
+      ports:
+        - {protocol: TCP, port: 5432}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {protocol: TCP, port: 8000}
+        - {protocol: TCP, port: 5432}
+---
+# From a runner namespace only DNS and the piece's database are reachable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-egress
+  namespace: oa-runner-a
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: oa-data
+      ports:
+        - {protocol: TCP, port: 5432}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-egress
+  namespace: oa-runner-b
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: oa-data
+      ports:
+        - {protocol: TCP, port: 5432}
+---
+# One Pod in each tenant namespace, for E7 to list.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: oa-workload
+  namespace: tenant-oa-a
+  labels: {app: oa-workload}
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65535
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: pause
+      image: __PAUSE_IMAGE__
+      resources:
+        requests: {cpu: 5m, memory: 8Mi}
+        limits: {cpu: 50m, memory: 16Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: oa-workload
+  namespace: tenant-oa-b
+  labels: {app: oa-workload}
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65535
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: pause
+      image: __PAUSE_IMAGE__
+      resources:
+        requests: {cpu: 5m, memory: 8Mi}
+        limits: {cpu: 50m, memory: 16Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+---
+# RustFS, for E9 only (point 5): it stands in for Ceph RGW and proves an S3 client against
+# object lock, not the verdict of ADR 0003. Data on an emptyDir.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oa-rustfs
+  namespace: operator-access
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: oa-rustfs}
+  template:
+    metadata:
+      labels: {app: oa-rustfs}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: rustfs
+          image: __RUSTFS_IMAGE__
+          command: ["rustfs"]
+          env:
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - {name: RUSTFS_ADDRESS, value: ":9000"}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - {name: RUSTFS_OBS_LOG_DIRECTORY, value: /logs}
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: oa-rustfs, key: access-key}}
+            - name: RUSTFS_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: oa-rustfs, key: secret-key}}
+          ports:
+            - {containerPort: 9000, name: s3}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: logs, mountPath: /logs}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 256Mi}
+        - name: logs
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oa-rustfs
+  namespace: operator-access
+spec:
+  selector: {app: oa-rustfs}
+  ports:
+    - {name: s3, port: 9000, targetPort: s3}

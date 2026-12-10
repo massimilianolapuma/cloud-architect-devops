@@ -117,6 +117,7 @@ tasks:
       - task: services:test:db
       - task: ref:gitops-bootstrap
       - task: ref:control-plane
+      - task: ref:operator-access
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -157,6 +158,14 @@ tasks:
       - task: machine:status
       - bash reference/gitops/bootstrap/up.sh
       - bash reference/control-plane/check.sh
+
+  ref:operator-access:
+    desc: Prove operator access to one tenant's data on minikube cad (approval by a second person, expiry, audit join, object lock, Kubernetes audit); needs ref:gitops-bootstrap; about 20 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/operator-access/up.sh
+      - bash reference/operator-access/check.sh
+      - bash reference/operator-access/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

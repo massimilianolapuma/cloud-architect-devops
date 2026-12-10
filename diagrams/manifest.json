@@ -6,6 +6,8 @@
   "01-multi-tenant/control-plane-overview.drawio": "b31f50abaf6e03dad9f064372d46492b1f319776aca4dcfb7f8d8021e1c15ab2",
   "01-multi-tenant/isolation-ladder.drawio": "1e97b68faa656e865073ca24ec8f5d98bb79ef152b855341156224f935a12ad8",
   "01-multi-tenant/namespace-guardrails.drawio": "946611b77d325ede56e40e780a42fe45b754fd614d0286203ae365b91fb49884",
+  "01-multi-tenant/operator-access-audit.drawio": "4278262ef45aecbe0068f69f674a647abf5b259d35aef988952eb8eb60970992",
+  "01-multi-tenant/operator-access-paths.drawio": "e02348306d6d49d3dae45039fef4f1782f1717d543f2b1f1cb42a61669ed8238",
   "01-multi-tenant/provider-overlay.drawio": "ecd3042db4c9132e6e7a4d9b38a050ce665ab1e8a1c6e4e3bf927168e9c99239",
   "01-multi-tenant/tenancy-tiers.drawio": "e9de10ee0fd490e13d2083203412f4658d53ac4eb5b289e348fdd7aa45242ff4",
   "01-multi-tenant/tenant-context-path.drawio": "bc7cb6574de6ef7e72f464e6c2eb93fec0269e37959f7abb99c44499c8a26a81",
