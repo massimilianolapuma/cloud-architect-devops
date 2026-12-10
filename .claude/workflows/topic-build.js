@@ -312,9 +312,15 @@ if (needsFix) {
   if (pendingEmbeds.length) {
     extra.push(`The diagrammer could not insert these embed lines; make sure each is in the chapter:\n${pendingEmbeds.join('\n')}`)
   }
+  // The findings are named in the prompt, before the verifier output: on 2026-12-09 a fix agent
+  // that received a failing gate and only the path of the review addressed the gate and no finding.
+  const findingsInput = toFix.length
+    ? `Resolve every blocker and major finding of the review: ${toFix.map((f) => f.id).join(', ')}. ` +
+      'This holds whatever the verifier says below; write the Author response in the review file.'
+    : 'The review has no blocker or major finding.'
   fix = await agent(
     `mode: fix\ntopic: ${topic}\ntitle: ${a.title}\nchapter: ${chapterPath}\nADR: ${adrPath}\nreview: ${reviewGot}\n\n` +
-    `${verifierInput}` +
+    `${findingsInput}\n\n${verifierInput}` +
     `${extra.length ? `\n\n${extra.join('\n\n')}` : ''}\n\n${NO_COMMIT}`,
     { agentType: 'architect-author', label: 'fix', phase: 'Fix', schema: FIX_SCHEMA },
   )
