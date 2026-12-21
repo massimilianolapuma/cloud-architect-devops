@@ -119,6 +119,12 @@ tasks:
       - task: ref:control-plane
       - task: ref:tenant-releases
       - task: ref:operator-access
+      # ref:control-plane leaves tenant-acme and tenant-globex on the profile, and the identity
+      # piece stops at its guard on them (exit 2), so e2e runs it with ids of its own.
+      - task: ref:identity
+        vars:
+          IDENTITY_TENANT_A: idr-acme
+          IDENTITY_TENANT_B: idr-globex
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -176,6 +182,18 @@ tasks:
       - bash reference/operator-access/up.sh
       - bash reference/operator-access/check.sh
       - bash reference/operator-access/down.sh
+
+  ref:identity:
+    desc: Prove that a tenant's token opens that tenant's host only on minikube cad (Traefik Proxy with a ForwardAuth validator, Keycloak, the check again in the service); needs tenant-acme and tenant-globex free, or other ids in IDENTITY_TENANT_A and IDENTITY_TENANT_B; about 3 minutes once the images are cached
+    env:
+      IDENTITY_TENANT_A: '{{.IDENTITY_TENANT_A}}'
+      IDENTITY_TENANT_B: '{{.IDENTITY_TENANT_B}}'
+    cmds:
+      - task: machine:status
+      - bash reference/identity/down.sh
+      - bash reference/identity/up.sh
+      - bash reference/identity/check.sh
+      - bash reference/identity/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

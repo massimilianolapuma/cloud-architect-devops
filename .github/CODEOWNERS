@@ -48,6 +48,12 @@
 /website/docs/exceptions/01-multi-tenant/control-plane/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/control-plane/ @massilp
 
+# Chapter 01-multi-tenant/identity-routing: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/identity-routing.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/identity-routing.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/identity-routing/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/identity-routing/ @massilp
+
 # Chapter 01-multi-tenant/operator-access: the chapter and its folder of exception records.
 /website/docs/01-multi-tenant/operator-access.mdx @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/operator-access.mdx @massilp

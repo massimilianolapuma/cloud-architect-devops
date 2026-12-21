@@ -1,0 +1,60 @@
+# Realm other: an issuer the platform does not trust, whose user carries a tenant of the platform.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata:
+  name: other
+  namespace: keycloak
+spec:
+  keycloakCRName: keycloak
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {memory: 1Gi}
+  placeholders:
+    MALLORY_PASSWORD: {secret: {name: identity-passwords, key: MALLORY_PASSWORD}}
+  realm:
+    realm: other
+    enabled: true
+    # Longer than Keycloak's own default, so that one set of tokens lasts the whole run.
+    accessTokenLifespan: 3600
+    components:
+      org.keycloak.userprofile.UserProfileProvider:
+        - providerId: declarative-user-profile
+          config:
+            # `tenant` is an unmanaged attribute: ADMIN_EDIT keeps it out of the user's reach.
+            kc.user.profile.config:
+              - '{"attributes": [{"name": "username", "permissions": {"view": ["admin", "user"], "edit": ["admin"]}}, {"name": "email", "validations": {"email": {}}, "permissions": {"view": ["admin", "user"], "edit": ["admin"]}}, {"name": "firstName", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}, {"name": "lastName", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}], "unmanagedAttributePolicy": "ADMIN_EDIT"}'
+    clients:
+      # Test only: a password grant, to get user tokens without a browser.
+      - clientId: cad-test
+        enabled: true
+        publicClient: true
+        standardFlowEnabled: false
+        directAccessGrantsEnabled: true
+        protocolMappers:
+          - name: audience-cad-api
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            config:
+              included.custom.audience: cad-api
+              access.token.claim: "true"
+              id.token.claim: "false"
+          - name: tenant
+            protocol: openid-connect
+            protocolMapper: oidc-usermodel-attribute-mapper
+            config:
+              user.attribute: tenant
+              claim.name: tenant
+              jsonType.label: String
+              access.token.claim: "true"
+              id.token.claim: "false"
+              multivalued: "false"
+    users:
+      - username: mallory
+        enabled: true
+        email: mallory@other.test
+        emailVerified: true
+        firstName: Mallory
+        lastName: Test
+        attributes: {tenant: ["__TENANT_A__"]}
+        realmRoles: [default-roles-other]
+        credentials: [{type: password, value: "${MALLORY_PASSWORD}", temporary: false}]

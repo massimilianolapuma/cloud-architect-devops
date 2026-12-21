@@ -1,0 +1,28 @@
+# Traefik Proxy for the proof (chart 42.4.1). Not RKE2's bundled chart.
+image:
+  tag: v3.7.19
+providers:
+  kubernetesGateway:
+    enabled: true
+    experimentalChannel: false
+  kubernetesCRD:        # ExtensionRef filters resolve Middleware objects through it
+    enabled: true
+  kubernetesIngress:
+    enabled: false
+gateway:                # the piece writes its own Gateway
+  enabled: false
+gatewayClass:
+  enabled: true
+ingressClass:           # do not become the cluster's default IngressClass
+  enabled: false
+service:
+  spec:
+    type: ClusterIP
+api:
+  dashboard: false
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+resources:
+  requests: {cpu: 50m, memory: 96Mi}
+  limits: {memory: 256Mi}
