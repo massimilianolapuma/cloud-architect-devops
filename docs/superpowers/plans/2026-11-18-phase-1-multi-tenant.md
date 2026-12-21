@@ -43,7 +43,7 @@
 | `tenancy-models` | silo / pool / bridge sui casi dell'utente; isolamento namespace / vCluster / cluster dedicato, Capsule; vicini rumorosi: quote, limiti, rate limiting, Kyverno, NetworkPolicy | `reference/isolation/` (Task 5) |
 | `tenant-data` | database / schema / riga con RLS (PostgreSQL, SQL Server); MongoDB senza RLS; chiavi per tenant; isolamento oltre il database (storage, cache, ricerca, job ed eventi, pool di connessioni) | `reference/tenant-data/` (Task 6) |
 | `control-plane` | registro tenant, onboarding/offboarding automatici, cancellazione dati, passaggio di tier con fermo misurato | `reference/control-plane/` + `reference/gitops/` (Task 8–11) |
-| `identity-routing` | OIDC con claim tenant (Entra ID / Keycloak), Gateway API, sottodominio o header | `reference/identity/` (Task 13), deciso dal design |
+| `identity-routing` | OIDC con il claim `tenant` emesso da Keycloak; Gateway API su Traefik Proxy con un validatore ForwardAuth scritto dal team; un sottodominio per tenant | `reference/identity/` (Task 13), deciso dal design |
 | `operator-access` | break-glass, accesso just-in-time, audit per tenant | `reference/operator-access/` (Task 12), deciso dal design (decisione dell'utente OA-D2 del 2026-12-05) |
 | `tenant-releases` | deployment stamp / celle, anelli di rilascio per tenant, tenant dedicati su versioni diverse, finestre di manutenzione | `reference/tenant-releases/` (Task 12, dopo l'Argo CD del Task 10), deciso dal design (decisione dell'utente TR-D7 del 2026-12-05) |
 
@@ -292,10 +292,29 @@ Decisione dell'utente del 2026-12-05 (design `tenant-releases`, TR-D7): la prova
 
 ### Task 13: Costruire `identity-routing` con il rifiuto cross-tenant
 
-**Files (dal design; qui l'ipotesi):** `reference/identity/` (Keycloak nel cluster con un realm e due client di tenant; Gateway API con instradamento per sottodominio; un servizio minimo che legge il claim `tenant`), `check.sh`, `RESULTS.md`; `Taskfile.yml` (`ref:identity`, in `e2e`).
+Emendato il 2026-12-21 secondo il design di `identity-routing` (revisione 4.1, sezione "Amendments to the plan's Task 13", punti 1–11). Il design prevale su questo piano dove differiscono.
 
-- [ ] **Step 1:** `topic-build`. Asserzioni: un token del tenant `acme` su `acme.cad.local` → `200`; lo stesso token su `globex.cad.local` → `403`; senza token → `401`; un token con claim `tenant` mancante → `403`.
-- [ ] **Step 2:** `task ref:identity` → exit 0. **Step 3:** come Task 4.
+**Files (dal design):**
+- Create: `reference/identity/` (`up.sh`, `check.sh`, manifest e configurazioni, `README.md`, `RESULTS.md`):
+  - Keycloak 26.8.2 nel cluster con il realm `cad` (utenti `alice`, `bob`, `carol` con l'attributo `tenant`, un client macchina `acme-batch` con il claim fissato) e un secondo realm `other`, usato solo come emittente non fidato;
+  - le CRD di Gateway API v1.6.3 (canale Standard) e Traefik Proxy v3.7.19 dal chart Helm upstream 42.4.1, installati e fissati dal pezzo perché minikube non include Traefik; un Gateway con un listener wildcard; per ogni tenant un `HTTPRoute` e due oggetti `Middleware` (`ForwardAuth`, `RateLimit`);
+  - un'immagine Node/TypeScript (`jose`) in tre modalità, `service`, `validator` ed `echo`, con test unitari offline (`node --test`); il validatore è un esempio, non il validatore della piattaforma.
+- Modify: `Taskfile.yml` (`ref:identity`, primo comando `task: machine:status`, ultimo in `e2e`)
+
+**Interfaces:**
+- Consumes: `task machine:status`; profilo minikube `cad`.
+- Produces: `task ref:identity`; `check.sh` esce con 0, 1 o 2 (tutte le asserzioni passano, un'asserzione fallita, un errore di setup). Il pezzo crea ed elimina solo namespace con l'etichetta `cad.local/piece=identity`.
+
+Decisioni dell'utente (design `identity-routing`): IR-D1 del 2026-11-21 (confine al gateway e in ogni servizio; Traefik Proxy con un validatore; Envoy Gateway come alternativa documentata); IR-D1b–IR-D17 del 2026-12-05 e IR-D5, IR-D19, IR-D20b, IR-D21, IR-D22 del 2026-12-07, accettate in blocco. Senza risposta: Q18 (il validatore fermo come 26ª asserzione A17) e Q20 (a) (la policy di ammissione Kyverno sul filtro `ForwardAuth`).
+
+Namespace condivisi con un altro pezzo (IR-D9): `tenant-acme` e `tenant-globex` sono creati anche da `ref:control-plane` (Task 11). Il preflight di `ref:identity` si ferma come errore di setup se esiste un namespace con quel nome senza l'etichetta `cad.local/piece=identity`.
+
+Risorse: il pezzo aggiunge Traefik, il validatore, Keycloak e il suo database a un nodo da 6 GiB; il builder misura su `cad` e, se non ci stanno, si ferma e lo riferisce.
+
+Fuori da questo pezzo, più avanti: il chart per tenant `reference/charts/tenant/` (Task 10) riceve l'`HTTPRoute`, i due `Middleware` e le due regole NetworkPolicy di D12 (ingresso dai Pod di Traefik, uscita verso Keycloak).
+
+- [ ] **Step 1:** `topic-build` (`impl-builder` attivo). Le quattro asserzioni previste restano come A1, A2, A3 e A4, con lo stesso significato: un token del tenant `acme` su `acme.cad.local` → `200`; lo stesso token su `globex.cad.local` → `403`; senza token → `401`; un token con claim `tenant` mancante → `403`. Il `403` e il `401` vengono dal validatore dietro Traefik, e il servizio dà le stesse risposte se chiamato direttamente (A8). Le asserzioni sono 25 (A0, A0b, A1, A1b, A1c, A2, A2b, A2c, A3, A4c, A4d, A4–A9, A12, A13c, A13–A16, A10, A11), con quattro osservazioni registrate (OB1–OB4), dieci controlli di preflight e tre attese limitate (IR-D8). Se l'utente accetta Q18 diventano 26, con A17 per il validatore fermo.
+- [ ] **Step 2:** con `cad` attiva, `task ref:identity` → exit 0; `RESULTS.md` con le versioni installate, l'esito osservato delle tre previsioni, le quattro osservazioni e l'elenco "Not exercised live". **Step 3:** come Task 4.
 
 ### Task 14: Chiusura della fase
 
