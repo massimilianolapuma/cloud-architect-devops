@@ -8,9 +8,10 @@
     { "id": "slot", "label": { "en": "Monday slot", "it": "Slot del lunedì" }, "x": 0, "y": 0 },
     { "id": "commit", "label": { "en": "Commit per wave", "it": "Commit per ondata" }, "x": 154, "y": 0 },
     { "id": "step1", "label": { "en": "Step 1: internal", "it": "Passo 1: internal" }, "x": 308, "y": 0 },
-    { "id": "current", "label": { "en": "Becomes current", "it": "Diventa corrente" }, "x": 0, "y": 70 },
+    { "id": "step4", "label": { "en": "Step 4: other stamps", "it": "Passo 4: altri stamp" }, "x": 0, "y": 70 },
     { "id": "step3", "label": { "en": "Step 3: standard", "it": "Passo 3: standard" }, "x": 154, "y": 70 },
     { "id": "step2", "label": { "en": "Step 2: early", "it": "Passo 2: early" }, "x": 308, "y": 70 },
+    { "id": "current", "label": { "en": "Becomes current", "it": "Diventa corrente" }, "x": 0, "y": 140 },
     { "id": "gate", "label": { "en": "Wait and gate", "it": "Attesa e gate" }, "x": 154, "y": 140 },
     { "id": "fail", "label": { "en": "Migration Job fails", "it": "Job di migrazione fallito" }, "x": 0, "y": 340 },
     { "id": "halt", "label": { "en": "Release halted", "it": "Release fermata" }, "x": 154, "y": 340 },
@@ -29,9 +30,11 @@
     { "from": "commit", "to": "step1" },
     { "from": "step1", "to": "step2" },
     { "from": "step2", "to": "step3" },
-    { "from": "step3", "to": "current" },
+    { "from": "step3", "to": "step4" },
+    { "from": "step4", "to": "current" },
     { "from": "gate", "to": "step2" },
     { "from": "gate", "to": "step3" },
+    { "from": "gate", "to": "step4" },
     { "from": "fail", "to": "halt" },
     { "from": "halt", "to": "patch" },
     { "from": "halt", "to": "withdraw" },
@@ -60,12 +63,12 @@
       "highlight": ["step1", "gate", "step2"]
     },
     {
-      "title": { "en": "Early, then standard", "it": "Early, poi standard" },
+      "title": { "en": "Early, then standard, stamp by stamp", "it": "Early, poi standard, stamp per stamp" },
       "body": {
-        "en": "Step 2 updates the tenants that opted in to the early ring, in every standard stamp together, and waits 48 hours with the gate held. Step 3 updates the standard tenants of the first standard stamp and waits 72 hours. With the one standard stamp of the start this is the last step and the waits total 144 hours; a second standard stamp brings back step 4, the remaining stamps together with another 72 hours, 216 hours in all.",
-        "it": "Il passo 2 aggiorna i tenant che hanno scelto il ring early, in tutti gli stamp standard insieme, e attende 48 ore con il gate mantenuto. Il passo 3 aggiorna i tenant standard del primo stamp standard e attende 72 ore. Con l'unico stamp standard dell'inizio questo è l'ultimo passo e le attese sommano 144 ore; un secondo stamp standard riporta il passo 4, gli altri stamp insieme con altre 72 ore, 216 ore in tutto."
+        "en": "Step 2 updates the tenants that opted in to the early ring, in every standard stamp together, and waits 48 hours with the gate held. Step 3 updates the standard tenants of the first standard stamp and waits 72 hours. Step 4 updates the standard tenants of the remaining standard stamps together and waits another 72 hours. The platform starts with two standard stamps, so all four steps run from the first release: the waits total 216 hours.",
+        "it": "Il passo 2 aggiorna i tenant che hanno scelto il ring early, in tutti gli stamp standard insieme, e attende 48 ore con il gate mantenuto. Il passo 3 aggiorna i tenant standard del primo stamp standard e attende 72 ore. Il passo 4 aggiorna insieme i tenant standard degli altri stamp standard e attende altre 72 ore. La piattaforma parte con due stamp standard, quindi tutti e quattro i passi girano dalla prima release: le attese sommano 216 ore."
       },
-      "highlight": ["step2", "gate", "step3"]
+      "highlight": ["step2", "gate", "step3", "step4"]
     },
     {
       "title": { "en": "A migration fails in the standard wave", "it": "Una migrazione fallisce nell'ondata standard" },
@@ -97,13 +100,13 @@
         "en": "The release becomes current at the first Monday slot at which the wait of its last step has ended with the gate passed, and not less than 14 days after the previous release became current: at most one release becomes current in any 14 days. At that slot the next release may enter step 1. No standard-tier tenant runs anything older than the current release.",
         "it": "La release diventa corrente al primo slot del lunedì in cui l'attesa del suo ultimo passo è terminata con il gate superato, e non meno di 14 giorni dopo che la release precedente è diventata corrente: al massimo una release diventa corrente in 14 giorni. A quello slot la release successiva può entrare nel passo 1. Nessun tenant del livello standard esegue qualcosa di più vecchio della release corrente."
       },
-      "highlight": ["step3", "gate", "current"]
+      "highlight": ["step4", "gate", "current"]
     },
     {
       "title": { "en": "A premium tenant's window", "it": "La finestra di un tenant premium" },
       "body": {
-        "en": "A premium tenant takes releases only in its own weekly window, which it chooses and which never contains the Monday slot. The target is fixed when the window opens: the newest complete build of the release that is current then. A tenant under notify received the notice when the release entered step 1, at least 7 days before the window that applies it.",
-        "it": "Un tenant premium riceve le release solo nella propria finestra settimanale, che sceglie lui e che non contiene mai lo slot del lunedì. Il target è fissato all'apertura della finestra: la build completa più recente della release corrente in quel momento. Un tenant in notify ha ricevuto il preavviso quando la release è entrata nel passo 1, almeno 7 giorni prima della finestra che la applica."
+        "en": "A premium tenant takes releases only in its own weekly window, which it chooses and which never contains the Monday slot. The target is fixed when the window opens: the newest complete build of the release that is current then. A tenant under notify received the notice when the release entered step 1: since a release becomes current at least 14 days after it enters, the notice comes at least 14 days before the window that applies it.",
+        "it": "Un tenant premium riceve le release solo nella propria finestra settimanale, che sceglie lui e che non contiene mai lo slot del lunedì. Il target è fissato all'apertura della finestra: la build completa più recente della release corrente in quel momento. Un tenant in notify ha ricevuto il preavviso quando la release è entrata nel passo 1: poiché una release diventa corrente almeno 14 giorni dopo l'ingresso, il preavviso arriva almeno 14 giorni prima della finestra che la applica."
       },
       "highlight": ["current", "window"]
     },

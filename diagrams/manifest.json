@@ -15,6 +15,6 @@
   "01-multi-tenant/tenant-deletion-timeline.drawio": "8d1c49e08b813c15a6e653ab42a0466664fbc89f49356d195bfbd5bccc4ad60c",
   "01-multi-tenant/tenant-lifecycle-states.drawio": "8b52916c3d01d0b2825be0eb9da2c0ea6bcb03a475940b2523c752ac62144d72",
   "01-multi-tenant/tenant-onboarding-sequence.drawio": "7ab2806ab2626dbbd19beb5748653d18a9444cf414661f2398af66b832959243",
-  "01-multi-tenant/tenant-release-rings.drawio": "f1dda4b543cb9c8e522d43f414f335cb2f7305280c0fa1952b98fdcd82be9a00",
+  "01-multi-tenant/tenant-release-rings.drawio": "97b8e42f0d957551f50a1e2153d1dfc2611f9516e8e586fc270a1d368652dc5a",
   "01-multi-tenant/tenant-version-timeline.drawio": "1560dfb7ccefcc956c6f96593bdc136dc903d04c94e884c1739ac83caf194714"
 }
