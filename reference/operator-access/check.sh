@@ -64,6 +64,7 @@ for o in "tenant-oa-a role/oa-l1" "tenant-oa-b role/oa-l1" "tenant-oa-a role/oa-
   set -- $o; kc -n "$1" get "$2" >/dev/null || setup_fail "missing $1/$2"
 done
 kc get clusterrolebinding oa-baseline >/dev/null || setup_fail "missing clusterrolebinding oa-baseline"
+kc get validatingadmissionpolicybinding oa-openbao-issuer >/dev/null || setup_fail "missing validatingadmissionpolicybinding oa-openbao-issuer"
 # OpenBao: unsealed; the role of OA-D26 logs in; the bootstrap's objects and the piece's are there.
 bao_open
 expect_eq "$(curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" "false" "OpenBao sealed"
@@ -234,9 +235,29 @@ expect_eq "$(canI bind clusterroles/cluster-admin -n tenant-oa-a --as "$SA_BAO")
 rb_err="$(kc --as "$SA_BAO" -n tenant-oa-a create rolebinding oa-probe --clusterrole=cluster-admin --serviceaccount=tenant-oa-a:default --dry-run=server 2>&1 || true)"
 echo "  RoleBinding to cluster-admin as OpenBao (server dry run): ${rb_err}"
 case "$rb_err" in *[Ff]orbidden*) ;; *) fail "E7: OpenBao's service account could bind cluster-admin" ;; esac
-kc --as "$SA_BAO" -n tenant-oa-a create rolebinding oa-probe --role=oa-l1 --serviceaccount=tenant-oa-a:default --dry-run=server >/dev/null \
+kc --as "$SA_BAO" -n tenant-oa-a create rolebinding oa-bao-probe --role=oa-l1 --serviceaccount=tenant-oa-a:oa-bao-probe --dry-run=server >/dev/null \
   || fail "E7 control: OpenBao's service account cannot bind oa-l1"
-echo "  control: RoleBinding to Role oa-l1 as OpenBao (server dry run): allowed"
+echo "  control: RoleBinding oa-bao-probe to Role oa-l1 as OpenBao (server dry run): allowed"
+# Admission (manifests/issuer-policy.yaml): RBAC lets OpenBao take a token of any service
+# account of the namespace, `default` included; the policy refuses all but oa-bao-*. The
+# same call on an oa-bao-* account is the control.
+policy_refuses() { # policy_refuses <what> <kubectl args...>
+  local what="$1" out; shift
+  if out="$(kc --as "$SA_BAO" -n tenant-oa-a "$@" 2>&1 >/dev/null)"; then fail "E7: OpenBao's service account could ${what}"; fi
+  case "$out" in *ValidatingAdmissionPolicy*oa-openbao-issuer*) echo "  refused by the admission policy: ${what}" ;;
+    *) fail "E7: ${what}: refused, but not by the admission policy: ${out}" ;; esac
+}
+expect_eq "$(canI create serviceaccounts --subresource=token -n tenant-oa-a --as "$SA_BAO")" "yes" "RBAC alone lets OpenBao take any token in tenant-oa-a"
+policy_refuses "take a token of service account default" create token default
+policy_refuses "create a service account outside the prefix" create serviceaccount oa-probe --dry-run=server
+policy_refuses "delete service account default" delete serviceaccount default --wait=false --dry-run=server
+policy_refuses "bind oa-l1 to service account default" create rolebinding oa-bao-probe --role=oa-l1 --serviceaccount=tenant-oa-a:default --dry-run=server
+policy_refuses "bind oa-l1 to a service account of another namespace" create rolebinding oa-bao-probe --role=oa-l1 --serviceaccount=tenant-oa-b:oa-bao-probe --dry-run=server
+policy_refuses "bind oa-l1 to a user" create rolebinding oa-bao-probe --role=oa-l1 --user=oa-operator --dry-run=server
+kc -n tenant-oa-a create serviceaccount oa-bao-probe >/dev/null
+kc --as "$SA_BAO" -n tenant-oa-a create token oa-bao-probe >/dev/null || fail "E7 control: OpenBao cannot take a token of an oa-bao-* service account"
+kc --as "$SA_BAO" -n tenant-oa-a delete serviceaccount oa-bao-probe --wait=false >/dev/null || fail "E7 control: OpenBao cannot delete an oa-bao-* service account"
+echo "  control: a token of oa-bao-probe, and its deletion, as OpenBao: allowed"
 request "$R1_TOKEN" POST oa-k8s/creds/oa-a-l1 '{"kubernetes_namespace":"tenant-oa-a","ttl":"10m"}'
 W7="$WRAP"; A7="$ACC"
 authorize "$AP_TOKEN" "$A7"; expect_eq "$BAO_CODE" "200" "authorisation of the Kubernetes request"
@@ -251,6 +272,7 @@ K_LEASE="$(printf '%s' "$BAO_BODY" | jq -r .lease_duration)"
 T_E7=$SECONDS
 jwt_life="$(printf '%s' "$K_TOKEN" | cut -d. -f2 | tr '_-' '/+' | awk '{ n = length($0) % 4; if (n == 2) $0 = $0 "=="; else if (n == 3) $0 = $0 "="; print }' \
   | base64 -d 2>/dev/null | jq -r '"\(.exp - .iat) s (iat \(.iat | todate), exp \(.exp | todate))"')"
+case "$K_SA" in oa-bao-*) ;; *) fail "E7: the issued service account ${K_SA} is not named oa-bao-*" ;; esac
 echo "  issued: service account ${K_NS}/${K_SA}; OpenBao lease ${K_LEASE} s; token lifetime ${jwt_life}"
 rb_names="$(kc -n tenant-oa-a get rolebindings -o json | jq -r --arg sa "$K_SA" '[.items[] | select(any(.subjects[]?; .name == $sa)) | "\(.metadata.name) -> \(.roleRef.kind)/\(.roleRef.name)"] | join(", ")')"
 echo "  RoleBinding created by OpenBao: ${rb_names}"

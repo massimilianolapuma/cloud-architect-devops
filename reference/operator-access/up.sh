@@ -47,6 +47,7 @@ echo "node container ${node_used} MiB used of ${node_limit} MiB; requests of the
 step "namespaces, RBAC, secrets of the run (generated only when absent; never printed)"
 kc apply -f "${HERE}/manifests/namespaces.yaml"
 kc apply -f "${HERE}/manifests/rbac.yaml"
+kc apply -f "${HERE}/manifests/issuer-policy.yaml"
 if ! secret_exists operator-access oa-rustfs; then
   printf '%s\n%s\n' "oa$(openssl rand -hex 8)" "$(gen_secret)" | jq -Rn '[inputs] as [$a, $s]
     | {apiVersion: "v1", kind: "Secret", metadata: {name: "oa-rustfs", namespace: "operator-access", labels: {app: "oa-rustfs"}},
@@ -152,9 +153,11 @@ db_role oa-a-l1 oa-a oa_a_l1 120s
 db_role oa-a-obs oa-a oa_a_l1 180s
 db_role oa-b-l1 oa-b oa_b_l1 120s
 bao "$ADMIN_TOKEN" POST oa-k8s/roles/oa-a-l1 \
-  < <(echo '{"allowed_kubernetes_namespaces":["tenant-oa-a"],"kubernetes_role_name":"oa-l1","kubernetes_role_type":"Role","token_default_ttl":"10m","token_max_ttl":"10m"}')
+  < <(jq -n --arg tpl '{{ printf "oa-bao-%s-%s-%s" (.RoleName | truncate 8) (unix_time) (random 16) | lowercase }}' '{
+      allowed_kubernetes_namespaces: ["tenant-oa-a"], kubernetes_role_name: "oa-l1", kubernetes_role_type: "Role",
+      token_default_ttl: "10m", token_max_ttl: "10m", name_template: $tpl}')
 [ "$BAO_CODE" = "204" ] || [ "$BAO_CODE" = "200" ] || setup_fail "Kubernetes role oa-a-l1: ${BAO_CODE} $(bao_errors)"
-echo "Kubernetes role oa-a-l1: namespace tenant-oa-a, Role oa-l1, 10 minutes"
+echo "Kubernetes role oa-a-l1: namespace tenant-oa-a, Role oa-l1, 10 minutes, names oa-bao-*"
 unset ADMIN_TOKEN
 
 echo
