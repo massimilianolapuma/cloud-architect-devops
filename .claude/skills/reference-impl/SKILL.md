@@ -34,11 +34,17 @@ A runnable piece proves what a chapter claims. It lives under `reference/`, is b
 **Git**
 - No `git push`, no branch switching, no amend or rebase. Commit only when your caller tells you to, with explicit paths (`git add <path>...`, never `-A`), Conventional Commits.
 
-## Local traps already found (`reference/testbed/RESULTS.md`)
+## Local traps already found (`RESULTS.md` of the pieces)
 
 - Pod DNS: use absolute names with a trailing dot (`web.t-b.svc.cluster.local.`) or IPs; relative names time out.
 - The cluster uses Calico, so NetworkPolicy is enforced.
-- Memory: one 3 GiB cluster plus at most two databases at a time.
+- Memory: the profile `cad` is a 6 GiB node container, but Kubernetes reports the whole machine's memory as allocatable, so the scheduler does not protect it. Compare the sum of requests with the container's limit from `podman stats`, and stop on a `Pending` or `OOMKilled` Pod as a setup error.
+- The cluster is shared by every piece. Create the profile only through `reference/testbed/profile.sh` (it sets the API server's audit flags) and never restart a profile with workloads: OpenBao comes back sealed, and its storage is an `emptyDir`.
+- `tenant-acme` and `tenant-globex` belong to `ref:control-plane`. Use namespaces with a prefix of your own, label them, and stop in the preflight if one exists without your label. A shared setting you must change (Argo CD, for example) is saved first and restored by `down.sh`.
+- The OpenBao root token is revoked by the bootstrap. A right your piece needs is granted there, so it is a change to the bootstrap and a new profile: report it before building.
+- Scripts run under macOS bash 3.2. Under `pipefail`, `grep -m1` or `grep -q` after `kubectl logs` or `podman logs` fails through SIGPIPE, and `grep -c` or `zgrep -c` returns 1 on zero matches.
+- SQL Server needs Rosetta, which is off after a plain start of the machine: read the warning of `task machine:status`, not only its exit code.
+- Before calling the check done, break the piece on purpose and see the assertion fail. An assertion that still passes proves less than it says: record that.
 
 ## Steps (TDD)
 
