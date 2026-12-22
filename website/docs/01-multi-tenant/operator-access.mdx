@@ -823,6 +823,12 @@ spec:
         (has(object.subjects) && object.subjects.all(s, s.kind == "ServiceAccount" &&
         s.name.startsWith("oa-bao-") && has(s.namespace) && s.namespace == request.namespace))
       message: OpenBao may only bind service accounts named oa-bao-* of the same namespace
+    # Without this rule OpenBao could bind its own Role, whose permissions it holds, to an
+    # oa-bao-* service account: that identity is not OpenBao, so this policy would not see it.
+    - expression: >-
+        request.resource.resource != "rolebindings" || request.operation == "DELETE" ||
+        (object.roleRef.kind == "Role" && object.roleRef.name == "oa-l1")
+      message: OpenBao may only bind the Role oa-l1
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -833,7 +839,7 @@ spec:
   validationActions: ["Deny"]
 ```
 
-What the run of 2026-12-22 showed (E7): RBAC allowed OpenBao a token of service account `default`, and the policy refused it. It also refused OpenBao the creation of a service account outside the prefix, the deletion of `default`, and a RoleBinding of `oa-l1` to `default`, to a service account of another namespace and to a user. The controls passed: OpenBao took a token of an `oa-bao-*` account, deleted it, and issued a credential as before. The policy names OpenBao's service account, so it has to change if that account does.
+What the run of 2026-12-22 showed (E7): RBAC allowed OpenBao a token of service account `default`, and the policy refused it. It also refused OpenBao the creation of a service account outside the prefix, the deletion of `default`, and a RoleBinding of `oa-l1` to `default`, to a service account of another namespace and to a user. The controls passed: OpenBao took a token of an `oa-bao-*` account, deleted it, and issued a credential as before. **The Role in the binding matters as much as its subject.** Kubernetes lets an identity bind a Role whose permissions it already holds, without the verb `bind`. The first version of this policy checked only the names: OpenBao bound its own Role to an `oa-bao-*` service account, and that account, which the policy does not look at, took a token of `default` (reproduced on 2026-12-22). The third rule closes this. A new elevation Role has to be added to it. The policy names OpenBao's service account, so it has to change if that account does.
 
 ### OpenBao: sign-in role, policies with a control group, roles for elevated access
 
@@ -1076,7 +1082,8 @@ What the piece cannot show, by design: condition C1; every cloud service; Ranche
 ## Verification status
 
 - **Exercised live locally:**
-  - `task e2e`, 2026-12-22, on the Podman machine `cad` from a new profile (`reference/RESULTS-phase-1.md`): **exit 0**. In it, `task ref:operator-access` printed `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` It is the run that covers the admission policy `oa-openbao-issuer`: six attempts by OpenBao outside the prefix `oa-bao-` refused, and the controls passed (E7).
+  - `task e2e`, 2026-12-22, on the Podman machine `cad` from a new profile (`reference/RESULTS-phase-1.md`): **exit 0**. In it, `task ref:operator-access` printed `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` It is the run that covers the admission policy `oa-openbao-issuer`: six attempts by OpenBao outside the prefix `oa-bao-` refused, and the controls passed (E7). That policy did not yet check the Role of a binding.
+  - `task ref:operator-access`, 2026-12-22, after that run, with the policy as shown in this chapter: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` A seventh attempt, the binding of OpenBao's own Role, is refused (E7).
   - **`task ref:operator-access`, 2026-12-10: exit 0** (`reference/operator-access/RESULTS.md`). `check.sh` printed `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` It ran on the Podman machine `cad`, minikube v1.39.0 profile `cad` with Kubernetes v1.37.0, OpenBao 2.7.3, CloudNativePG 1.30.2 with PostgreSQL 17.12 and pgaudit 17.2, and RustFS 1.0.6. What it showed, each on those versions only:
     - **Closed baseline (E1):** the operator identity was refused `pods/exec`, `pods/log`, `pods/portforward` and `get secrets` in a tenant namespace and `pods/exec` in the database namespace.
     - **Approval by a second person (E2):** the request was held; the requester's own authorisation was refused (`token owner cannot be approver`); the authorisation of a user outside the approver group released nothing; the approver's did.

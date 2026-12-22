@@ -39,6 +39,10 @@ Single observations on one Mac, not targets.
 
 Both failures appear only when the pieces share one cluster in this order. Each piece had passed on its own.
 
+## After the run
+
+The admission policy `oa-openbao-issuer` was corrected after this run, because it did not check which Role OpenBao binds. `task ref:operator-access` alone was run again with the corrected policy and exited 0 (`reference/operator-access/RESULTS.md`). `task e2e` was not repeated.
+
 ## Not exercised live
 
 - Any managed or production platform: AKS, GKE, RKE2, managed databases, a customer's identity provider.

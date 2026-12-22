@@ -117,6 +117,12 @@ The Kubernetes node reports capacity and allocatable `16324240Ki`, the machine's
 
 `task e2e` ran this piece: `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` New since the run above: the admission policy `oa-openbao-issuer`. As OpenBao, six attempts outside the prefix `oa-bao-` were refused by the policy (a token of `default`, a service account outside the prefix, the deletion of `default`, and RoleBindings of `oa-l1` to `default`, to a service account of another namespace and to a user). The controls passed: a RoleBinding and a token of `oa-bao-probe`, and an issued credential. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
 
+## Run of 2026-12-22 after `task e2e`: the policy also checks the Role
+
+The policy that `task e2e` ran had a hole, found by a review of the commit and reproduced on the same cluster. OpenBao created a service account `oa-bao-evil`, bound its own Role `oa-openbao-issuer` to it (Kubernetes lets an identity bind permissions it holds), and that account took a token of `default`. The policy now refuses OpenBao a RoleBinding to any Role but `oa-l1`.
+
+`task ref:operator-access` with the corrected policy: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` E7 shows seven refusals, the new one being the binding of `oa-openbao-issuer` to an `oa-bao-*` service account.
+
 ## Not exercised live
 
 - Condition C1: an OpenBao-issued token accepted by AKS and by GKE. It cannot be tested locally.

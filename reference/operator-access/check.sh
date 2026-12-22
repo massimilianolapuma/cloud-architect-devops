@@ -254,6 +254,7 @@ policy_refuses "delete service account default" delete serviceaccount default --
 policy_refuses "bind oa-l1 to service account default" create rolebinding oa-bao-probe --role=oa-l1 --serviceaccount=tenant-oa-a:default --dry-run=server
 policy_refuses "bind oa-l1 to a service account of another namespace" create rolebinding oa-bao-probe --role=oa-l1 --serviceaccount=tenant-oa-b:oa-bao-probe --dry-run=server
 policy_refuses "bind oa-l1 to a user" create rolebinding oa-bao-probe --role=oa-l1 --user=oa-operator --dry-run=server
+policy_refuses "bind its own Role, oa-openbao-issuer, to an oa-bao-* service account" create rolebinding oa-bao-probe --role=oa-openbao-issuer --serviceaccount=tenant-oa-a:oa-bao-probe --dry-run=server
 kc -n tenant-oa-a create serviceaccount oa-bao-probe >/dev/null
 kc --as "$SA_BAO" -n tenant-oa-a create token oa-bao-probe >/dev/null || fail "E7 control: OpenBao cannot take a token of an oa-bao-* service account"
 kc --as "$SA_BAO" -n tenant-oa-a delete serviceaccount oa-bao-probe --wait=false >/dev/null || fail "E7 control: OpenBao cannot delete an oa-bao-* service account"
