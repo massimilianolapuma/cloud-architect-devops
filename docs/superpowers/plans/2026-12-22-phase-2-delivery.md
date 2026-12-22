@@ -23,9 +23,13 @@ La divisione in quattro temi è una scelta del coordinatore: la spec non la fiss
 
 - [x] **Step 1:** `topic-design` per `branching` (ADR 0010) e `repo-strategy` (ADR 0011).
 - [x] **Step 2:** revisione e controllo avversario, al massimo due giri.
-- [ ] **Step 3: Cancello umano.** Nessun `topic-build` senza approvazione.
+- [x] **Step 3: Cancello umano.** Nessun `topic-build` senza approvazione.
 
-Esito del 2026-12-22: due giri fatti per tema. `branching`: nessun `blocker`, 5 `major` aperti. `repo-strategy`: nessun `blocker`, 10 `major` aperti, in aumento rispetto al giro prima. I rilievi dell'ultimo controllo non sono corretti nei design. Le scelte dell'utente sono in `.work/<tema>/gate.md`; gli ADR 0010 e 0011 restano in `.work/_parked-adr/` finché non hanno la versione italiana.
+Esito del 2026-12-22: due giri fatti per tema. `branching`: nessun `blocker`, 5 `major` aperti. `repo-strategy`: nessun `blocker`, 10 `major` aperti, in aumento rispetto al giro prima. Le scelte dell'utente sono in `.work/<tema>/gate.md`; gli ADR 0010 e 0011 restano in `.work/_parked-adr/` finché non hanno la versione italiana.
+
+Decisioni dell'utente del 2026-12-22: si rilascia il prodotto intero, quindi un monorepo per prodotto; i fix di produzione li verifica una persona su un elenco al taglio, nessuno script decide. Dopo queste due scelte i design sono arrivati alla revisione 5: il controllo della revisione 4 ha dato 0 `blocker` per entrambi, 3 `major` per `branching` e 2 per `repo-strategy`, tutti applicati nella 5, che non ha avuto un altro controllo indipendente. L'utente ha poi approvato i due design con tutti i consigli in blocco (id BR-D e RS-D nei `design.md`).
+
+Passa a `packaging-gitops`: dove stanno i file di rilascio dei tenant (RS-D3). Alla costruzione di `branching`: una frase in ADR 0009 sulla candidata che riparte dal passo 1 (BR-D4).
 
 ### Task 2: Design del secondo lotto
 
