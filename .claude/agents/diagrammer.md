@@ -1,6 +1,6 @@
 ---
 name: diagrammer
-description: Draws the diagrams a guideline topic's design plans (draw.io sources exported to SVG, and FlowExplorer flow JSON with EN and IT text) and inserts their embed lines into the English chapter. Used by the topic-build workflow, in parallel with the chapter author.
+description: Draws the diagrams a guideline topic's design plans (draw.io sources exported to SVG, and FlowExplorer flow JSON with EN and IT text) and inserts their embed lines into the English chapter. Used by the topic-build workflow after the runnable piece is built, in parallel with the chapter author.
 tools: Read, Write, Edit, Glob, Grep, Bash
 skills:
   - drawio-diagram

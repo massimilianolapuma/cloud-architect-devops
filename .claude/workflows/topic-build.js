@@ -4,7 +4,7 @@ export const meta = {
   whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }.',
   phases: [
     { title: 'Plan', detail: 'read design.md: chapter path, ADR path, runnable piece' },
-    { title: 'Build', detail: 'architect-author (chapter), diagrammer, impl-builder in parallel' },
+    { title: 'Build', detail: 'impl-builder first, then architect-author (chapter) and diagrammer in parallel' },
     { title: 'Verify', detail: 'verifier, pre-translation: every gate except i18n:check' },
     { title: 'Review', detail: 'adversarial-reviewer, never sees design.md' },
     { title: 'Fix', detail: 'architect-author resolves blocker and major findings, one round; diagrammer applies what they need in diagram and flow files' },
@@ -229,23 +229,32 @@ log(`chapter ${chapterPath}, ADR ${adrPath}, runnable piece: ${runnable ? plan.r
 
 // ---------------------------------------------------------------------------
 phase('Build')
-const builders = [
+// The runnable piece comes first (user decision, 2026-12-22). When the three ran in parallel, the
+// chapter and the diagrams of tenant-releases and identity-routing said that nothing had been run
+// while the proof was passing. The result is handed over as facts; RESULTS.md is the record.
+const impl = runnable
+  ? await agent(
+    `topic: ${topic}\n\n${NO_COMMIT}`,
+    { agentType: 'impl-builder', model: 'opus', label: 'runnable piece', phase: 'Build', schema: IMPL_SCHEMA },
+  )
+  : null
+let proof = 'Runnable piece: none, by design.'
+if (runnable && !impl) proof = 'Runnable piece: the impl-builder did not complete. State nothing about a run; treat the piece as not exercised.'
+else if (impl) {
+  proof = `Runnable piece: built before you started. Status: ${impl.status}. Task: ${impl.task || 'none'}. ` +
+    `Files: ${impl.files.join(', ')}. Read its RESULTS.md, if there is one, before you state what ran: ` +
+    'say as proven only what it records, and as not exercised everything else.'
+}
+const [chapter, diagrams] = await parallel([
   () => agent(
-    `mode: chapter\ntopic: ${topic}\ntitle: ${a.title}\nchapter file: ${chapterPath}\nADR: ${adrPath}\n\n${NO_COMMIT}`,
+    `mode: chapter\ntopic: ${topic}\ntitle: ${a.title}\nchapter file: ${chapterPath}\nADR: ${adrPath}\n${proof}\n\n${NO_COMMIT}`,
     { agentType: 'architect-author', label: 'chapter', phase: 'Build', schema: CHAPTER_SCHEMA },
   ),
   () => agent(
-    `topic: ${topic}\nchapter file: ${chapterPath}\n\n${NO_COMMIT}`,
+    `topic: ${topic}\nchapter file: ${chapterPath}\n${proof}\n\n${NO_COMMIT}`,
     { agentType: 'diagrammer', model: 'opus', label: 'diagrams', phase: 'Build', schema: DIAGRAM_SCHEMA },
   ),
-]
-if (runnable) {
-  builders.push(() => agent(
-    `topic: ${topic}\n\n${NO_COMMIT}`,
-    { agentType: 'impl-builder', model: 'opus', label: 'runnable piece', phase: 'Build', schema: IMPL_SCHEMA },
-  ))
-}
-const [chapter, diagrams, impl] = await parallel(builders)
+])
 
 if (!diagrams) stepFailures.push('build: diagrammer did not complete')
 else addFiles('build: diagrammer', diagrams.files)
