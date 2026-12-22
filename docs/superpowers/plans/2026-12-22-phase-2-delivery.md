@@ -1,0 +1,38 @@
+# Fase 2 — Delivery: piano di implementazione (BOZZA)
+
+> Bozza scritta dal coordinatore il 2026-12-22, da approvare dall'utente. Fino all'approvazione valgono solo i Task 1 e 2 (ricerca e design): niente si costruisce.
+
+**Obiettivo:** capitoli, ADR, diagrammi e pezzi eseguibili della sezione B della spec (`docs/superpowers/specs/2026-11-10-cloud-architect-devops-design.md`), più le voci della sezione G che la fase 2 consegna: firma, SBOM ed evidenze di audit nelle pipeline.
+
+**Vincoli:** quelli della fase 1 (`2026-11-18-phase-1-multi-tenant.md`, "Global Constraints") restano tutti validi.
+
+## Mappa dei contenuti (spec, sezione B → temi)
+
+| Tema (`02-delivery/<t>`) | Voci della spec coperte | Pezzo eseguibile proposto |
+|---|---|---|
+| `branching` | trunk-based con feature branch brevi; feature flag (OpenFeature); build una volta e promozione dello stesso artefatto; SemVer e Conventional Commits; hotfix; policy di branch su Azure DevOps e GitHub; CODEOWNERS; ambienti effimeri per PR | da decidere nel design |
+| `repo-strategy` | monorepo o multi-repo con umbrella; build incrementali per path, ownership, versioning, dipendenze condivise; repo applicativo separato dal repo GitOps | scheletro `reference/multirepo-sample/` |
+| `packaging-gitops` | Helm o Kustomize; Argo CD, Flux o Rancher Fleet; push o pull; promozione tra ambienti via PR; hub-and-spoke; vincoli on-prem e air-gapped; Argo Rollouts; segreti (External Secrets, SOPS, Sealed Secrets) | chart e GitOps, da decidere nel design |
+| `pipelines-supply-chain` | involucri sottili per Azure DevOps, GitHub Actions e Cloud Build sopra il Taskfile; firma, SBOM, policy di ammissione, scansione; approvazioni ed evidenze di audit | `reference/pipelines/`, GitHub Actions con `act`; per le altre due CI solo lint |
+
+La divisione in quattro temi è una scelta del coordinatore: la spec non la fissa.
+
+## Task
+
+### Task 1: Design del primo lotto
+
+- [ ] **Step 1:** `topic-design` per `branching` (ADR 0010) e `repo-strategy` (ADR 0011).
+- [ ] **Step 2:** revisione e controllo avversario, al massimo due giri.
+- [ ] **Step 3: Cancello umano.** Nessun `topic-build` senza approvazione.
+
+### Task 2: Design del secondo lotto
+
+- [ ] `packaging-gitops` (ADR 0012) e `pipelines-supply-chain` (ADR 0013), dopo il cancello del primo lotto, stessi step.
+
+### Task 3 e seguenti: costruzione
+
+Da scrivere dopo i cancelli, un task per tema, sui design approvati.
+
+## Prerequisito
+
+Il Task 14 della fase 1 (`task e2e`, chiusura) è ancora aperto. Il design della fase 2 non lo richiede; la costruzione di pezzi su `cad` sì.
