@@ -19,10 +19,12 @@
 /website/docs/adr/ @massilp
 /website/docs/compliance/ @massilp
 /website/docs/01-multi-tenant/ @massilp
+/website/docs/02-delivery/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/00-foundations/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/adr/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/compliance/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/ @massilp
 
 # Chapter 00-foundations/docs-as-code: the chapter and its folder of exception records.
 /website/docs/00-foundations/docs-as-code.mdx @massilp
@@ -77,3 +79,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-releases.mdx @massilp
 /website/docs/exceptions/01-multi-tenant/tenant-releases/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-releases/ @massilp
+
+# Chapter 02-delivery/branching: the chapter and its folder of exception records.
+/website/docs/02-delivery/branching.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/branching.mdx @massilp
+/website/docs/exceptions/02-delivery/branching/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/branching/ @massilp

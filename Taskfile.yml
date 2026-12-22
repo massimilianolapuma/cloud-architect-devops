@@ -16,6 +16,7 @@ tasks:
     cmds:
       - task: doctor
       - task: test:tools
+      - task: fix-list:test
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -37,6 +38,11 @@ tasks:
     cmds:
       - task: machine:status
       - bash reference/control-plane/tenant-manager/test-db.sh
+
+  fix-list:test:
+    desc: Run the tests of the raw fix list printed for a person at a release cut (throwaway Git repositories; no machine, no cluster); tests the script, never a release
+    cmds:
+      - node --test "reference/delivery/fix-list/*.test.mjs"
 
   charts:check:
     desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, sum of memory requests

@@ -19,5 +19,8 @@
   "01-multi-tenant/tenant-onboarding-sequence.drawio": "7ab2806ab2626dbbd19beb5748653d18a9444cf414661f2398af66b832959243",
   "01-multi-tenant/tenant-release-rings.drawio": "97b8e42f0d957551f50a1e2153d1dfc2611f9516e8e586fc270a1d368652dc5a",
   "01-multi-tenant/tenant-routing-tiers.drawio": "77834dade33e880c2529ea156e9bcc9f1878506d59c685683647859fcec71684",
-  "01-multi-tenant/tenant-version-timeline.drawio": "1560dfb7ccefcc956c6f96593bdc136dc903d04c94e884c1739ac83caf194714"
+  "01-multi-tenant/tenant-version-timeline.drawio": "1560dfb7ccefcc956c6f96593bdc136dc903d04c94e884c1739ac83caf194714",
+  "02-delivery/change-evidence-chain.drawio": "60c75f9f8841f126ba712dd6394e6d04b84ebf242e5f2be3323dae66860c8dc1",
+  "02-delivery/hotfix-paths.drawio": "3c306f440054ea038db1512349092be9efb619f5d46c8b4bae642f0f5f6ee2c4",
+  "02-delivery/trunk-to-production.drawio": "c20090ca6526e1a1add4a4bf2b3fecd2cb3c1610082dbb48d92d50cd9e53fed5"
 }

@@ -1,0 +1,766 @@
+---
+doc_type: chapter
+title: Branching e flusso di rilascio
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-22
+source_sha256: efb037686da1f28f32f2c26a7f0d3ae68a4e070415232662d7d76d315c44ad2b
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import hotfixPath from '@site/src/data/flows/hotfix-path.json';
+
+# Branching e flusso di rilascio
+
+## Capire
+
+**Il problema.** Molte persone modificano lo stesso prodotto nello stesso momento. Le loro modifiche devono essere riunite, provate, ricevere un numero di versione e raggiungere la produzione. Quando qualcosa si rompe in produzione, una riparazione deve raggiungere rapidamente i clienti, e la versione successiva non deve riportare il *bug* (l'errore nel codice). Questo capitolo decide come una modifica entra nella linea principale del codice, da dove si tagliano una release e una riparazione urgente, come si numerano le versioni, come si nasconde il lavoro non finito e chi si assicura che nessuna riparazione vada persa.
+
+**Perché conta.**
+
+- *Il lavoro che resta separato a lungo è difficile da riunire.* La ricerca di DORA sulla consegna del software consiglia ai team di [fare il merge nella linea principale almeno una volta al giorno e di avere tre o meno branch attivi](https://dora.dev/capabilities/trunk-based-development/). (DORA qui è il programma di ricerca. Il regolamento europeo per le entità finanziarie ha lo stesso nome; qui sotto è chiamato "il regolamento DORA".)
+- *Ciò che è stato provato deve essere ciò che viene rilasciato.* Il framework di Microsoft dice che trattare gli artefatti costruiti come immutabili ["ensures the system that you test is exactly what you release"](https://learn.microsoft.com/azure/well-architected/operational-excellence/principles#establish-development-standards).
+- *Una riparazione può andare persa.* Microsoft inizia sempre una riparazione sulla linea principale, perché [una correzione fatta solo su un branch di release ritorna come bug nella release successiva](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops).
+- *I clienti regolamentati chiedono chi ha approvato che cosa.* I prodotti servono finanza e assicurazioni, pubblica amministrazione e sanità, quindi ogni modifica ha bisogno di una traccia dalla richiesta al deployment.
+
+**Il risultato.** La persona che decide i record di questo repository (il *decisore*) ha accettato questi punti il 2026-12-22:
+
+- **L'intero prodotto è rilasciato come un'unica unità, con un solo numero di versione**, da un solo repository per prodotto.
+- C'è una sola linea permanente, `main`. Una modifica vi entra solo dopo essere stata provata insieme al `main` su cui arriva.
+- Ogni merge produce una build di prova che si ferma al primo ambiente. Una persona decide quando si taglia una release. Una release è costruita una volta sola, e proprio quella build attraversa ogni ambiente fino alla produzione.
+- Una riparazione che può aspettare esce con la release successiva. Una che non può aspettare va a ogni release supportata che ha il bug, a partire dalla più recente.
+- **A ogni release una persona controlla un elenco delle riparazioni di produzione e lo firma.** Uno script stampa parte dell'elenco. Non approva né rifiuta mai una release.
+- Il lavoro non finito è nascosto dietro un interruttore nel codice, e l'interruttore ha una data di rimozione.
+
+Il primo e il quinto punto erano risposte a domande dirette. Gli altri sono stati accettati in blocco insieme alle raccomandazioni del design ([Come è stata presa la decisione](#raccomandazione-e-come-è-stata-presa-la-decisione)). Il record, [ADR 0010](/adr/0010-trunk-based-release-flow.md), resta `proposed` finché il decisore non lo accetta. I punteggi pesati qui sotto non risolvono in modo sicuro nessuno dei quattro confronti: le scelte sono giudizi, e il testo dice dove.
+
+Le affermazioni sui prodotti sono state lette dalla documentazione il 2026-12-22. Ciò che è stato eseguito è lavoro con Git su repository usa e getta su una sola workstation, e nient'altro: lo script che stampa l'elenco, i comandi che copiano a mano una correzione e le prove di design di un controllo automatico che è stato poi abbandonato. Nulla è stato eseguito su GitHub, Azure DevOps, Google Cloud o un cluster ([Stato di verifica](#stato-di-verifica)). Nulla in questa pagina è consulenza legale.
+
+### Perché una sola linea principale
+
+Un *branch* è una copia privata del codice in cui qualcuno lavora. Più a lungo vive, più differisce dal lavoro di tutti gli altri. Il *trunk-based development* mantiene una sola linea condivisa, il trunk (qui `main`), e accanto a essa solo branch brevi. La pagina di DORA dice che tali branch [di norma non durano più di poche ore](https://dora.dev/capabilities/trunk-based-development/), e anche Microsoft lavora con [branch di breve durata a partire da `main`](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops), senza indicare una durata.
+
+Il prezzo è la disciplina: `main` deve essere in condizione di essere rilasciato in ogni momento. Tre cose lo rendono possibile. Ogni modifica è provata prima di entrare. Il lavoro non finito è spento. E una modifica che rompe `main` viene prima tolta e poi studiata.
+
+### Le parole usate qui
+
+| Parola | Significato |
+|---|---|
+| **Repository**, **commit** | L'archivio che contiene il codice e tutta la sua storia, e una modifica registrata in esso |
+| **Tag Git** | Un nome fisso, come `v1.6.0`, messo su un commit. Dice da quale stato del codice è costruita una release |
+| **Immagine container** | Un servizio confezionato, pronto per essere eseguito. Ha nomi propri, chiamati *tag dell'immagine*, che non sono tag Git |
+| **DEV, TEST, PREPROD, PROD** | Gli ambienti che una build attraversa, in quest'ordine: tre per le prove, poi la produzione, dove lavorano i clienti |
+| **Snapshot** | La build fatta a ogni merge. Serve per le prove e si ferma a DEV, il primo ambiente |
+| **Release** | Una versione numerata dell'intero prodotto, per esempio 1.6. È un insieme di immagini container, una per servizio |
+| **Release preparata** | Una release che è stata tagliata ma non ha ancora iniziato a raggiungere i clienti |
+| **Candidata**, **corrente**, **precedente** | La release che sta attraversando i gruppi di clienti, quella che la maggior parte dei clienti esegue e quella prima di essa. I termini sono quelli del [capitolo sulle release dei tenant](/01-multi-tenant/tenant-releases.mdx). Insieme sono le **release sotto patch**: le sole che ricevono riparazioni |
+| **Patch build** | La ricostruzione di una release con dentro una riparazione, per esempio 1.6.1 |
+| **Digest** | L'impronta di un'immagine. Un tag di immagine può essere spostato su un'altra immagine, [un digest no](https://kubernetes.io/docs/concepts/containers/images/) |
+| **Flag** | Un interruttore nel codice che accende o spegne una funzionalità senza una nuova release |
+| **Copia di una correzione** | La stessa riparazione, scritta di nuovo sulla linea di una release più vecchia |
+| **Lista delle correzioni** | L'elenco che una persona controlla e firma prima che si tagli una release o una patch build |
+| **Pull request** | La proposta di fare il merge di un branch, con la sua revisione e i risultati dei suoi test. Lo **squash** ne fa il merge come un unico commit |
+| **Forge** | Il servizio che ospita il codice e le pull request: GitHub o Azure Repos |
+
+### Da un merge alla produzione
+
+Un merge in `main` costruisce uno snapshot, e lo snapshot è distribuito in DEV. Quando è il momento di una release, una persona controlla e firma la lista delle correzioni, e un'altra persona mette un tag Git come `v1.6.0` sul commit indicato dalla lista. Quel tag avvia una sola build. Le immagini di quella build attraversano DEV, TEST, PREPROD e PROD senza essere ricostruite. In produzione raggiungono i clienti un gruppo alla volta, come decide l'[ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md).
+
+![Da un branch alla produzione: un merge costruisce uno snapshot che si ferma a DEV; una lista delle correzioni firmata e un tag costruiscono una release una volta sola, e gli stessi digest attraversano DEV, TEST e PREPROD, attendono lo slot del lunedì ed entrano nei ring](pathname:///diagrams/02-delivery/trunk-to-production.svg)
+
+### Quando qualcosa si rompe in produzione
+
+La prima domanda è se la riparazione può aspettare la release successiva. Se può, si fa il merge in `main` come per ogni altra modifica, ed è finita lì. Questo è il caso normale, perché una riparazione urgente può ritardare la release che è in arrivo.
+
+Se non può aspettare, qualcuno annota quali release supportate hanno il bug. La riparazione è scritta prima su `main` e poi portata in ciascuna di quelle release, a partire dalla più recente. L'ordine protegge i clienti: chi passa da 1.5 a 1.6 non deve perdere una riparazione che aveva già.
+
+Il flusso percorre le domande, release per release. Qualunque sia il percorso, nulla si taglia finché una persona non ha controllato e firmato l'elenco.
+
+<FlowExplorer flow={hotfixPath} />
+
+## Decidere
+
+**Ciò che era dato.** Trunk-based development con branch brevi; consegna con Azure DevOps, GitHub e Google Cloud; servizi in .NET, Node/TypeScript e Python; settori regolamentati; tutto dimostrabile su una workstation senza costi cloud. Il 2026-12-22 il decisore ha aggiunto due punti: l'intero prodotto è l'unità di rilascio, ed è una persona, non uno script, a verificare le correzioni di produzione.
+
+**Ciò che l'[ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md) già fissa** (è anch'esso `proposed`): i ring e le loro attese; una candidata alla volta, che entra a uno *slot* del lunedì; al massimo una release che diventa corrente in ogni periodo di 14 giorni (il *train*); patch build solo per la candidata, la release corrente e la precedente; le evidenze di rilascio conservate 24 mesi per i tenant della pubblica amministrazione e della sanità e almeno 12 per gli altri; e una promozione approvata da qualcuno che non ha né richiesto né realizzato la modifica.
+
+**Ciò che decidono altri capitoli.** La struttura interna del repository e le build basate sui percorsi: `02-delivery/repo-strategy`. Gli strumenti GitOps e di promozione, e chi fa rispettare attese e slot: `02-delivery/packaging-gitops`. I file di pipeline, la firma, lo SBOM, l'admission, l'esportazione delle evidenze e il workflow che taglia le release: `02-delivery/pipelines-supply-chain`. Le migrazioni dei database, compreso ciò che una patch build può fare a uno schema: la sezione sul rilascio dei database. Il 2026-12-22 nessuno di questi è pubblicato.
+
+### Opzioni
+
+**Controllo dei merge: come una modifica è provata prima di entrare in `main`**
+
+- **I1. Merge queue, solo dove il forge ne ha una.** La coda prova ogni pull request [insieme all'ultima base e alle pull request che la precedono](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue). Esiste su GitHub; un repository privato richiede [Enterprise Cloud o Enterprise Server](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md). Non ne è stata trovata nessuna su [Azure Repos](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) o [Secure Source Manager](https://docs.cloud.google.com/secure-source-manager/docs/release-notes), dove questa opzione non impone nulla.
+- **I2. Branch aggiornato, su ogni forge.** Gli [strict status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) di GitHub; su Azure Repos una build validation che [scade immediatamente quando il branch di destinazione viene aggiornato](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), con [auto-complete](https://learn.microsoft.com/azure/devops/release-notes/2018/sprint-144-update#azure-repos).
+- **I3. Nessuno dei due.** [Loose checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) su GitHub; su Azure Repos una scadenza [dopo alcune ore, o mai](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops).
+- **I4. Una regola, due mezzi.** Il risultato di I2 ovunque; la coda dove GitHub la offre, i controlli su branch aggiornato altrove. GitHub dice che la coda [dà lo stesso beneficio senza che gli autori aggiornino i loro branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
+
+Citati e non valutati, perché ciascuno richiede un forge o un servizio al di fuori di quelli dati: i [merge train di GitLab](https://docs.gitlab.com/ci/pipelines/merge_trains/), [Zuul](https://zuul-ci.org/docs/zuul/latest/gating.html) e [Tide](https://docs.prow.k8s.io/docs/components/core/tide/).
+
+**Origine delle release: da dove si tagliano una release e le sue patch**
+
+- **R1. Solo tag su `main`.** Si ripara sempre in avanti. La ricerca di DORA dice che con diverse release al giorno [i branch di release non servono affatto](https://dora.dev/capabilities/trunk-based-development/).
+- **R2. Un branch di release per ogni release.** [Il flusso di Microsoft stessa](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops).
+- **R3. Un tag su `main`, e un branch breve su richiesta.** Il branch è creato [in seguito a partire dal tag, solo quando compare un bug in produzione](https://trunkbaseddevelopment.com/branch-for-release/) (un sito di pratiche, non la documentazione di un prodotto). Il libro di Google ritiene un branch [sensato quando una release vive più di poche ore](https://abseil.io/resources/swe-book/html/ch16.html).
+
+**Versione: chi o che cosa stabilisce il numero**
+
+- **V1. Calcolata e tagliata a ogni merge**, con [semantic-release](https://github.com/semantic-release/semantic-release).
+- **V2. Scelta da una persona in un tag**, riletto da [MinVer](https://github.com/adamralph/minver). Una variante vicina tiene major.minor in un file con [Nerdbank.GitVersioning](https://github.com/dotnet/Nerdbank.GitVersioning), che non elenca Python.
+- **V3a. Proposta a partire dai commit da GitVersion, tagliata dal tag di una persona.** [Un tag su un commit dà a quel commit la sua versione](https://gitversion.net/7.0/docs/reference/version-increments). [git-cliff](https://git-cliff.org/docs/usage/bump-version) ha la stessa forma. UNVERIFIED: la sua licenza.
+- **V3b. release-please**: [una pull request di release di cui una persona fa il merge](https://github.com/googleapis/release-please). Descrive solo GitHub e non elenca un tipo di release .NET.
+
+Citato e non valutato: [Python Semantic Release](https://python-semantic-release.readthedocs.io/en/latest/), che non nomina Azure Repos e serve uno dei tre linguaggi.
+
+**Back end dei flag: che cosa risponde a "questa funzionalità è accesa?"**
+
+- **B1. OpenFeature con flagd**, self-hosted. [OpenFeature](https://www.cncf.io/projects/openfeature/) è un'interfaccia di programmazione neutrale per i flag; [flagd](https://github.com/open-feature/flagd) è un servizio che le risponde. [Legge i flag](https://flagd.dev/) da file, HTTP, custom resource di Kubernetes o gRPC. L'[OpenFeature Operator](https://openfeature.dev/docs/tutorials/open-feature-operator/quick-start) lo esegue accanto a ogni workload con le custom resource come origine. **Valutato qui con un file montato.**
+- **B2. OpenFeature con [GO Feature Flag](https://github.com/thomaspoignant/go-feature-flag)**, self-hosted, con licenza MIT. Legge i flag da file, forge Git, ConfigMap, object store o database. **Valutato qui con un file montato.**
+- **B3. [Unleash](https://github.com/Unleash/unleash)**, self-hosted, AGPL-3.0, con una console e un ciclo di vita dei flag.
+- **B4. Il servizio proprio di ciascun cloud**: [Azure App Configuration](https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq) e i [flag di App Lifecycle Manager](https://docs.cloud.google.com/app-lifecycle-manager/flags/flags-overview), con un back end self-hosted on-prem, perché non è stata trovata una forma on-prem di nessuno dei due.
+- **B5. Solo configurazione**: lo stesso file di flag montato in ogni applicazione e letto dal provider flagd in modalità file, senza alcun servizio di flag. La pagina .NET descrive quella modalità [per lo sviluppo locale, i test e gli ambienti air-gapped](https://flagd.dev/providers/dotnet/); le pagine [Node.js](https://flagd.dev/providers/nodejs/) e [Python](https://flagd.dev/providers/python/), per come sono state lette, non dichiarano un limite di questo tipo, e nemmeno un uso in produzione; che lascino aperto l'uso in produzione è un'inferenza.
+
+Non valutati: [Flipt v2](https://github.com/flipt-io/flipt), la cui licenza del server, la Fair Core License, non supera il gate di licenza dell'[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) (un'inferenza); [Firebase Remote Config per i server](https://firebase.google.com/docs/remote-config/server), in Preview e senza .NET.
+
+### Come sono state valutate le opzioni
+
+Tutte le opzioni sono valutate in un'unica configurazione: un'organizzazione; repository di prodotto privati su GitHub Enterprise Cloud e su Azure Repos; controlli obbligatori su GitHub Actions e su Azure Pipelines, con Cloud Build dietro GitHub dopo il merge; i tre linguaggi su AKS, GKE e RKE2; diversi merge al giorno; il train dell'ADR 0009.
+
+Una cella ottiene il livello più alto di cui l'opzione soddisfa l'intero testo. I livelli non descritti stanno tra i loro vicini. Un'opzione che differisce per forge o per cloud prende il livello che descrive l'insieme. **†** segna una cella che non poggia su alcuna fonte, o solo su un'inferenza. I pesi erano una proposta dell'autore; il decisore li ha confermati il 2026-12-22.
+
+**La regola di decisione** è quella dell'ADR 0003: 15 punti o meno è un pareggio, risolto dal costo di uscita minore, poi dal maggior guadagno operativo, poi dal tema che usa la capacità; e un vantaggio che poggia solo su punteggi non sostenuti da alcuna fonte non può vincere. Ci sono due scostamenti:
+
+- Queste matrici non assegnano punteggi a costo di uscita e guadagno operativo. Quei due passi decidono solo dove una fonte li sostiene. Il costo di uscita dei back end dei flag è descritto [sotto la loro matrice](#back-end-dei-flag).
+- Un primo classificato fuori dalla fascia di pareggio è comunque sottoposto al decisore quando abbassare una sola cella contestata lo riporta dentro.
+
+### Matrice pesata
+
+#### Controllo dei merge
+
+| Criterio | Peso | 5 | 3 | 1 |
+|---|---|---|---|---|
+| IC1 `main` è protetto | 45 | Su entrambi i forge una modifica è provata con la head su cui arriva | Su un solo forge (2: con una head più vecchia) | Non provata prima del merge |
+| IC2 Flusso con diversi merge al giorno | 30 | Nessuna attesa, nessuna ricostruzione per i merge altrui (4: ricostruzioni, nessun lavoro per gli autori) | 4 su un forge, 2 sull'altro (2: ogni merge invalida le altre pull request) | Aggiornata e ricostruita a mano |
+| IC3 Piani e forge coperti | 15 | Ogni piano con branch protetti, entrambi i forge, on-prem (4: con un ripiego) | Richiede GitHub Enterprise per i repository privati | Un solo prodotto |
+| IC4 Configurazione e cura | 10 | Nessuna (4: una sola impostazione) | Modifiche ai workflow su un forge | Un servizio proprio da far girare |
+
+| Criterio | Peso | I1 solo coda | I2 aggiornato | I3 nessuno | I4 coda o aggiornato |
+|---|---|---|---|---|---|
+| IC1 | 45 | 3 | 5 | 2 | 5 |
+| IC2 | 30 | 4 | 2 | 5 | 3 |
+| IC3 | 15 | 3 | 5 | 5 | 4 † |
+| IC4 | 10 | 3 | 4 † | 5 † | 2 † |
+| **Totale** | 100 | 135+120+45+30 = **330** | 225+60+75+40 = **400** | 90+150+75+50 = **365** | 225+90+60+20 = **395** |
+
+- *IC1.* La coda costruisce sull'[ultima base](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), gli strict checks richiedono [un branch aggiornato](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), e su Azure Repos una build scaduta è [rimessa in coda a ogni aggiornamento](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) e gira sul [merge commit di sorgente e destinazione](https://learn.microsoft.com/azure/devops/pipelines/repos/azure-repos-git?view=azure-devops#pr-triggers). I loose checks [possono fallire dopo il merge](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
+- *IC2.* Con gli strict checks [il branch di testa è aggiornato dopo che altri hanno fatto il merge](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). Microsoft dice della scadenza immediata che i team molto attivi ["might find it disruptive"](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), e l'auto-complete rimette in coda [al massimo cinque build scadute per pull request](https://learn.microsoft.com/azure/devops/release-notes/2018/sprint-144-update#azure-repos). La coda [ricostruisce i gruppi dietro una pull request fallita](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+- *IC3.* I [branch protetti](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/protected-branches.md) sono in GitHub Pro, Team ed Enterprise; la [coda](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md) non è in Team per i repository privati; la [pagina di Azure Repos](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) non nomina alcun livello a pagamento.
+- *IC4.* Con la coda il workflow richiede [un trigger `merge_group`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows), e una CI al di fuori di GitHub Actions deve girare sui [branch con un prefisso speciale](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+
+**I2 e I4 sono pari, e nulla rompe il pareggio.** Nessuna fonte confronta il loro costo di uscita. Il lavoro che una coda risparmia e la configurazione che richiede sono già entrambi nei punteggi.
+
+*Che cosa lo sposta.* Cinque punti da IC1 a IC2: I2 385, I4 385, I3 380. Dieci punti: I3 è primo (395, contro 375 e 370). Pesi uguali: I3 425, I2 400, I4 350, I1 325. **Proteggere `main` è quindi una decisione presa attraverso il peso di IC1**, non un risultato. La sua ragione: le release si tagliano da `main` e le riparazioni partono da lì. Se I1 è letto come "un solo prodotto" su IC3 ha 300, e l'ordine non cambia.
+
+#### Origine delle release
+
+| Criterio | Peso | 5 | 3 | 1 |
+|---|---|---|---|---|
+| RC1 Si può correggere una release sotto patch senza spedire lavoro più recente | 35 | Sempre | Solo finché `main` non si è mosso | No |
+| RC2 Poche linee aperte e pochi backport | 20 | Nessuna (4: solo per le release che hanno bisogno di una correzione) | Una linea per release, una release sotto patch (2: diverse) | Linee permanenti |
+| RC3 Facilità per la persona che controlla che una build contenga ogni correzione | 25 | Nessuna copia: la correzione è lo stesso commit, solo i revert richiedono un'occhiata | Copie, ciascuna con un collegamento registrato da confrontare | Copie senza collegamento |
+| RC4 La linea può essere bloccata su entrambi i forge | 10 | Policy per prefisso di branch, provata tramite pull request (4: permesso sui tag) | Un solo forge | No |
+| RC5 Lavoro per farla funzionare | 10 | Nessuno | Un workflow, usato quando serve (2: a ogni release) | A mano ogni volta |
+
+| Criterio | Peso | R1 solo tag | R2 un branch per release | R3 branch su richiesta |
+|---|---|---|---|---|
+| RC1 | 35 | 1 † | 5 | 5 |
+| RC2 | 20 | 5 | 2 | 4 |
+| RC3 | 25 | 5 † | 3 † | 3 † |
+| RC4 | 10 | 4 † | 5 † | 4 † |
+| RC5 | 10 | 5 † | 2 † | 3 † |
+| **Totale** | 100 | 35+100+125+40+50 = **350** | 175+40+75+50+20 = **360** | 175+80+75+40+30 = **400** |
+
+- *RC1.* Microsoft [porta una riparazione nel branch di release con una nuova pull request](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops); Google [ricostruisce alla revisione originale più alcune modifiche successive selezionate](https://sre.google/sre-book/release-engineering/).
+- *RC2.* Durante un rollout Microsoft ha [due branch di release in produzione](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops). Il 4 di R3 poggia solo sul [sito di pratiche](https://trunkbaseddevelopment.com/branch-for-release/).
+- *RC3* è stato riformulato dopo che i punteggi erano noti, quando il decisore ha scelto un controllo fatto da una persona. Prima era "prova che una build contiene ogni correzione". I punteggi sono rimasti 5, 3 e 3. Con le vecchie parole, per le quali un controllo a mano vale 1, R1 e R3 hanno 350 e R2 310: il vantaggio di 40 resta, e R1 è escluso comunque.
+- *RC4.* Azure Repos può applicare policy [a un prefisso di branch](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) e ha [un permesso per creare tag](https://learn.microsoft.com/azure/devops/repos/git/set-git-repository-permissions?view=azure-devops#review-default-repository-permissions); i ruleset di GitHub [possono avere i tag come bersaglio](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). Che un'unica regola GitHub protegga tutti i `release/*` è un'inferenza.
+
+**R1 è escluso da un requisito, non dal suo punteggio.** L'ADR 0009 chiede patch build di un massimo di tre release, e quando `main` contiene una nuova funzionalità, un tag su `main` non può essere la ricostruzione di una release più vecchia (inferenza). Il suo totale è mostrato per informazione; con pesi uguali sarebbe primo (400, contro 380 per R3 e 340 per R2).
+
+**R3 supera R2 di 40, e il vantaggio è fragile.** È tutto dovuto a RC2. UNVERIFIED: quanto spesso una release abbia bisogno di una patch build; non è mai stato studiato. Se ne ha bisogno ogni release, R3 ottiene 2 su RC2 e su RC5 e ha 350 contro 360. Con RC2 a 3 e RC5 a 2 ha 370. In entrambi i casi è un pareggio.
+
+#### Versione
+
+| Criterio | Peso | 5 | 3 | 1 |
+|---|---|---|---|---|
+| VC1 Il taglio è una decisione di una persona, come richiede una release per un train | 35 | Una persona taglia | Una persona può trattenerlo | Tagliata a ogni merge |
+| VC2 Il numero deriva dal contenuto | 30 | Calcolato dai tipi di commit | Calcolato in parte | Digitato, non controllato (2: digitato, visibile nella storia) |
+| VC3 Un solo meccanismo per tre linguaggi ed entrambi i forge | 25 | Mostrato su tutti (4: legge solo Git) | Per linguaggio | Un solo forge o un solo linguaggio (2: un forge, plugin) |
+| VC4 Licenza e uscita | 10 | Licenza open confermata, solo tag Git (4: legato a un forge o a un registry) | Licenza da confermare | Non open |
+
+| Criterio | Peso | V1 semantic-release | V2 MinVer | V3a GitVersion | V3b release-please |
+|---|---|---|---|---|---|
+| VC1 | 35 | 1 | 5 | 5 | 5 |
+| VC2 | 30 | 5 | 2 | 3 | 3 |
+| VC3 | 25 | 2 | 4 | 4 † | 2 |
+| VC4 | 10 | 4 | 5 | 5 | 4 |
+| **Totale** | 100 | 35+150+50+40 = **275** | 175+60+100+50 = **385** | 175+90+100+50 = **415** | 175+90+50+40 = **355** |
+
+- *VC1.* semantic-release [taglia in CI a ogni nuovo commit di un branch di release](https://github.com/semantic-release/semantic-release). Il tag di una persona stabilisce la versione per [MinVer](https://github.com/adamralph/minver) e per [GitVersion](https://gitversion.net/7.0/docs/reference/version-increments), e [una pipeline può partire su un tag](https://learn.microsoft.com/azure/devops/pipelines/repos/azure-repos-git?view=azure-devops#ci-triggers). release-please [attende che una persona faccia il merge](https://github.com/googleapis/release-please).
+- *VC2* è 3 per entrambi gli strumenti V3 perché [la numerazione scelta qui](#versioni) fissa MINOR per una release e PATCH per una patch build: solo MAJOR deriva ancora dai [tipi di commit](https://www.conventionalcommits.org/en/v1.0.0/).
+- *VC3.* `minver-cli` [stampa la versione per qualsiasi tipo di software](https://github.com/adamralph/minver), ma richiede il .NET SDK 10.0 o successivo, quindi una pipeline Node o Python deve installarlo. V2 mantiene il suo 4, perché il livello chiede solo un unico meccanismo che legga Git. Che GitVersion legga il repository e non il linguaggio è un'inferenza.
+- *VC4.* [GitVersion](https://github.com/GitTools/GitVersion) e [semantic-release](https://github.com/semantic-release/semantic-release) sono MIT; [MinVer](https://github.com/adamralph/minver) e [release-please](https://github.com/googleapis/release-please) sono Apache-2.0.
+
+**V3a supera V2 di 30, tutti da VC2, e il vantaggio è fragile.** Con V3a a 3 su VC3 ha 390, un pareggio. A 3 su VC1 ha 345 e V2 è in testa di 40. A 2 su VC2 i due sono pari (385). Spostando 10 punti da VC2 a VC1 restano 435 contro 415. V3b arriverebbe a 415 con il conteggio SemVer semplice, che questo capitolo non usa. La differenza pratica è piccola: i tipi di commit vanno letti in ogni caso, perché il percorso H1 di un hotfix dipende da essi.
+
+#### Back end dei flag
+
+| Criterio | Peso | 5 | 3 | 1 |
+|---|---|---|---|---|
+| FC1 Uguale su tre target e in tre linguaggi | 30 | Mostrato su tutti (4: linguaggi con fonte, target no) | Linguaggi o API in parte | Diverso per ogni target |
+| FC2 Un flag si spegne senza un deployment | 25 | Subito, da una console (4: il servizio legge da sé Git o una risorsa del cluster) | Sincronizzazione di un file montato | Richiede una release (2: richiede un deployment o un rollout) |
+| FC3 Modifiche ai flag riviste e registrate | 20 | Integrato, con ruoli e conservazione lunga (4: il file dei flag è in Git) | Registrate, conservazione breve | Nessuna (2: un'edizione a pagamento, o 30 giorni) |
+| FC4 Licenza, maturità, supporto | 15 | 1.0 o successiva, open, supportato (4: nessun riscontro sul supporto) | Open, sotto la 1.0 o nessun riscontro sulle release | Preview o chiuso |
+| FC5 Lavoro per farlo funzionare; dimostrabile in locale | 10 | Un file (4: un container) | Due componenti (2: con un database, o nessuna forma locale su un target) | Solo cloud |
+
+| Criterio | Peso | B1 flagd | B2 GO Feature Flag | B3 Unleash | B4 nativo | B5 solo configurazione |
+|---|---|---|---|---|---|---|
+| FC1 | 30 | 4 | 4 | 3 † | 1 | 3 |
+| FC2 | 25 | 3 | 3 | 5 † | 2 | 3 † |
+| FC3 | 20 | 4 † | 4 † | 2 | 2 | 4 † |
+| FC4 | 15 | 3 | 3 | 4 | 2 | 3 |
+| FC5 | 10 | 4 | 4 | 2 † | 2 | 5 |
+| **Totale** | 100 | 120+75+80+45+40 = **360** | 120+75+80+45+40 = **360** | 90+125+40+60+20 = **335** | 30+50+40+30+20 = **170** | 90+75+80+45+50 = **340** |
+
+- *FC1.* flagd ha [provider per .NET, Node.js e Python](https://flagd.dev/providers/); GO Feature Flag [costruisce i suoi SDK su OpenFeature](https://github.com/thomaspoignant/go-feature-flag), compresi i tre linguaggi. Su Azure il provider OpenFeature per .NET è [un pacchetto in anteprima](https://www.nuget.org/packages/OpenFeature.Contrib.Provider.FeatureManagement); il quickstart di Google [non copre né .NET né Node.js](https://docs.cloud.google.com/app-lifecycle-manager/flags/flags-quickstart).
+- *FC2.* **B1, B2 e B5 sono valutati con la stessa origine, un file di flag montato. Per questo B1 e B2 ottengono 3, e non il 4 che le loro altre origini meriterebbero.** Due ragioni: il file è la configurazione che FC5 valuta, un container che una workstation può eseguire; e il modo documentato di usare le custom resource con flagd, l'Operator, [richiede certificati nel cluster](https://openfeature.dev/docs/tutorials/open-feature-operator/quick-start), quindi aggiunge un componente da far girare. flagd [osserva un file locale](https://flagd.dev/reference/sync-configuration/). I totali con le altre origini sono più sotto. Su Google Cloud una modifica [non è attiva fino a un rollout](https://docs.cloud.google.com/app-lifecycle-manager/flags/flags-overview). UNVERIFIED: che il provider .NET in modalità file ricarichi un file modificato.
+- *FC3.* Unleash ha l'[accesso basato su ruoli nei piani a pagamento](https://github.com/Unleash/unleash); App Configuration conserva [al massimo 30 giorni di storia](https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq).
+- *FC4.* B1, B2 e B5 chiamano tutti OpenFeature, quindi tutti e tre dipendono dal suo [SDK Python, alla v0.11.0, sotto la 1.0](https://github.com/open-feature/python-sdk) (inferenza). flagd è [Apache-2.0](https://github.com/open-feature/flagd) alla [v0.19.0 del 2026-11-17](https://github.com/open-feature/flagd/releases), sotto la 1.0; Unleash è [alla v8.4.0](https://github.com/Unleash/unleash/releases); i comandi per i flag di Google [sono ancora in beta](https://docs.cloud.google.com/app-lifecycle-manager/release-notes).
+- *FC5.* flagd [gira come un unico container con un file montato](https://github.com/open-feature/flagd); App Configuration ha [un emulatore locale](https://learn.microsoft.com/azure/azure-app-configuration/emulator-overview), per i flag di Google non ne è stato trovato nessuno.
+
+**Quanto costa lasciare un back end dei flag.** Il costo di uscita è il primo criterio di spareggio della regola, e ha due parti:
+
+| Back end | Codice applicativo | Definizioni dei flag e regole di targeting |
+|---|---|---|
+| B1, B2 | Resta: [il provider è l'adattatore](https://openfeature.dev/specification/sections/providers/) e viene sostituito | Riscritte per il back end successivo (inferenza) |
+| B5 | Resta | Restano passando a flagd, che legge lo stesso file; altrimenti riscritte (inferenza) |
+| B3 | Non studiato: nessun riscontro dice in che rapporto stiano i suoi SDK con OpenFeature | Riscritte (inferenza) |
+| B4, Azure | Cambia se è scritto contro le librerie di feature management di Microsoft (inferenza). Attraverso OpenFeature resta, ma quella via è [un pacchetto in anteprima, per .NET](https://www.nuget.org/packages/OpenFeature.Contrib.Provider.FeatureManagement) | Riscritte (inferenza) |
+| B4, Google Cloud | Resta: il servizio [usa OpenFeature con il provider flagd](https://docs.cloud.google.com/app-lifecycle-manager/flags/flags-overview) | Riscritte, e [il modello di unità e rollout](https://docs.cloud.google.com/app-lifecycle-manager/overview) va perso (inferenza) |
+
+Quindi OpenFeature protegge il codice, non i flag. Meno sono i flag attivi e più semplici le loro regole, meno costa l'uscita; anche il limite di 60 giorni [sui flag di release](#feature-flag) aiuta in questo (inferenza).
+
+**B1 e B2 sono pari, e il costo di uscita non li separa:** entrambi conservano il codice, entrambi richiedono di riscrivere le definizioni, e nessuna fonte confronta il lavoro. Li separa il gate G1 dell'ADR 0003 (licenza open, manutenuto, una via di supporto):
+
+| | Licenza | Manutenzione | Via di supporto | Stato |
+|---|---|---|---|---|
+| flagd e gli SDK OpenFeature | Apache-2.0: [flagd](https://github.com/open-feature/flagd), [.NET](https://github.com/open-feature/dotnet-sdk), [JavaScript](https://github.com/open-feature/js-sdk), [Python](https://github.com/open-feature/python-sdk) | flagd [v0.19.0 del 2026-11-17](https://github.com/open-feature/flagd/releases), **sotto la 1.0**. SDK .NET [v2.14.2](https://github.com/open-feature/dotnet-sdk). SDK Python [v0.11.0](https://github.com/open-feature/python-sdk), **sotto la 1.0**, con un badge di stato che rimanda a "wip". Nessun riscontro indica la versione dell'SDK JavaScript, né le date di release dei tre SDK | Una fondazione che ospita il progetto: OpenFeature è [CNCF Incubating](https://www.cncf.io/projects/openfeature/) | superato, con due parti sotto la 1.0 |
+| GO Feature Flag | [MIT](https://github.com/thomaspoignant/go-feature-flag) | Nessun riscontro sulle sue release | Nessuna indicata da un riscontro | condizionato |
+
+**L'SDK Python è un rischio dell'opzione raccomandata.** Python è uno dei tre linguaggi richiesti, e una versione sotto la 1.0 promette meno stabilità (inferenza). Il gate chiede una licenza, manutenzione e una via di supporto, non una 1.0, quindi è comunque superato. Scegliere B2 o B5 non evita il rischio, perché usano lo stesso SDK (inferenza). Come precauzione scelta qui, un servizio Python fissa la versione esatta dell'SDK e lo chiama da un proprio modulo, in modo che una modifica tocchi un solo punto.
+
+Questo chiude anche la lacuna che il [capitolo sulle release dei tenant](/01-multi-tenant/tenant-releases.mdx) elenca, dove le licenze degli SDK OpenFeature non erano note. La differenza tra i due è una lacuna della ricerca, non un difetto di GO Feature Flag: un riscontro sulle sue release e sul suo supporto ripristinerebbe il pareggio.
+
+**Con il file montato, gli altri sono vicini.** B5 è indietro di 20. Ha 370 per un prodotto senza servizi .NET (FC1 a 4), e 315 se serve un riavvio per leggere una modifica (FC2 a 2). B3 avrebbe 365 se i suoi tre SDK avessero una fonte (FC1 a 4), e 310 con FC2 a 4. Se i linguaggi o i target di flagd si dimostrano più deboli di quanto assunto (FC1 a 3), ha 330, dietro sia B5 sia B3. Pesi uguali: B1, B2 e B5 360, B3 320, B4 180.
+
+**Con un'origine diversa da un file, B1 e B2 sono più avanti.** Entrambi i prodotti ne documentano una, quindi si tratta di una scelta di configurazione, non di una domanda aperta:
+
+| Configurazione | Celle che cambiano | Totale | Vantaggio su B5 (340) | Vantaggio su B3 (335) |
+|---|---|---|---|---|
+| B1 o B2, file montato (come valutati) | Nessuna | 360 | 20 | 25 |
+| B2 che legge un forge Git | FC2 a 4 | 385 | 45 | 50 |
+| B1 che legge custom resource | FC2 a 4 | 385 | 45 | 50 |
+| La stessa, con l'Operator contato come secondo componente | FC2 a 4, FC5 a 3 | 375 | 35 | 40 |
+
+Nelle ultime due configurazioni flagd resta davanti a B5 e B3 anche con FC1 a 3 (355 e 345), benché B5 sia allora dentro la fascia di pareggio, e con 345 lo sia anche B3. B1 e B2 restano entro 10 punti l'uno dall'altro, un pareggio, quindi è il gate a decidere in ogni configurazione e la raccomandazione non cambia. Un prodotto che non può aspettare l'aggiornamento di un file montato usa le custom resource con flagd.
+
+### Raccomandazione e come è stata presa la decisione
+
+**R3 + V3a + B1, e I4 con tre condizioni per il controllo dei merge.** Nessuna di esse è vincitrice provata della propria matrice. Decidono tre ragioni: entrambi i forge hanno la stessa regola per `main`; le patch build che l'ADR 0009 chiede sono possibili; e il momento di una release resta nelle mani di una persona.
+
+| Scelta | Raccomandata, e perché | L'alternativa è giusta quando |
+|---|---|---|
+| Controllo dei merge | **I4.** La coda dove valgono tre condizioni: il repository privato è [su Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md); i suoi controlli obbligatori girano su GitHub Actions; e diversi merge al giorno costringono gli autori ad aggiornare i branch più e più volte. Controlli su branch aggiornato ovunque altrove, su Azure Repos sempre. Queste sono le condizioni in cui le opzioni sono state valutate, e lì la tabella mette I2 cinque punti avanti: la raccomandazione è un giudizio dentro un pareggio. Con un intero prodotto in un solo repository tutti i merge si incontrano su un unico `main`, quindi gli aggiornamenti a mano si accumulano prima (inferenza) | **I2, controlli su branch aggiornato ovunque:** un solo meccanismo da far girare e insegnare vale più del tempo degli autori, i merge sono pochi, o il piano è Team |
+| Origine delle release | **R3.** Non apre mai più branch di R2, e lo eguaglia se ogni release ha bisogno di una correzione (inferenza). Passare a R2 in seguito cambia un passo del workflow (inferenza) | **R2:** la maggior parte delle release riceve correzioni, o una release è stabilizzata per settimane. Tra le due, è quella che Microsoft [documenta per sé](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops) |
+| Versione | **V3a.** Il numero è controllato rispetto ai commit, e la stessa lettura mostra se una patch può essere tagliata da `main` | **V2, MinVer:** i prodotti sono solo .NET, o i titoli non sono in modo affidabile nella forma Conventional Commits. Anche se GitVersion fallisce la sua prima prova con questa numerazione, che non è stata eseguita |
+| Back end dei flag | **B1.** Supera il gate G1 per ciò che si sa oggi, e l'ADR 0009 nomina già OpenFeature con flagd come propria ipotesi di lavoro | **B2:** un riscontro risolve le sue release e il suo supporto, e i flag devono essere letti direttamente da [un forge Git o un database](https://github.com/thomaspoignant/go-feature-flag). Essere letti da qualcosa di diverso da un file non è di per sé una ragione: flagd legge custom resource, HTTP, gRPC e [object store](https://flagd.dev/reference/sync-configuration/). Anche un rifiuto di flagd perché è sotto la 1.0 porta qui, ma non aiuta un servizio Python, che conserva lo stesso SDK (inferenza). Cambierebbe l'ipotesi di lavoro dell'ADR 0009 |
+
+UNVERIFIED: che un controllo obbligatorio di Cloud Build, o di Azure Pipelines dietro GitHub, riporti il risultato sui branch della merge queue di GitHub. **Finché un test nel cloud non lo mostra, un repository i cui controlli obbligatori girano lì non usa la coda.**
+
+**Come è stata presa la decisione.** Il 2026-12-22 il decisore ha risposto a due domande dirette (BR-D1 e BR-D2). Lo stesso giorno il design è stato sottoposto al decisore con una raccomandazione su ogni punto aperto, e approvato con le parole "ok approvo". Ciò è letto come accettazione di tutte le raccomandazioni in blocco; nessuna è stata confermata una per una, e il decisore può cambiare qualsiasi riga prima di accettare l'ADR.
+
+| Id | Punto | Decisione |
+|---|---|---|
+| BR-D1 | Unità di rilascio | L'intero prodotto, con un solo numero di versione, da un solo repository per prodotto |
+| BR-D2 | Le correzioni di produzione arrivano nella nuova release? | Una persona verifica un elenco al taglio. Nessuno script approva o rifiuta una release |
+| BR-D3 | Chi approva una promozione | Nessuno di coloro che hanno tagliato la release o scritto un suo commit, per ogni prodotto |
+| BR-D4 | Una correzione che non può aspettare mentre una release sana è nei ring | La candidata corretta riparte dal primo passo. L'ADR 0009 ora lo dice |
+| BR-D5 | Chi firma la lista delle correzioni | Un approvatore di release, né la persona che taglia né l'autore di una correzione o di un revert presente in essa. La stessa persona può accettare un'assenza, per iscritto |
+| BR-D6 | Flag oltre la data | Codice di un flag di release ancora presente dopo 60 giorni blocca la release successiva, mai una build che porta una correzione |
+| BR-D7 | Piano GitHub | GitHub Enterprise per i prodotti di tenant regolamentati |
+| BR-D8 | Tutto il resto | Come raccomandato: le quattro scelte qui sopra e i pesi; una release per train, tagliata il mercoledì prima dello slot; quando `main` è bloccato, prima il revert e poi il percorso H3; merge con squash; tag di release firmati, commit firmati solo consigliati; il numero di approvazioni; i limiti degli ambienti di anteprima; niente Azure DevOps Server per i prodotti di tenant regolamentati senza un'altra traccia di audit; un avviso, non un blocco, per un tenant che sale di versione durante una patch; una release preparata sostituita e non corretta; il record come file nel repository di prodotto; il test dello script dentro `task verify` |
+
+Lo squash ha una condizione: va sottoposto a un auditor di un cliente regolamentato prima di farvi affidamento.
+
+Un'obiezione a R3 viene da Microsoft, che argomenta contro i tag come meccanismo di rilascio perché sono passi in più e [si dimenticano facilmente](https://learn.microsoft.com/azure/devops/repos/git/git-branching-guidance?view=azure-devops#manage-releases). Qui sarà un workflow a crearli (inferenza: ciò risponde all'obiezione).
+
+### Quando derogare
+
+- **I controlli su branch aggiornato lasciano in attesa le pull request su Azure Repos** (i cinque rimessi in coda automatici si esauriscono regolarmente): una scadenza [dopo alcune ore](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), più una build completa di `main` dopo ogni merge e un revert quando è rossa. Questo allenta la regola per `main`, quindi richiede un record di eccezione ai sensi dell'[ADR 0002](/adr/0002-guideline-governance-in-the-repository.md). Spostare un repository tra la coda e i controlli su branch aggiornato no.
+- **Un prodotto con una sola versione e diverse release al giorno**, senza release più vecchie da correggere: R1, solo tag.
+- **Ogni release riceve correzioni, o le release si stabilizzano per settimane:** R2.
+- **Solo .NET, o titoli di cui non ci si può fidare:** V2.
+- **Una libreria o un SDK pubblicati:** SemVer semplice; V1 è accettabile, dato che ogni merge può pubblicare.
+- **Un solo repository su GitHub con solo Node o Python:** [release-please](https://github.com/googleapis/release-please) fa il taglio e il changelog.
+- **Siti air-gapped, o servizi Node.js e Python i cui flag cambiano solo con un deployment:** B5, dopo una prova. Per un servizio .NET fuori da un sito air-gapped, [la sua pagina](https://flagd.dev/providers/dotnet/) non sostiene quell'uso.
+- **Chi si occupa del prodotto cambia i flag ogni giorno e ha bisogno di una console e di ruoli:** B3, con [un piano a pagamento](https://github.com/Unleash/unleash).
+- **Solo Azure, solo .NET:** App Configuration, una volta che [il suo provider OpenFeature](https://www.nuget.org/packages/OpenFeature.Contrib.Provider.FeatureManagement) esce dall'anteprima e si è mostrato che legge i flag dallo store.
+- **Un auditor richiede la sequenza originale dei commit:** [merge commit invece dello squash](https://learn.microsoft.com/en-us/azure/devops/repos/git/secure-repositories-pull-requests?view=azure-devops). Il controllo del titolo si sposta allora sul merge commit, i branch di release mantengono lo squash, e il firmatario della lista delle correzioni apre un commit in più per ogni pull request di cui si è fatto il merge.
+
+### Regole del trunk
+
+| Regola | Valore | Fondamento |
+|---|---|---|
+| Vita di un branch | Se possibile, merge lo stesso giorno. A 2 giorni lavorativi il branch è segnalato al suo team, non bloccato | La ricerca di DORA dice [ore](https://dora.dev/capabilities/trunk-based-development/); un sito di pratiche dice [due giorni al massimo](https://trunkbaseddevelopment.com/short-lived-feature-branches/) |
+| Persone su un branch | Una, o due in coppia | [Lo stesso sito di pratiche](https://trunkbaseddevelopment.com/short-lived-feature-branches/) |
+| Nomi | `feat/`, `fix/`, `chore/` e una breve descrizione; `release/M.N` e `copy/M.N/...` per le correzioni | Una scelta di questo capitolo. Le cartelle sono [la pratica di Microsoft](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops), e [Azure Repos può imporle](https://learn.microsoft.com/azure/devops/repos/git/require-branch-folders?view=azure-devops) |
+| Metodo di merge | Solo squash | Un commit per modifica si adatta alle [versioni calcolate](https://www.conventionalcommits.org/en/v1.0.0/). Il rebase [perde il controllo della firma](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) |
+| Titolo | Il titolo della pull request è un [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) e diventa la prima riga del commit | Su Azure Repos disattivare [il prefisso con l'ID](https://learn.microsoft.com/azure/devops/release-notes/2026/repos/sprint-270-update#features). Lì non c'è un controllo del titolo integrato, quindi lo pubblica [uno stato obbligatorio](https://learn.microsoft.com/azure/devops/repos/git/create-pr-status-server-with-azure-functions?view=azure-devops) |
+| Revert | Il titolo inizia con `revert`, e il testo contiene la riga `This reverts commit <id>` con l'id completo. **Su un branch di release la riga nomina il commit di quel branch**, e `Same-fix-as` nomina il revert su `main` | Una scelta di questo capitolo. Conventional Commits si limita a [suggerire un tipo `revert`](https://www.conventionalcommits.org/en/v1.0.0/) |
+| `main` è rosso | Prima il revert, poi l'indagine. Nessun code freeze | La ricerca di DORA consiglia [nessun code freeze](https://dora.dev/capabilities/trunk-based-development/) |
+
+**Lo squash ha un prezzo.** Microsoft consiglia i merge commit [se l'audit dipende dalla sequenza esatta dei commit](https://learn.microsoft.com/en-us/azure/devops/repos/git/secure-repositories-pull-requests?view=azure-devops). Qui l'unità sottoposta ad audit è la pull request, quindi il suo testo, le revisioni e i controlli devono essere esportati insieme alle evidenze ([Tracciabilità](#tracciabilità)).
+
+**Il forge davanti a Cloud Build.** Cloud Build [non ospita pull request](https://docs.cloud.google.com/build/docs/triggers).
+
+| Forge | Che cosa mostra la documentazione | Uso |
+|---|---|---|
+| GitHub, o GitHub Enterprise Server [su una rete privata](https://docs.cloud.google.com/build/docs/automating-builds/github/connect-host-github-enterprise) | [Trigger nativi, risultati nella scheda Checks](https://docs.cloud.google.com/build/docs/automating-builds/github/build-repos-from-github) | Predefinito |
+| Azure Repos | [Non è tra gli host collegati](https://docs.cloud.google.com/build/docs/repositories). Esiste una via: [un webhook trigger](https://docs.cloud.google.com/build/docs/automate-builds-webhook-events) in ingresso, e [uno stato pubblicato](https://learn.microsoft.com/azure/devops/repos/git/branch-policies-overview?view=azure-devops) in ritorno, che il team dovrebbe costruire | Non predefinito: è codice da possedere sul percorso di ogni merge. Più semplice: controlli obbligatori in Azure Pipelines, e Cloud Build solo dopo il merge (inferenza) |
+| Secure Source Manager | [Regole sui branch](https://docs.cloud.google.com/secure-source-manager/docs/branch-protection-overview) e [code owner](https://docs.cloud.google.com/secure-source-manager/docs/codeowners) per singolo indirizzo e-mail, non per gruppo. [Nessun pattern come `release/*`](https://docs.cloud.google.com/secure-source-manager/docs/configure-branch-protection). [USD 1.000 al mese per istanza](https://cloud.google.com/products/secure-source-manager/pricing) | Solo se il codice deve restare dentro Google Cloud |
+
+### Versioni
+
+La versione appartiene all'intero prodotto: un solo numero e un solo tag per tutti i suoi servizi.
+
+| Artefatto | Versione | Tagliata da | Può raggiungere |
+|---|---|---|---|
+| Snapshot | `1.6.0-snapshot.<n>`, con il commit nei suoi metadati; nessun tag Git | Ogni merge in `main` | DEV |
+| Release | `1.6.0`, tag `v1.6.0` su `main` | Una persona | PROD |
+| Patch build | `1.6.1`, tag `v1.6.1` | Una persona | PROD |
+
+- **Release = MAJOR.MINOR, patch build = PATCH.** Questo mappa i termini dell'ADR 0009. Una release del train alza almeno MINOR, anche se contiene solo correzioni. Si discosta dal [conteggio usuale](https://www.conventionalcommits.org/en/v1.0.0/), in cui un solo `fix` alza PATCH. MAJOR è per una modifica incompatibile di un'interfaccia pubblicata.
+- **Nessun suffisso `-rc`.** La versione è dentro l'artefatto, quindi togliere un suffisso richiederebbe una nuova build, e la build che è stata provata non sarebbe quella rilasciata (inferenza). Una release ha il suo numero finale fin dall'inizio; che sia stata rilasciata è un fatto nelle evidenze, non nel nome.
+- **Un numero non è mai riutilizzato.** SemVer dice che il contenuto di una versione rilasciata ["MUST NOT be modified"](https://semver.org/).
+- **Il workflow propone, la persona conferma o alza, non abbassa mai.** Una patch build è rifiutata se il suo intervallo contiene un `feat` o una modifica incompatibile. Questo controllo riguarda il numero. Non dice nulla sul fatto che una correzione sia contenuta.
+- **GitVersion** è lo strumento. Su GitHub, un tag creato con il `GITHUB_TOKEN` predefinito [non avvia alcun altro workflow](https://raw.githubusercontent.com/googleapis/release-please-action/main/README.md), quindi l'identità di release è un'app, oppure il workflow avvia da sé la build.
+- **Cadenza:** una release per ogni train di 14 giorni, tagliata il mercoledì prima dello slot del lunedì. Da mercoledì a venerdì ci sono TEST e PREPROD. Un train può essere saltato.
+
+### Snapshot e release
+
+- **Una sola build per tag.** Il record di release elenca il digest di ogni immagine, una per servizio. Sono promosse tutte insieme. Se una patch build ricostruisca un servizio invariato è lasciato a `02-delivery/pipelines-supply-chain`; il record elenca comunque ogni digest.
+- **Il deployment nomina il digest, non il tag**, perché [i tag possono essere spostati](https://kubernetes.io/docs/concepts/containers/images/).
+- **Una release è una nuova build, non uno snapshot rinominato**, perché la versione è dentro l'artefatto: un'immagine che si chiama `1.6.0-snapshot.<n>` diventa 1.6.0 solo con una build (inferenza). Le due build non si assumono uguali. Nominare le immagini di base tramite digest elimina [una causa nota di contenuto diverso](https://learn.microsoft.com/azure/container-registry/container-registry-image-tag-version#unique-tags), non ogni causa (inferenza). Quindi i risultati dei test dello snapshot non valgono per la release, che ricomincia da DEV (inferenza).
+- **Anche i tag sono bloccati:** [ACR](https://learn.microsoft.com/azure/container-registry/container-registry-image-lock) per tag e per digest, [Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/repositories/update-repo-settings) con tag immutabili, [Harbor](https://goharbor.io/docs/main/working-with-projects/working-with-images/create-tag-immutability-rules/) con regole di immutabilità. Su GitHub [una release immutabile](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) blocca anche il tag Git. Non è stato trovato nulla di simile per Azure Repos, dove il blocco è [il permesso di cancellare i tag](https://learn.microsoft.com/azure/devops/repos/git/set-git-repository-permissions?view=azure-devops#review-default-repository-permissions).
+- **Tra un registry e l'altro il digest sopravvive:** [`crane copy`](https://github.com/google/go-containerregistry/blob/main/cmd/crane/doc/crane_copy.md) lo conserva, e l'[import di ACR](https://learn.microsoft.com/azure/container-registry/container-registry-import-images) può nominare la sua sorgente tramite digest.
+- **L'ordine degli ambienti richiede un controllo proprio.** Cloud Deploy, per esempio, può inviare una release [direttamente a un target scelto](https://docs.cloud.google.com/deploy/docs/deploy-manually). Requisito per `02-delivery/packaging-gitops`: un digest entra in un ambiente solo se l'evidenza dell'ambiente precedente esiste **per quel digest**.
+
+### Correzioni e branch di release
+
+Dal taglio del mercoledì allo slot del lunedì, la 1.6 può essere preparata mentre la 1.5 è la candidata, la 1.4 la corrente e la 1.3 la release precedente. Solo le ultime tre sono sotto patch.
+
+![Tre percorsi di hotfix sulle linee dei commit di main, release/1.5 e release/1.4: per la stessa correzione la candidata prende un tag su main (H1) e la release corrente una copia sul suo branch (H2); H3 parte da un branch di release e deve un porting a main; una persona firma la lista prima di ogni tag, dalla release più recente](pathname:///diagrams/02-delivery/hotfix-paths.svg)
+
+**Le sette regole**
+
+1. **Può aspettare la release successiva?** Allora fare il merge in `main` e non fare altro.
+2. **Se non può aspettare**, scrivere nel ticket quali release sotto patch hanno il bug, e correggerle tutte. La release precedente la riceve solo se è critica: ai sensi dell'ADR 0009 una patch di quella release raggiunge i tenant premium [solo attraverso il percorso di emergenza](/01-multi-tenant/tenant-releases.mdx).
+3. **Scrivere la correzione prima su `main`**, poi portarla in ogni release. Ci sono due eccezioni, entrambe scritte prima su un branch di release: `main` è bloccato, e allora è dovuto un porting su `main`; oppure il bug non è su `main`, e allora se ne scrive il motivo. Entrambe sono righe della lista delle correzioni.
+4. **Ogni copia nomina un'altra copia** nel suo commit: `Same-fix-as: <commit>`. Va bene una copia qualsiasi. Una correzione per commit, con il test che mostra il bug.
+5. **Tagliare dalla più recente:** candidata, poi corrente, poi precedente. Altrimenti un tenant che sale di versione perde la correzione. Questo ordina i tagli, non i rollout, che possono procedere affiancati (inferenza).
+6. **Una release preparata si sostituisce, non si corregge.** Si abbandona il suo numero e si taglia la successiva da `main`. Nessun tenant la ha, e l'ADR 0009 non prevede patch build per essa.
+7. **Un branch di release accetta solo `fix` e `revert`**, tramite pull request, con squash. È aperto dall'ultimo tag di M.N per la prima correzione che ne ha bisogno. È cancellato quando la release non è più sotto patch e la sua punta ha un tag. [Non torna mai con un merge](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops). Al massimo ne sono aperti tre.
+
+**Quale percorso, chiesto una volta per release e non una volta per correzione**
+
+| Percorso | Quando, per una release M.N | Fondamento |
+|---|---|---|
+| **H1** Un tag su `main` | Tutte queste condizioni: M.N è la release tagliata più di recente; è la candidata o la release corrente, non una preparata; `release/M.N` non è mai stato aperto; `main` contiene la correzione; `main` non contiene alcun `feat` né alcuna modifica incompatibile dall'ultimo tag di M.N | Una scelta di questo capitolo |
+| **H2** Una copia sul branch di release | Ogni altra release che ha il bug. Con diversi merge al giorno questo è il percorso usuale (inferenza) | [Microsoft](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops), [Google](https://sre.google/sre-book/release-engineering/), [Kubernetes](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-release/cherry-picks.md) |
+| **H3** Prima il branch di release | Le eccezioni della regola 3. Le altre release ricevono poi la loro copia con H2 | Controverso, vedi sotto |
+
+*Esempio.* La 1.6 è la candidata e la 1.5 la release corrente. Entrambe hanno il bug, e dopo `v1.6.0` non è stato fatto il merge di alcuna funzionalità. Per la 1.6 la correzione su `main` è taggata `v1.6.1` (H1). Per la 1.5 è copiata su `release/1.5` e taggata `v1.5.1` (H2).
+
+**H3 rispetto alle sue fonti.** La guida al branching di Azure Repos [descrive quest'ordine](https://learn.microsoft.com/azure/devops/repos/git/git-branching-guidance?view=azure-devops#manage-releases). Il sito di pratiche usato per R3 [lo sconsiglia](https://trunkbaseddevelopment.com/branch-for-release/), e Microsoft, Google e Kubernetes partono da `main`. Il pericolo è una correzione che non viene mai portata. Qui il porting dovuto è una riga della lista delle correzioni successiva. Non è stata trovata alcuna fonte per un `main` bloccato o per un bug che non è su `main`.
+
+**Quando `main` è bloccato,** prima fare il revert della causa. Solo se ciò richiede troppo tempo, usare H3. L'alternativa era un bypass verso `main` oltre i controlli falliti; mette una modifica non provata su un branch che è già rotto.
+
+**In un'emergenza** la pull request e i controlli sono gli stessi, basta un solo approvatore, e la revisione completa segue entro il giorno lavorativo successivo. Lo standard tecnico del regolamento DORA chiede di [documentare, valutare e approvare le modifiche di emergenza dopo che sono state fatte](https://www.springlex.eu/en/packages/dora/rts-rmf-regulation/article-17/) (letto in un testo ripubblicato).
+
+**Una nuova immagine di base è una correzione come le altre.** Le immagini di base sono nominate tramite digest nel repository, e una vulnerabilità in una di esse si ripara con un commit `fix` che cambia il digest. Un tag rilasciato non viene mai costruito di nuovo.
+
+#### A mano, finché il workflow non esiste
+
+Il workflow che taglia le release e copia le correzioni appartiene a `02-delivery/pipelines-supply-chain`. Il 2026-12-22 non esiste. Finché non esiste, sono le persone a fare gli stessi passi:
+
+| Passo | Chi |
+|---|---|
+| Creare e firmare il tag, sul commit che la lista firmata nomina | Un approvatore di release diverso dal firmatario della lista |
+| Aprire `release/M.N` dall'ultimo tag di M.N, e cancellarlo alla fine | Un approvatore di release |
+| Copiare una correzione: branch `copy/M.N/...`, `git cherry-pick`, la riga `Same-fix-as`, una pull request | L'autore della correzione, o chi è di turno |
+| Risolvere un conflitto, anche quando il workflow esisterà | La stessa persona. I due revisori confrontano la copia con l'originale |
+
+#### Quanto costa una patch al train
+
+| Patch di | Effetto |
+|---|---|
+| La candidata | Riparte dal primo passo (BR-D4): 216 ore di attese. L'ADR 0009 conta tre giorni lavorativi di margine per uno slot del lunedì, quindi una patch che entra più tardi perde lo slot, 7 giorni (inferenza). La procedura di emergenza può accorciare le attese |
+| La release corrente | Attraversa i ring accanto al train. Se anche la candidata ha il bug, la sua patch viene prima, con il costo di cui sopra |
+| La release precedente | Solo percorso di emergenza. Nessun effetto sul train se il bug è solo in quella release |
+| Una release preparata (sostituita) | La nuova percorre di nuovo da DEV a PREPROD, con tutto ciò di cui nel frattempo è stato fatto il merge. Se perde lo slot, prende il successivo, 7 giorni dopo |
+
+*Perché la candidata riparte.* Erano aperte altre due letture. La patch poteva seguire dietro la candidata, che mantiene le sue attese: allora un tenant corretto sulla 1.5 perde la correzione quando raggiunge la 1.6.0, finché non arriva la 1.6.1. Oppure la candidata procede senza la correzione: allora quei tenant la perdono fino alla release successiva, e per una correzione di sicurezza critica ciò si discosta dall'ADR 0009.
+
+### La lista delle correzioni
+
+**Una persona verifica che una nuova release contenga ogni correzione di produzione. Nessuno script lo fa** (BR-D2).
+
+*Perché non è automatizzato.* Mentre questo tema veniva progettato, una regola automatica è stata scritta tre volte, e ogni revisione ha trovato un nuovo errore. La terza versione era corretta sulle 35 storie con cui era stata scritta, e sbagliata su altre tre. Accettava una patch build in cui un revert copiato aveva eliminato una correzione di produzione. Rifiutava la release successiva, che sarebbe dovuta uscire. E rifiutava una release perché `main` conteneva dei merge commit. Il comando che Git stesso offre per questo, `git cherry`, [confronta il testo delle modifiche senza spazi bianchi e numeri di riga](https://git-scm.com/docs/git-cherry). Nelle stesse prove ha dato per mancanti delle copie fedeli, e per presente una correzione di cui era stato fatto il revert. E nessuna storia Git può mostrare che un'altra release aveva lo stesso bug e che nessuno ha copiato la correzione. Questi numeri vengono da due script usa e getta del design, eseguiti il 2026-12-22. **Gli script non sono nel repository, quindi un lettore non può ripetere il conteggio**; i comandi e i risultati sono sotto [Stato di verifica](#stato-di-verifica). La decisione non poggia sul conteggio: la correzione che nessuno ha copiato resta invisibile a qualsiasi regola che legga solo Git.
+
+#### Che cosa contiene
+
+C'è una lista per ogni taglio, per l'intero prodotto, scritta rispetto a **un commit esatto**: quello da taggare.
+
+| Parte | Righe | Origine |
+|---|---|---|
+| **A. Correzioni spedite nelle patch build** | Ogni commit di ogni patch build che nessun record di release precedente nomina, qualunque sia il suo titolo, comprese le release ritirate. Inoltre ciò che la build precedente conteneva e questa no | Git, da tag a tag |
+| **B. Revert su `main`** | Ogni revert dall'ultima release | Git |
+| **C. Merge commit** | Ogni merge commit negli stessi intervalli. Con lo squash non ce ne sono | Git |
+| **D. Righe ancora aperte** | Assenze accettate, porting ancora dovuti e bug riaperti da una correzione ritirata | I record precedenti |
+| **E. Incidenti di produzione** | Ogni incidente risolto dall'ultima lista, con le release che hanno il bug | **Il sistema di ticket, non Git** |
+
+La parte E è la sola che mostra una correzione che nessuno ha copiato.
+
+#### Come si controlla una riga
+
+1. Aprire la correzione così come è stata spedita, e il commit su `main` che il suo `Same-fix-as` nomina. Senza quella riga, trovarlo tramite il ticket.
+2. Confrontare ciò che le due modifiche **fanno**, non se il loro testo è uguale.
+3. Guardare il codice **al commit da tagliare**. L'evidenza migliore è il test arrivato con la correzione, presente e superato lì.
+4. Scrivere un esito.
+
+| Esito | Significato | Allora |
+|---|---|---|
+| **Presente** | Lo stesso commit, o una copia che la persona ha confrontato | Nulla |
+| **Non necessaria** | Il bug non è in questa release, per esempio perché il codice è stato rimosso | Scrivere il motivo |
+| **Ritirata** | La correzione era dannosa ed è stata tolta di proposito, su `main` e in produzione | Scrivere il motivo e il ticket, che è di nuovo aperto |
+| **Mancante** | Dovrebbe esserci e non c'è | **Non firmare.** Fare il merge della correzione in `main`, scegliere un nuovo commit, ricontrollare ciò che è cambiato |
+| **Assenza accettata** | Manca, e la release esce comunque | Scrivere il motivo, i tenant e le release interessati, e la release entro cui è dovuta. Resta nella parte D |
+
+#### Che cosa inganna chi legge
+
+Questi casi vengono dalle stesse prove del design, tranne il `Same-fix-as` sbagliato, che non è stato provato.
+
+| Caso | Che cosa inganna | Che cosa fare |
+|---|---|---|
+| Un revert copiato | Il suo testo può nominare il commit su `main`, non la copia che annulla davvero | Per ogni revert in A, trovare quale copia annulla. Per ciascuno in B, chiedersi se la correzione avesse copie in produzione |
+| Un revert su `main` di una correzione spedita | Il commit originale è ancora nella storia, quindi sembra presente | La correzione era dannosa (*ritirata*), o ha solo fatto diventare `main` rosso (*mancante*)? |
+| Un revert solo su un branch di release | Ciò che la produzione ha rimosso è ancora attivo su `main` | Se `main` lo ha ancora, la release successiva lo riporta |
+| Un revert di un revert | La modifica è di nuovo attiva | Seguire la catena fino in fondo, su ogni branch |
+| Un revert che non nomina alcun commit | Nulla da seguire | Leggere la modifica stessa |
+| Un merge commit | Può eliminare una correzione, e `git log -p` non mostra la perdita (visto in una prova, [Stato di verifica](#stato-di-verifica)) | Aprirlo con `git show --remerge-diff`, che l'ha mostrata |
+| Una copia con un conflitto, o due correzioni in un commit | I testi differiscono benché la correzione ci sia | Confrontare ciò che fanno |
+| Due modifiche che differiscono solo per l'indentazione | Sembrano uguali. In Python e YAML conta | Confrontare con gli spazi bianchi visibili |
+| Un `Same-fix-as` che nomina il commit sbagliato | La riga esiste, quindi sembra giusta | Aprire entrambi i commit |
+| Una patch build che non parte da quella precedente | `release/1.4` aperto da `v1.4.0` invece che da `v1.4.1` perde in silenzio la correzione della 1.4.1 | Guardare le righe "non in questa build" della lista breve |
+| Una correzione che nessuno ha copiato | Non è in nessuna lista ricavata da Git | Parte E |
+
+#### Quando
+
+| Momento | Lista | Se manca una riga |
+|---|---|---|
+| **Taglio di una release** | La lista completa, da A a E | Nessun tag, a meno che il firmatario accetti per iscritto l'assenza |
+| **Taglio di una patch build** | La lista breve: i propri commit e tre domande | Nessun tag, a meno che il firmatario accetti per iscritto l'assenza |
+| **Allo slot, per la release preparata** | La lista dello slot: ogni patch build che il record firmato non nomina, e ogni incidente risolto da allora. Si fa anche quando non c'è nulla da segnalare | Non entra nei ring: viene sostituita, oppure l'assenza è accettata |
+
+Le tre domande della lista breve, per una build 1.4.2:
+
+1. **Contiene ancora tutto ciò che conteneva la 1.4.1?** Se no, ogni commit lasciato indietro richiede un motivo.
+2. **Per ogni correzione in essa: ogni release sotto patch più recente che ha il bug ha già una build con la correzione?**
+3. **Per ogni ritiro in essa: ogni release sotto patch più recente che contiene la stessa correzione ha già una build senza di essa?** Altrimenti un tenant che sale di versione riottiene la correzione dannosa.
+
+**Che cosa resta scoperto, per scelta.** Mentre una patch è in rollout, un tenant che sale di versione può arrivare a una build senza la correzione, per esempio da 1.3.1 a 1.4.0 prima che la 1.4.1 sia completa. Nulla lo impedisce. La lista breve nomina i tenant che devono spostarsi in quel periodo, e una persona decide su di essi. Un blocco avrebbe modificato l'ADR 0009.
+
+#### Chi firma, e dove si trova il record
+
+Il record è un file nel repository di prodotto, `release-records/<version>.md`. Nomina il commit, l'ultimo record da cui parte, ogni patch build che copre, ogni riga con il suo esito e il firmatario. **L'approvazione della pull request che lo aggiunge è la firma.** Il forge registra chi e quando, e con le [approvazioni obsolete annullate](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) o i [voti azzerati](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) una modifica successiva alla lista la rimuove.
+
+Servono due persone, perché i forge, configurati come sotto, non permettono di approvare a [chi ha fatto l'ultimo push](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), e su Azure Repos [il voto di chi l'ha creata non conta](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops):
+
+| Passo | Chi | Che cosa |
+|---|---|---|
+| 1 | La persona che taglia | Sceglie il commit, stampa la lista grezza, aggiunge a mano le parti D ed E, apre la pull request con gli esiti **vuoti** |
+| 2 | Il firmatario | Confronta la riga `Covers` con i tag di patch sul forge, controlla ogni riga e scrive ogni esito con il suo motivo **in un commento di revisione**, senza ancora approvare |
+| 3 | La persona che taglia | Digita quegli esiti nel file così come sono, e fa il push. Se manca una riga: la correzione va in `main`, il file nomina il nuovo commit, e il passo 2 si ripete per ciò che è cambiato |
+| 4 | Il firmatario | Confronta il file con il proprio commento e approva |
+| 5 | La persona che taglia | Mette il tag sul commit che il file nomina. Il merge della pull request avviene quando è possibile |
+
+- Gli approvatori di release sono i code owner di `release-records/`. Il firmatario non fa mai push su quella pull request.
+- La lista dello slot ha gli stessi passi e un file proprio, `release-records/<version>-slot-<date>.md`, così il record firmato non viene toccato.
+- `main` può nel frattempo andare avanti: la lista nomina un commit, e il tag va su quel commit. UNVERIFIED: se aggiornare la pull request con `main` ne rimuova l'approvazione. In tal caso, il firmatario approva di nuovo prima del merge.
+- In un'emergenza le stesse due persone sono il minimo. La revisione completa segue entro il giorno lavorativo successivo.
+- **Nessun passo di pipeline cerca il record.** La persona che taglia lo apre prima di mettere il tag, e l'approvatore della promozione in PROD lo apre di nuovo. Se non c'è, si fermano.
+
+#### Limiti
+
+Il controllo vale quanto l'attenzione della persona e i ticket della parte E. Una firma prova che qualcuno ha guardato, non che avesse ragione. Lo script prende per vera una riga `Covers`, quindi un record che nomina una build senza le sue righe la nasconde: per questo il firmatario confronta le due. Una correzione rimossa in seguito da `main` con una modifica ordinaria, non con un revert, non ha alcuna riga, e solo il suo test la protegge. Non si sa quante righe abbia una lista.
+
+### Feature flag
+
+- **Tipi ammessi:** flag di release, che nascondono il lavoro non finito; interruttori operativi; esperimenti. Le differenze permanenti tra tenant non sono flag (ADR 0009).
+- **Il flag protegge ogni punto di ingresso, non solo la schermata.** Una funzionalità nascosta può ancora [esporre un'interfaccia](https://learn.microsoft.com/devops/operate/progressive-experimentation-feature-flags#considerations-for-feature-flags).
+- **Il valore predefinito nel codice è il vecchio comportamento**, perché senza un provider [è restituito il valore predefinito del chiamante](https://openfeature.dev/docs/reference/concepts/provider).
+- **Due rimozioni, due regole:**
+
+| | Codice che legge il flag | Definizione nel file dei flag |
+|---|---|---|
+| Se ne va | Entro 60 giorni | Quando nessuna build in produzione la legge più |
+| Se in ritardo | **Il taglio della release successiva è rifiutato.** Una patch build, e una release che sostituisce una preparata per portare una correzione, ricevono solo un avviso | Un avviso, mai un blocco |
+| Come si controlla | La chiave del flag è cercata nel codice al commit che si sta tagliando, escludendo i file dei flag. Per questo le chiavi sono scritte come letterali | La release in cui il codice è stato rimosso, rispetto alle build che i tenant eseguono |
+
+- **Perché 60 giorni.** Due train per costruire (28), 14 giorni per diventare corrente e un altro train per rimuovere il codice (14) fanno 56. Le fonti vanno da [una o due settimane](https://martinfowler.com/articles/feature-toggles.html) a [40 giorni](https://docs.getunleash.io/concepts/feature-flags). È possibile una proroga, approvata dal responsabile del flag e da un approvatore di release.
+- **Perché una definizione resta più a lungo.** Un tenant premium può eseguire una release che legge ancora il flag fino a 35 giorni dopo che la successiva è diventata corrente ("Il vincolo" nel [capitolo sulle release dei tenant](/01-multi-tenant/tenant-releases.mdx)). Fino ad allora la definizione mantiene il suo valore finale.
+- **Perché mai una patch.** Un test che fallisce dopo la data, la [bomba a orologeria ("time bomb")](https://martinfowler.com/articles/feature-toggles.html), bloccherebbe anche un hotfix il giorno in cui serve.
+- **La CI prova due stati:** i valori di produzione, e tutti i flag di release accesi.
+- **Una modifica a un flag in PROD è un commit rivisto.** Spegnere un flag operativo in un'emergenza segue la regola di emergenza qui sopra.
+- **Non è stato trovato alcun fornitore che dia supporto a flagd.** Supera il gate G1 grazie alla fondazione che sta dietro OpenFeature. Per i tenant regolamentati è un fatto da pesare.
+
+### Impostazioni dei forge a confronto
+
+"Nessuno indicato" significa che la pagina letta non nomina alcun livello a pagamento. I piani si riferiscono ai repository privati.
+
+| Regola | GitHub | Piano GitHub | Azure Repos e Azure Pipelines | Livello Azure |
+|---|---|---|---|---|
+| Regole su `main` e `release/*` | [Ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) o [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). Che un'unica regola copra per intero `release/*` è un'inferenza | [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/repo-rules.md); [un'altra pagina](https://docs.github.com/en/get-started/learning-about-github/githubs-plans) mette le repository rules sotto Enterprise | [Policy per branch o prefisso](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | Nessuno indicato |
+| Provato rispetto al `main` attuale | [Strict checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), o [la coda](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Strict: [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/protected-branches.md). Coda: [Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md) | Build validation, scadenza ["Immediately"](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | Nessuno indicato |
+| I limiti di ciò | [Nessun carattere jolly nel pattern del branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) di una coda; su Enterprise Server [solo a livello di repository](https://docs.github.com/en/enterprise-server@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) | | [Cinque rimessi in coda automatici](https://learn.microsoft.com/azure/devops/release-notes/2018/sprint-144-update#azure-repos) per pull request | |
+| Approvazione di qualcun altro | [Ultimo push approvato da un'altra persona; approvazioni obsolete annullate](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) | [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/protected-branches.md) | [Voto di chi l'ha creata non contato; chi ha fatto l'ultimo push non può approvare; voti azzerati](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | Nessuno indicato |
+| Responsabili per percorso | [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) con revisione del responsabile obbligatoria | [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/code-owners.md) | ["Automatically included reviewers"](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), obbligatori, con filtri di percorso | Nessuno indicato |
+| Solo squash | [Metodo di merge della coda](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue). UNVERIFIED: l'impostazione del repository senza una coda | | ["Limit merge types"](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | Nessuno indicato |
+| Controllo del titolo | Status check obbligatorio | [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/protected-branches.md) | [Stato pubblicato dall'esterno](https://learn.microsoft.com/azure/devops/repos/git/create-pr-status-server-with-azure-functions?view=azure-devops) | Nessuno indicato |
+| Chi può creare un tag | [Ruleset sui tag](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). UNVERIFIED: la regola che limita chi crea un branch o un tag | Come i ruleset | Togliere ["Create tag"](https://learn.microsoft.com/azure/devops/repos/git/set-git-repository-permissions?view=azure-devops#review-default-repository-permissions) ai Contributors | Nessuno indicato |
+| Amministratori | [Non vincolati dalla branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) a meno che "Do not allow bypassing the above settings" sia attivo: attivarlo | [Pro, Team, Enterprise](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/protected-branches.md) | [Due permessi di bypass](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops). Non si è trovato chi li detenga per impostazione predefinita: controllare e rimuovere | Nessuno indicato |
+| Bypass | ["For pull requests only"](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), a un team o a un'app | Non indicato | Solo al completamento delle pull request; mai al push, che [non dà alcun avviso](https://learn.microsoft.com/azure/devops/repos/git/branch-permissions?view=azure-devops#set-permissions) | Nessuno indicato |
+| Approvazione prima di PROD | [Revisori dell'environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), auto-revisione disattivata, bypass degli amministratori disattivato | [**Enterprise**](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) | [Approvazioni dell'environment](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops), escluse le proprie esecuzioni. Un resource administrator può fare il bypass di un controllo, e il pannello mostra chi lo ha fatto | Nessuno indicato |
+
+- **Amministratori, per un tenant regolamentato.** Nessuno dei due forge vincola tutti per impostazione predefinita. "Do not allow bypassing" è attivo in ogni repository di prodotto. I resource administrator dell'environment PROD sono pochi, nominati e non membri del team di delivery. Ogni bypass è rivisto insieme alle evidenze della release.
+- **Prezzi** (di listino, per utente al mese): [GitHub Team USD 4, Enterprise USD 21](https://github.com/pricing); [Azure DevOps Basic gratuito per 5 utenti, poi USD 6, e incluso per i clienti GitHub Enterprise](https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/). Enterprise costa USD 17 in più per utente rispetto a Team. Per 50 persone che usano entrambi i forge sono 50 × 21 = USD 1.050 contro 50 × 4 + 45 × 6 = USD 470: USD 580 in più al mese.
+- **I code owner non sono lo stesso controllo sui due.** Su GitHub [basta un responsabile](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets), e il file è rivisto insieme al codice. Su Azure Repos [deve approvare ogni persona elencata, o una per gruppo](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), e l'elenco è un'impostazione di progetto fuori da Git. Regola: usare gruppi su entrambi, uno per percorso, e su Azure DevOps tenere le policy come codice rivisto e applicarle da lì.
+- **Numero di approvazioni:** una su `main`, di un code owner che non ha fatto l'ultimo push; due su `release/*`, una delle quali di un approvatore di release; una in un'emergenza. Anche Kubernetes [chiede l'approvazione in più](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-release/cherry-picks.md).
+- **On-prem.** GitHub Enterprise Server ha [la coda](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/merge-queue.md) e i [revisori dell'environment](https://docs.github.com/en/enterprise-server@latest/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments). Azure DevOps Server [non ha alcun audit log](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops), quindi non si usa per i prodotti di tenant regolamentati a meno che esista un'altra traccia di audit. Inoltre [non ha una riga di comando per le policy](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops).
+
+### Ambienti di anteprima
+
+Un'*anteprima* è una copia temporanea del prodotto per una pull request.
+
+- **Un namespace per pull request**, `pr-<number>`, su un cluster non di produzione esistente, con i guardrail dell'[ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md) e solo dati sintetici. [L'esempio di Microsoft](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/environments-kubernetes?view=azure-devops) fa così, e i suoi environment accettano anche cluster al di fuori di AKS. Che funzioni allo stesso modo su GKE e RKE2 è un'inferenza.
+- **Su richiesta, tramite un'etichetta**, e mai per una pull request da un fork.
+- **Limiti:** 3 giorni, una quota per namespace e al massimo 10 anteprime per cluster. Sono valori iniziali.
+- **Due modi documentati per crearle e rimuoverle.** La scelta appartiene a `02-delivery/packaging-gitops`:
+  - *La pipeline.* GitHub ha un evento di chiusura, ma i suoi workflow [non girano mentre la pull request ha un conflitto](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows). Azure Pipelines [non ha un trigger sulla chiusura](https://learn.microsoft.com/azure/devops/pipelines/build/triggers?view=azure-devops) e richiede [un service hook](https://learn.microsoft.com/azure/devops/service-hooks/events?view=azure-devops#code).
+  - *Il [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/) di Argo CD.* Copre GitHub e Azure DevOps, filtra per etichetta e rimuove l'application quando la pull request non corrisponde più. Interroga ogni 30 minuti a meno che sia configurato un webhook.
+- **Una pulizia in ogni caso:** un job pianificato cancella ogni anteprima la cui pull request è chiusa o che è più vecchia di 3 giorni. L'esempio di Microsoft [non ha un passo di cancellazione](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/environments-kubernetes?view=azure-devops).
+- **Costo.** Un namespace costa solo quando obbliga ad avere più nodi (inferenza). Su Google Cloud, [una revisione di Cloud Run senza traffico](https://docs.cloud.google.com/run/docs/rollouts-rollbacks-traffic-migration) non costa nulla quando è inattiva [a meno che siano impostate istanze minime](https://docs.cloud.google.com/run/docs/configuring/min-instances).
+- **Per modifiche a oggetti a livello di cluster:** un cluster virtuale per pull request con [K3k](https://github.com/rancher/k3k), la cui modalità virtuale esegue pod privilegiati.
+- **Non Azure Deployment Environments:** [viene ritirato il 2027-02-22](https://learn.microsoft.com/azure/deployment-environments/deployment-environments-retirement-guide).
+- Un'immagine di anteprima si butta via. Non diventa mai uno snapshot o una release.
+
+### Tracciabilità
+
+Ogni anello della catena nomina il successivo: work item, pull request, commit di squash, lista delle correzioni firmata, tag, digest, promozione, deployment per tenant.
+
+![Catena delle evidenze di una modifica: dal work item attraverso pull request, commit, lista delle correzioni firmata, tag, digest e promozione fino al deployment presso ogni tenant, con chi approva a ogni passo e per quanto tempo la piattaforma conserva il record](pathname:///diagrams/02-delivery/change-evidence-chain.svg)
+
+| Evidenza | Registrata da | Conservata dalla piattaforma |
+|---|---|---|
+| Work item, revisione, controlli, approvatore | La pull request. Azure Repos può [richiedere un work item collegato](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | Con il repository |
+| Modifiche alle regole e bypass | L'audit log di GitHub; l'auditing di Azure DevOps, in anteprima e [disattivato per impostazione predefinita](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops) | GitHub [180 giorni, eventi Git 7](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/about-the-audit-log-for-your-enterprise); Azure DevOps [90 giorni](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops) |
+| Da commit a digest | Il record di build; la [provenance di Cloud Build](https://docs.cloud.google.com/build/docs/securing-builds/generate-validate-build-provenance) | Azure Pipelines: [per progetto](https://learn.microsoft.com/azure/devops/pipelines/policies/retention?view=azure-devops), o tramite [un lease](https://learn.microsoft.com/azure/devops/pipelines/build/run-retention?view=azure-devops) |
+| Promozione e approvazione | Approvazioni degli environment; [audit log di Cloud Deploy](https://docs.cloud.google.com/deploy/docs/audit-logs) | Google Cloud: [400 giorni, fissi](https://docs.cloud.google.com/logging/quotas) |
+| Lista delle correzioni, esiti, assenze accettate | Una persona, con l'approvazione della pull request del record | Con il repository |
+
+**Nessuno di questi audit log arriva a 24 mesi, e solo quello di Google Cloud supera i 12.** L'esportazione parte dal primo giorno. Dove finisca è deciso in `02-delivery/pipelines-supply-chain`.
+
+- **Separazione dei compiti.** La ricerca di DORA dice che [la revisione tra pari raggiunge l'obiettivo](https://dora.dev/capabilities/streamlining-change-approval/). L'ADR 0009 va oltre: l'approvatore di una promozione non ha realizzato la modifica. Una release ha molti autori, quindi l'approvatore non è né la persona che l'ha tagliata né l'autore di alcun suo commit (BR-D3). Con un intero prodotto in una sola release, **l'approvatore viene da fuori di ogni team che scrive il prodotto**. I forge impediscono soltanto a una persona di approvare [la propria esecuzione](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops), e per Cloud Deploy non è stato trovato un blocco simile. Questo controllo deve farlo la pipeline; è un requisito per `02-delivery/pipelines-supply-chain`.
+- **Firme.** Il tag di release è firmato dall'identità di release e verificato prima della build. [Git firma e verifica con chiavi SSH](https://git-scm.com/docs/git-config). I commit firmati sono consigliati, non obbligatori: su GitHub i commit non firmati sul branch [possono bloccare un merge con squash](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), Enterprise Server dice che di tali pull request [non si può fare il merge sul forge](https://docs.github.com/en/enterprise-server@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), e nessuna regola di questo tipo è stata trovata su [Azure Repos](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops).
+- **SLSA.** Il livello 4 della [source track](https://slsa.dev/spec/v1.2/source-requirements) chiede la revisione da parte di due o più persone fidate. Questo capitolo non dichiara alcun livello.
+- **Normativa.** Lo standard tecnico del regolamento DORA chiede che [le funzioni che approvano le modifiche siano indipendenti](https://www.springlex.eu/en/packages/dora/rts-rmf-regulation/article-17/). UNVERIFIED: regole equivalenti per la pubblica amministrazione e la sanità; non ne è stata trovata nessuna. Questo è supporto tecnico alla conformità, non consulenza legale.
+
+### Registro della decisione
+
+[ADR 0010](/adr/0010-trunk-based-release-flow.md), stato `proposed`. Si basa sull'[ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md), e sull'[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) per la regola di decisione e il gate di licenza.
+
+## Copiare
+
+Pezzo eseguibile: `reference/delivery/fix-list/`, uno script che stampa, dalla storia Git di un repository di prodotto, i commit che una persona deve guardare prima che si tagli una release o una patch build, con i suoi test e il template del record. Richiede solo Node e Git: nessun container, nessun cluster, nessun account.
+
+```bash
+task fix-list:test
+```
+
+Il task prova lo script, mai una release. Fa parte di `task verify` e del workflow di CI di questo repository.
+
+### Stampare la lista grezza
+
+In un clone completo del repository di prodotto. Lo script legge i record di cui si è fatto il merge dal `main` **locale**, che `git fetch` non sposta: con un `main` vecchio, ricompaiono build che un record nomina già. Quindi prima aggiornare `main`, oppure aggiungere `--main origin/main`:
+
+```bash
+git fetch origin --tags
+git switch main && git pull --ff-only
+node fix-list.mjs --cut <commit>                   # the list of a release
+node fix-list.mjs --cut <commit> --patch-of 1.4    # the short list of a patch build
+node fix-list.mjs --slot v1.7.0                    # the slot list of a prepared release
+```
+
+Nessuno digita un intervallo: lo danno i tag di patch e i record di cui si è fatto il merge in `release-records/`. Questa è una parte di una stampa reale, da un piccolo repository usa e getta con una correzione rilasciata come patch e una funzionalità di cui è stato fatto il revert. `[...]` segna ciò che qui è stato tagliato:
+
+```markdown
+[...]
+Covers: v1.5.1
+[...]
+## Rows from Git (parts A, B, C)
+
+| Part | Commit | Title | Shipped in | Names | Looked at | Outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | `e69f13b1d2` | fix: rounding in invoices | v1.5.1 | Same-fix-as `de40a7ac62` |  |  |
+| B | `a002ce16d9` | Revert "feat: search" | main | reverts `cba2f938b5` |  |  |
+
+## D. Rows still open: TO BE FILLED BY HAND
+
+From the last records.
+
+## E. Production incidents: TO BE FILLED BY HAND
+
+From the ticket system, with the releases that have the bug.
+```
+
+- **Dà fatti e nessun verdetto.** "Looked at" e "Outcome" sono vuoti. Il commit sotto "Names" è copiato dal messaggio e non controllato.
+- **È completa quanto il clone.** Un tag di cui non si è mai fatto il fetch non vi compare, né un revert che non si dichiara tale.
+- **Un errore significa "nessuna lista stampata", non "release rifiutata".** Un clone shallow, per esempio, dà il motivo e nessuna lista. La lista può allora essere scritta a mano. Nessun passo di pipeline può dipendere dal codice di uscita.
+
+Copiare `record-template.md` in `release-records/<version>.md`, incollare le righe e compilare le parti D ed E. Solo il record di una release (`M.N.0`) toglie una patch build dalle liste successive.
+
+### Copiare a mano una correzione in una release
+
+```bash
+git fetch origin --tags
+# only if the branch does not exist; start from the LAST tag of 1.5:
+git switch -c release/1.5 v1.5.0
+git push -u origin release/1.5
+# if it exists: git switch release/1.5 && git pull --ff-only
+git switch -c copy/1.5/invoice-rounding
+git cherry-pick <commit-on-main>
+git commit --amend --no-edit --trailer "Same-fix-as: <commit-on-main>"
+git push -u origin copy/1.5/invoice-rounding
+# on the forge: pull request into release/1.5, merged by squash. The forge makes a new commit:
+git fetch origin
+git log -1 origin/release/1.5        # the commit for the short list; is its Same-fix-as line there?
+# the short list is written for that commit and signed; then:
+git tag -s v1.5.1 <commit-named-by-the-signed-list> -m "v1.5.1"
+git verify-tag v1.5.1
+git push origin v1.5.1               # the tag starts a build only once it is on the forge
+```
+
+UNVERIFIED: che una riga nel testo di una pull request arrivi nel commit di squash, su entrambi i forge. Dopo il merge, controllare che il commit sul branch di release abbia ancora la sua riga `Same-fix-as`, o la sua riga `This reverts commit`.
+
+### Template della pull request
+
+```markdown
+<!-- Title: a Conventional Commit, for example: fix(billing): round invoices to two decimals -->
+
+Work item:
+What changes, and why:
+How it was tested:
+
+<!-- Only for an urgent fix -->
+Releases under patch that have the bug:
+Same-fix-as:
+
+<!-- Only for a revert; the title starts with "revert" -->
+This reverts commit <full id, of the branch this pull request targets>.
+Was the change harmful, or did it only turn main red?
+```
+
+### Voce del registro dei flag
+
+Questi sono i campi di cui ogni flag ha bisogno. Come memorizzarli dentro il formato di file proprio di flagd non è stato studiato né provato.
+
+```yaml
+key: invoice-export-v2          # used as a literal in the code
+owner: team-billing
+kind: release                   # release | operational | experiment
+created: 2027-01-11
+remove_code_by: 2027-03-12      # created + 60 days
+removal_ticket: "#912"
+code_removed_in:                # filled by the pull request that removes the code, e.g. 1.9
+```
+
+### Checklist di adozione
+
+**Il repository**
+
+- [ ] Un repository per prodotto, `main` come unico branch permanente, un solo numero di versione per tutti i servizi.
+- [ ] Merge solo con squash. Il controllo del titolo è un controllo obbligatorio. Su Azure Repos il prefisso con l'ID della pull request è disattivato.
+- [ ] Scegliere il mezzo per `main`: la merge queue solo se il repository è su GitHub Enterprise, i suoi controlli obbligatori girano su GitHub Actions e ha diversi merge al giorno; altrimenti i controlli su branch aggiornato.
+- [ ] Proteggere `main` e `release/*` con le impostazioni della [tabella](#impostazioni-dei-forge-a-confronto): un'approvazione su `main`, due su `release/*`, chi ha fatto l'ultimo push escluso, approvazioni obsolete annullate.
+- [ ] GitHub: attivare "Do not allow bypassing the above settings". Azure Repos: elencare chi detiene i due permessi di bypass, e rimuoverli.
+- [ ] Limitare chi può creare tag di versione e branch `release/*` agli approvatori di release o all'identità di release.
+- [ ] Nominare le immagini di base tramite digest.
+- [ ] Servizi Python: fissare la versione esatta dell'SDK OpenFeature, che è sotto la 1.0, e chiamarlo da un solo modulo.
+
+**Persone**
+
+- [ ] Nominare gli approvatori di release e renderli code owner di `release-records/`. A ogni taglio servono almeno due persone.
+- [ ] Nominare un approvatore delle promozioni da fuori di ogni team che scrive il prodotto.
+- [ ] Fare in modo che il ticket di un incidente dica quali release sotto patch hanno il bug. La parte E dipende da questo.
+
+**La prima release**
+
+- [ ] Eseguire `task fix-list:test`, e copiare `fix-list.mjs` e `record-template.md` nel repository di prodotto.
+- [ ] Provare GitVersion con questa numerazione prima di farvi affidamento. Se fallisce, usare MinVer, che richiede il .NET SDK 10.0 o successivo in ogni pipeline.
+- [ ] Fare un taglio di prova con una seconda persona: lista grezza, esiti in un commento di revisione, approvazione, tag. Controllare sul proprio forge se l'aggiornamento della pull request rimuove l'approvazione.
+- [ ] Fare un hotfix di prova sul percorso H2, e controllare che il trailer sia ancora nel commit di squash.
+- [ ] Promuovere per digest, e conservare l'evidenza di ogni ambiente per quel digest.
+
+**Prima della produzione**
+
+- [ ] Avviare dal primo giorno l'esportazione di audit log, pull request e approvazioni: 24 mesi per i tenant della pubblica amministrazione e della sanità, almeno 12 per gli altri.
+- [ ] Dare a ogni flag una voce nel registro, e aggiungere la ricerca dei flag scaduti al taglio di una release, non al taglio di una patch.
+- [ ] Sottoporre il merge con squash, con la pull request come unità sottoposta ad audit, a un auditor di un cliente regolamentato.
+- [ ] Attivare le anteprime solo tramite etichetta, con la quota, il tetto e la pulizia.
+
+## Stato di verifica
+
+Le affermazioni sui prodotti sono state lette dalla documentazione il 2026-12-22 dai tre filoni di ricerca di questo tema. Le pagine di GitHub e le altre pagine non Microsoft sono state lette con uno strumento che restituisce estratti, quindi aprire la pagina prima di citarla.
+
+- **Provato dal vivo in locale** (macOS 27.3 arm64, Node v26.15.1, git 2.54.0; nessun container, cluster o account):
+  - `task fix-list:test`, 2026-12-22, registrato in `reference/delivery/fix-list/RESULTS.md`: **exit 0, 34 test, 34 superati, 0 saltati**. Su storie reali in repository usa e getta la stampa contiene ogni commit delle patch build che nessun record di release nomina, ciò che una build ha lasciato indietro rispetto alla precedente, i merge commit e i revert su `main` riconoscibili dal titolo o dal testo; le celle degli esiti sono vuote. Il record elenca anche 14 difetti inseriti uno alla volta in una copia dello script: per ciascuno almeno un test è fallito. Il task è stato eseguito di nuovo mentre si scriveva questo capitolo, alle 18:25 dello stesso giorno: 34 su 34 superati.
+  - La stampa mostrata sotto [Stampare la lista grezza](#stampare-la-lista-grezza), 2026-12-22: `node reference/delivery/fix-list/fix-list.mjs --cut HEAD` in un repository usa e getta, exit 0. L'estratto omette l'intestazione, l'elenco dei tag e gli intervalli, ai segni `[...]`.
+  - I comandi sotto [Copiare a mano una correzione in una release](#copiare-a-mano-una-correzione-in-una-release), 2026-12-22, nello stesso repository, con una chiave SSH usa e getta e con `git merge --squash` al posto di un forge: il trailer era nel commit, `git verify-tag` ha segnalato una firma valida, e la lista breve della 1.5.1 mostrava la copia con il commit che nomina. Le righe che fanno fetch, pull e push non sono state eseguite.
+  - Le prove del design alla base di [La lista delle correzioni](#la-lista-delle-correzioni), eseguite la prima volta il 2026-12-22 e di nuovo alle 18:37 dello stesso giorno, con lo stesso output tranne la data. Gli script sono file di lavoro che non sono nel repository, quindi un lettore non può ripeterle. `node trials.mjs <empty directory>`, exit 0: `Part 2, rule v3: 35 of 35 as expected`; nella parte 1 `git cherry` ha dato per mancanti tre copie fedeli e per presente una correzione di cui era stato fatto il revert. `node open-defects.mjs <empty directory>`, exit 0: la stessa regola ha dato la risposta sbagliata in 3 casi su 3.
+  - Un merge commit che elimina una correzione, 2026-12-22, in un repository usa e getta: `git log -p -1` non ha stampato alcuna modifica per esso, e `git show --remerge-diff` ha stampato la riga persa.
+  - I totali e ogni cifra di sensibilità delle quattro matrici, ricalcolati il 2026-12-22 a partire dalle celle con un breve script Node: tutti come stampati in questo capitolo.
+  - `task content:lint`, 2026-12-22: `content lint OK`. Mostra che questo capitolo e l'ADR 0010 hanno i campi e le sezioni richiesti, nulla sui prodotti.
+  - `task site:build`, 2026-12-22: exit 0 per entrambe le lingue. Mostra che questa pagina si compila e che i suoi collegamenti e le sue inclusioni si risolvono, nulla sui prodotti.
+- **Non provato:**
+  - Una persona che lavora su una lista delle correzioni; le parti D ed E, che non sono in Git; i cinque passi della firma su un forge, e se l'aggiornamento della pull request rimuova l'approvazione.
+  - Lo script su un vero repository di prodotto, su Linux, in un runner di CI, o con altre versioni di Node o Git. Un `Same-fix-as` che nomina un commit esistente ma non correlato è stampato così come è scritto.
+  - Il fetch e il push verso un forge, e una build avviata da un tag di cui si è fatto il push.
+  - Ogni impostazione dei forge: la merge queue, i controlli su branch aggiornato, le policy, i code owner, le approvazioni, il bypass, i controlli del titolo, le regole sui tag, e se un trailer arrivi nel commit di squash.
+  - Cloud Build e Azure Pipelines dietro la coda di GitHub; Cloud Deploy; Secure Source Manager.
+  - GitVersion, MinVer, release-please, semantic-release e git-cliff, con questa numerazione o con qualsiasi altra.
+  - Costruire una volta e promuovere per digest; i blocchi dei tag dei registry; le copie tra registry.
+  - OpenFeature e flagd in qualsiasi linguaggio e su qualsiasi target, l'OpenFeature Operator, la modalità file in produzione e la ricerca dei flag scaduti.
+  - Gli ambienti di anteprima, la loro creazione e la loro pulizia; l'esportazione delle evidenze; gli audit log e la loro conservazione.
+  - I workflow che tagliano una release e copiano una correzione. Il 2026-12-22 non esistono.
+  - I prezzi di listino, che sono stati letti e non verificati su una fattura.
