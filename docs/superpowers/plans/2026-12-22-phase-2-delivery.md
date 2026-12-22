@@ -21,9 +21,11 @@ La divisione in quattro temi è una scelta del coordinatore: la spec non la fiss
 
 ### Task 1: Design del primo lotto
 
-- [ ] **Step 1:** `topic-design` per `branching` (ADR 0010) e `repo-strategy` (ADR 0011).
-- [ ] **Step 2:** revisione e controllo avversario, al massimo due giri.
+- [x] **Step 1:** `topic-design` per `branching` (ADR 0010) e `repo-strategy` (ADR 0011).
+- [x] **Step 2:** revisione e controllo avversario, al massimo due giri.
 - [ ] **Step 3: Cancello umano.** Nessun `topic-build` senza approvazione.
+
+Esito del 2026-12-22: due giri fatti per tema. `branching`: nessun `blocker`, 5 `major` aperti. `repo-strategy`: nessun `blocker`, 10 `major` aperti, in aumento rispetto al giro prima. I rilievi dell'ultimo controllo non sono corretti nei design. Le scelte dell'utente sono in `.work/<tema>/gate.md`; gli ADR 0010 e 0011 restano in `.work/_parked-adr/` finché non hanno la versione italiana.
 
 ### Task 2: Design del secondo lotto
 
