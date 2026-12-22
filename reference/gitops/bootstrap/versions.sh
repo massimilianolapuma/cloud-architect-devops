@@ -6,9 +6,10 @@
 # Kubernetes schemas for kubeconform: the version of the minikube profile cad.
 K8S_SCHEMA_VERSION="1.37.0"
 
-# Argo CD (>= 3.5 for sourceIntegrity), Helm chart argo/argo-cd.
-ARGOCD_VERSION="v3.6.4"
-ARGOCD_CHART_VERSION="10.20.4"
+# Argo CD (>= 3.5 for sourceIntegrity), Helm chart argo/argo-cd. Not below v3.6.7: earlier 3.6
+# releases let a repository run commands on the repo-server (GHSA-32j2-vqvw-hj3m).
+ARGOCD_VERSION="v3.6.7"
+ARGOCD_CHART_VERSION="10.20.13"
 ARGOCD_CHART_REPO="https://argoproj.github.io/argo-helm"
 
 # CloudNativePG operator (>= 1.30 for DatabaseRole), Helm chart cnpg/cloudnative-pg.

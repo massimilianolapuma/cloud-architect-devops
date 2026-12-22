@@ -41,7 +41,7 @@ spec:
             capabilities: {drop: [ALL]}
           resources:
             requests: {cpu: 25m, memory: 64Mi}
-            limits: {memory: 160Mi}
+            limits: {cpu: 250m, memory: 160Mi}
 ---
 apiVersion: v1
 kind: Service
@@ -118,4 +118,4 @@ spec:
         capabilities: {drop: [ALL]}
       resources:
         requests: {cpu: 10m, memory: 16Mi}
-        limits: {memory: 64Mi}
+        limits: {cpu: 100m, memory: 64Mi}
