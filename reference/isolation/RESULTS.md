@@ -177,6 +177,10 @@ Kubernetes, Calico and Kyverno versions as on 2026-12-04.
 
 The kube current context was `minikube` before and after both runs.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece first, on a profile it created: every check PASS. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
 - That the DNS egress allow is needed: no check and no run removed

@@ -222,6 +222,10 @@ transaction.
   `minikube` and `cad`, and the user's default Podman machine were not
   touched.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece from a clean state: every check PASS (P1-P15, B1-B2, Q1-Q10, M1-M4), with SQL Server 16.0.4315.2 under Rosetta and MongoDB 8.3.17. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
 - The `NOT EXERCISED` path for SQL Server (TD-D6): SQL Server started in

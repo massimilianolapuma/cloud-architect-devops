@@ -668,13 +668,14 @@ The validator's address and port (8080 is the port of the sample validator's Ser
 - [ ] Run a load test to set the number of standard tenants per stamp (provisionally 50) and to size the validator.
 - [ ] Check Redis, MetalLB, k8gb and ExternalDNS against gate G1 before any of them is used.
 - [ ] Set the token lifetime per installation.
-- [ ] Run the piece with the command under [Copy](#copy) and compare the output with `reference/identity/RESULTS.md` before relying on a behaviour this chapter marks as observed: the record is of one run, on 2026-12-21, on vanilla Kubernetes.
+- [ ] Run the piece with the command under [Copy](#copy) and compare the output with `reference/identity/RESULTS.md` before relying on a behaviour this chapter marks as observed: the record is of runs on 2026-12-21 and 2026-12-22, on vanilla Kubernetes.
 
 ## Verification status
 
 The product statements in this chapter were read from documentation or source code by the research lanes of this topic on 2026-11-20 (Azure, Google Cloud, on-prem), 2026-11-21 (Traefik Proxy with a validator) and 2026-12-05 (how an Envoy Gateway rate-limit policy attaches; quotations as a fetch agent reported them). Several Traefik behaviours were read on the master branch and not on the pinned v3.7. Of those, the run below observed three at v3.7.19: the validator's refusal reaching the client, the `500` when the validator is absent, and the `429`. The fourth, the empty rate-limit key, was not observed.
 
 - **Exercised live locally:** every item is from `reference/identity/RESULTS.md`, which records the runs of 2026-12-21 on the Podman machine `cad`, minikube profile `cad`: Kubernetes v1.37.0, Calico, Gateway API CRDs v1.6.3 (Standard channel), Traefik v3.7.19 from chart 42.4.1, Keycloak and its Operator 26.8.2.
+  - `task e2e`, 2026-12-22, on the Podman machine `cad` from a new profile (`reference/RESULTS-phase-1.md`): **exit 0**. In it, `task ref:identity` ran last, after every other piece of the phase, with the ids `idr-acme` and `idr-globex`: `All 26 assertions passed in 74 s`. An earlier `task e2e` of the same day stopped at this piece, because the Kyverno policy `require-limits` refused the tenant workloads, which had no CPU limit; they have one now.
   - `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity`, from a clean state, 2026-12-21: **exit 0**, `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).` What the assertions showed, with the sample validator:
     - a user token and a machine token of a tenant on that tenant's host: `200`, and the service received the token and `X-Tenant-Id` (A1, A1b, A1c);
     - the same tokens on the other tenant's host: `403` from the validator (A2, A2b, A2c); no token: `401` from the validator (A3); a valid token with no `tenant` claim: `403` from the validator, with its two controls (A4, A4c, A4d);
@@ -698,7 +699,7 @@ The product statements in this chapter were read from documentation or source co
       ```
 
 - **Not exercised:**
-  - **The tenant ids `acme` and `globex`**, and `task e2e` with this piece in it.
+  - **The tenant ids `acme` and `globex`**.
   - **A production validator**: its latency, throughput and behaviour under load; a validator that hangs (only an absent one was tried), so the 30-second wait and the status on a timeout; several replicas; key rotation; what it does while Keycloak is down.
   - **The entry point trusting a load balancer's addresses** (`forwardedHeaders.trustedIPs`), and the empty rate-limit key on a route without the validator.
   - **The admission policies** on hostnames, on the `ForwardAuth` filter and on `trustForwardHeader` (A6 shows the hole, not the control), and a NetworkPolicy in front of the validator.

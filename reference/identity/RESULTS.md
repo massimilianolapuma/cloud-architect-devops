@@ -1,6 +1,6 @@
 # Identity and routing proof results
 
-Only facts seen in the runs of **2026-12-21** and in the one rerun of **2026-12-22** listed under "Commands and outcome" are recorded here.
+Only facts seen in the runs of **2026-12-21** and in the two reruns of **2026-12-22** (one listed under "Commands and outcome", one in its own section) are recorded here.
 
 **The runs that passed used the tenant ids `idr-acme` and `idr-globex`, not the design's `acme` and `globex`.** With `acme` and `globex` the task stopped at its guard (exit 2, IR-D9), because `tenant-acme` and `tenant-globex` on the profile belong to `ref:control-plane`. They were not touched, and the profile was not deleted. The tenant id is the only variable of the templates, but a run with `acme` and `globex` has not been made.
 
@@ -95,9 +95,13 @@ Node container (`podman stats`, limit 6.442 GB), clean run: 3.115 GB before `up.
 
 `down.sh` removed the five namespaces, the Traefik release and the Keycloak Operator's cluster roles. The CRDs of Gateway API, Traefik and Keycloak, and the sample image, stay.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece last, with the ids `idr-acme` and `idr-globex`: `All 26 assertions passed in 74 s`. An earlier `task e2e` of the same day stopped here, because the Kyverno policy `require-limits` refused the tenant workloads, which had no CPU limit; `tenants/tenant.yaml` sets one now. With the validator down the five `500` answers took 1.9 to 4.3 ms. The node container was at 5.29 GB of 6.44 GB at the end. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
-- The tenant ids `acme` and `globex` (see the top), and `task e2e` with this piece in it.
+- The tenant ids `acme` and `globex` (see the top).
 - A validator fit for production: latency, throughput, a validator that hangs (only one that is absent was tried), several replicas, key rotation, Keycloak down.
 - On the routes keyed by Keycloak: an expired token, another audience, another issuer signed by a trusted key. A13 to A15 ran against `validator-local`, the same image with a local key set.
 - RKE2's bundled Traefik (chart, DaemonSet, hardened image), MetalLB, ServiceLB; AKS and GKE, their managed CRDs and load balancers; any Azure or Google Cloud service.

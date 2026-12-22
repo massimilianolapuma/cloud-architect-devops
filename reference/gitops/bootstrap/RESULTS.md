@@ -213,6 +213,10 @@ The files were not removed: removal needs a `purge-verified` event in the regist
 
 The profile `cad` is left running and healthy after the idempotent rerun: 21 Pods `Running`, 1 `Completed`, no tenant. The kube context is `minikube`.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece with **Argo CD v3.6.7, chart 10.20.13** (the table of pinned versions above records the earlier v3.6.4): `All 14 bootstrap assertions passed.`, provisioning tests 5 of 5. The memory limit of the application controller is 1 GiB, raised from 512 MiB after it was OOMKilled the same day. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
 - **Task 11 assertions:** A0 to A11 of the design; the observer that moves a tenant to `ready` or `failed`; the reconciler; the `purge-verified` event and the removal of a tenant file; the tier change and its data move.

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-04
-source_sha256: 5ed8e22267dd9231b7568c70b792a3f5c2b90ca830f5d28cd10b32d67bd0f892
+source_sha256: 4b7d210df9f437e3a007f5b40bc94b29a5936e570993b11a4ffdef0e4f6bea27
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -471,6 +471,7 @@ Limiti del pezzo e dell'esecuzione:
 Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documentazione il 2026-11-18: dalle linee di ricerca di questo topic e, per CloudNativePG, PostgreSQL su AKS e GKE, Cloud EKM sui dischi GKE, i percorsi di export dei servizi gestiti e la licenza di OpenBao, da quelle del topic `01-multi-tenant/agnostic-vs-native`. La prova delle regole di isolamento è `task ref:tenant-data`; i suoi risultati contano solo come registrati in `reference/tenant-data/RESULTS.md`.
 
 - **Provato dal vivo in locale:**
+  - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:tenant-data` ha superato ogni controllo (P1-P15, B1-B2, Q1-Q10, M1-M4).
   - `task ref:tenant-data`, eseguito il 2026-12-04 sulla macchina Podman `cad` e registrato in `reference/tenant-data/RESULTS.md`. Esecuzione finale, dalle 21:32:33 alle 21:33:02, da uno stato pulito: uscita 0, ogni controllo PASS, ultima riga `All tenant-data checks passed (P1-P15, B1-B2, Q1-Q10, M1-M4).`, nessun container rimasto. Motori: PostgreSQL 17.12, PgBouncer 1.26.1, MongoDB 8.3.17, SQL Server 2022 RTM-CU28 Developer Edition (`linux/amd64` sotto Rosetta, una configurazione che Microsoft non supporta). Che cosa ha mostrato su quei container:
     - Database per tenant: la credenziale di un tenant ha letto il proprio database ed è stata rifiutata su quello dell'altro tenant, su PostgreSQL (`42501` alla connessione, `0A000` su una query cross-database), su SQL Server (4060 al login, 916 su `USE`, `SELECT` e `INSERT`) e su MongoDB (codice 13 su `find` e `insertOne`). Un database PostgreSQL il cui `CONNECT` non era stato revocato a `PUBLIC` è rimasto aperto al ruolo dell'altro tenant.
     - Row-level security su PostgreSQL e SQL Server: solo le righe del tenant dichiarato, zero righe senza contesto, un `INSERT` e un `UPDATE` cross-tenant rifiutati, e il ruolo applicativo incapace di disattivare la policy, di aggirarla o, su SQL Server, di cambiare un contesto di sola lettura.

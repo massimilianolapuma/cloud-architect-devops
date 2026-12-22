@@ -322,8 +322,8 @@ Esito del 2026-12-21 (run `wf_75c11419-a45`): la prova è passata con gli id `id
 
 Emendato il 2026-12-07 secondo i design di `operator-access` (revisione 4.1) e `tenant-releases` (revisione 4): PA3, TRA3.
 
-- [ ] **Step 1:** con `cad` attiva, `task e2e` → exit 0 (guardia, `ref:isolation`, `ref:tenant-data`, `ref:control-plane`, `ref:tenant-releases`, `ref:identity`, `ref:operator-access`); output in `reference/RESULTS-phase-1.md`.
+- [x] **Step 1:** con `cad` attiva, `task e2e` → exit 0 (guardia, `ref:isolation`, `ref:tenant-data`, `ref:control-plane`, `ref:tenant-releases`, `ref:identity`, `ref:operator-access`); output in `reference/RESULTS-phase-1.md`.
 - [ ] **Step 2:** `task verify` → exit 0; CI della PR verde.
 - [ ] **Step 3: Controllo a mano** con `task site:dev`: i sette capitoli in EN e IT, diagrammi leggibili in tema chiaro e scuro, ADR raggiungibili.
-- [ ] **Step 4: Correzioni alla catena** emerse in fase (primo uso reale di `impl-builder` e della skill `reference-impl`): correggere skill o agente responsabile, elencarle nel commit.
+- [x] **Step 4: Correzioni alla catena** emerse in fase (primo uso reale di `impl-builder` e della skill `reference-impl`): correggere skill o agente responsabile, elencarle nel commit.
 - [ ] **Step 5:** `task testbed:down`; dire all'utente che può tornare alla sua macchina. Chiedere conferma per push e PR.

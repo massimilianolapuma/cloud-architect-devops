@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-21
-source_sha256: 7f3ff82f6e94f78e16795d3671dfc6403e18b4d94d19fbbc0770160ab4a9d6f2
+source_sha256: f12e27f10893679396a69c65c576e25c13510131bec19fde8f810ce4748a0d04
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -669,13 +669,14 @@ L'indirizzo e la porta del validatore (8080 è la porta del Service del validato
 - [ ] Eseguire un test di carico per fissare il numero di tenant standard per stamp (provvisoriamente 50) e dimensionare il validatore.
 - [ ] Verificare Redis, MetalLB, k8gb ed ExternalDNS rispetto al gate G1 prima che uno qualsiasi di essi sia usato.
 - [ ] Impostare la durata del token per installazione.
-- [ ] Eseguire il pezzo con il comando sotto [Copiare](#copiare) e confrontare l'output con `reference/identity/RESULTS.md` prima di fare affidamento su un comportamento che questo capitolo marca come osservato: la registrazione è di una sola esecuzione, il 2026-12-21, su Kubernetes vanilla.
+- [ ] Eseguire il pezzo con il comando sotto [Copiare](#copiare) e confrontare l'output con `reference/identity/RESULTS.md` prima di fare affidamento su un comportamento che questo capitolo marca come osservato: la registrazione è di esecuzioni del 2026-12-21 e del 2026-12-22, su Kubernetes vanilla.
 
 ## Stato di verifica
 
 Le affermazioni sui prodotti in questo capitolo sono state lette da documentazione o codice sorgente dai filoni di ricerca di questo argomento il 2026-11-20 (Azure, Google Cloud, on-prem), il 2026-11-21 (Traefik Proxy con un validatore) e il 2026-12-05 (come si aggancia una policy di rate limit di Envoy Gateway; citazioni come riportate da un agente di fetch). Diversi comportamenti di Traefik sono stati letti sul ramo master e non sulla v3.7 fissata. Di questi, l'esecuzione qui sotto ne ha osservati tre alla v3.7.19: il rifiuto del validatore che raggiunge il client, il `500` quando il validatore è assente, e il `429`. Il quarto, la chiave vuota del rate limit, non è stato osservato.
 
 - **Provato dal vivo in locale:** ogni voce viene da `reference/identity/RESULTS.md`, che registra le esecuzioni del 2026-12-21 sulla macchina Podman `cad`, profilo minikube `cad`: Kubernetes v1.37.0, Calico, CRD di Gateway API v1.6.3 (canale Standard), Traefik v3.7.19 dal chart 42.4.1, Keycloak e il suo Operator 26.8.2.
+  - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:identity` è stato eseguito per ultimo, dopo ogni altro pezzo della fase, con gli id `idr-acme` e `idr-globex`: `All 26 assertions passed in 74 s`. Un `task e2e` precedente dello stesso giorno si è fermato a questo pezzo, perché la policy di Kyverno `require-limits` ha rifiutato i workload dei tenant, che non avevano un limite di CPU; ora ce l'hanno.
   - `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity`, da uno stato pulito, 2026-12-21: **exit 0**, `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).` Che cosa hanno mostrato le asserzioni, con il validatore di esempio:
     - un token utente e un token macchina di un tenant sull'host di quel tenant: `200`, e il servizio ha ricevuto il token e `X-Tenant-Id` (A1, A1b, A1c);
     - gli stessi token sull'host dell'altro tenant: `403` dal validatore (A2, A2b, A2c); nessun token: `401` dal validatore (A3); un token valido senza claim `tenant`: `403` dal validatore, con i suoi due controlli (A4, A4c, A4d);
@@ -699,7 +700,7 @@ Le affermazioni sui prodotti in questo capitolo sono state lette da documentazio
       ```
 
 - **Non provato:**
-  - **Gli id dei tenant `acme` e `globex`**, e `task e2e` con questo pezzo al suo interno.
+  - **Gli id dei tenant `acme` e `globex`**.
   - **Un validatore di produzione**: la sua latenza, il throughput e il comportamento sotto carico; un validatore che si blocca (ne è stato provato solo uno assente), quindi l'attesa di 30 secondi e lo stato in caso di timeout; più repliche; la rotazione delle chiavi; che cosa fa mentre Keycloak è fermo.
   - **L'entry point che si fida degli indirizzi di un load balancer** (`forwardedHeaders.trustedIPs`), e la chiave vuota del rate limit su una route senza il validatore.
   - **Le admission policy** sugli hostname, sul filtro `ForwardAuth` e su `trustForwardHeader` (A6 mostra il buco, non il controllo), e una NetworkPolicy davanti al validatore.

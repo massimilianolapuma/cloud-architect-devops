@@ -71,6 +71,46 @@
       "highlight": ["step2", "gate", "step3", "step4"]
     },
     {
+      "title": { "en": "The release becomes current", "it": "La release diventa corrente" },
+      "body": {
+        "en": "The release becomes current at the first Monday slot at which the wait of its last step has ended with the gate passed, and not less than 14 days after the previous release became current: at most one release becomes current in any 14 days. At that slot the next release may enter step 1. No standard-tier tenant runs anything older than the current release.",
+        "it": "La release diventa corrente al primo slot del lunedì in cui l'attesa del suo ultimo passo è terminata con il gate superato, e non meno di 14 giorni dopo che la release precedente è diventata corrente: al massimo una release diventa corrente in 14 giorni. A quello slot la release successiva può entrare nel passo 1. Nessun tenant del livello standard esegue qualcosa di più vecchio della release corrente."
+      },
+      "highlight": ["step4", "gate", "current"]
+    },
+    {
+      "title": { "en": "A premium tenant's window", "it": "La finestra di un tenant premium" },
+      "body": {
+        "en": "A premium tenant takes releases only in its own weekly window, which it chooses and which never contains the Monday slot. The target is fixed when the window opens: the newest complete build of the release that is current then. A tenant under notify received the notice when the release entered step 1: since a release becomes current at least 14 days after it enters, the notice comes at least 14 days before the window that applies it.",
+        "it": "Un tenant premium riceve le release solo nella propria finestra settimanale, che sceglie lui e che non contiene mai lo slot del lunedì. Il target è fissato all'apertura della finestra: la build completa più recente della release corrente in quel momento. Un tenant in notify ha ricevuto il preavviso quando la release è entrata nel passo 1: poiché una release diventa corrente almeno 14 giorni dopo l'ingresso, il preavviso arriva almeno 14 giorni prima della finestra che la applica."
+      },
+      "highlight": ["current", "window"]
+    },
+    {
+      "title": { "en": "A tenant on hold", "it": "Un tenant in sospensione" },
+      "body": {
+        "en": "A premium tenant may skip windows: a pin (one window, asked with a reason), a freeze (at most 4 consecutive windows) or a non-approval. A run of skipped windows is at most 4, whatever its causes, and at most 8 windows are skipped in any 12 months; a window that would exceed either limit is taken. During the hold its version does not advance, and it can fall up to 3 releases behind the current one.",
+        "it": "Un tenant premium può saltare finestre: un pin (una finestra, chiesto con un motivo), un freeze (al massimo 4 finestre consecutive) o una mancata approvazione. Una serie di finestre saltate è al massimo di 4, qualunque ne siano le cause, e in 12 mesi si saltano al massimo 8 finestre; una finestra che supererebbe uno dei due limiti viene usata. Durante la sospensione la sua versione non avanza, e può restare indietro fino a 3 release rispetto alla corrente."
+      },
+      "highlight": ["window", "hold"]
+    },
+    {
+      "title": { "en": "Under approve, at the deadline", "it": "In approve, alla scadenza" },
+      "body": {
+        "en": "For a tenant under approve the provider applies no release that the tenant's named approver has not accepted, until a limit on skipped windows is reached. At the limit the window is taken: a named operator of the provider applies the target, with the notice the contract states, and the deployment is recorded as applied at the deadline without the tenant's approval.",
+        "it": "Per un tenant in approve il provider non applica alcuna release che l'approvatore nominato del tenant non abbia accettato, finché non si raggiunge un limite sulle finestre saltate. Al limite la finestra viene usata: un operatore nominato del provider applica il target, con il preavviso previsto dal contratto, e il deployment è registrato come applicato alla scadenza senza l'approvazione del tenant."
+      },
+      "highlight": ["hold", "approve"]
+    },
+    {
+      "title": { "en": "Backup, then catch-up one release at a time", "it": "Backup, poi recupero una release alla volta" },
+      "body": {
+        "en": "Before a catch-up of two or three releases in one window, a backup of the tenant's database is taken; without it the catch-up does not start. The tenant then moves one release at a time, in order, each step verified before the next. Once the clean-up of the second step runs, rollback to the release it ran before the window ends: from there, roll forward or restore the backup. A step that fails, or a window that closes first, leaves the tenant on the last verified release, and that is an incident.",
+        "it": "Prima di un recupero di due o tre release in una finestra si fa un backup del database del tenant; senza di esso il recupero non inizia. Il tenant poi avanza una release alla volta, in ordine, e ogni passo è verificato prima del successivo. Appena gira la pulizia del secondo passo, il rollback alla release che aveva prima della finestra non è più possibile: da lì si va in roll forward o si ripristina il backup. Un passo che fallisce, o una finestra che si chiude prima, lascia il tenant sull'ultima release verificata, ed è un incidente."
+      },
+      "highlight": ["hold", "backup", "catchup"]
+    },
+    {
       "title": { "en": "A migration fails in the standard wave", "it": "Una migrazione fallisce nell'ondata standard" },
       "body": {
         "en": "One tenant's migration Job fails. Its sync stops and is marked as failed, and that tenant stays on the application it ran. The gate fails, so the release is halted: no later step starts. What the failure does not stop: the other tenants of the same wave, since a failed hook stops only its own tenant's sync. An operator can block those that have not started with a deny sync window. Until a tool stops a wave by itself, the size of a wave is the blast radius of a bad migration, which is why every stamp's first wave is one synthetic tenant.",
@@ -93,46 +133,6 @@
         "it": "L'altra via d'uscita è il ritiro: le ondate che hanno ricevuto la candidata tornano all'applicazione della release corrente. Lo schema resta dove le sue migrazioni lo hanno lasciato, e funziona perché lo schema della release N funziona con l'applicazione N-1. Quelle migrazioni restano nella catena di ogni release successiva, che porta ogni tenant attraverso di esse in ordine. Finché una release successiva non diventa corrente, uno stamp standard può avere tre stati di schema e la flotta sei. Una release ritirata non diventa mai corrente e il suo numero non viene riusato."
       },
       "highlight": ["halt", "withdraw", "schema"]
-    },
-    {
-      "title": { "en": "The release becomes current", "it": "La release diventa corrente" },
-      "body": {
-        "en": "The release becomes current at the first Monday slot at which the wait of its last step has ended with the gate passed, and not less than 14 days after the previous release became current: at most one release becomes current in any 14 days. At that slot the next release may enter step 1. No standard-tier tenant runs anything older than the current release.",
-        "it": "La release diventa corrente al primo slot del lunedì in cui l'attesa del suo ultimo passo è terminata con il gate superato, e non meno di 14 giorni dopo che la release precedente è diventata corrente: al massimo una release diventa corrente in 14 giorni. A quello slot la release successiva può entrare nel passo 1. Nessun tenant del livello standard esegue qualcosa di più vecchio della release corrente."
-      },
-      "highlight": ["step4", "gate", "current"]
-    },
-    {
-      "title": { "en": "A premium tenant's window", "it": "La finestra di un tenant premium" },
-      "body": {
-        "en": "A premium tenant takes releases only in its own weekly window, which it chooses and which never contains the Monday slot. The target is fixed when the window opens: the newest complete build of the release that is current then. A tenant under notify received the notice when the release entered step 1: since a release becomes current at least 14 days after it enters, the notice comes at least 14 days before the window that applies it.",
-        "it": "Un tenant premium riceve le release solo nella propria finestra settimanale, che sceglie lui e che non contiene mai lo slot del lunedì. Il target è fissato all'apertura della finestra: la build completa più recente della release corrente in quel momento. Un tenant in notify ha ricevuto il preavviso quando la release è entrata nel passo 1: poiché una release diventa corrente almeno 14 giorni dopo l'ingresso, il preavviso arriva almeno 14 giorni prima della finestra che la applica."
-      },
-      "highlight": ["current", "window"]
-    },
-    {
-      "title": { "en": "A tenant on hold", "it": "Un tenant in sospensione" },
-      "body": {
-        "en": "A premium tenant may skip windows: a pin (one window, asked with a reason before it opens), a freeze (at most 4 consecutive windows) or a non-approval. A run of skipped windows is at most 4, whatever its causes, and at most 8 windows are skipped in any 12 months; a window that would exceed either limit is taken. During the hold its version does not advance, and it can fall up to 3 releases behind the current one.",
-        "it": "Un tenant premium può saltare finestre: un pin (una finestra, chiesto con un motivo prima che si apra), un freeze (al massimo 4 finestre consecutive) o una mancata approvazione. Una serie di finestre saltate è al massimo di 4, qualunque ne siano le cause, e in 12 mesi si saltano al massimo 8 finestre; una finestra che supererebbe uno dei due limiti viene usata. Durante la sospensione la sua versione non avanza, e può restare indietro fino a 3 release rispetto alla corrente."
-      },
-      "highlight": ["window", "hold"]
-    },
-    {
-      "title": { "en": "Under approve, at the deadline", "it": "In approve, alla scadenza" },
-      "body": {
-        "en": "For a tenant under approve the provider applies no release that the tenant's named approver has not accepted, until a limit on skipped windows is reached. At the limit the window is taken: a named operator of the provider applies the target, with the notice the contract states, and the deployment is recorded as applied at the deadline without the tenant's approval.",
-        "it": "Per un tenant in approve il provider non applica alcuna release che l'approvatore nominato del tenant non abbia accettato, finché non si raggiunge un limite sulle finestre saltate. Al limite la finestra viene usata: un operatore nominato del provider applica il target, con il preavviso previsto dal contratto, e il deployment è registrato come applicato alla scadenza senza l'approvazione del tenant."
-      },
-      "highlight": ["hold", "approve"]
-    },
-    {
-      "title": { "en": "Backup, then catch-up one release at a time", "it": "Backup, poi recupero una release alla volta" },
-      "body": {
-        "en": "Before a catch-up of two or three releases in one window, a backup of the tenant's database is taken; without it the catch-up does not start. The tenant then moves one release at a time, in order, each step verified before the next. Once the clean-up of the second step runs, rollback to the release it ran before the window ends: from there, roll forward or restore the backup. A step that fails, or a window that closes first, leaves the tenant on the last verified release, and that is an incident.",
-        "it": "Prima di un recupero di due o tre release in una finestra si fa un backup del database del tenant; senza di esso il recupero non inizia. Il tenant poi avanza una release alla volta, in ordine, e ogni passo è verificato prima del successivo. Appena gira la pulizia del secondo passo, il rollback alla release che aveva prima della finestra non è più possibile: da lì si va in roll forward o si ripristina il backup. Un passo che fallisce, o una finestra che si chiude prima, lascia il tenant sull'ultima release verificata, ed è un incidente."
-      },
-      "highlight": ["hold", "backup", "catchup"]
     }
   ]
 }

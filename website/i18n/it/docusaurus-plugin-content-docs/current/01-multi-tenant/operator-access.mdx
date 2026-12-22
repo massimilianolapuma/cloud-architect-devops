@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-09
-source_sha256: 1ee5fce8c5173c1eb3705d97e839e5232459faceecc71c5154152df02026045f
+source_sha256: f3eb92d272c11693e1671df9bbedbbd7869f205b055a473470dafbbd9f6bb32d
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -787,6 +787,55 @@ Che cosa ha mostrato l'esecuzione con questi oggetti:
 - Il motore Kubernetes di OpenBao ha funzionato con il Role `oa-openbao-issuer` così com'è: non è stato necessario aggiungere alcun permesso. `resourceNames` sotto `bind` elenca gli unici Role che OpenBao può legare; un secondo livello vi aggiungerebbe il suo Role di elevazione (non eseguito: la prova ha un solo livello).
 - Con quel Role, il service account di OpenBao non ha potuto creare un service account in `default`, non ha potuto fare `escalate`, e gli è stato rifiutato un RoleBinding a `cluster-admin` (E7).
 
+**Qui RBAC da solo è troppo ampio.** Non può limitare `create` su `serviceaccounts/token` ai nomi generati, quindi con il Role qui sopra OpenBao potrebbe prendere un token di *qualsiasi* service account del namespace del tenant, compreso quello dell'applicazione. Una admission policy chiude questo varco (deciso il 2026-12-22). Il ruolo Kubernetes di OpenBao imposta un `name_template` che inizia con `oa-bao-`, e la policy rifiuta a OpenBao ogni service account, token e RoleBinding fuori da quel prefisso. Da `reference/operator-access/manifests/issuer-policy.yaml`:
+
+```yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: oa-openbao-issuer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["serviceaccounts", "serviceaccounts/token"]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: only-openbao
+      expression: request.userInfo.username == "system:serviceaccount:openbao:openbao"
+  variables:
+    # An object created with generateName has no name yet: it is refused.
+    - name: target
+      expression: >-
+        request.name != "" ? request.name :
+        (object != null && has(object.metadata.name) ? object.metadata.name : "")
+  validations:
+    - expression: variables.target.startsWith("oa-bao-")
+      messageExpression: >-
+        "OpenBao may only touch objects named oa-bao-*, not " + request.resource.resource + " '" + variables.target + "'"
+    - expression: >-
+        request.resource.resource != "rolebindings" || request.operation == "DELETE" ||
+        (has(object.subjects) && object.subjects.all(s, s.kind == "ServiceAccount" &&
+        s.name.startsWith("oa-bao-") && has(s.namespace) && s.namespace == request.namespace))
+      message: OpenBao may only bind service accounts named oa-bao-* of the same namespace
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: oa-openbao-issuer
+spec:
+  policyName: oa-openbao-issuer
+  validationActions: ["Deny"]
+```
+
+Che cosa ha mostrato l'esecuzione del 2026-12-22 (E7): RBAC ha consentito a OpenBao un token del service account `default`, e la policy lo ha rifiutato. Ha inoltre rifiutato a OpenBao la creazione di un service account fuori dal prefisso, l'eliminazione di `default`, e un RoleBinding di `oa-l1` a `default`, a un service account di un altro namespace e a un utente. I controlli sono passati: OpenBao ha preso un token di un account `oa-bao-*`, lo ha eliminato, e ha emesso una credenziale come prima. La policy nomina il service account di OpenBao, quindi deve cambiare se cambia quell'account.
+
 ### OpenBao: ruolo di accesso, policy con un control group, ruoli per l'accesso elevato
 
 **Ruolo di accesso** ([metodo JWT/OIDC](https://openbao.org/docs/api/auth/jwt/)). Dalla documentazione: la prova accede con il metodo userpass di OpenBao, non con questo ruolo.
@@ -902,7 +951,7 @@ GRANT SELECT ON records TO oa_a_l1, oa_a_owner;
 
 `oa_a_owner` è il ruolo proprio del tenant nella prova. Su ogni database di tenant, `CONNECT` è revocato a `PUBLIC`, come stabilisce [il capitolo sui dati del tenant](/01-multi-tenant/tenant-data.mdx); il preflight della prova lo verifica su ogni database del suo cluster. Ruota la credenziale root che OpenBao usa, come la sua documentazione ["highly recommended"](https://openbao.org/docs/secrets/databases/), così che nessuna persona la conosca.
 
-**Ruolo Kubernetes limitato a un solo namespace** ([motore Kubernetes](https://openbao.org/docs/api/secret/kubernetes/)). Il ruolo della prova ha queste impostazioni, con il proprio namespace, Role e durata: `allowed_kubernetes_namespaces` `tenant-oa-a`, `kubernetes_role_name` `oa-l1`, `kubernetes_role_type` `Role`. Il suo token ha elencato i Pod in quel namespace, è stato rifiutato in quello dell'altro tenant (HTTP 403), ed è stato rifiutato dopo il lease (HTTP 401) (E7).
+**Ruolo Kubernetes limitato a un solo namespace** ([motore Kubernetes](https://openbao.org/docs/api/secret/kubernetes/)). Il ruolo della prova ha queste impostazioni, con il proprio namespace, Role e durata: `allowed_kubernetes_namespaces` `tenant-oa-a`, `kubernetes_role_name` `oa-l1`, `kubernetes_role_type` `Role`, e un `name_template` che inizia con `oa-bao-`. Il suo token ha elencato i Pod in quel namespace, è stato rifiutato in quello dell'altro tenant (HTTP 403), ed è stato rifiutato dopo il lease (HTTP 401) (E7).
 
 | Impostazione | Valore | Perché |
 |---|---|---|
@@ -1028,6 +1077,7 @@ Ciò che il pezzo non può mostrare, per progetto: la condizione C1; ogni serviz
 ## Stato di verifica
 
 - **Provato dal vivo in locale:**
+  - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:operator-access` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` È l'esecuzione che copre la policy di admission `oa-openbao-issuer`: sei tentativi di OpenBao fuori dal prefisso `oa-bao-` rifiutati, e i controlli superati (E7).
   - **`task ref:operator-access`, 2026-12-10: exit 0** (`reference/operator-access/RESULTS.md`). `check.sh` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` È stato eseguito sulla macchina Podman `cad`, profilo minikube `cad` v1.39.0 con Kubernetes v1.37.0, OpenBao 2.7.3, CloudNativePG 1.30.2 con PostgreSQL 17.12 e pgaudit 17.2, e RustFS 1.0.6. Che cosa ha mostrato, ciascuno solo su quelle versioni:
     - **Base chiusa (E1):** all'identità dell'operatore sono stati rifiutati `pods/exec`, `pods/log`, `pods/portforward` e `get secrets` in un namespace di tenant e `pods/exec` nel namespace del database.
     - **Approvazione da parte di una seconda persona (E2):** la richiesta è stata trattenuta; l'autorizzazione del richiedente stesso è stata rifiutata (`token owner cannot be approver`); l'autorizzazione di un utente fuori dal gruppo degli approvatori non ha sbloccato nulla; quella dell'approvatore sì.

@@ -512,6 +512,7 @@ The quota values of the piece (`requests.cpu: 500m`, `requests.memory: 512Mi`, `
 Every product statement in this chapter was read from documentation by the research lanes on 2026-11-18. The proof of the guardrails is `task ref:isolation`; its results count only when they are recorded in `reference/isolation/RESULTS.md`.
 
 - **Exercised live locally:**
+  - `task e2e`, 2026-12-22, on the Podman machine `cad` from a new profile (`reference/RESULTS-phase-1.md`): **exit 0**. In it, `task ref:isolation` passed every check (P1-P6, W1, W2, A0-A6).
   - From `reference/isolation/RESULTS.md`, this chapter's piece: `task ref:isolation` (`reference/isolation/up.sh`, then `reference/isolation/check.sh`), run on 2026-12-04 from 17:28:53 to 17:31:10 on the Podman machine `cad` (minikube v1.39.0, profile `cad`, Kubernetes v1.37.0, Calico node image v3.32.2, Kyverno v1.20.0 from Helm chart 3.10.0 with one admission-controller replica). Result: task exit code 0, every check PASS, last line `All isolation checks passed (P1-P6, W1, W2, A0-A6).` What the record shows:
     - A0: before the NetworkPolicies, all four cross-tenant requests succeeded (curl exit 0), by name and by ClusterIP.
     - A1, A1b: with the policies, each tenant reached its own Service by name and by ClusterIP (curl exit 0).

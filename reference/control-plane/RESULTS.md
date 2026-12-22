@@ -245,6 +245,10 @@ The code was built test-first: each batch of tests failed before the code that m
 - `task verify`: exit 0 (`services:test` 134 and 27 passed, `charts:check OK`, `content lint OK`, site built in both languages).
 - Left running: profile `cad` with the four tenants of run 6, all `Synced` and `Healthy`; no Pod of `check.sh` left; kube context `minikube`.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece from a new profile, with Kyverno installed before Argo CD and with **Argo CD v3.6.7** in place of v3.6.4: `All 13 control-plane assertions passed.` in 1351 s. A6 downtime 89.6 s for 26 MB. An earlier run of the same day stopped because the application controller was OOMKilled at 512 MiB; its limit is now 1 GiB, and its peak in this run was 688 MiB. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
 From the design ("Planned runnable piece"), and what this proof leaves out:

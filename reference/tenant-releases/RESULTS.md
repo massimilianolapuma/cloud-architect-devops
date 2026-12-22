@@ -161,6 +161,10 @@ No Pod was `Pending` for resources and no container was `OOMKilled`: `guard_pods
 1. `check.sh` alone, after `up.sh`. E1 to E5 passed. E6 failed on its F10 assertion: `5 of the five Applications still have automated sync`. The cause was in the check, not in Argo CD: the jq test `(.automated.enabled // true)` reads `enabled: false` as absent. It was corrected to `.enabled != false`, after reading `disableAutomatedSync` in the v3.6.4 source.
 2. `task ref:tenant-releases`: exit 0. A line labelled "before the strategy" was printed after the strategy had been applied. The label was moved and a recorded line was added for the other pieces' Applications. The run above is the one after these two changes.
 
+## Rerun of 2026-12-22 in `task e2e`
+
+`task e2e` ran this piece with **Argo CD v3.6.7**: preflight and E1-E5 passed, E6 recorded, in 1206 s. E5: 14 deployments, 14 payloads. E6 gave the same picture as on v3.6.4: automated sync off on the five Applications; the failed tenant stayed `Progressing` with its operation `Failed` after 2 retries, and the second tenant of its step was still `Waiting`, not synced, 338 s after the commit. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
+
 ## Not exercised live
 
 - The promotion tool, its waits counted from "synced and healthy", the Monday slot, the 14-day floor and the gate of D8. The script made the commits itself (T2, T3, T11).

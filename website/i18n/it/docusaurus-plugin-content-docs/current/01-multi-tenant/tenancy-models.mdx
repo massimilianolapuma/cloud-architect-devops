@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-04
-source_sha256: 195170936ae451edc5bf597a38eb4ccbbb17618117cd66ee5eecc57f2d7325d1
+source_sha256: 61becb459de3b8736ca1edd9d635932c9e15e7e731b099dd86c77310bb92355d
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -513,6 +513,7 @@ I valori di quota del pezzo (`requests.cpu: 500m`, `requests.memory: 512Mi`, `po
 Ogni affermazione sui prodotti in questo capitolo è stata letta dalla documentazione dalle corsie di ricerca il 2026-11-18. La prova dei guardrail è `task ref:isolation`; i suoi risultati contano solo quando sono registrati in `reference/isolation/RESULTS.md`.
 
 - **Provato dal vivo in locale:**
+  - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:isolation` ha superato ogni controllo (P1-P6, W1, W2, A0-A6).
   - Da `reference/isolation/RESULTS.md`, il pezzo di questo capitolo: `task ref:isolation` (`reference/isolation/up.sh`, poi `reference/isolation/check.sh`), eseguito il 2026-12-04 dalle 17:28:53 alle 17:31:10 sulla macchina Podman `cad` (minikube v1.39.0, profilo `cad`, Kubernetes v1.37.0, immagine nodo Calico v3.32.2, Kyverno v1.20.0 dall'Helm chart 3.10.0 con una replica dell'admission controller). Risultato: codice di uscita del task 0, ogni verifica PASS, ultima riga `All isolation checks passed (P1-P6, W1, W2, A0-A6).` Che cosa mostra la registrazione:
     - A0: prima delle NetworkPolicy, tutte e quattro le richieste tra tenant sono riuscite (curl exit 0), per nome e per ClusterIP.
     - A1, A1b: con le policy, ogni tenant ha raggiunto il proprio Service per nome e per ClusterIP (curl exit 0).
