@@ -16,8 +16,9 @@ task ref:control-plane     # bootstrap (idempotent), then check.sh
 ```
 
 `check.sh` runs the assertions of the design (`.work/control-plane/design.md`,
-"Planned runnable piece") in its order: a memory preflight, then A0, A1, A2, A3,
-A4, A5, A11, A6, A7, A7b, A8, A9. A failed assertion prints `FAIL:`; anything that
+"Planned runnable piece") and three for the layout of ADR 0012 (A12 environment and
+cluster, A13 the product, A14 a suspension asked for and applied): a memory preflight,
+then A0, A1, A2, A3, A4, A5, A12, A11, A13, A14, A6, A7, A7b, A8, A9. A failed assertion prints `FAIL:`; anything that
 stops the run without being an assertion (a component missing, a Pod `Pending` for
 memory, a container `OOMKilled`) prints `SETUP FAILURE:`. Both exit 1. The only time
 limit asserted is the 30-minute `failed` deadline; every other duration is
@@ -26,8 +27,18 @@ measured and printed under `Measured:` at the end. Results: `RESULTS.md`.
 Prerequisites: the machine `cad` running (`task machine:status`), the bootstrap's
 tools (`reference/gitops/bootstrap/README.md`), `node`, `shasum`, and network access
 for the images `nginxinc/nginx-unprivileged:1.31-alpine` and `curlimages/curl:8.23.0`
-(A4). It runs about 30 to 40 minutes. It leaves the profile `cad` running with the
+(A4). It ran about 30 to 40 minutes before A12 to A14 were added; it has not run with them
+yet (`RESULTS.md`). It leaves the profile `cad` running with the
 four tenants; `task testbed:down` removes everything.
+
+**The slow and the failure cases** are in `check-failures.sh`, `task
+ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a closed
+window past the 30 minutes (C1), the one sync that the service may start (C2), no purge
+before an applied suspension (C3), a statement that outlives its Pod and does not block
+the purge (C4), another placement setting that moves nobody (C5). Run it after
+`ref:control-plane` or after `controlplane:up`; about 90 minutes, an estimate from its waits. It
+offboards its own tenants (`cpf-*`) and puts back the two shared settings it changes. `lib.sh`
+holds what both scripts use.
 
 `purge-volumes.sh <id>` is the explicit volume purge of a premium tenant (design
 D9, PC16, CP-D17), run by `check.sh` in A7 once the tenant's namespace is gone: it
@@ -45,17 +56,30 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 
 | Call | Role | Result |
 |---|---|---|
-| `POST /tenants` `{ id, displayName, tier }` | `operator` | `202` state `provisioning`; `400` on an invalid id, tier or display name; `409` if the id exists and is not `deleted` |
-| `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with `id`, `displayName`, `tier`, `state`, `generation`; `404` |
-| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `copy`; `409` if not `ready`, already on that tier, or from `premium` to `standard` (not built) |
+| `POST /tenants` `{ id, displayName, env, tier }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
+| `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with the fields below; `404` |
+| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `copy`; `409` if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
+| `PUT /tenants/{id}/cluster`, `PUT /tenants/{id}/env` | `operator` | `409` with the reason: neither changes after creation; `404` |
 | `POST /tenants/{id}/suspension` | `operator`, alone | `202` state `suspended`, to cut access in an incident (CP-D24); `409` from `migrating`, `suspended`, `deleting` or `deleted` |
 | `DELETE /tenants/{id}/suspension` | `operator` | `202` state `provisioning`; `409` if not suspended, or if the suspension came from an approved offboarding |
 | `DELETE /tenants/{id}` | `offboarder` | `202`: records the offboarding request and changes nothing else |
-| `POST /tenants/{id}/offboarding/approval` | `offboarder`, another subject | `202` state `suspended`, or `deleting` with a grace period of 0; `403` for the requester's own subject; `409` without an open request |
+| `POST /tenants/{id}/offboarding/approval` | `offboarder`, another subject | `202` state `suspended`, also with a grace period of 0, with `purgeAfter`; `403` for the requester's own subject; `409` without an open request |
 | `GET /tenants/{id}/events` | any of the three | `200`: every event of the tenant, all generations, oldest first, with `detail` (the evidence of a deletion, the Job that verified a purge, the reason of a failure); `404` |
 | `GET /reconciliation` | any of the three | `200`: the reconciler's last report (head, whether the service signed it, files without a registry row, differing tenants, files written back, why nothing was written); `404` before the first round |
 
 No token gives `401`, a token without the role `403`.
+
+What a tenant looks like:
+
+| Field | Meaning |
+|---|---|
+| `id`, `displayName`, `tier`, `generation`, `state` | As before |
+| `env` | `dev`, `test`, `preprod` or `prod`: required at creation, then fixed |
+| `cluster` | The cluster's name in Argo CD, taken from `Placement` at creation and kept in the registry |
+| `suspension` | `asked` until the observer has seen the suspension applied, then `applied`; null when the tenant is not suspended |
+| `purgeAfter` | When the purge of an approved offboarding may start, if the suspension is applied by then; null for a suspension by an operator |
+| `held` | `{ since, reason }` while a closed sync window is what the tenant waits for (TR-D25). The state does not change; `held` is not a failure |
+| `product` | `{ chart, placeholder, since, overdue }`: the product chart's digest of the last sync that succeeded; null until the observer has seen one. `placeholder`: the tenant has no release file, so no product. `overdue`: it has been `ready` like that for more than 30 minutes; the log warns once |
 
 - **Identifier:** 3 to 30 characters, `^[a-z][a-z0-9-]{1,28}[a-z0-9]$`, no two consecutive hyphens (CP-D13). The table's `CHECK` repeats the rule.
 - **Registry:** `tenants` keeps one row per id for ever. Onboarding is one `INSERT ... ON CONFLICT (id) DO UPDATE ... WHERE state = 'deleted'`. The `409` is the conflict that updates no row, never a read before the insert. Onboarding a deleted id again raises `generation`.
@@ -70,19 +94,35 @@ No token gives `401`, a token without the role `403`.
 - **Outbox worker** (`GitOps/OutboxProcessor.cs`):
   - Turns pending entries into commits, oldest first. It builds the file from the tenant's current row, then marks the entry processed and appends a `committed` event with the SHA, in one transaction.
   - A crash between the push and that transaction redoes the entry, which finds the same file and writes no second commit.
-  - It runs only when `GitOps:Remote` is set, which also needs `GitOps:WorkDir` and `GitOps:SigningKey`. `Placement:StandardCluster` and `Placement:PremiumCluster` (`{id}` replaced) name the cluster.
+  - It runs only when `GitOps:Remote` is set, which also needs `GitOps:WorkDir` and `GitOps:SigningKey`.
+- **Placement:** `Placement:StandardCluster` and `Placement:PremiumCluster` (`{id}` replaced) name the cluster of a **new** tenant. The file is made from the tenant's row alone, so another setting rewrites no file and moves nobody. Until 2026-12-23 it moved every tenant of the tier.
 - **Tokens:** either `Auth:Authority`, the platform's OIDC provider, or `Auth:SigningKey` (base64, 32 bytes or more) with `Auth:Issuer` and `Auth:Audience`, which the proof generates for each run and keeps off disk. Roles come from the `role` claim and the subject from `sub`. How roles arrive from Keycloak (ADR 0007) is not wired yet.
 - **Settings:**
   - `ConnectionStrings:Registry` is required: without it the service refuses to serve.
   - `Registry:ApplySchema` applies `Registry/schema.sql` at startup. A migration tool is the database-release topic's choice.
-  - `Offboarding:GraceDays` defaults to 30 (CP-D7). The proof sets it to 0.
-- **Observer** (`Observer/`, design D7, D9, D10). Every `Observer:PollSeconds` (10) it
-  looks at the tenants in `provisioning`, `migrating`, `failed` and `deleting`:
+  - `Registry:Migration:Env`, `:StandardCluster` and `:PremiumCluster` (`{id}` replaced): the environment and the cluster of the rows of a registry made before these were stored. They have no default. With such rows and without them the service does not start, and names the setting; the schema change is rolled back. Give the cluster that the tenants' files name today: another one would move them. After the start every file differs from its row, because it gains `env`: the reconciler writes them back and the tenants go through `provisioning` again.
+  - `Offboarding:GraceDays` defaults to 30 (CP-D7). The proof sets it to 0. It counts from the approval, which fixes the date: a later change of the setting does not move it.
+- **Observer** (`Observer/`, design D7, D9, D10; ADR 0012). Every `Observer:PollSeconds` (10) it
+  looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, and at
+  the product of every tenant:
   - *Applied* means: the Application `tenant-<id>` is `Synced`, `Healthy`, its last
     operation `Succeeded`; and the Job in `provisioning` rendered from the current tenant
     file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move`; one Job per state,
     `provision-<id>-<digest of the state>`) completed after the Application was created.
     While suspended no Job is rendered.
+  - *A suspension is applied* when the Application is `Synced`, `Healthy` and its last operation
+    `Succeeded`, **and** the tenant's file at the commit that Argo CD compared
+    (`status.sync.revisions`, the source with `ref: tenants`) is the suspended one. Without the last
+    part the state before the suspension would pass: the Application stays `Synced` until Argo CD
+    has read the commit. The service reads that file from its own clone. It then writes the event
+    `suspension-applied`. After 30 minutes without it, it writes `suspension-late` once and the
+    tenant stays `suspended`: `failed` would write its file back as active. **Applied does not say**
+    that every Pod has ended (a terminating Pod does not count for the health of its Deployment) nor
+    that no statement still runs in the database.
+  - *Purge* (`suspended` with a `purgeAfter`): once the suspension is applied and the date has come,
+    also when the date is that of the approval, the tenant goes to `deleting` with the event
+    `purge-started`, and the outbox writes the purge.
+  - *Held*: see "A closed window".
   - *How it learns the Job's verification without giving the Job a registry
     credential*: the Job exits 0 only when every postcondition it checks holds, and
     Kubernetes records that as the Job's completion. The observer reads the Job, its
@@ -95,8 +135,8 @@ No token gives `401`, a token without the role `403`.
   - `failed` at once when the Job of the current state failed, or when a sync that
     finished after the registry changed failed (Argo CD reports `Failed` only once its
     retries are spent); otherwise after `Observer:FailedAfterMinutes` (30, D7, CP-D18;
-    for a premium tenant a setting of the proof, Q22) from the change. Not for
-    `deleting`.
+    for a premium tenant a setting of the proof, Q22) from the change. Not for `suspended` or
+    `deleting`, and not while the tenant is held: the 30 minutes start again when the window opens.
   - `deleting`: when the purge is applied, it writes the `purge-verified` event (its
     detail names the Job, its uid and completion time, and the revisions), then calls
     `RemoveTenantAsync` with that event and writes `file-removed` with the commit. When
@@ -105,8 +145,41 @@ No token gives `401`, a token without the role `403`.
     evidence record: requester and approver, purge commit, removal commit, the purge
     verification, what was verified absent, the date, and that no backup is
     configured in the proof.
-  - Rights: get on Applications in `argocd`, list on Jobs in `provisioning`, get on
-    namespaces, list on PersistentVolumes. Nothing it can write on the cluster.
+  - Rights: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`, list
+    on Jobs in `provisioning`, get on namespaces, list on PersistentVolumes; and one write, below.
+- **A closed window** (`Observer/SyncWindows.cs`; TR-D25). *How the service learns of it*: it reads the
+  sync windows of the AppProject and evaluates them. The Application does not say it: in Argo CD
+  v3.6.7 the controller only logs "Sync prevented by sync window" and leaves the Application
+  `OutOfSync` without a condition (`controller/appcontroller.go`). The evaluation follows that version's
+  code (deny before allow, `manualSync`, time zones, the matching rules, robfig/cron schedules); 20,000
+  random windows gave the same answer as the Go library. A pattern with `[` or `{`, which it does not
+  read, or a window that is not valid is an error in the log, never an open window. The exception: a
+  sync that had already begun when the window closed does show it, in the message of its operation.
+  A tenant that has something to apply behind a closed window is held.
+- **The sync that the service starts** (`Observer/LimitedSync.cs`, `KubernetesSyncStarter.cs`; PG-D11).
+  In a closed window whose `manualSync` is true, for a tenant that is being suspended or purged, and
+  for nothing else. The limit is the function `LimitedSync.For`, the only way to make the request: it
+  answers for these two states only, and only if the file that Argo CD has compared is the suspended or
+  purged one, because a sync also applies a release that waits, which is harmless only while no
+  workload and no migration is rendered. The sync names the compared revisions and does not refresh them
+  on a retry. The test `AResume_ATierChange_AndARelease_NeverStartASync` fails if any other state
+  passes. The event `sync-started` records reason, window and revisions. It cannot help when another
+  sync of the tenant began before the window closed: that one waits for the window, and so does the
+  suspension.
+
+  **What the right to start a sync allows** to whoever takes over the service or its token:
+
+  | | Alone (`patch` on Applications) | With the admission policy of the chart |
+  |---|---|---|
+  | Applications concerned | Every one in the namespace `argocd`, of every project | Those of the project `tenants` |
+  | What can be changed | Everything: source, project, destination, status, finalizers. In practice, any object that any project allows | Only `operation`, when none is waiting |
+  | Which sync | Any revision, any manifest given inline | A sync of the revisions that Argo CD has compared, with the Application's own options |
+  | When, and for whom | Any time, any tenant | **The same: any time, any tenant.** A waiting release can be applied outside its window, with its migration |
+
+  The last row is what no policy can take away, because the API server does not know which tenant is
+  being suspended. That limit is in the service's code. The policy is
+  `ValidatingAdmissionPolicy` `tenant-manager-start-sync`; if it were removed, the first column holds.
+  The service could already do more with its other credential: it writes the tenants' signed files.
 - **Tier change** (design D10, from `standard` to `premium` only): three commits,
   each waiting for the observer.
   1. `move: "standard-to-premium"` (phase `copy`): the source stays as it was, with its
@@ -145,10 +218,27 @@ No token gives `401`, a token without the role `403`.
     falls within two periods. In production a shorter period limits what such a
     deletion removes: the objects without protection marks (NetworkPolicies, quota,
     `SecretStore`) are gone until the file is back.
+- **Who ends the sessions before a purge.** A statement that is running when its Pod ends runs on, and
+  one is enough to block `DROP DATABASE` (measured, `reference/gitops-promotion/RESULTS.md`). At purge
+  the tenant chart renders a Job `end-sessions-<id>-<digest>` between the role and the database. It holds
+  the smallest right that does it: the tenant role's own credential, which the provisioner may
+  already read, because PostgreSQL lets a role end its own sessions and nobody else's. The
+  alternative, a role with `pg_signal_backend`, reaches every tenant of the server. tenant-manager gets
+  no database right. The role may log in again from the start of the purge, for this Job and the last
+  one; the workload stays at zero. A suspension alone does not end a running statement.
+- **Known gaps with this layout:**
+  - The release writer places a production tenant by a field `ring`, which the tenant file does not have:
+    where the ring is kept is pending in ADR 0009. `promote` in `prod` therefore refuses to work at all
+    while such a tenant exists. In `dev`, `test` and `preprod`, with one step each, it works.
+  - A tier change of a tenant whose product keeps its connections to the old database, as the sample
+    product does: the retire phase drops that database, and an open session blocks it. A product has to
+    read the delivered credential again, or be restarted; nothing does that.
+  - The sample product connects to the shared database only, so it does not serve a premium tenant.
+  - An offboarding approved before `purgeAfter` existed is never purged: a person has to look at it.
+  - A purge has no deadline.
 - **Not in the API yet:**
   - a `class` field (every tenant is `customer`);
   - cancelling an offboarding during the grace period (an operator cannot lift that suspension);
-  - the move from `suspended` to `deleting` at the end of the grace period;
   - the move from `premium` to `standard`;
   - a deadline for `deleting`;
   - Argo CD's notification webhooks as a faster signal for the observer (D7).
@@ -159,8 +249,8 @@ Two levels:
 
 | Task | What | Where it runs |
 |---|---|---|
-| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, purge verification and deletion evidence); the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
-| `task services:test:db` | Registry on a real PostgreSQL 17: `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
+| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
+| `task services:test:db` | Registry on a real PostgreSQL 17: the values given to the rows of an old registry, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
 
 `services:test:db` runs `task machine:status` first. It then starts
 `cad-control-plane-registry-test`, from `docker.io/library/postgres:17`, in

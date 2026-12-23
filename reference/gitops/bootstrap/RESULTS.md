@@ -2,6 +2,14 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## The layout of ADR 0012: not run on a cluster yet
+
+Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*` task was run for it, because other proofs held the machine. Every result further down is of the code before it.
+
+Ran without a cluster: `task charts:check` (it validates the ApplicationSets, the AppProject and the new manifests against the pinned schemas, and `reference/gitops/tests.sh` asserts on them), `task release-files:check`, 72 passed, 0 failed (it starts the Git server's entrypoint without its web server and pushes to each repository), and the health check of the CloudNativePG `Cluster` in gopher-lua next to Argo CD's own: the same answer in the seven states without hibernation that Argo CD's handles, `Healthy` instead of `Suspended` for a hibernated cluster, `Progressing` while it is on its way.
+
+Not run: `up.sh` with the chart registry, the four keys and the release repositories; `check.sh` with B6, B7, B8 and B12 changed and B16 new; the test of `end-sessions` in `task provisioning:test`. The memory of the chart registry (32 MiB requested) is not in the figures below.
+
 ## 2026-12-10: profile with audit flags (OA-D27) and the administrative path of operator-access (OA-D26)
 
 Seen in this session; the 2026-12-07 sections below are unchanged and describe the bootstrap before these changes.

@@ -27,6 +27,8 @@ The chart renders it as a Job in sync wave 4 of the tenant's Application, in nam
 2. Verifies each absence.
 3. For a standard tenant, verifies that the database is gone: the tenant's own role gets SQLSTATE 3D000 for it. A premium tenant's database goes with its own cluster when the file is removed; its retained volumes are deleted by `reference/control-plane/purge-volumes.sh`, not here.
 
+**`--mode end-sessions`** (`lifecycle: purge`, standard tier), Job `end-sessions-<id>-<digest>`, wave 3, after the role and before the database: with the role's own credential, ends every other session of that role (`pg_terminate_backend`), repeats until none is left, and fails after 3 minutes. A running statement outlives its Pod and blocks `DROP DATABASE` (`reference/gitops-promotion/RESULTS.md`). PostgreSQL lets a role end its own sessions, so the Job needs no right that the provisioner does not have already, and it cannot touch another tenant's. A database that is already gone (SQLSTATE 3D000) has nothing to end.
+
 **During a tier change from standard to premium** (design D10; chart values `move`):
 
 - **`--mode freeze`**, Job `freeze-<id>-<digest>`, wave 4 of the copy phase: with the source's credential (`data/tenant-<id>-db`), as the database's owner, `ALTER DATABASE ... SET default_transaction_read_only = on` (built by the server with `format('%I')`), then ends the role's other sessions on that database. Verifies that a new session is read-only. Idempotent. It stops well-behaved writers; a client that sets the parameter off in its own session could still write.
@@ -51,8 +53,8 @@ A test tool in the same image, for `reference/control-plane/check.sh`. It runs i
 
 | Command | What | Where |
 |---|---|---|
-| `task services:test` (second command) | Arguments (move phase and source, freeze), identifier rule, derived names, the exact text of the tenant policy, the probe's arguments, credential files and output (`Category!=Cluster`) | Mac and CI, in `task verify` |
-| `task provisioning:test` | `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty`, `Deprovision_WhileDatabaseExists_FailsVerification`; the freeze (other sessions ended, new sessions read-only with SQLSTATE 25006 on a write, reads go on, a second run changes nothing) and the copy check (passes on equal tables, fails on a missing row or an unfrozen source) (`Category=Cluster`) | Machine `cad` only, after `task controlplane:up`; part of `task ref:gitops-bootstrap` and `task e2e` |
+| `task services:test` (second command) | Arguments (move phase and source, freeze, end-sessions), identifier rule, derived names, the exact text of the tenant policy, the probe's arguments, credential files and output (`Category!=Cluster`) | Mac and CI, in `task verify` |
+| `task provisioning:test` | `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty`, `Deprovision_WhileDatabaseExists_FailsVerification`; the freeze (other sessions ended, new sessions read-only with SQLSTATE 25006 on a write, reads go on, a second run changes nothing) and the copy check (passes on equal tables, fails on a missing row or an unfrozen source); the end of a running statement of one role while another tenant's session lives on (not run yet) (`Category=Cluster`) | Machine `cad` only, after `task controlplane:up`; part of `task ref:gitops-bootstrap` and `task e2e` |
 
 The cluster tests create the tenant's role and database the way the chart does: a `basic-auth` Secret, a `DatabaseRole` and a `Database` in namespace `data`, applied with `kubectl --context cad`. Each test uses a fresh id `jt<6 hex>` and removes what it made.
 

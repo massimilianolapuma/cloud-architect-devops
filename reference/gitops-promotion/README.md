@@ -9,7 +9,7 @@ file and gives each tenant its own chart. Names are invented.
 | `writer/` | The release writer (Node, no packages): `release-writer.mjs` is the command, `format.mjs` the file formats, `chart.mjs` the checks on a chart, `repo.mjs` Git and the chain of trust, `oci.mjs` charts by digest, `rules.json` the environments and their steps |
 | `charts/product/`, `charts/build.mjs` | A small product chart, and the packaging that writes version, commit and image digest into it |
 | `charts/placeholder/` | The chart of a tenant without a release file. It renders nothing |
-| `charts/tenant/` | **Stand-in** for the platform's tenant chart (`reference/charts/tenant` refuses the field `env` today) |
+| `charts/tenant/` | **Stand-in** for the platform's tenant chart `reference/charts/tenant`, which has the field `env` and the check on `cluster` since 2026-12-23 but needs OpenBao and the provisioning Job |
 | `git-server/releases-pre-receive` | The server-side rule: only release files and `waves.yaml`, only on `main` |
 | `manifests/`, `appset.sh` | ApplicationSet, AppProject, notification entries, and the services of the proof |
 | `up.sh`, `check.sh`, `down.sh`, `lib.sh` | The proof on the cluster |
@@ -39,7 +39,7 @@ file and gives each tenant its own chart. Names are invented.
 
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
-**Names in the tenant file.** The writer reads the ring from a field `ring`. That field is a stand-in: where the ring is kept is pending in ADR 0009.
+**Names in the tenant file.** The writer reads the ring from a field `ring`. That field is a stand-in: where the ring is kept is pending in ADR 0009, and `tenant-manager` does not write it. In an environment with several steps `promote` refuses to work while a tenant without a ring exists; with one step (`dev`, `test`, `preprod`) it needs none.
 
 ## Run it
 
@@ -64,5 +64,7 @@ generator, the order of the value files and the two sources with a `path`. Befor
 - `retry.refresh` is `false`, as Argo CD has it by default. With `true` a suspension committed during the retries of a failed sync was applied after 100 s instead of 1089 s (`RESULTS.md`); decide it before use.
 - The registry has no TLS and no credentials. The address in the OCI source ends with a dot, like those of Git: without it a search domain of the network answered for the name (`RESULTS.md`).
 - The platform's own chart is unsigned and outside the rings, as the design says.
+
+The bootstrap (`reference/gitops/bootstrap`) uses this piece's writer, sample chart, placeholder and Git rule, with its own ApplicationSets (`retry.refresh: true`), for the tenants of `tenant-manager`.
 
 Results, and what was not exercised: `RESULTS.md`.

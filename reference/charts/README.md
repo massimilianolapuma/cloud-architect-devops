@@ -4,35 +4,36 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 
 | Chart | What it installs | Example values |
 |---|---|---|
-| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml` | `examples/standard.yaml`, `examples/premium.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
-| `tenant-manager/` | The service in namespace `control-plane`, with read-only access to Argo CD `Application` resources, the provisioning Jobs, namespaces and PersistentVolumes | `examples/proof.yaml`: grace period 0, everything placed on cluster `cad` |
+| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
+| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
 
 ## `tenant/`
 
-The tenant's own fields come only from its file `tenants/<id>.yaml`. Argo CD reads that file as a values file of the tenants repository, at the revision it verified (design D5). The mechanism, which the design left to the builder: a multi-source Application. The chart comes from the platform repository, the tenants repository is a second source with `ref: values`, and `valueFiles` names `$values/tenants/<id>.yaml` first, then the chart's `values.yaml` and `values-cluster.yaml`: the last file wins, so a `platform` block in a tenant file changes nothing (`tests.sh`, "platform override"). Until 2026-12-23 the tenant file came last and could override them. This is from Argo CD's "Multiple Sources for an Application" page at v3.6.4. The ApplicationSet adds `expectedId`, taken from the file name. Everything else is under `platform`, set by the platform. `values-cluster.yaml` (the API server endpoint) is written by the bootstrap into the platform repository.
+The tenant's own fields come only from its file `tenants/<id>.yaml`. Argo CD reads that file as a values file of the tenants repository, at the revision it verified (design D5). The mechanism, which the design left to the builder: a multi-source Application. The chart comes from the platform repository, the tenants repository is a source with `ref: tenants`, and `valueFiles` names `$tenants/tenants/<id>.yaml` first, then the chart's `values.yaml` and `values-cluster.yaml`: the last file wins, so a `platform` block in a tenant file changes nothing (`tests.sh`, "platform override"). Until 2026-12-23 the tenant file came last and could override them. This is from Argo CD's "Multiple Sources for an Application" page at v3.6.4. The ApplicationSet adds `expectedId` and `expectedCluster`, the id and the cluster that its generator read. Everything else is under `platform`, set by the platform. `values-cluster.yaml` (the API server endpoint) is written by the bootstrap into the platform repository.
 
 **A `ref`-only source is not verified.** With the tenants repository as a `ref`-only source, Argo CD v3.6.4 applied an unsigned commit: on 2026-12-07 (assertion A9) a commit not signed by the service set `lifecycle: purge` in `tenants/initech.yaml`, the Application synced it, and the database `tenant_initech` was dropped. The repo-server's code at v3.6.4 (`reposerver/repository/repository.go`, `runManifestGen`) checks out referenced sources for their values files without calling `sourceintegrity.VerifyGit`; only a generated source is verified. The tenants source therefore also has `path: .` with `directory.include: verify-only.none`: Argo CD generates it (it renders nothing, as long as the repository has no `.argocd-source.yaml`, which the Git server refuses: `reference/gitops/bootstrap/git-server/tenants-pre-receive`) and verifies its revision under the AppProject's `strict` policy. Seen on the same day with throwaway Applications on that unsigned head: with the path, `ComparisonError: GIT/GPG: source 2 of 2: Failed verifying revision ... unsigned`; without it, no error. The values file and the verified source resolve `main` separately: a push between the two resolutions could still slip through (not exercised). The ApplicationSet's git generator refuses an unsigned head of the tenants repository by itself (`error generating params from git: ... GIT/GPG: Failed verifying revision ... unsigned`), so no Application is generated from an unsigned file.
 
 `values.schema.json` refuses a tenant file with:
 
 - an invalid id (the rule of CP-D13);
-- an unknown tier, class or lifecycle;
+- an unknown environment, tier, class or lifecycle, or no environment;
 - any field the format does not have, under `platform` too.
 
-The chart also fails when the id is not the file name.
+The chart also fails when the id or the cluster is not the one that the Application was made for.
 
 | Object | Where | Tier | Sync wave | Protection marks (`Prune=false,Delete=false`) |
 |---|---|---|---|---|
-| `Namespace` `tenant-<id>` (labels `tenant.cad/id`, `tenant.cad/tier`, Pod Security `restricted`) | cluster | both | 0 | yes |
+| `Namespace` `tenant-<id>` (labels `tenant.cad/id`, `tenant.cad/env`, `tenant.cad/tier`, Pod Security `restricted`) | cluster | both | -2: before the product's workload, which goes to zero in wave -1 when the tenant is not active | yes |
 | `ResourceQuota` (requests only), `LimitRange` (`defaultRequest` only), NetworkPolicies of `reference/isolation/` | `tenant-<id>` | both | 0 | no |
 | Egress to the shared cluster on 5432 | `tenant-<id>` | standard | 0 | no |
 | Ingress from the CloudNativePG operator (8000, 5432) and from the provisioning Job (5432); egress of the instance to the API server | `tenant-<id>` | premium | 0 | no |
 | `Role`/`RoleBinding`: the provisioner may `get` the one Secret holding the tenant role's credential | `data` or `tenant-<id>` | both | 0 | no |
 | `Password` generator and `ExternalSecret` `tenant-<id>-db`: the role's password, generated once (`refreshPolicy: CreatedOnce`, `immutable`) | `data` | standard | 1 | yes |
-| `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended) | `data` | standard | 2 | yes |
-| `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 | yes |
-| CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended | `tenant-<id>` | premium | 1 | yes |
-| `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase) | no |
+| `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended; 20 connections, 25 at purge) | `data` | standard | 2 | yes |
+| `Job` `end-sessions-<id>-<digest>`, at purge only: ends the sessions of the tenant's role with the role's own credential, because a running statement blocks the drop (`reference/control-plane/README.md`, "Who ends the sessions") | `provisioning` | standard | 3 | no |
+| `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 (4 at purge) | yes |
+| CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended and at purge | `tenant-<id>` | premium | 1 | yes |
+| `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 at purge) | no |
 | `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`; not rendered at purge | `tenant-<id>` | both | 0, 5, 6 | no |
 
 With `lifecycle: purge` every mark goes, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
@@ -55,7 +56,9 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 - **Signing key:** an init container imports it from Secret `tenant-manager-gpg` into a GnuPG home on an `emptyDir`.
 - **Registry connection string:** assembled from the CloudNativePG Secret `registry-app`, with the absolute host name `registry-rw.control-plane.svc.cluster.local.`.
 - **Other Secrets:** `tenant-manager-auth` (token signing key) and `tenant-manager-git` (remote URL with the write credential). `reference/gitops/bootstrap/up.sh` creates both per run; the chart renders no Secret.
-- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, all read-only: get, list and watch on Applications in `argocd`; list on Jobs in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole). `tests.sh` checks that no Role or ClusterRole of the chart has a write verb.
+- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s, `placeholderChart`, the digest that the ApplicationSets give to a tenant without a release file) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, read: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`; list on Jobs in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole).
+- **One write:** `patch` on Applications, to start a sync for a suspension or a purge in a closed window (PG-D11). RBAC cannot say less, so the chart also installs the `ValidatingAdmissionPolicy` `tenant-manager-start-sync`, for this service account only: it leaves the start of a sync of the revisions that Argo CD has compared. What is left to whoever takes over the service: `reference/control-plane/README.md`, "What the right to start a sync allows". `tests.sh` checks that `patch` is the only write verb of the chart. It needs Kubernetes 1.30 or later.
+- **Old registry:** `registry.migration.*`, only for rows without an environment and a cluster.
 
 ## Check
 
@@ -70,4 +73,4 @@ For each chart and each example values file, the task runs:
 3. the behaviour assertions in `tests.sh`;
 4. the sum of the memory requests of the render (`tools/chart-memory.mjs`). It fails if any container lacks a CPU or memory request or limit.
 
-It also validates the ApplicationSet and the bootstrap manifests, and checks that every pinned image agrees with `reference/gitops/bootstrap/versions.sh`. It runs in `task verify` and in CI. It needs `helm`, `kubeconform`, `yq`, `node` and network access to download the pinned CRDs and the Kubernetes schemas.
+It also checks the ApplicationSets and the AppProject (`reference/gitops/tests.sh`: the fixed project, the five values taken from the generator, a verified source for every repository of files, the kinds that both charts need), validates them and the bootstrap manifests, and checks that every pinned image agrees with `reference/gitops/bootstrap/versions.sh`. It runs in `task verify` and in CI. It needs `helm`, `kubeconform`, `yq`, `node` and network access to download the pinned CRDs and the Kubernetes schemas.

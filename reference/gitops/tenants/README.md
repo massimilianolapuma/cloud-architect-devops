@@ -9,10 +9,11 @@ created empty at every run.
 
 ```yaml
 id: "acme"
+env: "prod"
 generation: 1
 tier: "standard"
 class: "customer"
-cluster: "cad"
+cluster: "in-cluster"
 lifecycle: "active"
 move: "standard-to-premium"   # only during a tier change: copy, then retire phase
 ```
@@ -23,12 +24,17 @@ quoted.
 | Field | Values | Meaning |
 |---|---|---|
 | `id` | `^[a-z][a-z0-9-]{1,28}[a-z0-9]$`, no `--` | The tenant; namespace `tenant-<id>` |
+| `env` | `dev`, `test`, `preprod`, `prod` | The environment (ADR 0012). With `id` and `generation` it joins this file to the tenant's release file, `<env>/releases/<target>/<id>.yaml` |
 | `generation` | 1, 2, ... | Raised each time a deleted id is onboarded again |
 | `tier` | `standard`, `premium` | The isolation provisioned, not the plan sold (CP-D20) |
 | `class` | `customer`, `internal` | Internal units go to their own shared cluster (ADR 0004). The API does not take it yet: always `customer` |
-| `cluster` | DNS label | The shared cluster or the tenant's own, from the service's `Placement` settings |
-| `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart removes the protection marks and declares the database absent |
+| `cluster` | DNS label | The shared cluster or the tenant's own, by its name in Argo CD: the destination of the Application. Chosen from the service's `Placement` settings when the tenant is created, then kept in the registry |
+| `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart ends the role's sessions, removes the protection marks and declares the database absent; never before a suspension has been applied |
 | `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
+
+Three readers take this file: the generator of the ApplicationSets, the tenant chart and the product
+chart. Both charts have a closed schema, so a new field has to be accepted by every product chart in use
+before it is written.
 
 The file is a pure function of the tenant's row in the registry: writing it
 twice gives the same bytes and no commit.

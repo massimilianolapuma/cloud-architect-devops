@@ -2,6 +2,29 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## The layout of ADR 0012: not run on a cluster yet
+
+Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*` task was run for it, because other proofs held the machine. Every result further down is of the code before it.
+
+**Ran, without a cluster (2026-12-23):**
+
+- `task services:test`: tenant-manager 235 passed, 0 failed; provisioning 30 passed, 0 failed.
+- `task charts:check`: `charts:check OK`.
+- Eighteen rules of the service were broken on purpose, one at a time; each made a test fail.
+- The evaluation of sync windows against robfig/cron at the version that Argo CD v3.6.7 uses: 20,000 random windows, no difference. A first comparison found one, a date that never comes, which Argo CD counts as always active; the code follows it now.
+- The admission policy, evaluated by the library of the API server (`k8s.io/apiserver` v0.37.0): the service's own patch admitted in two forms, 21 others refused.
+- The functions that seed the release repositories, publish a build and promote it, against local repositories and a stub registry: the writer put a build in `test` for a tenant file without a ring, and refused `prod`.
+
+**Not run:**
+
+- `task services:test:db`: 25 tests, ten of them new. Their SQL was accepted by PGlite 0.6.4 (PostgreSQL 19 compiled to WebAssembly, in one process), which is not the PostgreSQL 17 of the proof and does not count as a run.
+- `task provisioning:test`, with the new test of `end-sessions`.
+- `task ref:gitops-bootstrap` (B6, B7, B8, B12 changed, B16 new).
+- `task ref:control-plane`: A1, A7, A7b and A9 changed, A12, A13 and A14 new.
+- `task ref:control-plane-failures` (C1 to C5).
+
+**So nothing shows yet, on a cluster:** a tenant's suspension seen as applied, with or without a product; the hibernation of a premium tenant's cluster, which was only rendered before and is now a step of every premium offboarding, with a health check of our own; the purge after it; the end of the sessions; a tenant held by a window; a sync started by the service, and the admission policy in force; the product's digest and the placeholder in the API; a tenant's Application with the real tenant chart and a product; the migration of an old registry.
+
 ## Environment
 
 - **Machine:** Podman machine `cad` (applehv, 6 CPUs, 16 GiB), Podman 6.1.4 client and server. `task machine:status` printed `project machine "cad" is active` before every run (it is the first command of `ref:control-plane`).

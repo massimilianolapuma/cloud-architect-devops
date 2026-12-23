@@ -4,9 +4,9 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 
 | Component | Namespace | Version (`versions.sh`) | How |
 |---|---|---|---|
-| Argo CD with the ApplicationSet and notifications controllers | `argocd` | v3.6.7, chart `argo-cd` 10.20.13 | Helm, `values/argocd.yaml`: one replica each; no Dex, no commit server; the notifications controller (on since 2026-12-10, for the tenant-releases proof, which shares this Argo CD) has no service, template or subscription of its own; health check for `DatabaseRole`; the service's public key in `argocd-gpg-keys-cm`; repositories of existing Applications looked at every 30 s (`timeout.reconciliation`, a setting of the proof added for Task 11) |
-| AppProject `tenants` | `argocd` | | `manifests/appproject.yaml`: `sourceIntegrity` on the tenants repository, mode `strict`, trusting the service's key; destinations `tenant-*`, `data`, `provisioning`; only the kinds of the tenant chart |
-| ApplicationSet `tenants` | `argocd` | | `../applicationset.yaml` |
+| Argo CD with the ApplicationSet and notifications controllers | `argocd` | v3.6.7, chart `argo-cd` 10.20.13 | Helm, `values/argocd.yaml`: one replica each; no Dex, no commit server; the notifications controller (on since 2026-12-10, for the tenant-releases proof, which shares this Argo CD) has no service, template or subscription of its own; health check for `DatabaseRole`; health check for a CloudNativePG `Cluster` that counts a hibernated one as healthy (Argo CD's own calls it `Suspended`, and the sync that suspends a premium tenant would wait for ever in its wave); the public keys of the service, of the release writer (two) and of the emergency in `argocd-gpg-keys-cm`; repositories of existing Applications looked at every 30 s (`timeout.reconciliation`, a setting of the proof added for Task 11) |
+| AppProject `tenants` | `argocd` | | `manifests/appproject.yaml`: `sourceIntegrity` in mode `strict` on the tenants repository, trusting the service's key, and on each release repository, trusting its writer's key and the emergency key; destinations `tenant-*`, `data`, `provisioning`; only the kinds of the tenant chart and those that the release writer lets into a product chart |
+| ApplicationSets `tenants-nonprod`, `tenants-prod` | `argocd` | | `../applicationset.yaml`, printed twice by `../applicationsets.sh`: tenant files merged with the release files of one repository, the product chart by digest, the destination from `cluster` (ADR 0012). A hub that serves production only needs one of the two |
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
 | PostgreSQL cluster `registry` (registry only, PC1) | `control-plane` | PostgreSQL 17.12, `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie` | `manifests/postgres.yaml` |
 | PostgreSQL cluster `shared` (standard tenants' databases only) | `data` | as above | `manifests/postgres.yaml`; CONNECT revoked from PUBLIC on `postgres`, `template1`, `app` |
@@ -14,7 +14,8 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 | OpenBao objects of `reference/operator-access` (OA-D26) | `openbao` | | `up.sh` with the root token, from `openbao/`: policies `oa-admin`, `oa-req-oa-a`, `oa-req-oa-b`, `oa-approver`; mounts `oa-db/` and `oa-k8s/` with their non-HMAC response keys, and the Kubernetes engine's connection; auth mount `oa-userpass/` with the users of `oa-users.json`, one entity and alias each; identity group `oa-approvers`; Kubernetes-auth role `operator-access-admin` |
 | Namespace `operator-access` and service account `operator-access-admin` | `operator-access` | | `manifests/namespaces.yaml`, `manifests/platform-policies.yaml`: the identity that role `operator-access-admin` is bound to |
 | External Secrets Operator (controller only) | `external-secrets` | 2.15.0, chart 2.15.0 | Helm, `values/external-secrets.yaml`; webhook and cert controller not installed |
-| Git server: lighttpd with `git-http-backend` | `gitops` | Alpine 3.24.4, built in the cluster | `git-server/`, `manifests/git-server.yaml`: repositories `platform.git` (the tenant chart) and `tenants.git` (empty, written by `tenant-manager` only) on a 1 GiB volume |
+| Git server: lighttpd with `git-http-backend` | `gitops` | Alpine 3.24.4, built in the cluster | `git-server/`, `manifests/git-server.yaml`: repositories `platform.git` (the tenant chart), `tenants.git` (empty, written by `tenant-manager` only), `releases.git` and `releases-prod.git` (written by the release writer only, one user each; `up.sh` seeds them with a signed `waves.yaml`) on a 1 GiB volume. The rule of the release repositories is `reference/gitops-promotion/git-server/releases-pre-receive`, copied into the build by `up.sh` |
+| Chart registry: `registry:3.0.0`, no TLS, no credentials | `gitops` | 3.0.0 | `manifests/registry.yaml`, a 1 GiB volume; holds the product's charts and the placeholder, the empty chart of a tenant without a release file, which `up.sh` packages once |
 | `tenant-manager` | `control-plane` | image built in the cluster | `reference/charts/tenant-manager` with `examples/proof.yaml` |
 | StorageClass `tenant-data-retain` | cluster | | `manifests/storageclass.yaml`: the provisioner of the default StorageClass, read from the cluster, `reclaimPolicy: Retain` |
 | Service account `provisioner` | `provisioning` | | `manifests/platform-policies.yaml`; the Job's identity in Kubernetes and OpenBao |
@@ -24,7 +25,7 @@ NetworkPolicies:
 - `data`: the shared cluster is reached only from tenant namespaces, the provisioning Job and the operator.
 - `control-plane`: the registry is reached only from its own namespace and the operator.
 - `openbao`: OpenBao is reached only from External Secrets and the provisioning Job.
-- `gitops`: the Git server is reached only from Argo CD and `control-plane`.
+- `gitops`: the Git server is reached only from Argo CD and `control-plane`, the chart registry only from Argo CD.
 
 ## Secrets of a run
 
@@ -32,7 +33,8 @@ No secret is in the repository. `up.sh` makes each one when it is absent, keeps 
 
 | Secret | Holds | Lives in |
 |---|---|---|
-| `gitops/git-server-users` | Push passwords of `tenant-manager` (for `tenants.git`) and `platform` (for `platform.git`) | the cluster |
+| `gitops/git-server-users` | Push passwords of `tenant-manager` (for `tenants.git`), `platform` (for `platform.git`), `release-writer` (for `releases.git`) and `release-writer-prod` (for `releases-prod.git`) | the cluster |
+| `gitops/release-writer-gpg`, `gitops/release-writer-prod-gpg`, `gitops/release-emergency-gpg` | The keys that sign release files, one per repository, and the emergency key that both trust | the cluster, for the proof. In an installation the first two are the pipeline's, and the emergency key opens only with two people |
 | `control-plane/tenant-manager-git` | URL of `tenants.git` with `tenant-manager`'s password | the cluster |
 | `control-plane/tenant-manager-gpg` | The service's GnuPG key: private key, fingerprint, public key | the cluster. The key is generated in a temporary GnuPG home outside the repository, which is removed straight after |
 | `control-plane/tenant-manager-auth` | The key that signs API tokens (32 random bytes) | the cluster |
@@ -59,7 +61,7 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B13), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B16), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
@@ -73,18 +75,26 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 - **B3:** the running versions are the pinned ones;
 - **B4:** OpenBao is initialised, unsealed and not in dev mode, on `pebbledb` on an `emptyDir`;
 - **B5:** the provisioner's rights in OpenBao stop at `tenant-*` objects;
-- **B6:** the AppProject is `strict` and trusts the service key, and that key is in the repo-server keyring;
-- **B7:** the ApplicationSet has the fixed project and the 30-second requeue;
-- **B8:** reads of the Git server are anonymous, and a push needs the writer's credential;
+- **B6:** the AppProject is `strict` on each of the three repositories of files, with its own keys, and the four keys are in the repo-server keyring;
+- **B7:** the two ApplicationSets have the fixed project, the Merge, the 30-second requeue and `retry.refresh`, and the placeholder that tenant-manager knows and the registry holds;
+- **B8:** reads of the Git server are anonymous, and each repository takes a push from its own writer and nobody else;
 - **B9:** an unsigned commit of `tenants.git`, on a throwaway branch, is refused by source integrity (probe removed afterwards);
 - **B10:** no database of the two clusters grants CONNECT to PUBLIC;
 - **B11:** the StorageClass is right;
-- **B12:** `tenant-manager` answers `401` without a token and has read-only access to Applications.
+- **B12:** `tenant-manager` answers `401` without a token; on Applications it may read and patch, and of nine patches that would do more than start a sync of the compared revisions the admission policy refuses each (`--dry-run=server`, as the service account).
 
 It also records the memory of node and machine (**B13**), and asserts:
 
 - **B14:** the role `operator-access-admin` holds only the run-time paths of `reference/operator-access`. Every write that would widen its reach is attempted and refused with HTTP 403: a new policy `oa-x`, a rewrite of `oa-req-oa-a`, `token_policies` set to `provisioner` or to an unlisted policy on a user, `token_policies` passed with a password (`allowed_parameters`), `policies` on an entity or group, a change to the approvers' members, an entity alias, an auth method, a mount. Positive controls: setting a user's password (HTTP 204), and its capabilities on database roles and connections and on Kubernetes roles. It is denied on the provisioner's and its own policy, `secret/*/tenants/*`, `transit/keys/tenant-*`, `transit/encrypt/tenant-*`, `auth/kubernetes/*`, `sys/mounts/secret`, `sys/auth/*`, `sys/audit*` and the `oa-` credential paths. The provisioner is denied on every `oa-` object tried.
 - **B15:** `main` of `tenants.git` holds `tenants/<id>.yaml` and nothing else. With `tenant-manager`'s own credential four other references (a tag called `main` among them) and six other files are refused, `.argocd-source.yaml` first, because Argo CD would let it change the verified source; a commit with a tenant file is accepted.
+
+- **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
+
+B6, B7, B8, B12 and B16 have not run in this form yet: `RESULTS.md`.
+
+**A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
+
+**What a release writer's key reaches.** Tenant and product share one project, so a product chart can name any object of the kinds above in any of its destinations, `provisioning` and `data` included, where a Job could run as the provisioner. What refuses such a chart is the release writer (`checkObjects` in `reference/gitops-promotion/writer/chart.mjs`: no namespace, no other kind), not Argo CD. Whoever holds a writer's key, its credential and a place in the registry is therefore inside the trust boundary of the hub, as ADR 0012 says.
 
 Facts observed: `RESULTS.md`.
 
