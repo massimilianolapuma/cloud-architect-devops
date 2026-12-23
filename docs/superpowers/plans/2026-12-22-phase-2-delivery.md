@@ -33,12 +33,21 @@ Passa a `packaging-gitops`: dove stanno i file di rilascio dei tenant (RS-D3). A
 
 ### Task 2: Design del secondo lotto
 
-- [ ] `packaging-gitops` (ADR 0012) e `pipelines-supply-chain` (ADR 0013), dopo il cancello del primo lotto, stessi step.
+- [x] `packaging-gitops` (ADR 0012): design approvato dall'utente il 2026-12-23, decisioni PG-D1–D12.
+- [ ] `pipelines-supply-chain` (ADR 0013): `topic-design` avviato il 2026-12-23, stessi step.
+
+Approvazione in anticipo, 2026-12-23: l'utente approva i design fino alla fase 5 "come li proponi, importante è che si basino su best practice e che siano sensati". Quindi niente cancello umano sul `design.md`, ma restano il controllo avversario e la sua revisione, e con un `blocker` aperto non si costruisce. Push e pull request le fa il coordinatore. Restano all'utente: merge su `main`, stato di ADR e capitoli, macchine Podman, risorse cloud.
 
 ### Task 3 e seguenti: costruzione
 
 Da scrivere dopo i cancelli, un task per tema, sui design approvati.
 
+### Task 4: `tenant-manager` e chart tenant sul nuovo layout
+
+Le voci sono in `.work/packaging-gitops/design.md`, "Work on `tenant-manager` and the tenant chart". Da pianificare con le misure di `ref:gitops-promotion`, prima della fase 3.
+
+Regola per ogni nuovo pezzo: controlli normali e casi lenti in task separati. La prova unica di `packaging-gitops` dura circa due ore e mezza.
+
 ## Prerequisito
 
-Il Task 14 della fase 1 (`task e2e`, chiusura) è ancora aperto. Il design della fase 2 non lo richiede; la costruzione di pezzi su `cad` sì.
+Fase 1: `task e2e` verde il 2026-12-22, CI verde il 2026-12-23. Le prove `tenant-releases`, `operator-access`, `identity` e l'intero `task e2e` vanno rilanciate dopo le correzioni di sicurezza del 2026-12-23.
