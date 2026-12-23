@@ -245,19 +245,36 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     }
 
     /// <summary>
-    /// Before a database is dropped (a purge, the retire phase of a tier change): closes it to new
-    /// connections and ends every other session of the tenant's role. A statement that is still
-    /// running blocks DROP DATABASE and can outlive its Pod (measured in reference/gitops-promotion,
-    /// G4), and a product that is running connects again within a second. The role owns the database, so
-    /// it may set its connection limit, and PostgreSQL lets it end its own sessions: no right beyond the
-    /// tenant's credential, not pg_signal_backend, which reaches every tenant of the server. The limit
-    /// goes with the database; the owner is refused too from then on (53300), so a second run cannot
-    /// look again and fails. A database that is already gone (3D000) has nothing to end.
+    /// Start-up options of the session that closes a database: writable although a tier change froze it,
+    /// and exempt from the timeouts that it sets. Options of the client win over those of the database.
     /// </summary>
-    public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
+    private const string OwnSession =
+        "-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0";
+
+    /// <summary>
+    /// Before a database is dropped (a purge, the retire phase of a tier change): makes the database
+    /// useless to new sessions and ends every other session of the tenant's role. A statement that is
+    /// still running blocks DROP DATABASE and can outlive its Pod (measured in
+    /// reference/gitops-promotion, G4), and a product that is running connects again within a second.
+    /// <para>
+    /// The database gets timeouts of one millisecond, idle and per statement, which its owner may set and
+    /// which go with it. The role's own next session can set them aside when it starts, as this one does
+    /// (<see cref="OwnSession"/>), so a Job that was killed at any point is finished by the next attempt:
+    /// a connection limit of zero, tried first, locked its own second attempt out (53300). A client
+    /// that sets the same options could stay too: like the freeze, it stops well-behaved ones.
+    /// </para>
+    /// PostgreSQL lets a role end its own sessions, so there is no right here beyond the tenant's
+    /// credential: not pg_signal_backend, which reaches every tenant of the server. A database that is
+    /// already gone (3D000) has nothing to end. Idempotent.
+    /// </summary>
+    public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct, Action? closedForTests = null)
     {
         const string EndSql = """
             SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()
+            """;
+        const string CloseSql = """
+            SELECT string_agg(format('ALTER DATABASE %I SET %s = 1', current_database(), setting), '; ')
+              FROM unnest(ARRAY['idle_session_timeout', 'idle_in_transaction_session_timeout', 'statement_timeout']) setting
             """;
         var report = new Report();
         var end = DateTime.UtcNow + wait;
@@ -266,9 +283,10 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         {
             try
             {
-                await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
-                await ExecuteAsync(c, await ScalarAsync<string>(c, "SELECT format('ALTER DATABASE %I CONNECTION LIMIT 0', current_database())", ct), ct);
-                report.Changes.Add($"database {db}: closed to new connections");
+                await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct, OwnSession);
+                await ExecuteAsync(c, await ScalarAsync<string>(c, CloseSql, ct), ct);
+                report.Changes.Add($"database {db}: new sessions end after a millisecond");
+                closedForTests?.Invoke();
                 // pg_terminate_backend only asks: repeat until none is left.
                 long left;
                 while ((left = await ScalarAsync<long>(c, EndSql, ct)) > 0 && DateTime.UtcNow < end)
@@ -289,12 +307,9 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
                 return report;
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.TooManyConnections)
-            {
-                throw new PostconditionException($"database {db} takes no connection ({e.SqlState}): an earlier run closed it and did not finish, or the role's connections are all taken; end the role's sessions as an administrator");
-            }
-            // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously.
-            catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))
+            // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously. Or its
+            // connections are all taken for a moment (53300), by a product that connects again.
+            catch (Exception e) when (DateTime.UtcNow < end && (NotYet(e) || e is PostgresException { SqlState: PostgresErrorCodes.TooManyConnections }))
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), ct);
             }
@@ -379,7 +394,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         _ => false,
     };
 
-    public static async Task<NpgsqlConnection> OpenAsync(DbEndpoint connect, string user, string password, string db, CancellationToken ct)
+    public static async Task<NpgsqlConnection> OpenAsync(DbEndpoint connect, string user, string password, string db, CancellationToken ct, string? options = null)
     {
         var csb = new NpgsqlConnectionStringBuilder
         {
@@ -392,6 +407,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             SslMode = connect.Encrypt ? SslMode.Require : SslMode.Disable,
             Timeout = 10,
             Pooling = false,
+            Options = options,
         };
         var c = new NpgsqlConnection(csb.ConnectionString);
         try

@@ -193,6 +193,32 @@ expect "provisioning Job verifies the source is gone" "$(pjob | grep -o -- '--mo
 expect "no egress to the shared cluster" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .metadata.name")" ""
 expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premium-retire"
 
+# A tenant whose retire phase failed can be suspended, and an approved offboarding suspends it. Its role
+# may not log in then, so nothing that logs in is rendered and the source waits, protected again.
+CASE="move retire, suspended"
+render acme premium suspended 1 standard-to-premium-retire
+expect "no Job at all" "$(q 'select(.kind == "Job") | .metadata.name')" ""
+expect "source role cannot log in, and stays" "$(q "$(sel DatabaseRole tenant-acme) | (.spec.login|tostring) + \" \" + .spec.databaseRoleReclaimPolicy")" "false retain"
+expect "source Database kept and protected" "$(q "$(sel Database tenant-acme) | .spec.ensure + \" \" + .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "present $MARKS"
+expect "source password protected" "$(q "$(sel ExternalSecret tenant-acme-db) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+
+CASE="move retire, purge"
+render acme premium purge 1 standard-to-premium-retire
+expect "sessions on the source ended, then the source dropped, then the checks" \
+  "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$EJOB") $(jwave "$(sel Database tenant-acme)") $(jwave "$PJOB")" "2 3 4 5"
+expect "source Database absent, role dropped with its object, login for the Jobs" \
+  "$(q "$(sel Database tenant-acme) | .spec.ensure") $(q "$(sel DatabaseRole tenant-acme) | .spec.databaseRoleReclaimPolicy + \" \" + (.spec.login|tostring)")" "absent delete true"
+expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
+expect "the last Job also verifies that the source is gone" "$(pjob | grep -o -- '--mode [a-z]*') $(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*')" \
+  "--mode deprovision --move-phase retire --source-credential-secret data/tenant-acme-db"
+
+# The same in the copy phase: the freeze logs in too.
+CASE="move copy, not active"
+render acme premium suspended 1 standard-to-premium
+expect "no Job while suspended" "$(q 'select(.kind == "Job") | .metadata.name')" ""
+render acme premium purge 1 standard-to-premium
+expect "no freeze at purge" "$(q "${FJOB} | .metadata.name")" ""
+
 CASE="move done"
 render acme premium active
 expect "no source objects once the move is over" "$(q 'select(.metadata.namespace == "data") | .kind + "/" + .metadata.name')" ""

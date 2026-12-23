@@ -1,12 +1,14 @@
 {{- if or (eq .Values.tier "standard") (include "tenant.hasSource" .) }}
 {{- $data := .Values.platform.sharedDatabase.namespace -}}
 {{- $db := include "tenant.db" . -}}
-{{- $retire := include "tenant.retire" . -}}
+{{- $retire := and (include "tenant.retire" .) (eq .Values.lifecycle "active") -}}
 {{- $purge := or (include "tenant.purge" .) $retire -}}
 # Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
 # Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3). The same
 # objects are the source of a tier change to premium: kept as they are while the data is
-# copied, dropped like a purge in the retire phase (design D10).
+# copied, dropped like a purge in the retire phase (design D10). A tenant suspended in the retire phase
+# keeps them until it is resumed or purged: the drop needs a role that may log in. If the database was
+# dropped just before the suspension, it comes back empty and goes with the resume or the purge.
 #
 # Wave 1: the role's password, generated once by External Secrets' Password generator
 # and never rewritten (refreshPolicy CreatedOnce + immutable target).
@@ -85,12 +87,13 @@ spec:
 ---
 {{- if $purge }}
 # Before the database is dropped, at purge and in the retire phase of a tier change; wave 3, between
-# the role and the database: closes the database to new connections and ends the sessions of the
+# the role and the database: makes the database useless to new sessions and ends those of the
 # tenant's role. A suspension takes the workload to zero but does not end a statement that is running,
 # and one is enough to block DROP DATABASE (measured, reference/gitops-promotion/RESULTS.md, G4); in a
 # tier change the product is running and connects again at once. The Job holds the smallest right that
 # does it: the tenant role's own credential, which the provisioner may read already, because the role
-# owns the database and PostgreSQL lets a role end its own sessions and no others.
+# owns the database and PostgreSQL lets a role end its own sessions and no others. A Job killed halfway
+# is finished by its next attempt.
 apiVersion: batch/v1
 kind: Job
 metadata:

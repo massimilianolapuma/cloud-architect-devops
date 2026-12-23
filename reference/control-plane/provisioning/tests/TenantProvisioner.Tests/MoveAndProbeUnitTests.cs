@@ -35,6 +35,20 @@ public class MoveAndProbeUnitTests
         Assert.Equal(new SourceRef("data", "tenant-acme-db", "shared-rw.data.svc.cluster.local."), o.Source);
     }
 
+    /// <summary>A tenant purged in the middle of a tier change has two databases: the last Job checks both.</summary>
+    [Theory]
+    [InlineData("provision", "copy", false)] // the source is still in use
+    [InlineData("provision", "retire", true)]
+    [InlineData("deprovision", "copy", true)]
+    [InlineData("deprovision", "retire", true)]
+    public void Options_SayWhenTheSourceHasToBeGone(string mode, string phase, bool gone)
+    {
+        string[] args = [.. Provision, "--move-phase", phase, "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h."];
+        args[1] = mode;
+
+        Assert.Equal(gone, JobOptions.Parse(args).SourceMustBeGone);
+    }
+
     [Fact]
     public void Options_MovePhaseWithoutSource_Fails()
     {

@@ -165,7 +165,7 @@ end=$((SECONDS + 900))
 while kc get namespace tenant-cpf-move >/dev/null 2>&1; do guard; [ "$SECONDS" -lt "$end" ] || fail "C5: namespace tenant-cpf-move still there"; sleep 5; done
 bash "${CP}/purge-volumes.sh" cpf-move
 wait_field cpf-move .state deleted 600 "C5, the end"
-pass "C5: the source was closed to the product and dropped; premium and ready, in ring premium"
+pass "C5: the sessions of the product on the source were ended and the source dropped; premium and ready, in ring premium"
 
 # ================================================================== C6
 step "C6 another placement setting moves no tenant"

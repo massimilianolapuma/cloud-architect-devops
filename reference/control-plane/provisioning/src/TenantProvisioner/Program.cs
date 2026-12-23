@@ -60,7 +60,7 @@ try
             ? await provisioner.ProvisionAsync(options.Target, credential, connect, ct)
             : await provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
         report.Verified.InsertRange(0, first.Verified);
-        if (options.Mode == JobMode.Provision && options.Move == MovePhase.Retire)
+        if (options.SourceMustBeGone)
         {
             await Provisioner.VerifyAbsentAsync(new DbEndpoint(options.Source!.Host, 5432), sourceCredential!, options.Target.DbName,
                 TimeSpan.FromMinutes(3), report, ct);

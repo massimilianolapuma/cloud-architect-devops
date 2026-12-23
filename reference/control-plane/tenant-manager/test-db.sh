@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the tenant-manager tests that need a real PostgreSQL (Category=Database):
+# Runs the tests of tenant-manager and of the provisioning Job that need a real PostgreSQL (Category=Database):
 # the 409 and re-onboarding of a deleted id come from the uniqueness constraint,
 # which a fake registry cannot prove. Called by `task services:test:db` after
 # `task machine:status`; never part of `task verify` or CI.
@@ -53,3 +53,5 @@ echo "==> PostgreSQL ${VERSION} on 127.0.0.1:${PORT}"
 export TENANT_MANAGER_TEST_DB="Host=127.0.0.1;Port=${PORT};Username=postgres;Password=${POSTGRES_PASSWORD};Database=postgres;Timeout=10"
 
 dotnet test "${HERE}" --filter "Category=Database" --logger "console;verbosity=normal"
+# The provisioning Job's step before a drop, whose behaviour is PostgreSQL's own.
+dotnet test "${HERE}/../provisioning" --filter "Category=Database" --logger "console;verbosity=normal"

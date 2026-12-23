@@ -34,6 +34,12 @@ public sealed record JobOptions(
     MovePhase? Move = null,
     SourceRef? Source = null)
 {
+    /// <summary>
+    /// The source of a tier change was dropped before this Job ran: in the retire phase, and at a purge
+    /// whatever the phase was.
+    /// </summary>
+    public bool SourceMustBeGone => Source is not null && (Mode == JobMode.Deprovision || Move == MovePhase.Retire);
+
     private static readonly string[] Flags =
     [
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",

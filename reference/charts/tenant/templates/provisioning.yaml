@@ -74,7 +74,7 @@ subjects:
     name: {{ $prov.serviceAccount }}
     namespace: {{ $prov.namespace }}
 {{- end }}
-{{- if $copy }}
+{{- if and $copy (eq .Values.lifecycle "active") }}
 ---
 # Copy phase of a tier change, wave 4, before the new cluster (wave 5): the source stops
 # accepting writes. The Job sets default_transaction_read_only on the tenant's database,
