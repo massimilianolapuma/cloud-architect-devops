@@ -1,7 +1,8 @@
 id: "acme"
+env: "prod"
 generation: 1
 tier: "premium"
 class: "customer"
-cluster: "cad"
+cluster: "in-cluster"
 lifecycle: "active"
 move: "standard-to-premium"

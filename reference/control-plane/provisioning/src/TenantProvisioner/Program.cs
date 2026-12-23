@@ -1,7 +1,7 @@
 using TenantProvisioner;
 
 // The provisioning Job of the tenant chart (plan Task 10), its freeze Job (tier change,
-// design D10), and the probe of reference/control-plane/check.sh. Exit 0 only when every
+// design D10), its Job that ends sessions before a purge (ADR 0012), and the probe of reference/control-plane/check.sh. Exit 0 only when every
 // postcondition holds; the report names what changed and what was verified, never a
 // password or a token.
 if (args.Length > 0 && args[0] == "probe")
@@ -23,12 +23,15 @@ try
     var ct = cts.Token;
     Report report;
     var mode = Array.IndexOf(args, "--mode") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : "";
-    if (mode == "freeze")
+    if (mode is "freeze" or "end-sessions")
     {
-        var freeze = FreezeOptions.Parse(args);
-        Console.WriteLine($"tenant-provisioner: {freeze}");
-        var source = await KubernetesSecrets.ReadCredentialAsync(freeze.SecretNamespace, freeze.SecretName, ct);
-        report = await Provisioner.FreezeAsync(new DbEndpoint(freeze.DbHost, 5432), source, freeze.DbName, TimeSpan.FromMinutes(3), ct);
+        var job = DatabaseJobOptions.Parse(args);
+        Console.WriteLine($"tenant-provisioner: {job}");
+        var owner = await KubernetesSecrets.ReadCredentialAsync(job.SecretNamespace, job.SecretName, ct);
+        var database = new DbEndpoint(job.DbHost, 5432);
+        report = mode == "freeze"
+            ? await Provisioner.FreezeAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct)
+            : await Provisioner.EndSessionsAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct);
     }
     else
     {

@@ -3,13 +3,14 @@
   "title": "tenant file (reference/gitops/tenants/README.md) plus platform settings",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "generation", "tier", "class", "cluster", "lifecycle", "expectedId", "platform"],
+  "required": ["id", "env", "generation", "tier", "class", "cluster", "lifecycle", "expectedId", "expectedCluster", "platform"],
   "properties": {
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{1,28}[a-z0-9]$",
       "not": { "pattern": "--" }
     },
+    "env": { "enum": ["dev", "test", "preprod", "prod"] },
     "generation": { "type": "integer", "minimum": 1 },
     "tier": { "enum": ["standard", "premium"] },
     "class": { "enum": ["customer", "internal"] },
@@ -17,6 +18,7 @@
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
     "move": { "enum": ["standard-to-premium", "standard-to-premium-retire"] },
     "expectedId": { "type": "string" },
+    "expectedCluster": { "type": "string" },
     "platform": {
       "type": "object",
       "additionalProperties": false,

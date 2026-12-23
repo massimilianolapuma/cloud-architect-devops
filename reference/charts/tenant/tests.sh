@@ -11,7 +11,7 @@ CASE="(none)"
 fails=0
 
 tenant_file() { # tenant_file <id> <tier> <lifecycle> [generation] [move]
-  printf 'id: "%s"\ngeneration: %s\ntier: "%s"\nclass: "customer"\ncluster: "cad"\nlifecycle: "%s"\n' \
+  printf 'id: "%s"\nenv: "prod"\ngeneration: %s\ntier: "%s"\nclass: "customer"\ncluster: "in-cluster"\nlifecycle: "%s"\n' \
     "$1" "${4:-1}" "$2" "$3"
   if [ -n "${5:-}" ]; then printf 'move: "%s"\n' "$5"; fi
 }
@@ -21,7 +21,7 @@ render() { # render <id> <tier> <lifecycle> [generation] [move]  -> sets OUT to 
   tenant_file "$1" "$2" "$3" "${4:-1}" "${5:-}" > "${f}.values"
   OUT="${f}"
   helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${f}.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
-    --set "expectedId=$1" > "$OUT"
+    --set-string "expectedId=$1,expectedCluster=in-cluster" > "$OUT"
 }
 
 q() { yq -r "$1" "$OUT" | grep -v '^---$' | sed '/^$/d' || true; }
@@ -49,6 +49,9 @@ expect "namespace tenant-acme exists" "$(q "$(sel Namespace tenant-acme) | .meta
 expect "label tenant.cad/id" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/id\"]")" "acme"
 expect "label tenant.cad/tier" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/tier\"]")" "standard"
 expect "Pod Security restricted" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"pod-security.kubernetes.io/enforce\"]")" "restricted"
+expect "label tenant.cad/env" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/env\"]")" "prod"
+# The product's workload goes to zero in wave -1 (reference/gitops-promotion): its namespace exists before.
+expect "namespace before the product's first wave" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")" "-2"
 expect "namespace carries the protection marks" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
 expect "network policies" "$(q 'select(.kind == "NetworkPolicy") | .metadata.name' | sort | tr '\n' ' ')" "allow-dns-egress allow-same-namespace allow-shared-database-egress default-deny "
 expect "egress to the shared cluster on 5432 only" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .spec.egress[0].ports[0].port")" "5432"
@@ -124,11 +127,22 @@ render umbrella standard purge
 expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
 expect "Database absent" "$(q "$(sel Database tenant-umbrella) | .spec.ensure")" "absent"
 expect "DatabaseRole reclaim delete" "$(q "$(sel DatabaseRole tenant-umbrella) | .spec.databaseRoleReclaimPolicy")" "delete"
-expect "Job deprovisions" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode deprovision"
+expect "Job deprovisions" "$(q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")" | grep -o -- '--mode [a-z]*')" "--mode deprovision"
+# A statement that still runs blocks DROP DATABASE: the role may log in again, its own Job ends its
+# sessions, then the database goes. The role has room for that login when its 20 connections are taken.
+EJOB='select(.kind == "Job" and .metadata.labels["app.kubernetes.io/component"] == "end-sessions")'
+expect "Job that ends the role's sessions, with the role's own credential" "$(q "${EJOB} | .spec.template.spec.containers[0].args | join(\" \")")" \
+  "--mode end-sessions --tenant umbrella --credential-secret data/tenant-umbrella-db --db-host shared-rw.data.svc.cluster.local. --db-name tenant_umbrella"
+jwave() { q "$1 | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]"; }
+expect "waves: role, end of the sessions, database, deprovision" \
+  "$(jwave "$(sel DatabaseRole tenant-umbrella)") $(jwave "$EJOB") $(jwave "$(sel Database tenant-umbrella)") $(jwave "$PJOB")" "2 3 4 5"
+expect "the role may log in, with room for the Job" "$(q "$(sel DatabaseRole tenant-umbrella) | (.spec.login|tostring) + \" \" + (.spec.connectionLimit|tostring)")" "true 25"
 expect "no SecretStore or tenant ExternalSecret" "$(q 'select(.kind == "SecretStore" or (.kind == "ExternalSecret" and .metadata.namespace == "tenant-umbrella")) | .metadata.name')" ""
 
 CASE="premium purge"
 render globex premium purge
+expect "no Job that ends sessions: the database goes with its cluster" "$(q "$EJOB")" ""
+expect "Cluster stays hibernated: a purge opens nothing again" "$(q "$(sel Cluster tenant-globex) | .metadata.annotations[\"cnpg.io/hibernation\"]")" "on"
 expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
 expect "Cluster still declared until the file goes" "$(q "$(sel Cluster tenant-globex) | .metadata.name")" "tenant-globex"
 expect "Job deprovisions" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode deprovision"
@@ -187,22 +201,28 @@ expect "role cannot log in" "$(q "$(sel DatabaseRole tenant-initech) | .spec.log
 expect "marks kept" "$(q "$(sel Database tenant-initech) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
 expect "no provisioning Job while suspended" "$(q 'select(.kind == "Job") | .metadata.name')" ""
 
+expect "connection limit of an ordinary role" "$(q "$(sel DatabaseRole tenant-initech) | .spec.connectionLimit")" "20"
+expect "no Job that ends sessions outside a purge" "$(q "$EJOB")" ""
+
 CASE="premium suspended"
 render globex premium suspended
 expect "Cluster hibernated" "$(q "$(sel Cluster tenant-globex) | .metadata.annotations[\"cnpg.io/hibernation\"]")" "on"
 
 # ------------------------------------------------------- refused tenant files
-refused() { # refused <description> <values file content> <expectedId>
+refused() { # refused <description> <values file content> <expectedId> [expectedCluster]
   CASE="refused"
   local f="${TMP}/refused.values"
   printf '%s' "$2" > "$f"
-  if helm template t "$HERE" -f "$f" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set "expectedId=$3" >/dev/null 2>&1; then
+  if helm template t "$HERE" -f "$f" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string "expectedId=$3,expectedCluster=${4:-in-cluster}" >/dev/null 2>&1; then
     expect "$1" "rendered" "refused"
   else
     expect "$1" "refused" "refused"
   fi
 }
 refused "id differs from the file name" "$(tenant_file acme standard active)" "globex"
+refused "cluster differs from the one the Application goes to" "$(tenant_file acme standard active)" "acme" "pool-b"
+refused "no environment" "$(tenant_file acme standard active | grep -v '^env:')" "acme"
+refused "unknown environment" "$(tenant_file acme standard active | sed 's/^env:.*/env: "production"/')" "acme"
 refused "invalid id" "$(tenant_file 'Acme' standard active)" "Acme"
 refused "double hyphen" "$(tenant_file 'a--b' standard active)" "a--b"
 refused "unknown tier" "$(tenant_file acme gold active)" "acme"
@@ -217,13 +237,16 @@ refused "a platform key that values.yaml does not have" "$(tenant_file acme prem
 CASE="platform override"
 expect "values files of the ApplicationSet" \
   "$(yq -r '.spec.template.spec.sources[0].helm.valueFiles | join(" ")' "${HERE}/../../gitops/applicationset.yaml")" \
-  '$values/tenants/{{ .path.filename }} values.yaml values-cluster.yaml'
+  '$tenants/tenants/{{ .id }}.yaml values.yaml values-cluster.yaml'
+expect "parameters of the ApplicationSet" \
+  "$(yq -r '.spec.template.spec.sources[0].helm.parameters[] | .name + "=" + .value' "${HERE}/../../gitops/applicationset.yaml" | tr '\n' ' ')" \
+  'expectedId={{ .id }} expectedCluster={{ .cluster }} '
 for tier in standard premium; do
   render acme "$tier" active
   clean="$(cat "$OUT")"
   for block in 'platform: {openbao: {address: "http://elsewhere.example:8200"}, provisioning: {image: "elsewhere.example/x:1", serviceAccount: other}, sharedDatabase: {host: elsewhere.example}, apiServer: {cidr: 0.0.0.0/0}}' 'platform: null'; do
     { tenant_file acme "$tier" active; echo "$block"; } > "${TMP}/override.values"
-    got="$(helm template tenant-acme "$HERE" -n tenant-acme -f "${TMP}/override.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set expectedId=acme)"
+    got="$(helm template tenant-acme "$HERE" -n tenant-acme -f "${TMP}/override.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string expectedId=acme,expectedCluster=in-cluster)"
     expect "${tier}, '${block:0:26}...' changes nothing" "$([ "$got" = "$clean" ] && echo same || echo changed)" "same"
   done
 done

@@ -109,22 +109,24 @@ public sealed record JobOptions(
 }
 
 /// <summary>
-/// The freeze Job of a tier change (copy phase, wave 4): only the source's credential, host
-/// and database. It needs no OpenBao login.
+/// The Jobs that touch only a database on the shared cluster, with the tenant's own credential and no
+/// OpenBao login: <c>freeze</c>, in the copy phase of a tier change, and <c>end-sessions</c>, before a
+/// purge drops the database.
 /// </summary>
-public sealed record FreezeOptions(string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName)
+public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName)
 {
     private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name"];
 
-    public static FreezeOptions Parse(IReadOnlyList<string> args)
+    public static DatabaseJobOptions Parse(IReadOnlyList<string> args)
     {
         var values = JobOptions.Read(args, Flags);
         string Get(string flag) => values.TryGetValue(flag, out var v) && v.Length > 0
             ? v
             : throw new ArgumentException($"missing {flag}");
-        if (Get("--mode") != "freeze")
+        var mode = Get("--mode");
+        if (mode is not ("freeze" or "end-sessions"))
         {
-            throw new ArgumentException("--mode must be freeze");
+            throw new ArgumentException("--mode must be freeze or end-sessions");
         }
         var id = Get("--tenant");
         if (!TenantIds.IsValid(id))
@@ -137,8 +139,8 @@ public sealed record FreezeOptions(string TenantId, string SecretNamespace, stri
             throw new ArgumentException($"database {db} is not tenant {id}'s");
         }
         var secret = JobOptions.SecretRef(Get("--credential-secret"), "--credential-secret");
-        return new FreezeOptions(id, secret[0], secret[1], Get("--db-host"), db);
+        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db);
     }
 
-    public override string ToString() => $"freeze tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";
+    public override string ToString() => $"{Mode} tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";
 }

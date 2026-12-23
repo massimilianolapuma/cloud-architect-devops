@@ -15,7 +15,8 @@ metadata:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
     {{- include "tenant.protected" (dict "root" . "wave" (ternary 5 1 (eq $copy "true"))) | nindent 4 }}
-    {{- if eq .Values.lifecycle "suspended" }}
+    {{- if ne .Values.lifecycle "active" }}
+    # Also at purge, which follows a suspension: nothing starts again before the cluster goes.
     cnpg.io/hibernation: "on"
     {{- end }}
 spec:

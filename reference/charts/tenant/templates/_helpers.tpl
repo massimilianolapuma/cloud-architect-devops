@@ -1,7 +1,10 @@
-{{/* Refuses a tenant file whose id is not the id of its file name. */}}
+{{/* Refuses a tenant file that is not the one the generator read: its id names the Application, its cluster is the destination. */}}
 {{- define "tenant.check" -}}
 {{- if ne .Values.id .Values.expectedId -}}
-{{- fail (printf "tenant file id %q does not match its file name (%q)" .Values.id .Values.expectedId) -}}
+{{- fail (printf "tenant file id %q is not the id of this Application (%q)" .Values.id .Values.expectedId) -}}
+{{- end -}}
+{{- if ne .Values.cluster .Values.expectedCluster -}}
+{{- fail (printf "tenant file cluster %q is not the destination of this Application (%q)" .Values.cluster .Values.expectedCluster) -}}
 {{- end -}}
 {{- if and .Values.move (ne .Values.tier "premium") -}}
 {{- fail (printf "move %q needs tier premium: only the move from standard to premium is built" .Values.move) -}}
@@ -80,4 +83,49 @@ named after it, so each new state gets a new Job and the Job of the old state is
 tenant.cad/generation: {{ .Values.generation | quote }}
 tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
 tenant.cad/move: {{ .Values.move | default "none" | quote }}
+{{- end -}}
+
+{{/*
+Pod template of a Job that touches only the tenant's database on the shared cluster, with the
+tenant role's own credential: `freeze` (tier change) and `end-sessions` (purge).
+*/}}
+{{- define "tenant.databaseJob" -}}
+{{- $v := .root.Values -}}
+{{- $prov := $v.platform.provisioning -}}
+template:
+  metadata:
+    labels:
+      {{- include "tenant.labels" .root | nindent 6 }}
+      app.kubernetes.io/name: tenant-provisioner
+  spec:
+    serviceAccountName: {{ $prov.serviceAccount }}
+    restartPolicy: Never
+    securityContext:
+      runAsNonRoot: true
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: {{ .mode }}
+        image: {{ $prov.image }}
+        imagePullPolicy: Never
+        args:
+          - --mode
+          - {{ .mode }}
+          - --tenant
+          - {{ $v.id | quote }}
+          - --credential-secret
+          - {{ $v.platform.sharedDatabase.namespace }}/tenant-{{ $v.id }}-db
+          - --db-host
+          - {{ $v.platform.sharedDatabase.host }}
+          - --db-name
+          - {{ include "tenant.db" .root }}
+        resources:
+          {{- toYaml $prov.resources | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+          - {name: tmp, mountPath: /tmp}
+    volumes:
+      - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
 {{- end -}}

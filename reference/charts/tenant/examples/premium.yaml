@@ -1,6 +1,7 @@
 id: "globex"
+env: "prod"
 generation: 1
 tier: "premium"
 class: "customer"
-cluster: "cad"
+cluster: "in-cluster"
 lifecycle: "active"

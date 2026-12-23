@@ -245,6 +245,54 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     }
 
     /// <summary>
+    /// Ends every other session of the tenant's role, before a purge drops its database: a statement
+    /// that is still running blocks DROP DATABASE, and it can outlive its Pod (measured in
+    /// reference/gitops-promotion, G4). PostgreSQL lets a role end its own sessions, so this needs no
+    /// right beyond the tenant's credential: not pg_signal_backend, which reaches every tenant of the
+    /// server. A database that is already gone (3D000) has nothing to end. Idempotent.
+    /// </summary>
+    public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
+    {
+        const string EndSql = """
+            SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()
+            """;
+        var report = new Report();
+        var end = DateTime.UtcNow + wait;
+        long ended = 0;
+        while (true)
+        {
+            try
+            {
+                await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
+                // pg_terminate_backend only asks: repeat until none is left.
+                long left;
+                while ((left = await ScalarAsync<long>(c, EndSql, ct)) > 0 && DateTime.UtcNow < end)
+                {
+                    ended = Math.Max(ended, left);
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+                }
+                Check(left == 0, $"role {credential.Username} still has {left} session(s) on {connect.Host}");
+                if (ended > 0)
+                {
+                    report.Changes.Add($"role {credential.Username}: ended {ended} session(s)");
+                }
+                report.Verified.Add($"role {credential.Username} has no other session");
+                return report;
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            {
+                report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
+                return report;
+            }
+            // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously.
+            catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
+        }
+    }
+
+    /// <summary>
     /// The copy is complete (design D10, before the cutover): the source is frozen, and the
     /// two databases have the same tables (outside the system schemas) with the same number
     /// of rows each. Table names come from the catalog, quoted by the server.

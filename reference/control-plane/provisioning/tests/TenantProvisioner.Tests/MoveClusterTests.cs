@@ -39,6 +39,43 @@ public class MoveClusterTests(ClusterEnvironment env) : IClassFixture<ClusterEnv
         }
     }
 
+    /// <summary>
+    /// Before a purge (ADR 0012): a statement that runs on after its Pod has ended blocks DROP DATABASE.
+    /// The tenant's own role ends it, with no right of an administrator.
+    /// </summary>
+    [Fact]
+    public async Task EndSessions_EndsARunningStatementOfTheRole_AndNothingOfAnotherTenant_ThenHasNothingToDo()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var ct = cts.Token;
+        var (id, other) = (ClusterEnvironment.NewTenantId(), ClusterEnvironment.NewTenantId());
+        var credential = await env.CreateTenantDatabaseAsync(id, ct);
+        var neighbour = await env.CreateTenantDatabaseAsync(other, ct);
+        try
+        {
+            await using var busy = await Provisioner.OpenAsync(env.Connect, credential.Username, credential.Password, id.DbOf(), ct);
+            await using var untouched = await Provisioner.OpenAsync(env.Connect, neighbour.Username, neighbour.Password, other.DbOf(), ct);
+            var statement = new NpgsqlCommand("SELECT pg_sleep(600)", busy) { CommandTimeout = 0 }.ExecuteScalarAsync(ct);
+
+            var first = await Provisioner.EndSessionsAsync(env.Connect, credential, id.DbOf(), TimeSpan.FromSeconds(30), ct);
+            var second = await Provisioner.EndSessionsAsync(env.Connect, credential, id.DbOf(), TimeSpan.FromSeconds(30), ct);
+
+            Assert.Contains(first.Changes, c => c.Contains("1 session", StringComparison.Ordinal));
+            var ended = await Assert.ThrowsAnyAsync<NpgsqlException>(() => statement);
+            Assert.True(ended is not PostgresException p || p.SqlState == PostgresErrorCodes.AdminShutdown, ended.Message);
+            Assert.Empty(second.Changes);
+            Assert.Equal(1, await new NpgsqlCommand("SELECT 1", untouched).ExecuteScalarAsync(ct));
+            // As when the Job runs again after the drop: SQLSTATE 3D000, nothing to end.
+            var absent = await Provisioner.EndSessionsAsync(env.Connect, credential, "tenant_absent", TimeSpan.FromSeconds(5), ct);
+            Assert.Contains(absent.Verified, v => v.Contains("3D000", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await env.CleanUpAsync(id, credential, ct);
+            await env.CleanUpAsync(other, neighbour, ct);
+        }
+    }
+
     [Fact]
     public async Task VerifyCopy_SameTablesAndRows_Passes_ARowMissing_Fails_SourceNotFrozen_Fails()
     {

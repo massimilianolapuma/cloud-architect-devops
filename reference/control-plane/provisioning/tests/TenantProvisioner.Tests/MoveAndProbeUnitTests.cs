@@ -49,9 +49,9 @@ public class MoveAndProbeUnitTests
     }
 
     [Fact]
-    public void FreezeOptions_NeedOnlyTheSource()
+    public void DatabaseJobOptions_NeedOnlyTheSource()
     {
-        var o = FreezeOptions.Parse(["--mode", "freeze", "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
+        var o = DatabaseJobOptions.Parse(["--mode", "freeze", "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
             "--db-host", "shared-rw.data.svc.cluster.local.", "--db-name", "tenant_acme"]);
 
         Assert.Equal(("data", "tenant-acme-db", "tenant_acme"), (o.SecretNamespace, o.SecretName, o.DbName));
@@ -59,11 +59,28 @@ public class MoveAndProbeUnitTests
     }
 
     [Fact]
-    public void FreezeOptions_DatabaseOfAnotherTenant_Fails()
+    public void DatabaseJobOptions_DatabaseOfAnotherTenant_Fails()
     {
-        Assert.Throws<ArgumentException>(() => FreezeOptions.Parse(["--mode", "freeze", "--tenant", "acme",
+        Assert.Throws<ArgumentException>(() => DatabaseJobOptions.Parse(["--mode", "freeze", "--tenant", "acme",
             "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_globex"]));
     }
+
+    [Theory]
+    [InlineData("freeze")]
+    [InlineData("end-sessions")]
+    public void DatabaseJobOptions_KnowTheirMode(string mode)
+    {
+        var o = DatabaseJobOptions.Parse(["--mode", mode, "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
+            "--db-host", "h.", "--db-name", "tenant_acme"]);
+
+        Assert.Equal(mode, o.Mode);
+        Assert.StartsWith(mode, o.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DatabaseJobOptions_AnotherMode_Fails() =>
+        Assert.Throws<ArgumentException>(() => DatabaseJobOptions.Parse(["--mode", "provision", "--tenant", "acme",
+            "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_acme"]));
 
     [Fact]
     public void Probe_Credential_ReadsTheFilesOfTheMountedSecret()
