@@ -10,6 +10,7 @@
     "tier": { "enum": ["standard", "premium"] },
     "class": { "type": "string" },
     "ring": { "type": "string" },
+    "move": { "type": "string" },
     "cluster": { "type": "string" },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
     "expectedId": { "type": "string" },

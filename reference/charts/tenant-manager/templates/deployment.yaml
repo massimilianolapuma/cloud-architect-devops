@@ -85,6 +85,17 @@ spec:
             - name: ConnectionStrings__Registry
               value: "Host=$(REGISTRY_HOST);Username=$(REGISTRY_USER);Password=$(REGISTRY_PASSWORD);Database=$(REGISTRY_DB);Timeout=10"
             - {name: Registry__ApplySchema, value: "true"}
+            {{- with .Values.registry.migration }}
+            {{- if .env }}
+            - {name: Registry__Migration__Env, value: {{ .env | quote }}}
+            {{- end }}
+            {{- if .standardCluster }}
+            - {name: Registry__Migration__StandardCluster, value: {{ .standardCluster | quote }}}
+            {{- end }}
+            {{- if .premiumCluster }}
+            - {name: Registry__Migration__PremiumCluster, value: {{ .premiumCluster | quote }}}
+            {{- end }}
+            {{- end }}
             - name: Auth__SigningKey
               valueFrom: {secretKeyRef: {name: {{ .Values.auth.secret }}, key: signing-key}}
             - {name: Auth__Issuer, value: {{ .Values.auth.issuer | quote }}}
@@ -102,6 +113,11 @@ spec:
             - {name: Placement__PremiumCluster, value: {{ .Values.placement.premiumCluster | quote }}}
             - {name: Observer__Enabled, value: {{ .Values.observer.enabled | quote }}}
             - {name: Observer__ArgoNamespace, value: {{ .Values.argocd.namespace | quote }}}
+            - {name: Observer__Project, value: {{ .Values.argocd.project | quote }}}
+            {{- if .Values.observer.placeholderChart }}
+            - {name: Observer__PlaceholderChart, value: {{ .Values.observer.placeholderChart | quote }}}
+            {{- end }}
+            - {name: Observer__PlaceholderAfterMinutes, value: {{ .Values.observer.placeholderAfterMinutes | quote }}}
             - {name: Observer__ProvisioningNamespace, value: {{ .Values.observer.provisioningNamespace | quote }}}
             - {name: Observer__FailedAfterMinutes, value: {{ .Values.observer.failedAfterMinutes | quote }}}
             - {name: Observer__PollSeconds, value: {{ .Values.observer.pollSeconds | quote }}}

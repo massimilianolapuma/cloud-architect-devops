@@ -31,10 +31,18 @@ expect "grace period 0 in the proof" "$(env Offboarding__GraceDays)" "0"
 expect "GitOps remote from a Secret" "$(env GitOps__Remote)" "tenant-manager-git/remote"
 expect "GitOps signing key fingerprint from a Secret" "$(env GitOps__SigningKey)" "tenant-manager-gpg/fingerprint"
 expect "GnuPG home on an emptyDir" "$(env GitOps__GnupgHome)" "/gnupg"
-expect "standard placement" "$(env Placement__StandardCluster)" "cad"
+expect "placement: the name of the cluster in Argo CD" "$(env Placement__StandardCluster) $(env Placement__PremiumCluster)" "in-cluster in-cluster"
 expect "private key imported by an init container" "$(q "${dep} | .spec.template.spec.initContainers[0].name")" "import-signing-key"
 expect "Role in the Argo CD namespace" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-applications") | .metadata.namespace')" "argocd"
-expect "Role reads Applications only" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-applications") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(","))')" "argoproj.io applications get,list,watch"
+rules() { q "select(.kind == \"Role\" and .metadata.name == \"$1\") | .rules[] | (.apiGroups | join(\",\")) + \" \" + (.resources | join(\",\")) + \" \" + ((.resourceNames // []) | join(\",\")) + \" \" + (.verbs | join(\",\"))" | tr -s ' ' | tr '\n' ';'; }
+expect "Role reads Applications and the one project whose sync windows matter" "$(rules tenant-manager-read-applications)" "argoproj.io applications get,list,watch;argoproj.io appprojects tenants get;"
+expect "Role that starts a sync: patch on Applications, nothing else" "$(rules tenant-manager-start-sync)" "argoproj.io applications patch;"
+expect "RoleBinding of the sync to the service account" "$(q 'select(.kind == "RoleBinding" and .metadata.name == "tenant-manager-start-sync") | .subjects[0].namespace + "/" + .subjects[0].name + " " + .roleRef.name')" "control-plane/tenant-manager tenant-manager-start-sync"
+# The policy that narrows it (what each expression admits and refuses: B12 of the bootstrap, on the cluster).
+vap='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "tenant-manager-start-sync")'
+expect "admission policy: fails closed, on updates of Applications by the service" "$(q "${vap} | .spec.failurePolicy + \" \" + (.spec.matchConstraints.resourceRules[0].operations | join(\",\")) + \" \" + .spec.matchConditions[0].expression")" \
+  "Fail UPDATE request.userInfo.username == 'system:serviceaccount:control-plane:tenant-manager'"
+expect "admission policy: bound, and denies" "$(q 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + " " + (.spec.validationActions | join(","))')" "tenant-manager-start-sync Deny"
 expect "RoleBinding to the service account" "$(q 'select(.kind == "RoleBinding" and .metadata.name == "tenant-manager-read-applications") | .subjects[0].namespace + "/" + .subjects[0].name')" "control-plane/tenant-manager"
 expect "observer enabled" "$(env Observer__Enabled)" "true"
 expect "failed deadline 30 minutes (D7, CP-D18)" "$(env Observer__FailedAfterMinutes)" "30"
@@ -43,7 +51,14 @@ expect "reconciler confirmations" "$(env Reconciler__Confirmations)" "2"
 expect "Role in provisioning lists Jobs only" "$(q 'select(.kind == "Role" and .metadata.name == "tenant-manager-read-jobs") | .metadata.namespace + " " + (.rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(",")))')" "provisioning batch jobs list"
 expect "ClusterRole reads namespaces and lists volumes" "$(q 'select(.kind == "ClusterRole" and .metadata.name == "tenant-manager-observe") | [.rules[] | (.resources | join(",")) + ":" + (.verbs | join(","))] | join(" ")')" "namespaces:get persistentvolumes:list"
 expect "ClusterRoleBinding to the service account" "$(q 'select(.kind == "ClusterRoleBinding" and .metadata.name == "tenant-manager-observe") | .subjects[0].namespace + "/" + .subjects[0].name')" "control-plane/tenant-manager"
-expect "no write verb anywhere" "$(q 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[].verbs[]' | grep -vE '^(get|list|watch)$' || true)" ""
+expect "one write verb in all" "$(q 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[].verbs[]' | grep -vE '^(get|list|watch)$' || true)" "patch"
+expect "project whose windows are read" "$(env Observer__Project)" "tenants"
+expect "no placeholder is known unless it is given" "$(env Observer__PlaceholderChart)" ""
+expect "a ready tenant without a product is reported after 30 minutes" "$(env Observer__PlaceholderAfterMinutes)" "30"
+expect "no value for the rows of an old registry unless it is given" "$(q "${dep} | .spec.template.spec.containers[0].env[].name" | grep -c Registry__Migration || true)" "0"
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set observer.placeholderChart=sha256:aa \
+  --set registry.migration.env=prod,registry.migration.standardCluster=pool-a,registry.migration.premiumCluster='premium-\{id\}' > "$OUT"
+expect "placeholder and migration values reach the service" "$(env Observer__PlaceholderChart) $(env Registry__Migration__Env) $(env Registry__Migration__StandardCluster) $(env Registry__Migration__PremiumCluster)" "sha256:aa prod pool-a premium-{id}"
 expect "no Secret rendered by the chart" "$(q 'select(.kind == "Secret") | .metadata.name')" ""
 
 if [ "$fails" -ne 0 ]; then

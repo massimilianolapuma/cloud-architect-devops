@@ -8,7 +8,9 @@ RUN apk add --no-cache git git-daemon lighttpd lighttpd-mod_auth \
 COPY lighttpd.conf /etc/lighttpd/lighttpd.conf
 COPY entrypoint.sh /usr/local/bin/git-server
 COPY tenants-pre-receive /usr/local/share/git-hooks/tenants/pre-receive
-RUN chmod 0755 /usr/local/bin/git-server /usr/local/share/git-hooks/tenants/pre-receive
+# Added to the build context by ../up.sh, from reference/gitops-promotion/git-server.
+COPY releases-pre-receive /usr/local/share/git-hooks/releases/pre-receive
+RUN chmod 0755 /usr/local/bin/git-server /usr/local/share/git-hooks/*/pre-receive
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/git-server"]

@@ -8,7 +8,7 @@ import { chartFile } from './oci.mjs';
 
 // No namespace, quota, network policy, database object or volume claim: they belong to the platform,
 // and pruning would delete a claim with its data. A StatefulSet is out because it can make claims.
-const KINDS = new Set(['ConfigMap', 'CronJob', 'Deployment', 'HorizontalPodAutoscaler', 'Job', 'PodDisruptionBudget', 'Service', 'ServiceAccount']);
+export const KINDS = new Set(['ConfigMap', 'CronJob', 'Deployment', 'HorizontalPodAutoscaler', 'Job', 'PodDisruptionBudget', 'Service', 'ServiceAccount']);
 const OFF_WHEN_SUSPENDED = new Set(['CronJob', 'HorizontalPodAutoscaler', 'Job']);
 
 // Renders as Argo CD does: tenant file, release file, then the chart's own values, then the parameters.

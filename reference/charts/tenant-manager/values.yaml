@@ -6,6 +6,13 @@ image: localhost/cad/tenant-manager:0.1.0
 registry:
   host: registry-rw.control-plane.svc.cluster.local.
   appSecret: registry-app
+  # For a registry made before the environment and the cluster were stored (ADR 0012): the values
+  # that its rows get, once. Without them the service does not start on such a registry, and says so.
+  # The cluster is the one that the tenants' files name today.
+  migration:
+    env: ""
+    standardCluster: ""
+    premiumCluster: ""
 
 auth:
   # Secret with key signing-key: base64 of 32 random bytes, generated per run.
@@ -24,20 +31,28 @@ gitops:
   branch: main
   pollSeconds: 5
 
+# The cluster of a new tenant, by its name in Argo CD. The tenant keeps it: changing this moves nobody.
 placement:
-  standardCluster: cad
+  standardCluster: in-cluster
   premiumCluster: "premium-{id}"
 
 argocd:
   namespace: argocd
+  # The AppProject of the tenants' Applications: its sync windows are read.
+  project: tenants
 
-# The observer (design D7, D9, D10): reads Applications, the provisioning Jobs, namespaces
-# and PersistentVolumes, and moves tenants to ready, failed or deleted.
+# The observer (design D7, D9, D10; ADR 0012): reads Applications, the project's sync windows, the
+# provisioning Jobs, namespaces and PersistentVolumes, and moves tenants to ready, failed or deleted. It
+# starts a sync for a suspension or a purge in a closed window, and for nothing else.
 observer:
   enabled: true
   provisioningNamespace: provisioning
   # The failed deadline: 30 minutes (CP-D18); for a premium tenant a setting of the proof (Q22).
   failedAfterMinutes: 30
+  # Digest of the placeholder chart, as in the ApplicationSets (reference/gitops/applicationsets.sh);
+  # the bootstrap sets it. A tenant on it has no product.
+  placeholderChart: ""
+  placeholderAfterMinutes: 30
   pollSeconds: 10
 
 # The reconciler (design D3): registry against repository, repairs by adding only. The

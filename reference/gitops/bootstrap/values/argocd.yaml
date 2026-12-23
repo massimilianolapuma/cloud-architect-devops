@@ -43,6 +43,61 @@ configs:
         hs.message = obj.status.message
       end
       return hs
+    # CloudNativePG Cluster: Argo CD's own check (v3.6.7) with one change. It calls a hibernated
+    # cluster Suspended, and a sync waits in the cluster's wave until it is Healthy: the sync that
+    # suspends a premium tenant would run for ever, and no later one, the purge included, could start
+    # (gitops-engine, sync_context.go: a running task ends as Healthy or Degraded only). Here a cluster
+    # that was asked to hibernate is Healthy once it does, and Progressing until then.
+    resource.customizations.health.postgresql.cnpg.io_Cluster: |
+      local hs = { status = "Progressing", message = "Waiting for CloudNativePG" }
+      local annotations = (obj.metadata or {}).annotations or {}
+      if annotations["cnpg.io/reconciliationLoop"] == "disabled" then
+        return { status = "Suspended", message = "Cluster reconciliation is suspended" }
+      end
+      if obj.status == nil then
+        return hs
+      end
+      local hibernated = nil
+      for _, condition in pairs(obj.status.conditions or {}) do
+        if condition.type == "cnpg.io/hibernation" then
+          hibernated = condition
+        end
+      end
+      local asked = annotations["cnpg.io/hibernation"] == "on"
+      if asked or hibernated ~= nil then
+        if asked and hibernated ~= nil and hibernated.status == "True" then
+          return { status = "Healthy", message = "Hibernated, as asked" }
+        end
+        hs.message = hibernated ~= nil and hibernated.message or "Waiting for the hibernation"
+        return hs
+      end
+      local states = {
+        ["Cluster in healthy state"] = "Healthy",
+        ["Setting up primary"] = "Progressing",
+        ["Creating a new replica"] = "Progressing",
+        ["Upgrading cluster"] = "Progressing",
+        ["Waiting for the instances to become active"] = "Progressing",
+        ["Promoting to primary cluster"] = "Progressing",
+        ["Switchover in progress"] = "Degraded",
+        ["Failing over"] = "Degraded",
+        ["Upgrading Postgres major version"] = "Degraded",
+        ["Cluster upgrade delayed"] = "Degraded",
+        ["Waiting for user action"] = "Degraded",
+        ["Primary instance is being restarted in-place"] = "Degraded",
+        ["Primary instance is being restarted without a switchover"] = "Degraded",
+        ["Cluster cannot execute instance online upgrade due to missing architecture binary"] = "Degraded",
+        ["Online upgrade in progress"] = "Degraded",
+        ["Applying configuration"] = "Degraded",
+        ["Unable to create required cluster objects"] = "Suspended",
+        ["Cluster cannot proceed to reconciliation due to an unknown plugin being required"] = "Suspended",
+        ["Cluster has incomplete or invalid image catalog"] = "Suspended",
+        ["Cluster is unrecoverable and needs manual intervention"] = "Suspended",
+      }
+      if obj.status.conditions ~= nil then
+        hs.status = states[obj.status.phase] or "Unknown"
+      end
+      hs.message = obj.status.phaseReason or obj.status.phase or hs.message
+      return hs
 controller:
   replicas: 1
   resources:

@@ -7,7 +7,8 @@
 #   3. the behaviour assertions of each chart (tests.sh);
 #   4. the sum of the memory requests of each render, and a failure if any
 #      container lacks a CPU or memory request or limit;
-#   5. kubeconform on the ApplicationSet and the bootstrap manifests.
+#   5. the assertions on the ApplicationSets and the AppProject (reference/gitops/tests.sh), and
+#      kubeconform on them and on the bootstrap manifests.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,9 +58,9 @@ for chart in tenant tenant-manager; do
     echo "==> ${name}"
     args=()
     if [ "$chart" = "tenant" ]; then
-      # The tenant file first and the platform's values after it, and the id that the
-      # ApplicationSet takes from the file name, as in reference/gitops/applicationset.yaml.
-      args+=(-f "$example" -f "${dir}/values.yaml" -f "${dir}/testdata/cluster.yaml" --set "expectedId=$(yq -r '.id' "$example")")
+      # The tenant file first and the platform's values after it, and the id and the cluster that
+      # the generator read, as in reference/gitops/applicationset.yaml.
+      args+=(-f "$example" -f "${dir}/values.yaml" -f "${dir}/testdata/cluster.yaml" --set-string "expectedId=$(yq -r '.id' "$example"),expectedCluster=$(yq -r '.cluster' "$example")")
     else
       args+=(-f "$example")
     fi
@@ -75,8 +76,11 @@ for chart in tenant tenant-manager; do
   bash "${dir}/tests.sh" "$TMP"
 done
 
-echo "==> ApplicationSet and bootstrap manifests"
-validate "${ROOT}/reference/gitops/applicationset.yaml" "${ROOT}"/reference/gitops/bootstrap/manifests/*.yaml
+echo "==> ApplicationSets and AppProject: assertions"
+bash "${ROOT}/reference/gitops/tests.sh" "$TMP"
+
+echo "==> ApplicationSets and bootstrap manifests"
+validate "${TMP}/applicationsets.yaml" "${ROOT}"/reference/gitops/bootstrap/manifests/*.yaml
 
 echo "==> pinned images agree with versions.sh"
 same() { # same <what> <actual> <expected>
@@ -89,6 +93,7 @@ for img in $(yq -r 'select(.kind == "Cluster") | .spec.imageName' "${ROOT}/refer
 done
 same "provisioner (tenant chart)" "$(yq -r '.platform.provisioning.image' "${HERE}/tenant/values.yaml")" "$PROVISIONER_IMAGE"
 same "tenant-manager (chart)" "$(yq -r '.image' "${HERE}/tenant-manager/values.yaml")" "$TENANT_MANAGER_IMAGE"
+same "registry" "$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "${ROOT}/reference/gitops/bootstrap/manifests/registry.yaml" | grep -v '^---$')" "$REGISTRY_IMAGE"
 same "git server" "$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "${ROOT}/reference/gitops/bootstrap/manifests/git-server.yaml" | grep -v '^---$')" "$GIT_SERVER_IMAGE"
 
 echo

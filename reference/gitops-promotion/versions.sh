@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # used by the scripts that source this file
 # Argo CD and the Git server image are the bootstrap's (reference/gitops/bootstrap/versions.sh).
-GP_REGISTRY_IMAGE="docker.io/library/registry:3.0.0"
+GP_REGISTRY_IMAGE="$REGISTRY_IMAGE" # the pin of the bootstrap
 # busybox, linux/arm64: the manifest that reference/tenant-releases uses.
 GP_BUSYBOX_IMAGE="docker.io/library/busybox:1.38.0@sha256:365a051f12e05767b598e643676f14a450fb678a75ccf2beb0052c95d5c73b83"
 # The product's image: PostgreSQL's client tools, ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie,

@@ -2,8 +2,9 @@
 # git-http-backend, built with `minikube -p cad image build` from ../git-server/.
 # Reads are anonymous (Argo CD); pushes need HTTP basic authentication against the Secret
 # git-server-users, created by up.sh with a password generated for each run. Repositories
-# platform.git (the tenant chart) and tenants.git (written by tenant-manager only) live
-# on a volume of the default StorageClass.
+# platform.git (the tenant chart), tenants.git (written by tenant-manager only), releases.git and
+# releases-prod.git (written by the release writer only, ADR 0012) live on a volume of the default
+# StorageClass.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -43,7 +44,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: git
-          image: localhost/cad/git-server:0.2.0
+          image: localhost/cad/git-server:0.3.0
           imagePullPolicy: Never
           ports:
             - {name: http, containerPort: 8080}
@@ -81,7 +82,8 @@ spec:
   ports:
     - {name: http, port: 8080, targetPort: http}
 ---
-# Only Argo CD (reads) and tenant-manager (writes) reach the Git server.
+# Only Argo CD (reads) and tenant-manager (writes) reach the Git server. The release writer runs outside
+# the cluster: in the proof through port-forward.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

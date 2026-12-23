@@ -48,14 +48,14 @@ cleanup() {
 # pf_start <namespace> <resource> <remote port>: kubectl port-forward on a free local
 # port; sets PF_PORT. The forward is killed by cleanup.
 pf_start() {
-  local ns="$1" res="$2" remote="$3" log i
+  local ns="$1" res="$2" remote="$3" log
   log="$(mktemp "${WORK}/pf.XXXXXX")"
   # kubectl itself, not the kc function: $! must be the PID of kubectl, or cleanup kills
   # only a subshell and the forward outlives the script (seen on 2026-12-07).
   kubectl --context "$CTX" -n "$ns" port-forward "$res" ":${remote}" >"$log" 2>&1 &
   PF_PIDS+=("$!")
   disown "$!" 2>/dev/null || true
-  for i in $(seq 1 60); do
+  for _ in $(seq 1 60); do
     PF_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log" | head -n1)"
     if [ -n "$PF_PORT" ]; then return 0; fi
     sleep 0.5

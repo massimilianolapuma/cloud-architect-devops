@@ -1,14 +1,23 @@
-# One Argo CD Application per tenant file tenants/<id>.yaml (ADR 0006; design D5, D11; PC8).
-# - The generator polls every 30 s (requeueAfterSeconds), a setting of the proof.
-# - `project` is fixed, never templated: signature verification is not supported with a
-#   templated project, and the AppProject `tenants` verifies the tenants repository in
-#   mode strict (reference/gitops/bootstrap/manifests/appproject.yaml).
-# - From the generator the template takes the id only, from the file name. The chart reads
-#   every other field from the tenant file itself, as a values file of the tenants
-#   repository at the revision Argo CD verified ($values), and refuses a file whose id is
-#   not its file name (expectedId).
-# - Repository URLs are fixed here; values-cluster.yaml (per-cluster platform values) is
-#   written into the platform repository by the bootstrap.
+# One Argo CD Application per tenant, with a product chart of its own (ADR 0006, ADR 0012). A template:
+# applicationsets.sh prints it twice, once per release repository, and replaces __NAME__, __ENVS__,
+# __RELEASES__ and __PLACEHOLDER__. A hub that serves production only, or everything else only, needs
+# one of the two and no selector; the one Argo CD of the proof stands for both. The model, and what was
+# measured on it: reference/gitops-promotion.
+#
+# - Merge: the tenant files are the base, the release files are joined on the flat keys env, id and
+#   generation. A tenant without a release file stays; a release file without its tenant is dropped.
+# - `project` is fixed, never templated: signature verification is not supported with a templated
+#   project, and the AppProject `tenants` verifies each repository of files in mode strict
+#   (bootstrap/manifests/appproject.yaml).
+# - Five values come from the generator: env, id, generation, cluster and the chart digest of the
+#   release file, or that of the placeholder where there is none. `path` is not used: the second
+#   generator overrides it. Every other value comes from the files at the revision that Argo CD
+#   verified, and each chart refuses a file that differs from what the generator read.
+# - Both generators poll every 30 s (requeueAfterSeconds), a setting of the proof.
+# - The destination is the cluster that the tenant file names, as registered in Argo CD; the project
+#   allows only the hub's clusters.
+# - `retry.refresh`: a sync that is being retried takes the newest commit. Without it a suspension
+#   committed during the retries of a failed sync waited 1089 s, with it 100 s (2026-12-23).
 # - spec.bootstrap and spec.externalClusters of a premium tenant's CloudNativePG Cluster
 #   matter only when the cluster is created: during a tier change they are an import from
 #   the source, afterwards the chart renders a plain initdb and no external cluster. Argo
@@ -18,28 +27,40 @@
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
-  name: tenants
+  name: __NAME__
   namespace: argocd
 spec:
   goTemplate: true
   goTemplateOptions: ["missingkey=error"]
   generators:
-    - git:
-        repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
-        revision: main
-        requeueAfterSeconds: 30
-        files:
-          - path: "tenants/*.yaml"
+    - merge:
+        mergeKeys: [env, id, generation]
+        generators:
+          - git:
+              repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+              revision: main
+              requeueAfterSeconds: 30
+              files: [{path: "tenants/*.yaml"}]
+          - git:
+              repoURL: http://git.gitops.svc.cluster.local.:8080/git/__RELEASES__.git
+              revision: main
+              requeueAfterSeconds: 30
+              # The second folder is the target (aks, gke, rke2): `local` in the proof.
+              files: [{path: "*/releases/local/*.yaml"}]
+      selector:
+        matchExpressions: [{key: env, operator: In, values: [__ENVS__]}]
   template:
     metadata:
-      name: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+      name: 'tenant-{{ .id }}'
       labels:
-        tenant.cad/id: '{{ trimSuffix ".yaml" .path.filename }}'
+        tenant.cad/id: '{{ .id }}'
       finalizers:
         - resources-finalizer.argocd.argoproj.io
     spec:
       project: tenants
+      # tenant-manager finds the tenants repository by its `ref` and the product by its release name.
       sources:
+        # 1. The platform's tenant chart.
         - repoURL: http://git.gitops.svc.cluster.local.:8080/git/platform.git
           targetRevision: main
           path: charts/tenant
@@ -48,30 +69,51 @@ spec:
             valueFiles:
               # The last file wins. The tenant file comes first, so that the platform's own
               # values, named again after it, replace whatever it says under `platform`.
-              - '$values/tenants/{{ .path.filename }}'
+              - '$tenants/tenants/{{ .id }}.yaml'
               - values.yaml
               - values-cluster.yaml
             parameters:
-              - name: expectedId
-                value: '{{ trimSuffix ".yaml" .path.filename }}'
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedCluster, value: '{{ .cluster }}', forceString: true}
+        # 2. The product, by digest. The same order of values. The release file may be missing: only
+        #    the placeholder, which renders nothing, accepts that.
+        - repoURL: oci://registry.gitops.svc.cluster.local.:5000/charts/product
+          targetRevision: '{{ dig "release" "chart" "__PLACEHOLDER__" . }}'
+          path: .
+          helm:
+            releaseName: product
+            ignoreMissingValueFiles: true
+            valueFiles:
+              - '$tenants/tenants/{{ .id }}.yaml'
+              - '$releases/{{ .env }}/releases/local/{{ .id }}.yaml'
+              - values.yaml
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedEnv, value: '{{ .env }}', forceString: true}
+              - {name: expectedGeneration, value: '{{ .generation }}', forceString: true}
+              - {name: expectedChart, value: '{{ dig "release" "chart" "__PLACEHOLDER__" . }}', forceString: true}
+        # 3 and 4. The files. The path makes Argo CD generate these sources too, and so verify their
+        #    revision against the AppProject's sourceIntegrity policy (strict); the include pattern
+        #    matches no file, so they render nothing. A ref-only source is checked out for its values
+        #    files without any verification: an unsigned commit that set a tenant's lifecycle to purge
+        #    was applied (2026-12-07, assertion A9; repo-server v3.6.4, runManifestGen checks out
+        #    referenced sources without sourceintegrity.VerifyGit). A file .argocd-source.yaml in the
+        #    repository would change the include pattern and make the source render objects: the Git
+        #    server refuses every other file on main (bootstrap/git-server/tenants-pre-receive,
+        #    ../gitops-promotion/git-server/releases-pre-receive).
         - repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
           targetRevision: main
-          ref: values
-          # The path makes Argo CD generate this source too, and so verify its revision
-          # against the AppProject's sourceIntegrity policy (strict); the include pattern
-          # matches no file, so it renders nothing. A ref-only source is checked out for its
-          # values files without any verification: an unsigned commit that set a tenant's
-          # lifecycle to purge was applied (2026-12-07, assertion A9; repo-server v3.6.4,
-          # runManifestGen checks out referenced sources without sourceintegrity.VerifyGit).
-          # A file .argocd-source.yaml in the repository would change the include pattern and
-          # make this source render objects: the Git server refuses every file of main that is
-          # not tenants/<id>.yaml (bootstrap/git-server/tenants-pre-receive).
+          ref: tenants
           path: .
-          directory:
-            include: verify-only.none
+          directory: {include: verify-only.none}
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/__RELEASES__.git
+          targetRevision: main
+          ref: releases
+          path: .
+          directory: {include: verify-only.none}
       destination:
-        server: https://kubernetes.default.svc
-        namespace: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+        name: '{{ .cluster }}'
+        namespace: 'tenant-{{ .id }}'
       ignoreDifferences:
         - group: postgresql.cnpg.io
           kind: Cluster
@@ -86,6 +128,7 @@ spec:
           selfHeal: true
         retry:
           limit: 10
+          refresh: true
           backoff:
             duration: 10s
             factor: 2

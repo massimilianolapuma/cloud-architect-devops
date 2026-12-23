@@ -1,13 +1,18 @@
-# The AppProject of every tenant Application (design D11 point 2, D13; PC15).
-# - Sources: the platform repository (the tenant chart) and the tenants repository.
+# The AppProject of every tenant Application (design D11 point 2, D13; PC15; ADR 0012).
+# - Sources: the platform repository (the tenant chart), the tenants repository, the two release
+#   repositories and the product's charts in the registry.
 # - Destinations: tenant namespaces, the shared database namespace and the provisioning
-#   namespace; never argocd.
-# - Only the kinds the tenant chart renders.
-# - sourceIntegrity: every commit of the tenants repository, back to the first, must be
-#   signed with the service's GnuPG key (mode strict). up.sh replaces __SERVICE_KEY_ID__
-#   with the id of the key generated for the run and adds the public key to
-#   argocd-gpg-keys-cm. The platform repository matches no policy and is not verified in
-#   the proof (it is pushed by the bootstrap, unsigned).
+#   namespace; never argocd. Only the hub's own cluster: a tenant file that names another is refused.
+# - Only the kinds the tenant chart renders and those that the release writer lets into a product
+#   chart (reference/gitops-promotion/writer/chart.mjs); reference/gitops/tests.sh compares them.
+# - sourceIntegrity: every commit of a repository of files, back to the first, must be signed with one
+#   of its keys (mode strict): the tenants repository with the service's key, a release repository
+#   with its writer's key or the emergency key. up.sh replaces the __..._KEY_ID__ with the ids of the
+#   keys generated for the run and adds the public keys to argocd-gpg-keys-cm. The platform repository
+#   matches no policy and is not verified in the proof (it is pushed by the bootstrap, unsigned). The
+#   registry is not verified either: a chart is named by its digest, in a signed file.
+# - A sync window for a tenant goes here, with `manualSync: true`: without it a suspension waits for
+#   the window too, because tenant-manager could not start its sync (PG-D11).
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -18,6 +23,9 @@ spec:
   sourceRepos:
     - http://git.gitops.svc.cluster.local.:8080/git/platform.git
     - http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+    - http://git.gitops.svc.cluster.local.:8080/git/releases.git
+    - http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git
+    - oci://registry.gitops.svc.cluster.local.:5000/charts/product
   destinations:
     - {server: https://kubernetes.default.svc, namespace: "tenant-*"}
     - {server: https://kubernetes.default.svc, namespace: data}
@@ -25,6 +33,7 @@ spec:
   clusterResourceWhitelist:
     - {group: "", kind: Namespace}
   namespaceResourceWhitelist:
+    # The tenant chart.
     - {group: "", kind: ResourceQuota}
     - {group: "", kind: LimitRange}
     - {group: "", kind: ServiceAccount}
@@ -38,6 +47,13 @@ spec:
     - {group: external-secrets.io, kind: ExternalSecret}
     - {group: external-secrets.io, kind: SecretStore}
     - {group: generators.external-secrets.io, kind: Password}
+    # The product chart (Job and ServiceAccount are above).
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: Service}
+    - {group: apps, kind: Deployment}
+    - {group: autoscaling, kind: HorizontalPodAutoscaler}
+    - {group: batch, kind: CronJob}
+    - {group: policy, kind: PodDisruptionBudget}
   sourceIntegrity:
     git:
       policies:
@@ -45,5 +61,14 @@ spec:
             - url: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
           gpg:
             mode: strict
-            keys:
-              - __SERVICE_KEY_ID__
+            keys: [__SERVICE_KEY_ID__]
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/releases.git
+          gpg:
+            mode: strict
+            keys: [__WRITER_KEY_ID__, __EMERGENCY_KEY_ID__]
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git
+          gpg:
+            mode: strict
+            keys: [__WRITER_PROD_KEY_ID__, __EMERGENCY_KEY_ID__]

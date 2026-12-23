@@ -1,5 +1,6 @@
-# Read-only access to Argo CD Applications (design D7, PC7): the service learns a
-# tenant's sync and health status from the Application, and can change nothing there.
+# Read access to Argo CD Applications (design D7, PC7): the service learns a tenant's sync and
+# health status, and its product, from the Application. Of the projects it reads one, for its sync
+# windows: the Application does not say that a window holds it (ADR 0009, TR-D25).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -11,6 +12,10 @@ rules:
   - apiGroups: [argoproj.io]
     resources: [applications]
     verbs: [get, list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [appprojects]
+    resourceNames: [{{ .Values.argocd.project }}]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -27,6 +32,94 @@ subjects:
   - kind: ServiceAccount
     name: tenant-manager
     namespace: {{ .Release.Namespace }}
+---
+# The right to start a sync, for a suspension or a purge in a closed window (PG-D11, ADR 0012). In
+# Kubernetes that is `patch` on Applications: RBAC cannot say "only the operation". Alone it would let
+# its holder change source, project and destination of every Application of this Argo CD. The
+# admission policy below leaves the start of a sync of what Argo CD has already compared. Which tenant
+# and when is not something a policy can check: that limit is in the service's code
+# (Observer/LimitedSync.cs). See reference/control-plane/README.md.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tenant-manager-start-sync
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-manager-start-sync
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    app.kubernetes.io/name: tenant-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tenant-manager-start-sync
+subjects:
+  - kind: ServiceAccount
+    name: tenant-manager
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-manager-start-sync
+  labels:
+    app.kubernetes.io/name: tenant-manager
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [argoproj.io]
+        apiVersions: [v1alpha1]
+        operations: [UPDATE]
+        resources: [applications]
+  matchConditions:
+    - name: from-tenant-manager
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:tenant-manager'
+  validations:
+    - expression: object.spec == oldObject.spec && object.?status.orValue({}) == oldObject.?status.orValue({})
+      message: tenant-manager may not change the spec or the status of an Application
+    - expression: >-
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({})
+        && object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({})
+        && object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+        && object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([])
+      message: tenant-manager may not change the metadata of an Application
+    - expression: object.spec.project == '{{ .Values.argocd.project }}'
+      message: tenant-manager may start a sync in project {{ .Values.argocd.project }} only
+    - expression: has(object.operation) && has(object.operation.sync) && !has(oldObject.operation)
+      message: tenant-manager may only start a sync, and only where none is waiting
+    - expression: >-
+        has(object.operation) && has(object.operation.sync)
+        && object.operation.all(k, k in ['initiatedBy', 'info', 'sync', 'retry'])
+        && object.operation.sync.all(k, k in ['prune', 'revisions', 'syncOptions'])
+        && object.operation.sync.?syncOptions.orValue([]) == object.spec.?syncPolicy.?syncOptions.orValue([])
+        && object.operation.?initiatedBy.?username.orValue('') == 'tenant-manager'
+        && object.operation.?initiatedBy.?automated.orValue(false) == false
+        && object.operation.?retry.?refresh.orValue(false) == false
+      message: a sync by tenant-manager carries no source, manifest, resource list or option of its own, and names who started it
+    - expression: >-
+        object.?operation.?sync.?revisions.orValue([]) == oldObject.?status.?sync.?revisions.orValue([])
+        && size(object.?operation.?sync.?revisions.orValue([])) > 0
+      message: a sync by tenant-manager names the revisions that Argo CD has compared
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-manager-start-sync
+  labels:
+    app.kubernetes.io/name: tenant-manager
+spec:
+  policyName: tenant-manager-start-sync
+  validationActions: [Deny]
 ---
 # The observer learns that a tenant's provisioning Job succeeded for its current tenant
 # file by reading the Jobs of the tenant (found by label; their labels name the state, and
