@@ -43,7 +43,11 @@ Both failures appear only when the pieces share one cluster in this order. Each 
 
 The admission policy `oa-openbao-issuer` was corrected after this run, because it did not check which Role OpenBao binds. `task ref:operator-access` alone was run again with the corrected policy and exited 0 (`reference/operator-access/RESULTS.md`). `task e2e` was not repeated.
 
-On 2026-12-23 a security review of the branch found two ways by which a commit signed with `tenant-manager`'s key could reach the provisioner's identity. Both were closed, and `task ref:gitops-bootstrap` (15 assertions) and `task ref:control-plane` (13) were run again from a new profile and exited 0. The other pieces were not.
+On 2026-12-23 a security review of the branch found two ways by which a commit signed with `tenant-manager`'s key could reach the provisioner's identity. Both were closed, and `task ref:gitops-bootstrap` (15 assertions) and `task ref:control-plane` (13) were run again from a new profile and exited 0.
+
+**The same evening every piece was run again** at commit `2849f21`, 21:48 to 23:05 local time, in the order of `task e2e` and on the profile already in use, each task started by a script. **All exited 0, in 4636 s**: `ref:isolation` (141 s), `ref:tenant-data` (34 s), `services:test:db` (24 s), `ref:gitops-bootstrap` (129 s, 15 assertions), `ref:control-plane` (1830 s, 13), `ref:tenant-releases` (1281 s), `ref:operator-access` (687 s) and `ref:identity` (510 s, 26). It was not a run of the task `e2e` itself, which by then also held `ref:gitops-promotion`, nor from a new profile. Other work ran on the Mac at the same time, so its times are not compared with those above.
+
+The refusal of a `platform` key in a tenant file is still proven without a cluster only.
 
 ## Not exercised live
 

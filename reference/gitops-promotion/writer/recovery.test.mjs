@@ -4,7 +4,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
-import { adopt, assertLive, follow, seal } from './release-writer.mjs';
+import { Repo } from './repo.mjs';
+import { adopt, approve, assertLive, follow, seal } from './release-writer.mjs';
 
 after(cleanup);
 before(() => { for (const v of ['1.6.1', '1.6.2', '1.7.0', '1.8.0']) build(v); });
@@ -89,6 +90,51 @@ test('F5 a premium tenant moves only in an open window, after the last step, one
   assert.match(w.read('prod', P), /build: "1\.6\.1"/, 'window closed');
   await follow(w.opts('prod', { openWindows: ['prime'] }));
   assert.match(w.read('prod', P), /build: "1\.7\.0"/);
+});
+
+test('F5 follow brings a premium tenant no build whose emergency is still pending, overdue or refused', async () => {
+  const P = 'prod/releases/local/prime.yaml';
+  const open = (w, more) => follow(w.opts('prod', { openWindows: ['prime'], ...more }));
+  const w = world(); w.record('1.6.1'); w.record('1.6.2');
+  await rollout(w, '1.6.1'); await open(w);
+  assert.match(w.read('prod', P), /build: "1\.6\.1"/);
+  for (const s of STEPS) await step(w, 'prod', '1.6.2', s, { approval: undefined, emergency: true, reason: 'critical fix' });
+  await open(w);
+  assert.match(w.read('prod', P), /build: "1\.6\.1"/, 'pending');
+  await open(w, { now: new Date('2027-01-10T10:00:00Z') });
+  assert.match(w.read('prod', P), /build: "1\.6\.1"/, 'overdue');
+  const decide = (decision) => approve(w.opts('prod', { build: '1.6.2', decision, approval: { action: 'approve', env: 'prod', build: '1.6.2', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' }, actor: 'sara' }));
+  // The person who asked for the emergency starts this run too: allowed, only the approver has to be another.
+  await decide('approved');
+  await open(w);
+  assert.match(w.read('prod', P), /build: "1\.6\.2"/, 'control: approved');
+});
+test('F5 a tenant that arrives gets no refused build, and a lost file is restored as it was, never moved back', async () => {
+  const w = world(); w.record('1.6.1'); w.record('1.6.2');
+  await rollout(w, '1.6.1');
+  await step(w, 'prod', '1.6.2', 'internal');
+  await step(w, 'prod', '1.6.2', 'early', { approval: undefined, emergency: true, reason: 'critical fix' });
+  await approve(w.opts('prod', { build: '1.6.2', decision: 'refused', approval: { action: 'approve', env: 'prod', build: '1.6.2', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } }));
+  commit(w.tenants, keys['tenant-manager'], 'one more', { 'tenants/late.yaml': tenantFile({ id: 'late', env: 'prod', ring: 'internal' }) });
+  const was = w.read('prod', HQ);
+  commit(w.prod, keys['writer-prod'], 'lost', { [HQ]: null });
+  await follow(w.opts('prod'));
+  assert.match(w.read('prod', 'prod/releases/local/late.yaml'), /build: "1\.6\.1"/);
+  assert.equal(w.read('prod', HQ), was);
+});
+test('F8 a trailer over several lines cannot pass for a trusted commit', async () => {
+  const w = world(); w.record('1.6.1');
+  await step(w, 'prod', '1.6.1', 'internal');
+  const trusted = git(w.prod, 'rev-parse', 'origin/main');
+  const evil = commit(w.prod, null, 'content of the thief', { [HQ]: w.read('prod', HQ).replace('attempt: 1', 'attempt: 7') });
+  const forged = [evil, 'G', keys.emergency, '', 'seal', 'x'].join('\t');
+  commit(w.prod, null, `x\n\nArgocd-gpg-seal: a\n ${forged}\n`);
+  commit(w.prod, null, `x\n\nArgocd-gpg-seal: a\n\t${forged}\n`);
+  const t = new Repo(w.prod).fetch().trust(keys['writer-prod'], keys.emergency);
+  assert.equal(t.trusted, false);
+  assert.equal(t.last.sha, trusted);
+  await seal(w.opts('prod', two));
+  assert.match(w.read('prod', HQ), /attempt: 1/);
 });
 
 // --- F8 ----------------------------------------------------------------------------------------

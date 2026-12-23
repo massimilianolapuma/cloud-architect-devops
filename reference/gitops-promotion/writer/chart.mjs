@@ -25,21 +25,33 @@ export function renderChart(chart, { tenantText, releaseText, expected }) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-// The rendered objects as { kind, text }. A document that is not plain block YAML with one kind is refused.
+function yq(text, ...args) {
+  try { return execFileSync('yq', ['-p=yaml', ...args], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 28 }); } catch (e) {
+    throw new Error(`the chart renders YAML that cannot be read: ${(e.stderr || e.message).trim()}`);
+  }
+}
+// The rendered objects, read by a full YAML parser: a check on the text misses what is written in
+// another form. What readers may take differently is refused before the conversion to JSON: keys given
+// twice, anchors, aliases, merge keys, and any key or value outside the plain tags (`...` visits keys too).
+const TAGS = ['map', 'seq', 'str', 'int', 'float', 'bool', 'null', 'timestamp'].map((t) => `tag != "!!${t}"`).join(' and ');
 export function objects(rendered) {
-  return rendered.split(/^---.*$/m).map((d) => d.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).join('\n')).filter(Boolean).map((text) => {
-    const kinds = [...text.matchAll(/^kind: *([A-Za-z]+) *$/gm)];
-    if (kinds.length !== 1 || /^["'{[?]/m.test(text)) throw new Error(`the chart renders a document that cannot be read:\n${text.slice(0, 200)}`);
-    return { kind: kinds[0][1], text };
+  const count = (what) => yq(rendered, `[${what}] | length`).split('\n').some((l) => l.trim() && !['0', '---'].includes(l.trim()));
+  if (count('... | select(kind == "alias")') || count('... | select(anchor != "")')) throw new Error('the chart renders an anchor or an alias');
+  if (count(`... | select(${TAGS})`)) throw new Error('the chart renders a merge key or a tag that is not plain');
+  if (count('.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")')) throw new Error('the chart renders a key that is not a string');
+  if (count('.. | select(tag == "!!map") | keys | select(length != (unique | length))')) throw new Error('the chart renders a key twice');
+  return yq(rendered, '-o=json', '-I=0', '.').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o !== null).map((o) => {
+    if (typeof o !== 'object' || Array.isArray(o) || typeof o.kind !== 'string' || o.metadata === null || typeof o.metadata !== 'object') throw new Error(`the chart renders a document that is not an object that can be read: ${JSON.stringify(o).slice(0, 200)}`);
+    return o;
   });
 }
 
-function checkObjects(rendered, { suspended, allowHooks }) {
-  for (const { kind, text } of objects(rendered)) {
+export function checkObjects(rendered, { suspended, allowHooks }) {
+  for (const { kind, metadata, spec } of objects(rendered)) {
     if (!KINDS.has(kind)) throw new Error(`the chart renders a ${kind}, which a product chart may not hold`);
-    if (/^ {2}namespace:/m.test(text) || /^metadata: *\S/m.test(text)) throw new Error(`the chart names a namespace for a ${kind}, or hides its metadata: objects go to the tenant's namespace`);
-    if (!allowHooks && /argocd\.argoproj\.io\/hook|helm\.sh\/hook/.test(text)) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);
-    if (suspended && (OFF_WHEN_SUSPENDED.has(kind) || (kind === 'Deployment' && !/^ {2}replicas: 0$/m.test(text)))) throw new Error(`the chart leaves a ${kind} on when the tenant is suspended`);
+    if (Object.hasOwn(metadata, 'namespace')) throw new Error(`the chart names a namespace for a ${kind}: objects go to the tenant's namespace`);
+    if (!allowHooks && Object.keys(metadata.annotations ?? {}).some((k) => /^(argocd\.argoproj\.io|helm\.sh)\/hook/.test(k))) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);
+    if (suspended && (OFF_WHEN_SUSPENDED.has(kind) || (kind === 'Deployment' && spec?.replicas !== 0))) throw new Error(`the chart leaves a ${kind} on when the tenant is suspended`);
   }
 }
 

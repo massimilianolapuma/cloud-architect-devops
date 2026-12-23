@@ -43,7 +43,7 @@ file and gives each tenant its own chart. Names are invented.
 
 ## Run it
 
-    task release-files:check      # F1 to F9; Git, GnuPG, Helm, Node; no network, no cluster; about 80 seconds
+    task release-files:check      # F1 to F9; Git, GnuPG, Helm, yq, Node; no network, no cluster; about two minutes
     task ref:gitops-promotion     # G1 to G11 on minikube profile cad; about 3 hours
 
 The second needs the Podman machine `cad` and the bootstrap (`task ref:gitops-bootstrap`: Argo CD, the shared

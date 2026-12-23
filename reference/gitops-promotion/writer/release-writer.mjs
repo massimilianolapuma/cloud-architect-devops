@@ -241,8 +241,14 @@ export const follow = (o) => again(o, async () => {
   const waves = readWaves(ctx);
   const live = liveTenants(ctx);
   const { clusters } = configuration(ctx);
-  const good = waves.steps.filter((s) => s.approval.state !== 'refused' && s.again === null);
-  const completed = good.filter((s) => s.step === steps.at(-1));
+  // What `follow` may bring by itself: no step of a build that was refused, or whose approval is overdue;
+  // to a premium tenant, which waits for a complete release, also nothing that still waits for one.
+  const now = new Date(o.now ?? Date.now());
+  const builds = (test) => new Set(waves.steps.filter((s) => test(s.approval)).map((s) => s.build));
+  const barred = builds((a) => a.state === 'refused' || (a.state === 'pending' && now > new Date(a.deadline)));
+  const undecided = builds((a) => a.state === 'pending');
+  const good = waves.steps.filter((s) => !barred.has(s.build) && s.again === null);
+  const completed = good.filter((s) => s.step === steps.at(-1) && !undecided.has(s.build));
   const changes = {}; const allowed = new Set();
   const write = async (t, entry) => {
     changes[fileOf(t)] = releaseText(ctx, live, t, await buildOf(ctx, entry.build), configuration(ctx, entry.config), nextAttempt(ctx, t, entry.build));
@@ -264,7 +270,8 @@ export const follow = (o) => again(o, async () => {
     }
     const entry = t.ring === 'premium' ? completed.at(-1) : good.filter((s) => s.step === step).at(-1);
     const old = history(ctx, t).next().value;
-    if (old && (!entry || step === null || entry.build === old.f.release.build)) {
+    // A lost file comes back as it was. Only a newer build may take its place: never an earlier one.
+    if (old && (!entry || step === null || compare(entry.build, old.f.release.build) <= 0)) {
       const { tgz } = await buildOf(ctx, old.f.release.build);
       changes[fileOf(t)] = checkedText(rules, live, t, tgz, old.text);
       allowed.add(entry?.step ?? 'an earlier commit');

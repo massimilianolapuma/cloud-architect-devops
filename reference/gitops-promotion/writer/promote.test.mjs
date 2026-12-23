@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
+import { checkObjects } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
 
 after(cleanup);
@@ -33,6 +34,35 @@ test('F2 refuses a chart of another version, commit or image digest', async () =
   await writesNothing(w, 'test', () => step(w, 'test', '1.6.4', 'all'), /commit/);
   w.record('1.6.1', { images: { app: `sha256:${'e'.repeat(64)}` } });
   await writesNothing(w, 'test', () => step(w, 'test', '1.6.1', 'all'), /image/);
+});
+// The same objects, written so that a check on the text would not see them. Argo CD reads them all.
+test('F2 the checks read the objects, not their text', () => {
+  const ok = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n';
+  const check = (text, more = {}) => checkObjects(text, { suspended: false, allowHooks: false, ...more });
+  check(ok); check(`# only a comment\n---\n${ok}---\n`);
+  const cm = 'apiVersion: v1\nkind: ConfigMap\n';
+  for (const [text, why] of [
+    [`${cm}metadata:\n    name: x\n    namespace: data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  "namespace": data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  "names\\u0070ace": data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  ? namespace\n  : data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  annotations: {"argocd.argoproj\\u002eio/hook": PreSync}\n`, /hook/],
+    [`${cm}metadata:\n  name: x\n  annotations:\n    helm.sh/hook: pre-install\n`, /hook/],
+    [`{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "x"}}\n`, /RoleBinding/],
+    [`${cm}kind: Secret\nmetadata:\n  name: x\n`, /twice|duplicate|read/],
+    [`${cm}metadata: &m\n  name: x\ndata: *m\n`, /anchor|alias/],
+    [`- ${ok.replaceAll('\n', '\n  ').trimEnd()}\n`, /read|object/],
+    [`${cm}metadata:\n  name: x\n  <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !!binary bmFtZXNwYWNl: data\n`, /tag/],
+    [`${cm}metadata:\n  name: x\n  !!merge <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !other namespace: data\n`, /tag/],
+    [`${cm}metadata:\n  &k name: x\n`, /anchor/],
+    [`${cm}metadata:\n  name: x\n  1: a\n`, /key/],
+    ['kind: [\n', /read/],
+  ]) assert.throws(() => check(text), why, text);
+  const deploy = (r) => `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\nspec:\n${r}`;
+  check(deploy('  replicas: 0\n'), { suspended: true }); check(deploy('    replicas: 0\n'), { suspended: true });
+  for (const r of ['  replicas: 1\n', '  template: {}\n', '  template:\n    x: |\n  replicas: 0\n  replicas: 2\n', '  minReadySeconds: 1\n  note: |\n    a\n    replicas: 0\n']) assert.throws(() => check(deploy(r), { suspended: true }), /suspended|twice|duplicate|read/, r);
 });
 test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
   const w = world();
