@@ -225,6 +225,8 @@ Why it exists, seen the same morning with a throwaway project and key: an Applic
 
 Two attempts before this run failed: the DNS of the Podman machine did not answer AAAA queries, so no image was built, and `minikube image build` exits 0 all the same. `up.sh` now stops when an image is missing. For this run a second name server was added by hand to `/etc/resolv.conf` of the node; the cause in the machine was not removed.
 
+**Later the same day**, on the same profile with its four tenants: the hook had looked at `main` only, so a tag called `main` was accepted. It now refuses every reference but `main` and the branch of B9. `task ref:gitops-bootstrap`: exit 0, 15 assertions; B15 also refused `refs/tags/main`, `refs/heads/refs/heads/main`, `refs/heads/other` and `refs/remotes/origin/main`. Whether Argo CD would have read such a tag was not tried.
+
 ## Not exercised live
 
 - **Task 11 assertions:** A0 to A11 of the design; the observer that moves a tenant to `ready` or `failed`; the reconciler; the `purge-verified` event and the removal of a tenant file; the tier change and its data move.

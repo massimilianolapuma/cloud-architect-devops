@@ -318,6 +318,17 @@ for bad in .argocd-source.yaml .argocd-source-tenant-acme.yaml tenants/.argocd-s
     *) fail "${bad} was refused for another reason: ${out}" ;;
   esac
 done
+# The last probe commit, under names that Argo CD could read in place of branch main.
+for ref in refs/tags/main refs/heads/refs/heads/main refs/heads/other refs/remotes/origin/main; do
+  if out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic ${tm_auth}" \
+      git -C "$hook" push "${git_url}/tenants.git" "main:${ref}" 2>&1)"; then
+    fail "tenants.git accepted ${ref}: remove it before anything else"
+  fi
+  case "$out" in
+    *"takes branch main only, not: ${ref}"*) echo "  refused: ${ref}" ;;
+    *) fail "${ref} was refused for another reason: ${out}" ;;
+  esac
+done
 unset tm_auth
 expect_eq "$(git ls-remote "${git_url}/tenants.git")" "$refs_before" "references of tenants.git"
 # Control: the same hook, in a throwaway repository of the Pod, accepts a commit with a tenant
@@ -328,7 +339,7 @@ verdict="$(kc -n gitops exec deploy/git -- sh -c '
   echo "0 $(git rev-parse HEAD) refs/heads/main" | GIT_DIR="$d/.git" /usr/local/share/git-hooks/tenants/pre-receive
   rm -rf "$d"; echo accepted')"
 expect_eq "$verdict" "accepted" "the hook on a commit with a tenant file only"
-pass "six files refused on main with tenant-manager's credential, references unchanged; a tenant file accepted"
+pass "six files refused on main and four other references refused, with tenant-manager's credential; references unchanged; a tenant file accepted"
 
 echo
 echo "All ${N} bootstrap assertions passed."
