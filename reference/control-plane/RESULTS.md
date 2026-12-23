@@ -8,20 +8,26 @@ Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*`
 
 **Ran, without a cluster (2026-12-23):**
 
-- `task services:test`: tenant-manager 276 passed, 0 failed; provisioning 30 passed, 0 failed.
+- `task services:test`: tenant-manager 288 passed, 0 failed; provisioning 34 passed, 0 failed.
 - `task charts:check`: `charts:check OK`.
-- `task release-files:check`: 79 passed, 0 failed; it promotes the service's tenant files to production, through every step.
+- `task release-files:check`: 80 passed, 0 failed; it promotes the service's tenant files to production, through every step.
 - Twenty-five rules of the service were broken on purpose, one at a time; each made a test fail.
 - The evaluation of sync windows against robfig/cron at the version that Argo CD v3.6.7 uses: 20,000 random windows, no difference. A first comparison found one, a date that never comes, which Argo CD counts as always active; the code follows it now.
 - The admission policy, evaluated by the library of the API server (`k8s.io/apiserver` v0.37.0): the service's own patch admitted in two forms, 21 others refused.
 - The functions that seed the release repositories, publish a build and promote it, against local repositories and a stub registry: the writer put a build in `test` for a tenant file without a ring, and refused `prod`.
 
+**Ran on PostgreSQL 17 (2026-12-23):**
+
+- `task services:test:db` at 23:34, at commit `bb5c7dc`, run by the coordinator: exit 0, 28 of 28 passed.
+- After that commit one registry test (the class) and five tests of the Job step `end-sessions` were added. They ran, with the 28, on a PostgreSQL 17.12 started as a plain process on the Mac, not in the container of the task: 29 and 5 passed, 0 failed, the five of them seven times in a row. Two of the five failed first and show what was wrong: `25006`, the source of a tier change is read-only after the freeze, and `53300`, the connection limit of zero refused the Job's own second attempt.
+
 **Not run:**
 
-- `task services:test:db`: 28 tests, 13 of them new. Their SQL was accepted by PGlite 0.6.4 (PostgreSQL 19 compiled to WebAssembly, in one process), which is not the PostgreSQL 17 of the proof and does not count as a run.
+- `task services:test:db` with these six tests.
+
 - `task provisioning:test`, with the new test of `end-sessions`.
 - `task ref:gitops-bootstrap` (B6, B7, B8, B12 changed, B16 new).
-- `task ref:control-plane`: A1, A7, A7b and A9 changed, A12, A13 and A14 new.
+- `task ref:control-plane`: A1, A7, A7b and A9 changed, A12 (with an internal tenant), A13 and A14 new.
 - `task ref:control-plane-failures` (C1 to C6).
 
 **So nothing shows yet, on a cluster:** a tenant's suspension seen as applied, with or without a product; the hibernation of a premium tenant's cluster, which was only rendered before and is now a step of every premium offboarding, with a health check of our own; the purge after it; the end of the sessions, at purge and in a tier change with a running product; a tenant held by a window; a sync started by the service, and the admission policy in force; the product's digest and the placeholder in the API; a tenant's Application with the real tenant chart and a product; the migration of an old registry.

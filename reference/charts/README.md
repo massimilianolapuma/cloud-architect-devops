@@ -4,7 +4,7 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 
 | Chart | What it installs | Example values |
 |---|---|---|
-| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
+| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/internal.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
 | `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
 
 ## `tenant/`
@@ -30,7 +30,7 @@ The chart also fails when the id or the cluster is not the one that the Applicat
 | `Role`/`RoleBinding`: the provisioner may `get` the one Secret holding the tenant role's credential | `data` or `tenant-<id>` | both | 0 | no |
 | `Password` generator and `ExternalSecret` `tenant-<id>-db`: the role's password, generated once (`refreshPolicy: CreatedOnce`, `immutable`) | `data` | standard | 1 | yes |
 | `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended; 20 connections, 25 before a drop) | `data` | standard | 2 | yes |
-| `Job` `end-sessions-<id>-<digest>`, at purge, and on the source in the retire phase: closes the database to new connections and ends the sessions of the tenant's role, with the role's own credential, because a running statement blocks the drop (`reference/control-plane/README.md`, "Who ends the sessions") | `provisioning` | standard | 3 | no |
+| `Job` `end-sessions-<id>-<digest>`, at purge, and on the source in the retire phase: sets timeouts on the database that end new sessions at once, and ends those of the tenant's role, with the role's own credential, because a running statement blocks the drop (`reference/control-plane/README.md`, "Who ends the sessions") | `provisioning` | standard | 3 | no |
 | `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 (4 when it is dropped) | yes |
 | CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended and at purge | `tenant-<id>` | premium | 1 | yes |
 | `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 when a database is dropped) | no |
@@ -45,6 +45,8 @@ With `lifecycle: purge` every mark goes, the `Database` is declared absent and t
 | `standard-to-premium` (copy) | as for a standard tenant, with their marks | wave 5, `initdb.import` (type `microservice`) of `tenant_<id>` from the external cluster `source` (the shared cluster, user `tenant_<id>`, password from the delivered `db-credentials`) | Job `freeze-<id>-<digest>` in wave 4; provisioning Job in wave 6 with `--move-phase copy`; a second Role lets the provisioner read the source's Secret; egress to the shared cluster kept |
 | `standard-to-premium-retire` (retire) | no marks, sessions ended, Database `ensure: absent`, role reclaim `delete` | wave 1, as for any premium tenant | Job with `--move-phase retire`; no egress to the shared cluster |
 | none, tier `premium` | not rendered: pruned, the role dropped | wave 1 | |
+
+With a `move` and a `lifecycle` that is not `active`, no freeze is rendered; suspended in the retire phase, the source objects are kept as for a standard tenant until the resume or the purge, which drops them.
 
 A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.
 

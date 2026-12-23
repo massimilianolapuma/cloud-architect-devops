@@ -28,13 +28,13 @@ quoted.
 | `env` | `dev`, `test`, `preprod`, `prod` | The environment (ADR 0012). With `id` and `generation` it joins this file to the tenant's release file, `<env>/releases/<target>/<id>.yaml` |
 | `generation` | 1, 2, ... | Raised each time a deleted id is onboarded again |
 | `tier` | `standard`, `premium` | The isolation provisioned, not the plan sold (CP-D20) |
-| `class` | `customer`, `internal` | Internal units go to their own shared cluster (ADR 0004). The API does not take it yet: always `customer` |
+| `class` | `customer`, `internal` | Internal units go to their own shared cluster (ADR 0004). Set at onboarding, never changed; `internal` implies ring `internal` and excludes tier `premium` |
 | `cluster` | DNS label | The shared cluster or the tenant's own, by its name in Argo CD: the destination of the Application. Chosen from the service's `Placement` settings when the tenant is created, then kept in the registry |
 | `ring` | `internal`, `early`, `standard`, `premium` | The release ring (ADR 0009). The release writer reads it; the charts accept it and do not use it. Rules: `reference/control-plane/README.md` |
 | `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart ends the role's sessions, removes the protection marks and declares the database absent; never before a suspension has been applied |
 | `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
 
-`reference/charts/tenant/examples/` holds three files exactly as the service writes them; a test keeps them so.
+`reference/charts/tenant/examples/` holds four files exactly as the service writes them; a test keeps them so.
 
 Three readers take this file: the generator of the ApplicationSets, the tenant chart and the product
 chart. Both charts have a closed schema, so a new field has to be accepted by every product chart in use

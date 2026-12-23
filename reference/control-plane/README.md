@@ -29,7 +29,7 @@ tools (`reference/gitops/bootstrap/README.md`), `node`, `shasum`, and network ac
 for the images `nginxinc/nginx-unprivileged:1.31-alpine` and `curlimages/curl:8.23.0`
 (A4). It ran about 30 to 40 minutes before A12 to A14 were added; it has not run with them
 yet (`RESULTS.md`). It leaves the profile `cad` running with the
-four tenants; `task testbed:down` removes everything.
+five tenants; `task testbed:down` removes everything.
 
 **The slow and the failure cases** are in `check-failures.sh`, `task
 ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a closed
@@ -56,7 +56,7 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 
 | Call | Role | Result |
 |---|---|---|
-| `POST /tenants` `{ id, displayName, env, tier, ring? }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, on a ring that the tenant may not have, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
+| `POST /tenants` `{ id, displayName, env, tier, class?, ring? }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, on a ring that the tenant may not have, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
 | `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with the fields below; `404` |
 | `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `copy`; `409` if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
 | `PUT /tenants/{id}/ring` `{ ring }` | `operator` | `202`, the state unchanged; `409` with the reason if the tenant may not have that ring, has it already, or is `migrating`, `deleting` or `deleted`; `400` for an unknown ring |
@@ -77,7 +77,7 @@ What a tenant looks like:
 | `id`, `displayName`, `tier`, `generation`, `state` | As before |
 | `env` | `dev`, `test`, `preprod` or `prod`: required at creation, then fixed |
 | `cluster` | The cluster's name in Argo CD, taken from `Placement` at creation and kept in the registry |
-| `ring` | The release ring, below |
+| `class`, `ring` | Customer or internal unit, and the release ring; both below |
 | `suspension` | `asked` until the observer has seen the suspension applied, then `applied`; null when the tenant is not suspended |
 | `purgeAfter` | When the purge of an approved offboarding may start, if the suspension is applied by then; null for a suspension by an operator |
 | `held` | `{ since, reason }` while a closed sync window is what the tenant waits for (TR-D25). The state does not change; `held` is not a failure |
@@ -97,6 +97,7 @@ What a tenant looks like:
   - Turns pending entries into commits, oldest first. It builds the file from the tenant's current row, then marks the entry processed and appends a `committed` event with the SHA, in one transaction.
   - A crash between the push and that transaction redoes the entry, which finds the same file and writes no second commit.
   - It runs only when `GitOps:Remote` is set, which also needs `GitOps:WorkDir` and `GitOps:SigningKey`.
+- **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
 - **Release ring** (`Domain/Tenant.cs`, `Rings`; ADR 0009). Kept in the registry and written in the tenant file, where the release writer reads it.
   - Default: `internal` for an internal unit, `premium` for tier `premium`, otherwise `standard`.
   - A standard customer may ask for `early`. Refused: a ring later than the default, so `premium` without a dedicated cluster; `internal` for a customer; and any earlier ring for a premium tenant. ADR 0009 does not name that last case in its rule on rings, but it leaves no room for it: "a premium tenant never receives a build still in rollout", and `early` is "standard tenants that opted in".
@@ -228,16 +229,20 @@ What a tenant looks like:
     `SecretStore`) are gone until the file is back.
 - **Who ends the sessions before a purge.** A statement that is running when its Pod ends runs on, and
   one is enough to block `DROP DATABASE` (measured, `reference/gitops-promotion/RESULTS.md`). At purge
-  the tenant chart renders a Job `end-sessions-<id>-<digest>` between the role and the database; also in the retire phase of a tier change, for the source. It closes the database to new connections and ends the role's sessions. It holds
+  the tenant chart renders a Job `end-sessions-<id>-<digest>` between the role and the database; also in the retire phase of a tier change, for the source. It sets timeouts of a millisecond on the database, so that a new session does not last, and ends the role's sessions; the role can set the timeouts aside for its own next session, so a Job killed at any point is finished by the next attempt. It holds
   the smallest right that does it: the tenant role's own credential, which the provisioner may
   already read, because the role owns the database and PostgreSQL lets it end its own sessions and nobody else's. The
   alternative, a role with `pg_signal_backend`, reaches every tenant of the server. tenant-manager gets
   no database right. The role may log in again from the start of the purge, for this Job and the last
-  one; the workload stays at zero. A suspension alone does not end a running statement.
+  one; the workload stays at zero. A suspension alone does not end a running statement: refusing the
+  login lets an open connection go on, writes included.
+  A tenant suspended in the retire phase of a tier change, which is also how its offboarding begins, keeps
+  its source database until the resume or the purge, because the Job needs a login; the purge drops
+  both databases and its last Job verifies that the source is gone.
 - **Known gaps with this layout:**
-  - No tenant can be in the ring `internal` through the API: it takes no `class`, so every tenant is a
-    customer. The synthetic tenant that ADR 0009 wants in every standard stamp cannot be made either, and
-    the first production step is empty. The release writer accepts an empty step.
+  - Internal tenants go to the cluster of the standard tier: `Placement` has no setting of its own for the
+    internal stamp. The synthetic tenant of ADR 0009 can be made as an internal tenant, but nothing
+    tells it from an internal unit or gives it its behaviour.
   - `early` is not checked against the two conditions of TR-D21, never a regulated tenant and at most 10%
     of a stamp: the record does not hold the first, and the second is not built.
   - A tier change of a tenant with a running product ends, because the source database is closed and its
@@ -248,7 +253,6 @@ What a tenant looks like:
   - An offboarding approved before `purgeAfter` existed is never purged: a person has to look at it.
   - A purge has no deadline.
 - **Not in the API yet:**
-  - a `class` field (every tenant is `customer`);
   - cancelling an offboarding during the grace period (an operator cannot lift that suspension);
   - the move from `premium` to `standard`;
   - a deadline for `deleting`;
@@ -261,7 +265,7 @@ Two levels:
 | Task | What | Where it runs |
 |---|---|---|
 | `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, the release ring and its refusals, the example tenant files against the service's own output, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
-| `task services:test:db` | Registry on a real PostgreSQL 17: the values given to the rows of an old registry, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
+| `task services:test:db` | The Job step that ends a tenant's sessions: a running statement, a frozen database, an attempt killed halfway, a product that keeps connecting, a database already gone. Registry on a real PostgreSQL 17: the values given to the rows of an old registry, class and ring, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
 
 `services:test:db` runs `task machine:status` first. It then starts
 `cad-control-plane-registry-test`, from `docker.io/library/postgres:17`, in
