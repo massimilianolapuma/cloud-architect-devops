@@ -39,7 +39,7 @@ file and gives each tenant its own chart. Names are invented.
 
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
-**Names in the tenant file.** The writer reads the ring from a field `ring`. That field is a stand-in: where the ring is kept is pending in ADR 0009, and `tenant-manager` does not write it. In an environment with several steps `promote` refuses to work while a tenant without a ring exists; with one step (`dev`, `test`, `preprod`) it needs none.
+**Names in the tenant file.** The writer reads the ring from a field `ring`. `tenant-manager` keeps it in its registry and writes it since 2026-12-23 (`reference/control-plane/README.md`, "Release ring"); `reference/gitops/tenant-file.test.mjs` promotes to production on its files. In an environment with several steps `promote` refuses to work while a tenant without a ring exists. The ring `snapshot`, which `snapshot` looks for in `dev`, is this writer's own: `tenant-manager` does not know it.
 
 ## Run it
 

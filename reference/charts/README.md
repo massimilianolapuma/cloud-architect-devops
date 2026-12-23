@@ -16,7 +16,7 @@ The tenant's own fields come only from its file `tenants/<id>.yaml`. Argo CD rea
 `values.schema.json` refuses a tenant file with:
 
 - an invalid id (the rule of CP-D13);
-- an unknown environment, tier, class or lifecycle, or no environment;
+- an unknown environment, tier, class, ring or lifecycle, or no environment or ring;
 - any field the format does not have, under `platform` too.
 
 The chart also fails when the id or the cluster is not the one that the Application was made for.
@@ -29,11 +29,11 @@ The chart also fails when the id or the cluster is not the one that the Applicat
 | Ingress from the CloudNativePG operator (8000, 5432) and from the provisioning Job (5432); egress of the instance to the API server | `tenant-<id>` | premium | 0 | no |
 | `Role`/`RoleBinding`: the provisioner may `get` the one Secret holding the tenant role's credential | `data` or `tenant-<id>` | both | 0 | no |
 | `Password` generator and `ExternalSecret` `tenant-<id>-db`: the role's password, generated once (`refreshPolicy: CreatedOnce`, `immutable`) | `data` | standard | 1 | yes |
-| `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended; 20 connections, 25 at purge) | `data` | standard | 2 | yes |
-| `Job` `end-sessions-<id>-<digest>`, at purge only: ends the sessions of the tenant's role with the role's own credential, because a running statement blocks the drop (`reference/control-plane/README.md`, "Who ends the sessions") | `provisioning` | standard | 3 | no |
-| `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 (4 at purge) | yes |
+| `DatabaseRole` `tenant_<id>` (`retain`; `delete` at purge; `login: false` while suspended; 20 connections, 25 before a drop) | `data` | standard | 2 | yes |
+| `Job` `end-sessions-<id>-<digest>`, at purge, and on the source in the retire phase: closes the database to new connections and ends the sessions of the tenant's role, with the role's own credential, because a running statement blocks the drop (`reference/control-plane/README.md`, "Who ends the sessions") | `provisioning` | standard | 3 | no |
+| `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 (4 when it is dropped) | yes |
 | CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended and at purge | `tenant-<id>` | premium | 1 | yes |
-| `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 at purge) | no |
+| `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 when a database is dropped) | no |
 | `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`; not rendered at purge | `tenant-<id>` | both | 0, 5, 6 | no |
 
 With `lifecycle: purge` every mark goes, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
@@ -43,7 +43,7 @@ With `lifecycle: purge` every mark goes, the `Database` is declared absent and t
 | `move` | Source objects in `data` (Database, DatabaseRole, password) | Tenant's own `Cluster` | Other objects |
 |---|---|---|---|
 | `standard-to-premium` (copy) | as for a standard tenant, with their marks | wave 5, `initdb.import` (type `microservice`) of `tenant_<id>` from the external cluster `source` (the shared cluster, user `tenant_<id>`, password from the delivered `db-credentials`) | Job `freeze-<id>-<digest>` in wave 4; provisioning Job in wave 6 with `--move-phase copy`; a second Role lets the provisioner read the source's Secret; egress to the shared cluster kept |
-| `standard-to-premium-retire` (retire) | no marks, Database `ensure: absent`, role reclaim `delete` | wave 1, as for any premium tenant | Job with `--move-phase retire`; no egress to the shared cluster |
+| `standard-to-premium-retire` (retire) | no marks, sessions ended, Database `ensure: absent`, role reclaim `delete` | wave 1, as for any premium tenant | Job with `--move-phase retire`; no egress to the shared cluster |
 | none, tier `premium` | not rendered: pruned, the role dropped | wave 1 | |
 
 A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.

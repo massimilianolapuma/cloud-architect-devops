@@ -35,8 +35,8 @@ four tenants; `task testbed:down` removes everything.
 ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a closed
 window past the 30 minutes (C1), the one sync that the service may start (C2), no purge
 before an applied suspension (C3), a statement that outlives its Pod and does not block
-the purge (C4), another placement setting that moves nobody (C5). Run it after
-`ref:control-plane` or after `controlplane:up`; about 90 minutes, an estimate from its waits. It
+the purge (C4), a tier change while the product keeps connecting (C5), another placement setting that moves nobody (C6). Run it after
+`ref:control-plane` or after `controlplane:up`; about 100 minutes, an estimate from its waits. It
 offboards its own tenants (`cpf-*`) and puts back the two shared settings it changes. `lib.sh`
 holds what both scripts use.
 
@@ -56,9 +56,10 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 
 | Call | Role | Result |
 |---|---|---|
-| `POST /tenants` `{ id, displayName, env, tier }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
+| `POST /tenants` `{ id, displayName, env, tier, ring? }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, on a ring that the tenant may not have, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
 | `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with the fields below; `404` |
 | `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `copy`; `409` if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
+| `PUT /tenants/{id}/ring` `{ ring }` | `operator` | `202`, the state unchanged; `409` with the reason if the tenant may not have that ring, has it already, or is `migrating`, `deleting` or `deleted`; `400` for an unknown ring |
 | `PUT /tenants/{id}/cluster`, `PUT /tenants/{id}/env` | `operator` | `409` with the reason: neither changes after creation; `404` |
 | `POST /tenants/{id}/suspension` | `operator`, alone | `202` state `suspended`, to cut access in an incident (CP-D24); `409` from `migrating`, `suspended`, `deleting` or `deleted` |
 | `DELETE /tenants/{id}/suspension` | `operator` | `202` state `provisioning`; `409` if not suspended, or if the suspension came from an approved offboarding |
@@ -76,6 +77,7 @@ What a tenant looks like:
 | `id`, `displayName`, `tier`, `generation`, `state` | As before |
 | `env` | `dev`, `test`, `preprod` or `prod`: required at creation, then fixed |
 | `cluster` | The cluster's name in Argo CD, taken from `Placement` at creation and kept in the registry |
+| `ring` | The release ring, below |
 | `suspension` | `asked` until the observer has seen the suspension applied, then `applied`; null when the tenant is not suspended |
 | `purgeAfter` | When the purge of an approved offboarding may start, if the suspension is applied by then; null for a suspension by an operator |
 | `held` | `{ since, reason }` while a closed sync window is what the tenant waits for (TR-D25). The state does not change; `held` is not a failure |
@@ -95,12 +97,18 @@ What a tenant looks like:
   - Turns pending entries into commits, oldest first. It builds the file from the tenant's current row, then marks the entry processed and appends a `committed` event with the SHA, in one transaction.
   - A crash between the push and that transaction redoes the entry, which finds the same file and writes no second commit.
   - It runs only when `GitOps:Remote` is set, which also needs `GitOps:WorkDir` and `GitOps:SigningKey`.
+- **Release ring** (`Domain/Tenant.cs`, `Rings`; ADR 0009). Kept in the registry and written in the tenant file, where the release writer reads it.
+  - Default: `internal` for an internal unit, `premium` for tier `premium`, otherwise `standard`.
+  - A standard customer may ask for `early`. Refused: a ring later than the default, so `premium` without a dedicated cluster; `internal` for a customer; and any earlier ring for a premium tenant. ADR 0009 does not name that last case in its rule on rings, but it leaves no room for it: "a premium tenant never receives a build still in rollout", and `early` is "standard tenants that opted in".
+  - An operator changes it; the event `change-ring` holds who, when, `from` and `to`. What the tenant runs does not change: the next release follows the new ring.
+  - A tier change sets the default of the new tier, unless the tenant's ring is an earlier one that the new tier allows. From standard to premium none is, so `early` ends there.
+  - Rows of an older registry get the default of their tier when the schema is applied, without a setting: it follows from what they hold.
 - **Placement:** `Placement:StandardCluster` and `Placement:PremiumCluster` (`{id}` replaced) name the cluster of a **new** tenant. The file is made from the tenant's row alone, so another setting rewrites no file and moves nobody. Until 2026-12-23 it moved every tenant of the tier.
 - **Tokens:** either `Auth:Authority`, the platform's OIDC provider, or `Auth:SigningKey` (base64, 32 bytes or more) with `Auth:Issuer` and `Auth:Audience`, which the proof generates for each run and keeps off disk. Roles come from the `role` claim and the subject from `sub`. How roles arrive from Keycloak (ADR 0007) is not wired yet.
 - **Settings:**
   - `ConnectionStrings:Registry` is required: without it the service refuses to serve.
   - `Registry:ApplySchema` applies `Registry/schema.sql` at startup. A migration tool is the database-release topic's choice.
-  - `Registry:Migration:Env`, `:StandardCluster` and `:PremiumCluster` (`{id}` replaced): the environment and the cluster of the rows of a registry made before these were stored. They have no default. With such rows and without them the service does not start, and names the setting; the schema change is rolled back. Give the cluster that the tenants' files name today: another one would move them. After the start every file differs from its row, because it gains `env`: the reconciler writes them back and the tenants go through `provisioning` again.
+  - `Registry:Migration:Env`, `:StandardCluster` and `:PremiumCluster` (`{id}` replaced): the environment and the cluster of the rows of a registry made before these were stored. They have no default. With such rows and without them the service does not start, and names the setting; the schema change is rolled back. Give the cluster that the tenants' files name today: another one would move them. After the start every file differs from its row, because it gains `env` and `ring`: the reconciler writes them back and the tenants go through `provisioning` again.
   - `Offboarding:GraceDays` defaults to 30 (CP-D7). The proof sets it to 0. It counts from the approval, which fixes the date: a later change of the setting does not move it.
 - **Observer** (`Observer/`, design D7, D9, D10; ADR 0012). Every `Observer:PollSeconds` (10) it
   looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, and at
@@ -191,7 +199,7 @@ What a tenant looks like:
      new cluster's credential to OpenBao. External Secrets delivers it within its
      refresh interval (1 minute).
   2. `move: "standard-to-premium-retire"` (phase `retire`): the source objects lose
-     their marks, the database is declared absent and the role's reclaim policy becomes
+     their marks, a Job closes the source database and ends its sessions, the database is declared absent and the role's reclaim policy becomes
      `delete`; the Job verifies the source database is gone (SQLSTATE 3D000).
   3. No `move`: the source objects are no longer rendered and are pruned; the role is
      dropped. The observer then sets `ready`.
@@ -220,19 +228,22 @@ What a tenant looks like:
     `SecretStore`) are gone until the file is back.
 - **Who ends the sessions before a purge.** A statement that is running when its Pod ends runs on, and
   one is enough to block `DROP DATABASE` (measured, `reference/gitops-promotion/RESULTS.md`). At purge
-  the tenant chart renders a Job `end-sessions-<id>-<digest>` between the role and the database. It holds
+  the tenant chart renders a Job `end-sessions-<id>-<digest>` between the role and the database; also in the retire phase of a tier change, for the source. It closes the database to new connections and ends the role's sessions. It holds
   the smallest right that does it: the tenant role's own credential, which the provisioner may
-  already read, because PostgreSQL lets a role end its own sessions and nobody else's. The
+  already read, because the role owns the database and PostgreSQL lets it end its own sessions and nobody else's. The
   alternative, a role with `pg_signal_backend`, reaches every tenant of the server. tenant-manager gets
   no database right. The role may log in again from the start of the purge, for this Job and the last
   one; the workload stays at zero. A suspension alone does not end a running statement.
 - **Known gaps with this layout:**
-  - The release writer places a production tenant by a field `ring`, which the tenant file does not have:
-    where the ring is kept is pending in ADR 0009. `promote` in `prod` therefore refuses to work at all
-    while such a tenant exists. In `dev`, `test` and `preprod`, with one step each, it works.
-  - A tier change of a tenant whose product keeps its connections to the old database, as the sample
-    product does: the retire phase drops that database, and an open session blocks it. A product has to
-    read the delivered credential again, or be restarted; nothing does that.
+  - No tenant can be in the ring `internal` through the API: it takes no `class`, so every tenant is a
+    customer. The synthetic tenant that ADR 0009 wants in every standard stamp cannot be made either, and
+    the first production step is empty. The release writer accepts an empty step.
+  - `early` is not checked against the two conditions of TR-D21, never a regulated tenant and at most 10%
+    of a stamp: the record does not hold the first, and the second is not built.
+  - A tier change of a tenant with a running product ends, because the source database is closed and its
+    sessions are ended before the drop (not run yet), but it does not move the product: one that does
+    not read the delivered credential again keeps trying the old server until it is restarted. Nothing
+    restarts it, and the state `ready` does not show it.
   - The sample product connects to the shared database only, so it does not serve a premium tenant.
   - An offboarding approved before `purgeAfter` existed is never purged: a person has to look at it.
   - A purge has no deadline.
@@ -249,7 +260,7 @@ Two levels:
 
 | Task | What | Where it runs |
 |---|---|---|
-| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
+| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, the release ring and its refusals, the example tenant files against the service's own output, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
 | `task services:test:db` | Registry on a real PostgreSQL 17: the values given to the rows of an old registry, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
 
 `services:test:db` runs `task machine:status` first. It then starts
