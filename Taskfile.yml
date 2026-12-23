@@ -57,12 +57,12 @@ tasks:
       - bash reference/multirepo-sample/check.sh --ci
 
   release-files:check:
-    desc: Run the tests of the release writer, the format of its files, the product chart and the rule of the release repositories (F1-F9; Git, GnuPG, Helm and Node; no network, no cluster)
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F9; Git, GnuPG, Helm and Node; no network, no cluster)
     cmds:
-      - node --test "reference/gitops-promotion/**/*.test.mjs"
+      - node --test "reference/gitops-promotion/**/*.test.mjs" "reference/gitops/**/*.test.mjs"
 
   charts:check:
-    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, sum of memory requests
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
     cmds:
       - bash reference/charts/check.sh
 
@@ -184,11 +184,17 @@ tasks:
       - bash reference/control-plane/provisioning/test-cluster.sh
 
   ref:control-plane:
-    desc: Prove the tenant control plane end to end on minikube cad (assertions A0-A11 of the design; needs an empty registry, so run after testbed:down and controlplane:up)
+    desc: Prove the tenant control plane end to end on minikube cad (assertions A0-A11 of the design, A12-A14 for the layout of ADR 0012; needs an empty registry, so run after testbed:down and controlplane:up)
     cmds:
       - task: machine:status
       - bash reference/gitops/bootstrap/up.sh
       - bash reference/control-plane/check.sh
+
+  ref:control-plane-failures:
+    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, another placement); after ref:control-plane or controlplane:up; not in e2e; about 90 minutes, not measured
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/check-failures.sh
 
   ref:tenant-releases:
     desc: Prove release rings per tenant with Argo CD on minikube cad (a version per tenant, a failed migration stops its tenant only, a deny window, a catch-up one release at a time, an event per deployment, RollingSync observed); needs ref:gitops-bootstrap; about 25 minutes

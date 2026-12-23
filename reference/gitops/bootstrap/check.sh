@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Assertions on the bootstrap that up.sh brought up (plan Task 10, Step 4), and the
 # memory of node and machine after it (PC18). Exits 1 on the first failed assertion.
-# Read-only, apart from short-lived port-forwards and the probe of B9 (a branch of
-# tenants.git and an Application, both removed before B9 ends).
+# Read-only, apart from short-lived port-forwards and the probes of B9 (a branch of tenants.git and an
+# Application) and B12 (an Application that Argo CD does not reconcile), removed before each ends.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,12 +34,12 @@ for ns in argocd cnpg-system external-secrets gitops control-plane; do
 done
 expect_eq "$(kc -n openbao get pod openbao-0 -o jsonpath='{.status.containerStatuses[0].ready}')" "true" "openbao-0 ready"
 for c in "control-plane registry" "data shared"; do
-  set -- $c
-  expect_eq "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}')" "Cluster in healthy state" "cluster $1/$2"
-  expect_eq "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.readyInstances}')" "1" "cluster $1/$2 ready instances"
-  echo "  CloudNativePG cluster $1/$2: healthy, 1 instance"
+  read -r ns name <<<"$c"
+  expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.status.phase}')" "Cluster in healthy state" "cluster ${ns}/${name}"
+  expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.status.readyInstances}')" "1" "cluster ${ns}/${name} ready instances"
+  echo "  CloudNativePG cluster ${ns}/${name}: healthy, 1 instance"
 done
-pass "Argo CD, CloudNativePG (operator, registry, shared), OpenBao, External Secrets, git server and tenant-manager ready, one replica each"
+pass "Argo CD, CloudNativePG (operator, registry, shared), OpenBao, External Secrets, git server, chart registry and tenant-manager ready, one replica each"
 
 step "B2 every running container declares CPU and memory requests and limits"
 missing="$(for ns in $NAMESPACES; do kc -n "$ns" get pods -o json; done | jq -r '
@@ -62,9 +62,10 @@ case "$eso_img" in *":${ESO_VERSION}") ;; *) fail "External Secrets image ${eso_
 bao_img="$(img openbao statefulset/openbao)"
 case "$bao_img" in *":${OPENBAO_VERSION#v}") ;; *) fail "OpenBao image ${bao_img}, expected ${OPENBAO_VERSION#v}" ;; esac
 for c in "control-plane registry" "data shared"; do
-  set -- $c
-  expect_eq "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.spec.imageName}')" "$PG_IMAGE" "PostgreSQL image of $1/$2"
+  read -r ns name <<<"$c"
+  expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.spec.imageName}')" "$PG_IMAGE" "PostgreSQL image of ${ns}/${name}"
 done
+expect_eq "$(img gitops deployment/registry)" "$REGISTRY_IMAGE" "chart registry image"
 pg_version="$(kc -n data exec shared-1 -c postgres -- psql -tAc 'SHOW server_version')"
 echo "  Argo CD ${argocd_img}"
 echo "  CloudNativePG ${cnpg_img}"
@@ -103,43 +104,67 @@ expect_eq "$(cap secret/data/platform/x)" "deny" "provisioner outside tenants/"
 unset token
 pass "kubernetes auth works; the provisioner's rights stop at tenant-* objects"
 
-step "B6 Argo CD: AppProject tenants verifies the tenants repository in mode strict with the service key"
-fpr="$(secret_field control-plane tenant-manager-gpg fingerprint)"
-key_id="${fpr: -16}"
+step "B6 Argo CD: AppProject tenants verifies each repository of files in mode strict, with its own keys"
 proj="$(kc -n argocd get appproject tenants -o json)"
-expect_eq "$(printf '%s' "$proj" | jq -r '.spec.sourceIntegrity.git.policies[0].gpg.mode')" "strict" "sourceIntegrity mode"
-expect_eq "$(printf '%s' "$proj" | jq -r '.spec.sourceIntegrity.git.policies[0].gpg.keys | join(",")')" "$key_id" "trusted keys"
-expect_eq "$(printf '%s' "$proj" | jq -r '.spec.sourceIntegrity.git.policies[0].repos[0].url')" \
-  "http://git.gitops.svc.cluster.local.:8080/git/tenants.git" "verified repository"
+fpr_of() { secret_field "$1" "$2" fingerprint; }
+SERVICE_FPR="$(fpr_of control-plane tenant-manager-gpg)"; WRITER_FPR="$(fpr_of gitops release-writer-gpg)"
+WRITER_PROD_FPR="$(fpr_of gitops release-writer-prod-gpg)"; EMERGENCY_FPR="$(fpr_of gitops release-emergency-gpg)"
+policy() { # policy <repository>: mode and keys
+  printf '%s' "$proj" | jq -r --arg u "http://git.gitops.svc.cluster.local.:8080/git/$1.git" \
+    '[.spec.sourceIntegrity.git.policies[] | select(.repos | map(.url) | index($u))] | map("\(.gpg.mode) \(.gpg.keys | join(","))") | join(";")'
+}
+expect_eq "$(policy tenants)" "strict ${SERVICE_FPR: -16}" "policy of tenants.git"
+expect_eq "$(policy releases)" "strict ${WRITER_FPR: -16},${EMERGENCY_FPR: -16}" "policy of releases.git"
+expect_eq "$(policy releases-prod)" "strict ${WRITER_PROD_FPR: -16},${EMERGENCY_FPR: -16}" "policy of releases-prod.git"
 expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinations[].namespace] | map(select(. == "argocd")) | length')" "0" "argocd as a destination"
-kc -n argocd get configmap argocd-gpg-keys-cm -o json | jq -e --arg k "$key_id" '.data | has($k)' >/dev/null \
-  || fail "argocd-gpg-keys-cm has no key ${key_id}"
-listed="$(kc -n argocd exec deploy/argocd-repo-server -c repo-server -- sh -c 'GNUPGHOME=/app/config/gpg/keys gpg --batch --with-colons --list-keys' 2>/dev/null \
-  | awk -F: '/^fpr:/ { print $10 }' | grep -ci "$fpr" || true)"
-expect_eq "$listed" "1" "service key in the repo-server keyring"
-pass "AppProject tenants: strict, key ${key_id}, in argocd-gpg-keys-cm and in the repo-server keyring; argocd not a destination"
+keyring="$(kc -n argocd exec deploy/argocd-repo-server -c repo-server -- sh -c 'GNUPGHOME=/app/config/gpg/keys gpg --batch --with-colons --list-keys' 2>/dev/null | awk -F: '/^fpr:/ { print $10 }')"
+for fpr in "$SERVICE_FPR" "$WRITER_FPR" "$WRITER_PROD_FPR" "$EMERGENCY_FPR"; do
+  kc -n argocd get configmap argocd-gpg-keys-cm -o json | jq -e --arg k "${fpr: -16}" '.data | has($k)' >/dev/null || fail "argocd-gpg-keys-cm has no key ${fpr: -16}"
+  expect_eq "$(grep -ci "$fpr" <<<"$keyring" || true)" "1" "key ${fpr: -16} in the repo-server keyring"
+done
+pass "AppProject tenants: strict on tenants.git with the service's key, on each release repository with its writer's key and the emergency key; the four keys in argocd-gpg-keys-cm and in the repo-server keyring; argocd not a destination"
 
-step "B7 ApplicationSet tenants: fixed project, id from the file name, requeue 30 s"
-appset="$(kc -n argocd get applicationset tenants -o json)"
-expect_eq "$(printf '%s' "$appset" | jq -r '.spec.template.spec.project')" "tenants" "project"
-expect_eq "$(printf '%s' "$appset" | jq -r '.spec.generators[0].git.requeueAfterSeconds')" "30" "requeueAfterSeconds"
-cond="$(printf '%s' "$appset" | jq -r '[.status.conditions[]? | select(.type == "ErrorOccurred") | "\(.status): \(.message)"] | join("; ")')"
-echo "  ApplicationSet condition ErrorOccurred: ${cond:-none}"
+step "B7 ApplicationSets tenants-nonprod and tenants-prod: fixed project, the Merge, the placeholder, retries with the newest commit"
+PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
+for set in "tenants-nonprod releases dev,test,preprod" "tenants-prod releases-prod prod"; do
+  read -r name repo envs <<<"$set"
+  appset="$(kc -n argocd get applicationset "$name" -o json)"
+  q() { printf '%s' "$appset" | jq -r "$1"; }
+  expect_eq "$(q '.spec.template.spec.project')" "tenants" "${name}: project"
+  expect_eq "$(q '.spec.generators[0].merge.mergeKeys | join(",")')" "env,id,generation" "${name}: merge keys"
+  expect_eq "$(q '[.spec.generators[0].merge.generators[].git | "\(.repoURL | sub(".*/"; "")) \(.requeueAfterSeconds)"] | join(",")')" "tenants.git 30,${repo}.git 30" "${name}: generators"
+  expect_eq "$(q '.spec.generators[0].selector.matchExpressions[0].values | join(",")')" "$envs" "${name}: environments"
+  expect_eq "$(q '.spec.template.spec.syncPolicy.retry.refresh')" "true" "${name}: retry.refresh"
+  expect_eq "$(q '.spec.template.spec.sources[1].targetRevision')" "{{ dig \"release\" \"chart\" \"${PLACEHOLDER}\" . }}" "${name}: product chart"
+  echo "  ${name}: condition ErrorOccurred: $(q '[.status.conditions[]? | select(.type == "ErrorOccurred") | "\(.status): \(.message)"] | join("; ")' | cut -c1-300)"
+done
+pf_start gitops svc/registry 5000
+expect_eq "$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/${PLACEHOLDER}")" "200" "placeholder chart in the registry"
 echo "  Applications: $(kc -n argocd get applications -o name | wc -l | tr -d ' ')"
-pass "ApplicationSet tenants present (its condition is recorded, not asserted: the tenants repository starts empty)"
+pass "two ApplicationSets in project tenants, the placeholder that tenant-manager knows and the registry holds (their condition is recorded, not asserted: the tenants repository starts empty)"
 
-step "B8 git server: anonymous read, push refused without the writer's credential"
+step "B8 git server: anonymous read, one writer per repository"
 pf_start gitops svc/git 8080
 git_url="http://127.0.0.1:${PF_PORT}/git"
 platform_head="$(git ls-remote "${git_url}/platform.git" refs/heads/main | cut -c1-12)"
 [ -n "$platform_head" ] || fail "platform.git has no main branch"
 tenants_refs="$(git ls-remote "${git_url}/tenants.git" | wc -l | tr -d ' ')"
-code="$(curl -s -o /dev/null -w '%{http_code}' "${git_url}/tenants.git/info/refs?service=git-receive-pack")"
-expect_eq "$code" "401" "anonymous push to tenants.git"
-code="$(curl -s -o /dev/null -w '%{http_code}' -u "platform:wrong" "${git_url}/tenants.git/info/refs?service=git-receive-pack")"
-expect_eq "$code" "401" "push to tenants.git with another user"
+USERS="$(secret_field gitops git-server-users users)"
+basic() { printf '%s:%s' "$1" "$(sed -n "s/^$1://p" <<<"$USERS")" | base64 | tr -d '\n'; } # basic <user>: its credential, for a header
+push_code() { # push_code <repository> [user]: the answer to the start of a push
+  if [ -z "${2:-}" ]; then curl -s -o /dev/null -w '%{http_code}' "${git_url}/$1.git/info/refs?service=git-receive-pack"
+  else curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'Authorization: Basic %s\n' "$(basic "$2")") "${git_url}/$1.git/info/refs?service=git-receive-pack"; fi
+}
+for w in "platform platform" "tenants tenant-manager" "releases release-writer" "releases-prod release-writer-prod"; do
+  read -r repo writer <<<"$w"
+  expect_eq "$(push_code "$repo")" "401" "anonymous push to ${repo}.git"
+  for user in platform tenant-manager release-writer release-writer-prod; do
+    if [ "$user" = "$writer" ]; then want=200; else want=401; fi
+    expect_eq "$(push_code "$repo" "$user")" "$want" "push to ${repo}.git as ${user}"
+  done
+done
 echo "  platform.git main ${platform_head}; tenants.git refs: ${tenants_refs}"
-pass "reads anonymous, pushes to tenants.git refused without tenant-manager's credential"
+pass "reads anonymous; each of the four repositories takes pushes from its own writer and from nobody else"
 
 step "B9 source integrity is enforced on tenants.git: an unsigned commit is refused"
 # An unsigned commit on a throwaway branch that neither tenant-manager (main only) nor the
@@ -179,12 +204,12 @@ pass "an unsigned commit of tenants.git is refused by source integrity; probe br
 
 step "B10 shared and registry clusters: CONNECT revoked from PUBLIC on every non-tenant database"
 for c in "data shared-1" "control-plane registry-1"; do
-  set -- $c
-  open="$(kc -n "$1" exec "$2" -c postgres -- psql -tAc "SELECT string_agg(datname, ',') FROM pg_database d
+  read -r ns pod <<<"$c"
+  open="$(kc -n "$ns" exec "$pod" -c postgres -- psql -tAc "SELECT string_agg(datname, ',') FROM pg_database d
     WHERE datallowconn AND EXISTS (SELECT 1 FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
     WHERE a.grantee = 0 AND a.privilege_type = 'CONNECT')")"
-  expect_eq "$open" "" "databases open to PUBLIC on $1/$2"
-  echo "  $1/$2: no database grants CONNECT to PUBLIC ($(kc -n "$1" exec "$2" -c postgres -- psql -tAc "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datallowconn"))"
+  expect_eq "$open" "" "databases open to PUBLIC on ${ns}/${pod}"
+  echo "  ${ns}/${pod}: no database grants CONNECT to PUBLIC ($(kc -n "$ns" exec "$pod" -c postgres -- psql -tAc "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datallowconn"))"
 done
 pass "REVOKE CONNECT ... FROM PUBLIC holds on postgres, template1 and the initdb database of both clusters"
 
@@ -195,17 +220,56 @@ expect_eq "$(printf '%s' "$sc" | jq -r .reclaimPolicy)" "Retain" "reclaimPolicy"
 expect_eq "$(printf '%s' "$sc" | jq -r .provisioner)" "$default_provisioner" "provisioner"
 pass "tenant-data-retain: Retain, provisioner ${default_provisioner} (the default StorageClass's)"
 
-step "B12 tenant-manager answers, refuses a request without a token, and may only read Applications"
+step "B12 tenant-manager answers, refuses a request without a token, and on Argo CD may read and start a sync, nothing else"
 pf_start control-plane svc/tenant-manager 80
 expect_eq "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PF_PORT}/tenants")" "401" "GET /tenants without a token"
 sa="system:serviceaccount:control-plane:tenant-manager"
-expect_eq "$(kc auth can-i list applications.argoproj.io -n argocd --as "$sa")" "yes" "list applications"
-expect_eq "$(kc auth can-i watch applications.argoproj.io -n argocd --as "$sa")" "yes" "watch applications"
-for verb in create update patch delete; do
-  expect_eq "$(kc auth can-i "$verb" applications.argoproj.io -n argocd --as "$sa" || true)" "no" "${verb} applications"
-done
-expect_eq "$(kc auth can-i get secrets -n argocd --as "$sa" || true)" "no" "get secrets in argocd"
-pass "tenant-manager: 401 without a token; read-only on Applications in argocd, nothing else there"
+may() { kc auth can-i "$@" -n argocd --as "$sa" 2>/dev/null || true; }
+for verb in get list watch patch; do expect_eq "$(may "$verb" applications.argoproj.io)" "yes" "${verb} applications"; done
+for verb in create update delete; do expect_eq "$(may "$verb" applications.argoproj.io)" "no" "${verb} applications"; done
+expect_eq "$(may get appprojects.argoproj.io/tenants)" "yes" "get AppProject tenants"
+for verb in list update patch; do expect_eq "$(may "$verb" appprojects.argoproj.io)" "no" "${verb} appprojects"; done
+expect_eq "$(may get secrets)" "no" "get secrets in argocd"
+# RBAC cannot narrow `patch`; the admission policy does. Tried on an Application that Argo CD leaves alone
+# (skip-reconcile), as the service, without writing anything (--dry-run=server runs admission).
+remove_policy_probe() { kc -n argocd delete application policy-probe --ignore-not-found >/dev/null 2>&1 || true; }
+trap 'remove_policy_probe; cleanup' EXIT
+kc apply -f - >/dev/null <<'EOF_PROBE'
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: policy-probe, namespace: argocd, annotations: {argocd.argoproj.io/skip-reconcile: "true"}}
+spec:
+  project: tenants
+  sources:
+    - {repoURL: "http://git.gitops.svc.cluster.local.:8080/git/platform.git", targetRevision: main, path: charts/tenant}
+    - {repoURL: "http://git.gitops.svc.cluster.local.:8080/git/tenants.git", targetRevision: main, ref: tenants}
+  destination: {name: in-cluster, namespace: tenant-policy-probe}
+  syncPolicy: {syncOptions: [RespectIgnoreDifferences=true]}
+status: {sync: {status: OutOfSync, revisions: [aaaa, bbbb]}}
+EOF_PROBE
+as_service() { kc -n argocd patch application policy-probe --type merge --as "$sa" --dry-run=server -p "$1" 2>&1; }
+good='{"operation":{"initiatedBy":{"username":"tenant-manager"},"info":[{"name":"Reason","value":"probe"}],"sync":{"prune":true,"revisions":["aaaa","bbbb"],"syncOptions":["RespectIgnoreDifferences=true"]}}}'
+# A policy takes a moment to be in force after its installation.
+label_refused() { ! as_service '{"metadata":{"labels":{"probe":"x"}}}'; }
+wait_for 60 "the admission policy" label_refused || fail "the admission policy does not refuse a label"
+out="$(as_service "$good")" || fail "the service may not start a sync: ${out}"
+refused_patch() { # refused_patch <what> <jq change of the good patch>
+  if out="$(as_service "$(jq -c "$2" <<<"$good")")"; then fail "the service may ${1}"; fi
+  case "$out" in *tenant-manager*) echo "  refused: ${1}" ;; *) fail "${1} was refused for another reason: ${out}" ;; esac
+}
+refused_patch "change the project" '.spec.project = "default"'
+refused_patch "change the sources" '.spec.sources = [{"repoURL": "http://elsewhere.example/x.git", "path": "."}]'
+refused_patch "change the sources without a sync" 'del(.operation) | .spec.sources = [{"repoURL": "http://elsewhere.example/x.git", "path": "."}]'
+refused_patch "change the status" '.status.sync.status = "Synced"'
+refused_patch "add an annotation" '.metadata.annotations.probe = "x"'
+refused_patch "sync other revisions" '.operation.sync.revisions = ["aaaa", "cccc"]'
+refused_patch "sync manifests of its own" '.operation.sync.manifests = ["kind: ConfigMap"]'
+refused_patch "sync sources of its own" '.operation.sync.sources = [{"repoURL": "http://elsewhere.example/x.git", "path": "."}]'
+refused_patch "start a sync as if Argo CD had" '.operation.initiatedBy.automated = true'
+expect_eq "$(kc -n argocd get application policy-probe -o json | jq -r '.operation // "none"')" "none" "operation on the probe Application"
+remove_policy_probe
+trap cleanup EXIT
+pass "tenant-manager: 401 without a token; on Applications read and the start of a sync of the compared revisions, nine other patches refused by the admission policy; one AppProject to read; nothing else in argocd"
 
 step "B13 memory after the bootstrap (recorded, not asserted)"
 kc get node "$PROFILE" -o json | jq -r '"  node capacity memory: \(.status.capacity.memory), allocatable: \(.status.allocatable.memory)"'
@@ -340,6 +404,33 @@ verdict="$(kc -n gitops exec deploy/git -- sh -c '
   rm -rf "$d"; echo accepted')"
 expect_eq "$verdict" "accepted" "the hook on a commit with a tenant file only"
 pass "six files refused on main and four other references refused, with tenant-manager's credential; references unchanged; a tenant file accepted"
+
+step "B16 releases.git and releases-prod.git: release files and waves.yaml of their own environments, whoever pushes"
+# As B15, with the writers' own credentials: the rule of reference/gitops-promotion/git-server.
+try_push() { # try_push <repository> <writer> <reference>: pushes the clone's commit; its output in $out
+  out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(basic "$2")" \
+    git -C "$hook" push "${git_url}/$1.git" "HEAD:$3" 2>&1)"
+}
+for r in "releases release-writer test prod" "releases-prod release-writer-prod prod test"; do
+  read -r repo writer env foreign <<<"$r"
+  refs_before="$(git ls-remote "${git_url}/${repo}.git")"
+  for bad in .argocd-source.yaml "${env}/.argocd-source.yaml" "${env}/releases/local/.argocd-source.yaml" "${env}/notes.md" "${foreign}/waves.yaml" "${foreign}/releases/local/acme.yaml" tenants/acme.yaml; do
+    rm -rf "$hook"
+    git clone --quiet "${git_url}/${repo}.git" "$hook"
+    mkdir -p "$(dirname "${hook}/${bad}")"
+    echo 'directory: {include: planted.yaml}' > "${hook}/${bad}"
+    hook_git add -A
+    hook_git commit --quiet -m "probe ${bad}"
+    if try_push "$repo" "$writer" refs/heads/main; then fail "main of ${repo}.git accepted ${bad}: remove that commit before anything else"; fi
+    case "$out" in *"refused: only regular files"*"not: ${bad}"*) echo "  ${repo}.git refused ${bad}" ;; *) fail "${bad} was refused for another reason: ${out}" ;; esac
+  done
+  for ref in refs/tags/main refs/heads/other; do
+    if try_push "$repo" "$writer" "$ref"; then fail "${repo}.git accepted ${ref}: remove it before anything else"; fi
+    case "$out" in *"refused: branch main only, not: ${ref}"*) echo "  ${repo}.git refused ${ref}" ;; *) fail "${ref} was refused for another reason: ${out}" ;; esac
+  done
+  expect_eq "$(git ls-remote "${git_url}/${repo}.git")" "$refs_before" "references of ${repo}.git"
+done
+pass "both release repositories refuse seven other files and two other references, with their writer's own credential; references unchanged (that they take release files: task ref:control-plane, A13)"
 
 echo
 echo "All ${N} bootstrap assertions passed."

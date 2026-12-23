@@ -21,9 +21,19 @@ test('every ref:* task starts with the machine guard', () => {
   }
 });
 
-test('every ref:* task is listed in e2e', () => {
-  const listed = (tasks.e2e?.cmds ?? []).map((c) => c?.task);
+// Slow and failure cases: `ref:<piece>-failures`, run by hand after `ref:<piece>`.
+const failures = refNames.filter((n) => n.endsWith('-failures'));
+const listed = (tasks.e2e?.cmds ?? []).map((c) => c?.task);
+
+test('every ref:* task is listed in e2e, except the failure cases', () => {
   for (const name of refNames) {
-    assert.ok(listed.includes(name), `${name} is not listed in e2e`);
+    assert.equal(listed.includes(name), !failures.includes(name), name);
+  }
+});
+
+test('ref:control-plane has its failure cases, and each such task belongs to a piece', () => {
+  assert.ok(failures.includes('ref:control-plane-failures'));
+  for (const name of failures) {
+    assert.ok(refNames.includes(name.replace(/-failures$/, '')), `${name} has no piece`);
   }
 });

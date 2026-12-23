@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end proof of the tenant control plane (plan Task 11; design
-# .work/control-plane/design.md, "Planned runnable piece", assertions A0-A11) on the
-# bootstrap of reference/gitops/bootstrap/ (task controlplane:up), minikube profile cad.
+# .work/control-plane/design.md, "Planned runnable piece", assertions A0-A11; A12-A14 for the layout of
+# ADR 0012) on the bootstrap of reference/gitops/bootstrap/ (task controlplane:up), minikube profile cad.
+# The slow and the failure cases are in check-failures.sh (task ref:control-plane-failures).
 #
-# Run order of the design: preflight, A0, A1, A2, A3, A4, A5, A11, A6, A7, A7b, A8, A9.
+# Run order: preflight, A0, A1, A2, A3, A4, A5, A12, A11, A13, A14, A6, A7, A7b, A8, A9.
 # - A failed assertion prints "FAIL: ..." and exits 1.
 # - Anything that stops the proof without being an assertion (a missing component, a Pod
 #   left Pending for memory, a container OOMKilled, a tool that does not answer) prints
@@ -17,23 +18,8 @@
 # through process substitution; they are never printed. The tenants' tokens live only
 # in this shell.
 set -euo pipefail
-
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${HERE}/../.." && pwd)"
-BOOT="${ROOT}/reference/gitops/bootstrap"
-# shellcheck source=../gitops/bootstrap/versions.sh
-. "${BOOT}/versions.sh"
-# shellcheck source=../gitops/bootstrap/lib.sh
-. "${BOOT}/lib.sh"
-
-require_machine "$ROOT"
-GNUPG_DIR=""
-finish() {
-  if [ -n "$GNUPG_DIR" ]; then gpgconf --homedir "$GNUPG_DIR" --kill all >/dev/null 2>&1 || true; fi
-  cleanup
-}
-trap finish EXIT
-mk status >/dev/null 2>&1 || setup_fail "minikube profile ${PROFILE} is not running: run task controlplane:up"
+# shellcheck source=lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START=$SECONDS
@@ -41,158 +27,6 @@ FAILED_AFTER=$((30 * 60))       # D7 / CP-D18: the failed deadline; for globex a
 RECONCILER_PERIOD="$(kc -n control-plane get deployment tenant-manager -o json \
   | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Reconciler__PeriodSeconds") | .value')"
 case "$RECONCILER_PERIOD" in ''|*[!0-9]*) setup_fail "cannot read Reconciler__PeriodSeconds of tenant-manager" ;; esac
-SHARED_HOST="shared-rw.data.svc.cluster.local."
-PROBE_IMAGE="$PROVISIONER_IMAGE"
-WEB_IMAGE="nginxinc/nginx-unprivileged:1.31-alpine"
-CLIENT_IMAGE="curlimages/curl:8.23.0"
-N=0
-pass() { N=$((N + 1)); echo "PASS $*"; }
-expect_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
-note() { echo "  $*"; }
-MEASURE=()
-measure() { MEASURE+=("$*"); echo "  measured: $*"; }
-
-# ------------------------------------------------------------------ guards (PC18)
-# A Pod left Pending for memory, or a container OOMKilled, stops the proof as a setup
-# failure. Called from every wait loop.
-guard() {
-  local bad
-  bad="$(kc get pods -A -o json | jq -r '.items[]
-    | (.metadata.namespace + "/" + .metadata.name) as $p
-    | ( [(.status.containerStatuses // []) + (.status.initContainerStatuses // []) | .[]
-          | select(.state.terminated.reason == "OOMKilled" or .lastState.terminated.reason == "OOMKilled")
-          | "\($p)/\(.name) OOMKilled"]
-      + [ select(.status.phase == "Pending") | .status.conditions[]?
-          | select(.type == "PodScheduled" and .status == "False" and ((.message // "") | test("Insufficient memory")))
-          | "\($p) Pending: \(.message)"] ) | .[]')"
-  [ -z "$bad" ] || setup_fail "memory: ${bad}"
-}
-
-# ------------------------------------------------------------------ tenant-manager API
-TM_PORT=""
-tm_forward() { pf_start control-plane svc/tenant-manager 80; TM_PORT="$PF_PORT"; }
-SIGNING_KEY="$(secret_field control-plane tenant-manager-auth signing-key)"
-# mint <role> <subject>: an HS256 token for the proof's issuer and audience (bootstrap
-# README, "For Task 11"). The key goes to node on standard input.
-mint() {
-  printf '%s' "$SIGNING_KEY" | node --input-type=module -e '
-import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
-const key = Buffer.from(readFileSync(0, "utf8").trim(), "base64");
-const [role, sub] = process.argv.slice(1);
-const now = Math.floor(Date.now() / 1000);
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const body = `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ iss: "cad-proof", aud: "tenant-manager", sub, role, iat: now, nbf: now - 60, exp: now + 4 * 3600 })}`;
-process.stdout.write(`${body}.${createHmac("sha256", key).update(body).digest("base64url")}`);
-' "$1" "$2"
-}
-T_READER="$(mint reader reader-1)"
-T_OPERATOR="$(mint operator operator-1)"
-T_OFF1="$(mint offboarder offboarder-1)"
-T_OFF2="$(mint offboarder offboarder-2)"
-unset SIGNING_KEY
-
-# api <method> <path> <token or -> [json body]: sets CODE and BODY. Retries once through a
-# new port-forward if the old one is gone (curl exit 7).
-api() {
-  local method="$1" path="$2" token="$3" body="${4:-}" rc attempt
-  for attempt in 1 2; do
-    rc=0
-    if [ "$token" = "-" ]; then
-      CODE="$(printf '%s' "$body" | curl -sS -o "${WORK}/api.out" -w '%{http_code}' -X "$method" \
-        -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${TM_PORT}${path}")" || rc=$?
-    else
-      CODE="$(printf '%s' "$body" | curl -sS -o "${WORK}/api.out" -w '%{http_code}' -X "$method" \
-        -H @<(printf 'Authorization: Bearer %s\n' "$token") \
-        -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${TM_PORT}${path}")" || rc=$?
-    fi
-    if [ "$rc" -eq 0 ]; then BODY="$(cat "${WORK}/api.out")"; return 0; fi
-    [ "$attempt" -eq 1 ] && [ "$rc" -eq 7 ] || setup_fail "tenant-manager API: curl exit ${rc} on ${method} ${path}"
-    tm_forward
-  done
-}
-tenant_json() { api GET "/tenants/$1" "$T_READER"; [ "$CODE" = 200 ] || setup_fail "GET /tenants/$1 answered ${CODE}"; printf '%s' "$BODY"; }
-state_of() { tenant_json "$1" | jq -r .state; }
-generation_of() { tenant_json "$1" | jq -r .generation; }
-onboard_body() { jq -cn --arg id "$1" --arg tier "$2" '{id: $id, displayName: ("Tenant " + $id), tier: $tier}'; }
-
-# wait_state <id> <state> <deadline epoch> <what>: polls every 5 s; a `failed` that is not
-# awaited fails the run; prints the seconds waited.
-wait_state() {
-  local id="$1" want="$2" deadline="$3" what="$4" s
-  while :; do
-    guard
-    s="$(state_of "$id")"
-    [ "$s" = "$want" ] && return 0
-    [ "$s" = failed ] && [ "$want" != failed ] && fail "${what}: tenant ${id} is failed"
-    [ "$(date +%s)" -lt "$deadline" ] || fail "${what}: tenant ${id} still ${s} at its deadline"
-    sleep 5
-  done
-}
-
-# ------------------------------------------------------------------ git (tenants.git)
-pf_start gitops svc/git 8080
-GIT_URL="http://127.0.0.1:${PF_PORT}/git/tenants.git"
-GIT_AUTH="$(printf 'tenant-manager:%s' "$(secret_field gitops git-server-users users | sed -n 's/^tenant-manager://p')" | base64 | tr -d '\n')"
-FPR="$(secret_field control-plane tenant-manager-gpg fingerprint)"
-GNUPG_DIR="$(mktemp -d "${WORK}/g.XXXXXX")"
-chmod 700 "$GNUPG_DIR"
-# The service's key, imported for A8 (a commit signed with it outside the service) and to
-# check signatures. It goes from the Secret to gpg through a pipe; GNUPG_DIR is removed at exit.
-secret_field control-plane tenant-manager-gpg private-key | GNUPGHOME="$GNUPG_DIR" gpg --batch --quiet --import 2>/dev/null
-g() { GNUPGHOME="$GNUPG_DIR" git -c "user.name=check" -c "user.email=check@cad.local" -c commit.gpgsign=false "$@"; }
-g_push() { GNUPGHOME="$GNUPG_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
-  GIT_CONFIG_VALUE_0="Authorization: Basic ${GIT_AUTH}" git "$@"; }
-head_sha() { git ls-remote "$GIT_URL" refs/heads/main | cut -f1; }
-fresh_clone() { rm -rf "${WORK}/tenants"; g clone --quiet "$GIT_URL" "${WORK}/tenants"; }
-# signed_log: "<sha> <signature status> <signing fingerprint> <subject>", oldest first
-signed_log() { fresh_clone; g -C "${WORK}/tenants" log --reverse --format='%H %G? %GF %s' main; }
-
-# ------------------------------------------------------------------ databases and probes
-psql_in() { # psql_in <namespace> <pod> <database> <sql>: as postgres over the local socket
-  kc -n "$1" exec "$2" -c postgres -- psql -X -v ON_ERROR_STOP=1 -tA -d "$3" -c "$4"
-}
-shared() { psql_in data shared-1 "$1" "$2"; }
-
-probe_pod() { # probe_pod <namespace> <pod name> <secret name>
-  cat <<YAML | kc apply -f - >/dev/null
-apiVersion: v1
-kind: Pod
-metadata:
-  name: $2
-  namespace: $1
-  labels: {app.kubernetes.io/part-of: control-plane-check}
-spec:
-  restartPolicy: Never
-  automountServiceAccountToken: false
-  securityContext: {runAsNonRoot: true, runAsUser: 1654, seccompProfile: {type: RuntimeDefault}}
-  containers:
-    - name: probe
-      image: ${PROBE_IMAGE}
-      imagePullPolicy: Never
-      command: [sleep, "86400"]
-      resources:
-        requests: {cpu: 10m, memory: 64Mi}
-        limits: {cpu: 500m, memory: 160Mi}
-      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-      volumeMounts:
-        - {name: credential, mountPath: /credential, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-  volumes:
-    - {name: credential, secret: {secretName: $3}}
-    - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
-YAML
-  kc -n "$1" wait --for=condition=Ready "pod/$2" --timeout=180s >/dev/null || setup_fail "probe pod $1/$2 not ready"
-}
-# probe <namespace> <pod> <probe arguments...>: the provisioner image's probe commands
-probe() { local ns="$1" pod="$2"; shift 2; kc -n "$ns" exec "$pod" -- dotnet /app/TenantProvisioner.dll probe "$@" --credential-dir /credential; }
-
-# copy_secret <namespace> <from> <to>: the values go through a pipe, never printed
-copy_secret() {
-  kc -n "$1" get secret "$2" -o json | jq --arg n "$3" \
-    '{apiVersion: "v1", kind: "Secret", type: .type, metadata: {name: $n, namespace: .metadata.namespace, labels: {"app.kubernetes.io/part-of": "control-plane-check"}}, data: .data}' \
-    | kc apply -f - >/dev/null
-}
 
 # ------------------------------------------------------------------ OpenBao (read only)
 pf_start openbao svc/openbao 8200
@@ -229,7 +63,7 @@ node_limit="$(podman --connection "$MACHINE" inspect "$PROFILE" --format '{{.Hos
 case "$node_limit" in ''|0|*[!0-9]*) setup_fail "cannot read the memory limit of the node container ${PROFILE}: '${node_limit}'" ;; esac
 mib_of() { # sum of requests of a tenant render (the same tool and values as charts:check)
   helm template tenant "${ROOT}/reference/charts/tenant" -n "tenant-$1" -f "${ROOT}/reference/charts/tenant/testdata/cluster.yaml" \
-    -f "$2" --set "expectedId=$1" | node "${ROOT}/tools/chart-memory.mjs" "$1" | tail -n1 | sed -n 's/.*(\([0-9]*\) bytes).*/\1/p'
+    -f "$2" --set-string "expectedId=$1,expectedCluster=in-cluster" | node "${ROOT}/tools/chart-memory.mjs" "$1" | tail -n1 | sed -n 's/.*(\([0-9]*\) bytes).*/\1/p'
 }
 std_b="$(mib_of acme "${ROOT}/reference/charts/tenant/examples/standard.yaml")"
 prem_b="$(mib_of globex "${ROOT}/reference/charts/tenant/examples/premium.yaml")"
@@ -240,8 +74,9 @@ running_b="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "R
     elif test("Ki$") then (.[:-2] | tonumber * 1024) else tonumber end) | add | floor')"
 # Peak of the run: the bootstrap as running now, three standard tenants, globex, acme during
 # its move (the move render includes the freeze Job and the new cluster), and this script's
-# own pods (three probes of 64 MiB, the writer of 64 MiB, two web pods and a client of 32 MiB).
-check_b=$(( (3 * 64 + 64 + 3 * 32) * 1048576 ))
+# own pods (three probes of 64 MiB, the writer of 64 MiB, two web pods and a client of 32 MiB), and the
+# product of umbrella (a Pod of 16 MiB and its migration).
+check_b=$(( (3 * 64 + 64 + 3 * 32 + 2 * 16) * 1048576 ))
 planned=$(( running_b + 3 * std_b + prem_b + move_b + check_b ))
 mb() { echo "$(( $1 / 1048576 )) MiB"; }
 note "node container memory limit: $(mb "$node_limit")"
@@ -266,19 +101,20 @@ api GET /tenants "$T_READER"; expect_eq "$(printf '%s' "$BODY" | jq 'length')" 0
 pass "A0: 401, 403, 403; no tenant created (the positive controls are A1 and A7)"
 
 # ================================================================== A1
-step "A1 POST /tenants: acme (standard), globex (premium), initech (standard), umbrella (standard)"
+step "A1 POST /tenants: acme (standard), globex (premium), initech (standard) in prod, umbrella (standard) in test"
 # Times per tenant in variables T202_<key> and TREADY_<key> (bash 3.2 has no associative arrays).
 setv() { printf -v "$1" '%s' "$2"; }
 getv() { printf '%s' "${!1}"; }
-for spec in acme:standard globex:premium initech:standard umbrella:standard; do
-  id="${spec%%:*}"; tier="${spec##*:}"
-  api POST /tenants "$T_OPERATOR" "$(onboard_body "$id" "$tier")"
+for spec in acme:standard:prod globex:premium:prod initech:standard:prod umbrella:standard:test; do
+  IFS=: read -r id tier env <<<"$spec"
+  api POST /tenants "$T_OPERATOR" "$(onboard_body "$id" "$tier" "$env")"
   setv "T202_$id" "$(date +%s)"
   expect_eq "$CODE" 202 "POST /tenants ${id}"
   expect_eq "$(printf '%s' "$BODY" | jq -r '.state + " " + (.generation|tostring)')" "provisioning 1" "${id} after 202"
+  expect_eq "$(printf '%s' "$BODY" | jq -r '.env + " " + .cluster')" "${env} in-cluster" "environment and cluster of ${id}"
   note "${id} (${tier}): 202 at $(date -u -r "$(getv "T202_$id")" +%H:%M:%SZ)"
 done
-pass "A1: four 202s"
+pass "A1: four 202s, each with its environment and the cluster chosen for it"
 
 # ================================================================== A2
 step "A2 every tenant reaches ready with no manual step within 30 minutes of its 202; a duplicate POST answers 409"
@@ -381,8 +217,8 @@ spec:
       securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
 YAML
 for p in "tenant-acme a4-web" "tenant-globex a4-web" "tenant-acme a4-client"; do
-  set -- $p
-  kc -n "$1" wait --for=condition=Ready "pod/$2" --timeout=300s >/dev/null || { guard; setup_fail "pod $1/$2 not ready"; }
+  read -r ns pod <<<"$p"
+  kc -n "$ns" wait --for=condition=Ready "pod/${pod}" --timeout=300s >/dev/null || { guard; setup_fail "pod ${ns}/${pod} not ready"; }
 done
 curl_rc() { local rc=0; kc -n tenant-acme exec a4-client -- curl -sS -o /dev/null --max-time 5 "$1" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
 own="$(curl_rc "http://a4-web.tenant-acme.svc.cluster.local.:8080/")"
@@ -410,6 +246,23 @@ sleep 15
 expect_eq "$(head_sha)" "$head_before" "tenants.git head after the invalid ids"
 expect_eq "$(kc get namespaces -o name | grep -c '^namespace/tenant-' || true)" "$ns_before" "tenant namespaces after the invalid ids"
 pass "A5: five 400s; head unchanged; ${ns_before} tenant namespaces before and after"
+
+# ================================================================== A12
+step "A12 environment and cluster: required or chosen at creation, then never changed"
+head_before="$(head_sha)"
+api POST /tenants "$T_OPERATOR" '{"id":"noenv","displayName":"No environment","tier":"standard"}'; expect_eq "$CODE" 400 "POST /tenants without env"
+api POST /tenants "$T_OPERATOR" '{"id":"noenv","displayName":"No environment","env":"production","tier":"standard"}'; expect_eq "$CODE" 400 "POST /tenants with an unknown env"
+api POST /tenants "$T_OPERATOR" '{"id":"noenv","displayName":"Own cluster","env":"prod","tier":"standard","cluster":"pool-b"}'; expect_eq "$CODE" 400 "POST /tenants that names a cluster"
+api PUT /tenants/acme/cluster "$T_OPERATOR" '{"cluster":"pool-b"}'; expect_eq "$CODE" 409 "PUT /tenants/acme/cluster"
+note "cluster: $(printf '%s' "$BODY" | jq -r .detail)"
+api PUT /tenants/acme/env "$T_OPERATOR" '{"env":"test"}'; expect_eq "$CODE" 409 "PUT /tenants/acme/env"
+note "environment: $(printf '%s' "$BODY" | jq -r .detail)"
+sleep 15
+expect_eq "$(head_sha)" "$head_before" "head after the refusals"
+fresh_clone
+expect_eq "$(grep -E '^(env|cluster):' "${WORK}/tenants/tenants/acme.yaml" | paste -sd ' ' -)" 'env: "prod" cluster: "in-cluster"' "acme's file"
+expect_eq "$(kc -n argocd get application tenant-acme -o jsonpath='{.spec.destination.name}')" "in-cluster" "destination of tenant-acme"
+pass "A12: 400 without a known environment and for a cluster of the caller's choice; 409 with a reason for a change of either; file and destination name the cluster"
 
 # ================================================================== A11
 step "A11 acme's credential arrives through OpenBao and External Secrets; a cross-tenant ExternalSecret is refused"
@@ -460,6 +313,46 @@ expect_eq "$cross_secret" "" "Secret created by the cross-tenant ExternalSecret"
 kc -n tenant-acme delete externalsecret a11-own a11-cross >/dev/null
 note "versions: External Secrets $(kc -n external-secrets get deploy external-secrets -o jsonpath='{.spec.template.spec.containers[0].image}'), OpenBao $(kc -n openbao get statefulset openbao -o jsonpath='{.spec.template.spec.containers[0].image}')"
 pass "A11: db-credentials owned by its ExternalSecret, equal to OpenBao's tenants/acme/db, opens tenant_acme, no Job-written Secret; initech's path refused, acme's own path synced"
+
+# ================================================================== A13
+step "A13 the product: the placeholder until a release file, then its chart digest, in the API"
+PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
+for id in acme globex initech umbrella; do
+  expect_eq "$(field "$id" '.product | "\(.chart) \(.placeholder)"')" "${PLACEHOLDER} true" "product of ${id} before a release"
+done
+release_setup
+BUILD="$(next_build)"
+BUILD_CHART="$(publish_build "$BUILD")"
+acme_before="$(kc -n argocd get application tenant-acme -o jsonpath='{.status.operationState.finishedAt}')"
+promote_test "$BUILD"
+T13=$SECONDS
+wait_field umbrella .product.chart "$BUILD_CHART" 600 "A13"
+measure "A13 release commit to the product's digest in the API: $((SECONDS - T13)) s"
+expect_eq "$(field umbrella '"\(.state) \(.product.placeholder)"')" "ready false" "umbrella with its product"
+expect_eq "$(replicas umbrella)" "1/1" "replicas of umbrella's product"
+expect_eq "$(kc -n argocd get application tenant-acme -o jsonpath='{.status.operationState.finishedAt}')" "$acme_before" "last sync of acme, in another environment"
+expect_eq "$(field acme .product.placeholder)" true "acme still without a product"
+pass "A13: placeholder shown for four ready tenants; the release writer's commit gave umbrella its product, the API shows its digest, the state stayed ready; acme untouched"
+
+# ================================================================== A14
+step "A14 a suspension is asked for, then applied; a resume brings the same product back"
+api POST /tenants/umbrella/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "POST /tenants/umbrella/suspension"
+T14=$SECONDS
+expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.state) \(.suspension)"')" "suspended asked" "umbrella after the request"
+wait_field umbrella .suspension applied 900 "A14"
+measure "A14 suspension asked to applied, with a product: $((SECONDS - T14)) s"
+expect_eq "$(replicas umbrella)" "0/" "replicas of umbrella's product once the suspension is applied"
+expect_eq "$(role_login umbrella)" f "umbrella's role may log in"
+# A terminating Pod does not count for the health of its Deployment, so "applied" may come before its end.
+for _ in $(seq 1 24); do [ "$(app_pods umbrella)" = 0 ] && [ "$(sessions umbrella)" = 0 ] && break; sleep 5; done
+expect_eq "$(app_pods umbrella) $(sessions umbrella)" "0 0" "Pods and sessions of umbrella"
+expect_eq "$(events_of umbrella | jq -r '[.[] | select(.kind == "suspension-applied")] | length')" 1 "suspension-applied events"
+expect_eq "$(field umbrella '"\(.state) \(.purgeAfter)"')" "suspended null" "umbrella: suspended by an operator, no purge ahead"
+api DELETE /tenants/umbrella/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "DELETE /tenants/umbrella/suspension"
+wait_state umbrella ready $(( $(date +%s) + FAILED_AFTER )) "A14 resume"
+expect_eq "$(field umbrella '"\(.suspension) \(.product.chart)"')" "null ${BUILD_CHART}" "umbrella after the resume"
+expect_eq "$(replicas umbrella)" "1/1" "replicas after the resume"
+pass "A14: asked, then applied with no Pod, no session and logins refused; resumed on the same build"
 
 # ================================================================== A6
 step "A6 tier change of acme to premium with a writer running: offline import into acme's own cluster"
@@ -556,16 +449,17 @@ expect_eq "$(head_sha)" "$head_before" "head after the refused approval"
 api POST /tenants/globex/offboarding/approval "$T_OFF2"
 T7="$(date +%s)"
 expect_eq "$CODE" 202 "approval by offboarder-2"
-expect_eq "$(printf '%s' "$BODY" | jq -r .state)" deleting "globex after the approval"
+expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.state) \(.suspension)"')" "suspended asked" "globex after the approval: suspended first, also with a grace period of 0"
 end=$(( T7 + FAILED_AFTER ))
 while kc get namespace tenant-globex >/dev/null 2>&1; do
   guard; [ "$(date +%s)" -lt "$end" ] || fail "A7: namespace tenant-globex still there"; sleep 5
 done
+purge_order globex 1
 note "namespace tenant-globex gone $(( $(date +%s) - T7 )) s after the approval"
 expect_eq "$(kc get clusters.postgresql.cnpg.io -A -o name | grep -c 'tenant-globex' || true)" 0 "CloudNativePG cluster of globex"
 expect_eq "$(state_of globex)" deleting "globex while its volumes are retained"
 step "A7 explicit volume purge (PC16, CP-D17)"
-bash "${HERE}/purge-volumes.sh" globex
+bash "${CP}/purge-volumes.sh" globex
 expect_eq "$(kc get pvc -A -o json | jq -r '[.items[] | select(.metadata.namespace == "tenant-globex")] | length')" 0 "claims of tenant-globex"
 expect_eq "$(kc get pv -o json | jq -r '[.items[] | select(.spec.claimRef.namespace == "tenant-globex")] | length')" 0 "PersistentVolumes of tenant-globex"
 while read -r _ _ path; do
@@ -581,6 +475,7 @@ evidence="$(printf '%s' "$BODY" | jq -c '[.[] | select(.kind == "deleted" and .g
 note "evidence record: ${evidence}"
 expect_eq "$(printf '%s' "$evidence" | jq -r '.requestedBy + "," + .approvedBy')" "offboarder-1,offboarder-2" "subjects in the evidence record"
 expect_eq "$(printf '%s' "$BODY" | jq '[.[] | select(.kind == "purge-verified" and .generation == 1)] | length')" 1 "purge-verified events of generation 1"
+expect_eq "$(printf '%s' "$evidence" | jq -r '(.suspensionAppliedAt != null) and (.purgeCommit != null)')" true "suspension and purge commit in the evidence record"
 api POST /tenants "$T_OPERATOR" "$(onboard_body globex premium)"
 T202_globex2="$(date +%s)"
 expect_eq "$CODE" 202 "POST /tenants globex again"
@@ -589,7 +484,7 @@ d=$(( $(date +%s) - T202_globex2 )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
 measure "202 to ready, globex generation 2 (premium): ${d} s"
 expect_eq "$(generation_of globex)" 2 "generation of globex"
 expect_eq "$(psql_in tenant-globex tenant-globex-1 tenant_globex "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")" 0 "user tables in the new tenant_globex"
-pass "A7: request alone changed nothing; same-subject approval 403; after the second approval namespace, cluster, claims, volumes, node data and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty"
+pass "A7: request alone changed nothing; same-subject approval 403; after the second approval first a suspension (the hibernation of its cluster), applied, then the purge: namespace, cluster, claims, volumes, node data and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty"
 
 # ================================================================== A7b
 step "A7b offboarding of umbrella (standard), grace 0, two offboarders"
@@ -598,10 +493,11 @@ expect_eq "$(probe tenant-initech probe exec --db tenant_initech --sql "CREATE T
 probe_pod tenant-umbrella probe db-credentials
 expect_eq "$(probe tenant-umbrella probe exec --db tenant_umbrella --sql "CREATE TABLE marks (note text); INSERT INTO marks VALUES ('before offboarding'); SELECT count(*) FROM marks")" "1" "marker row in tenant_umbrella"
 api DELETE /tenants/umbrella "$T_OFF1"; expect_eq "$CODE" 202 "DELETE /tenants/umbrella"
-api POST /tenants/umbrella/offboarding/approval "$T_OFF2"; expect_eq "$CODE" 202 "approval of umbrella by offboarder-2"
+api POST /tenants/umbrella/offboarding/approval "$T_OFF2"; expect_eq "$CODE" 202 "approval of umbrella by offboarder-2"; expect_eq "$(printf '%s' "$BODY" | jq -r .state)" suspended "umbrella after the approval"
 T7B="$(date +%s)"
 wait_state umbrella deleted $(( T7B + FAILED_AFTER )) "A7b"
 note "umbrella deleted $(( $(date +%s) - T7B )) s after the approval"
+purge_order umbrella 1
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_umbrella'")" 0 "database tenant_umbrella"
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = 'tenant_umbrella'")" 0 "role tenant_umbrella"
 expect_eq "$(kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,externalsecrets.external-secrets.io,passwords.generators.external-secrets.io -l tenant.cad/id=umbrella -o name)" "" "objects of umbrella in data"
@@ -612,16 +508,18 @@ expect_eq "$(kc get namespace tenant-umbrella -o name 2>/dev/null || true)" "" "
 bao_absent umbrella
 api GET /tenants/umbrella/events "$T_READER"
 expect_eq "$(printf '%s' "$BODY" | jq -r '[.[] | select(.kind == "deleted" and .generation == 1)][-1].detail | .requestedBy + "," + .approvedBy')" "offboarder-1,offboarder-2" "subjects in umbrella's evidence record"
-api POST /tenants "$T_OPERATOR" "$(onboard_body umbrella standard)"
+api POST /tenants "$T_OPERATOR" "$(onboard_body umbrella standard test)"
 T202_umbrella2="$(date +%s)"
 expect_eq "$CODE" 202 "POST /tenants umbrella again"
 wait_state umbrella ready $(( T202_umbrella2 + FAILED_AFTER )) "A7b re-onboarding"
 d=$(( $(date +%s) - T202_umbrella2 )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
 measure "202 to ready, umbrella generation 2 (standard): ${d} s"
 expect_eq "$(generation_of umbrella)" 2 "generation of umbrella"
+# The release file of generation 1 is still in releases.git: another generation, so not this tenant's.
+expect_eq "$(field umbrella .product.placeholder)" true "umbrella generation 2 on the placeholder, not on the old build"
 expect_eq "$(shared tenant_umbrella "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")" 0 "user tables in the new tenant_umbrella"
 expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's rows (control)"
-pass "A7b: database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched"
+pass "A7b: database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched; the old release file gave the new generation nothing"
 
 # ================================================================== A8
 step "A8 a commit signed with the service key, made outside the service, removes acme's and initech's files without a purge"
@@ -684,7 +582,7 @@ WAIT9=$(( 2 * APPLY_MAX ))
 note "wait: twice the longest 202-to-ready (or restore-to-ready) time of the run, ${APPLY_MAX} s, an upper bound of the time in which a signed commit was applied"
 H0="$(head_sha)"
 fresh_clone
-printf 'id: "intruder"\ngeneration: 1\ntier: "standard"\nclass: "customer"\ncluster: "cad"\nlifecycle: "active"\n' > "${WORK}/tenants/tenants/intruder.yaml"
+printf 'id: "intruder"\nenv: "prod"\ngeneration: 1\ntier: "standard"\nclass: "customer"\ncluster: "in-cluster"\nlifecycle: "active"\n' > "${WORK}/tenants/tenants/intruder.yaml"
 sed -i.bak 's/^lifecycle: "active"$/lifecycle: "purge"/' "${WORK}/tenants/tenants/initech.yaml" && rm -f "${WORK}/tenants/tenants/initech.yaml.bak"
 g -C "${WORK}/tenants" add tenants/intruder.yaml tenants/initech.yaml
 g -C "${WORK}/tenants" -c "user.name=intruder" -c "user.email=intruder@cad.local" commit --quiet -m "add intruder, purge initech (A9, unsigned)"
@@ -701,9 +599,9 @@ while [ $(( $(date +%s) - T9 )) -lt "$WAIT9" ]; do
   expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_initech'")" 1 "database tenant_initech during A9"
   if [ -z "$recorded" ] && [ $(( $(date +%s) - T9 )) -ge 120 ]; then
     recorded=yes
-    note "ApplicationSet tenants at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get applicationset tenants -o json | jq -c '[.status.conditions[]? | select(.type == "ErrorOccurred") | {status, message: (.message | .[0:200])}]')"
+    note "ApplicationSet tenants-prod at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get applicationset tenants-prod -o json | jq -c '[.status.conditions[]? | select(.type == "ErrorOccurred") | {status, message: (.message | .[0:200])}]')"
     for app in tenant-initech tenant-acme tenant-intruder; do
-      note "${app} at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get application "$app" -o json 2>/dev/null | jq -c '{sync: .status.sync.status, revision: (.status.sync.revisions[1] // "" | .[0:12]), health: .status.health.status, conditions: [.status.conditions[]? | {type, message: (.message | .[0:160])}]}' || echo absent)"
+      note "${app} at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get application "$app" -o json 2>/dev/null | jq -c '{sync: .status.sync.status, revision: (.status.sync.revisions[2] // "" | .[0:12]), health: .status.health.status, conditions: [.status.conditions[]? | {type, message: (.message | .[0:160])}]}' || echo absent)"
     done
   fi
   sleep 10
@@ -726,8 +624,8 @@ expect_eq "$(printf '%s' "$BODY" | jq -r '.head')" "$HU" "reconciler: the head i
 expect_eq "$(printf '%s' "$BODY" | jq -r '.orphanFiles | join(",")')" "tenants/intruder.yaml" "reconciler: files without a registry row"
 expect_eq "$(printf '%s' "$BODY" | jq -r '.restored | length')" 0 "reconciler: files written while the head is unsigned"
 expect_eq "$(git ls-remote "$GIT_URL" >/dev/null; fresh_clone; [ -f "${WORK}/tenants/tenants/intruder.yaml" ] && echo kept)" kept "tenants/intruder.yaml in the repository"
-# grep -m1 closes the pipe early; the group keeps kubectl's SIGPIPE from tripping pipefail.
-note "tenant-manager log on the unsigned head: $( { kc -n control-plane logs deploy/tenant-manager --since=$(( $(date +%s) - T9 + 5 ))s || true; } | grep -m1 -o 'not signed by the service key[^"]*' || echo none)"
+tm_log="$(kc -n control-plane logs deploy/tenant-manager --since=$(( $(date +%s) - T9 + 5 ))s || true)"
+note "tenant-manager log on the unsigned head: $(grep -m1 -o 'not signed by the service key[^"]*' <<<"$tm_log" || echo none)"
 step "A9 end: the unsigned commit is removed from the branch; the service writes again"
 g_push -C "${WORK}/tenants" push --quiet --force-with-lease="main:${HU}" origin "${H0}:refs/heads/main"
 expect_eq "$(head_sha)" "$H0" "head after removing the unsigned commit"
