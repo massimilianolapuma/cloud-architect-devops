@@ -52,6 +52,12 @@ test('F2 the checks read the objects, not their text', () => {
     [`${cm}kind: Secret\nmetadata:\n  name: x\n`, /twice|duplicate|read/],
     [`${cm}metadata: &m\n  name: x\ndata: *m\n`, /anchor|alias/],
     [`- ${ok.replaceAll('\n', '\n  ').trimEnd()}\n`, /read|object/],
+    [`${cm}metadata:\n  name: x\n  <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !!binary bmFtZXNwYWNl: data\n`, /tag/],
+    [`${cm}metadata:\n  name: x\n  !!merge <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !other namespace: data\n`, /tag/],
+    [`${cm}metadata:\n  &k name: x\n`, /anchor/],
+    [`${cm}metadata:\n  name: x\n  1: a\n`, /key/],
     ['kind: [\n', /read/],
   ]) assert.throws(() => check(text), why, text);
   const deploy = (r) => `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\nspec:\n${r}`;

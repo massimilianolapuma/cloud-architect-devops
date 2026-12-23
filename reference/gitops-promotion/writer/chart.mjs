@@ -31,10 +31,14 @@ function yq(text, ...args) {
   }
 }
 // The rendered objects, read by a full YAML parser: a check on the text misses what is written in
-// another form. Keys given twice, anchors and aliases are refused, since readers differ on them.
+// another form. What readers may take differently is refused before the conversion to JSON: keys given
+// twice, anchors, aliases, merge keys, and any key or value outside the plain tags (`...` visits keys too).
+const TAGS = ['map', 'seq', 'str', 'int', 'float', 'bool', 'null', 'timestamp'].map((t) => `tag != "!!${t}"`).join(' and ');
 export function objects(rendered) {
   const count = (what) => yq(rendered, `[${what}] | length`).split('\n').some((l) => l.trim() && !['0', '---'].includes(l.trim()));
-  if (count('.. | select(kind == "alias")') || count('.. | select(anchor != "")')) throw new Error('the chart renders an anchor or an alias');
+  if (count('... | select(kind == "alias")') || count('... | select(anchor != "")')) throw new Error('the chart renders an anchor or an alias');
+  if (count(`... | select(${TAGS})`)) throw new Error('the chart renders a merge key or a tag that is not plain');
+  if (count('.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")')) throw new Error('the chart renders a key that is not a string');
   if (count('.. | select(tag == "!!map") | keys | select(length != (unique | length))')) throw new Error('the chart renders a key twice');
   return yq(rendered, '-o=json', '-I=0', '.').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o !== null).map((o) => {
     if (typeof o !== 'object' || Array.isArray(o) || typeof o.kind !== 'string' || o.metadata === null || typeof o.metadata !== 'object') throw new Error(`the chart renders a document that is not an object that can be read: ${JSON.stringify(o).slice(0, 200)}`);

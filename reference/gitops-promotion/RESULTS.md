@@ -19,7 +19,7 @@ The checks were broken on purpose: 14 were taken out of the writer one at a time
 **Changed after the cluster run, the same evening**, from a security review of the commit. Four tests were added and seen failing before the fix; `task release-files:check`: 60 tests, 60 passed, 105 s. The cluster proof has not been run again since.
 
 - `follow` brought a premium tenant a build whose emergency was still pending, overdue or refused. It now takes no build that was refused or is overdue, and for a premium tenant none that still waits for a decision. A lost file comes back as it was, never as an earlier build.
-- The checks on a chart's objects read the text, so the same YAML in another form passed: a namespace, a hook, or a workload left on. They now read the objects through `yq`, and refuse anchors and keys given twice.
+- The checks on a chart's objects read the text, so the same YAML in another form passed: a namespace, a hook, or a workload left on. They now read the objects through `yq`, and refuse what readers may take differently: anchors, merge keys, tags that are not plain, keys given twice.
 - A trailer over several lines in an unsigned commit could pass for a trusted commit in the writer's own reading of the log, and so choose what `seal` restores. Records now end with NUL and trailers are unfolded. Argo CD does its own check and was not involved.
 
 Known and unchanged: the platform repository, which holds the tenant chart, is not signed (ADR 0012). A project cannot separate the two charts either, since one Application holds both: the kinds a product chart may hold are checked by the writer only.
