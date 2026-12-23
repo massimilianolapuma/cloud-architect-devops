@@ -1,9 +1,10 @@
-# The tenant's own fields (id, env, generation, tier, class, cluster, lifecycle, move) come
+# The tenant's own fields (id, env, generation, tier, class, cluster, ring, lifecycle, move) come
 # only from its file tenants/<id>.yaml in the tenants repository, read by Argo CD as a
 # values file at the revision it verified (design D5). They have no defaults here: a
 # render without the tenant file fails on values.schema.json. `expectedId` and
 # `expectedCluster` are what the ApplicationSet's generator read, and what it named the
-# Application and its destination after; the chart refuses a file that says otherwise. Everything under `platform` is set by the platform, never by a tenant file.
+# Application and its destination after; the chart refuses a file that says otherwise. `ring` is for the release writer: the chart accepts it and does
+# not use it. Everything under `platform` is set by the platform, never by a tenant file.
 platform:
   # Shared CloudNativePG cluster of the standard tier (bootstrap, namespace data).
   sharedDatabase:

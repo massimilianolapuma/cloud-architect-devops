@@ -145,6 +145,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException("invalid cluster name", nameof(spec));
         }
+        if (!Rings.IsKnown(spec.Ring))
+        {
+            throw new ArgumentException($"invalid ring {spec.Ring}", nameof(spec));
+        }
         // Only the move from standard to premium is built (design D10): its copy and retire phases.
         if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire"))
         {
@@ -158,6 +162,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         sb.Append($"tier: \"{spec.Tier}\"\n");
         sb.Append($"class: \"{spec.Class}\"\n");
         sb.Append($"cluster: \"{spec.Cluster}\"\n");
+        sb.Append($"ring: \"{spec.Ring}\"\n");
         sb.Append($"lifecycle: \"{LifecycleValue(spec.Lifecycle)}\"\n");
         if (spec.Move is not null)
         {
@@ -169,7 +174,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     private static string LifecycleValue(Lifecycle lifecycle) => LifecycleNames.Of(lifecycle);
 
     /// <summary>
-    /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|suspend|resume|purge</c>,
+    /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|change ring to &lt;ring&gt;|suspend|resume|purge</c>,
     /// from what changes against the file on the head; <c>offboard</c> is the
     /// removal. A change outside these is <c>update</c>.
     /// </summary>
@@ -181,6 +186,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             : spec.Lifecycle == Lifecycle.Purge && Field(old, "lifecycle") != "purge" ? "purge"
             : spec.Lifecycle == Lifecycle.Active && Field(old, "lifecycle") == "suspended" ? "resume"
             : spec.Tier != Field(old, "tier") || spec.Move != Field(old, "move") ? $"change tier to {spec.Tier}"
+            : spec.Ring != Field(old, "ring") ? $"change ring to {spec.Ring}"
             : "update";
         return $"tenant({spec.Id}): {verb}";
     }

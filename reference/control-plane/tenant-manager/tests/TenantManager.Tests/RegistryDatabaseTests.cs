@@ -95,8 +95,8 @@ public sealed class RegistryDatabaseTests : IDisposable
         {
             await connection.OpenAsync();
             await using var seed = new NpgsqlCommand(
-                "INSERT INTO tenants (id, display_name, env, tier, cluster, state, generation, updated_at) " +
-                "VALUES (@id, 'Old tenant', 'test', 'standard', 'pool-a', 'deleted', 1, now())", connection);
+                "INSERT INTO tenants (id, display_name, env, tier, cluster, ring, state, generation, updated_at) " +
+                "VALUES (@id, 'Old tenant', 'test', 'standard', 'pool-a', 'standard', 'deleted', 1, now())", connection);
             seed.Parameters.AddWithValue("id", id);
             await seed.ExecuteNonQueryAsync();
         }
@@ -147,6 +147,8 @@ public sealed class RegistryDatabaseTests : IDisposable
     [InlineData("env", null)]
     [InlineData("cluster", "Not A Name")]
     [InlineData("cluster", null)]
+    [InlineData("ring", "snapshot")]
+    [InlineData("ring", null)]
     public async Task TheTable_RefusesARowWithoutAKnownEnvironmentOrACluster(string column, string? value)
     {
         var id = NewId("chk");
@@ -173,6 +175,22 @@ public sealed class RegistryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, resume.StatusCode);
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'suspend'", id));
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'resume'", id));
+    }
+
+    [Fact]
+    public async Task ChangeRing_OnPostgres_WritesRowEventAndOutboxEntry()
+    {
+        var id = NewId("rng");
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+
+        var early = await _factory.ClientAs("operator", "olga").PutAsJsonAsync($"/tenants/{id}/ring", new { ring = "early" });
+        var refused = await _factory.ClientAs("operator", "olga").PutAsJsonAsync($"/tenants/{id}/ring", new { ring = "premium" });
+
+        Assert.Equal((HttpStatusCode.Accepted, HttpStatusCode.Conflict), (early.StatusCode, refused.StatusCode));
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM tenants WHERE id = @id AND ring = 'early'", id));
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-ring'", id));
+        Assert.Equal(1, await Scalar(
+            "SELECT count(*) FROM tenant_events WHERE tenant_id = @id AND kind = 'change-ring' AND subject = 'olga' AND detail->>'from' = 'standard'", id));
     }
 
     [Fact]

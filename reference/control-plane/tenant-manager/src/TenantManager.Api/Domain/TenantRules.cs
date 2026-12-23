@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace TenantManager.Api.Domain;
 
 public enum ResultKind
@@ -16,7 +18,9 @@ public sealed record Decision(
     string? OutboxKind = null,
     string? Reason = null,
     string? NewMovePhase = null,
-    DateTimeOffset? PurgeAfter = null)
+    DateTimeOffset? PurgeAfter = null,
+    string? NewRing = null,
+    JsonObject? Detail = null)
 {
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
 
@@ -60,7 +64,31 @@ public static class TenantRules
                 + "a move between clusters is not designed");
         }
         return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier,
-            NewMovePhase: MovePhases.Copy);
+            NewMovePhase: MovePhases.Copy, NewRing: Rings.AfterTierChange(TenantClasses.Customer, tier, tenant.Ring));
+    }
+
+    /// <summary>
+    /// The operator moves the tenant to another ring. The next release follows it; what the tenant runs
+    /// does not change. Not while its tier changes, which moves the ring too, or while it is deleted.
+    /// </summary>
+    public static Decision ChangeRing(Tenant? tenant, string ring)
+    {
+        if (tenant is null)
+        {
+            return Decision.NotFound();
+        }
+        if (tenant.State is TenantStates.Migrating or TenantStates.Deleting or TenantStates.Deleted)
+        {
+            return Decision.Conflict($"no change of ring from state {tenant.State}");
+        }
+        if (tenant.Ring == ring)
+        {
+            return Decision.Conflict($"tenant is already in ring {ring}");
+        }
+        return Rings.Refusal(TenantClasses.Customer, tenant.Tier, ring) is { } reason
+            ? Decision.Conflict(reason)
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.ChangeRing, OutboxKind: OutboxKinds.ChangeRing, NewRing: ring,
+                Detail: new JsonObject { ["from"] = tenant.Ring, ["to"] = ring });
     }
 
     /// <summary>The cluster is chosen at creation; no request changes it (ADR 0006, ADR 0012).</summary>
@@ -165,7 +193,7 @@ public static class TenantRules
     public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)
     {
         var next = current.MoveTo(decision.NewState ?? current.State, decision.NewMovePhase ?? current.MovePhase, now);
-        return next with { Tier = newTier ?? current.Tier, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
+        return next with { Tier = newTier ?? current.Tier, Ring = decision.NewRing ?? current.Ring, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
     }
 
     /// <summary>

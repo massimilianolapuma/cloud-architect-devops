@@ -582,7 +582,7 @@ WAIT9=$(( 2 * APPLY_MAX ))
 note "wait: twice the longest 202-to-ready (or restore-to-ready) time of the run, ${APPLY_MAX} s, an upper bound of the time in which a signed commit was applied"
 H0="$(head_sha)"
 fresh_clone
-printf 'id: "intruder"\nenv: "prod"\ngeneration: 1\ntier: "standard"\nclass: "customer"\ncluster: "in-cluster"\nlifecycle: "active"\n' > "${WORK}/tenants/tenants/intruder.yaml"
+printf 'id: "intruder"\nenv: "prod"\ngeneration: 1\ntier: "standard"\nclass: "customer"\ncluster: "in-cluster"\nring: "standard"\nlifecycle: "active"\n' > "${WORK}/tenants/tenants/intruder.yaml"
 sed -i.bak 's/^lifecycle: "active"$/lifecycle: "purge"/' "${WORK}/tenants/tenants/initech.yaml" && rm -f "${WORK}/tenants/tenants/initech.yaml.bak"
 g -C "${WORK}/tenants" add tenants/intruder.yaml tenants/initech.yaml
 g -C "${WORK}/tenants" -c "user.name=intruder" -c "user.email=intruder@cad.local" commit --quiet -m "add intruder, purge initech (A9, unsigned)"

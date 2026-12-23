@@ -11,7 +11,7 @@ CASE="(none)"
 fails=0
 
 tenant_file() { # tenant_file <id> <tier> <lifecycle> [generation] [move]
-  printf 'id: "%s"\nenv: "prod"\ngeneration: %s\ntier: "%s"\nclass: "customer"\ncluster: "in-cluster"\nlifecycle: "%s"\n' \
+  printf 'id: "%s"\nenv: "prod"\ngeneration: %s\ntier: "%s"\nclass: "customer"\ncluster: "in-cluster"\nring: "standard"\nlifecycle: "%s"\n' \
     "$1" "${4:-1}" "$2" "$3"
   if [ -n "${5:-}" ]; then printf 'move: "%s"\n' "$5"; fi
 }
@@ -194,6 +194,13 @@ render acme premium active
 expect "no source objects once the move is over" "$(q 'select(.metadata.namespace == "data") | .kind + "/" + .metadata.name')" ""
 expect "provisioning Job without a source" "$(pjob | grep -c -- '--source-' || true)" "0"
 
+CASE="ring"
+render acme standard active
+standard_ring="$(cat "$OUT")"
+sed 's/^ring:.*/ring: "early"/' "${OUT}.values" > "${TMP}/early.values"
+expect "another ring renders the same objects" "$(helm template tenant-acme "$HERE" -n tenant-acme -f "${TMP}/early.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
+  --set-string expectedId=acme,expectedCluster=in-cluster | cmp -s - <(printf '%s\n' "$standard_ring") && echo same || echo changed)" "same"
+
 # --------------------------------------------------------------- suspended
 CASE="standard suspended"
 render initech standard suspended
@@ -223,6 +230,8 @@ refused "id differs from the file name" "$(tenant_file acme standard active)" "g
 refused "cluster differs from the one the Application goes to" "$(tenant_file acme standard active)" "acme" "pool-b"
 refused "no environment" "$(tenant_file acme standard active | grep -v '^env:')" "acme"
 refused "unknown environment" "$(tenant_file acme standard active | sed 's/^env:.*/env: "production"/')" "acme"
+refused "no ring" "$(tenant_file acme standard active | grep -v '^ring:')" "acme"
+refused "unknown ring" "$(tenant_file acme standard active | sed 's/^ring:.*/ring: "snapshot"/')" "acme"
 refused "invalid id" "$(tenant_file 'Acme' standard active)" "Acme"
 refused "double hyphen" "$(tenant_file 'a--b' standard active)" "a--b"
 refused "unknown tier" "$(tenant_file acme gold active)" "acme"

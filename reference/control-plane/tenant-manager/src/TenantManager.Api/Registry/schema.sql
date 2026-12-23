@@ -25,6 +25,12 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase I
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS env text CHECK (env IN ('dev', 'test', 'preprod', 'prod'));
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cluster text CHECK (cluster ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
 
+-- The release ring (ADR 0009). A row without one gets the default of its tier: it follows from what the
+-- row already holds, and every tenant is a customer (the API takes no class).
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS ring text CHECK (ring IN ('internal', 'early', 'standard', 'premium'));
+UPDATE tenants SET ring = CASE tier WHEN 'premium' THEN 'premium' ELSE 'standard' END WHERE ring IS NULL;
+ALTER TABLE tenants ALTER COLUMN ring SET NOT NULL;
+
 -- What the observer saw and when a purge may start (ADR 0006, ADR 0012). suspension_applied_at is
 -- NULL while a suspension is only asked for; purge_after is set by the approval of an offboarding;
 -- held_since says that the tenant waits for a closed sync window. An offboarding approved before these
@@ -76,9 +82,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id    text        NOT NULL REFERENCES tenants (id),
     generation   integer     NOT NULL,
-    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'suspend', 'resume', 'purge')),
+    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     processed_at timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE processed_at IS NULL;
+
+-- An outbox made before the ring knows one kind less.
+ALTER TABLE outbox DROP CONSTRAINT IF EXISTS outbox_kind_check;
+ALTER TABLE outbox ADD CONSTRAINT outbox_kind_check
+    CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge'));

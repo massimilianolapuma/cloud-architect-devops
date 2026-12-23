@@ -12,10 +12,13 @@ namespace TenantManager.Api.Endpoints;
 // A field that these requests do not have is refused, so that a caller who names a cluster learns
 // that it is not theirs to choose.
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Env, string? Tier);
+public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Env, string? Tier, string? Ring = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutTierRequest(string? Tier);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PutRingRequest(string? Ring);
 
 /// <summary>Why the tenant waits: a sync window is closed (TR-D25). Not a failure.</summary>
 public sealed record HeldView(DateTimeOffset Since, string Reason);
@@ -25,10 +28,10 @@ public sealed record HeldView(DateTimeOffset Since, string Reason);
 /// <c>applied</c>; null for a tenant that is not suspended. <paramref name="PurgeAfter"/>: when the
 /// purge of an approved offboarding may start, if the suspension is applied by then.
 /// </summary>
-public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string State, int Generation,
+public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string Ring, string State, int Generation,
     string? Suspension, DateTimeOffset? PurgeAfter, HeldView? Held, ProductView? Product)
 {
-    public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.State, t.Generation,
+    public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
@@ -88,6 +91,11 @@ public static partial class TenantEndpoints
             {
                 return BadRequest("tier must be standard or premium");
             }
+            var ring = body.Ring ?? Rings.Default(TenantClasses.Customer, body.Tier!);
+            if (Rings.Refusal(TenantClasses.Customer, body.Tier!, ring) is { } refusal)
+            {
+                return BadRequest(refusal);
+            }
             var displayName = body.DisplayName?.Trim();
             if (string.IsNullOrEmpty(displayName) || displayName.Length > MaxDisplayName || displayName.Any(char.IsControl))
             {
@@ -95,7 +103,7 @@ public static partial class TenantEndpoints
             }
 
             var result = await registry.OnboardAsync(
-                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!)), AuditOf(http), ct);
+                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), ring), AuditOf(http), ct);
             return ToHttp(result);
         }).RequireAuthorization(AuthSetup.Operate);
 
@@ -107,6 +115,13 @@ public static partial class TenantEndpoints
             }
             return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, placement.ClusterFor(body.Tier!, id), AuditOf(http), ct));
         }).RequireAuthorization(AuthSetup.Operate);
+
+        // The role that changes the tier; the event says who, when, and from which ring.
+        tenants.MapPut("/{id}/ring", async (string id, PutRingRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+            Rings.IsKnown(body.Ring)
+                ? ToHttp(await registry.ChangeRingAsync(id, body.Ring!, AuditOf(http), ct))
+                : BadRequest("ring must be internal, early, standard or premium"))
+            .RequireAuthorization(AuthSetup.Operate);
 
         // Neither changes after creation; the answer says why, whatever the body holds.
         tenants.MapPut("/{id}/cluster", async (string id, ITenantRegistry registry, CancellationToken ct) =>

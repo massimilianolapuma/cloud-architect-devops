@@ -19,6 +19,9 @@ public sealed record Tenant(
     DateTimeOffset UpdatedAt,
     string? MovePhase = null)
 {
+    /// <summary>The release ring (ADR 0009), read by the release writer in the tenant file.</summary>
+    public string Ring { get; init; } = Rings.Default(TenantClasses.Customer, Tier);
+
     /// <summary>
     /// When the observer saw the current suspension applied. Null while it is only asked for, and
     /// whenever the tenant is not suspended.
@@ -86,6 +89,52 @@ public static class Tiers
     public static bool IsKnown(string? tier) => tier is Standard or Premium;
 }
 
+/// <summary>The API does not take a class yet: every tenant is a customer.</summary>
+public static class TenantClasses
+{
+    public const string Customer = "customer";
+    public const string Internal = "internal";
+}
+
+/// <summary>
+/// The release rings in their order (ADR 0009). The default follows from class and tier. A standard
+/// customer may ask for <c>early</c>; nobody gets a later ring than the default. A premium tenant gets
+/// no earlier one either: ADR 0009 has it take only releases that have become current and "never" a
+/// build still in rollout, which is what the earlier rings receive.
+/// Not checked, because the record does not hold what it takes: that <c>early</c> is never a regulated
+/// tenant's and at most 10% of a stamp (TR-D21).
+/// </summary>
+public static class Rings
+{
+    public const string Internal = "internal";
+    public const string Early = "early";
+    public const string Standard = "standard";
+    public const string Premium = "premium";
+
+    private static readonly string[] Order = [Internal, Early, Standard, Premium];
+
+    public static bool IsKnown(string? ring) => Order.Contains(ring);
+
+    public static string Default(string tenantClass, string tier) =>
+        tenantClass == TenantClasses.Internal ? Internal : tier == Tiers.Premium ? Premium : Standard;
+
+    /// <summary>Why a tenant of this class and tier may not have the ring; null when it may.</summary>
+    public static string? Refusal(string tenantClass, string tier, string? ring)
+    {
+        var normal = Default(tenantClass, tier);
+        return !IsKnown(ring) ? "ring must be internal, early, standard or premium"
+            : ring == normal ? null
+            : Array.IndexOf(Order, ring) > Array.IndexOf(Order, normal) ? $"ring {ring} is later than {normal}, the one of a {tier} tenant"
+            : ring == Internal ? "ring internal is for internal units"
+            : normal == Premium ? "a premium tenant takes only releases that have become current: its ring is premium"
+            : null;
+    }
+
+    /// <summary>A ring chosen earlier than the default stays if the new tier allows it.</summary>
+    public static string AfterTierChange(string tenantClass, string newTier, string ring) =>
+        Refusal(tenantClass, newTier, ring) is null ? ring : Default(tenantClass, newTier);
+}
+
 /// <summary>The environment of a tenant, the first folder of its release file (ADR 0012).</summary>
 public static class TenantEnvironments
 {
@@ -102,6 +151,7 @@ public static class EventKinds
 {
     public const string Onboard = "onboard";
     public const string ChangeTier = "change-tier";
+    public const string ChangeRing = "change-ring";
     public const string OffboardingRequested = "offboarding-requested";
     public const string OffboardingApproved = "offboarding-approved";
 
@@ -161,6 +211,7 @@ public static class OutboxKinds
 {
     public const string Onboard = "onboard";
     public const string ChangeTier = "change-tier";
+    public const string ChangeRing = "change-ring";
     public const string Suspend = "suspend";
     public const string Purge = "purge";
     public const string Resume = "resume";

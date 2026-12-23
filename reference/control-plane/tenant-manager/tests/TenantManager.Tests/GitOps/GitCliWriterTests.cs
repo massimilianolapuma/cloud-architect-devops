@@ -25,7 +25,7 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
     }
 
     private static TenantSpec Acme(Lifecycle lifecycle = Lifecycle.Active, string tier = "standard", string? move = null) =>
-        new("acme", "prod", 1, tier, "customer", "cad", lifecycle, move);
+        new("acme", "prod", 1, tier, "customer", "cad", "standard", lifecycle, move);
 
     [Fact]
     public async Task Write_CreatesFileAndOneCommit()
@@ -42,6 +42,7 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
             tier: "standard"
             class: "customer"
             cluster: "cad"
+            ring: "standard"
             lifecycle: "active"
 
             """.ReplaceLineEndings("\n"),
@@ -303,9 +304,9 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
     public async Task Write_InvalidSpec_IsRefused()
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            Writer().WriteTenantAsync(new TenantSpec("Acme", "prod", 1, "standard", "customer", "cad", Lifecycle.Active), CancellationToken.None));
+            Writer().WriteTenantAsync(new TenantSpec("Acme", "prod", 1, "standard", "customer", "cad", "standard", Lifecycle.Active), CancellationToken.None));
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            Writer().WriteTenantAsync(new TenantSpec("acme", "prod", 1, "standard", "customer", "cad\nlifecycle: purge", Lifecycle.Active), CancellationToken.None));
+            Writer().WriteTenantAsync(new TenantSpec("acme", "prod", 1, "standard", "customer", "cad\nlifecycle: purge", "standard", Lifecycle.Active), CancellationToken.None));
         Assert.Empty(_repo.Log());
     }
 }

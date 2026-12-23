@@ -41,7 +41,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
                 generation = existing.Generation + 1;
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
-                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow);
+                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Ring = tenant.Ring };
             _tenants[tenant.Id] = row;
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard);
             return Task.FromResult(RegistryResult.Accepted(row));
@@ -67,6 +67,9 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
 
     public Task<RegistryResult> ChangeTierAsync(string id, string tier, string targetCluster, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.ChangeTier(t, tier, targetCluster), t => t with { Tier = tier });
+
+    public Task<RegistryResult> ChangeRingAsync(string id, string ring, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.ChangeRing(t, ring), t => t);
 
     public Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct)
     {
@@ -194,7 +197,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
             }
             var updated = TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
             _tenants[id] = updated;
-            Record(updated, decision.EventKind!, audit, decision.OutboxKind);
+            Record(updated, decision.EventKind!, audit, decision.OutboxKind, null, decision.Detail);
             return Task.FromResult(RegistryResult.Accepted(updated));
         }
     }

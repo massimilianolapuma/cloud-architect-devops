@@ -57,7 +57,7 @@ public sealed class OutboxProcessor(
         };
         // The API does not take a class yet: every tenant is a customer until
         // internal units are onboarded through it.
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, "customer", tenant.Cluster, lifecycle, move);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, TenantClasses.Customer, tenant.Cluster, tenant.Ring, lifecycle, move);
     }
 }
 

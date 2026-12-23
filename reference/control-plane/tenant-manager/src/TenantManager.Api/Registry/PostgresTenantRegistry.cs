@@ -14,7 +14,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 {
     private const string ServiceSubject = "tenant-manager";
     private const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason";
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring";
 
     public async Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct)
     {
@@ -29,12 +29,13 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
                    tier         = EXCLUDED.tier,
                    cluster      = EXCLUDED.cluster,
+                   ring         = EXCLUDED.ring,
                    state        = 'provisioning',
                    generation   = tenants.generation + 1,
                    updated_at   = EXCLUDED.updated_at,
@@ -48,6 +49,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         upsert.Parameters.AddWithValue("env", tenant.Env);
         upsert.Parameters.AddWithValue("tier", tenant.Tier);
         upsert.Parameters.AddWithValue("cluster", tenant.Cluster);
+        upsert.Parameters.AddWithValue("ring", tenant.Ring);
         upsert.Parameters.AddWithValue("now", clock.GetUtcNow());
 
         var row = await ReadSingle(upsert, ct);
@@ -83,6 +85,9 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 
     public Task<RegistryResult> ChangeTierAsync(string id, string tier, string targetCluster, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, _) => TenantRules.ChangeTier(t, tier, targetCluster), tier, ct);
+
+    public Task<RegistryResult> ChangeRingAsync(string id, string ring, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, _) => TenantRules.ChangeRing(t, ring), null, ct);
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, h) => TenantRules.RequestOffboarding(
@@ -120,13 +125,14 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         var updated = TenantRules.Apply(current!, decision, newTier, clock.GetUtcNow());
         await using (var update = new NpgsqlCommand(
             """
-            UPDATE tenants SET tier = @tier, state = @state, updated_at = @now, move_phase = @phase,
+            UPDATE tenants SET tier = @tier, ring = @ring, state = @state, updated_at = @now, move_phase = @phase,
                    suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL
              WHERE id = @id
             """, connection, tx))
         {
             update.Parameters.AddWithValue("id", id);
             update.Parameters.AddWithValue("tier", updated.Tier);
+            update.Parameters.AddWithValue("ring", updated.Ring);
             update.Parameters.AddWithValue("state", updated.State);
             update.Parameters.AddWithValue("now", updated.UpdatedAt);
             update.Parameters.AddWithValue("phase", (object?)updated.MovePhase ?? DBNull.Value);
@@ -135,7 +141,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             await update.ExecuteNonQueryAsync(ct);
         }
 
-        await Record(connection, tx, updated, decision.EventKind!, audit, decision.OutboxKind, ct);
+        await Record(connection, tx, updated, decision.EventKind!, audit, decision.OutboxKind, ct, decision.Detail);
         await tx.CommitAsync(ct);
         return RegistryResult.Accepted(updated);
     }
@@ -163,12 +169,12 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 
     private static async Task Record(
         NpgsqlConnection connection, NpgsqlTransaction tx, Tenant tenant, string eventKind, Audit audit,
-        string? outboxKind, CancellationToken ct)
+        string? outboxKind, CancellationToken ct, JsonObject? detail = null)
     {
         await using (var evt = new NpgsqlCommand(
             """
-            INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, outcome)
-            VALUES (@id, @generation, @kind, @subject, @request_id, 'accepted')
+            INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, outcome, detail)
+            VALUES (@id, @generation, @kind, @subject, @request_id, 'accepted', @detail::jsonb)
             """, connection, tx))
         {
             evt.Parameters.AddWithValue("id", tenant.Id);
@@ -176,6 +182,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             evt.Parameters.AddWithValue("kind", eventKind);
             evt.Parameters.AddWithValue("subject", audit.Subject);
             evt.Parameters.AddWithValue("request_id", audit.RequestId);
+            evt.Parameters.Add(new NpgsqlParameter<string?>("detail", detail?.ToJsonString()) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
             await evt.ExecuteNonQueryAsync(ct);
         }
 
@@ -347,5 +354,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         PurgeAfter = r.IsDBNull(10) ? null : r.GetFieldValue<DateTimeOffset>(10),
         HeldSince = r.IsDBNull(11) ? null : r.GetFieldValue<DateTimeOffset>(11),
         HeldReason = r.IsDBNull(12) ? null : r.GetString(12),
+        Ring = r.GetString(13),
     };
 }

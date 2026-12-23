@@ -31,6 +31,7 @@ public sealed record TenantSpec(
     string Tier,
     string Class,
     string Cluster,
+    string Ring,
     Lifecycle Lifecycle,
     string? Move = null);
 
