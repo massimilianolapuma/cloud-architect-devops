@@ -18,6 +18,7 @@ tasks:
       - task: test:tools
       - task: fix-list:test
       - task: multirepo:check:ci
+      - task: release-files:check
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -54,6 +55,11 @@ tasks:
     desc: The same without M6 and M7 (git subtree was not checked on the CI runner); part of verify
     cmds:
       - bash reference/multirepo-sample/check.sh --ci
+
+  release-files:check:
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rule of the release repositories (F1-F9; Git, GnuPG, Helm and Node; no network, no cluster)
+    cmds:
+      - node --test "reference/gitops-promotion/**/*.test.mjs"
 
   charts:check:
     desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, sum of memory requests
@@ -142,6 +148,7 @@ tasks:
         vars:
           IDENTITY_TENANT_A: idr-acme
           IDENTITY_TENANT_B: idr-globex
+      - task: ref:gitops-promotion
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -211,6 +218,15 @@ tasks:
       - bash reference/identity/up.sh
       - bash reference/identity/check.sh
       - bash reference/identity/down.sh
+
+  ref:gitops-promotion:
+    desc: Prove promotion by signed release files on minikube cad (a chart per tenant by digest, an unsigned commit and its repair, suspension, purge, a failed migration, a deny window, an event per deployment; G1-G11); needs ref:gitops-bootstrap; about 3 hours, most of it waiting for the retries of Argo CD
+    cmds:
+      - task: machine:status
+      - bash reference/gitops-promotion/down.sh
+      - bash reference/gitops-promotion/up.sh
+      - bash reference/gitops-promotion/check.sh
+      - bash reference/gitops-promotion/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

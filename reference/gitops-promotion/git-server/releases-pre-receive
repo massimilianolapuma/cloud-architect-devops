@@ -1,0 +1,22 @@
+#!/bin/sh
+# pre-receive hook of the release repositories: branch main may hold <env>/releases/<target>/<id>.yaml
+# and <env>/waves.yaml, and nothing else, signed or not. `git config cad.environments` lists the
+# environments of the repository ("test preprod").
+#
+# Argo CD reads these repositories as an Application source (that is how it verifies the revision) and
+# would merge a file .argocd-source.yaml found there into the source; see
+# ../../gitops/bootstrap/git-server/tenants-pre-receive, the same rule for the tenants repository.
+set -eu
+tab="$(printf '\t')"
+envs="$(git config cad.environments | tr ' ' '|')"
+id='[a-z][a-z0-9-]*[a-z0-9]'
+while read -r _ new ref; do
+  [ "$ref" = refs/heads/main ] || { echo "refused: branch main only, not: ${ref}" >&2; exit 1; }
+  case "$new" in *[!0]*) ;; *) echo "refused: main is not deleted" >&2; exit 1 ;; esac
+  other="$(git ls-tree -r "$new" \
+    | grep -Ev "^100644 blob [0-9a-f]+${tab}(${envs})/(waves|releases/[a-z0-9-]+/${id})[.]yaml\$" | head -n 1 || true)"
+  if [ -n "$other" ]; then
+    echo "refused: only regular files <env>/releases/<target>/<id>.yaml and <env>/waves.yaml, not: ${other#*"$tab"}" >&2
+    exit 1
+  fi
+done

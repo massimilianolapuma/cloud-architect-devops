@@ -4,7 +4,7 @@ title: Strategia dei repository, con un repository per prodotto e repository sep
 status: proposed
 date: 2026-12-22
 deciders: Massimiliano La Puma
-source_sha256: e33221af482c60d2c5fb5a6b5d0c2a8aa03cf11857b4c5257405bc557cdff73c
+source_sha256: d6f3d40ec7d464dd6044aaba7f8b35d5955375324c449c65103e5a32d8d36be7
 ---
 
 # ADR 0011: Strategia dei repository, con un repository per prodotto e repository separati dove i lettori sono diversi
@@ -65,7 +65,7 @@ La decisione per parti:
 - **Il repository dei tenant resta a parte**, scritto solo da `tenant-manager`, come dichiara l'[ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md).
 - **Un solo file dichiara ciascun fatto.** Il commit da cui è stata fatta una build, o il manifest di quella build, dice che cosa contiene; una release che riceve patch ha diverse build sotto un solo numero. Quale release esegue un tenant è dichiarato solo nel file di release per tenant dell'ADR 0009. Il repository degli ambienti contiene la configurazione di un ambiente, e mai una sola versione per un intero ambiente di un'applicazione che i tenant eseguono. I file di release, uno per tenant, non ne sono esclusi: il loro posto è aperto, vedi sotto.
 - **Nessuno fa commit a mano sul repository dei tenant, nemmeno in un'emergenza.** Un commit senza la chiave fidata in testa ferma la sincronizzazione dei tenant, e `tenant-manager` non vi scrive sopra. Una modifica urgente passa per l'API del servizio; se è fermo, le modifiche attendono che sia ripristinato. Un commit estraneo si rimuove, non ci si costruisce mai sopra. Una credenziale rubata può ancora lasciarne uno, un rischio residuo che il capitolo dell'ADR 0006 registra.
-- **Il repository dei file di release qui non è deciso.** L'ADR 0009 non ne nomina alcuno. Il posto è aperto, il repository degli ambienti compreso; il repository dei tenant è escluso finché `tenant-manager` è l'unico che vi scrive. La domanda passa a `02-delivery/packaging-gitops`, una scelta di ambito approvata il 2026-12-22 (RS-D3). Questo record non chiede modifiche all'ADR 0006 né all'ADR 0009.
+- **Il repository dei file di release qui non è deciso.** L'ADR 0009 non ne nomina alcuno. Questo record lascia il posto aperto, il repository degli ambienti compreso; il repository dei tenant è escluso finché `tenant-manager` è l'unico che vi scrive. La domanda passa a `02-delivery/packaging-gitops`, una scelta di ambito approvata il 2026-12-22 (RS-D3). [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) (proposto, 2026-12-23) risponde: due repository per prodotto per i file di release, `<product>-releases` e `<product>-releases-prod`. Questo record non chiede modifiche all'ADR 0006 né all'ADR 0009.
 
 Non decisi qui: branch, numeri di versione e hotfix ([Branching e flusso di rilascio](/02-delivery/branching.mdx)); lo strumento GitOps, Helm o Kustomize, lo strumento di promozione, dove vivono i chart e dove vivono i file di release (`02-delivery/packaging-gitops`); la firma e i wrapper delle pipeline (`02-delivery/pipelines-supply-chain`); il prodotto per i pacchetti di linguaggio, che richiede una scheda di punteggio secondo l'ADR 0003.
 

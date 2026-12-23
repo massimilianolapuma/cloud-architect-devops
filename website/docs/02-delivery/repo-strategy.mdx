@@ -469,13 +469,13 @@ One fact, one file. No version is written in two places.
 
 ### What is handed to packaging and GitOps
 
-**Where the release files of the tenants live is decided in `02-delivery/packaging-gitops`** (RS-D3), with the proof on Argo CD. The place is open, `<product>-environments` included. The `tenants` repository is excluded while `tenant-manager` is its only writer. Three gaps go with the question:
+**Where the release files of the tenants live was handed to `02-delivery/packaging-gitops`** (RS-D3). The decider approved the answer on 2026-12-23, in [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), still `proposed`: two repositories of their own per product, `<product>-releases` and `<product>-releases-prod`, written only by the release writer. Three gaps went with the question. ADR 0012 answers the first two, and accepts the first half of the third as a cost:
 
 1. **Patch builds.** One release has several builds. The tag names the commit of each; something still has to map a build to the digests (the fingerprints) of its artifacts, which ADR 0009 asks for as evidence.
 2. **The first and the last release file of a tenant.** `tenant-manager` writes only the tenant file, and the promotion step has no trigger when a tenant arrives. If the chart needs a release file, onboarding stops, and ADR 0006 marks the tenant `failed` after 30 minutes. When a tenant leaves, nobody removes the file.
 3. **Coupling and unverified values.** With two verified sources in one Application, an unsigned commit among the release files could also stop a suspension that `tenant-manager` has signed (inference). And if the tenants' Applications read shared configuration from `<product>-environments`, which has several writers and is not verified, the rule of ADR 0006 does not cover all of a tenant's values.
 
-Also open there: a tenant that uses more than one product; whether Argo CD can verify two repositories, each with its own key (UNVERIFIED); an urgent path for a release that is not a commit by hand; and scale, because [any commit invalidates the cache of every application in the repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) unless an annotation is set.
+Handed over with them: an urgent path for a release, which ADR 0012 gives to a script with an emergency key; and whether Argo CD can verify two repositories, each with its own key, which a trial on the test bed showed on 2026-12-23. Still open: a tenant that uses more than one product; and scale, because [any commit invalidates the cache of every application in the repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) unless an annotation is set.
 
 ## Access control, audit and documented limits
 

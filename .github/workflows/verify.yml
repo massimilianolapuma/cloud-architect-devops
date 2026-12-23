@@ -93,6 +93,10 @@ jobs:
       - name: 'Gate: multi-repo sample (M1 to M5)'
         run: task multirepo:check:ci
 
+      # Git, GnuPG and Helm; the runner image brings the first two.
+      - name: 'Gate: release writer and release files (F1 to F9)'
+        run: task release-files:check
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-08
-source_sha256: d2182dd853037def17600e70c882cc0626a610ab5189a09d20370875733d78ef
+source_sha256: 2fa22c57726fc23285582ba43ec5adaa41169c8111509f82e583f7878bf46523
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -23,7 +23,7 @@ import tenantTierChange from '@site/src/data/flows/tenant-tier-change.json';
 
 - Ha una API che una persona o un sistema commerciale chiama per fare onboarding, spostare, sospendere o fare offboarding di un tenant, e un *registro* (un database PostgreSQL) che tiene l'elenco dei tenant, il loro livello e il loro stato.
 - Per ogni modifica scrive un piccolo file per tenant, `tenants/<id>.yaml`, in un repository Git, come commit firmato con la chiave propria del servizio. Git conserva quella storia per sempre: chi ha cambiato che cosa, e quando.
-- Uno strumento *GitOps* (Argo CD, assunto finché la sezione sul delivery non sceglie) legge il repository e crea sui cluster ciò che ogni file descrive: il namespace del tenant con le sue protezioni, il suo database e l'utente del database, la sua credenziale, i suoi controlli. Rifiuta i commit che il servizio non ha firmato.
+- Uno strumento *GitOps* (Argo CD, la scelta di [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), ancora proposto) legge il repository e crea sui cluster ciò che ogni file descrive: il namespace del tenant con le sue protezioni, il suo database e l'utente del database, la sua credenziale, i suoi controlli. Rifiuta i commit che il servizio non ha firmato.
 - I dati dei tenant non vengono mai cancellati come effetto collaterale. L'offboarding richiede l'approvazione di una seconda persona, conserva i dati per 30 giorni e solo dopo li elimina con un passo esplicito il cui esito è verificato e registrato.
 - I workload non chiamano `tenant-manager` mentre servono gli utenti: se è fermo, nessun tenant può essere avviato o dismesso, e ogni tenant continua a funzionare.
 
@@ -58,7 +58,7 @@ Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documen
 
 **Che cosa si decide.** La forma del control plane dei tenant: dove vive l'elenco dei tenant, che cosa trasforma una richiesta di onboarding, di cambio di livello o di offboarding in oggetti sui cluster e nei database, e come il risultato è conosciuto e verificato.
 
-**Fissato prima di questa decisione.** Il responsabile ha deciso nella specifica del progetto che il control plane è un vero servizio fin dalla prima versione, e che conformità e audit appartengono al nucleo. Le unità di isolamento, il modello dei dati e il substrato vengono da [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md), [ADR 0005](/adr/0005-tenant-data-isolation-model.md) e [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): per ciascuno il responsabile ha approvato il progetto e l'ADR è ancora proposto. Non deciso qui: lo strumento GitOps, che decide la sezione sul delivery, e gli oggetti di identità creati all'onboarding ([ADR 0007](/adr/0007-tenant-identity-and-routing.md)).
+**Fissato prima di questa decisione.** Il responsabile ha deciso nella specifica del progetto che il control plane è un vero servizio fin dalla prima versione, e che conformità e audit appartengono al nucleo. Le unità di isolamento, il modello dei dati e il substrato vengono da [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md), [ADR 0005](/adr/0005-tenant-data-isolation-model.md) e [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): per ciascuno il responsabile ha approvato il progetto e l'ADR è ancora proposto. Non deciso qui: lo strumento GitOps, che decide [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) (Argo CD), e gli oggetti di identità creati all'onboarding ([ADR 0007](/adr/0007-tenant-identity-and-routing.md)).
 
 ### Opzioni
 
@@ -79,7 +79,7 @@ Trovato e non valutato: **Kratix**, un [framework Apache-2.0 "for building platf
 ### Vincolo e ipotesi di lavoro
 
 - **Vincolo G1: il control plane è un servizio con una API fin dalla prima versione.** La decisione del responsabile. O7 non lo supera ed è comunque valutata, perché il lettore veda che cosa avrebbe vinto.
-- **Ipotesi H1: la sezione sul delivery adotta uno strumento GitOps di tipo pull, ritenuto essere Argo CD finché non decide.** Il responsabile l'ha accettata come ipotesi di lavoro il 2026-12-05; non è una decisione della sezione sul delivery. O1 e O7 richiedono uno strumento di questo tipo; da O2 a O6 no. Le celle che valgono solo sotto H1 sono marcate `(H1)`.
+- **Ipotesi H1: la sezione sul delivery adotta uno strumento GitOps di tipo pull, ritenuto essere Argo CD finché non decide.** Il responsabile l'ha accettata come ipotesi di lavoro il 2026-12-05; non era una decisione della sezione sul delivery quando le opzioni sono state valutate. [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), proposto, ora decide per Argo CD. O1 e O7 richiedono uno strumento di questo tipo; da O2 a O6 no. Le celle che valgono solo sotto H1 sono marcate `(H1)`.
 
 ### Matrice pesata
 
@@ -196,11 +196,28 @@ Ogni scelta è dettagliata nella sezione indicata; "deciso" marca un punto che i
 | D6, D7 | Onboarding del livello standard in sync wave; `ready` e `failed`, 30 minuti, deciso | [Onboarding per livello](#onboarding-per-livello) |
 | D8 | Livello premium tramite un adapter per target, deciso come direzione | [Onboarding per livello](#onboarding-per-livello) |
 | D9 | Cancellazione solo tramite purge esplicito, deciso; 30 giorni di grazia, deciso; volumi trattenuti, deciso | [Offboarding e cancellazione dei dati](#offboarding-e-cancellazione-dei-dati) |
-| D10 | Cambio di livello come sequenza di commit; misurato solo su PostgreSQL, deciso | [Cambio di livello da condiviso a dedicato](#cambio-di-livello-da-condiviso-a-dedicato) |
+| D10 | Cambio di livello come sequenza di commit, progettato solo dentro un cluster; misurato solo su PostgreSQL, deciso | [Cambio di livello da condiviso a dedicato](#cambio-di-livello-da-condiviso-a-dedicato) |
 | D11 | Che cosa deve fornire lo strumento GitOps | [Che cosa serve al control plane dallo strumento GitOps](#che-cosa-serve-al-control-plane-dallo-strumento-gitops) |
 | D12, D13 | Tre ruoli API e un secondo approvatore, deciso; commit firmati e verificati, deciso | [Sicurezza del control plane](#sicurezza-del-control-plane) |
 | D14 | Un solo vocabolario dei livelli, `standard` e `premium`, deciso | [Registro dei tenant e identificatore](#registro-dei-tenant-e-identificatore) |
-| D15 | Un cluster di gestione per target, deciso; obiettivi impostati per installazione, deciso | [Sicurezza del control plane](#sicurezza-del-control-plane) |
+| D15 | Due cluster di gestione per target, uno dei quali per la produzione, deciso il 2026-12-22; obiettivi impostati per installazione, deciso | [Sicurezza del control plane](#sicurezza-del-control-plane) |
+
+### Cosa cambia con ADR 0012 e cosa non è costruito
+
+[ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) (packaging, GitOps e promozione, ancora proposto) cambia alcune regole di questo capitolo. Il responsabile ha deciso i cluster di gestione il 2026-12-22 e ha accettato il resto in blocco il 2026-12-23. **Nulla di questo è costruito**: `reference/control-plane/`, il chart del tenant e l'ApplicationSet funzionano come descritto nel resto di questo capitolo.
+
+| Argomento | Deciso | Oggi in `reference/` |
+|---|---|---|
+| Cluster di gestione | Due per target, uno dei quali per la produzione. Ogni `tenant-manager` scrive un proprio repository dei tenant, e l'Argo CD che gli sta accanto legge solo quello | Un solo cluster esegue tutto |
+| File del tenant | Un campo `env`; un id appartiene a un solo ambiente del suo registro | Nessun ambiente |
+| Application | Il prodotto è un'ulteriore sorgente, al digest del chart del file di release del tenant, o un chart vuoto finché non ce n'è uno. La destinazione è il campo `cluster` | Solo il chart del tenant, una destinazione fissa |
+| Valori dal generator | Ambiente, id, generazione, cluster e il digest del chart del prodotto | Solo l'id |
+| `ready` e `failed` | Un tenant che viene riattivato, ripristinato o che cambia livello ha bisogno di un prodotto healthy per tornare `ready`; una release non cambia lo stato di un tenant `ready`; un tenant trattenuto da una finestra chiusa è segnalato come trattenuto | Nessun prodotto; un tenant che attende diventa `failed` dopo 30 minuti |
+| Sospensione e purge | Il workload va a zero in ogni livello, prima dei passi sul database. Un purge è committato solo dopo che una sospensione è stata applicata, anche senza periodo di grazia | Un tenant sospeso non è osservato; con un periodo di grazia di 0 il purge segue subito l'approvazione |
+| Cambio di livello | Solo dentro un cluster; il servizio rifiuta una modifica di `cluster` finché lo spostamento tra cluster non è progettato | Una modifica di `cluster` non è rifiutata |
+| Finestra chiusa di un tenant premium | Il servizio può avviare una sync, solo per una sospensione o un purge; una riattivazione o un cambio di livello attende. Il limite sta nel suo codice, non nel diritto | Può solo leggere le Application |
+
+Due costi: finché lo spostamento tra cluster non è progettato, nessun tenant viene portato a premium su un cluster dedicato; e il diritto di avviare una sync permette a chi prende il controllo del servizio di sincronizzare qualsiasi tenant in qualsiasi momento.
 
 ### Quando derogare
 
@@ -272,7 +289,7 @@ La regola per i passi: **una risorsa dichiarativa dove un operatore documenta si
 
 Sul test bed i Job di provisioning e di freeze sono risorse semplici dell'Application, nominate per stato del file del tenant (`provision-<id>-<8 cifre esadecimali>`), non hook `Sync` di Argo CD: come hook il Job ha tenuto il finalizer dell'hook di Argo CD e ha bloccato la cancellazione dell'Application di un tenant rimosso (esecuzione 1 del 2026-12-07, `reference/control-plane/RESULTS.md`).
 
-**`ready` e `failed`.** Un tenant è `ready` quando la sua Application è sincronizzata al commit che il registro ha registrato, la sua operazione è riuscita ed è [Healthy](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/), e il Job del file del tenant corrente è terminato. Il servizio lo legge con accesso in sola lettura; le [notifiche webhook](https://argo-cd.readthedocs.io/en/stable/operator-manual/notifications/catalog/) di Argo CD possono essere un segnale più rapido, mai la fonte, perché un webhook può andare perso; il pezzo eseguibile non le usa (non costruito). `failed` è impostato subito su una sync o un Job falliti, altrimenti dopo una scadenza: 30 minuti per il livello standard (deciso), più lunga dei [16 minuti per i quali una riconciliazione fallita dell'ApplicationSet può non essere ritentata](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/). Per il livello premium sul cloud la scadenza è fissata nella fase cloud a partire dai tempi di creazione misurati.
+**`ready` e `failed`.** Un tenant è `ready` quando la sua Application è sincronizzata al commit che il registro ha registrato, la sua operazione è riuscita ed è [Healthy](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/), e il Job del file del tenant corrente è terminato. Il servizio lo legge con accesso in sola lettura; le [notifiche webhook](https://argo-cd.readthedocs.io/en/stable/operator-manual/notifications/catalog/) di Argo CD possono essere un segnale più rapido, mai la fonte, perché un webhook può andare perso; il pezzo eseguibile non le usa (non costruito). `failed` è impostato subito su una sync o un Job falliti, altrimenti dopo una scadenza: 30 minuti per il livello standard (deciso), più lunga dei [16 minuti per i quali una riconciliazione fallita dell'ApplicationSet può non essere ritentata](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/). Per il livello premium sul cloud la scadenza è fissata nella fase cloud a partire dai tempi di creazione misurati. Con il prodotto nella stessa Application entrambi gli stati dipendono anche da esso, e un tenant trattenuto non è `failed`: deciso, non costruito ([Cosa cambia con ADR 0012](#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito)).
 
 ### Livello premium
 
@@ -301,7 +318,7 @@ Sul test bed un file di tenant rimosso senza purge, per un tenant standard e uno
 
 **Ordine.**
 
-1. `DELETE /tenants/{id}` da parte di un `offboarder` registra una richiesta e non cambia nient'altro. Un secondo `offboarder`, con un subject di token diverso, la approva una volta; l'approvazione copre il purge alla fine del periodo di grazia (deciso). Il tenant diventa `suspended` con un commit `lifecycle: suspended`: accesso tagliato, dati conservati. Il periodo di grazia è di 30 giorni (deciso), impostato per tenant; Microsoft consiglia ["Don't immediately delete tenant data"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/tenant-life-cycle) e Marketplace dà [30 giorni](https://learn.microsoft.com/partner-center/marketplace-offers/pc-saas-fulfillment-life-cycle).
+1. `DELETE /tenants/{id}` da parte di un `offboarder` registra una richiesta e non cambia nient'altro. Un secondo `offboarder`, con un subject di token diverso, la approva una volta; l'approvazione copre il purge alla fine del periodo di grazia (deciso). Il tenant diventa `suspended` con un commit `lifecycle: suspended`: accesso tagliato, dati conservati. Come deciso il 2026-12-23 e non costruito, il workload del prodotto va prima a zero, e il purge del passo 2 attende finché la sospensione non è stata applicata. Il periodo di grazia è di 30 giorni (deciso), impostato per tenant; Microsoft consiglia ["Don't immediately delete tenant data"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/tenant-life-cycle) e Marketplace dà [30 giorni](https://learn.microsoft.com/partner-center/marketplace-offers/pc-saas-fulfillment-life-cycle).
 2. Stato `deleting`, commit `lifecycle: purge`. Il chart rimuove le marcature di protezione, dichiara il database assente (`ensure: absent`) e imposta `databaseRoleReclaimPolicy: delete`. [`DROP DATABASE` "cannot be undone"](https://www.postgresql.org/docs/current/sql-dropdatabase.html). Il Job cancella gli oggetti del key manager e gli oggetti di identità del tenant; una [chiave transit](https://openbao.org/docs/commands/delete/) può essere cancellata solo dopo che `deletion_allowed` è impostato, e rimuovere un'[organizzazione Keycloak](https://www.keycloak.org/docs/latest/server_admin/index.html) ne cancella i dati e i membri gestiti. Il Job verifica ogni assenza, prima il database.
 3. Il servizio rimuove il file; il [finalizer](https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/) dell'Application cancella gli oggetti rimanenti. Cancellare il `DatabaseRole` ora esegue `DROP ROLE`, che riesce perché il database di cui era proprietario è stato cancellato e verificato al passo 2.
 4. Stato `deleted`, con il record di evidenza.
@@ -325,6 +342,8 @@ Sul test bed un file di tenant rimosso senza purge, per un tenant standard e uno
 
 ## Cambio di livello da condiviso a dedicato
 
+**Progettato solo dentro un cluster** ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)): lo spostamento verso un altro cluster non è progettato, e finché non lo è il servizio deve rifiutare una modifica di `cluster`, cosa che oggi non fa.
+
 Il servizio guida lo spostamento come sequenza di commit, aspettando l'attuatore a ciascuno: preparare il posizionamento dedicato; copiare; cutover (fermare le scritture, aspettare la copia, cambiare la credenziale di connessione e l'instradamento); verificare; ritirare la sorgente dopo una finestra di rollback. Il nome del namespace non cambia, cosa che le indicazioni di Kubernetes sostengono: nomi di namespace unici nella flotta danno ["the flexibility to switch between dedicated and shared clusters"](https://kubernetes.io/docs/concepts/security/multi-tenancy/). Il rollback prima del cutover è un revert dei commit e non perde nulla; dopo il cutover è un secondo spostamento nell'altro verso, perché nessuna fonte documenta un rollback dopo la promozione.
 
 <FlowExplorer flow={tenantTierChange} />
@@ -347,7 +366,7 @@ Il servizio guida lo spostamento come sequenza di commit, aspettando l'attuatore
 
 ## Che cosa serve al control plane dallo strumento GitOps
 
-La sezione sul delivery sceglie lo strumento; questo elenco è il contratto che quello strumento deve rispettare sotto H1. Primo, un'esigenza che la ricerca non contiene per nessuno strumento: che un nuovo commit sia applicato senza una persona e che una modifica manuale sul cluster sia annullata (sync automatica e self-heal). Sul test bed Argo CD v3.6.4, con sync automatica e self-heal impostati nell'ApplicationSet, ha applicato ogni commit firmato senza un passo manuale (asserzione A2, 2026-12-08); l'annullamento di una modifica manuale non è stato provato.
+[ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) sceglie Argo CD (proposto); questo elenco è il contratto che lo strumento deve rispettare. Primo, un'esigenza che la ricerca non contiene per nessuno strumento: che un nuovo commit sia applicato senza una persona e che una modifica manuale sul cluster sia annullata (sync automatica e self-heal). Sul test bed Argo CD v3.6.4, con sync automatica e self-heal impostati nell'ApplicationSet, ha applicato ogni commit firmato senza un passo manuale (asserzione A2, 2026-12-08); l'annullamento di una modifica manuale non è stato provato.
 
 1. **Un generator che trasforma un file per tenant in una Application**, con un refresh breve: il git files generator [esegue il polling ogni 3 minuti per impostazione predefinita](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Git/), e `requeueAfterSeconds` o un webhook lo accorciano.
 2. **Un progetto fisso.** Con un progetto templato la [verifica delle firme non è supportata](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Git/). Solo gli admin possono creare o cambiare l'ApplicationSet, perché ["the git generator can read Secrets in the Argo CD namespace and send them to arbitrary URLs"](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Security/); l'AppProject [non ammette il namespace di Argo CD come destinazione](https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/).
@@ -379,7 +398,7 @@ Due cose che il test bed ha mostrato sul punto 8 con Argo CD v3.6.4 (`reference/
 
 | Detentore | Credenziale |
 |---|---|
-| `tenant-manager` | il suo registro; accesso in scrittura solo al repository dei tenant; accesso in lettura allo stato delle Application (una credenziale Kubernetes sul cluster di gestione) e, sul test bed, a Job, namespace e PersistentVolume; la chiave privata che firma i suoi commit |
+| `tenant-manager` | il suo registro; accesso in scrittura solo al repository dei tenant; accesso in lettura allo stato delle Application (una credenziale Kubernetes sul cluster di gestione) e, sul test bed, a Job, namespace e PersistentVolume; la chiave privata che firma i suoi commit. Deciso il 2026-12-23 e non costruito: il diritto di avviare una sync, usato per una sospensione o un purge in una finestra chiusa |
 | Strumento GitOps | i cluster ([di livello admin con la procedura predefinita](https://argo-cd.readthedocs.io/en/stable/getting_started/)) |
 | Operatore CloudNativePG | i database |
 | Job di provisioning | un'identità per passo, tra cui quella che scrive la policy, il ruolo e il percorso dei segreti di un tenant nel key manager; sul test bed non può creare, aggiornare o patchare Secret nei namespace dei tenant |
@@ -394,7 +413,7 @@ Su Google Cloud, un principal che può creare un database su un'istanza può cre
 
 **Firma (deciso: dalla prima versione).** Il servizio firma ogni commit con una chiave GnuPG: la [source integrity](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/) di Argo CD verifica le firme GnuPG sui repository Git, e la più vecchia [verifica GPG è deprecata](https://argo-cd.readthedocs.io/en/stable/user-guide/gpg-verification/). La verifica è una policy dell'AppProject (repository, una modalità tra `none`, `head` e `strict`, id delle chiavi fidate), modalità `strict`. Non è stata trovata alcuna regola sui commit firmati su [Azure Repos](https://learn.microsoft.com/azure/devops/repos/git/secure-repositories-pull-requests) né su [Secure Source Manager](https://docs.cloud.google.com/secure-source-manager/docs/branch-protection-overview) (UNVERIFIED), quindi la verifica sta nello strumento GitOps. UNVERIFIED: che cosa controllino ciascuna le modalità `head` e `strict`, oltre a ciò che il test bed ha mostrato sopra.
 
-**Dove gira (deciso).** Su un cluster di gestione per target, separato da ogni cluster di tenant, che esegue `tenant-manager`, il suo registro e lo strumento GitOps, con un control plane per target e nessuno globale nella prima versione. Microsoft chiede di isolare il control plane perché è [highly privileged](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes), mentre ["Most solutions need only one control plane"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes); l'architettura documentata da Google è [un cluster di controllo che esegue Argo CD](https://cloud.google.com/blog/products/containers-kubernetes/empower-your-teams-with-self-service-kubernetes-using-gke-fleets-and-argo-cd). Il costo è un cluster in più per target, e lo strumento GitOps centrale detiene una credenziale per ogni cluster di tenant. UNVERIFIED: se il cluster di gestione proprio di Rancher possa ospitare questi componenti. Il test bed esegue tutto su un solo cluster, quindi la separazione non è provata.
+**Dove gira (deciso).** Su due cluster di gestione per target, uno dei quali per la produzione ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), 2026-12-22, al posto del singolo cluster per target del 2026-12-05), separati da ogni cluster di tenant, ciascuno dei quali esegue `tenant-manager`, il suo registro e lo strumento GitOps, con un proprio repository dei tenant e nessun control plane globale nella prima versione. Microsoft chiede di isolare il control plane perché è [highly privileged](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes), mentre ["Most solutions need only one control plane"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes); l'architettura documentata da Google è [un cluster di controllo che esegue Argo CD](https://cloud.google.com/blog/products/containers-kubernetes/empower-your-teams-with-self-service-kubernetes-using-gke-fleets-and-argo-cd). Il costo è due cluster in più per target, e ogni strumento GitOps detiene una credenziale per ogni cluster di tenant che serve. UNVERIFIED: se il cluster di gestione proprio di Rancher possa ospitare questi componenti. Il test bed esegue tutto su un solo cluster, quindi la separazione non è provata.
 
 **Disponibilità, RTO e RPO (deciso: impostati per installazione).** Microsoft chiede [obiettivi di livello di servizio, RTO e RPO per il control plane](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes). Nessuna fonte dà una cifra, quindi questo capitolo non ne fissa nessuna: ogni installazione le compila, sapendo che sul cloud i servizi gestiti di database e di cluster portano con sé la propria disponibilità. Ciò che il progetto già fornisce in quella direzione:
 
@@ -422,6 +441,8 @@ lifecycle: "active"       # active | suspended | purge
 move: "standard-to-premium"   # only during a tier change; then standard-to-premium-retire
 ```
 
+Questo è il formato del pezzo eseguibile; [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) aggiunge il campo `env`, non costruito.
+
 Il file è una funzione pura della riga del registro: scriverlo due volte dà gli stessi byte e nessun commit.
 
 **Messaggi di commit**, autore `tenant-manager`, ogni commit firmato: `tenant(<id>): onboard`, `change tier to <tier>` (tre commit per un cambio di livello), `suspend`, `resume`, `purge`, `offboard` (solo dopo un purge verificato, solo da `lifecycle: purge`), `restore` (scritto dal riconciliatore).
@@ -429,7 +450,7 @@ Il file è una funzione pura della riga del registro: scriverlo due volte dà gl
 **Impostazioni dell'ApplicationSet** (`reference/gitops/applicationset.yaml`):
 
 - `project` fisso, mai templato; URL dei repository fissi nel template.
-- Dal generator il template prende solo l'id del tenant, dal nome del file. Il chart legge ogni altro campo dal file del tenant come file di valori alla revisione che Argo CD ha verificato, e rifiuta un file il cui id non è il suo nome file.
+- Dal generator il template prende solo l'id del tenant, dal nome del file. Il chart legge ogni altro campo dal file del tenant come file di valori alla revisione che Argo CD ha verificato, e rifiuta un file il cui id non è il suo nome file. [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md) fa prendere al template altri quattro valori (ambiente, generazione, cluster e il digest del chart del prodotto), che i chart confrontano con i file; non costruito.
 - Il file del tenant è il **primo** dei file di valori, seguito da `values.yaml` del chart e da `values-cluster.yaml`. Vince l'ultimo file, quindi nulla di ciò che un file tenant dice sotto `platform` sopravvive; lo schema del chart rifiuta le chiavi di piattaforma che non conosce.
 - La sorgente dei tenant ha `path: .` e `directory.include: verify-only.none`, così che sia verificata, non solo referenziata. Il server Git rifiuta `.argocd-source.yaml`, che annullerebbe quell'impostazione.
 - L'AppProject ha `sourceIntegrity` sul repository dei tenant in modalità `strict`, con la chiave pubblica del servizio fidata.
@@ -464,7 +485,8 @@ La memoria sul nodo da 6 GiB ha raggiunto un picco di 2,7 GB su 6,44 GB, quindi 
 
 ### Checklist di adozione
 
-- [ ] Eseguire `tenant-manager`, il suo registro e lo strumento GitOps su un cluster di gestione per target, separato dai cluster dei tenant, in un progetto o una sottoscrizione cloud separati da quelli dei cluster dedicati dei tenant.
+- [ ] Eseguire `tenant-manager`, il suo registro e lo strumento GitOps su due cluster di gestione per target, uno dei quali per la produzione, ciascuno con il proprio repository dei tenant, separati dai cluster dei tenant, in un progetto o una sottoscrizione cloud separati da quelli dei cluster dedicati dei tenant.
+- [ ] Costruire ciò che [Cosa cambia con ADR 0012](#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito) elenca prima che il prodotto entri nell'Application del tenant.
 - [ ] Dare al registro un proprio cluster PostgreSQL con backup conservati fuori dal suo dominio di guasto; salvare in backup allo stesso modo il repository dei tenant.
 - [ ] Imporre la regola dell'identificatore nella API e nel `CHECK` della tabella; derivare i nomi degli oggetti con prefissi fissi; generare e memorizzare i nomi globali o non riutilizzabili.
 - [ ] Fare di onboarding e re-onboarding un solo `INSERT ... ON CONFLICT (id) DO UPDATE` con una voce di outbox nella stessa transazione; non fare mai commit su Git dentro la richiesta.
@@ -506,6 +528,7 @@ Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documen
   - Onboarding, cancellazione e cambio di livello di SQL Server e MongoDB; il cambio di livello online di PostgreSQL.
   - I passi Keycloak del Job; chiavi transit usate per i dati; crypto-shredding su qualunque provider; chiavi gestite dal cliente.
   - Host Git, le loro credenziali e i loro log di audit; audit logging della API di Kubernetes su qualunque target.
+  - Tutto ciò che [Cosa cambia con ADR 0012](#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito) elenca come deciso: nulla di questo è costruito.
   - Un control plane su un cluster di gestione proprio, e il suo ripristino da un registro perso o da un repository perso.
   - Non costruito in `reference/control-plane/`, quindi né provato né disponibile da copiare (il suo README, "Not in the API yet"): il passaggio da `suspended` a `deleting` alla fine del periodo di grazia, per cui la prova usa un periodo di grazia di 0 e i 30 giorni non sono mai stati eseguiti; l'annullamento di un offboarding; il passaggio da `premium` a `standard`; una scadenza per `deleting`; il campo `class` (ogni tenant è `customer`); i webhook di notifica di Argo CD come segnale più rapido per l'osservatore.
   - Retention dei backup dopo la cancellazione e ogni finestra di cancellazione dei provider: nella prova non è configurato alcun backup.

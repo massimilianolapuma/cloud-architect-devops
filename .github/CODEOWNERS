@@ -91,3 +91,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/repo-strategy.mdx @massilp
 /website/docs/exceptions/02-delivery/repo-strategy/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/repo-strategy/ @massilp
+
+# Chapter 02-delivery/packaging-gitops: the chapter and its folder of exception records.
+/website/docs/02-delivery/packaging-gitops.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/packaging-gitops.mdx @massilp
+/website/docs/exceptions/02-delivery/packaging-gitops/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/packaging-gitops/ @massilp

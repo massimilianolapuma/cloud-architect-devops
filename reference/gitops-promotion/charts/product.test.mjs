@@ -1,0 +1,48 @@
+// F6 of `task release-files:check`: the product chart under a suspension or a purge, and what it refuses.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { COMMIT, build, builds, cleanup, tenantFile } from '../writer/testkit.mjs';
+import { renderRelease } from '../writer/format.mjs';
+import { objects, renderChart } from '../writer/chart.mjs';
+
+after(cleanup);
+before(() => build('1.6.1'));
+
+const release = (over = {}) => ({ env: 'prod', id: 'acme', generation: 1, ...over, release: { number: '1.6', build: '1.6.1', commit: COMMIT, chart: builds['1.6.1'].chart, attempt: 1, config: { commit: COMMIT, values: { message: 'hi' } }, ...over.release } });
+const render = ({ tenant = {}, rel = release(), relText, expected = {}, extraTenant = '' } = {}) =>
+  renderChart(builds['1.6.1'].tgz, {
+    tenantText: tenantFile({ id: 'acme', env: 'prod', ...tenant }) + extraTenant,
+    releaseText: relText ?? renderRelease(rel),
+    expected: { expectedId: 'acme', expectedEnv: 'prod', expectedGeneration: '1', expectedChart: builds['1.6.1'].chart, ...expected },
+  });
+
+test('F6 control: an active tenant has a workload and one migration, a plain Job named after build and attempt', () => {
+  const o = objects(render());
+  assert.match(o.find((x) => x.kind === 'Deployment').text, /^  replicas: 1$/m);
+  const jobs = o.filter((x) => x.kind === 'Job');
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0].text, /^  name: migrate-1\.6\.1-1$/m);
+  assert.doesNotMatch(jobs[0].text, /argoproj\.io\/hook/);
+});
+for (const lifecycle of ['suspended', 'purge']) test(`F6 ${lifecycle}: every workload at zero, in the first wave, and no migration`, () => {
+  const o = objects(render({ tenant: { lifecycle } }));
+  const d = o.filter((x) => x.kind === 'Deployment');
+  assert.ok(d.length > 0);
+  for (const x of d) { assert.match(x.text, /^  replicas: 0$/m); assert.match(x.text, /sync-wave: "-1"/); }
+  assert.deepEqual(o.filter((x) => ['Job', 'CronJob', 'HorizontalPodAutoscaler'].includes(x.kind)), []);
+});
+test('F6 refuses values that differ from the parameters', () => {
+  for (const [k, v, why] of [['expectedId', 'beta', /id/], ['expectedEnv', 'test', /env/], ['expectedGeneration', '2', /generation/], ['expectedChart', `sha256:${'0'.repeat(64)}`, /another chart/]])
+    assert.throws(() => render({ expected: { [k]: v } }), why, k);
+  assert.throws(() => render({ rel: release({ release: { build: '1.6.2' } }) }), /another build/);
+});
+test('F6 refuses a key outside the schema, in the tenant file, the release and the configuration', () => {
+  assert.throws(() => render({ extraTenant: 'debug: true\n' }), /debug/);
+  assert.throws(() => render({ relText: renderRelease(release()).replace('  attempt: 1', '  attempt: 1\n  image: "x"') }), /image/);
+  assert.throws(() => render({ rel: release({ release: { config: { commit: COMMIT, values: { replicas: 5 } } } }) }), /replicas/);
+});
+test('F6 the chart\'s own values win over the tenant file and the release file', () => {
+  const own = 'product:\n  image:\n    digest: "sha256:' + 'f'.repeat(64) + '"\n';
+  assert.equal(render({ extraTenant: own }), render());
+  assert.equal(render({ relText: renderRelease(release()) + own }), render());
+});

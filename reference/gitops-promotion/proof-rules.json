@@ -1,0 +1,7 @@
+{
+  "environments": {
+    "test": { "steps": ["all"], "approval": true },
+    "prod": { "steps": ["internal", "early", "standard-1", "standard-2"], "approval": true }
+  },
+  "allowHooks": true
+}

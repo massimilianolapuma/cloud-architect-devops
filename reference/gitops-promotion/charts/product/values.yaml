@@ -1,0 +1,13 @@
+# The chart's own values. Argo CD reads the tenant file and the release file before this file, so
+# neither can change it. A tenant's configuration enters only under release.config.values.
+product:
+  image:
+    registry: "ghcr.io"
+    repository: "cloudnative-pg/postgresql"
+    digest: "__IMAGE_DIGEST__"
+  database:
+    host: "shared-rw.data.svc.cluster.local."
+    port: 5432
+  replicas: 1
+  migrationDeadlineSeconds: 900
+  migrationAsHook: false

@@ -1,0 +1,14 @@
+{{- include "product.check" . -}}
+# The name of this object is written at packaging: it exists in the templates of one build only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: only-in-__VERSION__
+  labels:
+    {{- include "product.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+data:
+  build: "__VERSION__"
+  commit: "__COMMIT__"
+  message: {{ .Values.release.config.values.message | default "" | quote }}

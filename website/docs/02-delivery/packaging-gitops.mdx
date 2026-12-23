@@ -1,0 +1,690 @@
+---
+doc_type: chapter
+title: 'Packaging, GitOps and promotion between environments'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-23
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import releasePromotion from '@site/src/data/flows/release-promotion.json';
+
+# Packaging, GitOps and promotion between environments
+
+## Understand
+
+**The problem.** A new version of the product is built once. It then has to reach test systems first, a few customers next, and everybody else last, on three kinds of platform: AKS (Azure), GKE (Google Cloud) and RKE2 with Rancher (our own data centres). Four questions follow:
+
+- **What exactly is moved?** The same finished build has to arrive everywhere, not one rebuilt for each place.
+- **Who may move it, and who agreed?**
+- **How does each customer's system learn which version it must run?**
+- **What happens when something goes wrong**: a bad build, a lost file, a change that nobody authorised?
+
+**Why it matters.**
+
+- *What was tested must be what runs.* If a version can be changed after the test, the test proves nothing.
+- *A mistake must stay small.* Customers get a version in groups, called [rings](/01-multi-tenant/tenant-releases.mdx#rings-the-order-in-which-tenants-get-a-release). A tool that moves everybody at once would cancel that protection.
+- *Regulated customers ask for evidence*: who approved which build, for whom, and when it ran.
+- *Access must be cut quickly.* When a customer's access is suspended, the software has to stop, whatever release is under way.
+
+**The outcome.** Each build is sealed in one package with one fingerprint. For each customer (a *tenant*) there is one small signed file that says which package it runs. A person approves each step in the test systems and in the first groups of customers; the first development system, and customers with an update window of their own, follow without a further approval. One program then writes the files; a tool on the platform reads them, checks the signature and makes the system match. To promote a build is to copy its fingerprint from one environment to the next.
+
+![From a build to a tenant: the product repository gives one chart per build to the registry; a person approves, the release writer checks and signs the release files, tenant-manager writes the tenant files, and the hub joins the two and applies each tenant's own build](pathname:///diagrams/02-delivery/build-to-tenant.svg)
+
+**What it gives, and what it costs.** On the test cluster a signed change of one file moved one tenant in 44 seconds and left the others untouched, and an unsigned change moved nobody. The price: **one unsigned change among the production release files stops releases, suspensions and new customers for every tenant they serve**, on all three platforms, until two people repair it. Running systems go on.
+
+**What is not ready.** The mechanism was proven on one local cluster, with a small stand-in product. The service that creates tenants does not support this layout yet, so **no real tenant can use it today**. The [decision record](#decision-record) is still `proposed`.
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| **Tenant** | A customer organisation, or an internal unit, with its own space and its own data |
+| **Kubernetes, cluster** | The system that runs the software, and one installation of it |
+| **Image** | A packaged program, ready to run |
+| **Chart** | A package that says how to install a product on Kubernetes. Helm is the tool that defines the format. Here the chart also lists the images of the build |
+| **Registry** | The server that stores images and charts (as *OCI artifacts*, the common format) |
+| **Digest** | The fingerprint of a package. A changed package has another digest; a version label, or *tag*, can be moved to another package |
+| **Git, commit, signed commit** | Git keeps files with their full history. A commit is one recorded change. A signature shows which key made it |
+| **GitOps, engine** | What must run is written in Git, and a tool in the platform, the engine, makes the cluster match. Here the engine is Argo CD |
+| **Application** | Argo CD's unit of work: which sources to read and where to apply them. Here there is one per tenant |
+| **Sync, wave** | A sync applies the sources to the cluster. Inside it, objects go in numbered waves, one after the other. (A *wave of tenants*, in the rings, is something else: the tenants moved by one commit) |
+| **Hub** | One installation of the engine that serves several clusters |
+| **Release file** | The signed file that says which build a tenant runs. The **tenant file** says who the tenant is; [`tenant-manager`](/01-multi-tenant/control-plane.mdx) writes it |
+| **Release writer** | The program that is the only one to write release files |
+| **Migration** | A change to the structure of a tenant's database that a new build needs |
+
+## Decide
+
+**Already fixed, and not weighed here**: [the whole product is the release unit](/02-delivery/repo-strategy.mdx), with one repository per product; application and GitOps repositories are separate; the same digests go through every environment; [rings, waits and windows](/01-multi-tenant/tenant-releases.mdx) come from ADR 0009; [one signed file per tenant, written only by `tenant-manager`](/01-multi-tenant/control-plane.mdx), comes from ADR 0006; secrets are kept in OpenBao and read by External Secrets, as [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) proposes.
+
+**What the decider settled.** On 2026-12-22 and 2026-12-23 the decider accepted two lists of points, each as a block ("ok vai", "si si vai pure") and not one by one. Any line can be overturned before the ADR is accepted.
+
+| Id | Decision |
+|---|---|
+| PG-D1 | One Application per tenant. **Against the author's recommendation**, which was two |
+| PG-D2 | Conditions of PG-D1: each tenant's chart comes from its release file; the Git server refuses unsigned pushes where it can; a recovery procedure exists |
+| PG-D3 | A release writer of our own. **Against the scoring rule**, which gives Kargo |
+| PG-D4 | A critical fix may be approved afterwards, by the end of the next working day. An offline emergency key opens with two people |
+| PG-D5 | A hub per target, with production on its own management cluster |
+| PG-D6, PG-D9 | One approval per step: four in production, one each for TEST and PREPROD, six in all |
+| PG-D7 | Two release repositories per product, production apart; configuration copied into the release file; approval in the pipeline, then a signed commit; a read-only job in each management cluster |
+| PG-D8 | Argo CD, from v3.6.7; the weights below |
+| PG-D10 | The migration is a plain Job in a wave, not a `PreSync` hook |
+| PG-D11 | `tenant-manager` may start a sync in a closed window, for a suspension or a purge only |
+| PG-D12 | 16 changes to ADR 0006 and ADR 0009, already in their text |
+
+**Left to other topics.** Signing of images and charts, lists of components (SBOM), admission rules and pipeline wrappers: `02-delivery/pipelines-supply-chain`. The content of migrations and their backups: the database releases.
+
+### Options
+
+**Packaging**
+
+- **Helm chart as an OCI artifact**: one per build. [Azure Container Registry](https://learn.microsoft.com/azure/container-registry/container-registry-helm-repos), [Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/helm) and [Harbor](https://goharbor.io/docs/main/working-with-projects/working-with-oci/working-with-helm-oci-charts/) store it.
+- **Kustomize in Git**: plain manifests with an overlay per case, [a template-free alternative](https://learn.microsoft.com/azure/architecture/microservices/ci-cd-kubernetes).
+- **Helm inflated by Kustomize**: ["a limited subset of helm features"](https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/helmcharts/).
+- **Helm with patches after rendering**: [Fleet combines the two](https://fleet.rancher.io/). UNVERIFIED: the same for Flux.
+
+**Engine**
+
+- **Argo CD, self-managed** on every target.
+- **Argo CD, split**: the Azure extension on AKS, where it is [generally available](https://learn.microsoft.com/azure/azure-arc/kubernetes/tutorial-use-gitops-argocd), and self-managed elsewhere.
+- **Flux, self-managed**, or **split**, with [the Azure extension](https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release) on AKS and Arc.
+- **Rancher Fleet**, which [comes with Rancher](https://ranchermanager.docs.rancher.com/integrations-in-rancher/fleet/overview).
+- **Config Sync, split**: [included with GKE](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/release-notes), and [its open edition](https://github.com/GoogleContainerTools/kpt-config-sync) elsewhere.
+
+**Promotion tool**
+
+- **Release writer**: a script of ours, run by the pipeline.
+- **Kargo**, the open build: [new versions travel through ordered stages](https://docs.kargo.io/user-guide/core-concepts).
+- **Argo CD Image Updater**: [acts on new image versions](https://argocd-image-updater.readthedocs.io/en/stable/).
+- **GitOps Promoter**: [a pull request per environment branch](https://gitops-promoter.readthedocs.io/en/latest/).
+- **Cloud Deploy**: [a managed service](https://docs.cloud.google.com/deploy/docs/overview) of Google Cloud.
+
+**Topology**: a hub per target, with production apart; one hub for everything; an engine in each cluster; a hub per target with [agents](https://github.com/argoproj-labs/argocd-agent) that connect to it.
+
+**Secrets**: External Secrets with OpenBao; [SOPS](https://getsops.io/docs/), encrypted files in Git; [Sealed Secrets](https://github.com/bitnami-labs/sealed-secrets), the same with a key pair in each cluster. The native services of each provider were compared in ADR 0003 and are not scored again.
+
+**Three more choices, [compared without a score](#three-choices-without-a-score):**
+
+- **Layout**: one Application per tenant with the chart's digest from its release file; one Application with one chart revision for all; one Application with a *pinned* release source; two Applications per tenant.
+- **Shape of the release files**: one per tenant; or one per ring and stamp (a *stamp* is a shared cluster with its database servers), with a file per tenant for exceptions.
+- **Form of the approval**: in the pipeline, before a signed commit; or a pull request, followed by a signed seal commit.
+
+**Push or pull is not scored.** In *push* the pipeline changes the cluster; in *pull* the cluster's engine reads Git. ADR 0006 needs a tool that checks a signature before it applies and that corrects changes made by hand. Push also needs [a network path to every private cluster](https://learn.microsoft.com/azure/devops/pipelines/process/deployment-jobs?view=azure-devops). So the choice is **pull**: the pipeline writes to Git and never to a cluster.
+
+### Weighted matrix
+
+**The rules**, from ADR 0003. Scores run from 1 to 5 and a total is the sum of weight x score. A gap of 15 points or less is a tie, decided by lower exit cost, then higher operational gain, then the topic. The leader must also be ahead on the criteria where neither of the two options has a `D` cell; if it is not, it is out.
+
+**The letters.** `F`: a source states the fact. `I`: inferred from sources. `A`: the level the scale gives when nothing was found. `D`: no source, the author's judgement.
+
+**What is scored**: on-prem tenants exist; three targets; hundreds of tenants per environment; open source builds without a paid contract; versions of 2026-12-22.
+
+**Two gates.** An option needs an open licence, active maintenance and a support path. An engine must also check the signature of a Git commit. The field references of [Fleet](https://fleet.rancher.io/reference/ref-crds) and [Config Sync](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/reference/rootsync-reposync-fields) have no field for it, so **both fail** and are scored for comparison only.
+
+#### Packaging
+
+| Criterion | Weight | Helm chart, OCI | Kustomize in Git | Helm, patches after | Helm inflated by Kustomize |
+|---|---|---|---|---|---|
+| P1 One immutable unit per build | 30 | 5 F | 3 F | 3 I | 3 I |
+| P2 Values per tenant | 25 | 5 F | 3 I | 5 I | 3 I |
+| P3 Engines, registries, targets | 20 | 3 F | 3 F | 1 A | 3 F |
+| P4 Support and security | 15 | 1 F | 1 F | 1 I | 1 F |
+| P5 Easy to review | 10 | 3 D | 5 D | 1 D | 1 D |
+| **Total** | **100** | **380** | **290** | **260** | **250** |
+
+- Helm chart: 150 + 125 + 60 + 15 + 30 = **380**
+- Kustomize: 90 + 75 + 60 + 15 + 50 = **290**
+- Helm with patches: 90 + 125 + 20 + 15 + 10 = **260**
+- Helm inflated by Kustomize: 90 + 75 + 60 + 15 + 10 = **250**
+
+*Why.* A chart can be [installed by digest](https://helm.sh/docs/topics/registries/), and Argo CD takes its [values from another repository](https://argo-cd.readthedocs.io/en/stable/user-guide/multiple_sources/). P3 is 3 for the chart because Config Sync [does not support Helm's full life cycle](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/how-to/sync-helm-charts-from-artifact-registry). P4 is 1 for Helm and for Kustomize alike: [a critical flaw of December](https://github.com/argoproj/argo-cd/security/advisories/GHSA-32j2-vqvw-hj3m) in Argo CD v3.6.4, the version in use when the options were scored, touches both.
+
+*How firm it is.* The flaw is fixed in v3.6.7, which the test bed has run since 2026-12-22. With P4 at 3 for Helm and 5 for Kustomize the totals are 410 and 350. In the reading worst for Helm (1 against 5) they are 380 and 350, and then 9 of the 20 possible moves of 10 points of weight end the lead. **Helm rests on P1 and P2**, one digest per build and one values file per tenant, not on security.
+
+#### Engine
+
+| Criterion | Weight | Argo CD, self-managed | Flux, self-managed | Argo CD, split | Flux, split | Fleet (fails the gate) | Config Sync, split (fails the gate) |
+|---|---|---|---|---|---|---|---|
+| Operational gain | 25 | 3 I | 3 I | 3 I | 3 I | 3 I | 3 I |
+| Exit cost | 30 | 5 I | 5 I | 4 F | 4 F | 5 F | 4 I |
+| Availability on-prem | 15 | 4 I | 4 I | 4 I | 4 I | 5 F | 4 I |
+| Open standard | 15 | 3 F | 3 F | 3 F | 3 F | 3 F | 3 F |
+| Licence and support | 15 | 4 I | 4 I | 4 I | 4 F | 3 D | 3 D |
+| **Total** | **100** | **390** | **390** | **360** | **360** | **390** | **345** |
+
+- Argo CD and Flux, self-managed: 75 + 150 + 60 + 45 + 60 = **390** each
+- Argo CD and Flux, split: 75 + 120 + 60 + 45 + 60 = **360** each
+- Fleet: 75 + 150 + 75 + 45 + 45 = **390**
+- Config Sync: 75 + 120 + 60 + 45 + 45 = **345**
+
+*Why.* The Azure extensions keep [settings in Azure](https://learn.microsoft.com/azure/azure-arc/kubernetes/how-to-manage-gitops-argo-cd-extension), which costs a point on exit. On RKE2, [SUSE's support matrix](https://www.suse.com/suse-rancher/support-matrix/all-supported-versions/) lists Fleet; its catalogue has [an Argo CD package](https://apps.rancher.io/applications/argo-cd) without support terms. Argo CD and Flux are both [CNCF](https://www.cncf.io/projects/argo/) [Graduated](https://www.cncf.io/projects/flux/).
+
+**A tie at 390, with equal exit cost and gain, so the topic decides.** For Argo CD: its mode `strict` checks a commit [and all its ancestors](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/), as ADR 0006 asks, while Flux documents [the head and the tag](https://fluxcd.io/flux/components/source/gitrepositories/); and Argo CD is proven here, with nothing run on Flux. Against it: Flux checks each source on its own, so an unsigned release commit might not touch the tenants' source.
+
+#### Promotion tool
+
+| Criterion | Weight | Release writer | Kargo | Cloud Deploy | Image Updater | GitOps Promoter |
+|---|---|---|---|---|---|---|
+| M1 The contract of ADR 0009 | 30 | 4 D | 3 F | 3 F | 1 I | 2 A |
+| M2 Signed commit, one file per tenant | 20 | 4 I | 5 I | 1 F | 3 F | 1 A |
+| M3 Work to build and run | 20 | 2 D | 2 F | 5 F | 3 I | 2 F |
+| M4 Maintenance and support | 15 | 3 D | 2 F | 4 F | 1 F | 2 F |
+| M5 Same everywhere | 15 | 4 I | 4 I | 1 F | 4 I | 4 I |
+| **Total** | **100** | **345** | **320** | **285** | **225** | **210** |
+
+- Release writer: 120 + 80 + 40 + 45 + 60 = **345**
+- Kargo: 90 + 100 + 40 + 30 + 60 = **320**
+- Cloud Deploy: 90 + 20 + 100 + 60 + 15 = **285**
+- Image Updater: 30 + 60 + 60 + 15 + 60 = **225**
+- GitOps Promoter: 60 + 20 + 40 + 30 + 60 = **210**
+
+*Why.* Kargo documents [a soak time](https://docs.kargo.io/user-guide/how-to-guides/verification) and [signed commits](https://docs.kargo.io/operator-guide/advanced-installation/common-configurations), but [its windows are a paid feature](https://docs.kargo.io/user-guide/how-to-guides/promotion-windows) and [the open build has no backports](https://docs.kargo.io/release-support). Cloud Deploy writes to Git only through [an unsupported sample](https://github.com/GoogleCloudPlatform/cloud-deploy-samples/tree/main/custom-targets/git-ops). Image Updater [advises tests in non-critical environments](https://argocd-image-updater.readthedocs.io/en/stable/). GitOps Promoter [needs a system that writes rendered manifests](https://gitops-promoter.readthedocs.io/en/latest/).
+
+**By the rule Kargo wins.** The writer has the higher total, but only through `D` cells: on M2 and M5, the criteria where neither has one, it has 140 and Kargo 160. **The decider chose the writer all the same**; the reasons are under [Recommendation](#recommendation). Kargo's own lead over Cloud Deploy is not firm either: 8 of the 20 moves of 10 points end it.
+
+#### Topology
+
+| Criterion | Weight | Hub per target, production apart | Engine per cluster | Hub per target, agents | One hub |
+|---|---|---|---|---|---|
+| T1 Reach of a broken or stolen engine | 30 | 3 I | 5 I | 3 I | 1 I |
+| T2 Credentials held centrally | 20 | 3 F | 5 I | 5 F | 1 I |
+| T3 Installations to run and patch | 20 | 4 I | 2 I | 1 I | 5 I |
+| T4 One place to read a tenant's status | 15 | 5 I | 1 I | 5 I | 3 I |
+| T5 Maturity | 15 | 4 F | 4 F | 2 F | 4 F |
+| **Total** | **100** | **365** | **365** | **315** | **255** |
+
+- Hub per target: 90 + 60 + 80 + 75 + 60 = **365**
+- Engine per cluster: 150 + 100 + 40 + 15 + 60 = **365**
+- Hub with agents: 90 + 100 + 20 + 75 + 30 = **315**
+- One hub: 30 + 20 + 100 + 45 + 60 = **255**
+
+*Why.* Towards AKS and GKE a hub can use [workload identity](https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/); for RKE2 Argo CD's page documents no equivalent, so the hub keeps [a stored token](https://argo-cd.readthedocs.io/en/stable/operator-manual/security/). The agents are [still at version 0](https://github.com/argoproj-labs/argocd-agent/releases).
+
+**A way without a stored token exists, and is not chosen.** Google's [Connect gateway](https://docs.cloud.google.com/anthos/multicluster-management/gateway) reaches clusters outside Google Cloud too. [A Google article of 2022](https://cloud.google.com/blog/products/containers-kubernetes/connect-gateway-with-argocd/) shows a central Argo CD that uses it with one Google identity and no token per cluster, and [any conformant cluster with x86 nodes](https://docs.cloud.google.com/kubernetes-engine/multi-cloud/docs/attached/generic/how-to/attach-cluster) can be attached. Against it:
+
+- access to our own data centres would depend on Google, and the cluster needs [outbound access to Google](https://docs.cloud.google.com/kubernetes-engine/multi-cloud/docs/attached/generic/reference/cluster-prerequisites), so an air-gapped site is excluded;
+- the limit is [10 active streams per fleet host project](https://docs.cloud.google.com/kubernetes-engine/enterprise/multicluster-management/gateway/quotas). A hub keeps many watches open; that they count as streams is an inference;
+- attached clusters [are charged](https://cloud.google.com/kubernetes-engine/pricing);
+- the only source for Argo CD is that article, and no statement that names RKE2 was found.
+
+It is a variant of the hub, not a fifth layout. With it the hub's T2 would be 5 and its total, all else equal, 405 instead of 365: it would strengthen the hub, not the engine per cluster.
+
+**A tie that the rule does not settle.** The topic decides, as a judgement: ADR 0006 already puts the engine and `tenant-manager` on a management cluster per target, where the service reads the state of its tenants. It is not firm: 5 points of weight moved from T3 or T4 to T1 or T2 put the engine per cluster first.
+
+#### Secrets
+
+| Criterion | Weight | External Secrets, OpenBao | Sealed Secrets | SOPS |
+|---|---|---|---|---|
+| Operational gain | 25 | 3 | 3 I | 3 I |
+| Exit cost | 30 | 5 | 3 I | 3 I |
+| Availability on-prem | 15 | 5 | 4 I | 4 I |
+| Open standard | 15 | 3 | 3 F | 3 D |
+| Licence and support | 15 | 2 | 3 D | 2 F |
+| **Total** | **100** | **375** | **315** | **300** |
+
+- External Secrets: 75 + 150 + 75 + 45 + 30 = **375**. The cells come from [ADR 0003's comparison](/01-multi-tenant/agnostic-vs-native.mdx), row C6, which does not use the letters; the rule on `D` cells was therefore not applied to them
+- Sealed Secrets: 75 + 90 + 60 + 45 + 45 = **315**
+- SOPS: 75 + 90 + 60 + 45 + 30 = **300**
+
+*Why.* With External Secrets nothing secret is in Git. Sealed Secrets needs [a backup of the private keys](https://github.com/bitnami-labs/sealed-secrets) of each cluster. With Argo CD, SOPS needs an operator that decrypts, or the style that Argo CD [strongly cautions against](https://argo-cd.readthedocs.io/en/stable/operator-manual/secret-management/). The weak point of the choice is support: External Secrets [supports only its current minor version](https://external-secrets.io/latest/introduction/stability-support/).
+
+#### Three choices without a score
+
+These have no matrix: they were settled on the arguments below, and the layout by the decider against the author's recommendation (PG-D1).
+
+| Option | For | Against |
+|---|---|---|
+| **Layout: one Application, digest from the release file** (chosen) | A suspension reaches the workload in every tier; a lost tenant file takes workload and guardrails away together | One source that fails its check stops everything for the tenant, a suspension included |
+| Layout: one Application, one chart revision for all | The simplest template | One edit moves every tenant at once and skips the rings (seen in G1a) |
+| Layout: one Application, pinned release source | The source names one commit or one signed tag, and in mode `head` [only that object is checked](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/): an unsigned commit on the branch is never read (inference) | Somebody has to move the pin at every release, and the pin has to live in a verified place |
+| Layout: two Applications, one for the tenant and one for the product | An unsigned release commit stops releases only (inference) | The workload can outlive its guardrails, a purge meets open sessions, both have to agree on the cluster. Each design check found new defects |
+| **Files: one per tenant** (chosen) | What a tenant runs, a hold and an urgent fix are read in one file; ADR 0009 asks for it | Somebody has to write the first file and remove the last: see [First, last and lost files](#first-last-and-lost-files) |
+| Files: one per ring and stamp, exceptions per tenant | Nothing to write when a tenant arrives, nothing to remove when it leaves (inference) | Ring and stamp have to select the file; what [a Matrix generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Matrix/) does when it is missing is not documented; it departs from ADR 0009 |
+| **Approval: in the pipeline, then a signed commit** (chosen) | The commit on `main` is the writer's own, with a key that the engine trusts | The approver sees only what the pipeline shows, and today that is nothing: see [How a step goes](#from-dev-to-the-last-ring) |
+| Approval: a pull request, then a seal | It is [Microsoft's reference flow](https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd), and the reviewer reads the change, rendered manifests included | [The forge writes the final commit](https://learn.microsoft.com/azure/devops/repos/git/branch-policies?view=azure-devops) in most merge types, without a key trusted here. Until [a signed seal](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/) follows, every merge blocks the repository (inference) |
+
+### Recommendation
+
+**A Helm chart per build, stored as an OCI artifact; self-managed Argo CD, one hub per target with production apart; one Application per tenant; signed release files written by a release writer of our own; External Secrets with OpenBao.**
+
+Three reasons decide it:
+
+1. **One digest names the whole build.** The chart holds the digests of the images, so promotion is the copy of one value.
+2. **The engine checks the whole history**, not only the last commit.
+3. **With one Application a suspension reaches the workload in every tier**, because workload and tenant state are applied together.
+
+**Two choices are not what the analysis alone would give.**
+
+- *One Application, not two.* The author preferred two, so that a suspension never waits for a repair among the releases. In favour of one: it is close to what had already run, it changes less accepted text, and each check of the two-Application design found new defects (a workload that outlives its guardrails, a purge that meets open sessions).
+- *The writer, not Kargo.* Two judgements: Kargo would not replace our code for the train, the windows, the first and last file and the rule on approvers; and the files stay the same if Kargo comes later (inference). Against it: it is our code on the path of every release, with keys to guard.
+
+### When to deviate
+
+| Choose | When |
+|---|---|
+| **Flux** | Signatures must be SSH keys, or the engine must [verify signed OCI artifacts](https://fluxcd.io/flux/components/source/ocirepositories/). ADR 0006 then has to accept a check of the head only |
+| **The Azure extension** | All tenants are on AKS and Microsoft's support is required: self-managed Argo CD is [outside it](https://learn.microsoft.com/azure/aks/integrations). UNVERIFIED: that the version it ships checks signatures as needed here |
+| **Fleet or Config Sync** | Only for cluster components that no tenant file governs |
+| **Kargo** | You follow the score, or the writer outgrows one team |
+| **Cloud Deploy** | A product that runs only on Google Cloud, without shared clusters |
+| **An engine per cluster** | A contract forbids a shared engine, or a stored RKE2 credential is refused |
+| **Kustomize in Git** | A few tenants with almost no values of their own, and plain manifests matter more than one artifact. What is promoted is then a commit, not a digest |
+| **One hub** | One target, no disconnected site, and it is accepted that one engine reaches production and non-production |
+| **A hub with agents** | The hub may not open connections to the clusters, or may not store a credential for RKE2, and a version before 1.0 is accepted |
+| **Connect gateway for RKE2** | A stored token is refused, the data centre may depend on Google, and no site is air-gapped |
+| **SOPS** | No secret store can be run, and the engine is Flux, which [decrypts it natively](https://fluxcd.io/flux/guides/mozilla-sops/) |
+| **Sealed Secrets** | No secret store can be run, with Argo CD, few clusters, and a tested backup of each cluster's private keys |
+| **A pull request for the approval** | Reviewers must see the rendered change in the forge, and a signed seal after every merge is accepted |
+| **Two Applications per tenant** | Cutting access may never wait for a repair among the release files, nor for a sync of the product. It needs a new design first |
+
+### Decision record
+
+[ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), `proposed`. It builds on [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) and [ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md), and changes both.
+
+## The release file
+
+### The chart: the record of a build
+
+- **One chart for the whole product**, kept in the product repository [without environment values](https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd).
+- **`version` and `appVersion` are both the product version**, for example `1.6.1`. Helm [keeps the two unrelated](https://helm.sh/docs/topics/charts/), so the build has to check it. No `+` in a version: [OCI tags do not allow it](https://fleet.rancher.io/reference/ref-fleet-yaml).
+- **Packaging writes the commit and the image digests into it.** The writer refuses a release file that does not match its chart. **For the images it compares one digest only**, that of the application (`images.app` in the record of the build). In a product with several images the others are neither compared nor reported: extend the packaging and the check before you use them.
+- **The registry's address is a setting.** A mirror changes the address, not the digest.
+- **Lock the tags**: they can be moved by default in [Azure Container Registry](https://learn.microsoft.com/azure/container-registry/container-registry-image-lock) and [Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/repositories/create-repos).
+
+**What the chart may not hold**: a namespace, a quota, a network policy, a database object or a **volume claim**. The first four belong to the platform; a claim would be deleted, with its data, when Argo CD removes what is no longer rendered. A product that needs a volume of its own is not covered.
+
+**The writer works with a list of what is allowed**, so everything else is refused as well: only ConfigMap, CronJob, Deployment, HorizontalPodAutoscaler, Job, PodDisruptionBudget, Service and ServiceAccount pass. A StatefulSet, an Ingress, an HTTPRoute, a Secret or a Role does not. The sample's Argo CD project is narrower still: for the product it lists ConfigMap, Deployment and Job. Widen both lists together.
+
+### Where the files live, and who writes them
+
+| Repository | Holds | Writer |
+|---|---|---|
+| `<product>-environments` | Configuration, a folder per environment, and `clusters.yaml`: the step of each cluster | People, by pull request |
+| `<product>-releases` | `dev/`, `test/`, `preprod/`, each with `releases/<target>/<id>.yaml` and `waves.yaml` | The release writer, with the non-production key |
+| `<product>-releases-prod` | `prod/`, the same | The release writer, with the production key |
+| `tenants`, one per hub | One file per tenant | `tenant-manager` only |
+
+- **Why not in `<product>-environments`.** People change it by pull request, and there [the forge writes the final commit](https://learn.microsoft.com/azure/devops/repos/git/branch-policies?view=azure-devops) in most merge types, without a key that Argo CD trusts here.
+- **Why production is apart.** Mode `strict` checks every ancestor. In one repository production would have to trust the DEV key too (inference).
+- **Configuration enters through the release file.** The writer copies it, with its commit. A change of configuration therefore follows the rings as well.
+
+```yaml
+# prod/releases/aks/acme.yaml, in shop-releases-prod; written only by the release writer
+env: "prod"                  # env, id and generation join this file to the tenant file:
+id: "acme"                   # flat keys, equal in both
+generation: 1                # raised when an identifier is used again
+release:
+  number: "1.6"              # the release of ADR 0009
+  build: "1.6.1"             # product version = chart version
+  commit: "<commit of the product repository>"
+  chart: "sha256:<digest of the chart>"
+  attempt: 1                 # raised to run a failed migration again
+  config:
+    commit: "<commit of shop-environments>"
+    values: {}               # copied from that commit
+```
+
+### One Application, and a chart for each tenant
+
+![The Application of a tenant with its four sources and the keys trusted for each, the order in which one sync applies them, and what an unsigned commit stops and how it is repaired](pathname:///diagrams/02-delivery/one-application.svg)
+
+`tenant-<id>` has four sources: the platform's tenant chart, the product chart, and the two repositories that give the values. An ApplicationSet, Argo CD's template for Applications, creates one for each tenant file.
+
+**The digest must come from the tenant's own file.** With a digest fixed in the template, the release file moved nobody, and one edit of the template moved every tenant at once (G1a). So:
+
+- A [Merge generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Merge/) joins the tenant files with the release files on `env`, `id` and `generation`. A tenant without a release file stays; a release file without its tenant creates nothing.
+- The template takes **five values** from it: `env`, `id`, `generation`, `cluster` and the chart's digest. Every other value comes from the verified files.
+- Without a release file the tenant gets the **placeholder**, an empty chart. It is synced and healthy, with no product.
+- The product chart receives the same values as parameters and refuses to render if a file says otherwise.
+
+**Three rules protect the files.** Copy them together:
+
+1. **Give each values source a `path`.** Without it Argo CD v3.6.4 applied such a source unverified (the proof of ADR 0006).
+2. **Refuse every other file on the Git server.** With a `path`, Argo CD also obeys a file `.argocd-source.yaml` found there: on 2026-12-23, on v3.6.7, a *signed* commit with that file made it apply an object of the author's choice. The hook of the sample accepts only `<env>/releases/<target>/<id>.yaml` and `<env>/waves.yaml`, only on `main`, and refused seven signed pushes with another file (G11). On a forge, use the [rules named in the control-plane chapter](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane). UNVERIFIED: that a forge can allow only a list of paths, and that the writer's own identity cannot bypass the rule.
+3. **Name the chart's own `values.yaml` last**, after the tenant file and the release file, so that neither can override it.
+
+**A consequence of the closed schema.** Both charts read the tenant file, and the product chart refuses a key it does not know. In the proof a new key in a tenant file stopped the product's updates, while the running Pod stayed. So a new field of the tenant file has to be accepted by **every product chart still in use** before `tenant-manager` writes it (inference). A premium tenant can be [three releases behind](/01-multi-tenant/tenant-releases.mdx#the-bound).
+
+**This is not a security boundary.** All tenants of a hub share one engine. In [the flaw fixed in v3.6.7](https://github.com/argoproj/argo-cd/security/advisories/GHSA-32j2-vqvw-hj3m), push access to a tracked repository was enough to run commands in it. **Whoever can push a release file is trusted by the whole hub.**
+
+**The platform's own chart is outside all this.** It is read from `main`, unsigned, for every tenant: a change there reaches all tenants of a hub at once, without rings. The review of that repository is the only control today.
+
+### Which hub, and which cluster
+
+- **Hub.** Each `tenant-manager` has a tenants repository of its own, and a hub reads only that one.
+- **Cluster.** The field `cluster` of the tenant file names it, and the project (Argo CD's list of what an Application may use) allows only the hub's clusters. A tenant on a cluster outside the list was not deployed (G10).
+
+**A tenant that changes cluster is not designed**, and there is no way round by hand. **The cost: no upgrade to premium on a dedicated cluster, and no move between two shared clusters**, until ADR 0006 is completed.
+
+### First, last and lost files
+
+| Case | What happens | Seen in the proof |
+|---|---|---|
+| **New tenant** | Placeholder first; the writer then adds the first file, with the build of the tenant's step | Yes |
+| **Tenant removed** | After a verified purge, `tenant-manager` removes the tenant file with a signed `offboard` commit. Only that commit lets the writer remove the release file | Only in the tests without a cluster (F5) |
+| **Identifier used again** | The old release file has the old generation: placeholder, never the old build | Yes (G6) |
+| **Tenant file lost** | The Application goes, workload and guardrails together: **an outage, no loss of isolation**. The database stays | Yes: gone in 19 s; 60 s after the restore the same build ran, and its migration ran once more (G7) |
+| **Release file lost, or of another generation or environment** | The tenant falls to the placeholder and **its product is removed**: an outage | Yes: the writer's `follow` repaired it, 41 s (G1d) |
+
+The last case is the dangerous one, because nothing in Argo CD stops it. The writer refuses to write a file that does not match a live, signed tenant file (F9). Whoever holds its key could still do it.
+
+**Migrations have to accept a second run**, with the same build: it happens after a lost file and after a resume.
+
+### Suspension and purge
+
+**When a tenant is not active, the product chart takes every workload to zero and renders no migration.** This comes in the first wave, before the platform's database steps.
+
+| Tier | A suspension does, in this order | What stays open |
+|---|---|---|
+| Standard | Workload to zero, then the database role refuses logins | A long statement that is already running, below |
+| Premium, database in the cluster | Workload to zero, then hibernation | Hibernation has never been run |
+| Premium, managed instance on cloud | Workload to zero | The instance still answers whoever holds a credential |
+
+SQL Server and MongoDB: only the workload goes to zero; refusing logins is not designed.
+
+**It worked for idle sessions, not for a running statement.** A workload with 20 sessions was suspended: no Pod, no session, and a new login refused; the resume brought the same build back (G4). But PostgreSQL notices that a client is gone when it next talks to it. **A long statement was still running 60 seconds after its Pod had ended, with logins already refused, and such a statement can also be a write.** With `client_connection_check_interval` at 5 seconds in its session, a second one had ended. The first was ended by an administrator with `pg_terminate_backend`.
+
+So, for each tenant database:
+
+- set `client_connection_check_interval` for the tenant's role. It was tried for one session only;
+- in an incident, check for running statements after the suspension and end them. **Who does it, and with which right, is not designed.**
+
+**A purge** is committed only after a suspension has been applied. `tenant-manager` does not check that today. The same kind of statement also blocks it: in earlier runs the database could not be dropped until the sessions were ended by hand.
+
+#### How long a suspension can wait
+
+One Application means one sync at a time. **A sync that is being retried keeps the commits it started with**, and a newer commit waits until the retries are used up.
+
+| The suspension arrives | It was applied after |
+|---|---|
+| At the start of a migration of 240 s | 260 s |
+| After 3 failed attempts of a sync that is being retried | **1,089 s, about 18 minutes** |
+| The same, with `retry.refresh: true` in the ApplicationSet | **100 s** |
+| While a release commit is unsigned | 805 s after the seal; 1,268 s after its own commit |
+| In a closed window of a premium tenant | When the window opens, or by a manual sync |
+
+These are single observations on one Mac, with 10 retries and pauses from 10 seconds to 2 minutes. They are not targets.
+
+- **`retry.refresh: true` is what the evidence points to**, and **it is not decided**: the sample keeps `false`, Argo CD's default. What it does to a corrected migration was not run.
+- **Give every migration a deadline.** Without one the wait has no limit. The sample sets 900 seconds.
+- **If it cannot wait**, a person scales the workload to zero and refuses the login, with time-limited access and a record. While a source was refused, Argo CD did not put the workload back in the 120 seconds observed (G3). In normal operation it does: 3 replicas set by hand were 1 again after 22 seconds (G10).
+
+**Closed windows.** Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) holds the whole Application, a suspension included. `tenant-manager` may start a manual sync, for a suspension or a purge only (PG-D11, not built). The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
+
+### Unsigned commits, and how work starts again
+
+| Unsigned commit in | What stops |
+|---|---|
+| The production release repository | Releases, suspensions, purges and new tenants, for every tenant of the product on all three targets (inference: the proof had one hub) |
+| The non-production release repository | The same, for DEV, TEST and PREPROD |
+| A tenants repository | The same, for that hub |
+
+Running workloads go on, and nobody falls to the placeholder (G1b). **Watch the ApplicationSet, not the Applications**: it reported the error, while the tenant's Application showed no condition in the 240 seconds observed.
+
+**Prevent it.** [Gitea](https://docs.gitea.com/usage/access-control/protected-branches) and [GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) can refuse unsigned commits. UNVERIFIED for Azure Repos: there, only the writer's credential may push, and an alert watches the head.
+
+**Repair a release repository** in three steps:
+
+1. **Seal.** Two people run `seal`: a commit with the last trusted content, signed with the emergency key. Its trailer [ends the check of the history](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/) at that point. A seal signed with another key changed nothing.
+2. **Wait.** The ApplicationSet was well again 33 seconds after the seal in one run, 817 in another. A sync already being retried finishes its retries first.
+3. **Adopt.** A person runs `adopt`, with an approval. Until then the writer refuses to work; afterwards it made its next promotion (G3).
+
+**A tenants repository is repaired in another way**: `tenant-manager` writes only on its own signed head, so a seal does not work there. The foreign commit is removed by moving the branch back, as [the repository chapter](/02-delivery/repo-strategy.mdx) says. **No procedure is written**, and until somebody acts no tenant of that hub can be suspended.
+
+## Promotion
+
+<FlowExplorer flow={releasePromotion} />
+
+### From DEV to the last ring
+
+| Entry into | Who agrees |
+|---|---|
+| DEV, at every merge | Nobody: a *snapshot* build, for one test tenant. Snapshots are refused everywhere else |
+| DEV, a release | Nobody more: [the cut is already a person's act](/02-delivery/branching.mdx) |
+| TEST | 1 approval |
+| PREPROD | 1 approval |
+| PROD: `internal`, `early`, first standard stamp, other standard stamps | 4 approvals, one each |
+| PROD: premium tenants, in their windows | Nobody more: within the approved release |
+
+A *stamp* is a shared cluster with its database servers.
+
+**Six approvals for each release**, all targets together. **Each ordinary patch build, and each change of configuration alone, takes the same six.** With the 26 releases a year that ADR 0009 allows, that is 156 approvals before any patch, from people who did not work on the build.
+
+**How a step goes:**
+
+1. A person starts `promote` with a build and a step.
+2. The pipeline's protected environment asks for approval: [GitHub environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) or [Azure Pipelines approvals](https://learn.microsoft.com/azure/devops/pipelines/process/approvals?view=azure-devops).
+   **The approver is shown nothing by the sample.** In the design the job prints the difference and the evidence before the approval. That is not built: `promote` needs the approval to run, and lists the files it writes only afterwards. Until it exists, the approver has to look up the build, its evidence and the tenants of the step.
+3. The writer checks everything in the table below.
+4. It writes the files of that step's tenants, and the record of the step, in **one signed commit** that names the approver.
+
+| The writer refuses | Tested |
+|---|---|
+| A head it did not sign itself | F4 |
+| A digest without evidence from the previous environment | F4 |
+| A run without an approval record; an approver who started the run, cut the release or wrote a commit in it | F4 |
+| A chart whose version, commit or application image digest differs from the record of the build, or with a forbidden kind of object. **Other images are not compared** | F2, with one image |
+| A step out of order, or a second build while one is in rollout | F7 |
+| A file that does not match a live, signed tenant file | F9 |
+| Any normal promotion in that environment while the approval of an emergency is overdue | F4 |
+
+**Not built in the sample**: the preview for the approver, the weekly slot, the waits between steps, the gate on the state of the hub, holds, the train. The writer prints that it has not checked the slot, the waits, the gate and the holds. Until they exist a person has to check them.
+
+**A change of configuration for a build already in rollout is not designed.** It waits for the next build, or needs a patch build. All steps of a rollout use the configuration of the first.
+
+**A failed migration** stops its tenant only: the old build kept running, and the next attempt completed the release (G5). Raise it with `promote --again <id>`.
+
+**`--again` does not cover every tenant.** By the writer's code it refuses:
+
+- **a premium tenant**, because it belongs to no step. `follow` does not help: it only moves a tenant to a newer build;
+- **any tenant, once a later build has started** in that environment, because only the last build can be run again.
+
+In both cases no command repairs the tenant on that build. It keeps its old build until a newer one reaches it: a premium tenant then needs a build that has finished all its steps, and an open window. So repair a failed tenant before the next build starts.
+
+**A new attempt is slow with the default settings**: the new attempt also waits for the old sync to use up its retries, 1,186 seconds from the repair to the running build.
+
+### Why the migration is not a hook
+
+ADR 0009 had used a `PreSync` hook, a Job that Argo CD runs before everything else. The proof tried both forms.
+
+| Case | Plain Job in a wave (chosen) | `PreSync` hook |
+|---|---|---|
+| A lost tenant file comes back | Runs again after 60 s | **Not running after 420 s**: the hook waited for a credential that the same sync would have created later |
+| Resume after a suspension | Works | **Not running after 420 s**: the hook ran before the role was allowed to log in again |
+| Data repaired after a failed migration | 1,186 s, with a raised attempt | **90 s**: its retries run the migration again |
+| Suspension during a migration of 240 s | 260 s | 285 s |
+
+The hook is better in one case only, and it blocks a tenant in two. The Job has to stay in the namespace with a name for each build and attempt; if it were removed, self-heal would create it and run it again (inference).
+
+### A critical fix
+
+1. A named operator runs `promote --emergency` with a reason. Waits and the approval before are skipped. Signature, digest, chart checks **and the evidence of the previous environment stay**. The fix still starts from the first step.
+2. If the pipeline is down, the same program runs offline with the emergency key, which opens only with two people. `adopt` follows.
+3. By the end of the next working day an approver who did not ask for it, cut the build or write a commit in it approves or refuses, with `approve`. After the deadline the writer refuses the next normal step. **It does not refuse another `--emergency`**, so a build can pass every step without an approval ever being given. The writer raises no alarm: somebody outside the team that releases has to watch `waves.yaml` for approvals that stay `pending`. Who does it is not decided.
+4. Going back to an earlier build is also an emergency in the sample. The design states no rule for it.
+
+The sample ends the working day at 23:59 UTC and does not know public holidays. It moves premium tenants only with `follow`, when their window is named as open: **an emergency for a premium tenant in a closed window has no command of its own yet**.
+
+### Who is trusted
+
+- **The approval of a forge can be bypassed** by administrators, [on GitHub by default](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). The writer refuses a run without an approval record, but it trusts the record it is given. UNVERIFIED: that each forge hands the approver to the job.
+- **Whoever controls the writer's code, or the machine it runs on, can release without approval.** Protect its repository with owners' review, run one job at a time, and compare each day the signed steps with the approvals of the forge.
+- **The state of a hub** is to be read by a read-only job inside each management cluster: no way in from outside, but one more runner to patch per hub. Not built.
+
+### The contract of ADR 0009, line by line
+
+| Requirement | State on 2026-12-23 |
+|---|---|
+| A version per tenant | **Ran**, by chart digest |
+| Order of the steps, one commit per wave | **Ran** in the tests without a cluster |
+| A wait counted from "synced and healthy" | Not built. On a disconnected site it needs a writer there |
+| A failed migration stops its tenant | **Ran**. An automatic stop inside a wave: **not met** |
+| Windows | A `deny` window and a manual sync through it **ran**, started by a script |
+| Hold, train, order of patch builds | Not built |
+| A tenant's approval, with a deadline | **Not met**: its form is open |
+| Emergency, approved afterwards | **Ran** in the tests without a cluster |
+| An event per deployment | **Ran**: 11 deployments, one event each. An Application that is made again sends its event again, so a receiver has to accept duplicates |
+| The same on the three targets | **Not shown** |
+
+## Running it
+
+![A hub per target on AKS, GKE and RKE2, with production on its own management cluster, pulling from central Git and registry, and an air-gapped site with its own mirror, Git server, writer and hub](pathname:///diagrams/02-delivery/gitops-topology.svg)
+
+### Rollout inside a tenant
+
+A plain rolling update. It [stops when it stalls and does not go back by itself](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/); going back is a new commit. Argo Rollouts or [Flagger](https://docs.flagger.app/), which send a part of the traffic to the new version first, are for services with enough traffic to measure. A rollback by Argo Rollouts [does not touch Git](https://argo-rollouts.readthedocs.io/en/stable/FAQ/), so the writer must then stop.
+
+### Air-gapped sites
+
+- The site has its own hub, registry and Git server. **It also needs a writer of its own**, because the central one cannot see it; otherwise a named person on site makes each step. Not designed in detail.
+- Harbor [replicates images and charts with their signatures](https://goharbor.io/docs/main/administration/configuring-replication/). On RKE2, switch off [the fallback to the public registry](https://docs.rke2.io/install/private_registry).
+- Git arrives as a [`git bundle`](https://git-scm.com/docs/git-bundle), or by a push that keeps the commits as they are: a copy that rewrites them loses the signatures (inference).
+
+### The first secret
+
+Something has to give the engine its first credential, before the engine can deliver any.
+
+1. Infrastructure code installs the cluster and the engine, with a read-only Git credential used once.
+2. The engine installs OpenBao and External Secrets.
+3. Operators [unseal OpenBao](https://openbao.org/docs/concepts/seal/). Its keys never enter Git.
+4. External Secrets signs in [with its service account](https://openbao.org/docs/auth/kubernetes/), without a stored credential, and delivers the permanent Git credential. The first one is revoked.
+
+### Changes by hand, and what to do when a part is down
+
+Automatic sync, removal of what is no longer rendered, and self-heal are on.
+
+| What is down | What happens to a change by hand | What to do |
+|---|---|---|
+| Only the writer or the pipeline | [Self-heal reverts it](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/) | No change by hand: the offline release |
+| The engine | It stays until the engine is back, then it is reverted (inference) | Change the cluster, on record, and commit the same before the engine restarts |
+| Git, with the engine running | UNVERIFIED; treat it as reverted | **No proven procedure** |
+
+Access for it is personal and time-limited, on AKS for example with [Privileged Identity Management](https://learn.microsoft.com/azure/aks/privileged-identity-management).
+
+### Evidence
+
+- **The signed commit** says who approved which build for whom. **The event** says when it ran, with build, attempt, chart digest and release commit.
+- **Export from day one.** The defaults do not last: Kubernetes events are kept [one hour](https://kubernetes.io/docs/reference/command-line-tools-reference/kube-apiserver/), Azure DevOps auditing [90 days and off by default](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops); the policy that RKE2 creates [logs nothing](https://docs.rke2.io/security/hardening_guide), and AKS [collects nothing](https://learn.microsoft.com/azure/architecture/aws-professional/eks-to-aks/workload-identity) until it is set. ADR 0009 asks for 12 or 24 months.
+
+### Scale and upgrades
+
+- Argo CD warns that [50 or more Applications on one repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) can slow it down, and hundreds of tenants exceed that. An annotation, [`manifest-generate-paths`](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/), reduces the work; its webhook support does not list Azure DevOps. Only a load test can decide.
+- **Upgrade the engine promptly.** Only [the three latest minor versions](https://argo-cd.readthedocs.io/en/stable/developer-guide/release-process-and-cadence/) get fixes, and [critical flaws](https://github.com/argoproj/argo-cd/security/advisories) were published in October and in December 2026.
+- **Previews of a pull request** can use Argo CD's [pull request generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/) on the non-production hub, by label.
+
+## Copy
+
+Runnable piece: `reference/gitops-promotion/`, a release writer with its tests, a small product chart, the rule for the Git server and the ApplicationSet, proven together on a local cluster.
+
+```bash
+task release-files:check      # the writer, the files, the chart, the Git rule; no cluster; about 80 seconds
+task ref:gitops-promotion     # the proof on the local cluster; about 3 hours
+```
+
+The first needs Git, GnuPG, Helm and Node. The second needs the Podman machine `cad` and `task ref:gitops-bootstrap`; it removes what it creates.
+
+| Take | Path in the piece |
+|---|---|
+| The release writer | `writer/`, with `rules.json`: environments, steps and which need an approval. For more than one image, first extend `checkIdentity` in `writer/chart.mjs`, and `charts/build.mjs` |
+| The rule of the Git server | `git-server/releases-pre-receive` |
+| The generator, the order of the values, the two sources with a `path` | `manifests/applicationset.yaml` |
+| A policy with its own keys for each repository | `manifests/appproject.yaml` |
+| The checks a product chart needs, and its closed schema | `charts/product/templates/_helpers.tpl`, `charts/product/values.schema.json` |
+
+**Do not take `charts/tenant/`**: it stands in for the platform's chart, which does not accept this layout yet.
+
+### The commands of the writer
+
+| Command | Does | Needs a person |
+|---|---|---|
+| `promote` | Opens the next step of a build. `--again <id>` runs one failed migration again, for the last build only and never for a premium tenant; `--emergency` skips the approval before | Yes |
+| `follow` | Writes the first file, restores a lost one, moves a premium tenant in an open window, removes a file after a signed `offboard` | No |
+| `snapshot` | Puts a build of `main` in DEV | No |
+| `approve` | Records the later decision on an emergency | Yes |
+| `seal` | Restores the last trusted content, with the emergency key | Two people |
+| `adopt` | Lets the writer take over again after the emergency key was used | Yes |
+
+The pipeline gives it clones of the repositories, a record of each build (`<build>.json`), the approval record, and the list of premium windows that are open. The formats are in `reference/gitops-promotion/README.md`.
+
+### Adoption checklist
+
+**Before anything else**
+
+- [ ] Check that `tenant-manager` and the tenant chart support this layout. On 2026-12-23 they do not: see [what is not built](/01-multi-tenant/control-plane.mdx#what-adr-0012-changes-and-what-is-not-built).
+- [ ] Decide `retry.refresh` for the ApplicationSet, and measure a suspension during a failed sync with your setting.
+- [ ] Decide who ends the running statements of a suspended tenant, and with which right.
+- [ ] Show the approver, before the approval, which tenants change, from which build to which, and the evidence. The sample does not.
+- [ ] Name the approvers. They may not have worked on the build, and there are six approvals per release.
+
+**The product chart**
+
+- [ ] Write version, commit and the digest of **every** image into the chart when it is packaged, and lock its tag.
+- [ ] Make the writer compare every one of those digests with the record of the build, with a test that changes each. The sample compares one.
+- [ ] Take every workload, schedule and autoscaler to zero when the tenant is not active, in the first wave, and render no migration.
+- [ ] Make the migration a plain Job, with a deadline, a name per build and attempt, and no harm from a second run.
+- [ ] Close the schema, and refuse values that differ from the parameters.
+- [ ] Use only the kinds that the writer allows, and allow the same ones in the Argo CD project.
+
+**Repositories and keys**
+
+- [ ] Create `<product>-releases` and `<product>-releases-prod`, with a writer's key for each.
+- [ ] Create the emergency key, kept so that two people are needed to open it.
+- [ ] Install the rule on files, and try it with a **signed** `.argocd-source.yaml`: it must be refused.
+- [ ] Refuse unsigned pushes where the forge can; elsewhere, alert on an unsigned head.
+- [ ] Turn off the administrators' bypass of the protected environments.
+
+**The engine**
+
+- [ ] Run Argo CD v3.6.7 or later, with a policy in mode `strict` for each repository.
+- [ ] Narrow the credential of the hub: by default it is [a cluster administrator](https://argo-cd.readthedocs.io/en/stable/operator-manual/security/).
+- [ ] Alert on errors of the ApplicationSet, and on a tenant that stays on the placeholder.
+- [ ] Export one event per deployment, to a receiver that accepts duplicates.
+- [ ] End the registry's host name with a dot when it is a name inside the cluster. Without it, a search domain of the local network answered instead.
+
+**Rehearse, and write down the times**
+
+- [ ] An unsigned commit, `seal` and `adopt`.
+- [ ] A suspension with a long statement running, and one during a failed migration.
+- [ ] A lost tenant file.
+- [ ] An offline emergency release, with the two people.
+
+## Verification status
+
+Statements about products were read from their documentation on 2026-12-22 by the research lanes of this topic, with three exceptions. The bypass of approvals on GitHub and the pull request generator come from the research on [branching](/02-delivery/branching.mdx), and `manifest-generate-paths` from that on [repositories](/02-delivery/repo-strategy.mdx), read on the same day.
+
+The sums are printed under each matrix, so they can be checked by hand. The figures for moved weights were computed with a script that was not kept.
+
+- **Exercised live locally** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 with PostgreSQL 17.12, Helm v4.3.3; one cluster, a stand-in product, test keys):
+  - `task ref:gitops-promotion`, 2026-12-23, recorded in `reference/gitops-promotion/RESULTS.md`: **exit 0, G1 to G11 passed**, in 10,154 s. All times in this chapter are single observations of that day.
+
+    | Id | What passed |
+    |---|---|
+    | G1 | A chart per tenant by digest, with four controls: a digest fixed in the template, an unsigned commit, a file without its tenant, a file of another generation |
+    | G2 | The digests that ran in TEST are those that started in PROD |
+    | G3 | A suspension behind an unsigned commit; `seal`, `adopt` and the next promotion |
+    | G4 | Suspension and resume of a workload with 20 sessions, idle between short statements. **A long statement survived**, as described above |
+    | G5 | A failed migration and its next attempt |
+    | G6, G7 | Purge and an identifier used again; a lost tenant file |
+    | G8 | A closed window, and manual syncs through it |
+    | G9 | One event for each of 11 deployments |
+    | G10 | A change by hand reverted; a cluster that is not allowed |
+    | G11 | Seven signed pushes with a foreign file refused; the chart's own values not overridden |
+
+  - `task release-files:check`, 2026-12-23, recorded in the same file: **exit 0, 56 tests, 56 passed, 0 skipped**. It covers F1 to F9 and the rule of the Git server. Run again while this chapter was written, the same day (77 s): 56 of 56 passed.
+  - The checks of the writer broken on purpose, 2026-12-23 (same file): 14 were removed one at a time. Twelve removals made a test fail; two did not, and those two tests were corrected.
+- **Not exercised:**
+  - **`tenant-manager` and the real tenant chart with this layout.** A script and a stand-in chart did their part. Nothing shows a tenant that becomes `ready`, `failed` or held, a purge that waits for a suspension, or a sync started by the service.
+  - Every forge: approvals and their hand-over to the job, the refusal of unsigned pushes, rules on file paths. The approval records of the proof were written by the script.
+  - Several hubs or clusters, a hub read from outside, a tenant that changes cluster. One Argo CD stood for two hubs.
+  - A product with more than one image: the stand-in has one, and the writer compares one.
+  - A failed migration of a premium tenant, or of a build that is no longer the last: `--again` refuses both, by reading the code. The proof used a tenant of the ring `early`.
+  - PREPROD. DEV, snapshots, premium windows in the writer, the emergency path and the offline release ran only in the tests without a cluster.
+  - The preview for the approver, the slot, the waits, the gate on the hub's state, the train and the holds: not built.
+  - `retry.refresh: true` with a repaired migration; `client_connection_check_interval` on a tenant's role, beyond one session.
+  - Hibernation, managed database instances, SQL Server, MongoDB, real migrations.
+  - A registry with TLS or credentials, Harbor, signatures of charts and images, air-gapped transfer, the first secret as described here.
+  - Kargo, Flux, Fleet, Config Sync, Cloud Deploy and every other option not chosen: compared on paper only.
+  - AKS, GKE, RKE2 and every cloud service. Scale and load.

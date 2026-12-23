@@ -1,0 +1,134 @@
+{
+  "id": "release-promotion",
+  "title": {
+    "en": "A build from DEV to the last ring",
+    "it": "Una build da DEV all'ultimo ring"
+  },
+  "nodes": [
+    { "id": "person", "label": { "en": "A person approves", "it": "Una persona approva" }, "x": 0, "y": 0 },
+    { "id": "writer", "label": { "en": "Release writer", "it": "Release writer" }, "x": 154, "y": 0 },
+    { "id": "commit", "label": { "en": "One signed commit", "it": "Un commit firmato" }, "x": 308, "y": 0 },
+    { "id": "checks", "label": { "en": "Checks", "it": "Controlli" }, "x": 0, "y": 70 },
+    { "id": "hub", "label": { "en": "Hub: Argo CD", "it": "Hub: Argo CD" }, "x": 308, "y": 70 },
+    { "id": "build", "label": { "en": "Chart of 1.6.1", "it": "Chart della 1.6.1" }, "x": 0, "y": 270 },
+    { "id": "dev", "label": { "en": "DEV", "it": "DEV" }, "x": 154, "y": 270 },
+    { "id": "test", "label": { "en": "TEST", "it": "TEST" }, "x": 308, "y": 270 },
+    { "id": "preprod", "label": { "en": "PREPROD", "it": "PREPROD" }, "x": 0, "y": 340 },
+    { "id": "internal", "label": { "en": "PROD: internal", "it": "PROD: internal" }, "x": 154, "y": 340 },
+    { "id": "early", "label": { "en": "PROD: early", "it": "PROD: early" }, "x": 308, "y": 340 },
+    { "id": "standard1", "label": { "en": "First standard stamp", "it": "Primo stamp standard" }, "x": 0, "y": 410 },
+    { "id": "standard2", "label": { "en": "Other stamps", "it": "Altri stamp" }, "x": 154, "y": 410 },
+    { "id": "premium", "label": { "en": "Premium windows", "it": "Finestre premium" }, "x": 308, "y": 410 },
+    { "id": "gate", "label": { "en": "Gate fails", "it": "Il gate non tiene" }, "x": 0, "y": 610 },
+    { "id": "nonext", "label": { "en": "No next step", "it": "Nessun altro passo" }, "x": 154, "y": 610 },
+    { "id": "wayout", "label": { "en": "Patch or go back", "it": "Patch o ritorno" }, "x": 308, "y": 610 },
+    { "id": "migration", "label": { "en": "Migration fails", "it": "Migrazione fallita" }, "x": 0, "y": 680 },
+    { "id": "onetenant", "label": { "en": "One tenant stops", "it": "Un tenant si ferma" }, "x": 154, "y": 680 },
+    { "id": "attempt", "label": { "en": "Attempt raised", "it": "Nuovo tentativo" }, "x": 308, "y": 680 },
+    { "id": "unsigned", "label": { "en": "Unsigned commit", "it": "Commit non firmato" }, "x": 0, "y": 750 },
+    { "id": "blocked", "label": { "en": "Every tenant waits", "it": "Ogni tenant attende" }, "x": 154, "y": 750 },
+    { "id": "repair", "label": { "en": "seal, then adopt", "it": "seal, poi adopt" }, "x": 308, "y": 750 }
+  ],
+  "edges": [
+    { "from": "person", "to": "writer" },
+    { "from": "checks", "to": "writer" },
+    { "from": "writer", "to": "commit" },
+    { "from": "commit", "to": "hub" },
+    { "from": "build", "to": "dev" },
+    { "from": "dev", "to": "test" },
+    { "from": "test", "to": "preprod" },
+    { "from": "preprod", "to": "internal" },
+    { "from": "internal", "to": "early" },
+    { "from": "early", "to": "standard1" },
+    { "from": "standard1", "to": "standard2" },
+    { "from": "standard2", "to": "premium" },
+    { "from": "gate", "to": "nonext" },
+    { "from": "nonext", "to": "wayout" },
+    { "from": "migration", "to": "onetenant" },
+    { "from": "onetenant", "to": "attempt" },
+    { "from": "unsigned", "to": "blocked" },
+    { "from": "blocked", "to": "repair" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "The build enters DEV", "it": "La build entra in DEV" },
+      "body": {
+        "en": "The build is one Helm chart, named by its digest, which holds the commit and the digests of the images. The writer puts that digest into the release file of the DEV tenant. No approval is asked here: cutting the release was already a person's act, on a signed fix list. Snapshots of main also go to DEV, for a tenant of their own, and go no further.",
+        "it": "La build è un solo chart Helm, identificato dal suo digest, che contiene il commit e i digest delle immagini. Il writer scrive quel digest nel file di release del tenant di DEV. Qui non si chiede un'approvazione: tagliare la release è già stato l'atto di una persona, su una lista delle correzioni firmata. Anche gli snapshot di main vanno in DEV, per un tenant dedicato, e non vanno oltre."
+      },
+      "highlight": ["build", "writer", "dev"]
+    },
+    {
+      "title": { "en": "A person approves the next step", "it": "Una persona approva il passo successivo" },
+      "body": {
+        "en": "Someone starts promote with a build and a step, here TEST. Somebody else approves. In the design the job first prints the difference and the evidence; that is not built, so today the approver has to look them up. The approver may not have started this promotion, cut the release or written a commit in it. Without a record of the approval the writer refuses to run.",
+        "it": "Qualcuno avvia promote con una build e un passo, qui TEST. Un'altra persona approva. Nel progetto il job stampa prima le differenze e le evidenze; non è ancora costruito, quindi oggi chi approva deve cercarle da sé. Chi approva non può aver avviato questa promozione, tagliato la release o scritto un suo commit. Senza la registrazione dell'approvazione il writer si rifiuta di procedere."
+      },
+      "highlight": ["person", "writer", "test"]
+    },
+    {
+      "title": { "en": "The writer checks", "it": "Il writer controlla" },
+      "body": {
+        "en": "The head of the release repository is signed with the writer's own key. Each file matches a live, signed tenant file. The chart matches the build: version, commit and one image digest, that of the application; other images are not compared. The same chart digest passed the previous environment. The step follows the last one, and no emergency approval is overdue. The design adds the Monday slot, the wait and the gate; the writer built here only prints them, so a person has to check them.",
+        "it": "La testa del repository delle release è firmata con la chiave del writer. Ogni file corrisponde a un file del tenant attivo e firmato. Il chart corrisponde alla build: versione, commit e un solo digest di immagine, quello dell'applicazione; le altre immagini non vengono confrontate. Lo stesso digest del chart ha superato l'ambiente precedente. Il passo segue l'ultimo eseguito, e nessuna approvazione d'emergenza è scaduta. Il progetto aggiunge lo slot del lunedì, l'attesa e il gate; il writer costruito qui li stampa soltanto, quindi deve controllarli una persona."
+      },
+      "highlight": ["checks", "writer"]
+    },
+    {
+      "title": { "en": "One signed commit, and the hub applies it", "it": "Un commit firmato, e l'hub lo applica" },
+      "body": {
+        "en": "The writer changes the files of that wave only, and records the step in waves.yaml, in one signed commit. Argo CD checks the signature and moves the tenants whose file changed: first the migration, then the workload. In the local proof one tenant moved in 44 seconds, and its neighbour kept its chart, its objects and its Pod.",
+        "it": "Il writer cambia solo i file di quell'ondata e registra il passo in waves.yaml, in un unico commit firmato. Argo CD controlla la firma e aggiorna i tenant il cui file è cambiato: prima la migrazione, poi il workload. Nella prova locale un tenant si è aggiornato in 44 secondi, e il suo vicino ha mantenuto chart, oggetti e Pod."
+      },
+      "highlight": ["writer", "commit", "hub"]
+    },
+    {
+      "title": { "en": "PREPROD, then four steps in production", "it": "PREPROD, poi quattro passi in produzione" },
+      "body": {
+        "en": "Each step repeats the same round with the same digest: nothing is built again. PREPROD takes one approval, like TEST. Production takes four: internal units, early tenants, the first standard stamp, the other standard stamps. That makes six approvals for a release, for all targets together. Production has its own repository and its own key.",
+        "it": "Ogni passo ripete lo stesso giro con lo stesso digest: nulla viene ricostruito. PREPROD richiede un'approvazione, come TEST. La produzione ne richiede quattro: unità interne, tenant early, primo stamp standard, altri stamp standard. In tutto sono sei approvazioni per una release, per tutti i target insieme. La produzione ha un repository e una chiave propri."
+      },
+      "highlight": ["person", "preprod", "internal", "early", "standard1", "standard2"]
+    },
+    {
+      "title": { "en": "Premium tenants, each in its window", "it": "I tenant premium, ciascuno nella sua finestra" },
+      "body": {
+        "en": "No new approval: the release is already approved. The scheduled mode, follow, writes the file of each premium tenant when its window is open. Argo CD's sync window is the second guard. It stops the whole Application, a suspension included, unless a recorded manual sync passes it.",
+        "it": "Nessuna nuova approvazione: la release è già approvata. La modalità pianificata, follow, scrive il file di ogni tenant premium quando la sua finestra è aperta. La finestra di sync di Argo CD è la seconda protezione. Ferma l'intera Application, sospensione compresa, a meno che non la superi un sync manuale registrato."
+      },
+      "highlight": ["premium", "writer"]
+    },
+    {
+      "title": { "en": "If the gate fails", "it": "Se il gate non tiene" },
+      "body": {
+        "en": "No next step is committed, so the later rings keep the build they have. Nothing goes back by itself: the way out is a patch build, or a commit that returns to the earlier build, which this writer accepts only as an emergency. The tenants of a wave already committed are not stopped automatically.",
+        "it": "Il passo successivo non viene scritto, quindi i ring seguenti mantengono la build che hanno. Nulla torna indietro da solo: la via d'uscita è una patch build, oppure un commit che riporta alla build precedente, che questo writer accetta solo come emergenza. I tenant di un'ondata già scritta non vengono fermati in automatico."
+      },
+      "highlight": ["gate", "nonext", "wayout"]
+    },
+    {
+      "title": { "en": "If a migration fails", "it": "Se una migrazione fallisce" },
+      "body": {
+        "en": "Only that tenant stops, and its old build keeps running. After the data is repaired, a person approves a raised attempt in its release file, and the migration runs again. The writer refuses this for a premium tenant, and for any tenant once a later build has started: that tenant keeps its old build until a newer one reaches it. A commit that arrives while Argo CD is still retrying waits for the retries to end: in the proof a suspension waited 1089 seconds, and 100 seconds with retry.refresh on.",
+        "it": "Si ferma solo quel tenant, e la sua vecchia build continua a funzionare. Dopo la riparazione dei dati, una persona approva un nuovo tentativo nel suo file di release, e la migrazione gira di nuovo. Il writer lo rifiuta per un tenant premium, e per qualunque tenant quando è già partita una build successiva: quel tenant mantiene la vecchia build finché non gliene arriva una più recente. Un commit che arriva mentre Argo CD sta ancora riprovando attende la fine dei tentativi: nella prova una sospensione ha atteso 1089 secondi, e 100 secondi con retry.refresh attivo."
+      },
+      "highlight": ["migration", "onetenant", "attempt"]
+    },
+    {
+      "title": { "en": "If a commit is not signed", "it": "Se un commit non è firmato" },
+      "body": {
+        "en": "Argo CD refuses the repository. In the production one, releases, suspensions, purges and onboarding stop for every tenant of the product, on every hub that reads it. Running workloads go on, and nobody falls back to the placeholder.",
+        "it": "Argo CD rifiuta il repository. In quello di produzione si fermano release, sospensioni, purge e onboarding per ogni tenant del prodotto, su ogni hub che lo legge. I workload attivi continuano a funzionare, e nessuno ricade sul placeholder."
+      },
+      "highlight": ["unsigned", "blocked", "hub"]
+    },
+    {
+      "title": { "en": "The repair", "it": "La riparazione" },
+      "body": {
+        "en": "Two people run seal: the last trusted content again, signed with the emergency key. Argo CD accepts the repository, and what was waiting is applied, not at once: in the proof a suspension was applied 805 seconds after the seal, because an old sync was using up its retries. Then a person starts adopt, and the writer can promote again.",
+        "it": "Due persone eseguono seal: di nuovo l'ultimo contenuto fidato, firmato con la chiave d'emergenza. Argo CD accetta il repository, e ciò che attendeva viene applicato, non subito: nella prova una sospensione è stata applicata 805 secondi dopo il seal, perché un vecchio sync stava esaurendo i suoi tentativi. Poi una persona avvia adopt, e il writer può riprendere le promozioni."
+      },
+      "highlight": ["repair", "person", "writer", "hub"]
+    }
+  ]
+}

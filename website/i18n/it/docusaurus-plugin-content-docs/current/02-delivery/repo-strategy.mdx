@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 6a67dbc7434e67c56894e4d438fd7d095c747266b4063b012292967c3fd405f5
+source_sha256: 570b4446478aea7a5e321f71be2ff2e319ad754562a83c39f22719fe986eb5b9
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -470,13 +470,13 @@ Un fatto, un file. Nessuna versione è scritta in due posti.
 
 ### Che cosa passa a packaging e GitOps
 
-**Dove vivano i file di release dei tenant si decide in `02-delivery/packaging-gitops`** (RS-D3), con la prova su Argo CD. Il posto è aperto, `<product>-environments` compreso. Il repository `tenants` è escluso finché `tenant-manager` è l'unico che vi scrive. Tre lacune accompagnano la questione:
+**Dove vivano i file di release dei tenant è stato affidato a `02-delivery/packaging-gitops`** (RS-D3). Il decisore ha approvato la risposta il 2026-12-23, nell'[ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), ancora `proposed`: due repository propri per prodotto, `<product>-releases` e `<product>-releases-prod`, scritti solo dal release writer. Tre lacune accompagnavano la questione. L'ADR 0012 risponde alle prime due e accetta come costo la prima metà della terza:
 
 1. **Patch build.** Una release ha diverse build. Il tag dà un nome al commit di ciascuna; qualcosa deve ancora associare una build ai digest (le impronte) dei suoi artefatti, che l'ADR 0009 richiede come evidenza.
 2. **Il primo e l'ultimo file di release di un tenant.** `tenant-manager` scrive solo il file del tenant, e il passo di promozione non ha un trigger quando arriva un tenant. Se il chart ha bisogno di un file di release, l'onboarding si ferma, e l'ADR 0006 segna il tenant come `failed` dopo 30 minuti. Quando un tenant se ne va, nessuno rimuove il file.
 3. **Accoppiamento e valori non verificati.** Con due sorgenti verificate in un'unica Application, un commit non firmato tra i file di release potrebbe fermare anche una sospensione che `tenant-manager` ha firmato (inferenza). E se le Application dei tenant leggono da `<product>-environments` una configurazione condivisa, che ha diversi scrittori e non è verificata, la regola dell'ADR 0006 non copre tutti i valori di un tenant.
 
-Restano aperti, sempre lì: un tenant che usa più di un prodotto; se Argo CD possa verificare due repository, ciascuno con la propria chiave (UNVERIFIED); un percorso urgente per una release che non sia un commit a mano; e la scala, perché [qualunque commit invalida la cache di ogni applicazione del repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) a meno che non sia impostata un'annotazione.
+Affidati insieme a esse: un percorso urgente per una release, che l'ADR 0012 assegna a uno script con una chiave di emergenza; e se Argo CD possa verificare due repository, ciascuno con la propria chiave, cosa che una prova sul test bed ha mostrato il 2026-12-23. Restano aperti: un tenant che usa più di un prodotto; e la scala, perché [qualunque commit invalida la cache di ogni applicazione del repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) a meno che non sia impostata un'annotazione.
 
 ## Controllo degli accessi, audit e limiti documentati
 
