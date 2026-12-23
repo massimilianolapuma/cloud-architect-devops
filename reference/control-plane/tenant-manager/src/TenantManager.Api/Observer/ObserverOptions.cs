@@ -17,4 +17,13 @@ public sealed class ObserverOptions
     public int FailedAfterMinutes { get; set; } = 30;
 
     public int PollSeconds { get; set; } = 10;
+
+    /// <summary>The AppProject of the tenants' Applications, whose sync windows are read.</summary>
+    public string Project { get; set; } = "tenants";
+
+    /// <summary>Digest of the placeholder chart, the one that the ApplicationSet gives to a tenant without a release file.</summary>
+    public string? PlaceholderChart { get; set; }
+
+    /// <summary>After how long a ready tenant without a product is reported (ADR 0012 proposes 30 minutes).</summary>
+    public int PlaceholderAfterMinutes { get; set; } = 30;
 }

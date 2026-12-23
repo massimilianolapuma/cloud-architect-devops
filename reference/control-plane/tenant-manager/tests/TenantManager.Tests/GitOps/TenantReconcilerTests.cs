@@ -72,6 +72,42 @@ public sealed class GitTenantRepositoryTests : IClassFixture<SigningKeyFixture>,
     }
 }
 
+/// <summary>What the observer asks: the tenant's file at the commit that Argo CD compared.</summary>
+public sealed class FileAtCommitTests : IClassFixture<SigningKeyFixture>, IDisposable
+{
+    private readonly GitTestRepo _repo;
+
+    public FileAtCommitTests(SigningKeyFixture keys) => _repo = new GitTestRepo(keys);
+
+    public void Dispose() => _repo.Dispose();
+
+    [Fact]
+    public async Task ReadsTheFileAsItWas_AlsoAtACommitPushedAfterTheLastFetch()
+    {
+        var reader = new GitTenantRepository(_repo.Options());
+        _repo.PushFromOtherClone("tenants/acme.yaml", "one\n", null);
+        var first = _repo.Log()[^1][..40];
+        Assert.Equal("one\n", await reader.FileAtAsync(first, "acme", CancellationToken.None));
+        _repo.PushFromOtherClone("tenants/acme.yaml", "two\n", null);
+        var second = _repo.Log()[^1][..40];
+
+        Assert.Equal("two\n", await reader.FileAtAsync(second, "acme", CancellationToken.None));
+        Assert.Equal("one\n", await reader.FileAtAsync(first, "acme", CancellationToken.None));
+        Assert.Null(await reader.FileAtAsync(second, "globex", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("0123456789012345678901234567890123456789")] // not in the repository
+    [InlineData("main")]
+    [InlineData("--output=/tmp/x")]
+    public async Task AnUnknownCommit_OrANameThatIsNotOne_HasNoFile(string commit)
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", "one\n", null);
+
+        Assert.Null(await new GitTenantRepository(_repo.Options()).FileAtAsync(commit, "acme", CancellationToken.None));
+    }
+}
+
 /// <summary>
 /// The reconciler of design D3: registry against repository, repair in one direction and
 /// only by adding. A live tenant whose file is missing or differs gets it back, once the

@@ -43,6 +43,56 @@ public sealed class ClusterModelsTests
         Assert.Equal(["23b2841f", "476ea7d0"], app.OperationRevisions);
     }
 
+    // Shape of `kubectl get application -o json` of a tenant with the product as a source (ADR 0012).
+    private const string FourSources = """
+        {
+          "metadata": {"name": "tenant-acme", "creationTimestamp": "2026-12-23T18:00:00Z", "resourceVersion": "4711"},
+          "spec": {
+            "project": "tenants",
+            "destination": {"name": "in-cluster", "namespace": "tenant-acme"},
+            "syncPolicy": {"syncOptions": ["RespectIgnoreDifferences=true"],
+              "retry": {"limit": 10, "refresh": true, "backoff": {"duration": "10s", "factor": 2, "maxDuration": "2m"}}},
+            "sources": [{"path": "charts/tenant", "helm": {"releaseName": "tenant"}}, {"repoURL": "oci://r/charts/product", "helm": {"releaseName": "product"}}, {"ref": "tenants"}, {"ref": "releases"}]
+          },
+          "status": {
+            "sync": {"status": "OutOfSync", "revisions": ["p2", "sha256:new", "t2", "r2"]},
+            "health": {"status": "Healthy"},
+            "history": [
+              {"id": 0, "deployedAt": "2026-12-23T18:01:00Z", "revisions": ["p1", "sha256:empty", "t1", "r1"],
+               "sources": [{"helm": {"releaseName": "tenant"}}, {"helm": {"releaseName": "product"}}, {"ref": "tenants"}, {"ref": "releases"}]},
+              {"id": 1, "deployedAt": "2026-12-23T18:05:00Z", "revisions": ["p1", "sha256:old", "t1", "r1"],
+               "sources": [{"helm": {"releaseName": "tenant"}}, {"helm": {"releaseName": "product"}}, {"ref": "tenants"}, {"ref": "releases"}]}
+            ],
+            "operationState": {"phase": "Running", "message": "Sync operation blocked by sync window", "operation": {"sync": {}}}
+          }
+        }
+        """;
+
+    [Fact]
+    public void Application_Parse_TellsTheSourcesApartByTheirName_NotByTheirPlace()
+    {
+        var app = ApplicationState.Parse(Json(FourSources));
+
+        Assert.Equal("t2", app.TenantsRevision);
+        Assert.Equal(("sha256:old", DateTimeOffset.Parse("2026-12-23T18:05:00Z")), (app.Product!.Chart, app.Product.DeployedAt));
+        Assert.Equal(("tenant-acme", "4711", "tenants"), (app.Name, app.ResourceVersion, app.Project));
+        Assert.Equal(("in-cluster", null, "tenant-acme"), (app.DestinationName, app.DestinationServer, app.DestinationNamespace));
+        Assert.Equal(["RespectIgnoreDifferences=true"], app.SyncOptions);
+        Assert.True(app.OperationRunning);
+        Assert.True(app.BlockedByWindow);
+    }
+
+    [Fact]
+    public void Application_Parse_AnOperationAskedForAndNotStarted_IsRunning()
+    {
+        var app = ApplicationState.Parse(Json("""{"metadata": {"name": "a"}, "operation": {"sync": {}}, "status": {"operationState": {"phase": "Succeeded"}}}"""));
+
+        Assert.True(app.OperationRunning);
+        Assert.False(app.BlockedByWindow);
+        Assert.Null(app.Product);
+        Assert.Null(app.TenantsRevision);
+    }
+
     [Fact]
     public void Application_Parse_NewApplicationWithoutStatus()
     {

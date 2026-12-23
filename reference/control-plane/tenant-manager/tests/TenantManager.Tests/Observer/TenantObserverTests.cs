@@ -18,9 +18,19 @@ public sealed class TenantObserverTests
     private readonly InMemoryTenantRegistry _registry = new();
     private readonly FakeCluster _cluster = new();
     private readonly RecordingWriter _writer = new();
+    private readonly FakeFiles _files = new();
+    private readonly RecordingSyncer _syncer = new();
+    private readonly ProductStatus _products = new();
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer() => new(_registry, _registry, _cluster, _writer,
-        new ObserverOptions { FailedAfterMinutes = 30 }, TimeProvider.System, NullLogger<TenantObserver>.Instance);
+    private TenantObserver Observer() => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+        new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance);
+
+    private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now();
+    }
 
     private Tenant Seed(string state, string tier = Tiers.Standard, int generation = 1, string? movePhase = null, DateTimeOffset? updatedAt = null)
     {
@@ -31,7 +41,11 @@ public sealed class TenantObserverTests
 
     private static ApplicationState App(string sync = "Synced", string health = "Healthy", string phase = "Succeeded",
         DateTimeOffset? created = null, DateTimeOffset? finished = null, bool deleting = false) =>
-        new(created ?? T0.AddSeconds(30), deleting, sync, ["p1", "t1"], health, phase, finished ?? T0.AddSeconds(90), ["p1", "t1"], "msg");
+        new(created ?? T0.AddSeconds(30), deleting, sync, ["p1", "t1"], health, phase, finished ?? T0.AddSeconds(90), ["p1", "t1"], "msg")
+        {
+            Name = "tenant-acme", ResourceVersion = "42", TenantsRevision = "t1", DestinationNamespace = "tenant-acme",
+            SyncOptions = ["RespectIgnoreDifferences=true"],
+        };
 
     private static JobState Job(int generation = 1, string lifecycle = "active", string tier = "standard", string move = "none",
         bool succeeded = true, bool failed = false, DateTimeOffset? completed = null) =>
@@ -279,6 +293,9 @@ public sealed class TenantObserverTests
         Seed(TenantStates.Deleting, Tiers.Premium);
         _registry.AddEvent("acme", 1, EventKinds.OffboardingRequested, "offboarder-1");
         _registry.AddEvent("acme", 1, EventKinds.OffboardingApproved, "offboarder-2");
+        _registry.AddEvent("acme", 1, EventKinds.Committed, "tenant-manager", commitSha: "suspend-sha");
+        _registry.AddEvent("acme", 1, EventKinds.SuspensionApplied, "tenant-manager");
+        _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
         _registry.AddEvent("acme", 1, EventKinds.Committed, "tenant-manager", commitSha: "purge-sha");
     }
 
@@ -353,6 +370,7 @@ public sealed class TenantObserverTests
         Assert.Equal("offboarder-1", evidence["requestedBy"]!.GetValue<string>());
         Assert.Equal("offboarder-2", evidence["approvedBy"]!.GetValue<string>());
         Assert.Equal("purge-sha", evidence["purgeCommit"]!.GetValue<string>());
+        Assert.NotNull(evidence["suspensionAppliedAt"]);
         Assert.Equal("removed-sha", evidence["fileRemovedCommit"]!.GetValue<string>());
         Assert.Equal(3, evidence["verified"]!.AsArray().Count);
     }
@@ -369,10 +387,367 @@ public sealed class TenantObserverTests
 
         Assert.Equal(TenantStates.Deleting, State());
     }
+
+    // ------------------------------------------------------------------ suspension
+
+    private Tenant SeedSuspended(DateTimeOffset? purgeAfter = null, DateTimeOffset? appliedAt = null, DateTimeOffset? updatedAt = null)
+    {
+        var t = new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Suspended, 1, updatedAt ?? T0)
+        {
+            PurgeAfter = purgeAfter,
+            SuspensionAppliedAt = appliedAt,
+        };
+        _registry.Seed(t);
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(t));
+        return t;
+    }
+
+    private Task Round() => Observer().ObserveOnceAsync(CancellationToken.None);
+
+    [Fact]
+    public async Task Suspended_SyncedAtItsOwnFile_IsApplied()
+    {
+        SeedSuspended();
+        _cluster.App = App();
+
+        await Round();
+
+        Assert.NotNull(Row().SuspensionAppliedAt);
+        Assert.Equal(TenantStates.Suspended, State());
+        var applied = Assert.Single(_registry.Events, e => e.Kind == EventKinds.SuspensionApplied);
+        Assert.Equal("t1", applied.Detail!["tenantsRevision"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Suspended_WhileArgoCdHasComparedAnEarlierFileOnly_IsNotApplied()
+    {
+        var t = SeedSuspended();
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(t with { State = TenantStates.Ready }));
+        _cluster.App = App(); // Synced, Healthy, Succeeded: of the active tenant
+
+        await Round();
+
+        Assert.Null(Row().SuspensionAppliedAt);
+    }
+
+    [Theory]
+    [InlineData("OutOfSync", "Healthy", "Succeeded")]
+    [InlineData("Synced", "Progressing", "Succeeded")]
+    [InlineData("Synced", "Healthy", "Running")]
+    [InlineData("Unknown", "Healthy", "Succeeded")]
+    public async Task Suspended_NotSyncedHealthyAndSucceeded_IsNotApplied(string sync, string health, string phase)
+    {
+        SeedSuspended();
+        _cluster.App = App(sync, health, phase);
+
+        await Round();
+
+        Assert.Null(Row().SuspensionAppliedAt);
+        Assert.Equal(TenantStates.Suspended, State());
+    }
+
+    [Fact]
+    public async Task Suspended_NotAppliedAfterTheDeadline_StaysSuspended_AndIsReportedOnce()
+    {
+        SeedSuspended(updatedAt: _now.AddMinutes(-31));
+        _cluster.App = App("OutOfSync", phase: "Running");
+
+        await Round();
+        await Round();
+
+        Assert.Equal(TenantStates.Suspended, State()); // `failed` would write the file back as active
+        Assert.Single(_registry.Events, e => e.Kind == EventKinds.SuspensionLate);
+    }
+
+    // ------------------------------------------------------------------ purge
+
+    [Fact]
+    public async Task Offboarding_WithoutAGracePeriod_PurgesOnlyOnceTheSuspensionIsApplied()
+    {
+        SeedSuspended(purgeAfter: T0);
+        _cluster.App = App("OutOfSync");
+
+        await Round();
+        Assert.Equal(TenantStates.Suspended, State());
+        Assert.Empty(_registry.Outbox);
+
+        _cluster.App = App();
+        await Round();
+        await Round();
+
+        Assert.Equal(TenantStates.Deleting, State());
+        Assert.Equal(OutboxKinds.Purge, Assert.Single(_registry.Outbox).Kind);
+        Assert.Single(_registry.Events, e => e.Kind == EventKinds.PurgeStarted);
+    }
+
+    [Fact]
+    public async Task Offboarding_WithAGracePeriod_PurgesAtItsEnd_NotBefore()
+    {
+        SeedSuspended(purgeAfter: _now.AddDays(30), appliedAt: _now);
+        _cluster.App = App();
+
+        _now = _now.AddDays(30).AddMinutes(-1);
+        await Round();
+        Assert.Equal(TenantStates.Suspended, State());
+
+        _now = _now.AddMinutes(1);
+        await Round();
+        Assert.Equal(TenantStates.Deleting, State());
+    }
+
+    [Fact]
+    public async Task ASuspensionByAnOperator_IsNeverPurged()
+    {
+        SeedSuspended(purgeAfter: null, appliedAt: _now);
+        _cluster.App = App();
+
+        _now = _now.AddYears(1);
+        await Round();
+
+        Assert.Equal(TenantStates.Suspended, State());
+        Assert.Empty(_registry.Outbox);
+    }
+
+    // ------------------------------------------------------------------ held by a closed window
+
+    private void CloseTheWindow(bool manualSync = true) => _cluster.Windows = SyncWindows.Parse(System.Text.Json.JsonSerializer.SerializeToElement(new
+    {
+        spec = new { syncWindows = new[] { new { kind = "deny", schedule = "* * * * *", duration = "1h", applications = new[] { "tenant-acme" }, manualSync } } },
+    }));
+
+    [Theory]
+    [InlineData(TenantStates.Provisioning)]
+    [InlineData(TenantStates.Migrating)]
+    public async Task ATenantThatWaitsForAClosedWindow_IsHeld_NotFailed(string state)
+    {
+        Seed(state, updatedAt: _now.AddHours(-9));
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+
+        await Round();
+        await Round();
+
+        Assert.Equal(state, State());
+        Assert.Contains("window", Row().HeldReason);
+        Assert.NotNull(Row().HeldSince);
+        Assert.Single(_registry.Events, e => e.Kind == EventKinds.Held);
+    }
+
+    [Fact]
+    public async Task WhenTheWindowOpens_TheTenantIsNoLongerHeld_AndHasTheWholeDeadlineAgain()
+    {
+        Seed(TenantStates.Provisioning, updatedAt: _now.AddHours(-9));
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+        await Round();
+
+        _cluster.Windows = SyncWindows.None;
+        await Round();
+        Assert.Null(Row().HeldSince);
+        Assert.Single(_registry.Events, e => e.Kind == EventKinds.HoldEnded);
+
+        _now = _now.AddMinutes(29);
+        await Round();
+        Assert.Equal(TenantStates.Provisioning, State());
+        _now = _now.AddMinutes(2);
+        await Round();
+        Assert.Equal(TenantStates.Failed, State());
+    }
+
+    [Fact]
+    public async Task ATenantInSync_WhoseHealthIsMissing_IsNotHeldByAWindow()
+    {
+        Seed(TenantStates.Provisioning, updatedAt: _now.AddMinutes(-31));
+        _cluster.App = App("Synced", "Degraded");
+        CloseTheWindow();
+
+        await Round();
+
+        Assert.Equal(TenantStates.Failed, State());
+    }
+
+    [Fact]
+    public async Task ASyncThatTheWindowStoppedHalfway_IsHeld()
+    {
+        Seed(TenantStates.Provisioning, updatedAt: _now.AddHours(-9));
+        _cluster.App = App("OutOfSync", phase: "Running") with { OperationMessage = "Sync operation blocked by sync window" };
+
+        await Round();
+
+        Assert.NotNull(Row().HeldSince);
+        Assert.Equal(TenantStates.Provisioning, State());
+    }
+
+    // ------------------------------------------------------------------ the sync that the service starts (PG-D11)
+
+    [Fact]
+    public async Task ASuspensionInAClosedWindow_StartsOneSync_OfTheRevisionsThatArgoCdCompared()
+    {
+        SeedSuspended();
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+
+        await Round();
+
+        var sync = Assert.Single(_syncer.Started);
+        Assert.Equal(("tenant-acme", "suspension"), (sync.Application, sync.Reason));
+        Assert.Equal(["p1", "t1"], sync.Revisions);
+        var started = Assert.Single(_registry.Events, e => e.Kind == EventKinds.SyncStarted);
+        Assert.Equal("suspension", started.Detail!["reason"]!.GetValue<string>());
+        Assert.NotNull(Row().HeldSince);
+    }
+
+    [Fact]
+    public async Task APurgeInAClosedWindow_StartsASync()
+    {
+        SeedOffboarding();
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+
+        await Round();
+
+        Assert.Equal("purge", Assert.Single(_syncer.Started).Reason);
+    }
+
+    /// <summary>
+    /// The limit of PG-D11 (ADR 0012, O3). A resume and an onboarding are <c>provisioning</c>, a tier
+    /// change is <c>migrating</c>, a release leaves a tenant <c>ready</c> or <c>failed</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(TenantStates.Provisioning, null)]
+    [InlineData(TenantStates.Migrating, MovePhases.Copy)]
+    [InlineData(TenantStates.Migrating, MovePhases.Retire)]
+    [InlineData(TenantStates.Ready, null)]
+    [InlineData(TenantStates.Failed, null)]
+    public async Task AResume_ATierChange_AndARelease_NeverStartASync(string state, string? phase)
+    {
+        Seed(state, movePhase: phase);
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+
+        await Round();
+
+        Assert.Empty(_syncer.Started);
+        // The request itself cannot be made either, whoever asks.
+        Assert.Null(LimitedSync.For(Row(), _cluster.App, _files.At["t1"]));
+        Assert.Null(LimitedSync.For(Row(), _cluster.App, _files.At["t1"].Replace("active", "suspended")));
+    }
+
+    [Fact]
+    public async Task ASuspensionWhoseFileArgoCdHasNotComparedYet_StartsNoSync()
+    {
+        var t = SeedSuspended();
+        // A sync now would apply the active tenant, and a release that waits, outside the window.
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(t with { State = TenantStates.Ready }));
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+
+        await Round();
+
+        Assert.Empty(_syncer.Started);
+    }
+
+    [Fact]
+    public async Task InAnOpenWindow_ArgoCdSyncsByItself_TheServiceStartsNothing()
+    {
+        SeedSuspended();
+        _cluster.App = App("OutOfSync");
+
+        await Round();
+
+        Assert.Empty(_syncer.Started);
+        Assert.Null(Row().HeldSince);
+    }
+
+    [Theory]
+    [InlineData(false, "Succeeded", "OutOfSync")] // the window does not let a manual sync pass
+    [InlineData(true, "Running", "OutOfSync")] // another sync is running
+    [InlineData(true, "Succeeded", "Unknown")] // Argo CD could not compare: an unsigned commit
+    public async Task ASuspension_StartsNoSync_WhenItCouldNotPass(bool manualSync, string phase, string sync)
+    {
+        SeedSuspended();
+        _cluster.App = App(sync, phase: phase);
+        CloseTheWindow(manualSync);
+
+        await Round();
+
+        Assert.Empty(_syncer.Started);
+    }
+
+    // ------------------------------------------------------------------ the product
+
+    [Fact]
+    public async Task TheProductOfTheLastSync_IsShown_ForAReadyTenantToo()
+    {
+        Seed(TenantStates.Ready);
+        _cluster.App = App() with { Product = new ProductDeployment("sha256:build", T0) };
+
+        await Round();
+
+        Assert.Equal(new ProductView("sha256:build", Placeholder: false, T0, Overdue: false), _products.Of("acme"));
+        Assert.Empty(_registry.Events);
+    }
+
+    [Fact]
+    public async Task AReadyTenantOnThePlaceholder_IsOverdueAfter30Minutes()
+    {
+        Seed(TenantStates.Ready, updatedAt: _now.AddMinutes(-29));
+        _cluster.App = App() with { Product = new ProductDeployment("sha256:empty", _now.AddHours(-1)) };
+
+        await Round();
+        Assert.Equal((true, false), (_products.Of("acme")!.Placeholder, _products.Of("acme")!.Overdue));
+
+        _now = _now.AddMinutes(1);
+        await Round();
+        Assert.True(_products.Of("acme")!.Overdue);
+    }
+
+    [Fact]
+    public async Task ATenantWithoutAnApplication_HasNoProduct()
+    {
+        Seed(TenantStates.Ready);
+        _cluster.App = App() with { Product = new ProductDeployment("sha256:build", T0) };
+        await Round();
+
+        _cluster.App = null;
+        await Round();
+
+        Assert.Null(_products.Of("acme"));
+    }
+}
+
+internal sealed class FakeFiles : ITenantRepository
+{
+    /// <summary>The tenant's file by commit.</summary>
+    public Dictionary<string, string> At { get; } = [];
+
+    public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => throw new NotSupportedException();
+
+    public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.GetValueOrDefault(commit));
+}
+
+internal sealed class RecordingSyncer : IApplicationSyncer
+{
+    public List<LimitedSync> Started { get; } = [];
+
+    public Task<bool> StartAsync(LimitedSync sync, CancellationToken ct)
+    {
+        Started.Add(sync);
+        return Task.FromResult(true);
+    }
 }
 
 internal sealed class FakeCluster : IClusterReader
 {
+    public SyncWindows Windows { get; set; } = SyncWindows.None;
+
+    public Task<SyncWindows> SyncWindowsAsync(CancellationToken ct) => Task.FromResult(Windows);
+
+    public Task<IReadOnlyList<ApplicationState>> TenantApplicationsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ApplicationState>>(App is null ? [] : [App]);
+
     public ApplicationState? App { get; set; }
 
     public List<JobState> Jobs { get; } = [];

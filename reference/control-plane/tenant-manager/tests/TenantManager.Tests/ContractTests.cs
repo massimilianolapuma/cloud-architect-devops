@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Observer;
 using TenantManager.Tests.Support;
 
 namespace TenantManager.Tests;
@@ -21,7 +22,7 @@ public sealed class ContractTests : IDisposable
     private static object Body(string id, string tier = "standard", string displayName = "Acme S.p.A.", string? env = "prod") =>
         new { id, displayName, env, tier };
 
-    private static async Task<JsonElement> Json(HttpResponseMessage response) =>
+    internal static async Task<JsonElement> Json(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
 
     [Fact]
@@ -277,7 +278,7 @@ public sealed class ContractTests : IDisposable
     }
 
     [Fact]
-    public async Task Approve_BySecondOffboarder_GraceZero_SetsStateDeleting_AndQueuesPurgeEntry()
+    public async Task Approve_BySecondOffboarder_GraceZero_StillSuspendsFirst_AndMayPurgeAtOnce()
     {
         await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
         await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
@@ -285,8 +286,10 @@ public sealed class ContractTests : IDisposable
         var response = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal("deleting", (await Json(response)).GetProperty("state").GetString());
-        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Purge), _factory.Fake.Outbox[^1]);
+        var json = await Json(response);
+        Assert.Equal(("suspended", "asked"), (json.GetProperty("state").GetString(), json.GetProperty("suspension").GetString()));
+        Assert.True(json.GetProperty("purgeAfter").GetDateTimeOffset() <= DateTimeOffset.UtcNow);
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Suspend), _factory.Fake.Outbox[^1]);
         Assert.Equal(2, _factory.Fake.Outbox.Count);
         var approval = Assert.Single(_factory.Fake.Events, e => e.Kind == EventKinds.OffboardingApproved);
         Assert.Equal("bob", approval.Subject);
@@ -389,7 +392,9 @@ public sealed class ContractTests : IDisposable
         var response = await _factory.ClientAs("operator", "olga").PostAsync("/tenants/acme/suspension", null);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal("suspended", (await Json(response)).GetProperty("state").GetString());
+        var json = await Json(response);
+        Assert.Equal(("suspended", "asked"), (json.GetProperty("state").GetString(), json.GetProperty("suspension").GetString()));
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("purgeAfter").ValueKind);
         Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Suspend), Assert.Single(_factory.Fake.Outbox));
         Assert.Contains(_factory.Fake.Events, e => e.Kind == EventKinds.Suspended && e.Subject == "olga");
     }
@@ -455,7 +460,59 @@ public sealed class ContractTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Accepted, request.StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, approval.StatusCode);
-        Assert.Equal("deleting", (await Json(approval)).GetProperty("state").GetString());
+        Assert.Equal("suspended", (await Json(approval)).GetProperty("state").GetString());
+    }
+
+    /// <summary>The purge does not wait for a suspension that an operator had already seen applied.</summary>
+    [Fact]
+    public async Task Offboarding_OfATenantWhoseSuspensionIsApplied_KeepsItApplied()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
+        await _factory.Fake.SuspensionAppliedAsync((await _factory.Fake.GetAsync("acme", CancellationToken.None))!, [], CancellationToken.None);
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
+
+        var approval = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
+
+        Assert.Equal("applied", (await Json(approval)).GetProperty("suspension").GetString());
+    }
+
+    [Fact]
+    public async Task Resume_ForgetsTheAppliedSuspension()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
+        await _factory.Fake.SuspensionAppliedAsync((await _factory.Fake.GetAsync("acme", CancellationToken.None))!, [], CancellationToken.None);
+
+        var resumed = await Json(await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension"));
+        var again = await Json(await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null));
+
+        Assert.Equal(JsonValueKind.Null, resumed.GetProperty("suspension").ValueKind);
+        Assert.Equal("asked", again.GetProperty("suspension").GetString());
+    }
+
+    [Fact]
+    public async Task Get_ShowsWhyATenantIsHeld_AndItsProduct()
+    {
+        var since = DateTimeOffset.Parse("2026-12-23T18:00:00Z");
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Premium, "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow)
+        {
+            HeldSince = since,
+            HeldReason = "a window is closed",
+        });
+        _factory.Services.GetRequiredService<ProductStatus>().Publish(new Dictionary<string, ProductView>
+        {
+            ["acme"] = new("sha256:empty", Placeholder: true, since, Overdue: true),
+        });
+
+        var json = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+
+        Assert.Equal("a window is closed", json.GetProperty("held").GetProperty("reason").GetString());
+        Assert.Equal(since, json.GetProperty("held").GetProperty("since").GetDateTimeOffset());
+        var product = json.GetProperty("product");
+        Assert.Equal("sha256:empty", product.GetProperty("chart").GetString());
+        Assert.True(product.GetProperty("placeholder").GetBoolean());
+        Assert.True(product.GetProperty("overdue").GetBoolean());
     }
 
     [Fact]
@@ -565,5 +622,7 @@ public sealed class GracePeriodContractTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal(OutboxKinds.Suspend, _factory.Fake.Outbox[^1].Kind);
+        var left = (await ContractTests.Json(approval)).GetProperty("purgeAfter").GetDateTimeOffset() - DateTimeOffset.UtcNow;
+        Assert.InRange(left, TimeSpan.FromDays(29.9), TimeSpan.FromDays(30));
     }
 }

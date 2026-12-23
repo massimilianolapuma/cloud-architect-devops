@@ -83,7 +83,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
         Apply(id, audit,
-            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(History(t)), audit.Subject, graceDays),
+            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
             t => t);
 
     public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
@@ -102,9 +102,31 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
             {
                 return Task.FromResult(false);
             }
-            var updated = current with { State = toState, MovePhase = toMovePhase, UpdatedAt = DateTimeOffset.UtcNow };
+            var updated = current.MoveTo(toState, toMovePhase, DateTimeOffset.UtcNow);
             _tenants[from.Id] = updated;
             Record(updated, eventKind, new Audit("tenant-manager", "observer"), outboxKind, commitSha, detail);
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<bool> SuspensionAppliedAsync(Tenant asRead, JsonObject detail, CancellationToken ct) =>
+        Observe(asRead, t => t with { SuspensionAppliedAt = DateTimeOffset.UtcNow, HeldSince = null, HeldReason = null }, EventKinds.SuspensionApplied, detail);
+
+    public Task<bool> HoldAsync(Tenant asRead, string? reason, CancellationToken ct) => reason is null
+        ? Observe(asRead, t => t with { HeldSince = null, HeldReason = null, UpdatedAt = DateTimeOffset.UtcNow }, EventKinds.HoldEnded, null)
+        : Observe(asRead, t => t with { HeldSince = DateTimeOffset.UtcNow, HeldReason = reason }, EventKinds.Held, null);
+
+    private Task<bool> Observe(Tenant asRead, Func<Tenant, Tenant> change, string kind, JsonObject? detail)
+    {
+        lock (_gate)
+        {
+            if (_tenants.GetValueOrDefault(asRead.Id) is not { } current || current.State != asRead.State
+                || current.Generation != asRead.Generation || current.UpdatedAt != asRead.UpdatedAt)
+            {
+                return Task.FromResult(false);
+            }
+            _tenants[asRead.Id] = change(current);
+            AddEventLocked(asRead.Id, asRead.Generation, kind, "tenant-manager", null, detail);
             return Task.FromResult(true);
         }
     }
@@ -170,12 +192,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
             {
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
-            var updated = change(current!) with
-            {
-                State = decision.NewState ?? current!.State,
-                UpdatedAt = DateTimeOffset.UtcNow,
-                MovePhase = decision.NewMovePhase ?? current!.MovePhase,
-            };
+            var updated = TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
             _tenants[id] = updated;
             Record(updated, decision.EventKind!, audit, decision.OutboxKind);
             return Task.FromResult(RegistryResult.Accepted(updated));

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Observer;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Endpoints;
@@ -16,9 +17,22 @@ public sealed record PostTenantRequest(string? Id, string? DisplayName, string? 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutTierRequest(string? Tier);
 
-public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string State, int Generation)
+/// <summary>Why the tenant waits: a sync window is closed (TR-D25). Not a failure.</summary>
+public sealed record HeldView(DateTimeOffset Since, string Reason);
+
+/// <summary>
+/// <paramref name="Suspension"/>: <c>asked</c> until the observer has seen it applied, then
+/// <c>applied</c>; null for a tenant that is not suspended. <paramref name="PurgeAfter"/>: when the
+/// purge of an approved offboarding may start, if the suspension is applied by then.
+/// </summary>
+public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string State, int Generation,
+    string? Suspension, DateTimeOffset? PurgeAfter, HeldView? Held, ProductView? Product)
 {
-    public static TenantView From(Tenant t) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.State, t.Generation);
+    public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.State, t.Generation,
+        t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
+        t.PurgeAfter,
+        t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
+        products.Of(t.Id));
 }
 
 public static partial class TenantEndpoints
@@ -30,15 +44,19 @@ public static partial class TenantEndpoints
 
     public static void MapTenantEndpoints(this IEndpointRouteBuilder app)
     {
+        var products = app.ServiceProvider.GetRequiredService<ProductStatus>();
+        IResult ToHttp(RegistryResult result) => TenantEndpoints.ToHttp(result, products);
+        IResult Refused(Decision decision) => ToHttp(new RegistryResult(decision.Kind, Reason: decision.Reason));
+
         var tenants = app.MapGroup("/tenants");
 
         tenants.MapGet("/", async (ITenantRegistry registry, CancellationToken ct) =>
-            Results.Ok((await registry.ListAsync(ct)).Select(TenantView.From)))
+            Results.Ok((await registry.ListAsync(ct)).Select(t => TenantView.From(t, products))))
             .RequireAuthorization(AuthSetup.Read);
 
         tenants.MapGet("/{id}", async (string id, ITenantRegistry registry, CancellationToken ct) =>
             await registry.GetAsync(id, ct) is { } tenant
-                ? Results.Ok(TenantView.From(tenant))
+                ? Results.Ok(TenantView.From(tenant, products))
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "tenant not found"))
             .RequireAuthorization(AuthSetup.Read);
 
@@ -122,11 +140,9 @@ public static partial class TenantEndpoints
     private static IResult BadRequest(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);
 
-    private static IResult Refused(Decision decision) => ToHttp(new RegistryResult(decision.Kind, Reason: decision.Reason));
-
-    private static IResult ToHttp(RegistryResult result) => result.Kind switch
+    private static IResult ToHttp(RegistryResult result, ProductStatus products) => result.Kind switch
     {
-        ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant)),
+        ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant, products)),
         ResultKind.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: result.Reason),
         ResultKind.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: result.Reason),
         ResultKind.SameSubject => Results.Problem(statusCode: StatusCodes.Status403Forbidden, detail: result.Reason),

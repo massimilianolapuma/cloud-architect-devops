@@ -125,7 +125,7 @@ public sealed class RegistryDatabaseTests : IDisposable
     }
 
     [Fact]
-    public async Task Offboarding_TwoSubjects_GraceZero_SetsDeleting_AndQueuesPurge()
+    public async Task Offboarding_TwoSubjects_GraceZero_SuspendsFirst_AndQueuesNoPurge()
     {
         var id = NewId("off");
         await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
@@ -136,9 +136,28 @@ public sealed class RegistryDatabaseTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Forbidden, same.StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
-        Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'purge'", id));
-        Assert.Equal(1, await Scalar("SELECT count(*) FROM tenants WHERE id = @id AND state = 'deleting'", id));
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'suspend'", id));
+        Assert.Equal(0, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'purge'", id));
+        Assert.Equal(1, await Scalar(
+            "SELECT count(*) FROM tenants WHERE id = @id AND state = 'suspended' AND purge_after <= now() AND suspension_applied_at IS NULL", id));
     }
+
+    [Theory]
+    [InlineData("env", "production")]
+    [InlineData("env", null)]
+    [InlineData("cluster", "Not A Name")]
+    [InlineData("cluster", null)]
+    public async Task TheTable_RefusesARowWithoutAKnownEnvironmentOrACluster(string column, string? value)
+    {
+        var id = NewId("chk");
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => Scalar(
+            $"UPDATE tenants SET {column} = {(value is null ? "NULL" : $"'{value}'")} WHERE id = @id RETURNING 1", id));
+
+        Assert.Equal(value is null ? PostgresErrorCodes.NotNullViolation : PostgresErrorCodes.CheckViolation, refused.SqlState);
+    }
+
     [Fact]
     public async Task Suspend_ThenResume_OnPostgres()
     {

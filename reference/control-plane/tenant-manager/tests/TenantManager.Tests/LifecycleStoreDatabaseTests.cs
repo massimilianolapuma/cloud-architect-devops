@@ -99,6 +99,69 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         Assert.Equal(2, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-tier'", row.Id));
     }
 
+    private async Task<Tenant> Suspend(string id)
+    {
+        await _factory.ClientAs("operator").PostAsync($"/tenants/{id}/suspension", null);
+        return (await _store.GetAsync(id, CancellationToken.None))!;
+    }
+
+    [Fact]
+    public async Task SuspensionApplied_OnTheRowAsRead_IsKept_UntilTheResume()
+    {
+        var row = await Suspend((await Onboard(NewId("sap"))).Id);
+        Assert.Null(row.SuspensionAppliedAt);
+
+        Assert.True(await _store.SuspensionAppliedAsync(row, new JsonObject { ["tenantsRevision"] = "abc" }, CancellationToken.None));
+
+        Assert.NotNull((await _store.GetAsync(row.Id, CancellationToken.None))!.SuspensionAppliedAt);
+        Assert.Contains(await _store.EventsAsync(row.Id, CancellationToken.None), e => e.Kind == EventKinds.SuspensionApplied);
+        await _factory.ClientAs("operator").DeleteAsync($"/tenants/{row.Id}/suspension");
+        Assert.Null((await _store.GetAsync(row.Id, CancellationToken.None))!.SuspensionAppliedAt);
+    }
+
+    /// <summary>State and generation are the same again: only the time of the request tells the two suspensions apart.</summary>
+    [Fact]
+    public async Task SuspensionApplied_OfAnEarlierSuspension_IsNotWrittenOnALaterOne()
+    {
+        var first = await Suspend((await Onboard(NewId("aba"))).Id);
+        await _factory.ClientAs("operator").DeleteAsync($"/tenants/{first.Id}/suspension");
+        await Suspend(first.Id);
+
+        Assert.False(await _store.SuspensionAppliedAsync(first, [], CancellationToken.None));
+        Assert.Null((await _store.GetAsync(first.Id, CancellationToken.None))!.SuspensionAppliedAt);
+    }
+
+    [Fact]
+    public async Task AnApprovedOffboarding_KeepsItsPurgeDate_WhenThePurgeStarts()
+    {
+        var row = await Suspend((await Onboard(NewId("prg"))).Id);
+        await _factory.ClientAs("offboarder", "alice").DeleteAsync($"/tenants/{row.Id}");
+        await _factory.ClientAs("offboarder", "bob").PostAsync($"/tenants/{row.Id}/offboarding/approval", null);
+        row = (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.NotNull(row.PurgeAfter);
+
+        Assert.True(await _store.TransitionAsync(row, TenantStates.Deleting, null, EventKinds.PurgeStarted, OutboxKinds.Purge, null, null, CancellationToken.None));
+
+        var deleting = (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.Equal((TenantStates.Deleting, row.PurgeAfter), (deleting.State, deleting.PurgeAfter));
+    }
+
+    [Fact]
+    public async Task Hold_AndItsEnd_ChangeTheRowOnce_AndRestartTheDeadline()
+    {
+        var row = await Onboard(NewId("hld"));
+
+        Assert.True(await _store.HoldAsync(row, "a window is closed", CancellationToken.None));
+        var held = (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.Equal(("a window is closed", row.UpdatedAt), (held.HeldReason, held.UpdatedAt));
+        Assert.True(await _store.HoldAsync(held, null, CancellationToken.None));
+
+        var free = (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.Null(free.HeldSince);
+        Assert.True(free.UpdatedAt > row.UpdatedAt);
+        Assert.False(await _store.HoldAsync(held, "late", CancellationToken.None)); // the row moved on
+    }
+
     [Fact]
     public async Task Reonboarding_ADeletedId_ClearsTheMovePhase()
     {

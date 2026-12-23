@@ -15,7 +15,8 @@ public sealed record Decision(
     string? EventKind = null,
     string? OutboxKind = null,
     string? Reason = null,
-    string? NewMovePhase = null)
+    string? NewMovePhase = null,
+    DateTimeOffset? PurgeAfter = null)
 {
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
 
@@ -97,9 +98,11 @@ public static class TenantRules
     /// <summary>
     /// A second offboarder, with a token subject different from the requester's,
     /// approves once; the approval covers the purge at the end of the grace period
-    /// (CP-D24). With a grace period of 0, as in the proof, suspension is skipped.
+    /// (CP-D24). The tenant is suspended first, also with a grace period of 0 (ADR 0006): the
+    /// observer starts the purge once the suspension is applied and the period is over. The date
+    /// is fixed here, so a later change of the setting does not move it.
     /// </summary>
-    public static Decision ApproveOffboarding(Tenant? tenant, string? openRequestSubject, string approver, int graceDays)
+    public static Decision ApproveOffboarding(Tenant? tenant, string? openRequestSubject, string approver, int graceDays, DateTimeOffset now)
     {
         if (tenant is null)
         {
@@ -113,9 +116,8 @@ public static class TenantRules
         {
             return new Decision(ResultKind.SameSubject, Reason: "the approver must not be the requester");
         }
-        return graceDays == 0
-            ? new Decision(ResultKind.Accepted, TenantStates.Deleting, EventKinds.OffboardingApproved, OutboxKinds.Purge)
-            : new Decision(ResultKind.Accepted, TenantStates.Suspended, EventKinds.OffboardingApproved, OutboxKinds.Suspend);
+        return new Decision(ResultKind.Accepted, TenantStates.Suspended, EventKinds.OffboardingApproved, OutboxKinds.Suspend,
+            PurgeAfter: now.AddDays(graceDays));
     }
 
     /// <summary>
@@ -157,6 +159,13 @@ public static class TenantRules
             return Decision.Conflict("suspended by an approved offboarding, not by an operator");
         }
         return new Decision(ResultKind.Accepted, TenantStates.Provisioning, EventKinds.Resumed, OutboxKinds.Resume);
+    }
+
+    /// <summary>The row after an accepted decision, for every registry.</summary>
+    public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)
+    {
+        var next = current.MoveTo(decision.NewState ?? current.State, decision.NewMovePhase ?? current.MovePhase, now);
+        return next with { Tier = newTier ?? current.Tier, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
     }
 
     /// <summary>

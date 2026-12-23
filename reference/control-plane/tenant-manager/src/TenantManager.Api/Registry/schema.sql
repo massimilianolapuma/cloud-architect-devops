@@ -25,6 +25,15 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase I
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS env text CHECK (env IN ('dev', 'test', 'preprod', 'prod'));
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cluster text CHECK (cluster ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
 
+-- What the observer saw and when a purge may start (ADR 0006, ADR 0012). suspension_applied_at is
+-- NULL while a suspension is only asked for; purge_after is set by the approval of an offboarding;
+-- held_since says that the tenant waits for a closed sync window. An offboarding approved before these
+-- columns existed has no purge_after and is never purged: a person has to look at it.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspension_applied_at timestamptz;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_after timestamptz;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS held_since timestamptz;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS held_reason text;
+
 -- Append-only: who, what, when, request id, generation, commit SHA, outcome.
 CREATE TABLE IF NOT EXISTS tenant_events (
     id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

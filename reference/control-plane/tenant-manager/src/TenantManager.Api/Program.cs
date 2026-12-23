@@ -11,6 +11,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddTenantManagerAuth(builder.Configuration);
 builder.Services.AddSingleton<ReconciliationStatus>();
+builder.Services.AddSingleton<ProductStatus>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
 
 var connectionString = builder.Configuration.GetConnectionString("Registry");
@@ -58,7 +59,9 @@ if (!string.IsNullOrEmpty(gitOps?.Remote))
     if (observer.Enabled)
     {
         builder.Services.AddSingleton(observer);
+        builder.Services.AddSingleton(_ => KubernetesApi.InPod());
         builder.Services.AddSingleton<IClusterReader, KubernetesClusterReader>();
+        builder.Services.AddSingleton<IApplicationSyncer, KubernetesSyncStarter>();
         builder.Services.AddSingleton<TenantObserver>();
         builder.Services.AddHostedService<ObserverWorker>();
     }

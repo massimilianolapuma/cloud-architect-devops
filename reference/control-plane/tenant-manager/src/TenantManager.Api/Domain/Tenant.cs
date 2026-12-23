@@ -17,7 +17,42 @@ public sealed record Tenant(
     string State,
     int Generation,
     DateTimeOffset UpdatedAt,
-    string? MovePhase = null);
+    string? MovePhase = null)
+{
+    /// <summary>
+    /// When the observer saw the current suspension applied. Null while it is only asked for, and
+    /// whenever the tenant is not suspended.
+    /// </summary>
+    public DateTimeOffset? SuspensionAppliedAt { get; init; }
+
+    /// <summary>From when an approved offboarding may purge; null for a suspension by an operator.</summary>
+    public DateTimeOffset? PurgeAfter { get; init; }
+
+    /// <summary>Since when the tenant waits for a closed sync window (TR-D25), and which.</summary>
+    public DateTimeOffset? HeldSince { get; init; }
+
+    public string? HeldReason { get; init; }
+
+    /// <summary>
+    /// The row after a change of state: what belongs to a suspension stays only while the tenant is
+    /// suspended or being deleted, and a new state is not held until the observer says so. The
+    /// PostgreSQL registry writes the same in SQL.
+    /// </summary>
+    public Tenant MoveTo(string state, string? movePhase, DateTimeOffset now)
+    {
+        var keep = state is TenantStates.Suspended or TenantStates.Deleting && State is TenantStates.Suspended or TenantStates.Deleting;
+        return this with
+        {
+            State = state,
+            MovePhase = movePhase,
+            UpdatedAt = now,
+            SuspensionAppliedAt = keep ? SuspensionAppliedAt : null,
+            PurgeAfter = keep ? PurgeAfter : null,
+            HeldSince = null,
+            HeldReason = null,
+        };
+    }
+}
 
 /// <summary>
 /// The phases of a tier change from standard to premium (design D10), each one commit:
@@ -78,6 +113,23 @@ public static class EventKinds
 
     /// <summary>The outbox worker pushed the commit for an entry; the event carries its SHA.</summary>
     public const string Committed = "committed";
+
+    /// <summary>The observer saw the suspension applied: synced at the suspended tenant file, and healthy.</summary>
+    public const string SuspensionApplied = "suspension-applied";
+
+    /// <summary>A suspension was still not applied after the deadline; the tenant stays suspended.</summary>
+    public const string SuspensionLate = "suspension-late";
+
+    /// <summary>The suspension is applied and the grace period over: the purge is queued.</summary>
+    public const string PurgeStarted = "purge-started";
+
+    /// <summary>The tenant waits for a closed sync window (TR-D25).</summary>
+    public const string Held = "held";
+
+    public const string HoldEnded = "hold-ended";
+
+    /// <summary>The service started a sync in a closed window, for a suspension or a purge (PG-D11).</summary>
+    public const string SyncStarted = "sync-started";
 
     /// <summary>Every absence after a purge was verified; a removal of the tenant file must name this event.</summary>
     public const string PurgeVerified = "purge-verified";

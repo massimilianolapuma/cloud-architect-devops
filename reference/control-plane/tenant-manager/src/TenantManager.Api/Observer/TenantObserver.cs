@@ -26,13 +26,17 @@ public sealed record Observation(ObservationKind Kind, string Reason)
 /// Application was created.
 /// The Job exits 0 only when every postcondition it checks holds, so its completion is the
 /// verification result, read by the service without the Job holding a registry credential.
-/// While the tenant is suspended no Job is rendered. <b>Failed</b> at once: that Job failed,
+/// While the tenant is suspended no Job is rendered: what shows that Argo CD applied the suspension,
+/// and not the state before it, is the commit it compared, whose file must be the suspended one.
+/// That is what the service can see. It does not say that every Pod has ended: a terminating Pod
+/// does not count for the health of its Deployment, and reading Pods would need a right in every
+/// tenant cluster (ADR 0012). <b>Failed</b> at once: that Job failed,
 /// or a sync operation that finished after the registry changed failed (Argo CD reports
 /// <c>Failed</c> only once its retries are spent).
 /// </summary>
 public static class ObserverRules
 {
-    public static Observation Evaluate(Tenant tenant, TenantSpec expected, ApplicationState? app, IReadOnlyList<JobState> jobs)
+    public static Observation Evaluate(Tenant tenant, TenantSpec expected, ApplicationState? app, IReadOnlyList<JobState> jobs, string? comparedFile = null)
     {
         var job = JobOf(expected, jobs);
         if (app is null)
@@ -60,7 +64,9 @@ public static class ObserverRules
         }
         if (expected.Lifecycle == Lifecycle.Suspended)
         {
-            return new Observation(ObservationKind.Applied, "synced and healthy; no Job while suspended");
+            return comparedFile == GitCliWriter.Render(expected)
+                ? new Observation(ObservationKind.Applied, $"synced and healthy at {app.TenantsRevision}, whose tenant file is the suspended one")
+                : Observation.Pending("Argo CD has not compared the suspended tenant file yet");
         }
         if (!jobOfThisState)
         {
@@ -93,25 +99,40 @@ public static class ObserverRules
 /// <item><c>provisioning</c>, <c>failed</c>, <c>migrating</c>: to <c>ready</c> when applied, or to
 /// the next phase of a tier change (one more commit); to <c>failed</c> at once on a failure
 /// or after the deadline (D7, CP-D18).</item>
+/// <item><c>suspended</c>: records when the suspension is applied; for an approved offboarding,
+/// starts the purge once it is applied and the grace period is over (ADR 0006).</item>
+/// <item>any of these, while a closed sync window is what they wait for: held, without a deadline
+/// (TR-D25). For a suspension or a purge the service starts the sync itself (PG-D11).</item>
 /// <item><c>deleting</c>: when the purge is applied, records the <c>purge-verified</c> event
 /// and removes the tenant file naming it; once the Application, the namespace and every
 /// volume claimed there are gone, <c>deleted</c> with the evidence record (D9).</item>
 /// </list>
-/// Read-only on the cluster; writes the registry and, through the writer, the tenants
-/// repository.
+/// It also publishes the product of every tenant (<see cref="ProductStatus"/>). It writes the registry
+/// and, through the writer, the tenants repository; on the cluster only a <see cref="LimitedSync"/>.
 /// </summary>
 public sealed class TenantObserver(
     ITenantRegistry registry,
     ILifecycleStore store,
     IClusterReader cluster,
+    ITenantRepository repository,
     IGitOpsWriter writer,
+    IApplicationSyncer syncer,
+    ProductStatus products,
     ObserverOptions options,
     TimeProvider clock,
     ILogger<TenantObserver> logger)
 {
+    /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
+    private sealed record ClosedWindow(string Reason, bool Manual);
+
+    private readonly HashSet<(string, int)> _withoutProduct = [];
+
+    private TimeSpan Deadline => TimeSpan.FromMinutes(options.FailedAfterMinutes);
+
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
-        foreach (var tenant in await registry.ListAsync(ct))
+        var tenants = await registry.ListAsync(ct);
+        foreach (var tenant in tenants)
         {
             try
             {
@@ -119,6 +140,9 @@ public sealed class TenantObserver(
                 {
                     case TenantStates.Provisioning or TenantStates.Migrating or TenantStates.Failed:
                         await ObserveApplyAsync(tenant, ct);
+                        break;
+                    case TenantStates.Suspended:
+                        await ObserveSuspensionAsync(tenant, ct);
                         break;
                     case TenantStates.Deleting:
                         await ObserveDeletionAsync(tenant, ct);
@@ -130,6 +154,140 @@ public sealed class TenantObserver(
                 logger.LogError(ex, "observer: tenant {Tenant} not observed this round", tenant.Id);
             }
         }
+        await ObserveProductsAsync(tenants, ct);
+    }
+
+    private async Task ObserveSuspensionAsync(Tenant tenant, CancellationToken ct)
+    {
+        if (tenant.SuspensionAppliedAt is { } applied)
+        {
+            if (tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
+                && await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
+                    new JsonObject { ["suspensionAppliedAt"] = Text(applied), ["purgeAfter"] = Text(from) }, ct))
+            {
+                logger.LogInformation("observer: {Tenant} suspension applied and grace period over: purge queued", tenant.Id);
+            }
+            return;
+        }
+
+        var app = await cluster.GetApplicationAsync($"tenant-{tenant.Id}", ct);
+        var file = await ComparedFileAsync(app, tenant.Id, ct);
+        var seen = ObserverRules.Evaluate(tenant, OutboxProcessor.SpecOf(tenant), app, [], file);
+        if (seen.Kind == ObservationKind.Applied)
+        {
+            var detail = new JsonObject { ["reason"] = seen.Reason, ["tenantsRevision"] = app!.TenantsRevision };
+            if (await store.SuspensionAppliedAsync(tenant, detail, ct))
+            {
+                logger.LogInformation("observer: {Tenant} suspension applied ({Reason})", tenant.Id, seen.Reason);
+            }
+            return;
+        }
+
+        // Never `failed`: its file would be written back as active. The tenant stays suspended and says so once.
+        if (clock.GetUtcNow() - tenant.UpdatedAt >= Deadline)
+        {
+            var since = (await store.EventsAsync(tenant.Id, ct))
+                .Where(e => e.Generation == tenant.Generation)
+                .Reverse()
+                .TakeWhile(e => e.Kind is not (EventKinds.Suspended or EventKinds.OffboardingApproved));
+            if (!since.Any(e => e.Kind == EventKinds.SuspensionLate))
+            {
+                await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.SuspensionLate, null, new JsonObject { ["reason"] = seen.Reason }, ct);
+                logger.LogWarning("observer: {Tenant} is still not suspended after {Minutes} minutes: {Reason}", tenant.Id, options.FailedAfterMinutes, seen.Reason);
+            }
+        }
+        await WaitForWindowAsync(tenant, app, file, ct);
+    }
+
+    /// <summary>
+    /// Whether a closed window is what the tenant waits for; if so it is held. For a suspension or a
+    /// purge, and for nothing else, the service then starts the sync itself if the window lets a
+    /// manual one pass: <see cref="LimitedSync"/> is the limit.
+    /// </summary>
+    private async Task<bool> WaitForWindowAsync(Tenant tenant, ApplicationState? app, string? file, CancellationToken ct)
+    {
+        var window = await ClosedWindowAsync(app, ct);
+        if (window is null)
+        {
+            if (tenant.HeldSince is not null && await store.HoldAsync(tenant, null, ct))
+            {
+                logger.LogInformation("observer: {Tenant} is no longer held", tenant.Id);
+                return true; // the row changed: the next round reads it again
+            }
+            return false;
+        }
+        if (tenant.HeldSince is null && await store.HoldAsync(tenant, window.Reason, ct))
+        {
+            logger.LogInformation("observer: {Tenant} held: {Reason}", tenant.Id, window.Reason);
+        }
+        if (window.Manual && LimitedSync.For(tenant, app!, file) is { } sync && await syncer.StartAsync(sync, ct))
+        {
+            await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.SyncStarted, null, new JsonObject
+            {
+                ["reason"] = sync.Reason,
+                ["window"] = window.Reason,
+                ["revisions"] = new JsonArray(sync.Revisions.Select(r => (JsonNode?)r).ToArray()),
+            }, ct);
+            logger.LogWarning("observer: {Tenant} sync started in a closed window, for a {Reason}", tenant.Id, sync.Reason);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Null when no window is in the way: nothing to apply, a sync that runs, or an open window. The
+    /// Application does not say that a window stopped it, so the windows of the project are evaluated
+    /// (<see cref="SyncWindows"/>); the exception is a sync that a window stopped halfway.
+    /// </summary>
+    private async Task<ClosedWindow?> ClosedWindowAsync(ApplicationState? app, CancellationToken ct)
+    {
+        if (app is null || app.Deleting)
+        {
+            return null;
+        }
+        if (app.BlockedByWindow)
+        {
+            return new ClosedWindow($"a sync of {app.Name} began before its sync window closed and waits for the window", Manual: false);
+        }
+        if (app.SyncStatus != "OutOfSync" || app.OperationRunning)
+        {
+            return null;
+        }
+        var windows = await cluster.SyncWindowsAsync(ct);
+        var now = clock.GetUtcNow();
+        return windows.CanSync(app, manual: false, now)
+            ? null
+            : new ClosedWindow($"a sync window of project {options.Project} is closed for {app.Name}", windows.CanSync(app, manual: true, now));
+    }
+
+    private async Task<string?> ComparedFileAsync(ApplicationState? app, string tenantId, CancellationToken ct) =>
+        app?.TenantsRevision is { } commit ? await repository.FileAtAsync(commit, tenantId, ct) : null;
+
+    /// <summary>The product of every tenant that has an Application, and a warning, once, for a ready tenant without one for too long.</summary>
+    private async Task ObserveProductsAsync(IReadOnlyList<Tenant> tenants, CancellationToken ct)
+    {
+        var apps = (await cluster.TenantApplicationsAsync(ct)).ToDictionary(a => a.Name, StringComparer.Ordinal);
+        var seen = new Dictionary<string, ProductView>(StringComparer.Ordinal);
+        foreach (var tenant in tenants)
+        {
+            if (tenant.State == TenantStates.Deleted || apps.GetValueOrDefault($"tenant-{tenant.Id}")?.Product is not { } product)
+            {
+                continue;
+            }
+            var placeholder = product.Chart == options.PlaceholderChart;
+            var since = tenant.UpdatedAt > product.DeployedAt ? tenant.UpdatedAt : product.DeployedAt;
+            var overdue = placeholder && tenant.State == TenantStates.Ready
+                && clock.GetUtcNow() - since >= TimeSpan.FromMinutes(options.PlaceholderAfterMinutes);
+            seen[tenant.Id] = new ProductView(product.Chart, placeholder, product.DeployedAt, overdue);
+            if (!overdue)
+            {
+                _withoutProduct.Remove((tenant.Id, tenant.Generation));
+            }
+            else if (_withoutProduct.Add((tenant.Id, tenant.Generation)))
+            {
+                logger.LogWarning("observer: {Tenant} is ready and has had no product since {Since:O}: no release file", tenant.Id, since);
+            }
+        }
+        products.Publish(seen);
     }
 
     private async Task ObserveApplyAsync(Tenant tenant, CancellationToken ct)
@@ -158,10 +316,13 @@ public sealed class TenantObserver(
         {
             return;
         }
-        var deadline = TimeSpan.FromMinutes(options.FailedAfterMinutes);
+        if (seen.Kind == ObservationKind.Pending && await WaitForWindowAsync(tenant, app, null, ct))
+        {
+            return;
+        }
         var reason = seen.Kind == ObservationKind.Failed
             ? seen.Reason
-            : clock.GetUtcNow() - tenant.UpdatedAt >= deadline
+            : clock.GetUtcNow() - tenant.UpdatedAt >= Deadline
                 ? $"not applied {options.FailedAfterMinutes} minutes after the change: {seen.Reason}"
                 : null;
         if (reason is not null
@@ -187,6 +348,7 @@ public sealed class TenantObserver(
             var job = ObserverRules.JobOf(spec, jobs);
             if (seen.Kind != ObservationKind.Applied)
             {
+                await WaitForWindowAsync(tenant, app, await ComparedFileAsync(app, tenant.Id, ct), ct);
                 return;
             }
             purgeId = await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.PurgeVerified, null, Detail(seen, app, job), ct);
@@ -218,11 +380,13 @@ public sealed class TenantObserver(
         }
 
         var approval = events.LastOrDefault(e => e.Kind == EventKinds.OffboardingApproved);
+        var started = events.LastOrDefault(e => e.Kind == EventKinds.PurgeStarted);
         var evidence = new JsonObject
         {
             ["requestedBy"] = events.LastOrDefault(e => e.Kind == EventKinds.OffboardingRequested)?.Subject,
             ["approvedBy"] = approval?.Subject,
-            ["purgeCommit"] = events.FirstOrDefault(e => e.Kind == EventKinds.Committed && approval is not null && e.Id > approval.Id)?.CommitSha,
+            ["suspensionAppliedAt"] = events.LastOrDefault(e => e.Kind == EventKinds.SuspensionApplied) is { } suspended ? Text(suspended.At) : null,
+            ["purgeCommit"] = events.FirstOrDefault(e => e.Kind == EventKinds.Committed && started is not null && e.Id > started.Id)?.CommitSha,
             ["purgeVerifiedEvent"] = purgeId,
             ["purgeVerification"] = (purge?.Detail ?? events.FirstOrDefault(e => e.Id == purgeId)?.Detail)?.DeepClone(),
             ["fileRemovedCommit"] = removed.CommitSha,
@@ -230,7 +394,7 @@ public sealed class TenantObserver(
                 $"Application {name} absent",
                 $"namespace {name} absent",
                 $"no PersistentVolume claimed in {name}"),
-            ["deletedAt"] = clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
+            ["deletedAt"] = Text(clock.GetUtcNow()),
             ["backupsExpireAt"] = null,
             ["backups"] = "no backup is configured in the proof",
         };
@@ -239,6 +403,8 @@ public sealed class TenantObserver(
             logger.LogInformation("observer: {Tenant} deleted", tenant.Id);
         }
     }
+
+    private static string Text(DateTimeOffset at) => at.ToString("O", CultureInfo.InvariantCulture);
 
     private static JsonObject Detail(Observation seen, ApplicationState? app, JobState? job) => new()
     {

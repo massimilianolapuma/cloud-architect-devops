@@ -19,6 +19,19 @@ public interface ILifecycleStore
     Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
         string? commitSha, JsonObject? detail, CancellationToken ct);
 
+    /// <summary>
+    /// Records that the suspension of the row as it was read is applied. False, and nothing
+    /// written, when the row changed in between: a tenant resumed and suspended again is another
+    /// suspension.
+    /// </summary>
+    Task<bool> SuspensionAppliedAsync(Tenant asRead, JsonObject detail, CancellationToken ct);
+
+    /// <summary>
+    /// Marks the tenant as waiting for a closed window, or, with a null reason, as no longer
+    /// waiting; then its deadline starts again. Same rule on the row as read.
+    /// </summary>
+    Task<bool> HoldAsync(Tenant asRead, string? reason, CancellationToken ct);
+
     /// <summary>Appends an event of the service; returns its id.</summary>
     Task<long> RecordEventAsync(string tenantId, int generation, string kind, string? commitSha, JsonObject? detail, CancellationToken ct);
 
