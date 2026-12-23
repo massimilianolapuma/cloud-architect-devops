@@ -29,10 +29,13 @@ export class Repo {
     return this.git('ls-tree', '-r', '--name-only', at, '--', prefix).split('\n').filter(Boolean);
   }
   // Newest first: { sha, signer, seal, merge, subject }. The writer never merges.
+  // Anybody who can push writes messages: records end with NUL, which a message cannot hold, trailers
+  // are unfolded, and the free text comes last. A line made to look like a trusted commit stays text.
   log(...args) {
-    return this.git('log', '--first-parent', '--format=%H%x09%G?%x09%GP%x09%P%x09%(trailers:key=Argocd-gpg-seal,valueonly,separator=%x20)%x09%s', ...args)
-      .split('\n').filter(Boolean).map((line) => {
-        const [sha, state, fpr, parents, seal, ...subject] = line.split('\t');
+    return this.git('log', '-z', '--first-parent', '--format=%H%x09%G?%x09%GP%x09%P%x09%(trailers:key=Argocd-gpg-seal,valueonly,unfold,separator=%x20)%x09%s', ...args)
+      .split('\0').filter(Boolean).map((record) => {
+        const [sha, state, fpr, parents, seal, ...subject] = record.split('\t');
+        if (!/^[0-9a-f]{40}$/.test(sha) || !/^[0-9a-f ]*$/.test(parents ?? '-')) throw new Error('git log: a record that cannot be read');
         return { sha, signer: state === 'G' || state === 'U' ? fpr : null, seal: seal.trim() !== '', merge: parents.includes(' '), subject: subject.join('\t') };
       });
   }

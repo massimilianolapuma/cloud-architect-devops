@@ -18,17 +18,17 @@ const render = ({ tenant = {}, rel = release(), relText, expected = {}, extraTen
 
 test('F6 control: an active tenant has a workload and one migration, a plain Job named after build and attempt', () => {
   const o = objects(render());
-  assert.match(o.find((x) => x.kind === 'Deployment').text, /^  replicas: 1$/m);
+  assert.equal(o.find((x) => x.kind === 'Deployment').spec.replicas, 1);
   const jobs = o.filter((x) => x.kind === 'Job');
   assert.equal(jobs.length, 1);
-  assert.match(jobs[0].text, /^  name: migrate-1\.6\.1-1$/m);
-  assert.doesNotMatch(jobs[0].text, /argoproj\.io\/hook/);
+  assert.equal(jobs[0].metadata.name, 'migrate-1.6.1-1');
+  assert.equal(jobs[0].metadata.annotations['argocd.argoproj.io/hook'], undefined);
 });
 for (const lifecycle of ['suspended', 'purge']) test(`F6 ${lifecycle}: every workload at zero, in the first wave, and no migration`, () => {
   const o = objects(render({ tenant: { lifecycle } }));
   const d = o.filter((x) => x.kind === 'Deployment');
   assert.ok(d.length > 0);
-  for (const x of d) { assert.match(x.text, /^  replicas: 0$/m); assert.match(x.text, /sync-wave: "-1"/); }
+  for (const x of d) { assert.equal(x.spec.replicas, 0); assert.equal(x.metadata.annotations['argocd.argoproj.io/sync-wave'], '-1'); }
   assert.deepEqual(o.filter((x) => ['Job', 'CronJob', 'HorizontalPodAutoscaler'].includes(x.kind)), []);
 });
 test('F6 refuses values that differ from the parameters', () => {

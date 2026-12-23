@@ -21,9 +21,19 @@ test('every ref:* task starts with the machine guard', () => {
   }
 });
 
-test('every ref:* task is listed in e2e', () => {
+// Slow and failure cases run on request: their name ends in -failures, and e2e leaves them out.
+const onRequest = (name) => name.endsWith('-failures');
+
+test('every ref:* task is listed in e2e, except the -failures tasks, which are not', () => {
   const listed = (tasks.e2e?.cmds ?? []).map((c) => c?.task);
   for (const name of refNames) {
-    assert.ok(listed.includes(name), `${name} is not listed in e2e`);
+    if (onRequest(name)) assert.ok(!listed.includes(name), `${name} runs on request and must not be in e2e`);
+    else assert.ok(listed.includes(name), `${name} is not listed in e2e`);
+  }
+});
+
+test('every ref:*-failures task has the normal task it belongs to', () => {
+  for (const name of refNames.filter(onRequest)) {
+    assert.ok(refNames.includes(name.replace(/-failures$/, '')), `${name} has no normal task`);
   }
 });

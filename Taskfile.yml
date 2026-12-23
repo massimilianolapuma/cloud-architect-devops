@@ -57,7 +57,7 @@ tasks:
       - bash reference/multirepo-sample/check.sh --ci
 
   release-files:check:
-    desc: Run the tests of the release writer, the format of its files, the product chart and the rule of the release repositories (F1-F9; Git, GnuPG, Helm and Node; no network, no cluster)
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rule of the release repositories (F1-F9; Git, GnuPG, Helm, yq and Node; no network, no cluster)
     cmds:
       - node --test "reference/gitops-promotion/**/*.test.mjs"
 
