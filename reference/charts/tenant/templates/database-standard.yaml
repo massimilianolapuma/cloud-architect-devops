@@ -77,19 +77,20 @@ spec:
   createdb: false
   createrole: false
   inherit: true
-  # At purge the Job of wave 3 has to log in, also when 20 statements still run.
-  connectionLimit: {{ if include "tenant.purge" . }}25{{ else }}20{{ end }}
+  # Before a drop the Job of wave 3 has to log in, also when 20 statements still run.
+  connectionLimit: {{ if $purge }}25{{ else }}20{{ end }}
   passwordSecret:
     name: tenant-{{ .Values.id }}-db
   databaseRoleReclaimPolicy: {{ if $purge }}delete{{ else }}retain{{ end }}
 ---
-{{- if include "tenant.purge" . }}
-# Purge, wave 3, between the role and the database: ends the sessions of the tenant's role. A
-# suspension takes the workload to zero but does not end a statement that is running, and one is
-# enough to block DROP DATABASE (measured, reference/gitops-promotion/RESULTS.md, G4). The Job
-# holds the smallest right that does it: the tenant role's own credential, which the provisioner
-# may read already, because PostgreSQL lets a role end its own sessions and no others. The role may
-# log in again for this and for the checks of the last Job; the workload stays at zero.
+{{- if $purge }}
+# Before the database is dropped, at purge and in the retire phase of a tier change; wave 3, between
+# the role and the database: closes the database to new connections and ends the sessions of the
+# tenant's role. A suspension takes the workload to zero but does not end a statement that is running,
+# and one is enough to block DROP DATABASE (measured, reference/gitops-promotion/RESULTS.md, G4); in a
+# tier change the product is running and connects again at once. The Job holds the smallest right that
+# does it: the tenant role's own credential, which the provisioner may read already, because the role
+# owns the database and PostgreSQL lets a role end its own sessions and no others.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -107,7 +108,7 @@ spec:
   {{- include "tenant.databaseJob" (dict "root" . "mode" "end-sessions") | nindent 2 }}
 ---
 {{- end }}
-# Wave 3 (4 at purge): the database, owned by the role. The purge declares it absent.
+# Wave 3 (4 when it is dropped): the database, owned by the role. The purge declares it absent.
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
@@ -116,7 +117,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" (ternary 4 3 (eq (include "tenant.purge" .) "true")) "drop" $retire) | nindent 4 }}
+    {{- include "tenant.protected" (dict "root" . "wave" (ternary 4 3 (not (empty $purge))) "drop" $retire) | nindent 4 }}
 spec:
   cluster:
     name: {{ .Values.platform.sharedDatabase.cluster }}

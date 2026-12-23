@@ -185,6 +185,10 @@ expect "source Database declared absent" "$(q "$(sel Database tenant-acme) | .sp
 expect "source DatabaseRole dropped with its object" "$(q "$(sel DatabaseRole tenant-acme) | .spec.databaseRoleReclaimPolicy")" "delete"
 expect "Cluster still protected" "$(q "$(sel Cluster tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
 expect "no freeze Job" "$(q "${FJOB} | .metadata.name")" ""
+expect "Job that ends the sessions on the source, with the source's credential" "$(q "${EJOB} | .spec.template.spec.containers[0].args | join(\" \")")" \
+  "--mode end-sessions --tenant acme --credential-secret data/tenant-acme-db --db-host shared-rw.data.svc.cluster.local. --db-name tenant_acme"
+expect "waves: role, end of the sessions, source database, provisioning Job" \
+  "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$EJOB") $(jwave "$(sel Database tenant-acme)") $(jwave "$PJOB")" "2 3 4 5"
 expect "provisioning Job verifies the source is gone" "$(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*')" "--move-phase retire --source-credential-secret data/tenant-acme-db"
 expect "no egress to the shared cluster" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .metadata.name")" ""
 expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premium-retire"
@@ -192,6 +196,7 @@ expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premiu
 CASE="move done"
 render acme premium active
 expect "no source objects once the move is over" "$(q 'select(.metadata.namespace == "data") | .kind + "/" + .metadata.name')" ""
+expect "no Job that ends sessions once the move is over" "$(q "$EJOB")" ""
 expect "provisioning Job without a source" "$(pjob | grep -c -- '--source-' || true)" "0"
 
 CASE="ring"

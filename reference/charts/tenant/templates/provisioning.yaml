@@ -98,7 +98,7 @@ spec:
 {{- end }}
 {{- if ne .Values.lifecycle "suspended" }}
 ---
-# Wave 4 (5 at purge, after the database): what no resource declares (design D6 step 4, plan Task 10):
+# Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):
 # REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's policy,
 # Kubernetes-auth role and transit key, and the database credential at its KV v2 path;
 # postconditions verified before exit. With lifecycle purge it removes the OpenBao
@@ -123,7 +123,7 @@ metadata:
     {{- include "tenant.jobLabels" . | nindent 4 }}
     app.kubernetes.io/component: provision
   annotations:
-    argocd.argoproj.io/sync-wave: {{ if include "tenant.purge" . }}"5"{{ else if $copy }}"6"{{ else }}"4"{{ end }}
+    argocd.argoproj.io/sync-wave: {{ if or (include "tenant.purge" .) (include "tenant.retire" .) }}"5"{{ else if $copy }}"6"{{ else }}"4"{{ end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 900

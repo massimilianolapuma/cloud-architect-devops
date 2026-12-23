@@ -245,11 +245,14 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     }
 
     /// <summary>
-    /// Ends every other session of the tenant's role, before a purge drops its database: a statement
-    /// that is still running blocks DROP DATABASE, and it can outlive its Pod (measured in
-    /// reference/gitops-promotion, G4). PostgreSQL lets a role end its own sessions, so this needs no
-    /// right beyond the tenant's credential: not pg_signal_backend, which reaches every tenant of the
-    /// server. A database that is already gone (3D000) has nothing to end. Idempotent.
+    /// Before a database is dropped (a purge, the retire phase of a tier change): closes it to new
+    /// connections and ends every other session of the tenant's role. A statement that is still
+    /// running blocks DROP DATABASE and can outlive its Pod (measured in reference/gitops-promotion,
+    /// G4), and a product that is running connects again within a second. The role owns the database, so
+    /// it may set its connection limit, and PostgreSQL lets it end its own sessions: no right beyond the
+    /// tenant's credential, not pg_signal_backend, which reaches every tenant of the server. The limit
+    /// goes with the database; the owner is refused too from then on (53300), so a second run cannot
+    /// look again and fails. A database that is already gone (3D000) has nothing to end.
     /// </summary>
     public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
     {
@@ -264,6 +267,8 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             try
             {
                 await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
+                await ExecuteAsync(c, await ScalarAsync<string>(c, "SELECT format('ALTER DATABASE %I CONNECTION LIMIT 0', current_database())", ct), ct);
+                report.Changes.Add($"database {db}: closed to new connections");
                 // pg_terminate_backend only asks: repeat until none is left.
                 long left;
                 while ((left = await ScalarAsync<long>(c, EndSql, ct)) > 0 && DateTime.UtcNow < end)
@@ -283,6 +288,10 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             {
                 report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
                 return report;
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.TooManyConnections)
+            {
+                throw new PostconditionException($"database {db} takes no connection ({e.SqlState}): an earlier run closed it and did not finish, or the role's connections are all taken; end the role's sessions as an administrator");
             }
             // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously.
             catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))

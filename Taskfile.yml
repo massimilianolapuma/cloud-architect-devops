@@ -191,7 +191,7 @@ tasks:
       - bash reference/control-plane/check.sh
 
   ref:control-plane-failures:
-    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, another placement); after ref:control-plane or controlplane:up; not in e2e; about 90 minutes, not measured
+    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, a tier change with a connected product, another placement); after ref:control-plane or controlplane:up; not in e2e; about 100 minutes, not measured
     cmds:
       - task: machine:status
       - bash reference/control-plane/check-failures.sh

@@ -44,7 +44,7 @@ public class MoveClusterTests(ClusterEnvironment env) : IClassFixture<ClusterEnv
     /// The tenant's own role ends it, with no right of an administrator.
     /// </summary>
     [Fact]
-    public async Task EndSessions_EndsARunningStatementOfTheRole_AndNothingOfAnotherTenant_ThenHasNothingToDo()
+    public async Task EndSessions_EndsARunningStatementOfTheRole_AndNothingOfAnotherTenant_ThenTheDatabaseTakesNoNewOne()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var ct = cts.Token;
@@ -58,12 +58,12 @@ public class MoveClusterTests(ClusterEnvironment env) : IClassFixture<ClusterEnv
             var statement = new NpgsqlCommand("SELECT pg_sleep(600)", busy) { CommandTimeout = 0 }.ExecuteScalarAsync(ct);
 
             var first = await Provisioner.EndSessionsAsync(env.Connect, credential, id.DbOf(), TimeSpan.FromSeconds(30), ct);
-            var second = await Provisioner.EndSessionsAsync(env.Connect, credential, id.DbOf(), TimeSpan.FromSeconds(30), ct);
+            var again = await Assert.ThrowsAsync<PostgresException>(() => env.ExecuteAsTenantAsync(credential, "SELECT 1", ct));
 
             Assert.Contains(first.Changes, c => c.Contains("1 session", StringComparison.Ordinal));
             var ended = await Assert.ThrowsAnyAsync<NpgsqlException>(() => statement);
             Assert.True(ended is not PostgresException p || p.SqlState == PostgresErrorCodes.AdminShutdown, ended.Message);
-            Assert.Empty(second.Changes);
+            Assert.Equal(PostgresErrorCodes.TooManyConnections, again.SqlState);
             Assert.Equal(1, await new NpgsqlCommand("SELECT 1", untouched).ExecuteScalarAsync(ct));
             // As when the Job runs again after the drop: SQLSTATE 3D000, nothing to end.
             var absent = await Provisioner.EndSessionsAsync(env.Connect, credential, "tenant_absent", TimeSpan.FromSeconds(5), ct);

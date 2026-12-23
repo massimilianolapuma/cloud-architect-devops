@@ -87,7 +87,7 @@ tenant.cad/move: {{ .Values.move | default "none" | quote }}
 
 {{/*
 Pod template of a Job that touches only the tenant's database on the shared cluster, with the
-tenant role's own credential: `freeze` (tier change) and `end-sessions` (purge).
+tenant role's own credential: `freeze` (tier change) and `end-sessions` (purge, retire phase).
 */}}
 {{- define "tenant.databaseJob" -}}
 {{- $v := .root.Values -}}

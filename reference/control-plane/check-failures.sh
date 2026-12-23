@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The slow and the failure cases of the tenant control plane with the layout of ADR 0012, on the
-# bootstrap of reference/gitops/bootstrap/ (task ref:control-plane-failures; about 90 minutes, a third of
+# bootstrap of reference/gitops/bootstrap/ (task ref:control-plane-failures; about 100 minutes, a third of
 # them the wait past the deadline of 30 minutes). Not part of `task e2e`.
 #
 #   C1  a tenant that waits for a closed window is held past the 30 minutes, not failed; it becomes ready
@@ -8,7 +8,8 @@
 #   C2  in a closed window the service starts the sync of a suspension, and of nothing else: a resume waits
 #   C3  no purge before the suspension is applied, and none by a sync that the window does not let pass
 #   C4  a statement that outlives its Pod does not block the purge: the tenant's role ends it
-#   C5  a change of the placement settings moves no tenant and rewrites no file
+#   C5  a tier change of a tenant whose product keeps its sessions on the source database ends
+#   C6  a change of the placement settings moves no tenant and rewrites no file
 #
 # It works beside the tenants of task ref:control-plane, with ids that begin with `cpf-`, and offboards
 # them at the end. It changes two shared things and puts both back, also when it fails: the sync windows
@@ -142,7 +143,32 @@ expect_eq "$(sessions cpf-busy)" 0 "sessions of cpf-busy"
 pass "C4: the statement ran on after the suspension and was ended before the drop, by the tenant's own role; nobody else ended it"
 
 # ================================================================== C5
-step "C5 another placement setting moves no tenant"
+step "C5 a tier change ends although the product keeps connecting to the source"
+onboard cpf-move standard test
+wait_field cpf-move .state ready 1200 "C5"
+expect_eq "$(field cpf-move .ring)" standard "ring of cpf-move"
+BUILD="$(next_build)"
+CHART="$(publish_build "$BUILD")"
+promote_test "$BUILD"
+wait_field cpf-move .product.chart "$CHART" 600 "C5, its product"
+[ "$(sessions cpf-move)" -ge 1 ] || setup_fail "the product of cpf-move holds no session"
+api PUT /tenants/cpf-move/tier "$T_OPERATOR" '{"tier":"premium"}'; expect_eq "$CODE" 202 "tier change of cpf-move"
+expect_eq "$(printf '%s' "$BODY" | jq -r .ring)" premium "ring after the tier change"
+C5=$SECONDS
+wait_field cpf-move .state ready 1800 "C5, the tier change"
+measure "C5 tier change with a connected product, PUT to ready: $((SECONDS - C5)) s"
+if db_exists cpf-move; then fail "C5: the source database of cpf-move is still there"; fi
+note "the product itself: replicas $(replicas cpf-move); the sample still names the shared server, so it has no database now (reference/control-plane/README.md, known gaps)"
+offboard cpf-move
+wait_field cpf-move .state deleting 1200 "C5, the end"
+end=$((SECONDS + 900))
+while kc get namespace tenant-cpf-move >/dev/null 2>&1; do guard; [ "$SECONDS" -lt "$end" ] || fail "C5: namespace tenant-cpf-move still there"; sleep 5; done
+bash "${CP}/purge-volumes.sh" cpf-move
+wait_field cpf-move .state deleted 600 "C5, the end"
+pass "C5: the source was closed to the product and dropped; premium and ready, in ring premium"
+
+# ================================================================== C6
+step "C6 another placement setting moves no tenant"
 PERIOD="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Reconciler__PeriodSeconds") | .value')"
 PLACED="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Placement__StandardCluster") | .value')"
 head_before="$(head_sha)"
@@ -150,7 +176,7 @@ kc -n control-plane set env deployment/tenant-manager Placement__StandardCluster
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null
 tm_forward
 same_head() { [ "$(head_sha)" = "$head_before" ]; }
-stays $((3 * PERIOD)) "C5: a file was rewritten" same_head
+stays $((3 * PERIOD)) "C6: a file was rewritten" same_head
 api GET /reconciliation "$T_READER"; expect_eq "$CODE" 200 "GET /reconciliation"
 expect_eq "$(printf '%s' "$BODY" | jq -r '.differing | length')" 0 "files that differ from the registry"
 expect_eq "$(field cpf-idle .cluster)" "$PLACED" "cluster of cpf-idle"
@@ -160,7 +186,7 @@ kc -n control-plane set env deployment/tenant-manager "Placement__StandardCluste
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null
 PLACED=""
 tm_forward
-pass "C5: in $((3 * PERIOD)) s, three rounds of the reconciler, no file changed; a tier change that would need the other cluster was refused"
+pass "C6: in $((3 * PERIOD)) s, three rounds of the reconciler, no file changed; a tier change that would need the other cluster was refused"
 
 # ================================================================== end
 step "clean up"
