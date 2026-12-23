@@ -125,6 +125,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException($"invalid tenant id {spec.Id}", nameof(spec));
         }
+        if (!TenantEnvironments.IsKnown(spec.Env))
+        {
+            throw new ArgumentException($"invalid environment {spec.Env}", nameof(spec));
+        }
         if (spec.Generation < 1)
         {
             throw new ArgumentException("generation must be positive", nameof(spec));
@@ -137,7 +141,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException($"invalid class {spec.Class}", nameof(spec));
         }
-        if (!ClusterName().IsMatch(spec.Cluster))
+        if (!PlacementOptions.IsClusterName(spec.Cluster))
         {
             throw new ArgumentException("invalid cluster name", nameof(spec));
         }
@@ -149,6 +153,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
         var sb = new StringBuilder();
         sb.Append($"id: \"{spec.Id}\"\n");
+        sb.Append($"env: \"{spec.Env}\"\n");
         sb.Append($"generation: {spec.Generation}\n");
         sb.Append($"tier: \"{spec.Tier}\"\n");
         sb.Append($"class: \"{spec.Class}\"\n");
@@ -284,9 +289,6 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         }
         return result.StdOut;
     }
-
-    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant)]
-    private static partial Regex ClusterName();
 
     [GeneratedRegex(@"(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", RegexOptions.CultureInvariant)]
     private static partial Regex UrlUserInfo();

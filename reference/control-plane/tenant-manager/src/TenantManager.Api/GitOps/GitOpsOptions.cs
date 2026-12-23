@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using TenantManager.Api.Domain;
+
 namespace TenantManager.Api.GitOps;
 
 /// <summary>Settings of the GitOps writer, section <c>GitOps</c>.</summary>
@@ -22,14 +25,27 @@ public sealed class GitOpsOptions
     public string AuthorEmail { get; set; } = "tenant-manager@cad.local";
 }
 
-/// <summary>Which cluster a tenant goes to, section <c>Placement</c>.</summary>
-public sealed class PlacementOptions
+/// <summary>
+/// Which cluster a new tenant goes to, section <c>Placement</c>: the name under which the cluster is
+/// registered in Argo CD. Read when a tenant is created, and to refuse a tier change that would need
+/// another cluster. The tenant keeps the answer in the registry, so a change of these settings moves
+/// nobody and rewrites no file.
+/// </summary>
+public sealed partial class PlacementOptions
 {
     /// <summary>The shared cluster (pool) of standard tenants.</summary>
     public string StandardCluster { get; set; } = "standard-1";
 
     /// <summary>The cluster of a premium tenant; <c>{id}</c> is replaced by the tenant id.</summary>
     public string PremiumCluster { get; set; } = "premium-{id}";
+
+    public string ClusterFor(string tier, string id) =>
+        (tier == Tiers.Premium ? PremiumCluster : StandardCluster).Replace("{id}", id, StringComparison.Ordinal);
+
+    public static bool IsClusterName(string name) => NamePattern().IsMatch(name);
+
+    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant)]
+    private static partial Regex NamePattern();
 }
 
 /// <summary>The head the writer would build on is not a commit signed with the service's key.</summary>

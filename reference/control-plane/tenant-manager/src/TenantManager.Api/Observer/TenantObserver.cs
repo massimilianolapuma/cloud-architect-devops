@@ -105,7 +105,6 @@ public sealed class TenantObserver(
     ILifecycleStore store,
     IClusterReader cluster,
     IGitOpsWriter writer,
-    PlacementOptions placement,
     ObserverOptions options,
     TimeProvider clock,
     ILogger<TenantObserver> logger)
@@ -135,7 +134,7 @@ public sealed class TenantObserver(
 
     private async Task ObserveApplyAsync(Tenant tenant, CancellationToken ct)
     {
-        var spec = OutboxProcessor.SpecOf(tenant, placement);
+        var spec = OutboxProcessor.SpecOf(tenant);
         var app = await cluster.GetApplicationAsync($"tenant-{tenant.Id}", ct);
         var jobs = await cluster.ProvisioningJobsAsync(tenant.Id, ct);
         var seen = ObserverRules.Evaluate(tenant, spec, app, jobs);
@@ -182,7 +181,7 @@ public sealed class TenantObserver(
         if (purge is null)
         {
             var app = await cluster.GetApplicationAsync(name, ct);
-            var spec = OutboxProcessor.SpecOf(tenant, placement);
+            var spec = OutboxProcessor.SpecOf(tenant);
             var jobs = await cluster.ProvisioningJobsAsync(tenant.Id, ct);
             var seen = ObserverRules.Evaluate(tenant, spec, app, jobs);
             var job = ObserverRules.JobOf(spec, jobs);

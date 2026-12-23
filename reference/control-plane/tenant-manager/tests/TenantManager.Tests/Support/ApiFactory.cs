@@ -33,6 +33,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Auth:Issuer", TestTokens.Issuer);
         builder.UseSetting("Auth:Audience", TestTokens.Audience);
         builder.UseSetting("Offboarding:GraceDays", _graceDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.UseSetting("Placement:StandardCluster", "pool-a");
+        builder.UseSetting("Placement:PremiumCluster", "pool-a");
         if (_connectionString is not null)
         {
             builder.UseSetting("ConnectionStrings:Registry", _connectionString);

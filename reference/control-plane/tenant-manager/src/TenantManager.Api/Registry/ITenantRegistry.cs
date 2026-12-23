@@ -3,7 +3,7 @@ using TenantManager.Api.Domain;
 
 namespace TenantManager.Api.Registry;
 
-public sealed record NewTenant(string Id, string DisplayName, string Tier);
+public sealed record NewTenant(string Id, string DisplayName, string Env, string Tier, string Cluster);
 
 /// <summary>Who asked, and the request id written with the event.</summary>
 public sealed record Audit(string Subject, string RequestId);
@@ -41,7 +41,7 @@ public interface ITenantRegistry
 
     Task<IReadOnlyList<Tenant>> ListAsync(CancellationToken ct);
 
-    Task<RegistryResult> ChangeTierAsync(string id, string tier, Audit audit, CancellationToken ct);
+    Task<RegistryResult> ChangeTierAsync(string id, string tier, string targetCluster, Audit audit, CancellationToken ct);
 
     Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct);
 

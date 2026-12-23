@@ -6,10 +6,14 @@ namespace TenantManager.Api.Domain;
 /// One row of the registry. A row stays for ever; a deleted tenant keeps its row in state
 /// <c>deleted</c>. <paramref name="MovePhase"/> is set only during a tier change (design D10).
 /// </summary>
+/// <remarks><paramref name="Env"/> and <paramref name="Cluster"/> are set at creation and never change
+/// (ADR 0012): a move between clusters is not designed.</remarks>
 public sealed record Tenant(
     string Id,
     string DisplayName,
+    string Env,
     string Tier,
+    string Cluster,
     string State,
     int Generation,
     DateTimeOffset UpdatedAt,
@@ -45,6 +49,17 @@ public static class Tiers
     public const string Premium = "premium";
 
     public static bool IsKnown(string? tier) => tier is Standard or Premium;
+}
+
+/// <summary>The environment of a tenant, the first folder of its release file (ADR 0012).</summary>
+public static class TenantEnvironments
+{
+    public const string Dev = "dev";
+    public const string Test = "test";
+    public const string Preprod = "preprod";
+    public const string Prod = "prod";
+
+    public static bool IsKnown(string? env) => env is Dev or Test or Preprod or Prod;
 }
 
 /// <summary>Kinds of entries in the append-only table <c>tenant_events</c>.</summary>

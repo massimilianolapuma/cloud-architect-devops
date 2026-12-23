@@ -18,14 +18,13 @@ public sealed class TenantObserverTests
     private readonly InMemoryTenantRegistry _registry = new();
     private readonly FakeCluster _cluster = new();
     private readonly RecordingWriter _writer = new();
-    private readonly PlacementOptions _placement = new() { StandardCluster = "cad", PremiumCluster = "cad" };
 
-    private TenantObserver Observer() => new(_registry, _registry, _cluster, _writer, _placement,
+    private TenantObserver Observer() => new(_registry, _registry, _cluster, _writer,
         new ObserverOptions { FailedAfterMinutes = 30 }, TimeProvider.System, NullLogger<TenantObserver>.Instance);
 
     private Tenant Seed(string state, string tier = Tiers.Standard, int generation = 1, string? movePhase = null, DateTimeOffset? updatedAt = null)
     {
-        var t = new Tenant("acme", "Acme", tier, state, generation, updatedAt ?? T0, movePhase);
+        var t = new Tenant("acme", "Acme", TenantEnvironments.Prod, tier, "pool-a", state, generation, updatedAt ?? T0, movePhase);
         _registry.Seed(t);
         return t;
     }

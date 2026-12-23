@@ -26,6 +26,7 @@ public static class LifecycleNames
 /// </summary>
 public sealed record TenantSpec(
     string Id,
+    string Env,
     int Generation,
     string Tier,
     string Class,

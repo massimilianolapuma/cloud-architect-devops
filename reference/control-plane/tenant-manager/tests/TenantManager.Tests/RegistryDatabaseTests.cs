@@ -32,7 +32,7 @@ public sealed class RegistryDatabaseTests : IDisposable
     // Ids unique per test run, so the tests share one database without reset.
     private static string NewId(string prefix) => $"{prefix}-{Guid.NewGuid():N}"[..20];
 
-    private static object Body(string id) => new { id, displayName = "Test tenant", tier = "standard" };
+    private static object Body(string id) => new { id, displayName = "Test tenant", env = "prod", tier = "standard" };
 
     private async Task<long> Scalar(string sql, string id)
     {
@@ -95,8 +95,8 @@ public sealed class RegistryDatabaseTests : IDisposable
         {
             await connection.OpenAsync();
             await using var seed = new NpgsqlCommand(
-                "INSERT INTO tenants (id, display_name, tier, state, generation, updated_at) " +
-                "VALUES (@id, 'Old tenant', 'standard', 'deleted', 1, now())", connection);
+                "INSERT INTO tenants (id, display_name, env, tier, cluster, state, generation, updated_at) " +
+                "VALUES (@id, 'Old tenant', 'test', 'standard', 'pool-a', 'deleted', 1, now())", connection);
             seed.Parameters.AddWithValue("id", id);
             await seed.ExecuteNonQueryAsync();
         }

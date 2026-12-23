@@ -18,8 +18,8 @@ public sealed class ContractTests : IDisposable
 
     public void Dispose() => _factory.Dispose();
 
-    private static object Body(string id, string tier = "standard", string displayName = "Acme S.p.A.") =>
-        new { id, displayName, tier };
+    private static object Body(string id, string tier = "standard", string displayName = "Acme S.p.A.", string? env = "prod") =>
+        new { id, displayName, env, tier };
 
     private static async Task<JsonElement> Json(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
@@ -37,6 +37,64 @@ public sealed class ContractTests : IDisposable
         Assert.Equal("/tenants/acme", response.Headers.Location?.OriginalString);
         var entry = Assert.Single(_factory.Fake.Outbox);
         Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.Onboard), entry);
+    }
+
+    [Theory]
+    [InlineData("dev")]
+    [InlineData("test")]
+    [InlineData("preprod")]
+    [InlineData("prod")]
+    public async Task Post_KeepsTheEnvironment_AndTheClusterChosenAtCreation(string env)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme", env: env));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var json = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+        Assert.Equal(env, json.GetProperty("env").GetString());
+        Assert.Equal("pool-a", json.GetProperty("cluster").GetString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("production")]
+    [InlineData("Prod")]
+    public async Task Post_WithoutAKnownEnvironment_Returns400_NamingTheField(string? env)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme", env: env));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("env must be", (await Json(response)).GetProperty("detail").GetString());
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Fact]
+    public async Task Post_NamingACluster_IsRefused_NotIgnored()
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants",
+            new { id = "acme", displayName = "Acme", env = "prod", tier = "standard", cluster = "pool-b" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Theory]
+    [InlineData("cluster", "pool-b", "move between clusters")]
+    [InlineData("env", "test", "environment")]
+    public async Task Put_ClusterOrEnvironment_Returns409_WithTheReason(string field, string value, string reason)
+    {
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body("acme"));
+
+        var response = await _factory.ClientAs("operator")
+            .PutAsJsonAsync($"/tenants/acme/{field}", new Dictionary<string, string> { [field] = value });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains(reason, (await Json(response)).GetProperty("detail").GetString());
+        Assert.Single(_factory.Fake.Outbox); // only the onboarding entry
+        Assert.Equal(HttpStatusCode.NotFound, (await _factory.ClientAs("operator")
+            .PutAsJsonAsync($"/tenants/nobody/{field}", new Dictionary<string, string> { [field] = value })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _factory.ClientAs("reader")
+            .PutAsJsonAsync($"/tenants/acme/{field}", new Dictionary<string, string> { [field] = value })).StatusCode);
     }
 
     [Theory]
@@ -145,7 +203,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task PutTier_WhenReady_Returns202_SetsMigrating_AndQueuesChangeTier()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs("operator")
             .PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
@@ -155,6 +213,22 @@ public sealed class ContractTests : IDisposable
         Assert.Equal("premium", json.GetProperty("tier").GetString());
         Assert.Equal("migrating", json.GetProperty("state").GetString());
         Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.ChangeTier), Assert.Single(_factory.Fake.Outbox));
+    }
+
+    [Fact]
+    public async Task PutTier_WhenTheNewTierIsPlacedOnAnotherCluster_Returns409_AndChangesNothing()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-b", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+
+        var response = await _factory.ClientAs("operator")
+            .PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var reason = (await Json(response)).GetProperty("detail").GetString();
+        Assert.Contains("pool-a", reason);
+        Assert.Contains("pool-b", reason);
+        Assert.Empty(_factory.Fake.Outbox);
+        Assert.Equal(TenantStates.Ready, (await _factory.Fake.GetAsync("acme", CancellationToken.None))!.State);
     }
 
     [Fact]
@@ -310,7 +384,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task Suspend_AsOperator_SetsSuspended_AndQueuesSuspend()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs("operator", "olga").PostAsync("/tenants/acme/suspension", null);
 
@@ -325,7 +399,7 @@ public sealed class ContractTests : IDisposable
     [InlineData("offboarder")]
     public async Task Suspend_WithoutOperatorRole_Returns403(string role)
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs(role).PostAsync("/tenants/acme/suspension", null);
 
@@ -340,7 +414,7 @@ public sealed class ContractTests : IDisposable
     [InlineData(TenantStates.Migrating)]
     public async Task Suspend_FromStateThatCannotBeSuspended_Returns409(string state)
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, state, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
 
@@ -350,7 +424,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task Resume_AfterOperatorSuspension_SetsProvisioning_AndQueuesResume()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
         await _factory.ClientAs("operator", "olga").PostAsync("/tenants/acme/suspension", null);
 
         var response = await _factory.ClientAs("operator", "oscar").DeleteAsync("/tenants/acme/suspension");
@@ -363,7 +437,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task Resume_WhenNotSuspended_Returns409()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension");
 
@@ -373,7 +447,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task Offboarding_OfOperatorSuspendedTenant_IsAllowed()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
         await _factory.ClientAs("operator").PostAsync("/tenants/acme/suspension", null);
 
         var request = await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
@@ -387,7 +461,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task PutTier_ToPremium_StartsTheCopyPhaseOfTheMove()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
 
@@ -398,7 +472,7 @@ public sealed class ContractTests : IDisposable
     [Fact]
     public async Task PutTier_PremiumToStandard_Returns409_NotBuilt()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Premium, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Premium, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         var response = await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "standard" });
 
@@ -482,7 +556,7 @@ public sealed class GracePeriodContractTests : IDisposable
     [Fact]
     public async Task Resume_AfterOffboardingApproval_Returns409()
     {
-        _factory.Fake.Seed(new Tenant("acme", "Acme", Tiers.Standard, TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
         await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme");
         var approval = await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null);
         Assert.Equal(HttpStatusCode.Accepted, approval.StatusCode);

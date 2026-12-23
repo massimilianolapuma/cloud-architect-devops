@@ -37,14 +37,13 @@ public sealed class OutboxDatabaseTests : IClassFixture<SigningKeyFixture>, IDis
     {
         var id = $"wrk-{Guid.NewGuid():N}"[..20];
         Assert.Equal(System.Net.HttpStatusCode.Accepted,
-            (await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", new { id, displayName = "W", tier = "premium" })).StatusCode);
+            (await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", new { id, displayName = "W", env = "prod", tier = "premium" })).StatusCode);
 
         await using var dataSource = NpgsqlDataSource.Create(_connectionString);
         var registry = new PostgresTenantRegistry(dataSource, TimeProvider.System);
         var outbox = new OnlyTenant(new PostgresOutbox(dataSource), id);
         var processor = new OutboxProcessor(registry, outbox,
-            new GitCliWriter(_repo.Options(), new PostgresOutbox(dataSource)),
-            new PlacementOptions { StandardCluster = "cad", PremiumCluster = "cad" });
+            new GitCliWriter(_repo.Options(), new PostgresOutbox(dataSource)));
 
         Assert.Equal(1, await processor.ProcessPendingAsync(CancellationToken.None));
         Assert.Equal(0, await processor.ProcessPendingAsync(CancellationToken.None));

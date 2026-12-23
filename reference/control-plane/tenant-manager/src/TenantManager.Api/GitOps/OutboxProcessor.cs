@@ -22,7 +22,7 @@ public interface IOutboxStore
 /// entry that fails stays pending and stops the batch, keeping the order.
 /// </summary>
 public sealed class OutboxProcessor(
-    ITenantRegistry registry, IOutboxStore outbox, IGitOpsWriter writer, PlacementOptions placement)
+    ITenantRegistry registry, IOutboxStore outbox, IGitOpsWriter writer)
 {
     public async Task<int> ProcessPendingAsync(CancellationToken ct, int max = 50)
     {
@@ -31,15 +31,15 @@ public sealed class OutboxProcessor(
         {
             var tenant = await registry.GetAsync(item.TenantId, ct)
                 ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
-            var sha = await writer.WriteTenantAsync(SpecOf(tenant, placement), ct);
+            var sha = await writer.WriteTenantAsync(SpecOf(tenant), ct);
             await outbox.CompleteAsync(item, sha, ct);
             done++;
         }
         return done;
     }
 
-    /// <summary>The tenant file as a function of the registry row (ADR 0006).</summary>
-    public static TenantSpec SpecOf(Tenant tenant, PlacementOptions placement)
+    /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006).</summary>
+    public static TenantSpec SpecOf(Tenant tenant)
     {
         var lifecycle = tenant.State switch
         {
@@ -55,12 +55,9 @@ public sealed class OutboxProcessor(
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        var cluster = tenant.Tier == Tiers.Premium
-            ? placement.PremiumCluster.Replace("{id}", tenant.Id, StringComparison.Ordinal)
-            : placement.StandardCluster;
         // The API does not take a class yet: every tenant is a customer until
         // internal units are onboarded through it.
-        return new TenantSpec(tenant.Id, tenant.Generation, tenant.Tier, "customer", cluster, lifecycle, move);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, "customer", tenant.Cluster, lifecycle, move);
     }
 }
 

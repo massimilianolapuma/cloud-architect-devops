@@ -11,6 +11,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddTenantManagerAuth(builder.Configuration);
 builder.Services.AddSingleton<ReconciliationStatus>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
 
 var connectionString = builder.Configuration.GetConnectionString("Registry");
 if (!string.IsNullOrEmpty(connectionString))
@@ -39,7 +40,6 @@ if (!string.IsNullOrEmpty(gitOps?.Remote))
             "GitOps:Remote needs ConnectionStrings:Registry, GitOps:WorkDir and GitOps:SigningKey");
     }
     builder.Services.AddSingleton(gitOps);
-    builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
     builder.Services.AddSingleton<PostgresOutbox>();
     builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresOutbox>());
     builder.Services.AddSingleton<IPurgeVerificationLookup>(sp => sp.GetRequiredService<PostgresOutbox>());
@@ -68,7 +68,9 @@ var app = builder.Build();
 
 if (!string.IsNullOrEmpty(connectionString) && app.Configuration.GetValue("Registry:ApplySchema", false))
 {
-    await RegistrySchema.ApplyAsync(app.Services.GetRequiredService<NpgsqlDataSource>(), CancellationToken.None);
+    await RegistrySchema.ApplyAsync(app.Services.GetRequiredService<NpgsqlDataSource>(),
+        app.Configuration.GetSection("Registry:Migration").Get<RegistryMigrationOptions>() ?? new RegistryMigrationOptions(),
+        CancellationToken.None);
 }
 
 app.UseExceptionHandler();

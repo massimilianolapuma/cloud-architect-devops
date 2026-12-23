@@ -31,7 +31,6 @@ public sealed partial class TenantReconciler(
     ILifecycleStore store,
     ITenantRepository repository,
     IGitOpsWriter writer,
-    PlacementOptions placement,
     ReconcilerOptions options,
     ReconciliationStatus status,
     ILogger<TenantReconciler> logger)
@@ -54,7 +53,7 @@ public sealed partial class TenantReconciler(
         foreach (var row in rows.Where(r => Restorable(r.State) && !pending.Contains(r.Id)))
         {
             var actual = head.Files.GetValueOrDefault(PathOf(row.Id));
-            if (actual != GitCliWriter.Render(OutboxProcessor.SpecOf(row, placement)))
+            if (actual != GitCliWriter.Render(OutboxProcessor.SpecOf(row)))
             {
                 differing.Add(row);
             }
@@ -116,7 +115,7 @@ public sealed partial class TenantReconciler(
             return null;
         }
         var reason = head.Files.ContainsKey(PathOf(row.Id)) ? "differs" : "missing";
-        var sha = await writer.RestoreTenantAsync(OutboxProcessor.SpecOf(row, placement), ct);
+        var sha = await writer.RestoreTenantAsync(OutboxProcessor.SpecOf(row), ct);
         if (sha is null)
         {
             return null;

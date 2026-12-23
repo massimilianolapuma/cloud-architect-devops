@@ -29,7 +29,12 @@ public sealed record Decision(
 /// </summary>
 public static class TenantRules
 {
-    public static Decision ChangeTier(Tenant? tenant, string tier)
+    /// <summary>
+    /// <paramref name="targetCluster"/> is where the settings place a new tenant of the wanted
+    /// tier. A tier change stays in the tenant's own cluster: when that is another one the
+    /// request is refused, because a move between clusters is not designed (ADR 0006).
+    /// </summary>
+    public static Decision ChangeTier(Tenant? tenant, string tier, string targetCluster)
     {
         if (tenant is null)
         {
@@ -48,9 +53,24 @@ public static class TenantRules
             // Only the move from standard to premium is built (design D10, CP-D9).
             return Decision.Conflict("the move from premium to standard is not built");
         }
+        if (tenant.Cluster != targetCluster)
+        {
+            return Decision.Conflict($"tier {tier} is placed on cluster {targetCluster} and the tenant is on {tenant.Cluster}: "
+                + "a move between clusters is not designed");
+        }
         return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier,
             NewMovePhase: MovePhases.Copy);
     }
+
+    /// <summary>The cluster is chosen at creation; no request changes it (ADR 0006, ADR 0012).</summary>
+    public static Decision ChangeCluster(Tenant? tenant) => tenant is null
+        ? Decision.NotFound()
+        : Decision.Conflict($"the tenant stays on cluster {tenant.Cluster}: a move between clusters is not designed");
+
+    /// <summary>An id belongs to one environment of its registry (ADR 0006); it is set at creation.</summary>
+    public static Decision ChangeEnvironment(Tenant? tenant) => tenant is null
+        ? Decision.NotFound()
+        : Decision.Conflict($"the environment of a tenant is set at creation and stays {tenant.Env}");
 
     /// <summary>
     /// One offboarder records the request; nothing else changes and no commit is

@@ -40,7 +40,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
                 }
                 generation = existing.Generation + 1;
             }
-            var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Tier,
+            var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
                 TenantStates.Provisioning, generation, DateTimeOffset.UtcNow);
             _tenants[tenant.Id] = row;
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard);
@@ -65,8 +65,8 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
         }
     }
 
-    public Task<RegistryResult> ChangeTierAsync(string id, string tier, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.ChangeTier(t, tier), t => t with { Tier = tier });
+    public Task<RegistryResult> ChangeTierAsync(string id, string tier, string targetCluster, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.ChangeTier(t, tier, targetCluster), t => t with { Tier = tier });
 
     public Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct)
     {

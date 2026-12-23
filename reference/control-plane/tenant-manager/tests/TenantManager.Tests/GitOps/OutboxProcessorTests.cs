@@ -15,7 +15,6 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
     private readonly GitTestRepo _repo;
     private readonly InMemoryTenantRegistry _registry = new();
     private readonly FakeOutboxStore _outbox = new();
-    private readonly PlacementOptions _placement = new() { StandardCluster = "cad", PremiumCluster = "cad" };
 
     public OutboxProcessorTests(SigningKeyFixture keys)
     {
@@ -25,10 +24,10 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
     public void Dispose() => _repo.Dispose();
 
     private OutboxProcessor Processor() =>
-        new(_registry, _outbox, new GitCliWriter(_repo.Options(), new FakePurgeLookup()), _placement);
+        new(_registry, _outbox, new GitCliWriter(_repo.Options(), new FakePurgeLookup()));
 
     private void Seed(string state, string tier = Tiers.Standard, string? movePhase = null) =>
-        _registry.Seed(new Tenant("acme", "Acme", tier, state, 1, DateTimeOffset.UtcNow, movePhase));
+        _registry.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, tier, "pool-a", state, 1, DateTimeOffset.UtcNow, movePhase));
 
     [Fact]
     public async Task Worker_OneOutboxEntry_WritesOneCommit()
@@ -101,7 +100,7 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
     public void SpecOf_MoveComesFromTheMovePhase(string state, string? phase, string? move)
     {
         var spec = OutboxProcessor.SpecOf(
-            new Tenant("acme", "Acme", Tiers.Premium, state, 1, DateTimeOffset.UtcNow, phase), _placement);
+            new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Premium, "pool-a", state, 1, DateTimeOffset.UtcNow, phase));
 
         Assert.Equal(move, spec.Move);
     }

@@ -40,7 +40,7 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
 
     private async Task<Tenant> Onboard(string id, string tier = "standard")
     {
-        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", new { id, displayName = "T", tier });
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", new { id, displayName = "T", env = "prod", tier });
         Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
         return (await _store.GetAsync(id, CancellationToken.None))!;
     }

@@ -84,7 +84,6 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
     private readonly GitTestRepo _repo;
     private readonly InMemoryTenantRegistry _registry = new();
     private readonly ReconciliationStatus _status = new();
-    private readonly PlacementOptions _placement = new() { StandardCluster = "cad", PremiumCluster = "cad" };
     private readonly GitCliWriter _writer;
     private readonly TenantReconciler _reconciler;
 
@@ -93,7 +92,7 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         _keys = keys;
         _repo = new GitTestRepo(keys);
         _writer = new GitCliWriter(_repo.Options(), new FakePurgeLookup());
-        _reconciler = new TenantReconciler(_registry, _registry, new GitTenantRepository(_repo.Options()), _writer, _placement,
+        _reconciler = new TenantReconciler(_registry, _registry, new GitTenantRepository(_repo.Options()), _writer,
             new ReconcilerOptions { Confirmations = 2 }, _status, NullLogger<TenantReconciler>.Instance);
     }
 
@@ -101,12 +100,12 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
 
     private Tenant Seed(string id, string state, string tier = Tiers.Standard, int generation = 1)
     {
-        var t = new Tenant(id, id, tier, state, generation, DateTimeOffset.UtcNow);
+        var t = new Tenant(id, id, TenantEnvironments.Prod, tier, "pool-a", state, generation, DateTimeOffset.UtcNow);
         _registry.Seed(t);
         return t;
     }
 
-    private Task Write(Tenant t) => _writer.WriteTenantAsync(OutboxProcessor.SpecOf(t, _placement), CancellationToken.None);
+    private Task Write(Tenant t) => _writer.WriteTenantAsync(OutboxProcessor.SpecOf(t), CancellationToken.None);
 
     /// <summary>A commit outside the service, signed with its key (the A8 fault): removes a file.</summary>
     private void RemoveOutsideTheService(string path)
@@ -137,7 +136,7 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
 
         var restored = Assert.Single(second.Restored);
         Assert.Equal("acme", restored.TenantId);
-        Assert.Equal(GitCliWriter.Render(OutboxProcessor.SpecOf(acme, _placement)), _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal(GitCliWriter.Render(OutboxProcessor.SpecOf(acme)), _repo.FileAtHead("tenants/acme.yaml"));
         Assert.EndsWith("tenant(acme): restore", _repo.Log()[^1]);
         Assert.Equal(TenantStates.Provisioning, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
         var evt = Assert.Single(_registry.Events, e => e.Kind == EventKinds.Restored);
@@ -150,12 +149,27 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
     {
         var acme = Seed("acme", TenantStates.Ready);
         await Write(acme);
-        _repo.PushFromOtherClone("tenants/acme.yaml", GitCliWriter.Render(OutboxProcessor.SpecOf(acme, _placement)).Replace("active", "purge"), _keys.Fingerprint);
+        _repo.PushFromOtherClone("tenants/acme.yaml", GitCliWriter.Render(OutboxProcessor.SpecOf(acme)).Replace("active", "purge"), _keys.Fingerprint);
 
         Round();
         Round();
 
         Assert.Contains("lifecycle: \"active\"", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
+    /// <summary>The file of a tenant names the cluster in its row: no setting takes part, so none can move it.</summary>
+    [Fact]
+    public async Task ATenantOnAClusterThatTheSettingsNoLongerName_KeepsItsFile()
+    {
+        var acme = Seed("acme", TenantStates.Ready) with { Cluster = "pool-old" };
+        _registry.Seed(acme);
+        await Write(acme);
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Empty(report.Differing);
+        Assert.Contains("cluster: \"pool-old\"", _repo.FileAtHead("tenants/acme.yaml"));
     }
 
     [Fact]

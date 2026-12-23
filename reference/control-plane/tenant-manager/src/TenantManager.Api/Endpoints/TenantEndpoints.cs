@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Domain;
@@ -7,13 +8,17 @@ using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Endpoints;
 
-public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Tier);
+// A field that these requests do not have is refused, so that a caller who names a cluster learns
+// that it is not theirs to choose.
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Env, string? Tier);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutTierRequest(string? Tier);
 
-public sealed record TenantView(string Id, string DisplayName, string Tier, string State, int Generation)
+public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string State, int Generation)
 {
-    public static TenantView From(Tenant t) => new(t.Id, t.DisplayName, t.Tier, t.State, t.Generation);
+    public static TenantView From(Tenant t) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.State, t.Generation);
 }
 
 public static partial class TenantEndpoints
@@ -51,11 +56,15 @@ public static partial class TenantEndpoints
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no reconciliation round yet"))
             .RequireAuthorization(AuthSetup.Read);
 
-        tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>
         {
             if (!TenantIds.IsValid(body.Id))
             {
                 return BadRequest("id must be 3 to 30 characters: a lowercase letter, then lowercase letters, digits or single hyphens, ending with a letter or digit");
+            }
+            if (!TenantEnvironments.IsKnown(body.Env))
+            {
+                return BadRequest("env must be dev, test, preprod or prod");
             }
             if (!Tiers.IsKnown(body.Tier))
             {
@@ -67,18 +76,28 @@ public static partial class TenantEndpoints
                 return BadRequest($"displayName must be 1 to {MaxDisplayName} printable characters");
             }
 
-            var result = await registry.OnboardAsync(new NewTenant(body.Id!, displayName, body.Tier!), AuditOf(http), ct);
+            var result = await registry.OnboardAsync(
+                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!)), AuditOf(http), ct);
             return ToHttp(result);
         }).RequireAuthorization(AuthSetup.Operate);
 
-        tenants.MapPut("/{id}/tier", async (string id, PutTierRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        tenants.MapPut("/{id}/tier", async (string id, PutTierRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>
         {
             if (!Tiers.IsKnown(body.Tier))
             {
                 return BadRequest("tier must be standard or premium");
             }
-            return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, AuditOf(http), ct));
+            return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, placement.ClusterFor(body.Tier!, id), AuditOf(http), ct));
         }).RequireAuthorization(AuthSetup.Operate);
+
+        // Neither changes after creation; the answer says why, whatever the body holds.
+        tenants.MapPut("/{id}/cluster", async (string id, ITenantRegistry registry, CancellationToken ct) =>
+            Refused(TenantRules.ChangeCluster(await registry.GetAsync(id, ct))))
+            .RequireAuthorization(AuthSetup.Operate);
+
+        tenants.MapPut("/{id}/env", async (string id, ITenantRegistry registry, CancellationToken ct) =>
+            Refused(TenantRules.ChangeEnvironment(await registry.GetAsync(id, ct))))
+            .RequireAuthorization(AuthSetup.Operate);
 
         // One operator alone, to cut access in an incident (CP-D24); lifted by an operator.
         tenants.MapPost("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
@@ -102,6 +121,8 @@ public static partial class TenantEndpoints
 
     private static IResult BadRequest(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);
+
+    private static IResult Refused(Decision decision) => ToHttp(new RegistryResult(decision.Kind, Reason: decision.Reason));
 
     private static IResult ToHttp(RegistryResult result) => result.Kind switch
     {

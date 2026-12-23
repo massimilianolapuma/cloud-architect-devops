@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS tenants (
 -- state is still 'migrating'; NULL outside a tier change.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase IN ('copy', 'retire'));
 
+-- Environment and cluster, both chosen at creation (ADR 0012). Added without a value: a row of an
+-- older registry gets one from RegistrySchema, which takes it from an explicit setting and refuses
+-- to start without it; only then are the columns NOT NULL.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS env text CHECK (env IN ('dev', 'test', 'preprod', 'prod'));
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cluster text CHECK (cluster ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
+
 -- Append-only: who, what, when, request id, generation, commit SHA, outcome.
 CREATE TABLE IF NOT EXISTS tenant_events (
     id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
