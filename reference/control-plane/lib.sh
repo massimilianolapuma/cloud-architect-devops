@@ -194,10 +194,11 @@ stays() {
   while [ "$SECONDS" -lt "$end" ]; do guard; "$@" || fail "$what"; sleep 5; done
 }
 # purge_order <id> <generation>: the purge came after an applied suspension, in the registry's events and
-# in the repository's commits.
+# in the repository's commits. A suspension that was applied and lifted before the approval is left out.
 purge_order() {
   local order commits
-  order="$(events_of "$1" | jq -r --argjson g "$2" '[.[] | select(.generation == $g and (.kind | IN("offboarding-approved", "suspension-applied", "purge-started", "purge-verified")))] | map(.kind) | join(",")')"
+  order="$(events_of "$1" | jq -r --argjson g "$2" '[.[] | select(.generation == $g and (.kind | IN("offboarding-approved", "suspension-applied", "purge-started", "purge-verified")))] | map(.kind)
+    | (index("offboarding-approved") // -1) as $i | [to_entries[] | select(.value != "suspension-applied" or .key > $i) | .value] | join(",")')"
   expect_eq "$order" "offboarding-approved,suspension-applied,purge-started,purge-verified" "order of the events of $1"
   commits="$(signed_log | grep -oE " tenant\($1\): (suspend|purge)$" | awk '{ print $2 }' | tail -n 2 | paste -sd , -)"
   expect_eq "$commits" "suspend,purge" "last commits of $1 before its removal"
