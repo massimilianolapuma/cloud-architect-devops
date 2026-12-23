@@ -2,13 +2,19 @@
 # The proof of 02-delivery/packaging-gitops (ADR 0012), assertions G1 to G11 of the design, on the stage
 # that up.sh sets. The release writer makes every release. tenant-manager does not run: this script writes
 # the tenant files with a stand-in key. PASS: asserted. RECORDED: observed, no expected outcome.
-# The order is not that of the numbers: each part starts from where the previous one ended.
+# The order is not that of the numbers: each step starts from where the previous one ended.
+#   check.sh           G1 to G11, with the settings that the chapter recommends (retry.refresh on)
+#   check.sh failures  the slow cases of G5: how long a commit waits behind a migration or its retries,
+#                      with retry.refresh off and on, and the same with a PreSync hook. Mostly RECORDED
+# Each starts from a fresh up.sh.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_machine "$ROOT"
 trap finish EXIT
 started=$SECONDS
+PART="${1:-normal}"
+case "$PART" in normal|failures) ;; *) echo "usage: check.sh [failures]" >&2; exit 2 ;; esac
 [ -d "$STATE" ] || setup_fail "run up.sh first"
 connect
 DEPLOYS=() # "tenant build attempt commit": what the writer released and this script saw running
@@ -78,6 +84,7 @@ suspend_retrying() {
   unblock "$1"
 }
 
+if [ "$PART" = normal ]; then
 # ============================================================================================ G2, G1
 step "G2 the digest that ran in TEST is the one that starts in PROD"
 through_test 1.6.1
@@ -268,20 +275,10 @@ pass "G8 after resuming, a manual sync in the closed window runs the waiting rel
 kc -n argocd patch appproject gitops-promotion --type merge -p '{"spec": {"syncWindows": null}}' >/dev/null
 
 # ============================================================================================ G5
-step "G5 migration as a plain Job"
+step "G5 a failed migration, as a plain Job"
 A="$(snap gp-acme)"
 g5_failure 1.6.3 Job
-slow gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_running gp-beta 1.6.3-3 Job
-lifecycle gp-beta active; to_build gp-beta 1.6.3
-block gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_retrying gp-beta Job
-lifecycle gp-beta active; to_build gp-beta 1.6.3
 unchanged "all of G5" "$A" gp-acme
-
-step "G5 a suspension during the retries of a failed sync, with retry.refresh on"
-RETRY_REFRESH=true bash "${GP}/appset.sh" gp-prod
-block gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_retrying gp-beta "Job, retry.refresh"
-bash "${GP}/appset.sh" gp-prod
-lifecycle gp-beta active; to_build gp-beta 1.6.3
 
 # ============================================================================================ G7
 step "G7 a lost tenant file"
@@ -378,6 +375,39 @@ sync_clone tenants; cp "${STATE}/beta-tenant.yaml" "${STATE}/tenants/tenants/gp-
 sync_clone releases-prod; cp "${STATE}/beta-release.yaml" "${STATE}/releases-prod/prod/releases/local/gp-beta.yaml"; push_as releases-prod writer-prod "gp-beta as before"
 promote prod 1.6.3 standard-1; promote prod 1.6.3 standard-2
 
+fi
+
+if [ "$PART" = failures ]; then
+# ============================================================================================ the slow cases of G5
+step "the state they start from: every tenant on 1.6.1, gp-acme on 1.6.3"
+through_test 1.6.1
+for s in internal early standard-1 standard-2; do promote prod 1.6.1 "$s"
+  case "$s" in internal) deployed gp-acme 1.6.1 ;; early) deployed gp-beta 1.6.1 ;; standard-1) deployed gp-full 1.6.1 ;; esac
+done
+sync_clone tenants; tenant gp-new prod early active; push_as tenants tenant-manager "tenant(gp-new): onboard"
+expect 420 "gp-new on the placeholder" gp-new on_placeholder gp-new
+writer follow prod; to_build gp-new 1.6.1
+through_test 1.6.3
+promote prod 1.6.3 internal; deployed gp-acme 1.6.3
+RETRY_REFRESH=false bash "${GP}/appset.sh" gp-prod
+
+# ============================================================================================ G5
+step "G5 migration as a plain Job, retry.refresh off"
+A="$(snap gp-acme)"
+g5_failure 1.6.3 Job
+slow gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_running gp-beta 1.6.3-3 Job
+lifecycle gp-beta active; to_build gp-beta 1.6.3
+block gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_retrying gp-beta Job
+lifecycle gp-beta active; to_build gp-beta 1.6.3
+unchanged "all of G5" "$A" gp-acme
+
+step "G5 a suspension during the retries of a failed sync, with retry.refresh on"
+RETRY_REFRESH=true bash "${GP}/appset.sh" gp-prod
+block gp-beta; promote prod 1.6.3 early --again gp-beta; suspend_retrying gp-beta "Job, retry.refresh"
+RETRY_REFRESH=false bash "${GP}/appset.sh" gp-prod
+lifecycle gp-beta active; to_build gp-beta 1.6.3
+promote prod 1.6.3 standard-1; promote prod 1.6.3 standard-2
+
 # ============================================================================================ G5, hook
 step "G5 the same with a PreSync hook (build 1.7.0), to check the reason of PG-D10"
 through_test 1.7.0
@@ -419,6 +449,8 @@ else
   note "credential in the namespace: $(kc -n tenant-gp-acme get secret db-credentials -o name 2>/dev/null || echo none)"
 fi
 
+fi
+
 # ============================================================================================ G9
 step "G9 one event per deployment"
 events() { kc -n "$NS" exec deploy/receiver -- cat /data/events.log | jq -c . ; }
@@ -427,7 +459,8 @@ sed 's/^/  /' "${STATE}/events"
 # Argo CD keeps what it has sent on the Application, so an Application that is made again sends again:
 # gp-acme after its lost file, gp-new as generation 2. Build 1.7.0, the hook, is listed and not asserted.
 again="$(jq -r 'select(.build != "1.7.0") | [.tenant, .build, .attempt] | join(" ")' "${STATE}/events" | sort | uniq -d | tr '\n' ',')"
-[ "$again" = "gp-acme 1.6.3 1,gp-new 1.6.3 1," ] || fail "G9: sent more than once: ${again}"
+expected="gp-acme 1.6.3 1,gp-new 1.6.3 1,"; [ "$PART" = normal ] || expected=""
+[ "$again" = "$expected" ] || fail "G9: sent more than once: ${again}"
 for d in "${DEPLOYS[@]}"; do
   read -r id build attempt commit <<<"$d"
   n="$(jq -s --arg i "$id" --arg b "$build" --arg a "$attempt" --arg c "$commit" --arg d "$(digest "$build")" '[.[] | select(.tenant == $i and .build == $b and .attempt == $a and .commit == $c and .chart == $d)] | length' "${STATE}/events")"
@@ -442,4 +475,5 @@ pass "G9 ${#DEPLOYS[@]} deployments by the writer, one event each, with build, c
 guard
 note "requests of the piece now: $(kc get pods -A -o json | jq '[.items[] | select(.metadata.namespace | startswith("tenant-gp-") or . == "gitops-promotion") | select(.status.phase == "Running") | .spec.containers[].resources.requests.memory | rtrimstr("Mi") | tonumber] | add') MiB; node container: $(podman --connection "$MACHINE" stats --no-stream --format '{{.MemUsage}}' "$PROFILE")"
 FINISHED=yes
-echo; echo "gitops-promotion: G1 to G11 passed in $((SECONDS - started)) s"
+if [ "$PART" = normal ]; then what="G1 to G11 passed"; else what="the slow cases of G5 are recorded"; fi
+echo; echo "gitops-promotion: ${what}, in $((SECONDS - started)) s"

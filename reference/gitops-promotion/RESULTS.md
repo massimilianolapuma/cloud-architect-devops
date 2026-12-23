@@ -1,5 +1,19 @@
 # gitops-promotion: results
 
+## Second run, with the settings that are recommended now
+
+`task ref:gitops-promotion`, 2026-12-23 23:05 to 2026-12-24 00:19 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 4126 s`. 26 assertions passed. It ran with the fixes of the security review (below), with `retry.refresh: true` from the start, and without the slow cases of G5, which are now `task ref:gitops-promotion-failures`. **That second task has not been run yet**: what it records was measured in the first run.
+
+| Wait | First run, `retry.refresh` off | Second run, on |
+|---|---|---|
+| Data repaired and attempt raised, until the tenant runs the new build | 1186 s | **42 s** |
+| A suspension behind an unsigned commit, after the seal | 805 s | **98 s** |
+| The whole check | 10154 s, slow cases and hook included | 4126 s |
+
+One observation for each. Node container at the end: 4.276 GB of 6.442 GB, with the other pieces of phase 1 on the profile. The disk of the machine was almost full during the run (about 500 MB free).
+
+## First run
+
 Run of 2026-12-23, `task ref:gitops-promotion`, 17:49:59Z to 20:41:17Z, **exit 0**: `gitops-promotion: G1 to G11 passed in 10154 s`. It started from `down.sh`, on the profile `cad` that the bootstrap had made that morning. Everything below is from that run unless a line says "earlier run": those are runs of the same day that stopped before the end. All times are single observations on one Mac, polled every 3 s, not targets.
 
 ## Environment
@@ -16,7 +30,7 @@ Run of 2026-12-23, `task ref:gitops-promotion`, 17:49:59Z to 20:41:17Z, **exit 0
 
 The checks were broken on purpose: 14 were taken out of the writer one at a time. Twelve removals made a test fail at once. Two did not, because the test passed for another reason (forbidden kind, chart check of `adopt`); the two tests were corrected and then failed as they should.
 
-**Changed after the cluster run, the same evening**, from a security review of the commit. Four tests were added and seen failing before the fix; `task release-files:check`: 60 tests, 60 passed, 105 s. The cluster proof has not been run again since.
+**Changed after the cluster run, the same evening**, from a security review of the commit. Four tests were added and seen failing before the fix; `task release-files:check`: 60 tests, 60 passed. The second run above was made after them and exited 0.
 
 - `follow` brought a premium tenant a build whose emergency was still pending, overdue or refused. It now takes no build that was refused or is overdue, and for a premium tenant none that still waits for a decision. A lost file comes back as it was, never as an earlier build.
 - The checks on a chart's objects read the text, so the same YAML in another form passed: a namespace, a hook, or a workload left on. They now read the objects through `yq`, and refuse what readers may take differently: anchors, merge keys, tags that are not plain, keys given twice.
