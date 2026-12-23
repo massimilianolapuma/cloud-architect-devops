@@ -43,6 +43,8 @@ Both failures appear only when the pieces share one cluster in this order. Each 
 
 The admission policy `oa-openbao-issuer` was corrected after this run, because it did not check which Role OpenBao binds. `task ref:operator-access` alone was run again with the corrected policy and exited 0 (`reference/operator-access/RESULTS.md`). `task e2e` was not repeated.
 
+On 2026-12-23 a security review of the branch found two ways by which a commit signed with `tenant-manager`'s key could reach the provisioner's identity. Both were closed, and `task ref:gitops-bootstrap` (15 assertions) and `task ref:control-plane` (13) were run again from a new profile and exited 0. The other pieces were not.
+
 ## Not exercised live
 
 - Any managed or production platform: AKS, GKE, RKE2, managed databases, a customer's identity provider.

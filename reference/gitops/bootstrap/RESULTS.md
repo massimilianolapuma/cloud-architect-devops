@@ -217,6 +217,14 @@ The profile `cad` is left running and healthy after the idempotent rerun: 21 Pod
 
 `task e2e` ran this piece with **Argo CD v3.6.7, chart 10.20.13** (the table of pinned versions above records the earlier v3.6.4): `All 14 bootstrap assertions passed.`, provisioning tests 5 of 5. The memory limit of the application controller is 1 GiB, raised from 512 MiB after it was OOMKilled the same day. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
 
+## Run of 2026-12-23: what a signed commit can reach
+
+`task ref:gitops-bootstrap` on a profile created that morning, Argo CD v3.6.7: exit 0, `All 15 bootstrap assertions passed.` New is **B15**: with `tenant-manager`'s own credential, `main` of `tenants.git` refused `.argocd-source.yaml`, `.argocd-source-tenant-acme.yaml`, `tenants/.argocd-source.yaml`, `planted.yaml`, `tenants/sub/x.yaml` and a symbolic link `tenants/link.yaml`; the references did not change, and the hook accepted a commit with a tenant file only.
+
+Why it exists, seen the same morning with a throwaway project and key: an Application with the source `path: .` and `directory.include: verify-only.none` rendered nothing; after a signed commit that added `.argocd-source.yaml` with another `include`, Argo CD applied the ConfigMap that the same commit held.
+
+Two attempts before this run failed: the DNS of the Podman machine did not answer AAAA queries, so no image was built, and `minikube image build` exits 0 all the same. `up.sh` now stops when an image is missing. For this run a second name server was added by hand to `/etc/resolv.conf` of the node; the cause in the machine was not removed.
+
 ## Not exercised live
 
 - **Task 11 assertions:** A0 to A11 of the design; the observer that moves a tenant to `ready` or `failed`; the reconciler; the `purge-verified` event and the removal of a tenant file; the tier change and its data move.

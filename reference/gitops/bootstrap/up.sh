@@ -32,6 +32,12 @@ mk image build -t "$GIT_SERVER_IMAGE" "${HERE}/git-server"
 mk image build -t "$TENANT_MANAGER_IMAGE" "${ROOT}/reference/control-plane/tenant-manager"
 mk image build -t "$PROVISIONER_IMAGE" "${ROOT}/reference/control-plane/provisioning"
 mk image ls --format table | grep -E 'cad/|IMAGE' || true
+# `minikube image build` exits 0 when a build fails (seen on 2026-12-23, when the machine's DNS
+# did not answer AAAA queries).
+built="$(mk image ls)"
+for image in "$GIT_SERVER_IMAGE" "$TENANT_MANAGER_IMAGE" "$PROVISIONER_IMAGE"; do
+  grep -qF "$image" <<<"$built" || setup_fail "image ${image} was not built: see the build output above"
+done
 
 step "CloudNativePG operator ${CNPG_VERSION} (chart ${CNPG_CHART_VERSION})"
 hc upgrade --install cnpg cloudnative-pg --repo "$CNPG_CHART_REPO" --version "$CNPG_CHART_VERSION" \

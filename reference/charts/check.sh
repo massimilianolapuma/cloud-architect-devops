@@ -57,9 +57,9 @@ for chart in tenant tenant-manager; do
     echo "==> ${name}"
     args=()
     if [ "$chart" = "tenant" ]; then
-      # Per-cluster values first, the tenant file second, and the id that the
+      # The tenant file first and the platform's values after it, and the id that the
       # ApplicationSet takes from the file name, as in reference/gitops/applicationset.yaml.
-      args+=(-f "${dir}/testdata/cluster.yaml" -f "$example" --set "expectedId=$(yq -r '.id' "$example")")
+      args+=(-f "$example" -f "${dir}/values.yaml" -f "${dir}/testdata/cluster.yaml" --set "expectedId=$(yq -r '.id' "$example")")
     else
       args+=(-f "$example")
     fi

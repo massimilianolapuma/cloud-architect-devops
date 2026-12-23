@@ -30,6 +30,6 @@ ESO_CHART_VERSION="2.15.0"
 ESO_CHART_REPO="https://charts.external-secrets.io"
 
 # Images built in the cluster with `minikube -p cad image build`.
-GIT_SERVER_IMAGE="localhost/cad/git-server:0.1.0"
+GIT_SERVER_IMAGE="localhost/cad/git-server:0.2.0"
 TENANT_MANAGER_IMAGE="localhost/cad/tenant-manager:0.1.0"
 PROVISIONER_IMAGE="localhost/cad/tenant-provisioner:0.1.0"

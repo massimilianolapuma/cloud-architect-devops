@@ -7,4 +7,6 @@ for repo in platform tenants; do
     echo "created ${repo}.git"
   fi
 done
+# At every start, so that a repository created by an older image gets the hook too.
+git -C /srv/git/tenants.git config core.hooksPath /usr/local/share/git-hooks/tenants
 exec lighttpd -D -f /etc/lighttpd/lighttpd.conf

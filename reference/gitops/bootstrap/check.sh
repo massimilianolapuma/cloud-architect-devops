@@ -291,5 +291,44 @@ echo "  provisioner: denied on every oa- object tried"
 unset oa_token prov_token
 pass "operator-access-admin: run-time paths only, no policy writes or attachments; the provisioner cannot touch oa- objects"
 
+step "B15 tenants.git: main holds tenants/<id>.yaml and nothing else, whoever pushes"
+# Pushed with tenant-manager's own credential, unsigned: the hook answers before Argo CD would
+# look at a signature. A refused push leaves the repository as it was.
+hook="${WORK}/hook"
+pf_start gitops svc/git 8080
+git_url="http://127.0.0.1:${PF_PORT}/git"
+tm_auth="$(printf 'tenant-manager:%s' "$(secret_field gitops git-server-users users | sed -n 's/^tenant-manager://p')" | base64 | tr -d '\n')"
+hook_git() { git -C "$hook" -c user.name=probe -c user.email=probe@cad.local -c commit.gpgsign=false "$@"; }
+refs_before="$(git ls-remote "${git_url}/tenants.git")"
+for bad in .argocd-source.yaml .argocd-source-tenant-acme.yaml tenants/.argocd-source.yaml planted.yaml tenants/sub/x.yaml tenants/link.yaml; do
+  rm -rf "$hook"
+  git clone --quiet "${git_url}/tenants.git" "$hook" 2>/dev/null
+  hook_git checkout --quiet -B main
+  mkdir -p "$(dirname "${hook}/${bad}")"
+  if [ "$bad" = tenants/link.yaml ]; then ln -s /etc/passwd "${hook}/${bad}"
+  else echo 'directory: {include: planted.yaml}' > "${hook}/${bad}"; fi
+  hook_git add -A
+  hook_git commit --quiet -m "probe ${bad}"
+  if out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic ${tm_auth}" \
+      git -C "$hook" push "${git_url}/tenants.git" main 2>&1)"; then
+    fail "main of tenants.git accepted ${bad}: remove that commit before anything else"
+  fi
+  case "$out" in
+    *"holds only regular files tenants/<id>.yaml, not: ${bad}"*) echo "  refused: ${bad}" ;;
+    *) fail "${bad} was refused for another reason: ${out}" ;;
+  esac
+done
+unset tm_auth
+expect_eq "$(git ls-remote "${git_url}/tenants.git")" "$refs_before" "references of tenants.git"
+# Control: the same hook, in a throwaway repository of the Pod, accepts a commit with a tenant
+# file. That main accepts tenant-manager's own commits is shown by task ref:control-plane.
+verdict="$(kc -n gitops exec deploy/git -- sh -c '
+  set -e; d="$(mktemp -d)"; cd "$d"; git init -q .; mkdir tenants; echo "id: probe" > tenants/probe.yaml; git add .
+  git -c user.name=probe -c user.email=probe@cad.local commit -q -m control
+  echo "0 $(git rev-parse HEAD) refs/heads/main" | GIT_DIR="$d/.git" /usr/local/share/git-hooks/tenants/pre-receive
+  rm -rf "$d"; echo accepted')"
+expect_eq "$verdict" "accepted" "the hook on a commit with a tenant file only"
+pass "six files refused on main with tenant-manager's credential, references unchanged; a tenant file accepted"
+
 echo
 echo "All ${N} bootstrap assertions passed."

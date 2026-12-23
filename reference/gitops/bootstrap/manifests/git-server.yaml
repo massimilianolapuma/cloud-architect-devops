@@ -43,7 +43,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: git
-          image: localhost/cad/git-server:0.1.0
+          image: localhost/cad/git-server:0.2.0
           imagePullPolicy: Never
           ports:
             - {name: http, containerPort: 8080}

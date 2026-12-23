@@ -84,6 +84,7 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 It also records the memory of node and machine (**B13**), and asserts:
 
 - **B14:** the role `operator-access-admin` holds only the run-time paths of `reference/operator-access`. Every write that would widen its reach is attempted and refused with HTTP 403: a new policy `oa-x`, a rewrite of `oa-req-oa-a`, `token_policies` set to `provisioner` or to an unlisted policy on a user, `token_policies` passed with a password (`allowed_parameters`), `policies` on an entity or group, a change to the approvers' members, an entity alias, an auth method, a mount. Positive controls: setting a user's password (HTTP 204), and its capabilities on database roles and connections and on Kubernetes roles. It is denied on the provisioner's and its own policy, `secret/*/tenants/*`, `transit/keys/tenant-*`, `transit/encrypt/tenant-*`, `auth/kubernetes/*`, `sys/mounts/secret`, `sys/auth/*`, `sys/audit*` and the `oa-` credential paths. The provisioner is denied on every `oa-` object tried.
+- **B15:** `main` of `tenants.git` holds `tenants/<id>.yaml` and nothing else. With `tenant-manager`'s own credential six other files are refused, `.argocd-source.yaml` first, because Argo CD would let it change the verified source; a commit with a tenant file is accepted.
 
 Facts observed: `RESULTS.md`.
 

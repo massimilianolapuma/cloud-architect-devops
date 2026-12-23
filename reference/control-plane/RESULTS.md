@@ -249,6 +249,10 @@ The code was built test-first: each batch of tests failed before the code that m
 
 `task e2e` ran this piece from a new profile, with Kyverno installed before Argo CD and with **Argo CD v3.6.7** in place of v3.6.4: `All 13 control-plane assertions passed.` in 1351 s. A6 downtime 89.6 s for 26 MB. An earlier run of the same day stopped because the application controller was OOMKilled at 512 MiB; its limit is now 1 GiB, and its peak in this run was 688 MiB. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
 
+## Run of 2026-12-23, after two fixes from a security review
+
+`task ref:control-plane`, 2026-12-23T09:28:22Z to 2026-12-23T09:53:23Z: exit 0, `All 13 control-plane assertions passed.` in 1501 s, on the bootstrap of the same day (`reference/gitops/bootstrap/RESULTS.md`, B15). A6 downtime 131.9 s. Changed since the run before: the tenant file is the first of the values files, so that it cannot override the platform's values; the chart's schema is closed under `platform`; the Git server accepts only `tenants/<id>.yaml` on `main`. The override itself was tried offline only (`reference/charts/tenant/tests.sh`, "platform override").
+
 ## Not exercised live
 
 From the design ("Planned runnable piece"), and what this proof leaves out:

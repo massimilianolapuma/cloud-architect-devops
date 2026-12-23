@@ -33,6 +33,9 @@ quoted.
 The file is a pure function of the tenant's row in the registry: writing it
 twice gives the same bytes and no commit.
 
+Branch `main` holds these files and no other. The Git server of the proof refuses anything else
+(`reference/gitops/bootstrap/git-server/tenants-pre-receive`), above all `.argocd-source.yaml`.
+
 ## Commits
 
 | Message | When |

@@ -20,7 +20,7 @@ render() { # render <id> <tier> <lifecycle> [generation] [move]  -> sets OUT to 
   local f="${TMP}/t-$1-$2-$3-${4:-1}-${5:-none}.yaml"
   tenant_file "$1" "$2" "$3" "${4:-1}" "${5:-}" > "${f}.values"
   OUT="${f}"
-  helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${HERE}/testdata/cluster.yaml" -f "${f}.values" \
+  helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${f}.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
     --set "expectedId=$1" > "$OUT"
 }
 
@@ -196,7 +196,7 @@ refused() { # refused <description> <values file content> <expectedId>
   CASE="refused"
   local f="${TMP}/refused.values"
   printf '%s' "$2" > "$f"
-  if helm template t "$HERE" -f "${HERE}/testdata/cluster.yaml" -f "$f" --set "expectedId=$3" >/dev/null 2>&1; then
+  if helm template t "$HERE" -f "$f" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set "expectedId=$3" >/dev/null 2>&1; then
     expect "$1" "rendered" "refused"
   else
     expect "$1" "refused" "refused"
@@ -210,6 +210,23 @@ refused "unknown lifecycle" "$(tenant_file acme standard deleted)" "acme"
 refused "move from premium to standard (not built)" "$(tenant_file acme standard active 1 premium-to-standard)" "acme"
 refused "move on a standard tier" "$(tenant_file acme standard active 1 standard-to-premium)" "acme"
 refused "unknown field" "$(tenant_file acme standard active; echo 'project: "default"')" "acme"
+refused "a platform key that values.yaml does not have" "$(tenant_file acme premium active; printf 'platform:\n  premium:\n    parameters:\n      log_statement: "all"\n')" "acme"
+
+# The same order of values files as in the ApplicationSet: a tenant file cannot change what the
+# platform sets. In the other order the first block sends the provisioning Job's token elsewhere.
+CASE="platform override"
+expect "values files of the ApplicationSet" \
+  "$(yq -r '.spec.template.spec.sources[0].helm.valueFiles | join(" ")' "${HERE}/../../gitops/applicationset.yaml")" \
+  '$values/tenants/{{ .path.filename }} values.yaml values-cluster.yaml'
+for tier in standard premium; do
+  render acme "$tier" active
+  clean="$(cat "$OUT")"
+  for block in 'platform: {openbao: {address: "http://elsewhere.example:8200"}, provisioning: {image: "elsewhere.example/x:1", serviceAccount: other}, sharedDatabase: {host: elsewhere.example}, apiServer: {cidr: 0.0.0.0/0}}' 'platform: null'; do
+    { tenant_file acme "$tier" active; echo "$block"; } > "${TMP}/override.values"
+    got="$(helm template tenant-acme "$HERE" -n tenant-acme -f "${TMP}/override.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set expectedId=acme)"
+    expect "${tier}, '${block:0:26}...' changes nothing" "$([ "$got" = "$clean" ] && echo same || echo changed)" "same"
+  done
+done
 
 if [ "$fails" -ne 0 ]; then
   echo "tenant chart: ${fails} assertion(s) failed" >&2

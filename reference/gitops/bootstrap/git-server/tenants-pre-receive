@@ -1,0 +1,20 @@
+#!/bin/sh
+# pre-receive hook of tenants.git: branch main may hold tenants/<id>.yaml and nothing else.
+#
+# Argo CD reads the tenants repository as an Application source too (that is how it verifies
+# the revision, see ../../applicationset.yaml), and it merges a file .argocd-source.yaml found
+# there into the source. A signed commit with that file made Argo CD apply objects of its
+# author's choice (seen on 2026-12-23, v3.6.7). Neither the signature nor the AppProject stops
+# it, so the server refuses the file. Other branches are read by nobody.
+set -eu
+tab="$(printf '\t')"
+while read -r _ new ref; do
+  [ "$ref" = refs/heads/main ] || continue
+  case "$new" in *[!0]*) ;; *) continue ;; esac # the branch is deleted
+  other="$(git ls-tree -r "$new" \
+    | grep -Ev "^100644 blob [0-9a-f]+${tab}tenants/[a-z][a-z0-9-]*[a-z0-9][.]yaml\$" | head -n 1 || true)"
+  if [ -n "$other" ]; then
+    echo "refused: main of tenants.git holds only regular files tenants/<id>.yaml, not: ${other#*"$tab"}" >&2
+    exit 1
+  fi
+done

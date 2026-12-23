@@ -46,8 +46,11 @@ spec:
           helm:
             releaseName: tenant
             valueFiles:
-              - values-cluster.yaml
+              # The last file wins. The tenant file comes first, so that the platform's own
+              # values, named again after it, replace whatever it says under `platform`.
               - '$values/tenants/{{ .path.filename }}'
+              - values.yaml
+              - values-cluster.yaml
             parameters:
               - name: expectedId
                 value: '{{ trimSuffix ".yaml" .path.filename }}'
@@ -60,6 +63,9 @@ spec:
           # values files without any verification: an unsigned commit that set a tenant's
           # lifecycle to purge was applied (2026-12-07, assertion A9; repo-server v3.6.4,
           # runManifestGen checks out referenced sources without sourceintegrity.VerifyGit).
+          # A file .argocd-source.yaml in the repository would change the include pattern and
+          # make this source render objects: the Git server refuses every file of main that is
+          # not tenants/<id>.yaml (bootstrap/git-server/tenants-pre-receive).
           path: .
           directory:
             include: verify-only.none
