@@ -82,9 +82,12 @@ function product() {
       edit();
       return r.commit(title);
     },
+    // `covers` as the script prints it: each tag with the commit it is on; text with an @ is kept
+    covering: (covers) =>
+      covers.split(', ').map((t) => (/@/.test(t) ? t : `${t}@${git('rev-parse', `refs/tags/${t}^{commit}`)}`)).join(', '),
     record(file, covers) {
       mkdirSync(join(dir, 'release-records'), { recursive: true });
-      r.write(join('release-records', file), `# Record\n\nCovers: ${covers}\n`);
+      r.write(join('release-records', file), `# Record\n\nCovers: ${r.covering(covers)}\n`);
       return r.commit(`chore: record ${file}`);
     },
   };
@@ -108,6 +111,7 @@ function parse(out) {
   const start = lines.indexOf(HEADER);
   const rows = [];
   for (let i = start + 2; start >= 0 && lines[i]?.startsWith('|'); i += 1) rows.push(cells(lines[i]));
+  const covers = out.match(/^Covers: (.*)$/m)?.[1];
   const tags = lines.filter((l) => l.startsWith('| `v')).map(cells);
   return {
     out,
@@ -115,8 +119,10 @@ function parse(out) {
     // the four facts of a row, without the commit id
     rows: rows.map(([part, , title, shipped, names]) => [part, title, shipped, names]),
     ids: rows.map((r) => r[1].replaceAll('`', '')),
-    tags: Object.fromEntries(tags.map(([tag, where]) => [tag.replaceAll('`', ''), where])),
-    covers: out.match(/^Covers: (.*)$/m)?.[1],
+    tags: Object.fromEntries(tags.map(([tag, , where]) => [tag.replaceAll('`', ''), where])),
+    // the tags alone; `signed` has the commits too
+    covers: covers?.replace(/@[0-9a-f]{40}\b/g, ''),
+    signed: covers,
   };
 }
 
@@ -465,6 +471,55 @@ test('a fix taken out of 1.5 and still active in 1.6: the rows, and the question
   assert.deepEqual(print(r, '--cut', 'main').rows.map((row) => row[0]), ['A', 'A']);
 });
 
+// A release record in the history, for a build that is then changed under the same tag.
+function signedBuild() {
+  const r = product();
+  r.on('-b', 'release/1.5', 'v1.5.0');
+  const signed = r.change(20, 'fix: twenty');
+  r.tag('v1.5.1');
+  r.on('main');
+  return { r, signed };
+}
+
+test('the Covers line and the table of tags give the full commit of each build', () => {
+  const { r, signed } = signedBuild();
+  const list = print(r, '--cut', 'main');
+  assert.equal(list.signed, `v1.5.1@${signed}`);
+  assert.ok(list.out.includes(`| \`v1.5.1\` | \`${signed}\` | on this list |`));
+});
+
+test('a tag moved after the signature puts its build back on the list', () => {
+  const { r } = signedBuild();
+  r.record('1.6.0.md', 'v1.5.1');
+  assert.deepEqual(print(r, '--cut', 'main').rows, []);
+  r.on('release/1.5');
+  r.change(22, 'fix: never signed');
+  r.git('tag', '-f', 'v1.5.1');
+  const list = print(r, '--cut', 'main');
+  assert.deepEqual(list.tags, {
+    'v1.5.1': 'on this list: `release-records/1.6.0.md` names it at another commit, so the tag was moved or the record is wrong',
+  });
+  assert.deepEqual(list.rows.map((row) => row[1]), ['fix: twenty', 'fix: never signed']);
+});
+
+test('a record that names a build without its commit does not take it off the list', () => {
+  const { r, signed } = signedBuild();
+  mkdirSync(join(r.dir, 'release-records'));
+  for (const text of ['v1.5.1', 'v1.5.1@', `v1.5.1@${signed.slice(0, 10)}`]) {
+    r.write('release-records/1.6.0.md', `Covers: ${text}\n`);
+    r.commit(`chore: record ${text}`);
+    assert.deepEqual(print(r, '--cut', 'main').tags, {
+      'v1.5.1': 'on this list: `release-records/1.6.0.md` names it without its full commit',
+    });
+  }
+});
+
+test('a build that a record names and that has no tag here is reported', () => {
+  const { r, signed } = signedBuild();
+  r.record('1.6.0.md', `v1.5.1, v1.5.9@${signed}`);
+  assert.match(print(r, '--cut', 'main').out, /named by a record and without a tag in this clone: `v1\.5\.9` \(`release-records\/1\.6\.0\.md`\)/);
+});
+
 test('a short list has no Covers line, because only the record of a release counts', () => {
   const r = product();
   r.change(20, 'fix: twenty');
@@ -510,6 +565,33 @@ test('tags that start with v and are not a version are named, not skipped in sil
   const r = product();
   r.tag('v1.5.1-hotfix');
   assert.match(print(r, '--cut', 'main').out, /not read as builds: `v1\.5\.1-hotfix`/);
+});
+
+test('the records are read from a branch, never from a tag with its name', () => {
+  const { r } = signedBuild();
+  r.on('-b', 'forged');
+  r.record('1.6.0.md', 'v1.5.1');
+  r.on('main');
+  r.git('tag', 'main', 'forged');
+  noList(r.dir, ['--cut', 'v1.5.0'], /ambiguous/);
+  r.on('forged');
+  r.git('branch', '-q', '-D', 'main');
+  noList(r.dir, ['--cut', 'v1.5.0'], /"main" is not a branch/);
+});
+
+test('an ambiguous name to cut gives no list, also when git is told not to warn', () => {
+  const { r } = signedBuild();
+  r.git('config', 'core.warnAmbiguousRefs', 'false');
+  r.git('tag', 'release/1.5', 'v1.4.0');
+  noList(r.dir, ['--cut', 'release/1.5'], /ambiguous/);
+});
+
+test('a remote branch can hold the records', () => {
+  const { r } = signedBuild();
+  r.record('1.6.0.md', 'v1.5.1');
+  const dir = join(root, 'clone');
+  r.git('clone', '-q', `file://${r.dir}`, dir);
+  assert.match(print({ dir }, '--cut', 'main', '--main', 'origin/main').tags['v1.5.1'], /^named by/);
 });
 
 test('a shallow clone gives no list', () => {
@@ -572,6 +654,21 @@ test('an indented Same-fix-as line and one that names no commit are printed as w
   ]);
 });
 
+test('a message cannot hide text from the reader or change the page', () => {
+  const r = product();
+  r.change(20, 'fix: a\x1b[2K\rb <!-- c & `d` [e](f) \u202eg\u200b', 'Same-fix-as: \x1b[8mx<!--');
+  r.change(22, 'fix: after');
+  r.tag('v1.5.1');
+  const p = run(r.dir, '--cut', 'main');
+  assert.doesNotMatch(p.stdout, /[^\P{C}\n]|[\u2028\u2029]/u);
+  assert.doesNotMatch(p.stdout, /(?<!\\)</);
+  const { rows } = parse(p.stdout);
+  assert.deepEqual(rows, [
+    ['A', 'fix: a\\\\u{1b}\\[2K\\\\u{d}b \\<!-- c \\& \\`d\\` \\[e\\](f) \\\\u{202e}g\\\\u{200b}', 'v1.5.1', 'Same-fix-as \\\\u{1b}\\[8mx\\<!--'],
+    ['A', 'fix: after', 'v1.5.1', ''],
+  ]);
+});
+
 test('control characters in a commit message do not hide a row', () => {
   const r = product();
   r.change(20, 'fix: twenty', 'pasted \x1e and \x1f here');
@@ -617,7 +714,7 @@ test('the record template has the columns of the print and a Covers line the scr
   r.commit('chore: record not filled in');
   assert.deepEqual(print(r, '--cut', 'main').tags, { 'v1.5.1': 'on this list' });
   assert.match(TEMPLATE, /^Covers: .*$/m);
-  r.write('release-records/1.6.0.md', TEMPLATE.replace(/^Covers: .*$/m, 'Covers: v1.5.1'));
+  r.write('release-records/1.6.0.md', TEMPLATE.replace(/^Covers: .*$/m, `Covers: ${r.covering('v1.5.1')}`));
   r.commit('chore: record filled in');
   assert.deepEqual(print(r, '--cut', 'main').tags, { 'v1.5.1': 'named by `release-records/1.6.0.md`' });
 });

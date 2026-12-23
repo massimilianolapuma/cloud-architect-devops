@@ -8,16 +8,18 @@ import { parseArgs } from 'node:util';
 const USAGE = `usage: fix-list.mjs --cut <commit> [--main <ref>]        the list of a release
        fix-list.mjs --cut <commit> --patch-of <M.N>      the short list of a patch build
        fix-list.mjs --slot <vM.N.0> [--main <ref>]       the slot list of a prepared release
---main is the ref that holds the merged records (default: main)`;
+--main is the branch that holds the merged records (default: main)`;
 const BY_HAND = 'TO BE FILLED BY HAND';
 const COLUMNS = ['Part', 'Commit', 'Title', 'Shipped in', 'Names', 'Looked at', 'Outcome'];
 
 class NoList extends Error {}
 
 function git(...args) {
-  const p = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 2 ** 30 });
+  const p = spawnSync('git', ['-c', 'core.warnAmbiguousRefs=true', ...args], { encoding: 'utf8', maxBuffer: 2 ** 30 });
   if (p.error) throw new NoList(`git ${args[0]}: ${p.error.message}`);
   if (p.status !== 0) throw new NoList(`git ${args[0]}: ${p.stderr.trim()}`);
+  // Git only warns when a name is both a tag and a branch, and then reads the tag.
+  if (/is ambiguous/.test(p.stderr)) throw new NoList(`git ${args[0]}: ${p.stderr.trim()}`);
   return p.stdout;
 }
 const lines = (text) => text.split('\n').filter(Boolean);
@@ -28,6 +30,14 @@ function commitOf(ref) {
   } catch (e) {
     throw new NoList(`"${ref}" is not a commit of this clone (${e.message})`);
   }
+}
+
+// The records are trusted, so they are read from a branch and never from a tag with its name.
+function branchCommit(ref) {
+  const commit = commitOf(ref);
+  const name = git('rev-parse', '--symbolic-full-name', '--end-of-options', ref).trim().split('\n').at(-1);
+  if (!/^refs\/(heads|remotes)\//.test(name)) throw new NoList(`"${ref}" is not a branch of this clone`);
+  return commit;
 }
 
 // --- versions ---------------------------------------------------------------------------------
@@ -60,27 +70,49 @@ function commits(from, to) {
 const tagRef = (tag) => `refs/tags/${tag}`;
 const isRevert = (c) => /^revert/i.test(c.title) || /This reverts commit/i.test(c.message);
 
-// The release records merged into `main`: patch tag -> the record that names it. Records of patch
-// builds and of slots do not count, so a build stays on the list until a release list names it.
+// The release records merged into `main`: patch tag -> the records that name it, each with the commit
+// that was signed. Records of patch builds and of slots do not count, so a build stays on the list
+// until a release list names it.
 function namedByRecords(main) {
   const named = new Map();
   const files = lines(git('ls-tree', '--full-tree', '--name-only', main, 'release-records/'));
   for (const file of files.filter((f) => /\/\d+\.\d+\.0\.md$/.test(f))) {
     const covers = /^Covers:(.*)$/m.exec(git('cat-file', 'blob', `${main}:${file}`))?.[1] ?? '';
-    for (const tag of covers.split(',')) named.set(tag.trim(), file);
+    for (const entry of covers.split(',').map((e) => e.trim()).filter((e) => e && e !== 'none')) {
+      const [, tag, commit] = /^([^@]*)@?(.*)$/.exec(entry);
+      named.set(tag, [...(named.get(tag) ?? []), { file, commit }]);
+    }
   }
   return named;
 }
 
+// A tag can be moved, so a record takes a build off the list only for the commit that was signed.
+function placeOf(commit, records = []) {
+  const signed = records.find((r) => r.commit === commit);
+  if (signed) return { open: false, where: `named by ${code(signed.file)}` };
+  if (!records.length) return { open: true, where: 'on this list' };
+  const { file, commit: other } = records.at(-1);
+  return {
+    open: true,
+    where: `on this list: ${code(file)} names it ${/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(other)
+      ? 'at another commit, so the tag was moved or the record is wrong'
+      : 'without its full commit'}`,
+  };
+}
+
 // --- the table --------------------------------------------------------------------------------
 
-const cell = (text) => text.replace(/[\\|]/g, '\\$&');
-const code = (text) => `\`${text}\``;
+// Titles, messages and tag names are written by anybody. Characters that a terminal or a page does not
+// show, or obeys, are printed as \u{..}; then what Markdown and HTML would read as markup is escaped.
+const visible = (text) =>
+  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+const cell = (text) => visible(text).replace(/[\\|<&`[\]]/g, '\\$&');
+const code = (text) => `\`${visible(text).replaceAll('`', '\\u{60}')}\``;
 const shortId = (id) => code(id.slice(0, 10));
 
 function names(c) { // as written in the message; whether the text is right is for the person
-  const found = [...c.message.matchAll(/^[ \t]*Same-fix-as:[ \t]*(.*?)[ \t]*$/gim)].map((m) =>
-    /^[0-9a-f]+$/i.test(m[1]) ? `Same-fix-as ${shortId(m[1])}` : `Same-fix-as ${m[1]}`);
+  const found = [...c.message.matchAll(/^[ \t]*Same-fix-as:[ \t]*(.*?)[ \t\r]*$/gim)].map((m) =>
+    /^[0-9a-f]+$/i.test(m[1]) ? `Same-fix-as ${shortId(m[1])}` : `Same-fix-as ${cell(m[1])}`);
   const undone = [...c.message.matchAll(/This reverts commit ([0-9a-f]+)/gi)].map((m) => `reverts ${shortId(m[1])}`);
   return [...found, ...undone].join(', ');
 }
@@ -91,7 +123,7 @@ class List {
 
   add(part, what, where, found) {
     this.ranges.push(`- ${part}. ${what}: ${found.length ? 'rows below' : 'none'}`);
-    for (const c of found) this.rows.push([part, shortId(c.id), cell(c.title), where, cell(names(c)), '', '']);
+    for (const c of found) this.rows.push([part, shortId(c.id), cell(c.title), where, names(c), '', '']);
   }
 
   // A patch build against the one before it: what it adds, and what it leaves behind.
@@ -129,11 +161,14 @@ const heading = (title, commit) => [
 
 // The list of a release (`last` given) or of a slot: every patch build that no release record names.
 function longList(head, mainRef, addMain) {
-  const main = commitOf(mainRef);
+  const main = branchCommit(mainRef);
   const named = namedByRecords(main);
   const tags = versionTags();
   const patches = tags.filter(isPatch);
-  const open = patches.filter((t) => !named.has(t));
+  const commitAt = new Map(patches.map((t) => [t, commitOf(tagRef(t))]));
+  const place = new Map(patches.map((t) => [t, placeOf(commitAt.get(t), named.get(t))]));
+  const open = patches.filter((t) => place.get(t).open);
+  const untagged = [...named].filter(([t]) => !commitAt.has(t));
   const unread = lines(git('tag', '--list', 'v*')).filter((t) => !VERSION.test(t));
 
   const list = new List();
@@ -143,13 +178,16 @@ function longList(head, mainRef, addMain) {
   return [
     ...head,
     `- Records read from: ${code(mainRef)} at ${code(main)}`, '',
-    `Covers: ${open.join(', ') || 'none'}`, '',
+    `Covers: ${open.map((t) => `${t}@${commitAt.get(t)}`).join(', ') || 'none'}`, '',
     '## Patch tags', '',
     ...(patches.length
-      ? ['| Tag | Where |', '| --- | --- |', ...patches.map((t) => `| ${code(t)} | ${named.has(t) ? `named by ${code(named.get(t))}` : 'on this list'} |`)]
+      ? ['| Tag | Commit | Where |', '| --- | --- | --- |', ...patches.map((t) => `| ${code(t)} | ${code(commitAt.get(t))} | ${place.get(t).where} |`)]
       : ['Patch tags in this clone: none']),
     '',
     'Only the tags of this clone are read: fetch them first, and compare them with the forge.',
+    ...(untagged.length
+      ? [`Builds named by a record and without a tag in this clone: ${untagged.map(([t, rs]) => `${code(t)} (${code(rs[0].file)})`).join(', ')}`]
+      : []),
     ...(unread.length ? [`Tags that start with v and are not read as builds: ${unread.map(code).join(', ')}`] : []),
     '', String(list),
   ].join('\n');

@@ -47,6 +47,21 @@ verdict printed; records looked for in the current folder; the reader's signatur
 neutralised; unread tags not named. In a first round the signature fault passed unnoticed; the test
 now signs its commits.
 
+## Run of 2026-12-23, after a security review of the commit
+
+`task fix-list:test`, 09:02:06 to 09:02:38 CET, exit 0: 42 tests, 42 passed, 0 skipped.
+
+The review found three ways to alter what the signer sees. Eight tests were added, all seen failing on
+the script of 2026-12-22, and the script was changed:
+
+| Finding | Now |
+|---|---|
+| A record named a build by its tag only, so a tag moved after the signature hid new commits | `Covers:` holds the tag and its full commit. A moved tag, or a record without the commit, leaves the build on the list with the reason |
+| `--main` could resolve to a tag called `main`, and so to other records | The records are read from a branch only. A name that is both a tag and a branch gives no list, for `--cut` too |
+| A title could hold terminal control characters, invisible text or an HTML comment | They are printed as `\u{..}` or escaped |
+
+The faults of 2026-12-22 were not put into the changed script again.
+
 ## Not exercised live
 
 - A person who works through a list, and parts D and E: they are not in Git.

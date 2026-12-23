@@ -512,7 +512,7 @@ It takes two people, because the forges, as set below, do not let [the last pers
 
 #### Limits
 
-The control is as good as the attention of the person and the tickets of part E. A signature proves that somebody looked, not that they were right. The script takes a `Covers` line as true, so a record that names a build without its rows hides it: that is why the signer compares the two. A fix that is removed from `main` later by an ordinary change, not by a revert, has no row, and only its test guards it. How many rows a list has is not known.
+The control is as good as the attention of the person and the tickets of part E. A signature proves that somebody looked, not that they were right. The script checks only that a `Covers` line names the commit the tag is on, so a record that names a build without its rows hides it: that is why the signer compares the two. A fix that is removed from `main` later by an ordinary change, not by a revert, has no row, and only its test guards it. How many rows a list has is not known.
 
 ### Feature flags
 
@@ -625,14 +625,14 @@ Nobody types a range: the patch tags and the merged records in `release-records/
 
 ```markdown
 [...]
-Covers: v1.5.1
+Covers: v1.5.1@6f6e6c2e6078fe622016aa0ce9b41fa7b0e41ba8
 [...]
 ## Rows from Git (parts A, B, C)
 
 | Part | Commit | Title | Shipped in | Names | Looked at | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
-| A | `e69f13b1d2` | fix: rounding in invoices | v1.5.1 | Same-fix-as `de40a7ac62` |  |  |
-| B | `a002ce16d9` | Revert "feat: search" | main | reverts `cba2f938b5` |  |  |
+| A | `6f6e6c2e60` | fix: rounding in invoices | v1.5.1 | Same-fix-as `7c82898f0d` |  |  |
+| B | `10fbc35631` | Revert "feat: search" | main | reverts `b472fe001e` |  |  |
 
 ## D. Rows still open: TO BE FILLED BY HAND
 
@@ -644,6 +644,7 @@ From the ticket system, with the releases that have the bug.
 ```
 
 - **It gives facts and no verdict.** "Looked at" and "Outcome" are empty. The commit under "Names" is copied from the message and not checked.
+- **A signature covers a commit, not a tag name.** `Covers` holds the full commit of each build. If the tag is moved later, the build comes back on the next list with the reason. Forbid the update and the deletion of `v*` tags on the forge as well.
 - **It is as complete as the clone.** A tag that was never fetched is not on it, nor is a revert that does not call itself one.
 - **An error means "no list printed", not "release refused".** A shallow clone, for example, gives the reason and no list. The list can then be written by hand. No pipeline step may depend on the exit code.
 
@@ -744,8 +745,9 @@ Product statements were read from documentation on 2026-12-22 by the three resea
 
 - **Exercised live locally** (macOS 27.3 arm64, Node v26.15.1, git 2.54.0; no container, cluster or account):
   - `task fix-list:test`, 2026-12-22, recorded in `reference/delivery/fix-list/RESULTS.md`: **exit 0, 34 tests, 34 passed, 0 skipped**. On real histories in throwaway repositories the print holds every commit of the patch builds that no release record names, what a build left behind from the one before it, the merge commits, and the reverts on `main` recognisable by title or text; the outcome cells are empty. The record also lists 14 faults put into a copy of the script one at a time: at least one test failed for each. The task was run again while this chapter was written, at 18:25 the same day: 34 of 34 passed.
-  - The print shown under [Print the raw list](#print-the-raw-list), 2026-12-22: `node reference/delivery/fix-list/fix-list.mjs --cut HEAD` in a throwaway repository, exit 0. The excerpt leaves out the header, the list of tags and the ranges, at the marks `[...]`.
-  - The commands under [Copy a fix to a release, by hand](#copy-a-fix-to-a-release-by-hand), 2026-12-22, in the same repository, with a throwaway SSH key and with `git merge --squash` in place of a forge: the trailer was in the commit, `git verify-tag` reported a good signature, and the short list of 1.5.1 showed the copy with the commit it names. The lines that fetch, pull and push were not run.
+  - `task fix-list:test`, 2026-12-23, after a security review of the script changed the `Covers` line, the reading of the records and the escaping of titles: **exit 0, 42 tests, 42 passed, 0 skipped** (same file).
+  - The print shown under [Print the raw list](#print-the-raw-list), 2026-12-23: `node reference/delivery/fix-list/fix-list.mjs --cut HEAD` in a throwaway repository, exit 0. The excerpt leaves out the header, the list of tags and the ranges, at the marks `[...]`.
+  - The commands under [Copy a fix to a release, by hand](#copy-a-fix-to-a-release-by-hand), 2026-12-22, in a throwaway repository, with a throwaway SSH key and with `git merge --squash` in place of a forge: the trailer was in the commit, `git verify-tag` reported a good signature, and the short list of 1.5.1 showed the copy with the commit it names. The lines that fetch, pull and push were not run.
   - The design trials behind [The fix list](#the-fix-list), first run on 2026-12-22 and run again at 18:37 the same day, with the same output except the date. The scripts are working files that are not in the repository, so a reader cannot repeat them. `node trials.mjs <empty directory>`, exit 0: `Part 2, rule v3: 35 of 35 as expected`; in part 1 `git cherry` called three faithful copies missing and one reverted fix present. `node open-defects.mjs <empty directory>`, exit 0: the same rule gave the wrong answer in 3 cases of 3.
   - A merge commit that drops a fix, 2026-12-22, in a throwaway repository: `git log -p -1` printed no change for it, and `git show --remerge-diff` printed the lost line.
   - The totals and every sensitivity figure of the four matrices, recomputed on 2026-12-22 from the cells with a short Node script: all as printed in this chapter.

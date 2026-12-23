@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-22
-source_sha256: efb037686da1f28f32f2c26a7f0d3ae68a4e070415232662d7d76d315c44ad2b
+source_sha256: 17b54c1baeb7cac468a4d86b6529d667ec4a65ee9183033c6620dd7a4f846b48
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -513,7 +513,7 @@ Servono due persone, perché i forge, configurati come sotto, non permettono di 
 
 #### Limiti
 
-Il controllo vale quanto l'attenzione della persona e i ticket della parte E. Una firma prova che qualcuno ha guardato, non che avesse ragione. Lo script prende per vera una riga `Covers`, quindi un record che nomina una build senza le sue righe la nasconde: per questo il firmatario confronta le due. Una correzione rimossa in seguito da `main` con una modifica ordinaria, non con un revert, non ha alcuna riga, e solo il suo test la protegge. Non si sa quante righe abbia una lista.
+Il controllo vale quanto l'attenzione della persona e i ticket della parte E. Una firma prova che qualcuno ha guardato, non che avesse ragione. Lo script controlla solo che una riga `Covers` nomini il commit su cui si trova il tag, quindi un record che nomina una build senza le sue righe la nasconde: per questo il firmatario confronta le due. Una correzione rimossa in seguito da `main` con una modifica ordinaria, non con un revert, non ha alcuna riga, e solo il suo test la protegge. Non si sa quante righe abbia una lista.
 
 ### Feature flag
 
@@ -626,14 +626,14 @@ Nessuno digita un intervallo: lo danno i tag di patch e i record di cui si è fa
 
 ```markdown
 [...]
-Covers: v1.5.1
+Covers: v1.5.1@6f6e6c2e6078fe622016aa0ce9b41fa7b0e41ba8
 [...]
 ## Rows from Git (parts A, B, C)
 
 | Part | Commit | Title | Shipped in | Names | Looked at | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
-| A | `e69f13b1d2` | fix: rounding in invoices | v1.5.1 | Same-fix-as `de40a7ac62` |  |  |
-| B | `a002ce16d9` | Revert "feat: search" | main | reverts `cba2f938b5` |  |  |
+| A | `6f6e6c2e60` | fix: rounding in invoices | v1.5.1 | Same-fix-as `7c82898f0d` |  |  |
+| B | `10fbc35631` | Revert "feat: search" | main | reverts `b472fe001e` |  |  |
 
 ## D. Rows still open: TO BE FILLED BY HAND
 
@@ -645,6 +645,7 @@ From the ticket system, with the releases that have the bug.
 ```
 
 - **Dà fatti e nessun verdetto.** "Looked at" e "Outcome" sono vuoti. Il commit sotto "Names" è copiato dal messaggio e non controllato.
+- **Una firma copre un commit, non il nome di un tag.** `Covers` contiene il commit completo di ogni build. Se il tag viene spostato dopo, la build torna nella lista successiva con il motivo. Vietare anche sul forge la modifica e la cancellazione dei tag `v*`.
 - **È completa quanto il clone.** Un tag di cui non si è mai fatto il fetch non vi compare, né un revert che non si dichiara tale.
 - **Un errore significa "nessuna lista stampata", non "release rifiutata".** Un clone shallow, per esempio, dà il motivo e nessuna lista. La lista può allora essere scritta a mano. Nessun passo di pipeline può dipendere dal codice di uscita.
 
@@ -745,8 +746,9 @@ Le affermazioni sui prodotti sono state lette dalla documentazione il 2026-12-22
 
 - **Provato dal vivo in locale** (macOS 27.3 arm64, Node v26.15.1, git 2.54.0; nessun container, cluster o account):
   - `task fix-list:test`, 2026-12-22, registrato in `reference/delivery/fix-list/RESULTS.md`: **exit 0, 34 test, 34 superati, 0 saltati**. Su storie reali in repository usa e getta la stampa contiene ogni commit delle patch build che nessun record di release nomina, ciò che una build ha lasciato indietro rispetto alla precedente, i merge commit e i revert su `main` riconoscibili dal titolo o dal testo; le celle degli esiti sono vuote. Il record elenca anche 14 difetti inseriti uno alla volta in una copia dello script: per ciascuno almeno un test è fallito. Il task è stato eseguito di nuovo mentre si scriveva questo capitolo, alle 18:25 dello stesso giorno: 34 su 34 superati.
-  - La stampa mostrata sotto [Stampare la lista grezza](#stampare-la-lista-grezza), 2026-12-22: `node reference/delivery/fix-list/fix-list.mjs --cut HEAD` in un repository usa e getta, exit 0. L'estratto omette l'intestazione, l'elenco dei tag e gli intervalli, ai segni `[...]`.
-  - I comandi sotto [Copiare a mano una correzione in una release](#copiare-a-mano-una-correzione-in-una-release), 2026-12-22, nello stesso repository, con una chiave SSH usa e getta e con `git merge --squash` al posto di un forge: il trailer era nel commit, `git verify-tag` ha segnalato una firma valida, e la lista breve della 1.5.1 mostrava la copia con il commit che nomina. Le righe che fanno fetch, pull e push non sono state eseguite.
+  - `task fix-list:test`, 2026-12-23, dopo che una revisione di sicurezza dello script ha cambiato la riga `Covers`, la lettura dei record e l'escape dei titoli: **exit 0, 42 test, 42 superati, 0 saltati** (stesso file).
+  - La stampa mostrata sotto [Stampare la lista grezza](#stampare-la-lista-grezza), 2026-12-23: `node reference/delivery/fix-list/fix-list.mjs --cut HEAD` in un repository usa e getta, exit 0. L'estratto omette l'intestazione, l'elenco dei tag e gli intervalli, ai segni `[...]`.
+  - I comandi sotto [Copiare a mano una correzione in una release](#copiare-a-mano-una-correzione-in-una-release), 2026-12-22, in un repository usa e getta, con una chiave SSH usa e getta e con `git merge --squash` al posto di un forge: il trailer era nel commit, `git verify-tag` ha segnalato una firma valida, e la lista breve della 1.5.1 mostrava la copia con il commit che nomina. Le righe che fanno fetch, pull e push non sono state eseguite.
   - Le prove del design alla base di [La lista delle correzioni](#la-lista-delle-correzioni), eseguite la prima volta il 2026-12-22 e di nuovo alle 18:37 dello stesso giorno, con lo stesso output tranne la data. Gli script sono file di lavoro che non sono nel repository, quindi un lettore non può ripeterle. `node trials.mjs <empty directory>`, exit 0: `Part 2, rule v3: 35 of 35 as expected`; nella parte 1 `git cherry` ha dato per mancanti tre copie fedeli e per presente una correzione di cui era stato fatto il revert. `node open-defects.mjs <empty directory>`, exit 0: la stessa regola ha dato la risposta sbagliata in 3 casi su 3.
   - Un merge commit che elimina una correzione, 2026-12-22, in un repository usa e getta: `git log -p -1` non ha stampato alcuna modifica per esso, e `git show --remerge-diff` ha stampato la riga persa.
   - I totali e ogni cifra di sensibilità delle quattro matrici, ricalcolati il 2026-12-22 a partire dalle celle con un breve script Node: tutti come stampati in questo capitolo.

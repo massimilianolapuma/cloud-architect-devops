@@ -36,11 +36,14 @@ up to date:
 
 - No range is typed. Tags `vM.N.P` give the builds, and the last release is the newest `vM.N.0`
   in the history of the commit. A patch build is left out only if the `Covers:` line of a merged
-  `release-records/M.N.0.md` names it.
-- Records are read from the local `main`. In a clone without a local `main`, or with another name,
-  add `--main <ref>`, for example `--main origin/main`.
+  `release-records/M.N.0.md` names it **with the full commit its tag is on**: if
+  the tag moves after the signature, the build is on the list again and the print says why.
+- Records are read from the local `main`, which must be a branch: a tag called `main` gives no list. In a clone without a local `main`, or with another name,
+  add `--main <branch>`, for example `--main origin/main`.
 - `Names` shows the commit that a `Same-fix-as` line or a revert names, as written in the message.
   The script does not check it.
+- Titles and messages are written by anybody. Characters that a terminal or a page does not show
+  are printed as `\u{..}`, and Markdown and HTML markup is escaped.
 - Parts D (rows still open) and E (production incidents) are not in Git: they are filled by hand.
 - On an error it prints `no list printed` and the reason. That is a missing aid, not a refused
   release: write the list by hand. Do not make a pipeline depend on the exit code.

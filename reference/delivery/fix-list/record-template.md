@@ -12,7 +12,8 @@ signature: the signer writes the outcomes in a review comment, the person who cu
 - Person who cuts:
 - Signer (a release approver; neither the person who cuts nor the author of a fix or revert below):
 
-<!-- Every patch build this record covers, as printed: vM.N.P, separated by commas, nothing else.
+<!-- Every patch build this record covers, as printed: vM.N.P@<full commit id>, separated by
+commas, nothing else. Without the full id, or if the tag moves later, the build stays on the next lists.
 Only the record of a release (M.N.0) takes a build off the next lists; a patch build needs no line. -->
 
 Covers: <the builds, as printed>
