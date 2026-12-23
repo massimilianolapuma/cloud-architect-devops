@@ -65,6 +65,53 @@ public sealed class TenantRingTests : IDisposable
         Assert.Empty(_factory.Fake.Outbox);
     }
 
+    [Theory]
+    [InlineData(null, null, "customer", "standard")]
+    [InlineData("customer", "early", "customer", "early")]
+    [InlineData("internal", null, "internal", "internal")]
+    [InlineData("internal", "internal", "internal", "internal")]
+    public async Task Post_KeepsTheClass_InTheRowTheFileAndTheEvent(string? tenantClass, string? ring, string expectedClass, string expectedRing)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants",
+            new Dictionary<string, string?> { ["id"] = "acme", ["displayName"] = "Acme", ["env"] = "prod", ["tier"] = "standard", ["class"] = tenantClass, ["ring"] = ring });
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var json = await ContractTests.Json(response);
+        Assert.Equal((expectedClass, expectedRing), (json.GetProperty("class").GetString(), json.GetProperty("ring").GetString()));
+        var spec = OutboxProcessor.SpecOf((await _factory.Fake.GetAsync("acme", CancellationToken.None))!);
+        Assert.Equal((expectedClass, expectedRing), (spec.Class, spec.Ring));
+        Assert.Equal($$"""{"class":"{{expectedClass}}","ring":"{{expectedRing}}"}""", Assert.Single(_factory.Fake.Events).Detail!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("internal", "standard", "standard", "later")]
+    [InlineData("internal", "standard", "early", "later")]
+    [InlineData("internal", "premium", null, "internal units")]
+    [InlineData("synthetic", "standard", null, "class must be")]
+    public async Task Post_WithAClassThatDoesNotFit_Returns400(string tenantClass, string tier, string? ring, string reason)
+    {
+        var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants",
+            new Dictionary<string, string?> { ["id"] = "acme", ["displayName"] = "Acme", ["env"] = "prod", ["tier"] = tier, ["class"] = tenantClass, ["ring"] = ring });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains(reason, (await ContractTests.Json(response)).GetProperty("detail").GetString());
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Theory]
+    [InlineData("ring", "early")]
+    [InlineData("ring", "standard")]
+    [InlineData("tier", "premium")]
+    public async Task AnInternalTenant_ChangesNeitherRingNorTier(string field, string value)
+    {
+        _factory.Fake.Seed(new Tenant("hq", "HQ", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow) { Class = TenantClasses.Internal, Ring = Rings.Internal });
+
+        var response = await _factory.ClientAs("operator").PutAsJsonAsync($"/tenants/hq/{field}", new Dictionary<string, string> { [field] = value });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
     private void Seed(string state = TenantStates.Ready, string tier = Tiers.Standard, string ring = Rings.Standard) =>
         _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, tier, "pool-a", state, 1, DateTimeOffset.UtcNow) { Ring = ring });
 
@@ -154,10 +201,15 @@ public sealed class TenantRingTests : IDisposable
     [Theory]
     [InlineData("standard", "acme", Tiers.Standard, Rings.Standard, null)]
     [InlineData("premium", "globex", Tiers.Premium, Rings.Premium, null)]
+    [InlineData("internal", "ops-hq", Tiers.Standard, Rings.Internal, null)]
     [InlineData("premium-move", "acme", Tiers.Premium, Rings.Premium, MovePhases.Copy)]
     public void TheExampleTenantFiles_AreWhatTheServiceWrites(string file, string id, string tier, string ring, string? phase)
     {
-        var tenant = new Tenant(id, id, TenantEnvironments.Prod, tier, "in-cluster", phase is null ? TenantStates.Ready : TenantStates.Migrating, 1, DateTimeOffset.UtcNow, phase) { Ring = ring };
+        var tenant = new Tenant(id, id, TenantEnvironments.Prod, tier, "in-cluster", phase is null ? TenantStates.Ready : TenantStates.Migrating, 1, DateTimeOffset.UtcNow, phase)
+        {
+            Ring = ring,
+            Class = file == "internal" ? TenantClasses.Internal : TenantClasses.Customer,
+        };
 
         Assert.Equal(File.ReadAllText(Path.Combine(Examples(), $"{file}.yaml")), GitCliWriter.Render(OutboxProcessor.SpecOf(tenant)));
     }

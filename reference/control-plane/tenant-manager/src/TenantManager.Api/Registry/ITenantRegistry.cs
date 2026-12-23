@@ -3,7 +3,11 @@ using TenantManager.Api.Domain;
 
 namespace TenantManager.Api.Registry;
 
-public sealed record NewTenant(string Id, string DisplayName, string Env, string Tier, string Cluster, string Ring);
+public sealed record NewTenant(string Id, string DisplayName, string Env, string Tier, string Cluster, string Class, string Ring)
+{
+    /// <summary>What the onboarding event says of the choices that later requests cannot, or may, change.</summary>
+    public JsonObject EventDetail => new() { ["class"] = Class, ["ring"] = Ring };
+}
 
 /// <summary>Who asked, and the request id written with the event.</summary>
 public sealed record Audit(string Subject, string RequestId);

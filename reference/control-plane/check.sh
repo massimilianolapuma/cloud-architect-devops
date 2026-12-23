@@ -72,12 +72,12 @@ running_b="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "R
   | .spec.containers[] | .resources.requests.memory // "0"] | map(
     if test("Gi$") then (.[:-2] | tonumber * 1073741824) elif test("Mi$") then (.[:-2] | tonumber * 1048576)
     elif test("Ki$") then (.[:-2] | tonumber * 1024) else tonumber end) | add | floor')"
-# Peak of the run: the bootstrap as running now, three standard tenants, globex, acme during
+# Peak of the run: the bootstrap as running now, four standard tenants (one of the internal class), globex, acme during
 # its move (the move render includes the freeze Job and the new cluster), and this script's
 # own pods (three probes of 64 MiB, the writer of 64 MiB, two web pods and a client of 32 MiB), and the
 # product of umbrella (a Pod of 16 MiB and its migration).
 check_b=$(( (3 * 64 + 64 + 3 * 32 + 2 * 16) * 1048576 ))
-planned=$(( running_b + 3 * std_b + prem_b + move_b + check_b ))
+planned=$(( running_b + 4 * std_b + prem_b + move_b + check_b ))
 mb() { echo "$(( $1 / 1048576 )) MiB"; }
 note "node container memory limit: $(mb "$node_limit")"
 note "requests of the running pods: $(mb "$running_b"); per tenant (charts:check tool): standard $(mb "$std_b"), premium $(mb "$prem_b"), premium during the move $(mb "$move_b")"
@@ -262,7 +262,11 @@ expect_eq "$(head_sha)" "$head_before" "head after the refusals"
 fresh_clone
 expect_eq "$(grep -E '^(env|cluster):' "${WORK}/tenants/tenants/acme.yaml" | paste -sd ' ' -)" 'env: "prod" cluster: "in-cluster"' "acme's file"
 expect_eq "$(kc -n argocd get application tenant-acme -o jsonpath='{.spec.destination.name}')" "in-cluster" "destination of tenant-acme"
-pass "A12: 400 without a known environment and for a cluster of the caller's choice; 409 with a reason for a change of either; file and destination name the cluster"
+api POST /tenants "$T_OPERATOR" '{"id":"ops-hq","displayName":"Internal unit","env":"prod","tier":"premium","class":"internal"}'; expect_eq "$CODE" 400 "POST /tenants, internal and premium"
+api POST /tenants "$T_OPERATOR" '{"id":"ops-hq","displayName":"Internal unit","env":"prod","tier":"standard","class":"internal"}'; expect_eq "$CODE" 202 "POST /tenants, an internal unit"
+THQ="$(date +%s)"
+expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.class) \(.ring)"')" "internal internal" "class and ring of ops-hq"
+pass "A12: an internal unit gets the ring internal, and no premium tier; 400 without a known environment and for a cluster of the caller's choice; 409 with a reason for a change of either; file and destination name the cluster"
 
 # ================================================================== A11
 step "A11 acme's credential arrives through OpenBao and External Secrets; a cross-tenant ExternalSecret is refused"
@@ -323,6 +327,7 @@ done
 release_setup
 BUILD="$(next_build)"
 BUILD_CHART="$(publish_build "$BUILD")"
+wait_state ops-hq ready $(( THQ + FAILED_AFTER )) "A13, the internal tenant of A12"
 acme_before="$(kc -n argocd get application tenant-acme -o jsonpath='{.status.operationState.finishedAt}')"
 promote_test "$BUILD"
 T13=$SECONDS

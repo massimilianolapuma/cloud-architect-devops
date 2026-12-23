@@ -58,13 +58,17 @@ public static class TenantRules
             // Only the move from standard to premium is built (design D10, CP-D9).
             return Decision.Conflict("the move from premium to standard is not built");
         }
+        if (TenantClasses.Refusal(tenant.Class, tier) is { } refusal)
+        {
+            return Decision.Conflict(refusal);
+        }
         if (tenant.Cluster != targetCluster)
         {
             return Decision.Conflict($"tier {tier} is placed on cluster {targetCluster} and the tenant is on {tenant.Cluster}: "
                 + "a move between clusters is not designed");
         }
         return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier,
-            NewMovePhase: MovePhases.Copy, NewRing: Rings.AfterTierChange(TenantClasses.Customer, tier, tenant.Ring));
+            NewMovePhase: MovePhases.Copy, NewRing: Rings.AfterTierChange(tenant.Class, tier, tenant.Ring));
     }
 
     /// <summary>
@@ -85,7 +89,7 @@ public static class TenantRules
         {
             return Decision.Conflict($"tenant is already in ring {ring}");
         }
-        return Rings.Refusal(TenantClasses.Customer, tenant.Tier, ring) is { } reason
+        return Rings.Refusal(tenant.Class, tenant.Tier, ring) is { } reason
             ? Decision.Conflict(reason)
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.ChangeRing, OutboxKind: OutboxKinds.ChangeRing, NewRing: ring,
                 Detail: new JsonObject { ["from"] = tenant.Ring, ["to"] = ring });

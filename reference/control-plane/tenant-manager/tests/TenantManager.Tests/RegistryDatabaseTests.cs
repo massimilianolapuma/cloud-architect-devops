@@ -95,8 +95,8 @@ public sealed class RegistryDatabaseTests : IDisposable
         {
             await connection.OpenAsync();
             await using var seed = new NpgsqlCommand(
-                "INSERT INTO tenants (id, display_name, env, tier, cluster, ring, state, generation, updated_at) " +
-                "VALUES (@id, 'Old tenant', 'test', 'standard', 'pool-a', 'standard', 'deleted', 1, now())", connection);
+                "INSERT INTO tenants (id, display_name, env, tier, cluster, class, ring, state, generation, updated_at) " +
+                "VALUES (@id, 'Old tenant', 'test', 'standard', 'pool-a', 'customer', 'standard', 'deleted', 1, now())", connection);
             seed.Parameters.AddWithValue("id", id);
             await seed.ExecuteNonQueryAsync();
         }
@@ -175,6 +175,16 @@ public sealed class RegistryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, resume.StatusCode);
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'suspend'", id));
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'resume'", id));
+    }
+
+    [Fact]
+    public async Task Class_OnPostgres_IsInTheRowAndInTheEvent()
+    {
+        var id = NewId("cls");
+        await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", new Dictionary<string, string> { ["id"] = id, ["displayName"] = "HQ", ["env"] = "prod", ["tier"] = "standard", ["class"] = "internal" });
+
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM tenants WHERE id = @id AND class = 'internal' AND ring = 'internal'", id));
+        Assert.Equal(1, await Scalar("SELECT count(*) FROM tenant_events WHERE tenant_id = @id AND kind = 'onboard' AND detail->>'class' = 'internal'", id));
     }
 
     [Fact]

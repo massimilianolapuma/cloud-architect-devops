@@ -19,6 +19,9 @@ public sealed record Tenant(
     DateTimeOffset UpdatedAt,
     string? MovePhase = null)
 {
+    /// <summary>Customer or internal unit; set at creation, no request changes it.</summary>
+    public string Class { get; init; } = TenantClasses.Customer;
+
     /// <summary>The release ring (ADR 0009), read by the release writer in the tenant file.</summary>
     public string Ring { get; init; } = Rings.Default(TenantClasses.Customer, Tier);
 
@@ -89,11 +92,21 @@ public static class Tiers
     public static bool IsKnown(string? tier) => tier is Standard or Premium;
 }
 
-/// <summary>The API does not take a class yet: every tenant is a customer.</summary>
+/// <summary>Whose tenant it is: a customer's, or an internal unit's, first to receive a release (ADR 0009).</summary>
 public static class TenantClasses
 {
     public const string Customer = "customer";
     public const string Internal = "internal";
+
+    /// <summary>
+    /// Why there is no tenant of this class and tier; null when there is. ADR 0009 knows one internal
+    /// stamp, the shared cluster of the internal units, and gives a dedicated cluster to customers of
+    /// the premium tier only, each in a window after everybody else: internal and premium exclude each other.
+    /// </summary>
+    public static string? Refusal(string? tenantClass, string tier) =>
+        tenantClass is not (Customer or Internal) ? "class must be customer or internal"
+        : tenantClass == Internal && tier == Tiers.Premium ? "the internal units share a cluster and are first to receive a release: tier premium is for customers"
+        : null;
 }
 
 /// <summary>

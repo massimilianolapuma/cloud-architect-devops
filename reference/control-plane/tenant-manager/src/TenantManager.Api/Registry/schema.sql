@@ -25,8 +25,13 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase I
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS env text CHECK (env IN ('dev', 'test', 'preprod', 'prod'));
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cluster text CHECK (cluster ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
 
+-- Customer or internal unit. Until the class was stored the API took none and every file said customer.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS class text CHECK (class IN ('customer', 'internal'));
+UPDATE tenants SET class = 'customer' WHERE class IS NULL;
+ALTER TABLE tenants ALTER COLUMN class SET NOT NULL;
+
 -- The release ring (ADR 0009). A row without one gets the default of its tier: it follows from what the
--- row already holds, and every tenant is a customer (the API takes no class).
+-- row already holds, and a row from before is a customer's.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS ring text CHECK (ring IN ('internal', 'early', 'standard', 'premium'));
 UPDATE tenants SET ring = CASE tier WHEN 'premium' THEN 'premium' ELSE 'standard' END WHERE ring IS NULL;
 ALTER TABLE tenants ALTER COLUMN ring SET NOT NULL;

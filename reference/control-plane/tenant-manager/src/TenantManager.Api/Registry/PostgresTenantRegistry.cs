@@ -14,7 +14,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 {
     private const string ServiceSubject = "tenant-manager";
     private const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason, ring";
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class";
 
     public async Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct)
     {
@@ -29,13 +29,14 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
                    tier         = EXCLUDED.tier,
                    cluster      = EXCLUDED.cluster,
                    ring         = EXCLUDED.ring,
+                   class        = EXCLUDED.class,
                    state        = 'provisioning',
                    generation   = tenants.generation + 1,
                    updated_at   = EXCLUDED.updated_at,
@@ -50,6 +51,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         upsert.Parameters.AddWithValue("tier", tenant.Tier);
         upsert.Parameters.AddWithValue("cluster", tenant.Cluster);
         upsert.Parameters.AddWithValue("ring", tenant.Ring);
+        upsert.Parameters.AddWithValue("class", tenant.Class);
         upsert.Parameters.AddWithValue("now", clock.GetUtcNow());
 
         var row = await ReadSingle(upsert, ct);
@@ -59,7 +61,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             return RegistryResult.Conflict("tenant id exists");
         }
 
-        await Record(connection, tx, row, EventKinds.Onboard, audit, OutboxKinds.Onboard, ct);
+        await Record(connection, tx, row, EventKinds.Onboard, audit, OutboxKinds.Onboard, ct, tenant.EventDetail);
         await tx.CommitAsync(ct);
         return RegistryResult.Accepted(row);
     }
@@ -355,5 +357,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         HeldSince = r.IsDBNull(11) ? null : r.GetFieldValue<DateTimeOffset>(11),
         HeldReason = r.IsDBNull(12) ? null : r.GetString(12),
         Ring = r.GetString(13),
+        Class = r.GetString(14),
     };
 }

@@ -99,7 +99,7 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
 
         var rows = await new PostgresTenantRegistry(_db, TimeProvider.System).ListAsync(CancellationToken.None);
         // The ring needs no setting: it follows from the tier, which the rows have.
-        Assert.Equal([("acme", "test", "pool-a", "standard"), ("globex", "test", "premium-globex", "premium")], rows.Select(r => (r.Id, r.Env, r.Cluster, r.Ring)).ToArray());
+        Assert.Equal([("acme", "test", "pool-a", "standard", "customer"), ("globex", "test", "premium-globex", "premium", "customer")], rows.Select(r => (r.Id, r.Env, r.Cluster, r.Ring, r.Class)).ToArray());
         var refused = await Assert.ThrowsAsync<PostgresException>(() => Run("UPDATE tenants SET env = NULL"));
         Assert.Equal(PostgresErrorCodes.NotNullViolation, refused.SqlState);
     }

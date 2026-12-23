@@ -55,9 +55,7 @@ public sealed class OutboxProcessor(
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        // The API does not take a class yet: every tenant is a customer until
-        // internal units are onboarded through it.
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, TenantClasses.Customer, tenant.Cluster, tenant.Ring, lifecycle, move);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, move);
     }
 }
 

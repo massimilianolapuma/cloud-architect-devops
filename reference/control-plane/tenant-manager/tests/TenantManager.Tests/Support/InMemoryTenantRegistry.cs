@@ -41,9 +41,9 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
                 generation = existing.Generation + 1;
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
-                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Ring = tenant.Ring };
+                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring };
             _tenants[tenant.Id] = row;
-            Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard);
+            Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard, null, tenant.EventDetail);
             return Task.FromResult(RegistryResult.Accepted(row));
         }
     }

@@ -12,7 +12,7 @@ namespace TenantManager.Api.Endpoints;
 // A field that these requests do not have is refused, so that a caller who names a cluster learns
 // that it is not theirs to choose.
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Env, string? Tier, string? Ring = null);
+public sealed record PostTenantRequest(string? Id, string? DisplayName, string? Env, string? Tier, string? Class = null, string? Ring = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutTierRequest(string? Tier);
@@ -28,10 +28,10 @@ public sealed record HeldView(DateTimeOffset Since, string Reason);
 /// <c>applied</c>; null for a tenant that is not suspended. <paramref name="PurgeAfter"/>: when the
 /// purge of an approved offboarding may start, if the suspension is applied by then.
 /// </summary>
-public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Cluster, string Ring, string State, int Generation,
+public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Class, string Cluster, string Ring, string State, int Generation,
     string? Suspension, DateTimeOffset? PurgeAfter, HeldView? Held, ProductView? Product)
 {
-    public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Cluster, t.Ring, t.State, t.Generation,
+    public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
@@ -91,8 +91,9 @@ public static partial class TenantEndpoints
             {
                 return BadRequest("tier must be standard or premium");
             }
-            var ring = body.Ring ?? Rings.Default(TenantClasses.Customer, body.Tier!);
-            if (Rings.Refusal(TenantClasses.Customer, body.Tier!, ring) is { } refusal)
+            var tenantClass = body.Class ?? TenantClasses.Customer;
+            var ring = body.Ring ?? Rings.Default(tenantClass, body.Tier!);
+            if ((TenantClasses.Refusal(tenantClass, body.Tier!) ?? Rings.Refusal(tenantClass, body.Tier!, ring)) is { } refusal)
             {
                 return BadRequest(refusal);
             }
@@ -103,7 +104,7 @@ public static partial class TenantEndpoints
             }
 
             var result = await registry.OnboardAsync(
-                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), ring), AuditOf(http), ct);
+                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), tenantClass, ring), AuditOf(http), ct);
             return ToHttp(result);
         }).RequireAuthorization(AuthSetup.Operate);
 
