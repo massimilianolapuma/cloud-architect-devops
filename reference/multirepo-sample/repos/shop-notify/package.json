@@ -1,0 +1,7 @@
+{
+  "name": "@shop/notify",
+  "private": true,
+  "dependencies": {
+    "@example/contracts": "3.1.0"
+  }
+}

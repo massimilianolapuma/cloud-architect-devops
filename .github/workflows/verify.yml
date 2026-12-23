@@ -90,6 +90,9 @@ jobs:
           chmod +x yq && mv yq "$bin/yq"
           echo "$bin" >> "$GITHUB_PATH"
 
+      - name: 'Gate: multi-repo sample (M1 to M5)'
+        run: task multirepo:check:ci
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

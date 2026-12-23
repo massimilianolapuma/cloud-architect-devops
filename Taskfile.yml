@@ -17,6 +17,7 @@ tasks:
       - task: doctor
       - task: test:tools
       - task: fix-list:test
+      - task: multirepo:check:ci
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -43,6 +44,16 @@ tasks:
     desc: Run the tests of the raw fix list printed for a person at a release cut (throwaway Git repositories; no machine, no cluster); tests the script, never a release
     cmds:
       - node --test "reference/delivery/fix-list/*.test.mjs"
+
+  multirepo:check:
+    desc: Check the multi-repo skeleton offline (manifest of versions, no reference across repositories, owners, affected-component gate, environments, subtree split, submodule clone); no machine, no cluster
+    cmds:
+      - bash reference/multirepo-sample/check.sh
+
+  multirepo:check:ci:
+    desc: The same without M6 and M7 (git subtree was not checked on the CI runner); part of verify
+    cmds:
+      - bash reference/multirepo-sample/check.sh --ci
 
   charts:check:
     desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, sum of memory requests

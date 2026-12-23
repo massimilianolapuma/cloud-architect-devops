@@ -1,0 +1,8 @@
+{
+  "product": "shop",
+  "components": [
+    { "name": "orders", "path": "components/orders" },
+    { "name": "storefront", "path": "components/storefront" },
+    { "name": "notify", "repository": "shop-notify" }
+  ]
+}

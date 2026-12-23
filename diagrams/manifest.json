@@ -22,5 +22,8 @@
   "01-multi-tenant/tenant-version-timeline.drawio": "1560dfb7ccefcc956c6f96593bdc136dc903d04c94e884c1739ac83caf194714",
   "02-delivery/change-evidence-chain.drawio": "60c75f9f8841f126ba712dd6394e6d04b84ebf242e5f2be3323dae66860c8dc1",
   "02-delivery/hotfix-paths.drawio": "3c306f440054ea038db1512349092be9efb619f5d46c8b4bae642f0f5f6ee2c4",
+  "02-delivery/repository-layout.drawio": "20c48243b239816737821fb13cc7fc9d3b6c8d776c2164039678f81351d581c6",
+  "02-delivery/repository-models.drawio": "2950edec7da4f80c62a7bf4b1adaec0bbbcab73693e27c300d987e151e43030f",
+  "02-delivery/required-check-gate.drawio": "a18cb254e2ffb3e7c5a6bf79cee0520177b7956ec1fa9e208b1aa2786d2fb156",
   "02-delivery/trunk-to-production.drawio": "c20090ca6526e1a1add4a4bf2b3fecd2cb3c1610082dbb48d92d50cd9e53fed5"
 }
