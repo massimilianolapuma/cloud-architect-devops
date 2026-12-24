@@ -31,17 +31,21 @@ export function parse(tree) {
       } else if (kind === 'calls') {
         for (const c of yaml(text) ?? []) { if (/^[a-z]+$/.test(c?.method) && typeof c.path === 'string' && typeof c.service === 'string') s.calls.push(c); else bad.push(`${path}: an entry needs service, method and path`); }
       } else {
-        const api = yaml(text); s.api = api; s.apiText = text;
-        const parts = nodes(api);
+        const api = yaml(text); const { parts, twice } = nodes(api); s.api = api;
+        // oasdiff gets what was read here, written again as JSON: another reader could see something else in the text.
+        if (twice) bad.push(`${path}: an alias of YAML, which is not read`); else s.apiText = JSON.stringify(api);
         if (parts.some((x) => Object.hasOwn(x, 'callbacks'))) bad.push(`${path}: has callbacks, which oasdiff does not compare`);
-        if (parts.some((x) => typeof x.$ref === 'string' && !x.$ref.startsWith('#/'))) bad.push(`${path}: a $ref leads out of the file, where a change is not seen`);
+        if (parts.some((x) => Object.hasOwn(x, '$ref') && !(typeof x.$ref === 'string' && x.$ref.startsWith('#/')))) bad.push(`${path}: a $ref leads out of the file, where a change is not seen`);
       }
     } catch (e) { bad.push(`${path}: ${e.message.split('\n')[0]}`); }
   }
   return { services, bad };
 }
-/** Every object in a document, each once: aliases of YAML can name one object any number of times. */
-function nodes(root) { const all = new Set([root]); for (const x of all) if (x !== null && typeof x === 'object') for (const v of Object.values(x)) all.add(v); return [...all].filter((x) => x !== null && typeof x === 'object'); }
+/** Every object in a document, each once, and whether an alias of YAML names one twice: aliases can multiply without end. */
+function nodes(root) {
+  const all = new Set(); let twice = false; const see = (x) => { if (x === null || typeof x !== 'object') return; if (all.has(x)) twice = true; all.add(x); };
+  see(root); for (const x of all) Object.values(x).forEach(see); return { parts: [...all], twice };
+}
 
 /** Which builds to compare with: `previous`, where a tenant can go back to, and `sent`, whose messages can still arrive. */
 export function neighbours(manifest, build) {

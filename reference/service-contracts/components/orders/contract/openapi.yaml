@@ -15,7 +15,7 @@ paths:
               required: [address, amount]
               properties:
                 address: { type: string }
-                amount: { type: integer }
+                amount: { type: integer, minimum: 1 }
       responses:
         '200':
           description: The order as it is now
@@ -44,11 +44,14 @@ paths:
         '200':
           description: The order as it is now
           content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+        '409':
+          description: A checkout of the order is open, so it cannot be cancelled or shipped now
   /v1/orders/{order}/checkout:
     parameters:
       - { name: order, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       operationId: startCheckout
+      description: Starts one checkout for an order that is placed or packed. Otherwise nothing starts and the answer is the order as it is
       responses:
         '200':
           description: The order as it is now

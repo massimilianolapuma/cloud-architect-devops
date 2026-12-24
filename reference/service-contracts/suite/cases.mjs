@@ -148,7 +148,8 @@ for (const brk of ['', 'no-wait']) add(`B2 150 rows that the broker refuses stan
   if (brk) { await o.alerted('unsent'); await sleep(5000); same([await waiting(), await ledger()], [151, 0]); return; }
   await until('the row behind them leaves', () => ledger(order)); await o.alerted('unsent');
   for (let i = 0; i < 3; i++) { await sleep(700); const next = await o.place(); await until('so does a later one, while the others are tried again', () => ledger(next.order), 3000); }
-  same([await count(A, 'orders.outbox', 'sent_at is null'), await count(A, 'orders.outbox')], [150, 154], 'every refused row is still there');
+  // The relay marks at the end of its turn, after the receivers may have the message.
+  await until('the four that left are marked, and every refused row is still there', async () => await count(A, 'orders.outbox', 'sent_at is null') === 150); same(await count(A, 'orders.outbox'), 154);
   await limit(65536); await quiet(A); same([await ledger(), await messages(A)], [154, 154], 'the broker takes them: each arrives once');
 });
 for (const brk of ['', 'no-version']) add(`B2 a refused event leaves after a later one of the same order${brk ? ': the copy GOES BACK without the check of the version' : ': the copy ends right'}`, async () => {
@@ -239,4 +240,43 @@ add('B7 past its due time after a suspension: it asks first, cancels nothing, an
   await suspend(A); await sleep(1200); await work({}); await resume(A); o = await start('orders', A, { SC_DUE_MS: '1000' }); await o.alerted('saga late');
   same([await saga(order), (await orderOf(A, order)).status], ['open', 'placed']); assert.ok(await count(A, 'orders.outbox', "data like '%tell-state%'") >= 1);
   await start('billing', A); same(await finished(order), 'done'); await quiet(A); same(await moves(order), ['reserved', 'invoice made']);
+});
+const checkout = (o, order) => o.call('POST', `/v1/orders/${order}/checkout`); const sagas = (order) => count(A, 'orders.saga', 'order_id = $1', [order]);
+const invoices = (order) => count(A, 'billing.outbox', "type = 'billing.invoice-made.v1' and subject = $1", [order]);
+// A question to billing as orders would send it, for a saga that orders does not have.
+const question = async (id, order, ask, amount = 4200) => { const { js } = await platform(A); await js.publish(`${spaceOf(A).prefix}orders.checkout-asked.v1`, envelope({ id: randomUUID(), service: 'orders', type: 'orders.checkout-asked.v1', subject: order, version: Date.now(), tenant: A, data: { saga: id, order, amount, ask } })); await quiet(A); };
+const answer = async (id) => { const { credit, invoice } = JSON.parse(await one(A, "select data from billing.outbox where type = 'billing.checkout-answered.v1' and data::jsonb->>'saga' = $1 order by seq desc limit 1", [id])); return [credit, invoice]; };
+add('B7 a checkout that is done, or two calls at once: one saga, one invoice; a repeated call gets the present state', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A); const { order } = await o.place(); await Promise.all([checkout(o, order), checkout(o, order)]); same(await finished(order), 'done'); await quiet(A);
+  same(await checkout(o, order), { order, address: 'Via Roma 1', status: 'placed', amount: 4200 }); await o.change(order, { status: 'packed' }); same((await checkout(o, order)).status, 'packed'); await quiet(A);
+  same([await sagas(order), await invoices(order)], [1, 1]); same(await moves(order), ['reserved', 'invoice made']);
+  for (const state of ['open', 'done']) await assert.rejects(sql(A, "insert into orders.saga values ($1, 'checkout', 1, 'reserve-credit', $3, now(), $2)", [randomUUID(), order, state]), /unique/, `the table refuses a second one that is ${state}`);
+});
+add('B7 a checkout starts for an order that is placed or packed, not for one that is shipped or cancelled', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A); const did = {};
+  for (const status of ['packed', 'shipped', 'cancelled']) { const { order } = await o.place(); await o.change(order, { status }); same((await checkout(o, order)).status, status); await quiet(A); did[status] = [await sagas(order), await invoices(order)]; }
+  same(did, { packed: [1, 1], shipped: [0, 0], cancelled: [0, 0] });
+});
+add('B7 while a checkout is open the order cannot be cancelled or shipped by a call; afterwards it can', async () => {
+  await fresh(); const o = await start('orders', A); const { order } = await o.place(); await checkout(o, order);
+  for (const status of ['cancelled', 'shipped']) await assert.rejects(o.change(order, { status, address: 'Via Po 9' }), /: 409/, status);
+  same((await o.change(order, { address: 'Via Po 2', status: 'packed' })).address, 'Via Po 2'); await start('billing', A); same(await finished(order), 'done'); same((await o.change(order, { status: 'shipped' })).status, 'shipped');
+});
+add('B7 billing: a second saga of one order gets no second invoice; a repeated question changes nothing', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A); const { order } = await o.place(); await checkout(o, order); same(await finished(order), 'done'); await quiet(A); const first = await one(A, 'select id from orders.saga where order_id = $1', [order]);
+  const second = randomUUID(); for (const ask of ['reserve-credit', 'make-invoice', 'tell-state']) { await question(second, order, ask); same(await answer(second), ['reserved', 'made'], 'it is told of the invoice that exists'); }
+  for (const ask of ['reserve-credit', 'make-invoice']) { await question(first, order, ask); same(await answer(first), ['reserved', 'made']); } same(await invoices(order), 1); same(await moves(order), ['reserved', 'invoice made']);
+  // Both reserve before either has an invoice: the later one gives its reservation back.
+  const [x, y, other] = [randomUUID(), randomUUID(), randomUUID()]; for (const [id, ask] of [[x, 'reserve-credit'], [y, 'reserve-credit'], [x, 'make-invoice'], [y, 'make-invoice'], [y, 'make-invoice']]) await question(id, other, ask);
+  same(await answer(y), ['reserved', 'made']); same(await invoices(other), 1); same(await sql(A, 'select saga, credit, invoice from billing.checkout where order_id = $1 order by invoice', [other]), [{ saga: x, credit: 'reserved', invoice: 'made' }, { saga: y, credit: 'released', invoice: 'none' }]);
+  await assert.rejects(sql(A, "update billing.checkout set invoice = 'made' where saga = $1", [y]), /unique/);
+});
+add('B7 an amount that is not a positive whole number is refused by the call, by the tables and by billing', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A); const taken = [];
+  for (const amount of [0, -1, -4200, 1.5, '5', 2 ** 53, null]) await o.place(amount).then(() => taken.push(amount), (e) => assert.match(e.message, /: 400/)); same(taken, []);
+  for (const amount of [0, -5]) {
+    await assert.rejects(sql(A, "insert into orders.orders values ($1, 'x', 'placed', $2, 1)", [randomUUID(), amount]), /check constraint/); await assert.rejects(sql(A, "insert into billing.checkout values ($1, $1, $2, 'reserved', 'none')", [randomUUID(), amount]), /check constraint/);
+    const id = randomUUID(); for (const ask of ['reserve-credit', 'reserve-credit', 'make-invoice', 'tell-state']) { await question(id, id, ask, amount); same(await answer(id), ['refused', 'none'], ask); } same([await count(A, 'billing.checkout'), await count(A, 'billing.set_aside')], [0, 0]);
+  }
+  same((await o.place(1)).amount, 1, 'control');
 });

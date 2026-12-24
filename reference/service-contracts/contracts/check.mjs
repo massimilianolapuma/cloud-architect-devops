@@ -37,11 +37,15 @@ let near; try { near = neighbours(JSON.parse(readFileSync(o.manifest, 'utf8')), 
 const trees = new Map([...new Set([...near.previous, ...near.sent])].map((b) => [b, tagged(b)])); const pick = (l) => l.map((b) => trees.get(b));
 const found = check({ current: { build: o.build, tree: here }, previous: pick(near.previous), sent: pick(near.sent) });
 
-if (o['without-calls']) console.log('oasdiff: NOT CHECKED (--without-calls): changes of the OpenAPI files were not compared');
-else if (!oasdiff()) found.push('oasdiff not found: the OpenAPI files were not compared');
-else for (const { build, tree } of pick(near.previous)) for (const [name, was] of parse(tree).services) if (was.apiText) {
-  const now = here.get(`components/${name}/contract/openapi.yaml`);
-  if (now === undefined) found.push(`${name}: openapi.yaml of ${build} is gone`); else for (const b of breaking(was.apiText, now)) found.push(`${name}, calls, since ${build}: ${b}`);
+const calls = !o['without-calls'];
+if (!calls) console.log('oasdiff: NOT CHECKED (--without-calls): changes of the OpenAPI files were not compared'); else if (!oasdiff()) found.push('oasdiff not found: the OpenAPI files were not compared');
+// oasdiff follows references, so it gets nothing of a build that was refused: `check` has read this one and the tags.
+if (found.length) refuse(found);
+if (calls) {
+  const mine = parse(here).services;
+  for (const { build, tree } of pick(near.previous)) for (const [name, was] of parse(tree).services) if (was.apiText) {
+    const now = mine.get(name)?.apiText; if (now === undefined) found.push(`${name}: openapi.yaml of ${build} is gone`); else for (const b of breaking(was.apiText, now)) found.push(`${name}, calls, since ${build}: ${b}`);
+  }
 }
 if (found.length) refuse(found);
 console.log(`${o.build}: compared with ${near.previous.join(', ') || 'no release before'} and with the messages of ${near.sent.join(', ') || 'nobody'}: nothing found`);

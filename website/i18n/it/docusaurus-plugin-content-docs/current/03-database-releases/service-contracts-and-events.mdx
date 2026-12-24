@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: fb3fdf423d5dcad9dd1122a494496f22522ace13741e8b6ef952e97e5b915952
+source_sha256: c0321f6f731d4c585c0b9cce68d8bf5751599fc6aeb8b35b7c773f798b2f5975
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -471,7 +471,7 @@ Il prodotto verrà scelto in un argomento successivo. Deve offrire:
 
 - `previous` viene dal [manifest dell'ADR 0014](/03-database-releases/schema-change-and-rollback.mdx#copiare). **Un tag mancante è un fallimento, non un salto.** Quindi la pipeline deve scaricare i tag.
 - Il nostro script conosce una piccola parte di JSON Schema: `type`, `properties`, `required`, `enum`, `items`. Rifiuta ogni altra keyword, perché non saprebbe confrontarla. Rifiuta anche `additionalProperties: false`, che chiuderebbe un lettore ai campi nuovi.
-- oasdiff [non controlla le callback](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md), quindi un file che ne contiene viene rifiutato.
+- oasdiff [non controlla le callback](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md), quindi un file che ne contiene viene rifiutato. Per impostazione predefinita segue anche i riferimenti ad altri file e indirizzi, e legge un file `.oasdiff` nella cartella in cui gira. Perciò il nostro script lo esegue con `--allow-external-refs=false`, in una cartella vuota, e solo su file che ha già accettato.
 - I lettori devono ignorare i campi sconosciuti. [.NET](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/missing-members) e [Pydantic](https://pydantic.dev/docs/validation/latest/concepts/models/) lo fanno per impostazione predefinita. Per le librerie di Node.js è UNVERIFIED.
 
 **Prima che una release venga tagliata**, il test dell'ADR 0014 con la release vicina scambia anche messaggi. Non è costruito.
@@ -649,8 +649,8 @@ Nessuna delle tre cose è stata fatta, e lo sforzo non è stimato. Non eliminare
 Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-24. I totali delle due matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo lo stesso giorno.
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). I servizi sono processi sul Mac, il motore e il broker sono container con TLS. Salvo diversa indicazione in una riga, i risultati sono in `reference/service-contracts/RESULTS.md`:
-  - `task service-contracts:check`, 2026-12-24: **exit 0, 24 test superati, 8 saltati**, in 1,8 s. Gli 8 sono K4 con oasdiff, che non è installato su questo Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 120,6 s, da uno stato pulito: K4 8 su 8, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **38 casi su 38**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
+  - `task service-contracts:check`, 2026-12-24: **exit 0, 27 test superati, 11 saltati**, in 4-5 s. Gli 11 sono K4 con oasdiff, che non è installato su questo Mac.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 122,8 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **43 casi su 43**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
 
     | Id | Che cosa è stato superato |
     |---|---|
@@ -666,7 +666,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | B4 | Credenziali di `acme` rifiutate sullo spazio di `globex`. Un messaggio con il contrassegno di un altro tenant: conservati solo id e source. `acme` riempie il suo spazio: `globex` invia comunque |
     | B5 | Ritorno da 1.2 a 1.1 con v2 nello stream e nella outbox: entrambe lette. Senza busta, con una forma sbagliata, un passo che fallisce cinque volte: messo da parte |
     | B6 | La lista indica esattamente le coppie mancanti dopo che un ricevente ha mancato un evento, dopo che il broker ha scartato un messaggio, dopo uno spazio svuotato e dopo che un database è stato rimesso com'era. `globex` era uguale prima e dopo |
-    | B7 | Un checkout accettato, rifiutato al primo passo, rifiutato dopo di esso: compensato una sola volta, anche quando il processo è ucciso a ogni passo |
+    | B7 | Un checkout accettato, rifiutato al primo passo, rifiutato dopo di esso: compensato una sola volta, anche quando il processo è ucciso a ogni passo. Un solo checkout e una sola fattura per ordine, anche se richiesto di nuovo; un importo non positivo viene rifiutato |
 
   - Regole violate di proposito: 17 offline, tutte rilevate. Dal vivo, 7 su 10 sono state rilevate subito. Tre no: una lista che ignora ciò che è stato messo da parte, un relay che marca senza detenere il lease, e l'assenza totale del lease. I casi sono stati estesi, e ora sono tutte rilevate.
 - **Limiti di quella prova:**

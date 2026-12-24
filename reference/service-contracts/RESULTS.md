@@ -2,16 +2,16 @@
 
 Run on 2026-12-24 on this Mac (arm64) and machine `cad`. Only what was seen; what was not run is at the end.
 
-Versions: Node 26.15.1 on the Mac, `pg` 8.23.1, `@nats-io/transport-node` and `@nats-io/jetstream` 3.5.0; PostgreSQL 17.12 (`postgres:17`), NATS 2.15.4 (image by digest), oasdiff 1.46.0 (`tufin/oasdiff`, image by digest; it ran only in a container without network on machine `cad`, inside `task ref:service-contracts`, never on the Mac). The services are processes of the Mac; the engine and the broker are containers with TLS and their data in memory.
+Versions: Node 26.15.1 on the Mac, `pg` 8.23.1, `@nats-io/transport-node` and `@nats-io/jetstream` 3.5.0; PostgreSQL 17.12 (`postgres:17`), NATS 2.15.4 (image by digest), oasdiff 1.46.0 (`tufin/oasdiff`, image by digest; it ran only in a container without network on machine `cad`, never on the Mac). The services are processes of the Mac; the engine and the broker are containers with TLS and their data in memory.
 
 ## Commands
 
 | Command | Result |
 |---|---|
-| `task service-contracts:check` | exit 0 in 1.8 s: 24 tests passed, **8 skipped**: K4 with oasdiff, which is not installed on this Mac |
-| `task ref:service-contracts` | exit 0 in 120.6 s, 14:21 to 14:23, from a clean state: K4 8 of 8, 20 checks of the connection, 38 of 38 cases (101.3 s) |
+| `task service-contracts:check` | exit 0 in 4 to 5 s: 27 tests passed, **11 skipped**: K4 with oasdiff, which is not installed on this Mac |
+| `task ref:service-contracts` | exit 0 in 122.8 s, 14:44 to 14:46, from a clean state: K4 11 of 11, 20 checks of the connection, 43 of 43 cases (105.5 s) |
 
-The first live run of the piece had 30 of 33 cases. The three failures were faults of the suite: its wait for "everything is read" could end too early, and two cases waited for a service that they had not started.
+The first live run of the piece had 30 of 33 cases. The three failures were faults of the suite: its wait for "everything is read" could end too early, and two cases waited for a service that they had not started. The full run before the last one, at 14:35, had 42 of 43: the case with 150 refused rows counted the unsent rows before the relay had marked those of its turn. Its wait was corrected; the case then passed in the full run and three times alone.
 
 ## What was seen
 
@@ -20,8 +20,8 @@ The first live run of the piece had 30 of 33 cases. The three failures were faul
 - *K1.* Refused: a field that billing reads removed, renamed or retyped in v1. Also when no reader requires it, and the same for a new required field, a required one made optional and a removed value. A new optional field passes.
 - *K2.* Refused: v2, or a new value, that the release before does not accept. It passes one release later.
 - *K3.* Refused: the v1 reader removed in 1.3 although 1.2 sends v2 (1.1 sent v1); a missing tag; a manifest that does not reach back far enough; a closed reader; an unknown keyword; a type neither accepted nor ignored, by this release or the one before; two files that feed one copy and require different fields. A withdrawn release counts among the six.
-- *K4.* oasdiff with `--fail-on WARN` refused an operation removed, a field of a response removed or retyped, a new required field in a request, and **a new value in a response of a plain enumeration**. It let pass a new optional field in a request and a new field in a response. Our script refused a call that the release before lacks, a call whose method is not one, a file with callbacks, and a `$ref` that leads out of the file, where a change would not be seen.
-- *The command.* A contract file or folder that is a symbolic link is refused. A YAML file whose aliases multiply is read at once.
+- *K4.* oasdiff with `--fail-on WARN` refused an operation removed, a field of a response removed or retyped, a new required field in a request, a minimum for a field that had none, and **a new value in a response of a plain enumeration**. It let pass a new optional field in a request, a new field in a response and a new refusal among the answers of a call. With `--allow-external-refs=false` it did not follow a reference to the file beside it; without the option it did. Our script refused a call that the release before lacks, a call whose method is not one, a file with callbacks, and a `$ref` that leads out of the file, where a change would not be seen.
+- *The command.* oasdiff got no file of a build that our script had refused, neither the one under check nor a tag, and ran outside the repository. An alias of YAML in `openapi.yaml` is refused. A contract file or folder that is a symbolic link is refused. A YAML file whose aliases multiply is read at once.
 - *K5.* What each release sends fits its own contract, and the release before and the six after read it. A stored message sent on from its text keeps an unknown field; sent on from the typed object it loses it.
 
 **The connection.** 16 checks of the two drivers against small servers of the proof, 4 against the real ones. The password was given on loopback without a CA file, and to the right CA. It was not given to an unknown CA, another CA, a certificate for another name, or a server without TLS where TLS was due.
@@ -47,6 +47,9 @@ The first live run of the piece had 30 of 33 cases. The three failures were faul
 | B6 | Two receivers, one has the message; a message older than the broker's retention; an emptied space: the list names exactly the missing pairs, sent again, one effect | "In no inbox": the list is empty although one receiver lacks the event |
 | B6 | acme's database put back: see below | A counter as version: a later change never reaches the copy, and nothing says so |
 | B7 | Accepted, refused at the first step, refused after it: compensated once, also when killed at each step. Past its due time after a suspension: it asks billing first, and ends done with one reservation | - |
+| B7 | Two calls at once, and calls after the end: one saga, one invoice, the present state as answer. Started for a placed and a packed order, not for a shipped or cancelled one. While it is open, a call to cancel or ship gets 409 | - |
+| B7 | billing, asked by a second saga of an order that has an invoice, and by two sagas that had both reserved: one invoice, the second reservation given back. A repeated question changes nothing | - |
+| B7 | An amount of 0, below 0, with decimals, as text or too large: 400, no order. The same in a question to billing (0 and -5): `refused`, no row. The tables refuse 0 and -5 | - |
 
 **B6, acme's database put back.** The list named only the message that had been set aside after the moment, for both receivers. The second source, the damaged database, named two orders and two changes that the restored one does not know, and the two calls that made the orders. The Job sent one event again and refused one order, whose message was still in the broker: it was not applied. The two changes that nobody refused **did arrive**: billing's copy showed the lost address until the order changed again, and that change was accepted. Nine tables of globex and its count of messages were the same before and after. globex's login could connect neither to acme's restored database nor to the two copies beside it.
 
@@ -68,6 +71,9 @@ Each check failed first, on the code as it was.
 | A restored database is a copy, and a copy lets every login connect | globex's login got into acme's restored database (only the connection was tried, not its tables) | The right is taken away from everybody first |
 | Names with one sign between id and product | Tenant `acme` of a product `web-shop` and tenant `acme-web` of `shop` had the same database, login and credentials; tenant `cad` of a product `list` had the platform's login | Two signs; an id with two hyphens in a row, or over 30 characters, is refused |
 | `list.mjs --damaged` took any database | Another tenant's identifiers would be listed as acme's | Only a database beside the tenant's own |
+| A checkout that was done could start again | A second saga and a second invoice for one order; also for a shipped and a cancelled one. An order could be cancelled while its checkout was open | One for an order, held by the state, by billing and by two unique indexes |
+| Amounts of 0 and below were taken | Orders of 0, -1 and -4200 cents were made | Refused by the call, by billing and by the tables |
+| oasdiff got files that the check had refused | It follows references to files and addresses by default, and reads a `.oasdiff` file where it runs (both from its help) | It gets nothing after a refusal, no reference leads out, and it runs in an empty folder |
 | The check of the contracts | It let pass a call with the method `constructor` or `parameters`, a `$ref` to another file or site, and a symbolic link; aliases doubled its work with each level | Refused; read once |
 
 Two changes made on purpose in the new relay were noticed: refused rows not placed after the others (the good row did not leave), and a wait that does not grow.
@@ -86,6 +92,9 @@ Two changes made on purpose in the new relay were noticed: refused rows not plac
 
 ## Limits of this proof
 
+- An order whose checkout is done can still be cancelled or shipped by a call; the invoice is not undone. If billing never answers, an order with an open checkout cannot be cancelled by a call. The other changes of status are not checked: a cancelled order can be set to `packed`.
+- The event schemas do not state that an amount is positive: our script knows no `minimum`, and a reader that began to ask for it would set aside older messages. The sender's table holds the rule; the ledger and the copy of billing do not check it.
+- `minimum: 1` is in the one `openapi.yaml` of all releases, so no release of the sample is compared with one without it.
 - Order: a later event of an entity can leave before a refused one. Seen right for a copy with a version; a receiver that adds up must not depend on the order.
 - The count of five tries is in the relay's memory, so a restart begins it again; `tries` and the wait are in the table. The wait was 0.1 to 1 second instead of 1 to 60.
 - A refused row leaves only when the rows refused less often leave room in the batch.

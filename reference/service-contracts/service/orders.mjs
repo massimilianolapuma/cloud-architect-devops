@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { add } from './outbox.mjs';
 import { alert, broken, point } from './proof.mjs';
-import { orderEvent } from './shapes.mjs';
+import { orderEvent, positive } from './shapes.mjs';
 import { tx } from './store.mjs';
 
 const NOW = '(extract(epoch from clock_timestamp()) * 1000)::bigint';
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const BUSY = Symbol('a checkout is open');
 const view = (r) => ({ order: r.id, address: r.address, status: r.status, amount: Number(r.amount) });
 
 export function orders({ db, build, due = 60000 }) {
@@ -34,12 +35,21 @@ export function orders({ db, build, due = 60000 }) {
   // The saga. Its state moves only through the outbox and the inbox: a step is a question to billing, which answers with all it holds.
   const ask = async (c, s, what) => add(c, 'orders', { type: 'orders.checkout-asked.v1', subject: s.order_id, version: Date.now(), data: { saga: s.id, order: s.order_id, amount: Number(s.amount), ask: what } });
   const LOAD = 'select s.*, o.amount from orders.saga s join orders.orders o on o.id = s.order_id';
+  // The order's row is locked first, by a checkout and by a change of status, so they decide one after the other.
+  const locked = async (c, id) => (await c.query('select * from orders.orders where id = $1 for update', [id])).rows[0];
+  const has = async (c, id, states) => (await c.query('select 1 from orders.saga where order_id = $1 and state = any($2)', [id, states])).rowCount > 0;
+  // One checkout for an order, unless it was cancelled. A packed order has not left, so a refusal can still cancel it; a
+  // shipped one cannot come back. A call that starts nothing answers with the present state.
   const startCheckout = (id) => change(async (c) => {
-    const { rows: [row] } = await c.query('select * from orders.orders where id = $1 for update', [id]); if (!row) return { row, events: [] };
-    if ((await c.query("select 1 from orders.saga where order_id = $1 and state = 'open'", [id])).rowCount) return { row, events: [] };
+    const row = await locked(c, id); if (!row || !['placed', 'packed'].includes(row.status) || await has(c, id, ['open', 'done'])) return { row, events: [] };
     const saga = { id: randomUUID(), order_id: id, amount: row.amount };
     await c.query(`insert into orders.saga values ($1, 'checkout', 1, 'reserve-credit', 'open', now() + $2 * interval '1 millisecond', $3)`, [saga.id, due, id]);
     await ask(c, saga, 'reserve-credit'); return { row, events: [] };
+  });
+  // While a checkout is open its answer decides whether the order is cancelled; a call that would decide too is refused.
+  const patch = (id, body) => change(async (c) => {
+    if (await locked(c, id) && ['cancelled', 'shipped'].includes(body.status) && await has(c, id, ['open'])) return { row: BUSY, events: [] };
+    return update(c, id, body);
   });
   async function answered(c, { data: { saga, credit, invoice } }) {
     const { rows: [s] } = await c.query(`${LOAD} where s.id = $1 and s.state = 'open' for update of s`, [saga]); if (!s) return;
@@ -60,11 +70,11 @@ export function orders({ db, build, due = 60000 }) {
   // Who may call is not checked here: that is the token of ADR 0007.
   async function call(method, path, headers, body) {
     const text = (v) => typeof v === 'string' && v.length > 0; const m = new RegExp(`^/v1/orders(?:/(${UUID})(/checkout)?)?$`).exec(path); if (!m) return [404];
-    const answer = (row) => (row ? [200, view(row)] : [404]); const [, id, checkout] = m;
-    if (method === 'POST' && !id) return new RegExp(`^${UUID}$`).test(headers['request-id'] ?? '') && text(body.address) && Number.isSafeInteger(body.amount) ? answer(await place(headers['request-id'], body)) : [400];
+    const answer = (row) => (row === BUSY ? [409] : row ? [200, view(row)] : [404]); const [, id, checkout] = m;
+    if (method === 'POST' && !id) return new RegExp(`^${UUID}$`).test(headers['request-id'] ?? '') && text(body.address) && positive(body.amount) ? answer(await place(headers['request-id'], body)) : [400];
     if (method === 'GET' && id && !checkout) return answer((await db.query('select * from orders.orders where id = $1', [id])).rows[0]);
     if (method === 'POST' && checkout) return answer(await startCheckout(id));
-    if (method === 'PATCH' && id && !checkout) return (body.address === undefined || text(body.address)) && (body.status === undefined || ['packed', 'shipped', 'cancelled'].includes(body.status)) && (body.address ?? body.status) ? answer(await change((c) => update(c, id, body))) : [400];
+    if (method === 'PATCH' && id && !checkout) return (body.address === undefined || text(body.address)) && (body.status === undefined || ['packed', 'shipped', 'cancelled'].includes(body.status)) && (body.address ?? body.status) ? answer(await patch(id, body)) : [400];
     return [405];
   }
   return {

@@ -29,7 +29,7 @@ The runnable piece of the chapter "Contracts and events between services" (ADR 0
 node contracts/check.mjs --repo . --manifest <manifest of the builds> --build 1.8.1
 ```
 
-It compares the working tree with the release tags `v<build>`: the builds of the release named in `previous`, and those of the last six releases. A missing tag, a manifest that does not reach back far enough and a missing oasdiff are failures. `--without-calls` goes without oasdiff and says so. Exit 0: nothing found; 1: refused; 2: wrong use.
+It compares the working tree with the release tags `v<build>`: the builds of the release named in `previous`, and those of the last six releases. A missing tag, a manifest that does not reach back far enough and a missing oasdiff are failures. `--without-calls` goes without oasdiff and says so. oasdiff gets nothing of a build that our script has refused, runs outside the repository, so that no `.oasdiff` file of a pull request counts, and follows no reference out of a file. `OASDIFF` names another command, by its whole path. Exit 0: nothing found; 1: refused; 2: wrong use.
 
 ## The releases of the sample
 
@@ -47,6 +47,19 @@ Encrypted, with the server's certificate and host name verified, to PostgreSQL a
 ## The relay and a row that the broker refuses
 
 A refused row waits longer after each try, 1, 2, 4 … seconds up to a minute (`SC_RETRY_MS`), and comes after every row that was refused less often. So refused rows, however many, do not keep good ones from leaving. After five tries, each with another row sent since the one before, it is marked `refused`, with an alert; it stays in the outbox until a person sends it again or settles it. A later event of the same entity can therefore leave first: the receiver ends right because an event carries the whole state and a version. A receiver that adds up must not depend on the order.
+
+## The checkout
+
+An order has one checkout, unless that one was cancelled, and one invoice.
+
+- *It starts* for an order that is `placed` or `packed`. A packed order has not left, so a refusal can still cancel it; a shipped one cannot come back. Otherwise the call starts nothing and answers with the order as it is, so a caller has to read the status: 200 alone does not say that a checkout began.
+- *While it is open*, a call that would cancel or ship the order gets 409, because the answer of the checkout decides that.
+- *billing* gives an order one invoice, whichever saga asks. A second saga of the same order is told of the invoice that exists, and gives back a reservation of its own.
+- *An amount* is a positive whole number of cents: the call answers 400, billing answers `refused`, and the tables refuse it too.
+
+The unique indexes and the checks are in `service/schema.sql`.
+
+`minimum: 1` for the amount is a breaking change for oasdiff, and rightly: a caller of the release before may send 0. The sample has one `openapi.yaml` for all its releases, so the line counts from 1.0 on and no release of it is compared with one without. In a service that is already released, find out first that nobody sends such values, or take a new path.
 
 ## Names
 

@@ -2,13 +2,15 @@
 -- service; the platform's two logins, cad_list and cad_job, see identifiers and never a message's content.
 create schema orders; create schema billing;
 
-create table orders.orders (id uuid primary key, address text not null, status text not null, amount bigint not null, version bigint not null);
+create table orders.orders (id uuid primary key, address text not null, status text not null, amount bigint not null check (amount > 0), version bigint not null);
 create table orders.saga (
   id uuid primary key, kind text not null, version integer not null, step text not null, state text not null, due timestamptz not null,
   order_id uuid not null references orders.orders);
+create unique index on orders.saga (order_id) where state in ('open', 'done'); -- one checkout for an order, unless it was cancelled
 create table billing.order_copy (order_id uuid primary key, address text, status text, amount bigint, version bigint not null);
 create table billing.ledger (seq bigint generated always as identity primary key, order_id uuid not null, amount bigint, event uuid not null);
-create table billing.checkout (saga uuid primary key, order_id uuid not null, amount bigint not null, credit text not null, invoice text not null);
+create table billing.checkout (saga uuid primary key, order_id uuid not null, amount bigint not null check (amount > 0), credit text not null, invoice text not null);
+create unique index on billing.checkout (order_id) where invoice = 'made'; -- one invoice for an order
 create table billing.moves (seq bigint generated always as identity primary key, saga uuid not null, what text not null);
 
 do $body$

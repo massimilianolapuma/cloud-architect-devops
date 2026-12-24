@@ -2,7 +2,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,7 +122,7 @@ test('K4 refused without oasdiff: a method that is not one, a part from elsewher
   assert.deepEqual(call('patch', '/v1/orders/{order}'), [], 'control'); refused(call('constructor', '/v1/orders/{order}'), /CONSTRUCTOR/); refused(call('parameters', '/v1/orders/{order}'), /PARAMETERS/); refused(call('name', 'constructor'), /NAME/);
   const api = (extra) => findings('1.3.0', { '1.3.0': new Map(tree('1.3.0')).set(API, `${tree('1.3.0').get(API)}${extra}`) });
   assert.deepEqual(api("    Local: { $ref: '#/components/schemas/Order' }\n"), [], 'control: inside the file');
-  for (const ref of ['https://example.com/order.json', './order.yaml#/Order', '/etc/hosts']) refused(api(`    Else: { $ref: '${ref}' }\n`), /\$ref/);
+  for (const ref of ['https://example.com/order.json', './order.yaml#/Order', '/etc/hosts', '#Order']) refused(api(`    Else: { $ref: '${ref}' }\n`), /\$ref/);
   const bomb = `x-a0: &a0 { x: 1 }\n${Array.from({ length: 40 }, (_, i) => `x-a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`).join('')}`;
   const r = spawnSync('node', ['--input-type=module', '-e', `import { parse } from ${JSON.stringify(new URL('checker.mjs', import.meta.url).href)}; parse(new Map([[${JSON.stringify(API)}, process.env.BOMB]]))`], { env: { ...process.env, BOMB: bomb }, timeout: 5000 });
   assert.equal(r.status, 0, 'read in five seconds');
@@ -151,8 +151,29 @@ test('K3 the command refuses a contract behind a symbolic link, which it would n
   lay('1.3.0'); renameSync(join(dir, 'components/billing'), join(dir, 'elsewhere')); symlinkSync(join(dir, 'elsewhere'), join(dir, 'components/billing'));
   const folder = run(); assert.equal(folder.code, 1, folder.out); assert.match(folder.out, /billing.*symbolic link/); rmSync(join(dir, 'elsewhere'), { recursive: true }); git('tag', '-d', 'v1.0.0'); lay('1.3.0');
 });
+// A command in the place of oasdiff, which only keeps what it is given.
+const spy = () => {
+  const log = mkdtempSync(join(dir, 'spy-')); const file = join(log, 'oasdiff'); writeFileSync(file, `#!/bin/sh\n[ "$1" = --version ] && { echo spy; exit 0; }\ncat "$2" "$3" >> "${log}/given"; echo "in $(pwd -P), config $OASDIFF_CONFIG." > "${log}/where"\n`, { mode: 0o700 });
+  const run = (oasdiff = file) => { const r = spawnSync('node', [CLI, '--repo', dir, '--manifest', join(dir, 'releases.json'), '--build', '1.3.0'], { cwd: dir, encoding: 'utf8', env: { ...process.env, OASDIFF: oasdiff, OASDIFF_CONFIG: 'mine.yaml' } }); return { code: r.status, out: r.stdout + r.stderr, where: existsSync(join(log, 'where')) ? readFileSync(join(log, 'where'), 'utf8') : null, given: existsSync(join(log, 'given')) ? readFileSync(join(log, 'given'), 'utf8') : null }; };
+  return run;
+};
+const OUT = "    Else: { $ref: 'https://example.com/order.json' }\n"; const append = (text) => writeFileSync(join(dir, API), `${tree('1.3.0').get(API)}${text}`);
+test('K4 oasdiff gets no file of a build that the check has refused, neither this one nor a tag', () => {
+  git('tag', '-f', 'v1.0.0', 'v1.1.0'); lay('1.3.0'); const good = spy()(); assert.equal(good.code, 0, good.out); assert.match(good.given, /placeOrder/, 'control: it gets the files');
+  append(OUT); const mine = spy()(); assert.equal(mine.code, 1); assert.match(mine.out, /\$ref/); assert.equal(mine.given, null, 'this build');
+  const none = spy()('/nowhere/oasdiff'); assert.equal(none.code, 1); assert.match(none.out, /\$ref/); assert.match(none.out, /oasdiff not found/, 'both are said');
+  const was = git('rev-parse', 'v1.2.0').trim(); lay('1.2.0'); append(OUT); git('add', '-A', 'components'); git('commit', '-q', '-m', 'x'); git('tag', '-f', 'v1.2.0'); lay('1.3.0');
+  const before = spy()(); assert.equal(before.code, 1); assert.match(before.out, /1\.2\.0.*\$ref/); assert.equal(before.given, null, 'the tag'); git('tag', '-f', 'v1.2.0', was);
+});
+test('K4 oasdiff runs outside the repository: a .oasdiff file of the pull request could tell it what to ignore', () => {
+  lay('1.3.0'); const r = spy()(); assert.equal(r.code, 0, r.out); assert.match(r.where, /config \.\n$/); assert.ok(!r.where.includes(`in ${realpathSync(dir)},`), r.where);
+});
+test('K4 oasdiff gets what the check has read, not the text that another YAML reader could read otherwise', () => {
+  lay('1.3.0'); append('# only a comment of the text\n'); const r = spy()(); assert.equal(r.code, 0, r.out); assert.ok(!r.given.includes('# only a comment')); assert.match(r.given, /placeOrder/);
+  append('    Twice: &x { type: string }\n    Again: *x\n'); const alias = spy()(); assert.equal(alias.code, 1); assert.match(alias.out, /alias/); assert.equal(alias.given, null); lay('1.3.0');
+});
 test('K4 the command fails when oasdiff is not there and nobody said to go without', () => {
-  git('tag', 'v1.0.0', 'v1.1.0');
+  git('tag', '-f', 'v1.0.0', 'v1.1.0');
   const r = spawnSync('node', [CLI, '--repo', dir, '--manifest', join(dir, 'releases.json'), '--build', '1.3.0'], { encoding: 'utf8', env: { ...process.env, OASDIFF: '/nowhere/oasdiff' } });
   assert.equal(r.status, 1, r.stdout); assert.match(r.stdout + r.stderr, /oasdiff.*not found/);
 });

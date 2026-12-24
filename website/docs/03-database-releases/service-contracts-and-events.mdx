@@ -470,7 +470,7 @@ The product is chosen in a later topic. It must offer:
 
 - `previous` comes from [the manifest of ADR 0014](/03-database-releases/schema-change-and-rollback.mdx#copy). **A missing tag is a failure, not a skip.** So the pipeline has to fetch the tags.
 - Our script knows a small part of JSON Schema: `type`, `properties`, `required`, `enum`, `items`. It refuses any other keyword, because it could not compare it. It also refuses `additionalProperties: false`, which would close a reader to new fields.
-- oasdiff [does not check callbacks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md), so a file with any is refused.
+- oasdiff [does not check callbacks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md), so a file with any is refused. It also follows references to other files and addresses by default, and reads a `.oasdiff` file where it runs. So our script runs it with `--allow-external-refs=false`, in an empty folder, and only on files that it has accepted itself.
 - Readers have to ignore unknown fields. [.NET](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/missing-members) and [Pydantic](https://pydantic.dev/docs/validation/latest/concepts/models/) do by default. For libraries of Node.js it is UNVERIFIED.
 
 **Before a release is cut**, the test of ADR 0014 with the neighbour release also exchanges messages. It is not built.
@@ -648,8 +648,8 @@ None of the three was done, and the effort is not estimated. Do not drop the run
 Statements about products were read from their documentation on 2026-12-24. The totals of the two matrices and their changes of weight were computed again for this chapter on the same day.
 
 - **Exercised live locally** (one Apple silicon Mac; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). The services are processes on the Mac, the engine and the broker containers with TLS. Unless a line says otherwise, the results are in `reference/service-contracts/RESULTS.md`:
-  - `task service-contracts:check`, 2026-12-24: **exit 0, 24 tests passed, 8 skipped**, in 1.8 s. The 8 are K4 with oasdiff, which is not installed on this Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 120.6 s, from a clean state: K4 8 of 8, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **38 of 38 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
+  - `task service-contracts:check`, 2026-12-24: **exit 0, 27 tests passed, 11 skipped**, in 4 to 5 s. The 11 are K4 with oasdiff, which is not installed on this Mac.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 122.8 s, from a clean state: K4 11 of 11, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **43 of 43 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
 
     | Id | What passed |
     |---|---|
@@ -665,7 +665,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
     | B4 | `acme`'s credentials refused on `globex`'s space. A message with another tenant's mark: only id and source kept. `acme` fills its space: `globex` still sends |
     | B5 | Back from 1.2 to 1.1 with v2 in the stream and in the outbox: both read. No envelope, a wrong shape, a step that fails five times: set aside |
     | B6 | The list names exactly the missing pairs after one receiver missed an event, after the broker dropped a message, after an emptied space and after a database was put back. `globex` was the same before and after |
-    | B7 | A checkout accepted, refused at the first step, refused after it: compensated once, also when killed at each step |
+    | B7 | A checkout accepted, refused at the first step, refused after it: compensated once, also when killed at each step. One checkout and one invoice for an order, also when it is asked again; an amount that is not positive is refused |
 
   - Rules broken on purpose: 17 offline, all noticed. Live, 7 of 10 were noticed at once. Three were not: a list that ignores what was set aside, a relay that marks without holding the lease, and no lease at all. The cases were extended, and now all are noticed.
 - **Limits of that proof:**
