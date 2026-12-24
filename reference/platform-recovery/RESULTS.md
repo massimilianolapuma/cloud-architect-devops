@@ -70,6 +70,8 @@ Also changed, and part of every case: the cluster is read by `read-cluster.sh`; 
 
 **The model of the rules** (`model/`, `task platform-recovery:model`): one tenant, every order of events. With the rule for M1, on 2026-12-24: 3,807,065 states with an id used at most twice, 14,959,400 with three; every search ended, and only what no surviving copy knows is left. Of 37 faults put into the rules 27 were found; without the rule for M1 a purged tenant can be opened after 23 steps. The larger runs: `node run.mjs final 3 --short` and `node --max-old-space-size=14000 run.mjs final-faults`, in that folder.
 
+**The registry is restored whole, as `t2.sh` does** (`pg_dump --clean`, the service stopped). After any other repair by hand, delete the row before the service starts, `DELETE FROM repository_head;`: rows replaced in place are not noticed otherwise.
+
 ## Not exercised
 
 - A lost cluster, whose tenants are all marked as without their data, and the restore itself.

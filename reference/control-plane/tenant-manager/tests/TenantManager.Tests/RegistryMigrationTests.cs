@@ -292,6 +292,41 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         Assert.NotNull(await WhyNot("b"));
     }
 
+    /// <summary>
+    /// The first of the two votes counts for an hour, for the tables it was given on, and until the service pushes.
+    /// After that the second call is a first one: no single person completes an old vote.
+    /// </summary>
+    [Theory]
+    [InlineData("nothing", true)]
+    [InlineData("UPDATE repository_head SET asked_at = asked_at - interval '59 minutes'", true)]
+    [InlineData("UPDATE repository_head SET asked_at = asked_at - interval '61 minutes'", false)]
+    [InlineData("CREATE TABLE of_the_dump AS TABLE tenants; DROP TABLE tenants CASCADE; ALTER TABLE of_the_dump RENAME TO tenants", false)]
+    [InlineData("a push", false)]
+    public async Task AnOldVote_IsNotCompletedByOnePerson(string between, bool confirmed)
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        var heads = new PostgresRepositoryHeads(_db);
+        await heads.AcceptAsync("a", CancellationToken.None);
+        Assert.False(await heads.ConfirmAsync("b", new Audit("ann", "r1"), CancellationToken.None));
+        if (between == "a push")
+        {
+            Assert.True(await Push("a", "a2"));
+        }
+        else if (between != "nothing")
+        {
+            await Run(between);
+        }
+
+        Assert.Equal(confirmed, await heads.ConfirmAsync("b", new Audit("ben", "r2"), CancellationToken.None));
+        Assert.Equal(confirmed, await WhyNot("b") is null);
+
+        if (!confirmed) // it was a first vote, and another person completes it
+        {
+            Assert.True(await heads.ConfirmAsync("b", new Audit("ann", "r3"), CancellationToken.None));
+            Assert.Null(await WhyNot("b"));
+        }
+    }
+
     /// <summary>A dump over the tables, all of them or one, makes new tables: the row counts no more, whether it stayed or came along.</summary>
     [Theory]
     [InlineData("tenants")]

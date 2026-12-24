@@ -132,8 +132,11 @@ CREATE TABLE IF NOT EXISTS repository_head (
     tables        text    NOT NULL,
     last_head     text,
     pending_heads text[]  NOT NULL DEFAULT '{}',
+    -- The first of two people who confirm a head: which, who, on which tables and when.
     asked_head    text,
-    asked_by      text
+    asked_by      text,
+    asked_tables  text,
+    asked_at      timestamptz
 );
 
 CREATE OR REPLACE FUNCTION tenant_events_append_only() RETURNS trigger

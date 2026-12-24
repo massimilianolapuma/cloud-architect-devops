@@ -249,6 +249,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         {
             return false;
         }
+        _asked = null;
         Recorded = new RecordedHead(head, Recorded is { } row && row.Last == head ? [.. row.Pending, commit] : [commit]);
         return true;
     }

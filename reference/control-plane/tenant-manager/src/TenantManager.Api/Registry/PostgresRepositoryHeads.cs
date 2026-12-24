@@ -12,6 +12,9 @@ public sealed class PostgresRepositoryHeads(NpgsqlDataSource dataSource) : IRepo
     /// </summary>
     private const string Tables = "('tenants'::regclass::oid || ' ' || 'tenant_events'::regclass::oid)";
 
+    /// <summary>How long the first of the two votes for a head waits for the second one.</summary>
+    private const string VoteCounts = "1 hour";
+
     private const string EverCommitted = "EXISTS (SELECT 1 FROM tenant_events WHERE commit_sha IS NOT NULL)";
 
     public async Task<string?> WhyNotAsync(string? head, CancellationToken ct)
@@ -33,7 +36,7 @@ public sealed class PostgresRepositoryHeads(NpgsqlDataSource dataSource) : IRepo
             SELECT {Tables}, @head, ARRAY[@commit] WHERE EXISTS (SELECT 1 FROM repository_head) OR (@head IS NULL AND NOT {EverCommitted})
             ON CONFLICT (single) DO UPDATE SET tables = {Tables}, last_head = @head, pending_heads =
                 CASE WHEN h.tables = {Tables} AND h.last_head IS NOT DISTINCT FROM @head
-                     THEN (h.pending_heads || @commit)[greatest(cardinality(h.pending_heads) - 98, 1):] ELSE ARRAY[@commit] END
+                     THEN (h.pending_heads || @commit)[greatest(cardinality(h.pending_heads) - 98, 1):] ELSE ARRAY[@commit] END, asked_head = NULL
              WHERE CASE WHEN h.tables = {Tables} THEN h.last_head IS NOT DISTINCT FROM @head OR @head = ANY (h.pending_heads)
                         ELSE @head IS NULL AND NOT {EverCommitted} END
             """);
@@ -46,15 +49,17 @@ public sealed class PostgresRepositoryHeads(NpgsqlDataSource dataSource) : IRepo
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
-        // The first call only leaves the question; a row that was not there, or not valid, stays so.
+        // The first call only leaves the question; a row that was not there, or not valid, stays so. The second
+        // one counts for the same head, from another person, on the same tables, within the hour. Else it is a first one.
+        const string second = $"(h.asked_head = @head AND h.asked_by <> @by AND h.asked_tables = {Tables} AND h.asked_at > now() - interval '{VoteCounts}')";
         await using var command = new NpgsqlCommand($"""
-            INSERT INTO repository_head AS h (tables, asked_head, asked_by) VALUES ('', @head, @by)
+            INSERT INTO repository_head AS h (tables, asked_head, asked_by, asked_tables, asked_at) VALUES ('', @head, @by, {Tables}, now())
             ON CONFLICT (single) DO UPDATE SET
-                tables = CASE WHEN h.asked_head = @head AND h.asked_by <> @by THEN {Tables} ELSE h.tables END,
-                last_head = CASE WHEN h.asked_head = @head AND h.asked_by <> @by THEN @head ELSE h.last_head END,
-                pending_heads = CASE WHEN h.asked_head = @head AND h.asked_by <> @by THEN ARRAY[]::text[] ELSE h.pending_heads END,
-                asked_head = CASE WHEN h.asked_head = @head AND h.asked_by <> @by THEN NULL ELSE @head END,
-                asked_by = CASE WHEN h.asked_head = @head AND h.asked_by <> @by THEN NULL ELSE @by END
+                tables = CASE WHEN {second} THEN {Tables} ELSE h.tables END,
+                last_head = CASE WHEN {second} THEN @head ELSE h.last_head END,
+                pending_heads = CASE WHEN {second} THEN ARRAY[]::text[] ELSE h.pending_heads END,
+                asked_head = CASE WHEN {second} THEN NULL ELSE @head END,
+                asked_by = @by, asked_tables = {Tables}, asked_at = now()
             RETURNING h.asked_head IS NULL
             """, connection, tx);
         command.Parameters.Add(PostgresTenantRegistry.Text("head", head));
@@ -77,7 +82,7 @@ public sealed class PostgresRepositoryHeads(NpgsqlDataSource dataSource) : IRepo
     {
         await using var command = dataSource.CreateCommand($"""
             INSERT INTO repository_head (tables, last_head) VALUES ({Tables}, @head) ON CONFLICT (single) DO UPDATE
-               SET tables = EXCLUDED.tables, last_head = EXCLUDED.last_head, pending_heads = ARRAY[]::text[], asked_head = NULL, asked_by = NULL
+               SET tables = EXCLUDED.tables, last_head = EXCLUDED.last_head, pending_heads = ARRAY[]::text[], asked_head = NULL
             """);
         command.Parameters.Add(PostgresTenantRegistry.Text("head", head));
         await command.ExecuteNonQueryAsync(ct);
