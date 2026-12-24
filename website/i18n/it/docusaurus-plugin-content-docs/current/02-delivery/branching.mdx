@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-22
-source_sha256: 33e8c41e011392df6749979dfd87c51453ef10f3b73bc4814b1fe395c0df08ab
+source_sha256: a00e4cc3796fd54b86875c52017c81a065bc8f36e93da0cd218572426cb80a2b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -378,7 +378,7 @@ Dal taglio del mercoledì allo slot del lunedì, la 1.6 può essere preparata me
 2. **Se non può aspettare**, scrivere nel ticket quali release sotto patch hanno il bug, e correggerle tutte. La release precedente la riceve solo se è critica: ai sensi dell'ADR 0009 una patch di quella release raggiunge i tenant premium [solo attraverso il percorso di emergenza](/01-multi-tenant/tenant-releases.mdx).
 3. **Scrivere la correzione prima su `main`**, poi portarla in ogni release. Ci sono due eccezioni, entrambe scritte prima su un branch di release: `main` è bloccato, e allora è dovuto un porting su `main`; oppure il bug non è su `main`, e allora se ne scrive il motivo. Entrambe sono righe della lista delle correzioni.
 4. **Ogni copia nomina un'altra copia** nel suo commit: `Same-fix-as: <commit>`. Va bene una copia qualsiasi. Una correzione per commit, con il test che mostra il bug.
-5. **Tagliare dalla più recente:** candidata, poi corrente, poi precedente. Altrimenti un tenant che sale di versione perde la correzione. Questo ordina i tagli, non i rollout, che possono procedere affiancati (inferenza).
+5. **Tagliare dalla più recente:** candidata, poi corrente, poi precedente. Altrimenti un tenant che sale di versione perde la correzione. Ogni patch build è inoltre provata sullo schema delle release più recenti in servizio ([ADR 0014](/adr/0014-schema-change-and-rollback.md)): deciso, e nessuna pipeline lo fa ancora. Questo ordina i tagli, non i rollout, che possono procedere affiancati (inferenza).
 6. **Una release preparata si sostituisce, non si corregge.** Si abbandona il suo numero e si taglia la successiva da `main`. Nessun tenant la ha, e l'ADR 0009 non prevede patch build per essa.
 7. **Un branch di release accetta solo `fix` e `revert`**, tramite pull request, con squash. È aperto dall'ultimo tag di M.N per la prima correzione che ne ha bisogno. È cancellato quando la release non è più sotto patch e la sua punta ha un tag. [Non torna mai con un merge](https://learn.microsoft.com/en-us/devops/develop/how-microsoft-develops-devops). Al massimo ne sono aperti tre.
 

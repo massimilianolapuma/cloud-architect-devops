@@ -42,6 +42,26 @@ The offboardings take longer because a suspension now comes first. The other dif
 
 **Memory requests of the running Pods:** 1850 MiB after the bootstrap, 2106 after A2, 2442 after A6, 2618 at the end (phase 1: 2522 at the end). Planned peak 3418 MiB of 6144 (phase 1: 3194).
 
+**The slow and failure cases, `task ref:control-plane-failures`.** **All six passed, over two runs on 2026-12-24, each on a freshly made cluster. No single run covers all six.**
+
+| Run | Local time | Result |
+|---|---|---|
+| 1, the whole task | 03:06 to 04:01 | C1, C2 and C3 passed; stopped at C4, **exit 201** |
+| 2, `check-failures.sh C4` | 08:42 to 09:14 | C4, C5 and C6 passed, **exit 0**, 1685 s |
+
+**Why run 1 stopped.** The check of the order of the events in the script was wrong, not the service. In C4 the suspension comes before the approval, and the script looked for it only after the approval. The tenant had been deleted, in 137 s. The script was corrected (commit `c544196`), and `check-failures.sh C4` starts at C4.
+
+| Case | What was seen (single observations) |
+|---|---|
+| C1 | A tenant behind a closed window was held for 2031 s, past the deadline of 30 minutes, with no failure and no sync started; `ready` 76 s after the window opened. A ready tenant without a product was reported after 30 minutes |
+| C2 | In a closed window a suspension was applied after 61 s, by the one sync that the service may start. The resume was held for 180 s and applied once the window opened |
+| C3 | With a grace period of 0 and the approval given, 180 s without a purge. After the window opened: suspension, purge and deletion, in this order |
+| C4 | Approval to `deleted` with a statement running: 153 s. The statement had outlived the suspension and was ended by the tenant's own role |
+| C5 | Tier change with a connected product, `PUT` to `ready`: 230 s. Its sessions on the source were ended and the source was dropped. The sample product still named the shared server afterwards, so it had no database (`README.md`, known gaps) |
+| C6 | With other placement settings no file changed in 450 s, three rounds of the reconciler; a tier change that needs the other cluster was refused |
+
+The windows of C1 to C3 were `deny` windows on a standard tenant in `test`.
+
 **Ran without a cluster (2026-12-23):**
 
 - `task services:test`: tenant-manager 288 passed, 0 failed; provisioning 34 passed, 0 failed.
@@ -54,9 +74,9 @@ The offboardings take longer because a suspension now comes first. The other dif
 
 **Not exercised on a cluster:**
 
-- `task ref:control-plane-failures`, no result yet: a tenant held by a closed window past the deadline (C1), the one sync that the service may start (C2), no purge before an applied suspension (C3), a whole offboarding with a statement still running (C4), a tier change while a product is connected (C5), a change of the placement settings (C6);
+- the closed window of a premium tenant: C1 to C3 used a standard one;
 - a release to `prod` for a tenant file of the service: the runs promoted to `test` only;
-- a premium tenant with a product;
+- a premium tenant whose product works on its own database: after C5 the sample still named the shared server;
 - a grace period longer than 0 (`services:test` only);
 - the migration of a registry made before this layout (`services:test:db` only);
 - a tenant suspended or purged while its data is being copied;

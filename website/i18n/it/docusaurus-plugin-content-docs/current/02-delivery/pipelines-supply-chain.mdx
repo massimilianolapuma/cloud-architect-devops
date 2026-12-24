@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c0d9d2e3dc1829ccc0c78b47d5d77e81b53c2ccfd52db57f20c12ab1893fc4fe
+source_sha256: b3b6a257b66a4342567e139b499c878562df3cdbacc37604a2c82c04beb54607
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -538,9 +538,9 @@ Kyverno ricorda un digest verificato per [60 minuti per impostazione predefinita
 | Fuori servizio | Nuovi Pod | Pod in esecuzione | Che cosa fare |
 |---|---|---|---|
 | **Kyverno, in un guasto** | **Rifiutati** nei namespace coperti; `kube-system` parte ancora. Attendono anche i Pod di un nodo guasto (inferenza). Un'immagine buona è stata ammessa 32 s dopo il suo ritorno | Continuano | [Tre repliche](https://kyverno.io/docs/installation/) su nodi diversi in produzione, e un alert |
-| **Kyverno, scalato a zero** | **AMMESSI, compresi quelli non firmati.** A un arresto ordinato cancella la propria configurazione del webhook, che è ciò che fa sì che il cluster lo interroghi. Richiuso 32 s dopo il suo ritorno | Continuano | **Non scalarlo mai a zero.** Alert sulle repliche e sulla presenza di `kyverno-resource-validating-webhook-cfg` |
+| **Kyverno, scalato a zero** | **AMMESSI, compresi quelli non firmati.** A un arresto ordinato cancella la propria configurazione del webhook, che è ciò che fa sì che il cluster lo interroghi. Richiuso 33 s dopo il suo ritorno | Continuano | **Non scalarlo mai a zero.** Alert sulle repliche e sulla presenza di `kyverno-resource-validating-webhook-cfg` |
 | **Registry**, digest verificato entro la memoria | Ammessi, provenance compresa | Continuano | Niente. Il nodo ha comunque bisogno dell'immagine |
-| **Registry**, negli altri casi | **Rifiutati.** Dopo la fine della memoria anche un'immagine verificata è stata rifiutata, e ammessa di nuovo 1 s dopo il ritorno del registry | Continuano | Sul cloud, [una replica in un'altra regione](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); in sede, un registry locale |
+| **Registry**, negli altri casi | **Rifiutati.** Dopo la fine della memoria anche un'immagine verificata è stata rifiutata, e ammessa di nuovo appena il registry è tornato | Continuano | Sul cloud, [una replica in un'altra regione](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); in sede, un registry locale |
 | **KMS** | Ammessi: la chiave pubblica è nella policy (inferenza) | Continuano | Nessuna nuova release finché non torna. OpenBao si ferma anche quando [nessun audit device può registrare](https://openbao.org/docs/audit/): abilitarne due |
 | **Pipeline** | Ammessi (inferenza) | Continuano | Può uscire solo una build **già firmata**, con il [percorso di emergenza](/02-delivery/packaging-gitops.mdx#una-correzione-critica). Non è offerto alcun modo di firmare a mano |
 
@@ -792,7 +792,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | C7 | Il workflow di release su repository usa e getta; tag che fermano la build; una lista delle correzioni che non ferma nulla |
     | C8 | Un file modificato, mancante, rinominato, aggiunto o collegato in un bundle |
 
-  - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. **`ref:pipelines-failures` è stato eseguito prima, quella notte, senza queste modifiche**, e non è stato ripetuto.
+  - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. `ref:pipelines-failures` è stato eseguito una volta prima di queste modifiche e di nuovo con esse, alle 09:29, con lo stesso esito.
   - `task ref:pipelines`, 2026-12-24: **exit 0, 40 asserzioni superate**, 2 osservazioni registrate, in 189 s.
 
     | Id | Che cosa è passato |
@@ -807,7 +807,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | P10 | Il gate della scansione, con un'eccezione valida e una scaduta |
     | P11 | I tre job del wrapper GitHub, in ordine, con `act` |
 
-  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 asserzioni superate**, 8 osservazioni registrate, in 367 s. X1 registry giù; X2 Kyverno giù, e scalato a zero; X3 configurazione del webhook cancellata; X4 chiave rimossa.
+  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 asserzioni superate**, 8 osservazioni registrate, in 329 s. X1 registry giù; X2 Kyverno giù, e scalato a zero; X3 configurazione del webhook cancellata; X4 chiave rimossa.
   - 20 singole modifiche inserite di proposito nel codice e nei controlli (stesso file): 18 sono state intercettate. Una delle altre due ha mostrato un test mancante, che è stato aggiunto; l'altra non cambia nulla.
 - **Non provato:**
   - **Ogni forge**: approvazioni, environment, permessi, limiti di tempo, OIDC, service connection, trigger. `act` non li conosce; in P11 gli step di accesso sono stati tolti e sono state usate action per gli artifact più vecchie.

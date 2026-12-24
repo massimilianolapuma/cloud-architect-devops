@@ -173,9 +173,21 @@ pjob() { q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")"; }
 expect "provisioning Job targets the new cluster" "$(pjob | grep -o -- '--credential-secret [a-z0-9/-]*')" "--credential-secret tenant-acme/tenant-acme-app"
 expect "provisioning Job verifies the copy from the source" "$(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*') $(pjob | grep -o -- '--source-db-host [a-z0-9.-]*')" "--move-phase copy --source-credential-secret data/tenant-acme-db --source-db-host shared-rw.data.svc.cluster.local."
 expect "provisioner reads the new credential" "$(q "$(sel Role provision-tenant-acme) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\"))")" "tenant-acme tenant-acme-app"
-expect "provisioner reads the source credential" "$(q "$(sel Role provision-tenant-acme-source) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\"))")" "data tenant-acme-db"
+expect "provisioner reads the source credential" "$(q "$(sel Role provision-tenant-acme--source) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\"))")" "data tenant-acme-db"
 expect "network policies (premium and the egress to the source)" "$(q 'select(.kind == "NetworkPolicy") | .metadata.name' | sort | tr '\n' ' ')" "allow-cnpg-apiserver-egress allow-cnpg-operator allow-dns-egress allow-provisioner allow-same-namespace allow-shared-database-egress default-deny "
 expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premium"
+
+# ------------------------------------------- a tenant whose name is another one's plus a word
+# What follows an id in a name begins with two hyphens, which ids refuse: else the Role that lets the
+# provisioner read the source of `acme` would be the Role of the tenant `acme-source`.
+CASE="names"
+objects() { q '.kind + " " + (.metadata.namespace // "-") + " " + .metadata.name' | sort -u; }
+render acme premium active 1 standard-to-premium
+objects > "${TMP}/names-acme"
+for word in source db app rw move secrets; do
+  render "acme-${word}" standard active
+  expect "no object shared by acme, changing tier, and acme-${word}" "$(objects | comm -12 "${TMP}/names-acme" - | tr '\n' ' ')" ""
+done
 
 # ----------------------------------------------------- tier change, retire phase
 CASE="move retire"

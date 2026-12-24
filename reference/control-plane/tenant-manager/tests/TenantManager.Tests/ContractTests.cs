@@ -108,6 +108,7 @@ public sealed class ContractTests : IDisposable
     [InlineData("a--b")]
     [InlineData("ab-")]
     [InlineData("")]
+    [InlineData("acme\n")] // `$` also matches before a last line feed
     public async Task Post_InvalidId_Returns400(string id)
     {
         var response = await _factory.ClientAs("operator").PostAsJsonAsync("/tenants", Body(id));

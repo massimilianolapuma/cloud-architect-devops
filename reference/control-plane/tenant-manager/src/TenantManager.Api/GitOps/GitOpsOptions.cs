@@ -44,7 +44,7 @@ public sealed partial class PlacementOptions
 
     public static bool IsClusterName(string name) => NamePattern().IsMatch(name);
 
-    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\z", RegexOptions.CultureInvariant)]
     private static partial Regex NamePattern();
 }
 

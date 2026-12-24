@@ -35,7 +35,9 @@ ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a c
 window past the 30 minutes (C1), the one sync that the service may start (C2), no purge
 before an applied suspension (C3), a statement that outlives its Pod and does not block
 the purge (C4), a tier change while the product keeps connecting (C5), another placement setting that moves nobody (C6). Run it after
-`ref:control-plane` or after `controlplane:up`; about 100 minutes, an estimate from its waits. It
+`ref:control-plane` or after `controlplane:up`. All six passed on 2026-12-24, over two runs and not
+in one (`RESULTS.md`): C1 to C3, up to the stop at C4, took 3150 s, and C4 to C6, which
+`check-failures.sh C4` runs alone, 1685 s. It
 offboards its own tenants (`cpf-*`) and puts back the two shared settings it changes. `lib.sh`
 holds what both scripts use.
 
@@ -273,7 +275,7 @@ What a tenant looks like:
   - `early` is not checked against the two conditions of TR-D21, never a regulated tenant and at most 10%
     of a stamp: the record does not hold the first, and the second is not built.
   - A tier change of a tenant with a running product ends, because the source database is closed and its
-    sessions are ended before the drop (C5, no result yet), but it does not move the product: one that does
+    sessions are ended before the drop (C5, passed on 2026-12-24), but it does not move the product: one that does
     not read the delivered credential again keeps trying the old server until it is restarted. Nothing
     restarts it, and the state `ready` does not show it.
   - The sample product connects to the shared database only, so it does not serve a premium tenant.

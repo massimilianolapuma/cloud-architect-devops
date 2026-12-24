@@ -106,7 +106,7 @@ Tests first. Each of these was seen failing before its fix: the tests of the wri
 
 ## Not exercised live
 
-- `tenant-manager` and the real tenant chart are not in this piece: a script and a stand-in chart do their part. They ran with this layout on 2026-12-24 in `task ref:control-plane` (`reference/control-plane/RESULTS.md`): a product promoted to a tenant in `test`, its digest in the API, a suspension seen as applied, a purge only after it, and the refusal of a change of `cluster`. Not on a cluster yet: a tenant held by a window, and a sync started by the service.
+- `tenant-manager` and the real tenant chart are not in this piece: a script and a stand-in chart do their part. They ran with this layout on 2026-12-24 in `task ref:control-plane` (`reference/control-plane/RESULTS.md`): a product promoted to a tenant in `test`, its digest in the API, a suspension seen as applied, a purge only after it, and the refusal of a change of `cluster`. A tenant held by a closed window and a sync started by the service ran the same day, in `task ref:control-plane-failures` (same file).
 - Forges: approvals and their hand-over to the job, the refusal of unsigned pushes, rules on file paths. The approval records of the proof are written by the script.
 - Reading a hub from outside it, several hubs or clusters, a tenant that changes cluster. One Argo CD stood for two hubs.
 - DEV, `snapshot`, premium windows in the writer, the emergency path and the offline release with two people: only in the tests without a cluster. PREPROD does not exist in the proof.

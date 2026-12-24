@@ -10,6 +10,7 @@ public class UnitTests
     [InlineData("x;drop table t")]
     [InlineData("a--b")]
     [InlineData("-ab")]
+    [InlineData("acme\n")] // `$` also matches before a last line feed
     public void Target_InvalidTenantId_IsRefused(string id)
     {
         Assert.Throws<ArgumentException>(() => Target(id));

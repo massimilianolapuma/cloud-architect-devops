@@ -537,9 +537,9 @@ Kyverno remembers a verified digest for [60 minutes by default](https://kyverno.
 | Down | New Pods | Running Pods | What to do |
 |---|---|---|---|
 | **Kyverno, in an outage** | **Refused** in covered namespaces; `kube-system` still starts. A failed node's Pods wait too (inference). A good image was admitted 32 s after its return | Go on | [Three replicas](https://kyverno.io/docs/installation/) on different nodes in production, and an alert |
-| **Kyverno, scaled to zero** | **ADMITTED, unsigned ones included.** On an orderly stop it deletes its own webhook configuration, which is what makes the cluster ask it. Closed again 32 s after its return | Go on | **Never scale it to zero.** Alert on the replicas and on the presence of `kyverno-resource-validating-webhook-cfg` |
+| **Kyverno, scaled to zero** | **ADMITTED, unsigned ones included.** On an orderly stop it deletes its own webhook configuration, which is what makes the cluster ask it. Closed again 33 s after its return | Go on | **Never scale it to zero.** Alert on the replicas and on the presence of `kyverno-resource-validating-webhook-cfg` |
 | **Registry**, digest verified within the memory | Admitted, provenance included | Go on | Nothing. The node still needs the image |
-| **Registry**, otherwise | **Refused.** After the end of the memory a verified image was refused too, and admitted again 1 s after the registry was back | Go on | On cloud, [a replica in another region](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); on site, a local registry |
+| **Registry**, otherwise | **Refused.** After the end of the memory a verified image was refused too, and admitted again as soon as the registry was back | Go on | On cloud, [a replica in another region](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); on site, a local registry |
 | **KMS** | Admitted: the public key is in the policy (inference) | Go on | No new release until it is back. OpenBao also stops when [no audit device can record](https://openbao.org/docs/audit/): enable two |
 | **Pipeline** | Admitted (inference) | Go on | Only a build **already signed** can go out, with the [emergency path](/02-delivery/packaging-gitops.mdx#a-critical-fix). No way to sign by hand is offered |
 
@@ -791,7 +791,7 @@ Statements about products were read from their documentation on 2026-12-23 by th
     | C7 | The release workflow on throwaway repositories; tags that stop the build; a fix list that stops nothing |
     | C8 | A changed, missing, renamed, added or linked file in a bundle |
 
-  - `ref:pipelines` ran at 04:05 on 2026-12-24, with the environments of the GitHub wrapper, the label `tenant.cad/env` and the refusal of image volumes. **`ref:pipelines-failures` ran earlier that night, before those changes**, and was not run again.
+  - `ref:pipelines` ran at 04:05 on 2026-12-24, with the environments of the GitHub wrapper, the label `tenant.cad/env` and the refusal of image volumes. `ref:pipelines-failures` ran once before those changes and again with them, at 09:29, with the same outcome.
   - `task ref:pipelines`, 2026-12-24: **exit 0, 40 assertions passed**, 2 observations recorded, in 189 s.
 
     | Id | What passed |
@@ -806,7 +806,7 @@ Statements about products were read from their documentation on 2026-12-23 by th
     | P10 | The gate of the scan, with a valid and an expired exception |
     | P11 | The three jobs of the GitHub wrapper, in order, with `act` |
 
-  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 assertions passed**, 8 observations recorded, in 367 s. X1 registry down; X2 Kyverno down, and scaled to zero; X3 webhook configuration deleted; X4 key removed.
+  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 assertions passed**, 8 observations recorded, in 329 s. X1 registry down; X2 Kyverno down, and scaled to zero; X3 webhook configuration deleted; X4 key removed.
   - 20 single changes planted in the code and in the checks (same file): 18 were caught. One of the other two showed a missing test, which was added; the other changes nothing.
 - **Not exercised:**
   - **Every forge**: approvals, environments, permissions, time limits, OIDC, service connections, triggers. `act` does not know them; in P11 the sign-in steps were taken out and older artifact actions were used.

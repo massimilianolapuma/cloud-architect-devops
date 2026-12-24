@@ -44,7 +44,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: provision-tenant-{{ .Values.id }}-source
+  name: provision-tenant-{{ .Values.id }}--source
   namespace: {{ .Values.platform.sharedDatabase.namespace }}
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
@@ -59,7 +59,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: provision-tenant-{{ .Values.id }}-source
+  name: provision-tenant-{{ .Values.id }}--source
   namespace: {{ .Values.platform.sharedDatabase.namespace }}
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
@@ -68,7 +68,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: provision-tenant-{{ .Values.id }}-source
+  name: provision-tenant-{{ .Values.id }}--source
 subjects:
   - kind: ServiceAccount
     name: {{ $prov.serviceAccount }}

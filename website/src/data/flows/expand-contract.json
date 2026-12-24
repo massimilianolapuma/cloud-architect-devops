@@ -1,0 +1,96 @@
+{
+  "id": "expand-contract",
+  "title": {
+    "en": "Renaming a column in four releases, with a way back at each step",
+    "it": "Rinominare una colonna in quattro release, con un ritorno possibile a ogni passo"
+  },
+  "nodes": [
+    { "id": "r0", "label": { "en": "R0: old column only", "it": "R0: solo colonna vecchia" }, "x": 0, "y": 0 },
+    { "id": "r1", "label": { "en": "R1: write both, read old", "it": "R1: scrive su due, legge la vecchia" }, "x": 0, "y": 95 },
+    { "id": "backfill", "label": { "en": "Backfill, then R0 is out", "it": "Backfill, poi R0 è escluso" }, "x": 154, "y": 95 },
+    { "id": "refused", "label": { "en": "R2 too early: refused", "it": "R2 troppo presto: rifiutata" }, "x": 308, "y": 95 },
+    { "id": "r2", "label": { "en": "R2: write both, read new", "it": "R2: scrive su due, legge la nuova" }, "x": 0, "y": 205 },
+    { "id": "back1", "label": { "en": "Back to R1: allowed", "it": "Ritorno a R1: ammesso" }, "x": 154, "y": 205 },
+    { "id": "back0", "label": { "en": "Back to R0: refused", "it": "Ritorno a R0: rifiutato" }, "x": 308, "y": 205 },
+    { "id": "r3", "label": { "en": "R3: write only new", "it": "R3: scrive solo la nuova" }, "x": 0, "y": 315 },
+    { "id": "copy", "label": { "en": "Copy, read back, compare", "it": "Copia, rilettura, confronto" }, "x": 154, "y": 315 },
+    { "id": "r4", "label": { "en": "R4: old column removed", "it": "R4: colonna vecchia rimossa" }, "x": 0, "y": 425 }
+  ],
+  "edges": [
+    { "from": "r0", "to": "r1" },
+    { "from": "r1", "to": "backfill" },
+    { "from": "backfill", "to": "refused" },
+    { "from": "backfill", "to": "r2" },
+    { "from": "r2", "to": "back1" },
+    { "from": "back1", "to": "back0" },
+    { "from": "r2", "to": "r3" },
+    { "from": "r3", "to": "copy" },
+    { "from": "copy", "to": "r4" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "R1 adds the new column", "it": "R1 aggiunge la colonna nuova" },
+      "body": {
+        "en": "The migration adds an empty column. R1 writes both columns and still reads the old one. One release back is safe: R0 reads the old column, which R1 kept up to date. From here until R4 the application accepts only values that both columns hold exactly.",
+        "it": "La migrazione aggiunge una colonna vuota. R1 scrive su entrambe le colonne e legge ancora la vecchia. Tornare indietro di una release è sicuro: R0 legge la colonna vecchia, che R1 ha tenuto aggiornata. Da qui fino a R4 l'applicazione accetta solo valori che entrambe le colonne contengono in modo esatto."
+      },
+      "highlight": ["r0", "r1"]
+    },
+    {
+      "title": { "en": "The backfill fills the existing rows", "it": "Il backfill riempie le righe esistenti" },
+      "body": {
+        "en": "While R1 serves, a job converts the old rows in small batches and checks that each value converts back. Before its final pass it takes R0's rights and shuts it out, so that nobody can write the old column alone. The backfill is complete when that pass finds no difference and a person has settled the values that do not convert exactly.",
+        "it": "Mentre R1 è in servizio, un job converte le righe esistenti a piccoli lotti e controlla che ogni valore si riconverta nell'originale. Prima del passaggio finale toglie i diritti a R0 e lo esclude, così nessuno può scrivere solo sulla colonna vecchia. Il backfill è completo quando quel passaggio non trova differenze e una persona ha deciso sui valori che non si convertono in modo esatto."
+      },
+      "highlight": ["r1", "backfill"]
+    },
+    {
+      "title": { "en": "Branch: R2 arrives too early", "it": "Deviazione: R2 arriva troppo presto" },
+      "body": {
+        "en": "If the backfill is not complete, the migrator refuses R2 before it changes anything. The tenant counts as refused, not as failed: R1 goes on serving, the release file that ran before is put back, and the other tenants go on. In the local run the returned file waited for the retries of the refused sync, until that sync was ended by hand. When the backfill is complete, the tenant catches up.",
+        "it": "Se il backfill non è completo, il migrator rifiuta R2 prima di cambiare qualcosa. Il tenant risulta rifiutato, non fallito: R1 continua a servire, si rimette il file di release che girava prima e gli altri tenant proseguono. Nella prova locale il file rimesso ha aspettato i nuovi tentativi della sincronizzazione rifiutata, finché questa non è stata chiusa a mano. Quando il backfill è completo, il tenant recupera."
+      },
+      "highlight": ["backfill", "refused"]
+    },
+    {
+      "title": { "en": "R2 reads the new column", "it": "R2 legge la colonna nuova" },
+      "body": {
+        "en": "With the backfill complete, R2 reads the new column and still writes both. Now two logins have rights on the database: the one of R2 and the one of R1.",
+        "it": "Con il backfill completo, R2 legge la colonna nuova e scrive ancora su entrambe. Ora hanno diritti sul database due login: quello di R2 e quello di R1."
+      },
+      "highlight": ["backfill", "r2"]
+    },
+    {
+      "title": { "en": "Branch: R2 is wrong, back to R1", "it": "Deviazione: R2 è sbagliata, si torna a R1" },
+      "body": {
+        "en": "The application goes back one release and the schema stays. The migrator does not call the migration tool: it gives the rights and ends well. Nothing stored is lost, because R2 kept the old column up to date. When the problem is solved, the tenant goes forward to R2 again.",
+        "it": "L'applicazione torna indietro di una release e lo schema resta com'è. Il migrator non chiama lo strumento di migrazione: assegna i diritti e termina bene. Nessun dato salvato va perso, perché R2 ha tenuto aggiornata la colonna vecchia. Risolto il problema, il tenant passa di nuovo a R2."
+      },
+      "highlight": ["r2", "back1"]
+    },
+    {
+      "title": { "en": "Branch: a second step back is refused", "it": "Deviazione: un secondo passo indietro è rifiutato" },
+      "body": {
+        "en": "From R1 the tenant cannot go on to R0. The newest release this database has seen is R2, so only R2 and R1 have rights. R0 would write the old column alone, and R2 would later read a stale value. The tenant stays on R1, and the fix is a patch build.",
+        "it": "Da R1 il tenant non può tornare a R0. La release più recente che questo database ha visto è R2, quindi solo R2 e R1 hanno diritti. R0 scriverebbe solo sulla colonna vecchia e poi R2 leggerebbe un valore non aggiornato. Il tenant resta su R1 e la correzione arriva con una patch build."
+      },
+      "highlight": ["back1", "back0"]
+    },
+    {
+      "title": { "en": "R3 stops writing the old column", "it": "R3 smette di scrivere sulla colonna vecchia" },
+      "body": {
+        "en": "R3 starts only if R2 has started on this tenant. Its migration lets the old column be empty. If that column had a unique rule, the migration removes it and puts one on the new column: a rule that only ignores empty values would refuse a write of R2 after a way back. One release back is safe: R2 reads the new column. The old column is no longer kept up to date, and R1 has no rights any more.",
+        "it": "R3 parte solo se R2 è già partita su questo tenant. La sua migrazione permette che la colonna vecchia sia vuota. Se quella colonna aveva una regola di unicità, la migrazione la rimuove e ne mette una sulla colonna nuova: una regola che ignora solo i valori vuoti rifiuterebbe una scrittura di R2 dopo un ritorno. Tornare indietro di una release è sicuro: R2 legge la colonna nuova. La colonna vecchia non è più aggiornata e R1 non ha più diritti."
+      },
+      "highlight": ["r2", "r3"]
+    },
+    {
+      "title": { "en": "R4 removes the old column", "it": "R4 rimuove la colonna vecchia" },
+      "body": {
+        "en": "The migration first shuts R2 out. Then it copies the old column, reads the copy back and compares it. Only with a good copy does it remove the column; otherwise it is refused, nothing is removed and the tenant returns to R3, but R2 stays shut out, on every engine. One release back is still safe: R3 does not know the old column. R4 comes at the earliest 42 days after R1.",
+        "it": "La migrazione prima esclude R2. Poi copia la colonna vecchia, rilegge la copia e la confronta. Rimuove la colonna solo con una copia valida; altrimenti è rifiutata, non si rimuove nulla e il tenant torna a R3, ma R2 resta esclusa, su ogni motore di database. Tornare indietro di una release è ancora sicuro: R3 non conosce la colonna vecchia. R4 arriva al più presto 42 giorni dopo R1."
+      },
+      "highlight": ["r3", "copy", "r4"]
+    }
+  ]
+}

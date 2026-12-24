@@ -1,0 +1,39 @@
+{{- include "product.check" . -}}
+# The application of this release, with the login of this release. One Pod; at zero in the first wave when
+# the tenant is suspended or at purge.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels:
+    {{- include "product.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ if include "product.active" . }}"11"{{ else }}"-1"{{ end }}
+spec:
+  replicas: {{ if include "product.active" . }}{{ .Values.product.replicas }}{{ else }}0{{ end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        {{- include "product.labels" . | nindent 8 }}
+        shop.example/build: {{ .Values.release.build | quote }}
+    spec:
+      {{- include "product.podSecurity" . | nindent 6 }}
+      {{- include "product.drDns" . | nindent 6 }}
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: app
+          {{- include "product.drImage" . | nindent 10 }}
+          args: [serve]
+          env:
+            {{- include "product.drEnv" (dict "root" . "secret" (include "product.appSecret" .)) | nindent 12 }}
+          readinessProbe:
+            exec: {command: [test, -f, /tmp/ready]}
+            periodSeconds: 3
+          {{- include "product.drResources" . | nindent 10 }}
+          {{- include "product.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {{ include "product.drCaMount" . }}]
+      volumes: [{name: tmp, emptyDir: {sizeLimit: 16Mi}}, {{ include "product.drCaVolume" . }}]

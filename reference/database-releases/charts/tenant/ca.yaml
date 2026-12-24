@@ -1,0 +1,46 @@
+{{- if and .Values.release (ne .Values.lifecycle "purge") }}
+{{- $db := .Values.platform.database -}}
+{{- $ns := include "t.ns" . -}}
+# The CA of the database's server, so that the product can verify it. From <cluster>-ca-cert, which the
+# platform makes (cluster/ca.yaml) and which holds the certificate only: <cluster>-ca has the CA's key too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $ns }}-db-ca
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 4) | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $db.cluster }}-ca-cert], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $ns }}-db-ca
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 4) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $ns }}-db-ca}
+subjects:
+  - {kind: ServiceAccount, name: tenant-secrets, namespace: {{ $ns }}}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 6) | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: database}
+  target: {name: db-ca, creationPolicy: Owner}
+  data:
+    - {secretKey: ca.crt, remoteRef: {key: {{ $db.cluster }}-ca-cert, property: ca.crt}}
+{{- end }}
