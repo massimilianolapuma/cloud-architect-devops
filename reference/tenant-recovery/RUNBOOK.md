@@ -13,10 +13,10 @@ Two people. One acts, one reads aloud and checks. Print this page.
 | **2** Choose the moment | `2 --by anna --moment 2026-12-24T14:30:00+01:00` | The moment in UTC, as given, and how long ago. Read it aloud. Then the same command with `--confirm <the UTC text>` |
 | **3** Recover beside | `3 --by anna` | `1 of 1 ready`. If the recovery Pod says `no target backup found`, the key may be the wrong one |
 | **4** Check | `4 --by anna --owner <name>` | `no damage found, the question is true`. First let the product's owner look at the copy. If the question is false, run 2 again with another moment: it removes this copy |
-| **5** Clean | `5 --by anna` | `a second run says 0 and 0` |
+| **5** Clean | `5 --by anna` | `a second run says 0 and 0`. If it says that rows `are still there`, a trigger of the product keeps them: the product's owner erases them on the copy, then run it again |
 | **6** Two signatures | `6 --by anna --signed tenant:<name> --signed release:<name>` | Both names. If one says no: `--refused-by <name>`, then go to 14 |
 | **7** Suspend | `7 --by anna` | `suspended, 0 sessions`. Up to 13 minutes. During a removal it can take about 33: run it up to three times before you call the second name |
-| **8** Bring the data | `8 --by anna` | `all tables equal`, or for a switch `nothing to load` |
+| **8** Bring the data | `8 --by anna` | `all tables equal`, or for a switch `nothing to load`; then how many rows were `erased since step 5`: the script cleans once more, because the tenant was open until step 7 |
 | **9** Give the name | `9 --by anna` | `the name opens: restored`, or for a switch `Argo CD runs it` |
 | **10** Objects | `10 --by anna --decided-by <name> --decision-file d.txt` | The decision, with a name |
 | **11** Events | `11 --by anna --decided-by <name> --decision-file d.txt` | The decision, with a name |

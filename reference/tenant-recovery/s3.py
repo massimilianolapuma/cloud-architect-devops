@@ -15,9 +15,12 @@ mounted as /creds/<user>.ak and /creds/<user>.sk, and the backup keys as /keys/<
   scan <server> <since>          standard input: a value; every version since then, decrypted, unpacked, searched
   rescue <server> <before>       each file's last version before that time, into the bucket `clean` (as root)
   forget <bucket> <prefix>       every version under a prefix, in a bucket without a lock (as root)
+  lend <recovery> <folder>       a user for one recovery, which reads that server's folder only; its keys as JSON (as root)
+  take-back <recovery>           that user is gone (as root)
+  may-read <bucket/file>...      standard input: such keys; what they may do with these files
   copy-objects <folder> [since]  the tenants' objects into a dated folder of the backup account
 """
-import base64, datetime as dt, gzip, hashlib, io, json, os, ssl, sys, tarfile, urllib.error, urllib.request
+import base64, datetime as dt, gzip, hashlib, io, json, os, re, secrets, ssl, sys, tarfile, urllib.error, urllib.request
 import boto3
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
@@ -51,14 +54,14 @@ def key_for(name):
         return dict(SSECustomerAlgorithm="AES256", SSECustomerKey=base64.b64decode(h.read()))
 
 
-def admin(method, path, body=b""):
+def admin(method, path, body=b"", answer=False):
     url = f"{EP}/rustfs/admin/v3/{path}"
     r = AWSRequest(method=method, url=url, data=body, headers={"x-amz-content-sha256": hashlib.sha256(body).hexdigest()})
     SigV4Auth(Credentials(cred("root", "ak"), cred("root", "sk")), "s3", "us-east-1").add_auth(r)
     q = urllib.request.Request(url, data=body or None, method=method, headers=dict(r.headers))
     try:
         with urllib.request.urlopen(q, context=ssl.create_default_context(cafile=CA), timeout=20) as f:
-            return f.status
+            return f.read() if answer else f.status
     except urllib.error.HTTPError as e:
         sys.exit(f"store administration: {path.split('?')[0]}: {e.code} {e.read().decode()[:200]}")
 
@@ -77,10 +80,16 @@ USERS = {
 }
 
 
-def policy(grants):
+def policy(grants, list_all=True):
+    """With list_all=False the names of other folders are closed too. A server that archives needs the whole bucket:
+    barman-cloud-check-wal-archive asks for the bucket itself (HeadBucket), which has no prefix."""
     st = []
     for bucket, prefixes, rights in grants:
-        st.append({"Effect": "Allow", "Action": READ_BUCKET + ["s3:ListBucketMultipartUploads"], "Resource": [f"arn:aws:s3:::{bucket}"]})
+        if list_all:
+            st.append({"Effect": "Allow", "Action": READ_BUCKET + ["s3:ListBucketMultipartUploads"], "Resource": [f"arn:aws:s3:::{bucket}"]})
+        else:
+            st.append({"Effect": "Allow", "Action": ["s3:GetBucketLocation"], "Resource": [f"arn:aws:s3:::{bucket}"]})
+            st.append({"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": [f"arn:aws:s3:::{bucket}"], "Condition": {"StringLike": {"s3:prefix": prefixes}}})
         st.append({"Effect": "Allow", "Action": rights, "Resource": [f"arn:aws:s3:::{bucket}/{p}" for p in prefixes]})
     return json.dumps({"Version": "2012-10-17", "Statement": st}).encode()
 
@@ -104,6 +113,42 @@ def setup():
         admin("PUT", "add-user?accessKey=" + cred(user, "ak"), json.dumps({"secretKey": cred(user, "sk"), "status": "enabled"}).encode())
         admin("PUT", f"set-user-or-group-policy?isGroup=false&policyName=rec-{user}&userOrGroup=" + cred(user, "ak"))
         print("user", user, "; ".join(f"{b}/{','.join(p)}: {' '.join(r[3:] for r in x)}" for b, p, x in grants))
+
+
+def lend(name, folder):
+    """A user for one recovery: it reads and lists one server's folder, in the backups and in the clean bucket."""
+    if not re.fullmatch(r"recovery--[a-z0-9]{1,10}", name) or not re.fullmatch(r"[a-z0-9-]{1,63}", folder):
+        sys.exit("not the name of a recovery or of a folder")
+    sk = secrets.token_hex(20)
+    admin("PUT", f"add-canned-policy?name=rec-{name}", policy([(BACKUP, [f"{folder}/*"], READ), (CLEAN, [f"{folder}/*"], READ)], list_all=False))
+    admin("PUT", f"add-user?accessKey={name}", json.dumps({"secretKey": sk, "status": "enabled"}).encode())
+    admin("PUT", f"set-user-or-group-policy?isGroup=false&policyName=rec-{name}&userOrGroup={name}")
+    print(json.dumps({"ak": name, "sk": sk}))
+
+
+def take_back(name):
+    if not re.fullmatch(r"recovery--[a-z0-9]{1,10}", name):
+        sys.exit("not the name of a recovery")
+    if name in json.loads(admin("GET", "list-users", answer=True)):
+        admin("DELETE", f"remove-user?accessKey={name}")
+    if name in json.loads(admin("GET", "list-users", answer=True)):
+        sys.exit(f"the store's user {name} is still there")
+    print("TAKEN BACK", name)
+
+
+def may_read(*files):
+    """What a credential on standard input may do with these files (<bucket>/<file>)."""
+    k = json.load(sys.stdin)
+    c = boto3.client("s3", endpoint_url=EP, verify=CA, region_name="us-east-1", aws_access_key_id=k["ak"], aws_secret_access_key=k["sk"],
+        config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 1}, connect_timeout=5, read_timeout=60))
+    for f in files:
+        bucket, key = f.split("/", 1)
+        sse = key_for(key) if bucket in (BACKUP, CLEAN) else {}
+        attempt(f"read {f}", lambda: c.get_object(Bucket=bucket, Key=key, **sse) and None)
+        folder = key.split("/")[0] + "/"
+        attempt(f"list {bucket}/{folder}", lambda: c.list_objects_v2(Bucket=bucket, Prefix=folder) and None)
+        attempt(f"list {bucket}", lambda: c.list_objects_v2(Bucket=bucket) and None)
+        attempt(f"write {f}", lambda: c.put_object(Bucket=bucket, Key=key, Body=b"x", **sse) and None)
 
 
 def every_version(c, bucket, prefix):
@@ -253,7 +298,7 @@ def forget(bucket, prefix):
     print("FORGOTTEN", n)
 
 
-COMMANDS = {f.__name__.replace("_", "-"): f for f in (setup, put, get, versions, backups, newest_log, attack, control, scan, rescue, forget, copy_objects)}
+COMMANDS = {f.__name__.replace("_", "-"): f for f in (setup, put, get, versions, backups, newest_log, attack, control, scan, rescue, forget, copy_objects, lend, take_back, may_read)}
 COMMANDS["list"] = names
 if __name__ == "__main__":
     COMMANDS[sys.argv[2]](*sys.argv[3:])

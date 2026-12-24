@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c4aac848a8d558b005d4285f9a619580eebfd28b0c276a0653f23b634a69bd54
+source_sha256: dfdf5d4a840ca1e9f367ef93cc4c5920f2485ce9f783b43127fcb8a3b98f0c2e
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -248,7 +248,7 @@ Lo fanno due persone: una agisce, una legge ad alta voce e controlla. Ogni passo
 | 5 | **Pulire la copia**: le cancellazioni di persone e i purge fatti dopo l'istante | Due numeri; una seconda esecuzione dice 0 e 0 |
 | 6 | **Ottenere due firme**: l'approvatore del tenant e l'approvatore di release | Due nomi sotto l'istante e la perdita di ciò che è venuto dopo. Rifiutato: andare al 14 |
 | 7 | **Sospendere** il tenant e attendere, fino a 13 minuti. Durante una rimozione può richiedere [circa 33](/03-database-releases/schema-change-and-rollback.mdx) (aritmetica): lo script rinuncia dopo 13, quindi eseguirlo fino a tre volte prima di chiamare | `suspended`, "0 sessions" |
-| 8 | **Portare i dati.** *Copia*: caricare a fianco del database danneggiato. *Switch*: nulla da caricare | "All tables equal", righe e checksum; "all owned by the tenant" |
+| 8 | **Pulire ancora una volta, poi portare i dati.** *Copia*: caricare a fianco del database danneggiato. *Switch*: nulla da caricare | Quante righe sono state cancellate dopo il passo 5; "all tables equal", righe e checksum; "all owned by the tenant" |
 | 9 | **Dare il nome del tenant ai dati ripristinati** | "The name opens: restored"; il database danneggiato rifiuta il tenant e ha una data di scadenza |
 | 10 | **Confrontare gli oggetti** con il database | Quelli nascosti sono tornati; una persona ha deciso su quelli mancanti e su quelli sconosciuti |
 | 11 | **Definire la lista per ciascun ricevente** di eventi | Ogni riga ha una decisione e un nome |
@@ -286,6 +286,9 @@ Visto in R5: il passo 8 è stato interrotto nel mezzo del caricamento, e l'esecu
 - **Passo 3, per quanto tempo.** La copia è cancellata dopo 72 ore (proposto), e solo una persona nominata le prolunga. Lo script scrive la data; il Job che cancella non è costruito.
 - **Passo 4.** [`pg_amcheck`](https://www.postgresql.org/docs/17/app-pgamcheck.html) trova tabelle e indici rotti. Non può dire se i dati sono quelli giusti: lo dicono la domanda e il responsabile.
 - **Passo 5** è [il motivo per cui le date dichiarate reggono](#cancellazione-di-una-persona). Su un server che archivierà, le tabelle sono anche riscritte.
+  - **Dopo il `DELETE` lo script cerca di nuovo le righe**, e si ferma se ne trova una. Un trigger del prodotto che trasforma un `DELETE` in un contrassegno, soluzione comune, risponde "0 righe" e conserva la persona (visto, R4). Allora il responsabile del prodotto la cancella sulla copia, e il passo si esegue di nuovo.
+  - **Il tenant resta aperto fino al passo 7**, quindi altre persone vengono cancellate mentre qualcuno controlla e firma. Perciò il passo 8 pulisce di nuovo la copia dopo la sospensione, e il passo 9 guarda la lista un'ultima volta (visto, R5). Una riga che arriva dopo il passo 9 è lavoro del prodotto stesso, sui dati aperti.
+- **Passo 3, con quale credenziale.** Ogni recupero riceve un utente dello store creato apposta: legge la cartella dei backup di quel solo server e nient'altro, e viene rimosso con la copia. Per uno switch quella credenziale sta nel namespace del tenant, quindi un lettore comune di tutti i backup non deve mai finirci (visto, R7).
 - **Passo 8.** Un database nuovo [lascia connettere tutti](https://www.postgresql.org/docs/17/ddl-priv.html) per impostazione predefinita, quindi viene chiuso *prima* di caricare qualcosa. Il caricamento gira con il ruolo proprio del tenant; altrimenti le tabelle appartengono all'amministratore e il tenant non può usarle (prova preliminare). Le impostazioni del database stesso tornano [solo con l'opzione `--create`](https://www.postgresql.org/docs/17/app-pgdump.html), che questo caricamento in un altro nome non usa, quindi sono impostate di nuovo (visto, R5).
   - **Tutto ciò che può eseguire codice del tenant ha un login proprio.** Un database porta con sé i trigger, i vincoli e i cast del tenant, che girano durante un caricamento, una cancellazione o una query. Una sessione di amministratore che assume soltanto il ruolo del tenant non li trattiene: il codice può ripristinare il ruolo di partenza. Su un PostgreSQL 17.12 separato, il 2026-12-24, un caricamento con `pg_restore --role` come amministratore ha permesso a un vincolo di rendere amministratore il ruolo del tenant, e sul server condiviso questo apre ogni tenant. Quindi i passi 1, 4, 5, 8 e 9 usano un login temporaneo che è membro del ruolo del tenant e di nient'altro; lo stesso vincolo allora non ha ottenuto nulla.
 - **Passo 9** è un obiettivo, non uno scambio: "il nome del tenant appartiene al database contrassegnato `restored`". Eseguito due volte, uno scambio rimetterebbe i dati danneggiati (prova preliminare).
@@ -661,23 +664,23 @@ databaseServer: "tenant-globex--inc43"
 Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-24. I totali delle due matrici, le loro variazioni di peso e i costi sono stati ricalcolati per questo capitolo lo stesso giorno.
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
-  - `task tenant-recovery:check`, 2026-12-24: **exit 0, 22 test superati**.
-  - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 19 min 55 s, da R1 a R10.
-  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 53 s, da F1 a F4.
+  - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
+  - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10.
+  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4.
 
     | Id | Che cosa è passato |
     |---|---|
     | R1 | 30 versioni di 26 file, tutte sotto un blocco compliance. La cancellazione di una versione, l'aggiramento e l'accorciamento sono stati rifiutati alle credenziali di entrambi i server, a quella del lettore e a quella dell'amministratore dello store. Nascondere un file dietro un delete marker è stato rifiutato alle prime tre; **per l'amministratore non è stato provato, perché quella credenziale può farlo**. Un server non può scrivere fuori dalla propria cartella |
     | R2 | Rifiutati: un passo prima del suo turno, una domanda che non vede il danno, un istante senza offset, precedente all'esistenza del tenant, precedente al più vecchio backup di base, o non confermato |
     | R3 | Un istante sbagliato è scoperto dalla domanda, e sceglierne un altro rimuove la sua copia. La copia recuperata ha le righe e i checksum annotati prima del danno |
-    | R4 | Né il Pod di un tenant né un Pod senza regole sulle proprie chiamate raggiunge la copia. Una persona non può firmare due volte |
-    | R5 | I passi 8 e 9 interrotti e ripresi; la via di ritorno, e di nuovo avanti. Un trigger, un vincolo e un'impostazione con cui il tenant provava a diventare amministratore non gli hanno dato nulla |
+    | R4 | Né il Pod di un tenant né un Pod senza regole sulle proprie chiamate raggiunge la copia. Una persona non può firmare due volte. Un trigger che trattiene una persona cancellata ha fermato il passo 5 |
+    | R5 | I passi 8 e 9 interrotti e ripresi; la via di ritorno, e di nuovo avanti. Una persona cancellata dopo il passo 5 e una cancellata dopo il passo 8 non sono tornate. Un trigger, un vincolo e un'impostazione con cui il tenant provava a diventare amministratore non gli hanno dato nulla |
     | R6 | Il login di una release e il ruolo del tenant aprono i dati ripristinati. Il database danneggiato è intero e rifiuta il tenant. La credenziale del vicino è rifiutata. Il namespace cancellato è uno nuovo, da Git. Della copia non resta nulla |
-    | R7 | Lo switch tramite Argo CD: stesso server e volume prima e dopo, e sopravvive a un riavvio. Rifiutato finché il server ospitava un secondo tenant. Un server sconosciuto: rifiutato, e nessuno vuoto creato. Il valore cancellato non è in nessuno dei 9 file del nuovo archivio |
+    | R7 | Lo switch tramite Argo CD: stesso server e volume prima e dopo, e sopravvive a un riavvio. Rifiutato finché il server ospitava un secondo tenant. Un server sconosciuto: rifiutato, e nessuno vuoto creato. Il valore cancellato non è in nessuno dei 9 file del nuovo archivio. L'utente dello store creato per questo recupero ha letto ed elencato solo la cartella del suo server, e dopo il passo 14 non c'era più |
     | R8 | Il vicino ha tutto ciò che ha scritto, anche dopo l'istante |
-    | R9 | La persona cancellata non è nel database ripristinato, né in nessuno degli 8 file inviati dopo il passo 9 |
-    | R10 | I tempi sono stati registrati. Il recupero a fianco ha richiesto 47 e 48 s |
-    | F1 | Un server condiviso perso ricostruito in 102 s, chiuso finché non era pulito. Il tenant sottoposto a purge e la persona cancellata sono tornati con esso, e sono stati rimossi |
+    | R9 | Le persone cancellate non sono nel database ripristinato, né in nessuno dei 7 file inviati dopo il passo 9 |
+    | R10 | I tempi sono stati registrati. Il recupero a fianco ha richiesto 47 s per ciascuna fascia |
+    | F1 | Un server condiviso perso ricostruito in 100 s, chiuso finché non era pulito. Il tenant sottoposto a purge e la persona cancellata sono tornati con esso, e sono stati rimossi |
     | F2 | Un secondo ripristino dopo il primo: una riga scritta tra i due c'è, ed entrambi i database danneggiati sono conservati |
     | F3 | Un falso `backup.info` sopra uno buono nasconde il backup. 25 file copiati in un bucket pulito hanno dato i dati dell'istante |
     | F4 | Un oggetto più vecchio della prima copia completa è nella seconda. La copia giornaliera da sola non lo ha |

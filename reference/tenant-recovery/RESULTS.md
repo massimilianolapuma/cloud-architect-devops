@@ -4,14 +4,14 @@ All runs on 2026-12-24, local time (CET), on one Mac. Times are single observati
 
 | Command | When | Result |
 |---|---|---|
-| `task ref:tenant-recovery` | 19:42 to 20:02, 19 min 55 s | **Exit 0**: `R1 to R10 passed in 824 s`, between `up.sh` (230 s) and `down.sh` |
-| `task ref:tenant-recovery-failures` | 20:05 to 20:22, 16 min 53 s | **Exit 0**: `F1 to F4 passed in 642 s` |
+| `task ref:tenant-recovery` | 21:07 to 21:25, 18 min 22 s | **Exit 0**: `R1 to R10 passed in 706 s`, between `up.sh` (211 s) and `down.sh` |
+| `task ref:tenant-recovery-failures` | 21:29 to 21:45, 16 min 25 s | **Exit 0**: `F1 to F4 passed in 628 s` |
 | `down.sh`, `up.sh`, `check.sh` of a copy with four things broken | 18:19 to 18:38, on the code before the security review | All four seen (below) |
-| `task tenant-recovery:check` | Same day | Exit 0: 22 tests, 22 passed |
+| `task tenant-recovery:check` | Same day | Exit 0: 23 tests, 23 passed |
 
-Both `ref:` tasks had also passed between 17:45 and 18:19, on the code before the security review. The figures below are those of the later runs, on the corrected code.
+Both `ref:` tasks had also passed twice before: between 17:45 and 18:19, on the code before the security review, and between 19:42 and 20:22, on the code with its first corrections. The figures below are those of the last runs, on the code with all of them.
 
-Environment: macOS 27.3 arm64, Podman machine `cad`, minikube profile `cad` with Kubernetes v1.37.0, the bootstrap's Argo CD v3.6.7, CloudNativePG 1.30.2 and External Secrets v2.15.0, PostgreSQL 17.12. Added by the piece: cert-manager v1.22.0, Barman Cloud plugin v0.16.0, RustFS 1.0.6. Node v26.15.1, Git 2.54.0. At the end of the check the node container used 3.05 of 6.44 GB; free disk went from 9,251 to 7,303 MB and came back to 9,063 after `down.sh`.
+Environment: macOS 27.3 arm64, Podman machine `cad`, minikube profile `cad` with Kubernetes v1.37.0, the bootstrap's Argo CD v3.6.7, CloudNativePG 1.30.2 and External Secrets v2.15.0, PostgreSQL 17.12. Added by the piece: cert-manager v1.22.0, Barman Cloud plugin v0.16.0, RustFS 1.0.6. Node v26.15.1, Git 2.54.0. At the end of the check the node container used 3.13 of 6.44 GB; free disk went from 9,211 to 7,257 MB and came back to 9,131 after `down.sh`.
 
 ## `ref:tenant-recovery`
 
@@ -20,18 +20,18 @@ Environment: macOS 27.3 arm64, Podman machine `cad`, minikube profile `cad` with
 | R1 | PASS | 30 versions of 26 files, all under a COMPLIANCE lock; `backup.info` is written twice. Deleting the version, deleting with bypass, and shortening were refused to both servers' credentials, the reader's and the store's administrator; a delete marker to the first three. A server's credential is refused outside its own folder. Control: without a lock the administrator deletes |
 | R2 | PASS | Refused: a step before its time, a question that does not see the damage, a moment without offset, before the tenant existed, before the oldest base backup, or not confirmed |
 | R3 | PASS | A wrong moment first: the question is false on its copy, and step 2 again removes that copy. Then the right one, 47 s: rows and checksums of every table as written before the damage |
-| R4 | PASS | Neither a tenant's Pod nor a Pod with no rule on its calls reaches the copy. Controls: the copy listens, the tenant's Pod reaches the shared server. One person cannot sign twice |
-| R5 | PASS | Step 8 killed with -9 while the new database was marked `loading`: the second run dropped it and loaded again. Step 9 killed before the commit: nothing had changed. Killed after it: the next run found the name in place. The way back opened the damaged data, a last run the restored ones. The trigger, the constraint and the setting with which the tenant tried to become an administrator came back with the data and gave it nothing |
+| R4 | PASS | Neither a tenant's Pod nor a Pod with no rule on its calls reaches the copy. Controls: the copy listens, the tenant's Pod reaches the shared server. One person cannot sign twice. A trigger of the tenant that keeps an erased person stopped step 5 |
+| R5 | PASS | Step 8 killed with -9 while the new database was marked `loading`: the second run dropped it and loaded again. Step 9 killed before the commit: nothing had changed. Killed after it: the next run found the name in place. The way back opened the damaged data, a last run the restored ones. One person was erased after step 5 and another after step 8: neither is behind the name that opens. The trigger, the constraint and the setting with which the tenant tried to become an administrator came back with the data and gave it nothing |
 | R6 | PASS | A release's login and the tenant's role open the restored data; the damaged database is whole and refuses the tenant; `umbrella`'s credential is refused; the deleted namespace is a new one, made from Git; no copy, volume, Secret or dump is left |
-| R7 | PASS | `switch` **through Argo CD**: same server and volume before and after, and it comes back from a restart. Refused while the server held a second tenant's database. A server that does not exist: CloudNativePG refused the chart's object, and no empty server was made. The erased value is in none of 9 files of the new archive (control: in 3 of the old one) |
+| R7 | PASS | `switch` **through Argo CD**: same server and volume before and after, and it comes back from a restart. Refused while the server held a second tenant's database. A server that does not exist: CloudNativePG refused the chart's object, and no empty server was made. The erased value is in none of 9 files of the new archive (control: in 3 of the old one). The store user made for this recovery read and listed this server's folder only, was refused every write, and was gone after step 14 |
 | R8 | PASS | `umbrella` has all it wrote, after the moment too |
-| R9 | PASS | The erased person is not in the restored database, nor in any of 8 files sent after step 9, a base backup of the whole server among them (control: in 3 older ones) |
+| R9 | PASS | The people erased are not in the restored database, nor in any of 7 files sent after step 9, a base backup of the whole server among them (control: in 4 older ones) |
 | R10 | Recorded | Below |
 
 | Seconds per step | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `copy` (last run of each step) | 1 | 10 | 47 | 1 | 2 | 0 | 93 | 2 | 6 | 1 | 1 | 57 | 0 | 29 |
-| `switch` | 1 | 2 | 48 | 1 | 2 | 0 | 56 | 0 | 57 | 0 | 0 | 122 | 0 | 14 |
+| `copy` (last run of each step) | 1 | 10 | 48 | 1 | 3 | 1 | 64 | 5 | 6 | 1 | 1 | 77 | 1 | 29 |
+| `switch` | 1 | 2 | 47 | 0 | 3 | 0 | 22 | 3 | 58 | 0 | 0 | 71 | 1 | 15 |
 
 Steps 6, 10, 11 and 13 only write down what a person says, so their times mean nothing.
 
@@ -39,7 +39,7 @@ Steps 6, 10, 11 and 13 only write down what a person says, so their times mean n
 
 | Id | Result | Seen |
 |---|---|---|
-| F1 | PASS | The shared server deleted and rebuilt from its backups in 102 s, closed to tenants until it was clean. The purged tenant and the erased person **came back with it**; the two lists removed them, the tables were rewritten, then the archive began in a new folder. Neither value is in the new archive (control: both are in the old one) |
+| F1 | PASS | The shared server deleted and rebuilt from its backups in 100 s, closed to tenants until it was clean. The purged tenant and the erased person **came back with it**; the two lists removed them, the tables were rewritten, then the archive began in a new folder. Neither value is in the new archive (control: both are in the old one) |
 | F2 | PASS | A second restore after the first: a row written between them is there, both damaged databases are kept, the first one longer than before |
 | F3 | PASS | The server's credential puts a false `backup.info` over a good one, and a reader no longer finds that backup. The locked version is underneath; 25 files copied into a clean bucket gave a recovery equal to the data of the moment |
 | F4 | PASS | An object uploaded before the first complete copy is in the second one; the daily copy alone does not have it. The first copy was removed by hand, in place of its expiry |
@@ -70,6 +70,12 @@ The runs before 17:45 stopped at these errors, or were pieces of the check run b
 
 - **The tenant's own code could become an administrator of the shared server.** The question, the erasures, the comparison and the load ran in an administrator's session, the load with `pg_restore --role`. On a throwaway `postgres:17.12`, a check constraint that calls `set_config('role', 'none', false)` made the tenant's role a superuser during such a load. With the temporary login of `as_tenant` (`lib.sh`), the same load, a delete trigger and the comparison gave it nothing. `check.sh` now sets this trap on the copy, and it passed on the cluster (R4, R5). That the old way gives in was seen on the throwaway container only: the old code was not run against the trap on the cluster.
 - **A setting of the tenant's database was turned into SQL by text tools.** A value with a line feed broke the statement in two. The values now travel as data, and the server builds the statements.
+
+The review of the commit found three more, all corrected before the runs above:
+
+- **An erasure between step 5 and step 7 came back.** The copy was cleaned while the tenant was still open. Step 8 now cleans it again after the suspension, and step 9 compares the list once more.
+- **A `DELETE` that erases nothing passed.** A trigger that returns `NULL` keeps the row and the count is 0, which is what a second run was expected to say. The rows are now looked for after the `DELETE`, with PostgreSQL's own functions only: an operator `=` of the tenant's cannot answer in their place.
+- **For a switch, a credential that reads every tenant's backups and objects lay in the tenant's namespace.** Each recovery now has a user of its own. The first version of that user still listed the names of every file in the bucket; it now lists its own folder only.
 
 ## Trials before this piece
 

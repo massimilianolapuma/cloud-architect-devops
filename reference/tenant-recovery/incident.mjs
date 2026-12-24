@@ -122,7 +122,10 @@ export function eraseSql(list, moment, tables = null) {
   for (const l of lines) for (const k of ['table', 'column']) if (!COLUMN.test(l[k])) refuse(`not a ${k}: ${JSON.stringify(l[k])}`);
   const erase = lines.map((_, i) => `(SELECT count(*) FROM e${i})`).join(' + ') || '0';
   const ctes = lines.map((l, i) => `e${i} AS (DELETE FROM public."${l.table}" WHERE "${l.column}"::text = ${literal(l.value)} RETURNING 1)`);
+  // Asked after the DELETE: a trigger or a rule of the tenant can keep a row while the DELETE says that all is well.
+  const left = lines.map((l) => `(SELECT count(*) FROM public."${l.table}" WHERE "${l.column}"::text = ${literal(l.value)})`).join(' + ') || '0';
   return { tables: [...new Set(lines.map((l) => l.table))],
+    check: `SET search_path = pg_catalog;\nSET standard_conforming_strings = on;\nSELECT ${left};\n`,
     sql: `SET standard_conforming_strings = on;\n${ctes.length ? `WITH ${ctes.join(',\n')}\n` : ''}SELECT ${erase};\n` };
 }
 
