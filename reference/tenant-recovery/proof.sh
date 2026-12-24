@@ -41,9 +41,13 @@ archive_now() { # everything written up to now is in the store
 # erase <tenant> <namespace> <server> <person's id>: what the product does when a person asks: DELETE, and a line in the list.
 erase() {
   [ "$(sql "$2" "$3" "$(db_of "$1")" <<<"WITH d AS (DELETE FROM persons WHERE id = $4 RETURNING 1) SELECT count(*) FROM d")" = 1 ] || fail "nobody to erase in $1"
-  erasures "$1" | jq --arg at "$(now)" --arg v "$4" '.lines += [{at: $at, table: "persons", column: "id", value: $v}]' > "${WORK}/list.json"
+  listed "$1" "$4"
+}
+listed() { # listed <tenant> <person's id>: the line in the list alone
+  erasures "$1" | jq --arg at "$(now)" --arg v "$2" '.lines += [{at: $at, table: "persons", column: "id", value: $v}]' > "${WORK}/list.json"
   s3 incidents put evidence "lists/erasures/$1.json" < "${WORK}/list.json"
 }
+lent_keys() { kc -n "$1" get secret "recovery--$2--s3" -o json | jq -c '.data | {ak: (.ak | @base64d), sk: (.sk | @base64d)}'; } # what a recovery reads the store with
 as() { # as <role> <Secret, or the password's file> <database> <SQL>: over TCP with a password; the answer, errors too
   { case "$2" in /*) cat "$2" ;; *) secret_field rec-data "$2" password ;; esac; echo; } \
     | kc -n rec-data exec -i shared-1 -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; exec psql "host=127.0.0.1 sslmode=require connect_timeout=5 user=$1 dbname=$2" -XqAtc "$3" 2>&1' _ "$1" "$3" "$4" 2>/dev/null || true

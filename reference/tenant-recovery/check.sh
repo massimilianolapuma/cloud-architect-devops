@@ -12,6 +12,7 @@ started=$SECONDS
 mkdir -p "$LOGS"
 A=tenant_rec_acme U=tenant_rec_umbrella G=tenant_rec_globex GNS=tenant-rec-globex
 VALUE_A="Erased Person of Acme 7f3a91" VALUE_G="Erased Person of Globex 5c20de"
+VALUE_L="Erased Person of the Last Hour 3e88b0"
 
 step "R7, first part: a file that names a server that does not exist"
 set_field rec-globex databaseServer tenant-rec-globex--inc99 "a mistake: no such server"
@@ -28,14 +29,14 @@ pass "R7a a server that does not exist: refused by CloudNativePG, no empty serve
 
 step "R1: good data, counted; people erased; the lock"
 migrator; probe_pod
-sql rec-data shared "$A" <<<"INSERT INTO persons (id, name) VALUES (9001, '${VALUE_A}')"
+sql rec-data shared "$A" <<<"INSERT INTO persons (id, name) VALUES (9001, '${VALUE_A}'), (9002, 'erased while two people signed'), (9003, '${VALUE_L}')"
 sql "$GNS" tenant-rec-globex "$G" <<<"INSERT INTO persons (id, name) VALUES (9001, '${VALUE_G}')"
 backup rec-data shared with-person; backup "$GNS" tenant-rec-globex with-person
 sql rec-data shared "$A" <<<"INSERT INTO orders (id, who, body) SELECT g, 'rec-acme', 'after the base backup' FROM generate_series(60001, 60500) g"
 sql "$GNS" tenant-rec-globex "$G" <<<"INSERT INTO orders (id, who, body) SELECT g, 'rec-globex', 'after the base backup' FROM generate_series(8001, 8200) g"
 beat rec-data shared; beat "$GNS" tenant-rec-globex
-# Written outside the servers, as they have to come back: without the person whose erasure comes later.
-sums_without() { { echo "BEGIN; DELETE FROM persons WHERE id = 9001;"; cat "${REC}/sql/sums.sql"; echo "ROLLBACK;"; } | sql "$1" "$2" "$3"; }
+# Written outside the servers, as they have to come back: without the people whose erasure comes later.
+sums_without() { { echo "BEGIN; DELETE FROM persons WHERE id IN (9001, 9002, 9003);"; cat "${REC}/sql/sums.sql"; echo "ROLLBACK;"; } | sql "$1" "$2" "$3"; }
 sums_without rec-data shared "$A" > "${STATE}/acme.good"; sums_without "$GNS" tenant-rec-globex "$G" > "${STATE}/globex.good"
 sed 's/^/  acme: /' "${STATE}/acme.good"
 sleep 2; MOMENT="$(moment)"; sleep 2
@@ -45,7 +46,7 @@ erase rec-acme rec-data shared 9001; erase rec-globex "$GNS" tenant-rec-globex 9
 sql rec-data shared "$U" <<<"INSERT INTO orders (id, who, body) SELECT g, 'rec-umbrella', 'after the moment' FROM generate_series(5001, 5300) g"
 sql rec-data shared "$A" <<<"INSERT INTO orders (id, who, body) VALUES (70001, 'rec-acme', 'good, and lost: after the moment'); UPDATE orders SET body = 'DAMAGED' WHERE id <= 30000; DELETE FROM orders WHERE id BETWEEN 30001 AND 31000"
 sql "$GNS" tenant-rec-globex "$G" <<<"DELETE FROM orders WHERE id < 4000"
-sums rec-data shared "$A" > "${STATE}/acme.damaged"; sums rec-data shared "$U" > "${STATE}/umbrella.good"
+sums rec-data shared "$U" > "${STATE}/umbrella.good"
 beat rec-data shared; beat "$GNS" tenant-rec-globex
 # A moment after the damage, for step 4 of R3: with a write after it, or the recovery would not find its end.
 sleep 2; WRONG="$(moment)"; sleep 2; beat rec-data shared
@@ -121,12 +122,19 @@ from_tenant "$(pod_ip rec-data shared)" || fail "control: the tenant's Pod does 
 ! from_tenant "$ip" || fail "a tenant's Pod reaches the copy"
 ! from_store "$ip" || fail "a Pod without any rule on what it may call reaches the copy"
 run inc42 4 --by anna --owner olga
+# A tenant whose trigger keeps the row while the DELETE says that all is well (a mark in place of an erasure).
+tsql rec-copy copy-inc42 "$A" "$A" <<<"CREATE FUNCTION public.keep() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RETURN NULL; END \$\$; CREATE TRIGGER keep BEFORE DELETE ON public.persons FOR EACH ROW EXECUTE FUNCTION public.keep()"
+refused 1 "1 rows of the erasure list are still there" inc42 5 --by anna
+tsql rec-copy copy-inc42 "$A" "$A" <<<"DROP TRIGGER keep ON public.persons; DROP FUNCTION public.keep()"
 run inc42 5 --by anna
 [ "$(incident_get inc42 | jq -c .cleaned)" = '{"rows":1,"databases":0}' ] || fail "step 5 erased $(incident_get inc42 | jq -c .cleaned)"
 ! trapped rec-copy copy-inc42 || fail "the tenant's code ran as an administrator on the copy"
 refused 3 "two people" inc42 6 --by anna --signed tenant:tara --signed release:tara
 run inc42 6 --by anna --signed tenant:tara --signed release:remo
-pass "R4 no Pod of a tenant, nor one with no rule of its own, reaches the copy; checked and cleaned"
+pass "R4 no Pod of a tenant, nor one with no rule of its own, reaches the copy; checked and cleaned; a trigger that keeps an erased person stops step 5"
+# The tenant is open until step 7: one more person is erased after the copy was cleaned.
+erase rec-acme rec-data shared 9002
+sums_without rec-data shared "$A" > "${STATE}/acme.damaged"
 
 step "R5: copy, with steps 8 and 9 killed"
 run inc42 7 --by anna
@@ -138,6 +146,8 @@ killed loading -- inc42 8 --by anna
 run inc42 8 --by bruno
 grep "an unfinished load is there" "${LOGS}/inc42-8.log" >/dev/null || fail "the second run did not find the unfinished load"
 [ "$(incident_get inc42 | jq -r '.steps["8"].by')" = bruno ] || fail "the file does not say who took over"
+[ "$(sql rec-data shared "${A}__restored_inc42" <<<"SELECT string_agg(id::text, ' ') FROM persons WHERE id > 9000")" = 9003 ] || fail "in the loaded data: $(sql rec-data shared "${A}__restored_inc42" <<<"SELECT string_agg(id::text, ' ') FROM persons WHERE id > 9000"), not 9003 alone"
+listed rec-acme 9003 # and one whose line comes when the data are loaded already
 # Killed before the commit: the switch waits for a lock that another session holds.
 { echo "BEGIN; COMMENT ON DATABASE ${A} IS NULL; SELECT pg_sleep(60); ROLLBACK;" | sql rec-data shared postgres >/dev/null 2>&1 || true; } &
 waiting() { [ "$(sql rec-data shared postgres <<<"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'DO %'")" = 1 ]; }
@@ -161,7 +171,7 @@ sums rec-data shared "$A" > "${WORK}/after"; cmp "${WORK}/after" "${STATE}/acme.
 [ "$(sql rec-data shared "$A" <<<"SELECT count(*) FROM pg_trigger WHERE tgname = 'grab'")" = 1 ] || fail "control: the trap did not come back with the data"
 [ "$(sql rec-data shared postgres <<<"SELECT count(*) FROM pg_roles WHERE rolname LIKE '%\\_\\_restore'")" = 0 ] || fail "a login of the restore is left"
 [ "$(sql rec-data shared postgres <<<"SELECT array_to_string(setconfig, ',') FROM pg_db_role_setting s JOIN pg_database d ON d.oid = setdatabase WHERE datname = '${A}' AND setrole = 0")" = "statement_timeout=61s,application_name=first line"$'\n'"ALTER ROLE \"${A}\" SUPERUSER;" ] || fail "the database's own setting is lost"
-pass "R5 steps 8 and 9 killed, taken over by a second person from the file; the way back and forward again; the name opens the data of the moment; a trigger, a constraint and a setting of the tenant that wanted an administrator's rights got none"
+pass "R5 steps 8 and 9 killed, taken over by a second person from the file; the way back and forward again; the name opens the data of the moment, without the people erased after step 5 and after step 8; a trigger, a constraint and a setting of the tenant that wanted an administrator's rights got none"
 
 step "R6: open again"
 run inc42 10 --by bruno --decided-by tara --decision-file "$(decided "no objects in this proof")"
@@ -192,6 +202,11 @@ run inc43 2 --by anna --moment "$MOMENT" --confirm "$(utc_of "$MOMENT")"
 [ "$(incident_get inc43 | jq -r .act)" = switch ] || fail "the act is $(incident_get inc43 | jq -r .act)"
 run inc43 3 --by anna
 N=tenant-rec-globex--inc43
+# What the recovery reads the store with lies in the tenant's own namespace.
+own="$(s3n reader list backup tenant-rec-globex/base/ | grep '/backup.info$' | head -1)" other="$(s3n reader list backup shared/base/ | grep '/backup.info$' | head -1)"
+(umask 077; lent_keys "$GNS" inc43 > "${WORK}/lent")
+s3 lent may-read "backup/${own}" "backup/${other}" copies/any evidence/incidents/inc42.json < "${WORK}/lent" > "${WORK}/may"
+[ "$(grep -v AccessDenied "${WORK}/may" | tr '\n' ' ')" = "ALLOWED read backup/${own} ALLOWED list backup/tenant-rec-globex/ " ] || { cat "${WORK}/may" >&2; fail "the recovery's credential may do something else than read and list its server's folder"; }
 run inc43 4 --by anna --owner omar
 run inc43 5 --by anna
 run inc43 6 --by anna --signed tenant:gina --signed release:remo
@@ -210,6 +225,8 @@ run inc43 11 --by anna --decided-by gina --decision-file "$(decided "no receiver
 run inc43 12 --by anna
 run inc43 13 --by anna --accepted-by gina
 run inc43 14 --by anna
+s3 lent may-read "backup/${own}" < "${WORK}/lent" > "${WORK}/may"
+! grep ALLOWED "${WORK}/may" >/dev/null || fail "the recovery's credential still works after step 14"
 [ "$before" = "$(kc -n "$GNS" get "clusters.postgresql.cnpg.io/${N}" "pvc/${N}-1" -o json | jq -c '[.items[].metadata.uid]')" ] || fail "the server or its volume is another one"
 sums "$GNS" "$N" "$G" > "${WORK}/g"; cmp "${WORK}/g" "${STATE}/globex.good" || fail "the new server does not hold the data of the moment"
 kc -n "$GNS" get secret db-credentials -o json | jq -e --arg h "$N" '[.data[] | @base64d | contains($h)] | any' >/dev/null || fail "the tenant's credential does not name the new server"
@@ -225,21 +242,23 @@ scan "$N" 2026-01-01T00:00:00Z "$VALUE_G" > "${WORK}/scan"
 scan tenant-rec-globex 2026-01-01T00:00:00Z "$VALUE_G" > "${WORK}/scan-old"
 grep HOLDS "${WORK}/scan-old" >/dev/null || fail "control: the old archive does not hold the value, so the search proves nothing"
 T_SWITCH=$((SECONDS - T1))
-pass "R7 switch through Argo CD: same server and volume before and after, refused while it held two tenants; the erased value is in none of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files of the new archive (control: in $(grep -c HOLDS "${WORK}/scan-old") of the old one)"
+pass "R7 switch through Argo CD, with a store credential that read this server's folder only and is gone: same server and volume before and after, refused while it held two tenants; the erased value is in none of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files of the new archive (control: in $(grep -c HOLDS "${WORK}/scan-old") of the old one)"
 
 step "R8: the neighbour"
 sums rec-data shared "$U" | cmp - "${STATE}/umbrella.good" || fail "umbrella has changed"
 pass "R8 umbrella has all it wrote, after the moment too: $(tr '\n' ' ' < "${STATE}/umbrella.good" | cut -c1-120)"
 
 step "R9: the erased person"
-[ "$(sql rec-data shared "$A" <<<"SELECT count(*) FROM persons WHERE id = 9001 OR name = '${VALUE_A}'")" = 0 ] || fail "the person is back"
+[ "$(sql rec-data shared "$A" <<<"SELECT count(*) FROM persons WHERE id > 9000 OR name = '${VALUE_A}'")" = 0 ] || fail "an erased person is back"
 SINCE="$(incident_get inc42 | jq -r '.steps["9"].to')"
 scan shared "$SINCE" "$VALUE_A" > "${WORK}/scan"
 ! grep HOLDS "${WORK}/scan" >/dev/null || { cat "${WORK}/scan" >&2; fail "a backup made after step 9 holds the person"; }
+scan shared "$SINCE" "$VALUE_L" > "${WORK}/scan-late"
+! grep HOLDS "${WORK}/scan-late" >/dev/null || { cat "${WORK}/scan-late" >&2; fail "a backup made after step 9 holds the person of the last hour"; }
 base="$(incident_get inc42 | jq -r .backupAfter.base)"
 s3n reader list backup "${base}/" | grep 'data.tar' >/dev/null || fail "no new base backup to search"
 scan shared 2026-01-01T00:00:00Z "$VALUE_A" > "${WORK}/scan-old"; grep HOLDS "${WORK}/scan-old" >/dev/null || fail "control: no old backup holds the person"
-pass "R9 the erased person is not in the restored database, nor in any of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files sent since step 9, a base backup of the whole server among them (control: in $(grep -c HOLDS "${WORK}/scan-old") older ones)"
+pass "R9 the people erased are not in the restored database, nor in any of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files sent since step 9, a base backup of the whole server among them (control: in $(grep -c HOLDS "${WORK}/scan-old") older ones)"
 
 step "R10: times, on 60 000 rows: they support no target"
 for i in inc42 inc43; do record "${i} ($(incident_get "$i" | jq -r .act)), seconds per step: $(incident_get "$i" | jq -r '.steps | to_entries | sort_by(.key | tonumber) | map("\(.key):\(.value.seconds)") | join(" ")')"; done

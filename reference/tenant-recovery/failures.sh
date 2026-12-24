@@ -34,7 +34,7 @@ kc -n rec-data delete clusters.postgresql.cnpg.io shared --wait=true --timeout=1
 kc -n rec-data delete networkpolicy tenants
 no_volume() { ! kc -n rec-data get pvc shared-1 >/dev/null 2>&1; }
 until_ok 120 no_volume || fail "the old volume is still there"
-object_store rec-data recovery--server reader custodian-keys shared
+object_store rec-data recovery--server lent:shared custodian-keys shared
 recovered_server "$spec" rec-data shared shared recovery--server latest | kc create -f -
 until_ok 600 healthy rec-data shared || fail "the rebuilt server is not healthy"
 ip="$(pod_ip rec-data shared)"
@@ -47,7 +47,7 @@ gone="$(drop_purged rec-data shared "$LAST")"; [ "$gone" = 1 ] || fail "${gone} 
 [ "$(clean rec-data shared "$A" rec-acme "$LAST")" = 1 ] || fail "the erasure was not applied"
 clean rec-data shared "$U" rec-umbrella "$LAST" >/dev/null
 for x in "rec-acme $A" "rec-umbrella $U"; do read -r id db <<<"$x"; note "${id}: rewritten, log file $(rewrite rec-data shared "$db" "$id") closed"; done
-stand_alone rec-data shared app
+stand_alone rec-data shared app; take_back recovery--server
 # Only now an archive, in a folder of its own, then a base backup, then the tenants.
 kc -n rec-data patch clusters.postgresql.cnpg.io shared --type merge -p "$(jq -n --arg p "$PLUGIN" '{spec: {plugins: [{name: $p, isWALArchiver: true, parameters: {barmanObjectName: "backup", serverName: "shared--r1"}}]}}')" >/dev/null
 with_archive() { healthy rec-data shared && [ "$(kc -n rec-data get pod shared-1 -o json | jq '[.spec.initContainers[]?, .spec.containers[] | select(.name | contains("barman"))] | length')" != 0 ]; }
@@ -94,11 +94,11 @@ seen="$(s3n reader backups shared--r1 2>/dev/null | jq -sr --arg i "$(cut -d/ -f
 [ "${seen:-0}" = 0 ] || fail "control: the reader still sees the good file"
 s3n root versions backup "$info" | jq -s -e 'length >= 2 and all(.[]; .mode == "COMPLIANCE")' >/dev/null || fail "the good version is not underneath"
 s3n root rescue shared--r1 "$BEFORE" | sed 's/^/  /'
-object_store rec-copy recovery--clean reader custodian-keys shared clean
+object_store rec-copy recovery--clean lent:shared--r1 custodian-keys shared clean
 recovered_server "$(kc -n rec-data get clusters.postgresql.cnpg.io shared -o json)" rec-copy clean shared--r1 recovery--clean "$(utc_of "$M")" | kc create -f -
 until_ok 600 healthy rec-copy clean || fail "no recovery from the clean bucket: $(kc -n rec-copy get clusters.postgresql.cnpg.io clean -o jsonpath='{.status.phase}')"
 sums rec-copy clean "$A" | cmp - "${STATE}/good" || fail "the recovery from the clean bucket is not the data of the moment"
-kc -n rec-copy delete clusters.postgresql.cnpg.io clean --wait=true --timeout=180s >/dev/null
+kc -n rec-copy delete clusters.postgresql.cnpg.io clean --wait=true --timeout=180s >/dev/null; take_back recovery--clean
 pass "F3 the server's credential covers a good file with a false one; the locked version is underneath, and a recovery from the clean bucket gives the data of the moment"
 
 step "F4: an object older than its first copy"

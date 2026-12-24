@@ -247,7 +247,7 @@ Two people do it: one acts, one reads aloud and checks. Each step is one command
 | 5 | **Clean the copy**: the erasures and purges made since the moment | Two numbers; a second run says 0 and 0 |
 | 6 | **Get two signatures**: the tenant's approver and the release approver | Two names under the moment and the loss of what came after. Refused: go to 14 |
 | 7 | **Suspend** the tenant and wait, up to 13 minutes. During a removal it can take [about 33](/03-database-releases/schema-change-and-rollback.mdx) (arithmetic): the script gives up after 13, so run it up to three times before calling | `suspended`, "0 sessions" |
-| 8 | **Bring the data.** *Copy*: load beside the damaged database. *Switch*: nothing to load | "All tables equal", rows and checksums; "all owned by the tenant" |
+| 8 | **Clean once more, then bring the data.** *Copy*: load beside the damaged database. *Switch*: nothing to load | How many rows were erased since step 5; "all tables equal", rows and checksums; "all owned by the tenant" |
 | 9 | **Give the tenant's name to the restored data** | "The name opens: restored"; the damaged database refuses the tenant and has an expiry date |
 | 10 | **Compare the objects** with the database | Hidden ones are back; a person has decided on the missing and the unknown |
 | 11 | **Settle the list for each receiver** of events | Every line has a decision and a name |
@@ -285,6 +285,9 @@ Seen in R5: step 8 was killed in the middle of the load, and a second person's r
 - **Step 3, how long.** The copy is deleted after 72 hours (proposed), and only a named person extends that. The script writes the date; the Job that deletes is not built.
 - **Step 4.** [`pg_amcheck`](https://www.postgresql.org/docs/17/app-pgamcheck.html) finds broken tables and indexes. It cannot say whether the data are the right ones: the question and the owner do.
 - **Step 5** is [the reason why the stated dates hold](#erasure-of-a-person). On a server that will archive, the tables are also rewritten.
+  - **After the `DELETE` the script looks for the rows again**, and stops if one is there. A trigger of the product that turns a `DELETE` into a mark, a common design, answers "0 rows" and keeps the person (seen, R4). Then the product's owner erases them on the copy, and the step runs again.
+  - **The tenant stays open until step 7**, so people are still erased while others look and sign. Step 8 therefore cleans the copy again after the suspension, and step 9 looks once more at the list (seen, R5). A line that comes after step 9 is the product's own work, on the opened data.
+- **Step 3, with which credential.** Each recovery gets a user of the store made for it: it reads the backup folder of that one server and nothing else, and it is removed with the copy. For a switch that credential lies in the tenant's own namespace, so a common reader of all backups must never go there (seen, R7).
 - **Step 8.** A new database [lets everybody connect](https://www.postgresql.org/docs/17/ddl-priv.html) by default, so it is closed *before* anything is loaded. The load runs as the tenant's own role; otherwise the tables belong to the administrator and the tenant cannot use them (trial). The settings of the database itself come back [only with the option `--create`](https://www.postgresql.org/docs/17/app-pgdump.html), which this load into another name does not use, so they are set again (seen, R5).
   - **Whatever can run the tenant's code gets a login of its own.** A database brings the tenant's triggers, constraints and casts with it, and they run during a load, an erasure or a query. An administrator's session that only takes the tenant's role does not hold them: the code can put the first role back. On a separate PostgreSQL 17.12, 2026-12-24, a load with `pg_restore --role` as the administrator let a constraint make the tenant's role an administrator, and on the shared server that opens every tenant. So steps 1, 4, 5, 8 and 9 use a temporary login that is a member of the tenant's role and of nothing else; the same constraint then got nothing.
 - **Step 9** is a target, not an exchange: "the tenant's name belongs to the database marked `restored`". Run twice, an exchange would put the damaged data back (trial).
@@ -660,23 +663,23 @@ databaseServer: "tenant-globex--inc43"
 Statements about products were read from their documentation on 2026-12-24. The totals of the two matrices, their changes of weight and the costs were computed again for this chapter on the same day.
 
 - **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, CloudNativePG 1.30.2, Barman Cloud plugin 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 in place of Ceph). The live results are in `reference/tenant-recovery/RESULTS.md`:
-  - `task tenant-recovery:check`, 2026-12-24: **exit 0, 22 tests passed**.
-  - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 19 min 55 s, R1 to R10.
-  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 53 s, F1 to F4.
+  - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
+  - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10.
+  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4.
 
     | Id | What passed |
     |---|---|
     | R1 | 30 versions of 26 files, all under a compliance lock. Deleting a version, bypassing and shortening were refused to both servers' credentials, the reader's and the store administrator's. Hiding a file behind a delete marker was refused to the first three; **for the administrator it was not tried, because that credential may do it**. A server cannot write outside its own folder |
     | R2 | Refused: a step before its time, a question that does not see the damage, a moment without offset, before the tenant existed, before the oldest base backup, or not confirmed |
     | R3 | A wrong moment is found by the question, and choosing again removes its copy. The recovered copy has the rows and checksums that were written down before the damage |
-    | R4 | Neither a tenant's Pod nor a Pod with no rule on its calls reaches the copy. One person cannot sign twice |
-    | R5 | Steps 8 and 9 killed and taken over; the way back, and forward again. A trigger, a constraint and a setting with which the tenant tried to become an administrator gave it nothing |
+    | R4 | Neither a tenant's Pod nor a Pod with no rule on its calls reaches the copy. One person cannot sign twice. A trigger that keeps an erased person stopped step 5 |
+    | R5 | Steps 8 and 9 killed and taken over; the way back, and forward again. A person erased after step 5 and one erased after step 8 did not come back. A trigger, a constraint and a setting with which the tenant tried to become an administrator gave it nothing |
     | R6 | A release's login and the tenant's role open the restored data. The damaged database is whole and refuses the tenant. The neighbour's credential is refused. The deleted namespace is a new one, from Git. Nothing is left of the copy |
-    | R7 | The switch through Argo CD: same server and volume before and after, and it survives a restart. Refused while the server held a second tenant. An unknown server: refused, and no empty one made. The erased value is in none of 9 files of the new archive |
+    | R7 | The switch through Argo CD: same server and volume before and after, and it survives a restart. Refused while the server held a second tenant. An unknown server: refused, and no empty one made. The erased value is in none of 9 files of the new archive. The store user of this recovery read and listed its server's folder only, and was gone after step 14 |
     | R8 | The neighbour has all that it wrote, after the moment too |
-    | R9 | The erased person is not in the restored database, nor in any of 8 files sent after step 9 |
-    | R10 | The times were recorded. The recovery beside took 47 and 48 s |
-    | F1 | A lost shared server rebuilt in 102 s, closed until it was clean. The purged tenant and the erased person came back with it, and were removed |
+    | R9 | The people erased are not in the restored database, nor in any of 7 files sent after step 9 |
+    | R10 | The times were recorded. The recovery beside took 47 s for each tier |
+    | F1 | A lost shared server rebuilt in 100 s, closed until it was clean. The purged tenant and the erased person came back with it, and were removed |
     | F2 | A second restore after the first: a row written between them is there, and both damaged databases are kept |
     | F3 | A false `backup.info` over a good one hides the backup. 25 files copied into a clean bucket gave the data of the moment |
     | F4 | An object older than the first complete copy is in the second one. The daily copy alone does not have it |

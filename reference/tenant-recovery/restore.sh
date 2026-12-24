@@ -102,6 +102,7 @@ remove_access() { # what let the recovered server reach the store
   kc -n "$SRC_NS" delete networkpolicy "allow-cnpg-operator--${INC}" "allow-cnpg-apiserver-egress--${INC}" "allow-backup-store-egress--${INC}" --ignore-not-found >/dev/null
   kc -n "$SRC_NS" delete objectstores.barmancloud.cnpg.io "recovery--${INC}" --ignore-not-found >/dev/null
   kc -n "$SRC_NS" delete secret "recovery--${INC}--s3" "recovery--${INC}--ca" --ignore-not-found >/dev/null
+  take_back "recovery--${INC}"
 }
 
 step_3() {
@@ -114,8 +115,10 @@ step_3() {
       metadata: {name: (.metadata.name + "--" + $i), namespace: .metadata.namespace, labels: {"cad.piece": "tenant-recovery"}},
       spec: (.spec | .podSelector.matchLabels["cnpg.io/cluster"] = $s)}]}' <<<"$policy" | kc apply -f - >/dev/null
   fi
-  # Reads only, and with the custodian's copy of the key.
-  object_store "$SRC_NS" "recovery--${INC}" reader custodian-keys "$(f .backups | sed 's/--.*//')"
+  # Reads the folder of this server only, and with the custodian's copy of the key. Made once: another secret under a
+  # recovery that runs would stop it.
+  kc -n "$SRC_NS" get objectstores.barmancloud.cnpg.io "recovery--${INC}" >/dev/null 2>&1 \
+    || object_store "$SRC_NS" "recovery--${INC}" "lent:$(f .backups)" custodian-keys "$(f .backups | sed 's/--.*//')"
   if kc -n "$SRC_NS" get clusters.postgresql.cnpg.io "$SRC" >/dev/null 2>&1; then
     if [ "$(kc -n "$SRC_NS" get clusters.postgresql.cnpg.io "$SRC" -o json | jq -r '.metadata.annotations["cad.recovery/moment"]')" != "$AT" ]; then
       note "a copy of another moment is there: removed"; remove_copy
@@ -151,14 +154,22 @@ step_4() {
   RESULT="last row ${gap} s before the moment, no damage found, the question is true, ${OWNER} says it is their data"
 }
 
-step_5() {
-  local rows purged r2 p2 how
+erasures_now() { local l; l="$(erasures "$ID")" || return 1; openssl dgst -sha256 -r <<<"$l" | cut -d' ' -f1; } # the list, as one word
+# clean_copy: sets rows, purged and list. The list is read first: a line that comes meanwhile counts as new.
+clean_copy() {
+  local r2 p2
+  list="$(erasures_now)"
   rows="$(clean "$SRC_NS" "$SRC" "$DB" "$ID" "$AT")"; purged="$(drop_purged "$SRC_NS" "$SRC" "$AT")"
   r2="$(clean "$SRC_NS" "$SRC" "$DB" "$ID" "$AT")"; p2="$(drop_purged "$SRC_NS" "$SRC" "$AT")"
   [ "${r2} ${p2}" = "0 0" ] || fail "a second run still found ${r2} rows and ${p2} databases"
+}
+step_5() {
+  local rows purged list how
+  clean_copy
   if [ "$ACT" = switch ]; then how="$(rewrite "$SRC_NS" "$SRC" "$DB" "$ID")"; how="tables rewritten, log file ${how} closed"
   else how="tables not rewritten: only a dump leaves this server"; fi
   set_ cleaned "$(jq -n --argjson r "$rows" --argjson p "$purged" '{rows: $r, databases: $p}')"
+  set_ cleanedList "$(j "$list")"
   RESULT="${rows} rows erased, ${purged} databases of purged tenants dropped; a second run says 0 and 0; ${how}"
 }
 
@@ -188,13 +199,21 @@ step_7() {
 not_owned() { admin "$1" "$2" "$3" <<<"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' AND pg_get_userbyid(c.relowner) <> '${DB}'"; }
 LISTS='^(search_path|temp_tablespaces|[a-z_]*preload_libraries)'
 step_8() {
-  local mark dump keyfile settings byhand need
+  local mark dump keyfile settings byhand need rows purged list late how
+  # Until step 7 the tenant was open: people were erased, and tenants purged, while others looked and signed.
+  clean_copy
+  set_ cleanedList "$(j "$list")"; late="${rows} rows erased since step 5"
   if [ "$ACT" = switch ]; then
+    if [ "$list" != "$(f .cleanedList)" ]; then how="$(rewrite "$SRC_NS" "$SRC" "$DB" "$ID")"; note "the erasure list has changed: tables rewritten, log file ${how} closed"; fi
     [ "$(not_owned "$SRC_NS" "$SRC" "$DB")" = 0 ] || fail "objects of another owner in ${SRC}"
-    RESULT="nothing to load: the tenant moves to ${SRC}; all owned by the tenant"; return
+    RESULT="nothing to load: the tenant moves to ${SRC}; all owned by the tenant; ${late}"; return
   fi
   tsql "$SRC_NS" "$SRC" "$DB" "$DB" < "${REC}/sql/sums.sql" > "${WORK}/copy.sums"
   mark="$(mark_of "$LIVE_NS" "$LIVE_SERVER" "$RESTORED")"
+  if [ "$mark" = "${INC} restored" ]; then
+    tsql "$LIVE_NS" "$LIVE_SERVER" "$DB" "$RESTORED" < "${REC}/sql/sums.sql" > "${WORK}/loaded.sums"
+    cmp -s "${WORK}/copy.sums" "${WORK}/loaded.sums" || mark="${INC} loaded before the last erasures"
+  fi
   if [ "$mark" != "${INC} restored" ]; then
     # Only a load of this incident has this name, and it did not end: the mark `restored` comes after the comparison.
     if [ -n "$mark" ]; then note "an unfinished load is there (${mark}): dropped"; sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"DROP DATABASE \"${RESTORED}\" WITH (FORCE)"; fi
@@ -225,7 +244,7 @@ EOF_SQL
   cmp -s "${WORK}/copy.sums" "${WORK}/loaded.sums" || { diff "${WORK}/copy.sums" "${WORK}/loaded.sums" >&2 || true; fail "the loaded data are not those of the copy"; }
   [ "$(not_owned "$LIVE_NS" "$LIVE_SERVER" "$RESTORED")" = 0 ] || fail "objects of another owner in ${RESTORED}"
   sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"COMMENT ON DATABASE \"${RESTORED}\" IS '${INC} restored'"
-  RESULT="all tables equal, rows and checksums ($(grep -c . "${WORK}/loaded.sums") lines); all owned by the tenant"
+  RESULT="all tables equal, rows and checksums ($(grep -c . "${WORK}/loaded.sums") lines); all owned by the tenant; ${late}"
 }
 
 # The server that a tenant file may name: it exists, is healthy, and holds this tenant and no other.
@@ -241,12 +260,25 @@ name_opens() { # name_opens restored|damaged
   out="$(kc -n "$LIVE_NS" exec -i "${LIVE_SERVER}-1" -c postgres -- psql -X -qtA -v "live=${DB}" -v "inc=${INC}" -v "want=$1" -d postgres < "${REC}/sql/name.sql")"
   [[ "$out" = "the name opens: ${INC} $1"* ]] || fail "after the switch: '${out}'"
 }
+# late_erasures <namespace> <server> <database>: lines that came to the list after step 8.
+late_erasures() {
+  local rows how
+  list="$(erasures_now)"
+  [ "$list" != "$(f .cleanedList)" ] || return 0
+  rows="$(clean "$1" "$2" "$3" "$ID" "$AT")"; how="$(rewrite "$1" "$2" "$3" "$ID")"
+  note "the erasure list has changed since step 8: ${rows} rows erased, tables rewritten, log file ${how} closed"
+  set_ cleanedList "$(j "$list")"
+}
 step_9() {
-  local until old; until="$(utc_in $((DAMAGED_DAYS * 24)))"
+  local until old list; until="$(utc_in $((DAMAGED_DAYS * 24)))"
   if [ "$ACT" = switch ]; then
     [ "$BACK" = no ] || refuse "the way back of a switch is not built: it is a commit that names the old server"
     sync_clone tenants
-    if [ "$(tenant_json "$ID" | jq -r '.databaseServer // ""')" != "$SRC" ]; then fit_for_switch "$SRC_NS" "$SRC"; fi
+    if [ "$(tenant_json "$ID" | jq -r '.databaseServer // ""')" != "$SRC" ]; then
+      fit_for_switch "$SRC_NS" "$SRC"
+      # After this the server is the tenant's, and an erasure is the product's work there.
+      late_erasures "$SRC_NS" "$SRC" "$DB"
+    fi
     # From here on it is the tenant's server, not a copy with a date to be deleted on.
     kc -n "$SRC_NS" annotate clusters.postgresql.cnpg.io "$SRC" cad.recovery/delete-after- --overwrite >/dev/null
     stand_alone "$SRC_NS" "$SRC" "$DB"
@@ -274,6 +306,7 @@ COMMENT ON DATABASE "${DAMAGED}" IS '${INC} damaged until ${until}';
 EOF_SQL
   # Those of earlier incidents stay as long: the lost time may be in any of them (step 11).
   sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"SELECT format('COMMENT ON DATABASE %I IS %L', datname, split_part(shobj_description(oid, 'pg_database'), ' ', 1) || ' damaged until ${until}') FROM pg_database WHERE datname ~ '^${DB}__damaged_inc[0-9]+\$' AND datname <> '${DAMAGED}' \\gexec"
+  late_erasures "$LIVE_NS" "$LIVE_SERVER" "$DB"
   # What people had erased must not stay in it either, nor go to the store from it.
   clean "$LIVE_NS" "$LIVE_SERVER" "$DAMAGED" "$ID" "$AT" >/dev/null
   sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"REVOKE ALL ON DATABASE \"${DAMAGED}\" FROM \"${DB}\"; ALTER DATABASE \"${DAMAGED}\" CONNECTION LIMIT 0"

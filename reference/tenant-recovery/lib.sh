@@ -99,12 +99,15 @@ backup_ended() { case "$(kc -n "$1" get backups.postgresql.cnpg.io "$2" -o jsonp
 
 # object_store <namespace> <name> <user of the store> <Secret with the keys> <key name> [bucket]: an ObjectStore and its
 # Secrets, moved from rec-store through a pipe. The key comes from the server's Secret or the custodian's.
+# The user `lent:<folder>` is made for this recovery: it reads that folder and nothing else, because the namespace
+# can be a tenant's, and take_back removes it.
 object_store() {
-  local ns="$1" name="$2" user="$3" from="$4" key="$5"
-  { kc -n rec-store get secret store-users "$from" -o json; kc -n rec-store get configmap store-ca -o json; } | jq -s --arg n "$name" --arg u "$user" --arg k "$key" '
-    (.[0].items) as $s | {apiVersion: "v1", kind: "List", items: [
+  local ns="$1" name="$2" user="$3" from="$4" key="$5" lent=null
+  case "$user" in lent:*) lent="$(s3n root lend "$name" "${user#lent:}")" || return 1 ;; esac
+  { kc -n rec-store get secret store-users "$from" -o json; kc -n rec-store get configmap store-ca -o json; echo "$lent"; } | jq -s --arg n "$name" --arg u "$user" --arg k "$key" '
+    (.[0].items) as $s | (if .[2] then .[2] | map_values(@base64) else {ak: $s[0].data[$u + ".ak"], sk: $s[0].data[$u + ".sk"]} end) as $c | {apiVersion: "v1", kind: "List", items: [
       {apiVersion: "v1", kind: "Secret", metadata: {name: ($n + "--s3"), labels: {"cad.piece": "tenant-recovery", "cnpg.io/reload": "true"}},
-       data: {ak: $s[0].data[$u + ".ak"], sk: $s[0].data[$u + ".sk"], region: ("us-east-1" | @base64), key: $s[1].data[$k]}},
+       data: {ak: $c.ak, sk: $c.sk, region: ("us-east-1" | @base64), key: $s[1].data[$k]}},
       {apiVersion: "v1", kind: "Secret", metadata: {name: ($n + "--ca"), labels: {"cad.piece": "tenant-recovery", "cnpg.io/reload": "true"}},
        data: {"ca.crt": (.[1].data["ca.crt"] | @base64)}}]}' | kc -n "$ns" apply -f - >/dev/null
   kc -n "$ns" apply -f - >/dev/null <<EOF_STORE
@@ -128,6 +131,7 @@ spec:
     resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 384Mi}}
 EOF_STORE
 }
+take_back() { s3n root take-back "$1" >/dev/null; } # take_back <name>: the store's user of that recovery is gone
 # recovered_server <live Cluster as JSON> <namespace> <name> <folder in the store> <ObjectStore> <moment, or latest> [database owner's name]
 # The new server's Cluster object: image, volume and parameters of the live one, no archive.
 recovered_server() {
@@ -146,12 +150,16 @@ stand_alone() {
   kc -n "$1" patch clusters.postgresql.cnpg.io "$2" --type merge -p "$(jq -n --arg d "$3" '{spec: {externalClusters: null, bootstrap: {recovery: null, initdb: {database: $d, owner: $d}}}}')" >/dev/null
 }
 # clean <namespace> <server> <database> <tenant> <moment>: the erasures made since the moment; prints how many rows.
+# Then it looks for them again: a trigger of the tenant that turns a DELETE into a mark would keep the person.
 clean() {
   set -e # these run inside $( ), where bash 3.2 does not keep it
-  local tables plan role; role="$(db_of "$4")"
-  tables="$(tsql "$1" "$2" "$role" "$3" <<<"SELECT coalesce(json_agg(tablename), '[]') FROM pg_tables WHERE schemaname = 'public'")"
+  local tables plan role rows left; role="$(db_of "$4")"
+  tables="$(tsql "$1" "$2" "$role" "$3" <<<"SET search_path = pg_catalog; SELECT coalesce(json_agg(tablename), '[]') FROM pg_catalog.pg_tables WHERE schemaname = 'public'")"
   plan="$(rules eraseSql "$(erasures "$4")" "$(j "$5")" "$tables")"
-  jq -r .sql <<<"$plan" | tsql "$1" "$2" "$role" "$3"
+  rows="$(jq -r .sql <<<"$plan" | tsql "$1" "$2" "$role" "$3")"
+  left="$(jq -r .check <<<"$plan" | tsql "$1" "$2" "$role" "$3")"
+  [ "$left" = 0 ] || fail "${left:-?} rows of the erasure list are still there in $3 after the DELETE: a trigger or a rule of the tenant keeps them. The product's owner erases them, then run the step again"
+  echo "$rows"
 }
 # drop_purged <namespace> <server> <moment>: tenants purged since the moment; prints how many databases went.
 drop_purged() {

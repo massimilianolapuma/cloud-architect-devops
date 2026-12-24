@@ -137,6 +137,14 @@ test('erasures made since the moment, the value as data', () => {
   assert.ok(!r.sql.includes(`= '1'`));
   assert.ok(r.sql.startsWith('SET standard_conforming_strings = on;'));
 });
+test('after the erasures the rows are looked for again, with PostgreSQL\'s own functions only', () => {
+  const r = eraseSql(list, '2026-12-24T13:30:00.000Z');
+  assert.ok(r.check.startsWith('SET search_path = pg_catalog;'));
+  assert.ok(!r.check.includes('DELETE'));
+  assert.equal(r.check.match(/SELECT count\(\*\) FROM public\./g).length, r.sql.match(/DELETE FROM public\./g).length);
+  assert.ok(r.check.includes(`"id"::text = '9''; drop table x --'`));
+  assert.ok(eraseSql({ since: list.since, lines: [] }, '2026-12-24T13:30:00.000Z').check.endsWith('SELECT 0;\n'));
+});
 test('a list that begins after the moment proves nothing', () => {
   refused(() => eraseSql({ ...list, since: '2026-12-24T14:00:00.000Z' }, '2026-12-24T13:30:00.000Z'), /older than the erasure list/);
   refused(() => eraseSql({ since: list.since, lines: [{ ...list.lines[1], table: 'x"; --' }] }, '2026-12-24T13:30:00.000Z'), /table/);

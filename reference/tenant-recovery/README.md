@@ -40,8 +40,8 @@ The tenant chart (`reference/charts/tenant`) has two optional parts for this, bo
 - **Not built**: the hold (step 1), the comparison of objects (step 10), the list for each receiver (step 11), the release (step 12), the Jobs that delete a copy after 72 hours and a damaged database after 30 days (only the dates are written), the way back of a switch, a restore of a whole server as steps of `restore.sh`.
 - Two people must not run steps of one incident at the same time: the file shows who started a step, it does not lock it.
 - `sql/sums.sql` reads each table into one string: over 1 GB of text a table needs another comparison.
-- The erasure list knows tables in the schema `public`, one column and one value a line.
-- The server's credential to the store lies in the tenant's namespace, because its server does.
+- The erasure list knows tables in the schema `public`, one column and one value a line. A line that comes after step 9 is the product's own work.
+- The server's credential to the store lies in the tenant's namespace, because its server does. So does, for a switch, the one of the recovery: `s3.py lend` makes it for one server's folder, read only, and `take-back` removes it. The server's own credential can still list the names of every file in the bucket, not read them: before a first archive Barman asks for the bucket as a whole, which a rule on the folder refuses.
 - Every product chart in use has to accept `databaseServer` before a tenant file carries it.
 
 `up.sh` installs cert-manager and the Barman Cloud plugin if they are not there, and `down.sh` removes them only then. Both keep out of the bootstrap's own tenants, databases and repositories. If `down.sh` says `NOT PURGED`, that tenant's entries in OpenBao may stay until `task testbed:down`.
