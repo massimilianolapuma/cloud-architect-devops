@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 56d5c3d7e6568c3ce94d337ff19d174972669c8434b423be1545f17cde07a6ee
+source_sha256: b3b6a257b66a4342567e139b499c878562df3cdbacc37604a2c82c04beb54607
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -538,9 +538,9 @@ Kyverno ricorda un digest verificato per [60 minuti per impostazione predefinita
 | Fuori servizio | Nuovi Pod | Pod in esecuzione | Che cosa fare |
 |---|---|---|---|
 | **Kyverno, in un guasto** | **Rifiutati** nei namespace coperti; `kube-system` parte ancora. Attendono anche i Pod di un nodo guasto (inferenza). Un'immagine buona è stata ammessa 32 s dopo il suo ritorno | Continuano | [Tre repliche](https://kyverno.io/docs/installation/) su nodi diversi in produzione, e un alert |
-| **Kyverno, scalato a zero** | **AMMESSI, compresi quelli non firmati.** A un arresto ordinato cancella la propria configurazione del webhook, che è ciò che fa sì che il cluster lo interroghi. Richiuso 32 s dopo il suo ritorno | Continuano | **Non scalarlo mai a zero.** Alert sulle repliche e sulla presenza di `kyverno-resource-validating-webhook-cfg` |
+| **Kyverno, scalato a zero** | **AMMESSI, compresi quelli non firmati.** A un arresto ordinato cancella la propria configurazione del webhook, che è ciò che fa sì che il cluster lo interroghi. Richiuso 33 s dopo il suo ritorno | Continuano | **Non scalarlo mai a zero.** Alert sulle repliche e sulla presenza di `kyverno-resource-validating-webhook-cfg` |
 | **Registry**, digest verificato entro la memoria | Ammessi, provenance compresa | Continuano | Niente. Il nodo ha comunque bisogno dell'immagine |
-| **Registry**, negli altri casi | **Rifiutati.** Dopo la fine della memoria anche un'immagine verificata è stata rifiutata, e ammessa di nuovo 1 s dopo il ritorno del registry | Continuano | Sul cloud, [una replica in un'altra regione](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); in sede, un registry locale |
+| **Registry**, negli altri casi | **Rifiutati.** Dopo la fine della memoria anche un'immagine verificata è stata rifiutata, e ammessa di nuovo appena il registry è tornato | Continuano | Sul cloud, [una replica in un'altra regione](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); in sede, un registry locale |
 | **KMS** | Ammessi: la chiave pubblica è nella policy (inferenza) | Continuano | Nessuna nuova release finché non torna. OpenBao si ferma anche quando [nessun audit device può registrare](https://openbao.org/docs/audit/): abilitarne due |
 | **Pipeline** | Ammessi (inferenza) | Continuano | Può uscire solo una build **già firmata**, con il [percorso di emergenza](/02-delivery/packaging-gitops.mdx#una-correzione-critica). Non è offerto alcun modo di firmare a mano |
 

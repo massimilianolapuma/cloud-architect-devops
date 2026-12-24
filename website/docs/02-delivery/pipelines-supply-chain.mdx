@@ -537,9 +537,9 @@ Kyverno remembers a verified digest for [60 minutes by default](https://kyverno.
 | Down | New Pods | Running Pods | What to do |
 |---|---|---|---|
 | **Kyverno, in an outage** | **Refused** in covered namespaces; `kube-system` still starts. A failed node's Pods wait too (inference). A good image was admitted 32 s after its return | Go on | [Three replicas](https://kyverno.io/docs/installation/) on different nodes in production, and an alert |
-| **Kyverno, scaled to zero** | **ADMITTED, unsigned ones included.** On an orderly stop it deletes its own webhook configuration, which is what makes the cluster ask it. Closed again 32 s after its return | Go on | **Never scale it to zero.** Alert on the replicas and on the presence of `kyverno-resource-validating-webhook-cfg` |
+| **Kyverno, scaled to zero** | **ADMITTED, unsigned ones included.** On an orderly stop it deletes its own webhook configuration, which is what makes the cluster ask it. Closed again 33 s after its return | Go on | **Never scale it to zero.** Alert on the replicas and on the presence of `kyverno-resource-validating-webhook-cfg` |
 | **Registry**, digest verified within the memory | Admitted, provenance included | Go on | Nothing. The node still needs the image |
-| **Registry**, otherwise | **Refused.** After the end of the memory a verified image was refused too, and admitted again 1 s after the registry was back | Go on | On cloud, [a replica in another region](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); on site, a local registry |
+| **Registry**, otherwise | **Refused.** After the end of the memory a verified image was refused too, and admitted again as soon as the registry was back | Go on | On cloud, [a replica in another region](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); on site, a local registry |
 | **KMS** | Admitted: the public key is in the policy (inference) | Go on | No new release until it is back. OpenBao also stops when [no audit device can record](https://openbao.org/docs/audit/): enable two |
 | **Pipeline** | Admitted (inference) | Go on | Only a build **already signed** can go out, with the [emergency path](/02-delivery/packaging-gitops.mdx#a-critical-fix). No way to sign by hand is offered |
 
