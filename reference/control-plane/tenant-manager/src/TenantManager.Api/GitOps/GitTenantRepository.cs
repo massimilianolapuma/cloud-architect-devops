@@ -6,6 +6,9 @@ namespace TenantManager.Api.GitOps;
 /// <summary>The head of the tenants repository as read, signed or not, and its files under <c>tenants/</c>.</summary>
 public sealed record RepositoryHead(string? Sha, bool SignedByService, IReadOnlyDictionary<string, string> Files);
 
+/// <summary>A commit that removed the file of a tenant, and the file as it was. An offboarding says so in its subject.</summary>
+public sealed record RemovedFile(string TenantId, string Commit, string Subject, bool Offboard, string File);
+
 /// <summary>Reads the tenants repository for the reconciler; never writes.</summary>
 public interface ITenantRepository
 {
@@ -79,6 +82,38 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
             }
             var file = await Git(ct, "show", $"{commit}:tenants/{tenantId}.yaml");
             return file.ExitCode == 0 ? file.StdOut : null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Every removal of a tenant file in the history of a commit, newest first (platform recovery). Says
+    /// nothing about signatures: a head signed by the service approves what is below it.
+    /// </summary>
+    public async Task<IReadOnlyList<RemovedFile>> RemovalsAsync(string head, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var removals = new List<RemovedFile>();
+            var log = await Ok(ct, "log", "-m", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
+            foreach (var commit in log.Split('\u0001', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var lines = commit.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                var (sha, subject) = (lines[0].Split('\u0002')[0], lines[0].Split('\u0002')[1]);
+                foreach (var path in lines.Skip(1))
+                {
+                    var id = Path.GetFileNameWithoutExtension(path);
+                    if (TenantIds.IsValid(id) && path == $"tenants/{id}.yaml")
+                    {
+                        removals.Add(new RemovedFile(id, sha, subject, subject == $"tenant({id}): offboard", await Ok(ct, "show", $"{sha}^:{path}")));
+                    }
+                }
+            }
+            return removals;
         }
         finally
         {

@@ -1,0 +1,235 @@
+using System.Text;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Recovery;
+using TenantManager.Tests.GitOps;
+
+namespace TenantManager.Tests.Recovery;
+
+/// <summary>What the comparison reads. A source that cannot be read stops it: it never counts as silent.</summary>
+public sealed class SourcesTests
+{
+    private static string Namespace(string id, string lifecycle = "active", string generation = "1", string? name = null, string extra = "") =>
+        $$$"""{"kind":"Namespace","metadata":{"name":"{{{name ?? "tenant-" + id}}}","uid":"u-{{{id}}}"{{{extra}}},"labels":{"tenant.cad/id":"{{{id}}}","tenant.cad/lifecycle":"{{{lifecycle}}}","tenant.cad/generation":"{{{generation}}}","tenant.cad/env":"prod","tenant.cad/tier":"standard"} } }""";
+
+    private static ClusterSnapshot Cluster(params string[] items) =>
+        ClusterSnapshot.Parse("in-cluster", $$"""{"kind":"List","items":[{{string.Join(",", items)}}]}""");
+
+    [Fact]
+    public void TheCluster_SpeaksThroughTheLabelsOfTheNamespace()
+    {
+        var acme = Cluster(Namespace("acme", "suspended", "3")).Tenants["acme"];
+
+        Assert.Equal(new ClusterVoice(3, Closedness.Suspended), acme.Voice);
+        Assert.Equal(("prod", "standard"), (acme.Env, acme.Tier));
+    }
+
+    [Theory]
+    [InlineData("active", "one", null)]
+    [InlineData("active", "0", null)]
+    [InlineData("deleted", "1", null)]
+    [InlineData("active", "1", "tenant-globex")] // the label says another tenant than the name
+    public void ANamespaceWhoseLabelsCannotBeTrue_IsThere_AndSaysNothing(string lifecycle, string generation, string? name) =>
+        Assert.Equal(new ClusterVoice(null, null), Cluster(Namespace("acme", lifecycle, generation, name)).Tenants["acme"].Voice);
+
+    [Theory]
+    [InlineData("""{"kind":"Database","metadata":{"name":"x","namespace":"data","labels":{"tenant.cad/id":"acme"}}}""")]
+    [InlineData("""{"kind":"PersistentVolume","metadata":{"name":"pv"},"spec":{"claimRef":{"namespace":"tenant-acme"}}}""")]
+    [InlineData("""{"kind":"Namespace","metadata":{"name":"tenant-acme"}}""")]
+    public void AnythingLeftOfATenant_Counts(string item) => Assert.Equal(new ClusterVoice(null, null), Cluster(item).Tenants["acme"].Voice);
+
+    [Fact]
+    public void TheDigestOfACluster_FollowsWhatTheComparisonUses_AndNothingElse()
+    {
+        var one = Cluster(Namespace("acme"), Namespace("globex")).Digest;
+
+        Assert.Equal(one, Cluster(Namespace("globex"), Namespace("acme", extra: ""","resourceVersion":"77" """)).Digest);
+        Assert.NotEqual(one, Cluster(Namespace("acme", "suspended"), Namespace("globex")).Digest);
+        Assert.NotEqual(one, Cluster(Namespace("acme"), Namespace("globex", extra: ""","deletionTimestamp":"2026-12-24T00:00:00Z" """)).Digest);
+        Assert.NotEqual(one, Cluster(Namespace("acme")).Digest);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("""{"kind":"Status","message":"Unauthorized"}""")]
+    [InlineData("""{"kind":"List"}""")]
+    public void AnAnswerThatIsNotAList_IsRefused(string json) => Assert.Throws<RecoveryRefusedException>(() => ClusterSnapshot.Parse("c", json));
+
+    private static string Order(string order, int generation = 1, string at = "2026-12-24T10:00:00Z", string by = "Rita", string more = "") =>
+        $$"""{"tenant":"acme","generation":{{generation}},"order":"{{order}}","by":"{{by}}","at":"{{at}}"{{more}}}""";
+
+    private static IncidentFile Incident(params string[] orders) =>
+        IncidentFile.Parse($$"""{"incident":"INC-7","step":11,"orders":[{{string.Join(",", orders)}}]}""");
+
+    [Fact]
+    public void AClosingByName_IsAVoice_AndALaterMilderOneTakesNothingBack()
+    {
+        var incident = Incident(Order("purge"), Order("suspend", at: "2026-12-24T11:00:00Z"));
+
+        Assert.Equal([Closedness.Purge, Closedness.Suspended], incident.Closings("acme").Select(v => v.Says).ToArray());
+        Assert.Null(incident.OpeningOf("acme"));
+    }
+
+    [Fact]
+    public void TheLastNameCounts()
+    {
+        Assert.Equal(new Opening(1, "Rita"), Incident(Order("suspend"), Order("open")).OpeningOf("acme"));
+        Assert.Null(Incident(Order("open"), Order("suspend")).OpeningOf("acme"));
+        Assert.Null(Incident(Order("open", 2), Order("suspend", 1)).OpeningOf("acme")); // whichever generation the closing names
+        Assert.Null(Incident(Order("open")).OpeningOf("globex"));
+    }
+
+    [Fact]
+    public void TheIncidentFile_IsRefused_WhenAnOrderIsNotClear()
+    {
+        foreach (var bad in new[]
+        {
+            Order("resume"), Order("open", 0), Order("open", by: " "), Order("open", by: "Rita\\nSUSPENDED"), Order("open", at: "soon"),
+            Order("open", at: "2026-12-24T10:00:00"), Order("open", more: ""","note":"x" """), Order("settings"), Order("settings", more: ""","from":"memory" """),
+            Order("open", more: ""","from":"registry" """), Order("open").Replace("acme", "Acme!"), """{"order":"open"}""",
+        })
+        {
+            Assert.Throws<RecoveryRefusedException>(() => Incident(bad));
+        }
+        // The order of the entries and their hours disagree: which name is the last?
+        Assert.Throws<RecoveryRefusedException>(() => Incident(Order("suspend"), Order("open", at: "2026-12-24T09:00:00Z")));
+        Assert.Throws<RecoveryRefusedException>(() => IncidentFile.Parse("""{"incident":"INC-7"}"""));
+        Assert.Throws<RecoveryRefusedException>(() => IncidentFile.Parse("""{"orders":[]}"""));
+    }
+
+    private const string Known = """
+        {"id":"acme","displayName":"Acme","env":"prod","tier":"standard","class":"customer","cluster":"pool-a","ring":"early","state":"suspended",
+         "generation":2,"suspension":"applied","purgeAfter":"2027-01-01T00:00:00Z","held":null,"product":null}
+        """;
+
+    [Fact]
+    public void TheLastKnownList_IsWhatTheServiceAnswers_WithTheHourItWasMade()
+    {
+        var acme = Assert.Single(KnownList.Parse($$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known}}]}""").Tenants);
+
+        Assert.Equal(new Voice("last known list", 2, Closedness.Suspended), acme.Voice);
+        Assert.NotNull(acme.PurgeAfter);
+        Assert.Equal(new TenantSettings("prod", "standard", "customer", "pool-a", "early"), acme.Settings);
+        Assert.Equal("Acme", acme.DisplayName);
+    }
+
+    [Theory]
+    [InlineData("ready", "", Closedness.Active)]
+    [InlineData("migrating", "", Closedness.Active)]
+    [InlineData("deleting", "", Closedness.Purge)]
+    [InlineData("deleted", "", Closedness.Deleted)]
+    [InlineData("suspended", ""","heldPurge":{"generation":2,"since":"2026-12-24T00:00:00Z","reason":"x"}""", Closedness.Purge)]
+    public void EachStateOfTheList_HasItsVoice(string state, string more, Closedness says) =>
+        Assert.Equal(says, Assert.Single(KnownList.Parse($$"""
+            {"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.TrimEnd().TrimEnd('}').Replace("\"suspended\"", $"\"{state}\"") + more}}}]}
+            """).Tenants).Voice.Says);
+
+    [Fact]
+    public void AListThatIsNotOne_IsRefused()
+    {
+        foreach (var bad in new[]
+        {
+            "[]", """{"tenants":[]}""", """{"madeAt":"2026-12-24T03:00:00Z"}""",
+            $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known}},{{Known}}]}""",
+            $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"suspended\"", "\"asleep\"")}}]}""",
+            $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"generation\":2", "\"generation\":0")}}]}""",
+        })
+        {
+            Assert.Throws<RecoveryRefusedException>(() => KnownList.Parse(bad));
+        }
+    }
+
+    [Fact]
+    public void ATenantFile_IsReadAsItIsWritten_AlsoFromBeforeTheEnvironmentWasInIt()
+    {
+        var spec = new TenantSpec("acme", "prod", 2, "premium", "customer", "pool-a", "premium", Lifecycle.Purge, "standard-to-premium");
+        var file = TenantFile.Parse("tenants/acme.yaml", GitCliWriter.Render(spec));
+
+        Assert.Equal(new Voice("tenant file", 2, Closedness.Purge), file.Voice);
+        Assert.Equal(new TenantSettings("prod", "premium", "customer", "pool-a", "premium", "copy"), file.Settings);
+        Assert.Null(TenantFile.Parse("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\ntier: \"standard\"\nlifecycle: \"active\"\n").Settings.Env);
+    }
+
+    [Theory]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\n")]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\nlifecycle: \"active\"\n")]
+    [InlineData("tenants/acme.yaml", "id: \"globex\"\ngeneration: 1\nlifecycle: \"active\"\n")]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: \"active\"\nlifecycle: \"purge\"\n")]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: active\n")]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: \"gone\"\n")]
+    [InlineData("tenants/Acme.yaml", "id: \"Acme\"\ngeneration: 1\nlifecycle: \"active\"\n")]
+    public void AFileThatIsNotATenants_IsRefused(string path, string text) =>
+        Assert.Throws<RecoveryRefusedException>(() => TenantFile.Parse(path, text));
+}
+
+/// <summary>The files that the history removed, and which of the removals are offboardings.</summary>
+public sealed class RemovalsTests(SigningKeyFixture keys) : IClassFixture<SigningKeyFixture>, IDisposable
+{
+    private readonly GitTestRepo _repo = new(keys);
+
+    public void Dispose() => _repo.Dispose();
+
+    private static string File(int generation, string lifecycle = "purge") => GitCliWriter.Render(new TenantSpec(
+        "acme", "prod", generation, "standard", "customer", "pool-a", "standard", lifecycle == "purge" ? Lifecycle.Purge : Lifecycle.Active));
+
+    [Fact]
+    public async Task AnOffboardCommit_SpeaksForTheGenerationItRemoved_AndAnotherRemovalIsOnlyReported()
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", File(1), keys.Fingerprint);
+        _repo.Remove("acme", "tenant(acme): offboard", keys.Fingerprint);
+        _repo.PushFromOtherClone("tenants/acme.yaml", File(2, "active"), keys.Fingerprint);
+        _repo.Remove("acme", "fault", keys.Fingerprint);
+        var reader = new GitTenantRepository(_repo.Options());
+        var head = await reader.ReadHeadAsync(CancellationToken.None);
+
+        var removals = await reader.RemovalsAsync(head.Sha!, CancellationToken.None);
+
+        Assert.Equal([(2, false), (1, true)], removals.Select(r => (TenantFile.Parse("tenants/acme.yaml", r.File).Voice.Generation, r.Offboard)).ToArray());
+        Assert.All(removals, r => Assert.Equal("acme", r.TenantId));
+    }
+}
+
+/// <summary>Two different people sign the exact bytes of a list.</summary>
+public sealed class ListSignaturesTests(SigningKeyFixture keys) : IClassFixture<SigningKeyFixture>, IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("tmlist").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string List(string text = "the list\n")
+    {
+        var path = Path.Combine(_dir, "list.txt");
+        System.IO.File.WriteAllText(path, text);
+        return path;
+    }
+
+    private Task<IReadOnlyList<string>> Verify(string list, IReadOnlyList<RecoverySigner> signers, params string[] signatures) =>
+        ListSignatures.VerifyAsync(System.IO.File.ReadAllBytes(list), signatures, signers, keys.Fingerprint, keys.GnupgHome, CancellationToken.None);
+
+    [Fact]
+    public async Task TwoPeople_AreEnough_AndNothingLessIs()
+    {
+        var (rita, sara) = (keys.GenerateKey("rita <rita@cad.local>"), keys.GenerateKey("sara <sara@cad.local>"));
+        var (rita2, stranger) = (keys.GenerateKey("rita two <rita2@cad.local>"), keys.GenerateKey("mallory <mallory@cad.local>"));
+        RecoverySigner[] signers = [new() { Name = "Rita", Fingerprint = rita }, new() { Name = "Sara", Fingerprint = sara }, new() { Name = "Rita", Fingerprint = rita2 }];
+        var list = List();
+        string By(string key) => keys.Sign(list, key);
+
+        Assert.Equal(["Rita", "Sara"], await Verify(list, signers, By(rita), By(sara)));
+
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers));
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita)));
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita), By(rita)));
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita), By(rita2))); // one person, two keys
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita), By(stranger)));
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita), Path.Combine(_dir, "missing.asc")));
+
+        // The service signs commits by itself: it is nobody's signature, also if somebody lists it.
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() =>
+            Verify(list, [.. signers, new() { Name = "Service", Fingerprint = keys.Fingerprint }], By(rita), By(keys.Fingerprint)));
+
+        var signatures = new[] { By(rita), By(sara) };
+        List("the list, changed\n");
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, signatures));
+    }
+}

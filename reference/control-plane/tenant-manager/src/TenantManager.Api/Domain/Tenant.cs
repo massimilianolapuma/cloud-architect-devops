@@ -46,6 +46,12 @@ public sealed record Tenant(
     public HeldPurge? HeldPurge { get; init; }
 
     /// <summary>
+    /// The date before which a purge that waits for a person may not run: the one that its approval had
+    /// set, kept when the comparison took it out of <see cref="PurgeAfter"/>. Null when no copy knew it.
+    /// </summary>
+    public DateTimeOffset? PurgeNotBefore { get; init; }
+
+    /// <summary>
     /// The row after a change of state: what belongs to a suspension stays only while the tenant is
     /// suspended or being deleted, and a new state is not held until the observer says so. The
     /// PostgreSQL registry writes the same in SQL.

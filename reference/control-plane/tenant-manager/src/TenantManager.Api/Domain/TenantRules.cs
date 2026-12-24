@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace TenantManager.Api.Domain;
@@ -221,7 +222,9 @@ public static class TenantRules
         }
         var waits = tenant.State == TenantStates.Suspended
             && (tenant.HeldPurge is not null || (tenant.PurgeAfter is null && ApprovedPurge(newestFirst)));
-        return !waits ? Decision.Conflict("no purge of this tenant waits for a person")
+        return tenant.State == TenantStates.Suspended && tenant.PurgeAfter is { } date
+                ? Decision.Conflict($"the purge of generation {tenant.Generation} is confirmed for {date.ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}: it no longer waits for an answer")
+            : !waits ? Decision.Conflict("no purge of this tenant waits for a person")
             : tenant.Generation != generation ? Decision.Conflict($"the purge that waits is of generation {tenant.Generation}, not {generation}")
             : null;
     }
@@ -229,10 +232,24 @@ public static class TenantRules
     /// <summary>
     /// One offboarder confirms the purge of one tenant and one generation (platform recovery). It starts
     /// once the suspension is seen applied again: what the row said of that is as old as its backup.
+    /// <para>
+    /// A confirmation never brings a purge forward: the date is the one of the original approval, or now
+    /// if that has passed. When no copy knew the date, a whole grace period counts from now. While
+    /// somebody asks to withdraw the purge, it is not confirmed.
+    /// </para>
     /// </summary>
-    public static Decision ConfirmPurge(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, DateTimeOffset now) =>
+    public static Decision ConfirmPurge(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, int graceDays, DateTimeOffset now) =>
         NoPurgeWaits(tenant, generation, newestFirst)
-            ?? new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeConfirmed, PurgeAfter: now, AnswersPurge: true);
+            ?? (OpenWithdrawalSubject(newestFirst) is { } asked
+                ? Decision.Conflict($"{asked} asked to withdraw the purge of generation {generation}: a second person approves that, and until then nobody confirms it")
+                : Confirmed(tenant!.PurgeNotBefore ?? now.AddDays(graceDays), now));
+
+    private static Decision Confirmed(DateTimeOffset notBefore, DateTimeOffset now)
+    {
+        var from = notBefore > now ? notBefore : now;
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeConfirmed, PurgeAfter: from, AnswersPurge: true,
+            Detail: new JsonObject { ["purgeAfter"] = from.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) });
+    }
 
     /// <summary>The first of the two people who withdraw a purge; nothing changes until the second.</summary>
     public static Decision RequestPurgeWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
@@ -258,6 +275,7 @@ public static class TenantRules
             Ring = decision.NewRing ?? current.Ring,
             PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter,
             HeldPurge = decision.AnswersPurge ? null : current.HeldPurge,
+            PurgeNotBefore = decision.AnswersPurge ? null : current.PurgeNotBefore,
             SuspensionAppliedAt = decision.AnswersPurge ? null : next.SuspensionAppliedAt,
         };
     }

@@ -1,0 +1,307 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+
+namespace TenantManager.Api.Recovery;
+
+/// <summary>The comparison, or the writing of its list, stops: nothing more is written, and a person looks.</summary>
+public sealed class RecoveryRefusedException(string message) : Exception(message);
+
+/// <summary>What a copy says of a tenant besides its state; null where it says nothing. <paramref name="Move"/> is a phase of <see cref="MovePhases"/>.</summary>
+public sealed record TenantSettings(string? Env, string? Tier, string? Class, string? Cluster, string? Ring, string? Move = null);
+
+/// <summary>Names of the copies, as the list prints them and as an order <c>settings</c> names them.</summary>
+public static class Copies
+{
+    public const string Registry = "registry";
+    public const string File = "tenant file";
+    public const string Offboard = "offboard commit";
+    public const string List = "last known list";
+    public const string Incident = "incident file";
+    public const string Cluster = "cluster";
+}
+
+/// <summary>Strict reading of the JSON sources: what is missing or unclear refuses the file, it is never taken as silence.</summary>
+internal static class Read
+{
+    public static JsonElement Root(string json, string what)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? doc.RootElement.Clone()
+                : throw new RecoveryRefusedException($"{what}: not a JSON object");
+        }
+        catch (JsonException ex)
+        {
+            throw new RecoveryRefusedException($"{what}: {ex.Message}");
+        }
+    }
+
+    public static JsonElement? Optional(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v : null;
+
+    public static string? OptionalText(JsonElement e, string name) =>
+        Optional(e, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+
+    public static string Text(JsonElement e, string name, string what) =>
+        OptionalText(e, name) is { } s && !string.IsNullOrWhiteSpace(s) && s.Length <= 200 && s == Printable(s) ? s
+            : throw new RecoveryRefusedException($"{what}: {name} is missing, empty, too long or not printable");
+
+    public static int Generation(JsonElement e, string what) =>
+        Optional(e, "generation") is { ValueKind: JsonValueKind.Number } v && v.TryGetInt32(out var g) && g > 0 ? g
+            : throw new RecoveryRefusedException($"{what}: generation must be a positive number");
+
+    public static string TenantId(JsonElement e, string name, string what) =>
+        OptionalText(e, name) is { } id && TenantIds.IsValid(id) ? id : throw new RecoveryRefusedException($"{what}: {name} is not a tenant id");
+
+    /// <summary>A moment with its offset: without one it is another moment for every reader.</summary>
+    public static DateTimeOffset Moment(string? text, string what) =>
+        text is not null && HasOffset.IsMatch(text)
+            && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at.ToUniversalTime()
+            : throw new RecoveryRefusedException($"{what}: not a date and hour with its offset, like 2026-12-24T10:00:00Z");
+
+    private static readonly Regex HasOffset = new(@"T.*(Z|[+-]\d\d:\d\d)$", RegexOptions.CultureInvariant);
+
+    public static JsonElement[] Array(JsonElement e, string name, string what) =>
+        Optional(e, name) is { ValueKind: JsonValueKind.Array } a ? a.EnumerateArray().ToArray() : throw new RecoveryRefusedException($"{what}: no list `{name}`");
+
+    /// <summary>Text of others on the list that people sign: no character that hides, breaks or turns a line.</summary>
+    public static string Printable(string text) => string.Concat(text.EnumerateRunes().Select(r =>
+        Rune.GetUnicodeCategory(r) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
+            || r == Rune.ReplacementChar ? "?" : r.ToString()));
+
+    public static string Digest(string text) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>What a state of the registry says; null for a state that is not one.</summary>
+    public static Closedness? Of(string? state) => state switch
+    {
+        TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating or TenantStates.Failed => Closedness.Active,
+        TenantStates.Suspended => Closedness.Suspended,
+        TenantStates.Deleting => Closedness.Purge,
+        TenantStates.Deleted => Closedness.Deleted,
+        _ => null,
+    };
+}
+
+/// <summary>A file of the tenants repository. The chart and the service know more fields than an old file has.</summary>
+public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
+{
+    public static TenantFile Parse(string path, string text)
+    {
+        RecoveryRefusedException Refused(string why) => new($"{path}: {why}");
+        if (PathPattern().Match(path) is not { Success: true } match || !TenantIds.IsValid(match.Groups[1].Value))
+        {
+            throw Refused("not the file of a tenant");
+        }
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (LinePattern().Match(line) is not { Success: true } m || !fields.TryAdd(m.Groups[1].Value, m.Groups[2].Value + m.Groups[3].Value))
+            {
+                throw Refused("a line is not one that the service writes");
+            }
+        }
+        if (fields.GetValueOrDefault("id") != match.Groups[1].Value)
+        {
+            throw Refused("its id is not the one of its name");
+        }
+        if (!int.TryParse(fields.GetValueOrDefault("generation"), NumberStyles.None, CultureInfo.InvariantCulture, out var generation) || generation < 1)
+        {
+            throw Refused("no generation");
+        }
+        Closedness says = fields.GetValueOrDefault("lifecycle") switch
+        {
+            "active" => Closedness.Active,
+            "suspended" => Closedness.Suspended,
+            "purge" => Closedness.Purge,
+            _ => throw Refused("no known lifecycle"),
+        };
+        var move = fields.GetValueOrDefault("move") switch
+        {
+            null => null,
+            "standard-to-premium" => MovePhases.Copy,
+            "standard-to-premium-retire" => MovePhases.Retire,
+            _ => throw Refused("unknown move"),
+        };
+        return new TenantFile(match.Groups[1].Value, new Voice(Copies.File, generation, says), new TenantSettings(
+            fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
+            fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move));
+    }
+
+    [GeneratedRegex("^tenants/([^/]+)\\.yaml$", RegexOptions.CultureInvariant)]
+    private static partial Regex PathPattern();
+
+    [GeneratedRegex("^([a-z]+): (?:\"([^\"\\\\]*)\"|([0-9]+))$", RegexOptions.CultureInvariant)]
+    private static partial Regex LinePattern();
+}
+
+public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeAfter, bool Migrating);
+
+/// <summary>
+/// The last known list, made every hour outside the platform: <c>{ "madeAt", "tenants" }</c>, where
+/// <c>tenants</c> is the answer of <c>GET /tenants</c>. Deleted tenants stay on it.
+/// </summary>
+public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant> Tenants, string Digest)
+{
+    public static KnownList Parse(string json)
+    {
+        const string what = "last known list";
+        var root = Read.Root(json, what);
+        var tenants = Read.Array(root, "tenants", what).Select(t =>
+        {
+            var id = Read.TenantId(t, "id", what);
+            var here = $"{what}, {id}";
+            var state = Read.OptionalText(t, "state");
+            var says = Read.Of(state) ?? throw new RecoveryRefusedException($"{here}: unknown state");
+            if (Read.Optional(t, "heldPurge") is not null && says < Closedness.Purge)
+            {
+                says = Closedness.Purge;
+            }
+            return new KnownTenant(id, Read.Text(t, "displayName", here), new Voice(Copies.List, Read.Generation(t, here), says),
+                new TenantSettings(Read.Text(t, "env", here), Read.Text(t, "tier", here), Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
+                Read.Optional(t, "purgeAfter") is { } date ? Read.Moment(date.GetString(), here) : null, state == TenantStates.Migrating);
+        }).ToList();
+        return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
+            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), what), tenants, Read.Digest(json))
+            : throw new RecoveryRefusedException($"{what}: a tenant is on it twice");
+    }
+}
+
+/// <summary>One order in the incident file. <paramref name="From"/> belongs to <c>settings</c> only.</summary>
+public sealed record IncidentOrder(string Tenant, int Generation, string Order, string By, DateTimeOffset At, string? From)
+{
+    public const string Suspend = "suspend";
+    public const string Purge = "purge";
+    public const string Open = "open";
+
+    /// <summary>Which copy has the tenant's tier, move and place, when the copies differ or a tier change was under way.</summary>
+    public const string Settings = "settings";
+}
+
+/// <summary>
+/// The incident file of ADR 0016, as far as the comparison reads it: <c>incident</c>, and
+/// <c>orders</c>, each with tenant, generation, order, name and hour, the newest last. A closing is a
+/// voice like the others, and nothing later takes it back but an opening. An opening counts only while
+/// no closing of that tenant follows it.
+/// </summary>
+public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> Orders, string Digest)
+{
+    private static readonly string[] Fields = ["tenant", "generation", "order", "by", "at", "from"];
+    private static readonly string[] Sources = ["registry", "file", "list", "cluster"];
+
+    public static IncidentFile Parse(string json)
+    {
+        const string what = "incident file";
+        var root = Read.Root(json, what);
+        var orders = Read.Array(root, "orders", what).Select((o, i) =>
+        {
+            var here = $"{what}, order {i + 1}";
+            if (o.ValueKind != JsonValueKind.Object || o.EnumerateObject().FirstOrDefault(p => !Fields.Contains(p.Name)) is { Value.ValueKind: not JsonValueKind.Undefined })
+            {
+                throw new RecoveryRefusedException($"{here}: only {string.Join(", ", Fields)} are known");
+            }
+            var order = Read.OptionalText(o, "order");
+            var from = Read.OptionalText(o, "from");
+            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings))
+            {
+                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open or settings");
+            }
+            if (order == IncidentOrder.Settings ? !Sources.Contains(from) : Read.Optional(o, "from") is not null)
+            {
+                throw new RecoveryRefusedException($"{here}: settings, and only settings, names `from`: {string.Join(", ", Sources)}");
+            }
+            return new IncidentOrder(Read.TenantId(o, "tenant", here), Read.Generation(o, here), order, Read.Text(o, "by", here),
+                Read.Moment(Read.OptionalText(o, "at"), here), from);
+        }).ToList();
+        for (var i = 1; i < orders.Count; i++)
+        {
+            if (orders[i].At < orders[i - 1].At)
+            {
+                throw new RecoveryRefusedException($"{what}: order {i + 1} is older than the one before it, so nobody can tell which name is the last");
+            }
+        }
+        return new IncidentFile(Read.Text(root, "incident", what), orders, Read.Digest(json));
+    }
+
+    public IReadOnlyList<Voice> Closings(string tenant) => Orders
+        .Where(o => o.Tenant == tenant && o.Order is (IncidentOrder.Suspend or IncidentOrder.Purge))
+        .Select(o => new Voice($"{Copies.Incident} ({o.By})", o.Generation, o.Order == IncidentOrder.Purge ? Closedness.Purge : Closedness.Suspended))
+        .ToList();
+
+    public Opening? OpeningOf(string tenant) =>
+        Orders.LastOrDefault(o => o.Tenant == tenant && o.Order != IncidentOrder.Settings) is { Order: IncidentOrder.Open } last
+            ? new Opening(last.Generation, last.By)
+            : null;
+
+    public string? SettingsFrom(string tenant, int generation) =>
+        Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.Settings)?.From;
+}
+
+/// <summary>A tenant as its cluster shows it.</summary>
+public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier, bool Ending);
+
+/// <summary>
+/// A living cluster, as <c>kubectl get</c> printed it: the namespaces of the tenants, and anything else
+/// that is left of one. A person takes it with the cluster's certificate, because the new hub holds no
+/// credential of any tenant's cluster before the list is signed (runbook, step 4).
+/// </summary>
+public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, ClusterTenant> Tenants, string Digest)
+{
+    public static ClusterSnapshot Parse(string name, string json)
+    {
+        var what = $"cluster {name}";
+        var root = Read.Root(json, what);
+        if (Read.OptionalText(root, "kind")?.EndsWith("List", StringComparison.Ordinal) != true)
+        {
+            throw new RecoveryRefusedException($"{what}: not a list of kubectl");
+        }
+        var tenants = new Dictionary<string, ClusterTenant>(StringComparer.Ordinal);
+        var lines = new List<string>();
+        var ofList = Read.OptionalText(root, "kind") is { } k && k != "List" ? k[..^4] : null; // NamespaceList and the like
+        foreach (var item in Read.Array(root, "items", what))
+        {
+            var kind = Read.OptionalText(item, "kind") ?? ofList;
+            var metadata = Read.Optional(item, "metadata") ?? throw new RecoveryRefusedException($"{what}: an object without metadata");
+            string? Label(string label) => Read.Optional(metadata, "labels") is { } l ? Read.OptionalText(l, $"tenant.cad/{label}") : null;
+            var objectName = Read.OptionalText(metadata, "name") ?? "";
+            var labelled = Label("id");
+            var ending = Read.Optional(metadata, "deletionTimestamp") is not null;
+            var ns = kind == "Namespace" ? objectName
+                : kind == "PersistentVolume" && Read.Optional(item, "spec") is { } spec && Read.Optional(spec, "claimRef") is { } claim ? Read.OptionalText(claim, "namespace")
+                : null;
+            var named = ns?.StartsWith("tenant-", StringComparison.Ordinal) == true ? ns["tenant-".Length..] : null;
+            var left = new ClusterTenant(new ClusterVoice(null, null), null, null, ending);
+            foreach (var id in new[] { labelled, named }.OfType<string>().Distinct(StringComparer.Ordinal).Where(TenantIds.IsValid))
+            {
+                var seen = kind == "Namespace" && labelled == named && Speaks(Label("generation"), Label("lifecycle")) is { } voice
+                    ? new ClusterTenant(voice, Label("env"), Label("tier"), ending)
+                    : left;
+                if (!tenants.TryGetValue(id, out var before) || before.Voice.Generation is null)
+                {
+                    tenants[id] = seen;
+                }
+                lines.Add($"{id} {kind} {objectName} {Read.OptionalText(metadata, "uid")} {Label("generation")} {Label("lifecycle")} {Label("env")} {Label("tier")} {ending}");
+            }
+        }
+        lines.Sort(StringComparer.Ordinal);
+        return new ClusterSnapshot(name, tenants, Read.Digest(string.Join('\n', lines)));
+    }
+
+    private static ClusterVoice? Speaks(string? generation, string? lifecycle)
+    {
+        Closedness? says = lifecycle switch
+        {
+            "active" => Closedness.Active,
+            "suspended" => Closedness.Suspended,
+            "purge" => Closedness.Purge,
+            _ => null,
+        };
+        return says is not null && int.TryParse(generation, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && g > 0 ? new ClusterVoice(g, says) : null;
+    }
+}

@@ -51,6 +51,11 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS held_reason text;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_generation integer;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_since timestamptz;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_reason text;
+-- The date that the approval had set, while the purge waits: a confirmation never brings it forward.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_not_before timestamptz;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_not_before;
+ALTER TABLE tenants ADD CONSTRAINT tenants_purge_not_before CHECK (
+    purge_not_before IS NULL OR (state = 'suspended' AND purge_after IS NULL));
 ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_held;
 ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
     (purge_held_generation IS NULL AND purge_held_since IS NULL AND purge_held_reason IS NULL)

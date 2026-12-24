@@ -41,7 +41,8 @@ public sealed class SigningKeyFixture : IDisposable
         }
     }
 
-    private string GenerateKey(string uid)
+    /// <summary>One more key in the same home: a person who signs.</summary>
+    public string GenerateKey(string uid)
     {
         Run("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
             "--quick-gen-key", uid, "ed25519", "sign", "never");
@@ -66,6 +67,15 @@ public sealed class SigningKeyFixture : IDisposable
             throw new InvalidOperationException($"{file} failed: {stderr}");
         }
         return stdout;
+    }
+
+    /// <summary>A detached signature of a file, as a person makes it; returns its path.</summary>
+    public string Sign(string file, string key)
+    {
+        var signature = $"{file}.{key[^8..]}.asc";
+        File.Delete(signature);
+        Run("gpg", "--batch", "--quiet", "--armor", "--local-user", key, "--output", signature, "--detach-sign", file);
+        return signature;
     }
 }
 
@@ -142,6 +152,16 @@ public sealed class GitTestRepo : IDisposable
             commit.Add($"-S{signingKey}");
         }
         Git(dir, [.. commit]);
+        Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    }
+
+    /// <summary>Removes the file of a tenant in a commit of its own, signed with the given key.</summary>
+    public void Remove(string id, string message, string signingKey)
+    {
+        var dir = Path.Combine(Root, $"remove-{Guid.NewGuid():N}");
+        Git(Root, "clone", "--quiet", Remote, dir);
+        Git(dir, "rm", "--quiet", $"tenants/{id}.yaml");
+        Git(dir, "-c", "user.name=T", "-c", "user.email=t@cad.local", "commit", "--quiet", $"-S{signingKey}", "-m", message);
         Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
     }
 

@@ -1,0 +1,70 @@
+using System.Diagnostics;
+
+namespace TenantManager.Api.Recovery;
+
+/// <summary>
+/// The signatures under a list: detached GnuPG signatures over its exact bytes
+/// (<c>gpg --armor --detach-sign list.txt</c>), one file per person, by two different people of
+/// <c>Recovery:Signers</c>. The service's own key never counts: it would sign for itself.
+/// </summary>
+public static class ListSignatures
+{
+    public const int Needed = 2;
+
+    /// <summary>The names of those who signed. Refuses when any signature is not good, or fewer than two people signed.</summary>
+    public static async Task<IReadOnlyList<string>> VerifyAsync(byte[] list, IReadOnlyList<string> signatureFiles, IReadOnlyList<RecoverySigner> signers,
+        string serviceKey, string? gnupgHome, CancellationToken ct)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var file in signatureFiles)
+        {
+            var fingerprint = File.Exists(file) ? await SignedByAsync(list, file, gnupgHome, ct) : null;
+            if (fingerprint is null)
+            {
+                throw new RecoveryRefusedException($"{Path.GetFileName(file)}: no good signature of this list");
+            }
+            var signer = signers.FirstOrDefault(s => string.Equals(s.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(s.Name));
+            if (signer is null || string.Equals(fingerprint, serviceKey, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RecoveryRefusedException($"{Path.GetFileName(file)}: key {fingerprint} is not of a person who may sign");
+            }
+            names.Add(signer.Name.Trim());
+        }
+        return names.Count >= Needed ? names.ToList()
+            : throw new RecoveryRefusedException($"signed by {(names.Count == 0 ? "nobody" : string.Join(", ", names))}: two different people sign a list");
+    }
+
+    /// <summary>The fingerprint of the primary key of the one good signature in the file; null if there is anything else in it.</summary>
+    private static async Task<string?> SignedByAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo("gpg") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var arg in new[] { "--batch", "--no-auto-key-retrieve", "--status-fd", "1", "--verify", "--", Path.GetFullPath(signatureFile), "-" })
+        {
+            psi.ArgumentList.Add(arg);
+        }
+        psi.Environment["LC_ALL"] = "C";
+        if (gnupgHome is not null)
+        {
+            psi.Environment["GNUPGHOME"] = gnupgHome;
+        }
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("gpg did not start");
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(list, ct);
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // gpg stopped before it read the list: it says why in its status, and the signature is not good.
+        }
+        await process.WaitForExitAsync(ct);
+        await stderr;
+        var status = (await stdout).Split('\n').Where(l => l.StartsWith("[GNUPG:] ", StringComparison.Ordinal)).Select(l => l[9..].Trim().Split(' ')).ToList();
+        // GOODSIG and not only VALIDSIG: an expired or revoked key gives a VALIDSIG too.
+        var good = status.Count(l => l[0] == "GOODSIG");
+        var valid = status.Where(l => l[0] == "VALIDSIG").ToList();
+        return process.ExitCode == 0 && status.Count(l => l[0] == "NEWSIG") == 1 && good == 1 && valid.Count == 1 ? valid[0][^1] : null;
+    }
+}

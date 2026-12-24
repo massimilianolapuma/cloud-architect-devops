@@ -11,16 +11,17 @@ namespace TenantManager.Tests.Recovery;
 /// </summary>
 public sealed class HeldPurgeContractTests : IDisposable
 {
-    private readonly ApiFactory _factory = new();
+    private readonly ApiFactory _factory = new(graceDays: 30);
 
     public void Dispose() => _factory.Dispose();
 
-    private void Seed(bool held = true, int generation = 2)
+    private void Seed(bool held = true, int generation = 2, DateTimeOffset? notBefore = null)
     {
         var row = new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Suspended, generation, DateTimeOffset.UtcNow)
         {
             SuspensionAppliedAt = DateTimeOffset.UtcNow,
             HeldPurge = held ? new HeldPurge(generation, DateTimeOffset.UtcNow, "INC-1: registry purge/2") : null,
+            PurgeNotBefore = notBefore,
         };
         _factory.Fake.Seed(row);
         _factory.Fake.AddEvent("acme", generation, held ? EventKinds.PurgeHeld : EventKinds.PurgeDateCleared, "tenant-manager");
@@ -73,6 +74,8 @@ public sealed class HeldPurgeContractTests : IDisposable
         Seed();
         var held = (await ContractTests.Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"))).GetProperty("heldPurge");
         Assert.Equal(2, held.GetProperty("generation").GetInt32());
+        Seed(notBefore: Now.AddDays(9));
+        Assert.Equal(Now.AddDays(9), (await ContractTests.Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"))).GetProperty("purgeNotBefore").GetDateTimeOffset());
 
         Seed(held: false);
         Assert.False((await ContractTests.Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"))).TryGetProperty("heldPurge", out _));
@@ -94,6 +97,74 @@ public sealed class HeldPurgeContractTests : IDisposable
         var confirmed = _factory.Fake.Events[^1];
         Assert.Equal((EventKinds.PurgeConfirmed, "alice", 2), (confirmed.Kind, confirmed.Subject, confirmed.Generation));
         Assert.Equal(HttpStatusCode.Conflict, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);
+    }
+
+    private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+
+    /// <summary>A confirmation answers "may it be purged", not "sooner": what was left of the grace period stays.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // an approved offboarding whose date was cleared
+    public async Task Confirmed_BeforeTheDateOfItsApproval_IsPurgedOnThatDate(bool held)
+    {
+        var approvedFor = Now.AddDays(29);
+        Seed(held, notBefore: approvedFor);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await Send("confirmation", new { generation = 2 })).StatusCode);
+
+        Assert.Equal(approvedFor, Row().PurgeAfter);
+        Assert.Null(Row().PurgeNotBefore);
+    }
+
+    [Fact]
+    public async Task Confirmed_AfterTheDateOfItsApproval_MayBePurgedNow()
+    {
+        Seed(notBefore: Now.AddDays(-3));
+
+        await Send("confirmation", new { generation = 2 });
+
+        Assert.InRange(Row().PurgeAfter!.Value, Now.AddMinutes(-1), DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task Confirmed_WithoutAKnownDate_HasAWholeGracePeriod()
+    {
+        Seed();
+
+        await Send("confirmation", new { generation = 2 });
+
+        Assert.InRange(Row().PurgeAfter!.Value, Now.AddDays(30).AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(30));
+    }
+
+    [Fact]
+    public async Task ConfirmedTwice_TheDateDoesNotMove_AndTheConfirmedPurgeIsNotWithdrawn()
+    {
+        Seed();
+        await Send("confirmation", new { generation = 2 });
+        var date = Row().PurgeAfter;
+
+        foreach (var path in new[] { "confirmation", "withdrawal", "withdrawal/approval" })
+        {
+            var again = await Send(path, new { generation = 2 }, "bob");
+            Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+            Assert.Contains("is confirmed for", await Detail(again));
+        }
+
+        Assert.Equal(date, Row().PurgeAfter);
+    }
+
+    [Fact]
+    public async Task WhileAWithdrawalIsOpen_TheConfirmationIsRefused()
+    {
+        Seed(notBefore: Now.AddDays(-3));
+        await Send("withdrawal", new { generation = 2 });
+
+        var response = await Send("confirmation", new { generation = 2 }, "bob");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("alice asked to withdraw", await Detail(response));
+        Assert.NotNull(Row().HeldPurge);
+        Assert.Null(Row().PurgeAfter);
     }
 
     [Theory]
@@ -127,7 +198,7 @@ public sealed class HeldPurgeContractTests : IDisposable
     [Fact]
     public async Task Withdrawn_ByTwoPeople_LeavesAnOrdinarySuspension()
     {
-        Seed();
+        Seed(notBefore: Now.AddDays(9));
         Assert.Equal(HttpStatusCode.Accepted, (await Send("withdrawal", new { generation = 2 })).StatusCode);
         Assert.NotNull(Row().HeldPurge);
         Assert.Equal(HttpStatusCode.Forbidden, (await Send("withdrawal/approval", new { generation = 2 })).StatusCode);
@@ -137,6 +208,7 @@ public sealed class HeldPurgeContractTests : IDisposable
 
         Assert.Null(Row().HeldPurge);
         Assert.Null(Row().PurgeAfter);
+        Assert.Null(Row().PurgeNotBefore);
         Assert.Equal(TenantStates.Suspended, Row().State);
         Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);
     }

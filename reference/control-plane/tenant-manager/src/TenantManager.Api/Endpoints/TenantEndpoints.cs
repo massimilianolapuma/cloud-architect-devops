@@ -39,11 +39,15 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HeldPurge? HeldPurge { get; init; }
 
+    /// <summary>The date that the approval of a waiting purge had set; left out when there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? PurgeNotBefore { get; init; }
+
     public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore };
 }
 
 public static partial class TenantEndpoints
@@ -156,21 +160,23 @@ public static partial class TenantEndpoints
 
         tenants.MapPost("/{id}/offboarding/approval", async (string id, HttpContext http, ITenantRegistry registry, IConfiguration config, CancellationToken ct) =>
         {
-            var graceDays = config.GetValue("Offboarding:GraceDays", 30);
-            return ToHttp(await registry.ApproveOffboardingAsync(id, AuditOf(http), graceDays, ct));
+            return ToHttp(await registry.ApproveOffboardingAsync(id, AuditOf(http), GraceDays(config), ct));
         }).RequireAuthorization(AuthSetup.Offboard);
 
         // A purge that waits after a recovery of the platform: confirmed by one offboarder, or withdrawn by two.
+        var graceDays = GraceDays(app.ServiceProvider.GetRequiredService<IConfiguration>());
         void MapHeldPurge(string path, Func<ITenantRegistry, string, int, Audit, CancellationToken, Task<RegistryResult>> answer) =>
             tenants.MapPost($"/{{id}}/held-purge/{path}", async (string id, HeldPurgeRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
                 body.Generation is { } generation
                     ? ToHttp(await answer(registry, id, generation, AuditOf(http), ct))
                     : BadRequest("generation is required: a purge is answered for one tenant and one generation"))
                 .RequireAuthorization(AuthSetup.Offboard);
-        MapHeldPurge("confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, audit, ct));
+        MapHeldPurge("confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, graceDays, audit, ct));
         MapHeldPurge("withdrawal", (r, id, g, audit, ct) => r.RequestPurgeWithdrawalAsync(id, g, audit, ct));
         MapHeldPurge("withdrawal/approval", (r, id, g, audit, ct) => r.ApprovePurgeWithdrawalAsync(id, g, audit, ct));
     }
+
+    private static int GraceDays(IConfiguration config) => config.GetValue("Offboarding:GraceDays", 30);
 
     private static IResult BadRequest(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);

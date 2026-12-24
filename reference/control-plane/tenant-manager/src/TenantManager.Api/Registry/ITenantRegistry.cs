@@ -58,7 +58,7 @@ public interface ITenantRegistry
     Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
 
     /// <summary>Confirms a purge that waits after a recovery, for this generation only.</summary>
-    Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, Audit audit, CancellationToken ct);
+    Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, int graceDays, Audit audit, CancellationToken ct);
 
     Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
 
