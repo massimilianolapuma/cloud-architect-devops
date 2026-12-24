@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Observer;
+using TenantManager.Api.Registry;
 using TenantManager.Tests.Support;
 
 namespace TenantManager.Tests.Observer;
@@ -508,6 +509,57 @@ public sealed class TenantObserverTests
 
         Assert.Equal(TenantStates.Suspended, State());
         Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.PurgeStarted);
+    }
+
+    private static readonly Audit Alice = new("alice", "r");
+    private static readonly Audit Bob = new("bob", "r");
+    private static readonly Audit Carol = new("carol", "r");
+
+    /// <summary>
+    /// The sequence that the model found (17 steps): a purge is held, confirmed, its suspension is applied,
+    /// somebody asks to withdraw it, its date passes. The observer is the place where the purge starts.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConfirmedPurge_DoesNotStartWhileItsWithdrawalIsOpen(bool refused)
+    {
+        _registry.Seed(Seed(TenantStates.Suspended) with { HeldPurge = new HeldPurge(1, T0, "INC-1"), PurgeNotBefore = _now.AddDays(3) });
+        _registry.AddEvent("acme", 1, EventKinds.PurgeHeld, "tenant-manager");
+        Assert.Equal(ResultKind.Accepted, (await _registry.ConfirmPurgeAsync("acme", 1, 30, Alice, CancellationToken.None)).Kind);
+        _cluster.App = App();
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        Assert.NotNull(Row().SuspensionAppliedAt);
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Suspended, State()); // before its date
+
+        await _registry.RequestPurgeWithdrawalAsync("acme", 1, Carol, CancellationToken.None);
+        _now = _now.AddDays(4);
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Suspended, State());
+        Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.PurgeStarted);
+
+        var answer = refused
+            ? await _registry.RefusePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None)
+            : await _registry.ApprovePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None);
+        Assert.Equal(ResultKind.Accepted, answer.Kind);
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal(refused ? TenantStates.Deleting : TenantStates.Suspended, State());
+    }
+
+    /// <summary>The withdrawal is asked for after the observer read the row and before it writes: the write itself refuses.</summary>
+    [Fact]
+    public async Task AWithdrawalAskedForUnderTheObserver_StopsTheStart()
+    {
+        var read = Seed(TenantStates.Suspended) with { SuspensionAppliedAt = T0, PurgeAfter = T0 };
+        _registry.Seed(read with { PurgeWithdrawalBy = "carol" });
+
+        Assert.False(await _registry.TransitionAsync(read, TenantStates.Deleting, null, EventKinds.PurgeStarted, OutboxKinds.Purge, null, null, CancellationToken.None));
+        Assert.Equal(TenantStates.Suspended, State());
     }
 
     /// <summary>

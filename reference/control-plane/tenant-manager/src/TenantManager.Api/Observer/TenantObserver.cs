@@ -161,7 +161,7 @@ public sealed class TenantObserver(
     {
         if (tenant.SuspensionAppliedAt is { } applied)
         {
-            if (tenant.HeldPurge is null && tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
+            if (tenant is { HeldPurge: null, PurgeWithdrawalBy: null } && tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
                 && await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
                     new JsonObject { ["suspensionAppliedAt"] = Text(applied), ["purgeAfter"] = Text(from) }, ct))
             {

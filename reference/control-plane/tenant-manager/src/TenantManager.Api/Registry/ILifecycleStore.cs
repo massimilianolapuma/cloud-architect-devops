@@ -14,7 +14,8 @@ public interface ILifecycleStore
     /// Moves the tenant from the row as it was read (<paramref name="from"/>: same
     /// generation, state and move phase) to <paramref name="toState"/> and
     /// <paramref name="toMovePhase"/>, with an event and, if named, an outbox entry, in one
-    /// transaction. False, and nothing written, when the row changed in between.
+    /// transaction. False, and nothing written, when the row changed in between, or when somebody asked to
+    /// withdraw the tenant's purge: here a purge starts, so here that is looked at last.
     /// </summary>
     Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
         string? commitSha, JsonObject? detail, CancellationToken ct);

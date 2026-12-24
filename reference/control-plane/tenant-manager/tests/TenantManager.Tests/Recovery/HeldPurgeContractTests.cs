@@ -24,7 +24,7 @@ public sealed class HeldPurgeContractTests : IDisposable
             PurgeNotBefore = notBefore,
         };
         _factory.Fake.Seed(row);
-        _factory.Fake.AddEvent("acme", generation, held ? EventKinds.PurgeHeld : EventKinds.PurgeDateCleared, "tenant-manager");
+        _factory.Fake.AddEvent("acme", generation, held ? EventKinds.PurgeHeld : EventKinds.OffboardingApproved, "tenant-manager");
     }
 
     private Task<HttpResponseMessage> Send(string path, object body, string subject = "alice", string role = "offboarder") =>
@@ -102,13 +102,11 @@ public sealed class HeldPurgeContractTests : IDisposable
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
 
     /// <summary>A confirmation answers "may it be purged", not "sooner": what was left of the grace period stays.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)] // an approved offboarding whose date was cleared
-    public async Task Confirmed_BeforeTheDateOfItsApproval_IsPurgedOnThatDate(bool held)
+    [Fact]
+    public async Task Confirmed_BeforeTheDateOfItsApproval_IsPurgedOnThatDate()
     {
         var approvedFor = Now.AddDays(29);
-        Seed(held, notBefore: approvedFor);
+        Seed(notBefore: approvedFor);
 
         Assert.Equal(HttpStatusCode.Accepted, (await Send("confirmation", new { generation = 2 })).StatusCode);
 
@@ -137,20 +135,59 @@ public sealed class HeldPurgeContractTests : IDisposable
     }
 
     [Fact]
-    public async Task ConfirmedTwice_TheDateDoesNotMove_AndTheConfirmedPurgeIsNotWithdrawn()
+    public async Task ConfirmedTwice_TheDateDoesNotMove()
     {
         Seed();
         await Send("confirmation", new { generation = 2 });
         var date = Row().PurgeAfter;
 
-        foreach (var path in new[] { "confirmation", "withdrawal", "withdrawal/approval" })
-        {
-            var again = await Send(path, new { generation = 2 }, "bob");
-            Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
-            Assert.Contains("is confirmed for", await Detail(again));
-        }
+        var again = await Send("confirmation", new { generation = 2 }, "bob");
 
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        Assert.Contains("is confirmed for", await Detail(again));
         Assert.Equal(date, Row().PurgeAfter);
+    }
+
+    /// <summary>A confirmed purge can still be withdrawn while it waits for its date; its date must not survive that.</summary>
+    [Fact]
+    public async Task AConfirmedPurge_IsWithdrawnByTwoPeople_AndNothingOfItIsLeft()
+    {
+        Seed(notBefore: Now.AddDays(9));
+        await Send("confirmation", new { generation = 2 });
+
+        Assert.Equal(HttpStatusCode.Accepted, (await Send("withdrawal", new { generation = 2 }, "carol")).StatusCode);
+        Assert.Equal("carol", Row().PurgeWithdrawalBy);
+        Assert.Equal(HttpStatusCode.Accepted, (await Send("withdrawal/approval", new { generation = 2 }, "bob")).StatusCode);
+
+        Assert.Equal((null, null, null), (Row().PurgeAfter, Row().PurgeNotBefore, Row().PurgeWithdrawalBy));
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);
+    }
+
+    /// <summary>Refused by a second person, not by the one who asked: the purge goes on as it was.</summary>
+    [Fact]
+    public async Task ARefusedWithdrawal_LeavesThePurgeAsItWas()
+    {
+        Seed(notBefore: Now.AddDays(9));
+        await Send("confirmation", new { generation = 2 });
+        var date = Row().PurgeAfter;
+        await Send("withdrawal", new { generation = 2 }, "carol");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send("withdrawal/refusal", new { generation = 2 }, "carol")).StatusCode);
+        Assert.Equal("carol", Row().PurgeWithdrawalBy);
+        Assert.Equal(HttpStatusCode.Accepted, (await Send("withdrawal/refusal", new { generation = 2 }, "bob")).StatusCode);
+
+        Assert.Equal((date, null), (Row().PurgeAfter, Row().PurgeWithdrawalBy));
+        Assert.Equal(HttpStatusCode.Conflict, (await Send("withdrawal/approval", new { generation = 2 }, "dave")).StatusCode);
+    }
+
+    /// <summary>As before: an offboarding that no recovery touched is not withdrawn by this call.</summary>
+    [Fact]
+    public async Task AnOrdinaryApprovedOffboarding_IsNotWithdrawnHere()
+    {
+        Seed(held: false);
+        _factory.Fake.Seed(Row() with { PurgeAfter = Now.AddDays(9) });
+
+        Assert.Equal(HttpStatusCode.Conflict, (await Send("withdrawal", new { generation = 2 })).StatusCode);
     }
 
     [Fact]
@@ -171,6 +208,7 @@ public sealed class HeldPurgeContractTests : IDisposable
     [InlineData("confirmation")]
     [InlineData("withdrawal")]
     [InlineData("withdrawal/approval")]
+    [InlineData("withdrawal/refusal")]
     public async Task AnotherGeneration_IsRefused(string path)
     {
         Seed();
@@ -187,6 +225,7 @@ public sealed class HeldPurgeContractTests : IDisposable
     [InlineData("confirmation")]
     [InlineData("withdrawal")]
     [InlineData("withdrawal/approval")]
+    [InlineData("withdrawal/refusal")]
     public async Task WithoutAGeneration_Returns400_AndWithoutTheRole403(string path)
     {
         Seed();
@@ -222,17 +261,6 @@ public sealed class HeldPurgeContractTests : IDisposable
         Assert.NotNull(Row().HeldPurge);
     }
 
-    /// <summary>A purge held again after an earlier withdrawal request: that request is of another decision.</summary>
-    [Fact]
-    public async Task AWithdrawalRequest_DoesNotOutliveTheHoldItWasMadeFor()
-    {
-        Seed();
-        await Send("withdrawal", new { generation = 2 });
-        _factory.Fake.AddEvent("acme", 2, EventKinds.PurgeHeld, "tenant-manager");
-
-        Assert.Equal(HttpStatusCode.Conflict, (await Send("withdrawal/approval", new { generation = 2 }, "bob")).StatusCode);
-    }
-
     [Fact]
     public async Task AnOffboardingRequestFromBefore_IsClosedByTheWithdrawal()
     {
@@ -247,11 +275,11 @@ public sealed class HeldPurgeContractTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
     }
 
-    /// <summary>An approved offboarding whose date the comparison cleared waits for the same two answers.</summary>
+    /// <summary>An offboarding approved before the registry kept a date waits for the same two answers.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnApprovedOffboardingWhoseDateWasCleared_IsConfirmedOrWithdrawnInTheSameWay(bool confirm)
+    public async Task AnApprovedOffboardingWithoutADate_IsConfirmedOrWithdrawnInTheSameWay(bool confirm)
     {
         Seed(held: false);
         Assert.Equal(HttpStatusCode.Conflict, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);

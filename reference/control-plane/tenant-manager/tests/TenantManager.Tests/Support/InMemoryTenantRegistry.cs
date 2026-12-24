@@ -9,7 +9,7 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore
 {
     private int _processedOutbox;
     private readonly object _gate = new();
@@ -99,7 +99,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
         Apply(id, audit, t => TenantRules.ConfirmPurge(t, generation, History(t), graceDays, DateTimeOffset.UtcNow), t => t);
 
     public Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.RequestPurgeWithdrawal(t, generation, History(t)), t => t);
+        Apply(id, audit, t => TenantRules.RequestPurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
+
+    public Task<RegistryResult> RefusePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.RefusePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
 
     public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.ApprovePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
@@ -110,7 +113,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
         lock (_gate)
         {
             if (!_tenants.TryGetValue(from.Id, out var current) || current.Generation != from.Generation
-                || current.State != from.State || current.MovePhase != from.MovePhase)
+                || current.State != from.State || current.MovePhase != from.MovePhase || current.PurgeWithdrawalBy is not null)
             {
                 return Task.FromResult(false);
             }
@@ -155,8 +158,43 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
     {
         lock (_gate)
         {
-            IReadOnlySet<string> set = _outbox.Skip(_processedOutbox).Select(e => e.TenantId).ToHashSet(StringComparer.Ordinal);
+            IReadOnlySet<string> set = _outbox.Where((_, i) => i >= _processedOutbox && !_closedOutbox.Contains(i)).Select(e => e.TenantId).ToHashSet(StringComparer.Ordinal);
             return Task.FromResult(set);
+        }
+    }
+
+    private readonly HashSet<long> _closedOutbox = [];
+
+    public Task<IReadOnlyList<RegistryRow>> SnapshotAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<RegistryRow> rows = _tenants.Values.OrderBy(t => t.Id, StringComparer.Ordinal).Select(ReadRow).ToList();
+            return Task.FromResult(rows);
+        }
+    }
+
+    private RegistryRow ReadRow(Tenant t) => new(t, TenantRules.OriginOf(t, History(t)), Waiting(t.Id),
+        _events.LastOrDefault(e => e.TenantId == t.Id)?.Id ?? 0,
+        _events.Where(e => e.TenantId == t.Id && e.Detail?["oldKeysOfGeneration"] is not null)
+            .Select(e => (e.Detail!["incident"]!.GetValue<string>(), e.Detail["oldKeysOfGeneration"]!.GetValue<int>())).ToList());
+
+    private List<long> Waiting(string id) => Enumerable.Range(0, _outbox.Count)
+        .Where(i => i >= _processedOutbox && !_closedOutbox.Contains(i) && _outbox[i].TenantId == id).Select(i => (long)i).ToList();
+
+    public Task<bool> WriteAsync(RegistryRow? asRead, RowChange change, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            var now = _tenants.TryGetValue(change.Wanted.Id, out var row) ? ReadRow(row) : null;
+            if (now?.Fingerprint != asRead?.Fingerprint)
+            {
+                return Task.FromResult(false);
+            }
+            _closedOutbox.UnionWith(Waiting(change.Wanted.Id));
+            _tenants[change.Wanted.Id] = change.Wanted with { UpdatedAt = DateTimeOffset.UtcNow };
+            AddEventLocked(change.Wanted.Id, change.Wanted.Generation, change.EventKind, "tenant-manager", null, change.Detail);
+            return Task.FromResult(true);
         }
     }
 

@@ -55,7 +55,13 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_reason text;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_not_before timestamptz;
 ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_not_before;
 ALTER TABLE tenants ADD CONSTRAINT tenants_purge_not_before CHECK (
-    purge_not_before IS NULL OR (state = 'suspended' AND purge_after IS NULL));
+    purge_not_before IS NULL OR purge_held_generation IS NOT NULL);
+
+-- Who asked to withdraw the purge, until a second person answers. No purge starts meanwhile, not even one
+-- that was confirmed before: the check refuses the change of state.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_withdrawal_by text;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_withdrawal;
+ALTER TABLE tenants ADD CONSTRAINT tenants_purge_withdrawal CHECK (purge_withdrawal_by IS NULL OR state = 'suspended');
 ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_held;
 ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
     (purge_held_generation IS NULL AND purge_held_since IS NULL AND purge_held_reason IS NULL)

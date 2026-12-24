@@ -38,6 +38,11 @@ public sealed class SourcesTests
     public void AnythingLeftOfATenant_Counts(string item) => Assert.Equal(new ClusterVoice(null, null), Cluster(item).Tenants["acme"].Voice);
 
     [Fact]
+    public void ANamespaceThatIsBeingDeleted_IsNotAnActiveTenant() =>
+        Assert.Equal(new ClusterVoice(1, Closedness.Suspended),
+            Cluster(Namespace("acme", extra: ""","deletionTimestamp":"2026-12-24T00:00:00Z" """)).Tenants["acme"].Voice);
+
+    [Fact]
     public void TheDigestOfACluster_FollowsWhatTheComparisonUses_AndNothingElse()
     {
         var one = Cluster(Namespace("acme"), Namespace("globex")).Digest;
@@ -53,6 +58,8 @@ public sealed class SourcesTests
     [InlineData("{}")]
     [InlineData("""{"kind":"Status","message":"Unauthorized"}""")]
     [InlineData("""{"kind":"List"}""")]
+    [InlineData("""{"kind":"List","items":[{"metadata":{"name":"tenant-acme"}}]}""")] // an object of no kind
+    [InlineData("""{"kind":"List","metadata":{"continue":"abc"},"items":[]}""")] // the first page only: the rest would look absent
     public void AnAnswerThatIsNotAList_IsRefused(string json) => Assert.Throws<RecoveryRefusedException>(() => ClusterSnapshot.Parse("c", json));
 
     private static string Order(string order, int generation = 1, string at = "2026-12-24T10:00:00Z", string by = "Rita", string more = "") =>
@@ -86,7 +93,7 @@ public sealed class SourcesTests
         {
             Order("resume"), Order("open", 0), Order("open", by: " "), Order("open", by: "Rita\\nSUSPENDED"), Order("open", at: "soon"),
             Order("open", at: "2026-12-24T10:00:00"), Order("open", more: ""","note":"x" """), Order("settings"), Order("settings", more: ""","from":"memory" """),
-            Order("open", more: ""","from":"registry" """), Order("open").Replace("acme", "Acme!"), """{"order":"open"}""",
+            Order("open", more: ""","from":"registry" """), Order("open").Replace("acme", "Acme!"), Order("open").Replace("acme", "acme\\n"), Order("open", at: "2026-12-24T10:00:00Z\\n"), """{"order":"open"}""",
         })
         {
             Assert.Throws<RecoveryRefusedException>(() => Incident(bad));
@@ -99,30 +106,57 @@ public sealed class SourcesTests
 
     private const string Known = """
         {"id":"acme","displayName":"Acme","env":"prod","tier":"standard","class":"customer","cluster":"pool-a","ring":"early","state":"suspended",
-         "generation":2,"suspension":"applied","purgeAfter":"2027-01-01T00:00:00Z","held":null,"product":null}
+         "generation":2,"suspension":"applied","purge":"none","purgeNotBefore":null}
         """;
 
     [Fact]
-    public void TheLastKnownList_IsWhatTheServiceAnswers_WithTheHourItWasMade()
+    public void TheLastKnownList_HasTenantGenerationStateAndSettings()
     {
         var acme = Assert.Single(KnownList.Parse($$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known}}]}""").Tenants);
 
         Assert.Equal(new Voice("last known list", 2, Closedness.Suspended), acme.Voice);
-        Assert.NotNull(acme.PurgeAfter);
+        Assert.Null(acme.PurgeNotBefore);
         Assert.Equal(new TenantSettings("prod", "standard", "customer", "pool-a", "early"), acme.Settings);
         Assert.Equal("Acme", acme.DisplayName);
     }
 
+    private static KnownTenant Listed(string state, string purge) =>
+        Assert.Single(KnownList.Parse($$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"suspended\"", $"\"{state}\"").Replace("\"purge\":\"none\",\"purgeNotBefore\":null", purge)}}]}""").Tenants);
+
     [Theory]
-    [InlineData("ready", "", Closedness.Active)]
-    [InlineData("migrating", "", Closedness.Active)]
-    [InlineData("deleting", "", Closedness.Purge)]
-    [InlineData("deleted", "", Closedness.Deleted)]
-    [InlineData("suspended", ""","heldPurge":{"generation":2,"since":"2026-12-24T00:00:00Z","reason":"x"}""", Closedness.Purge)]
-    public void EachStateOfTheList_HasItsVoice(string state, string more, Closedness says) =>
-        Assert.Equal(says, Assert.Single(KnownList.Parse($$"""
-            {"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.TrimEnd().TrimEnd('}').Replace("\"suspended\"", $"\"{state}\"") + more}}}]}
-            """).Tenants).Voice.Says);
+    [InlineData("ready", Closedness.Active)]
+    [InlineData("migrating", Closedness.Active)]
+    [InlineData("suspended", Closedness.Suspended)]
+    [InlineData("deleting", Closedness.Purge)]
+    [InlineData("deleted", Closedness.Deleted)]
+    public void EachStateOfTheList_HasItsVoice(string state, Closedness says) => Assert.Equal(says, Listed(state, "\"purge\":\"none\"").Voice.Says);
+
+    /// <summary>A purge that waits is never read as an ordinary suspension, whichever field says it, and against any that denies it.</summary>
+    [Theory]
+    [InlineData("suspended", "\"purgeNotBefore\":\"2027-01-01T00:00:00Z\"", true)] // only the date
+    [InlineData("suspended", "\"purge\":\"waits\"", false)] // the marker without a date
+    [InlineData("suspended", "\"purge\":\"waits\",\"purgeNotBefore\":null", false)]
+    [InlineData("suspended", "\"purge\":\"none\",\"purgeNotBefore\":\"2027-01-01T00:00:00Z\"", true)] // it contradicts itself
+    [InlineData("ready", "\"purge\":\"waits\"", false)]
+    public void APurgeThatWaits_IsAPurge(string state, string purge, bool dated)
+    {
+        var tenant = Listed(state, purge);
+
+        Assert.Equal(Closedness.Purge, tenant.Voice.Says);
+        Assert.Equal(dated ? new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero) : null, tenant.PurgeNotBefore);
+    }
+
+    [Fact]
+    public void ADeletedTenantWithAPurgeThatWaits_StaysDeleted() => Assert.Equal(Closedness.Deleted, Listed("deleted", "\"purge\":\"waits\"").Voice.Says);
+
+    [Theory]
+    [InlineData("\"held\":null")] // the marker is missing: not "none"
+    [InlineData("\"purge\":null")]
+    [InlineData("\"purge\":\"maybe\"")]
+    [InlineData("\"purge\":false")]
+    [InlineData("\"purge\":\"none\",\"purgeNotBefore\":\"soon\"")]
+    [InlineData("\"purge\":\"none\",\"purgeNotBefore\":5")]
+    public void AnEntryThatDoesNotSayWhetherAPurgeWaits_IsRefused(string purge) => Assert.Throws<RecoveryRefusedException>(() => Listed("suspended", purge));
 
     [Fact]
     public void AListThatIsNotOne_IsRefused()
@@ -133,6 +167,8 @@ public sealed class SourcesTests
             $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known}},{{Known}}]}""",
             $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"suspended\"", "\"asleep\"")}}]}""",
             $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"generation\":2", "\"generation\":0")}}]}""",
+            $$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"id\":\"acme\"", "\"id\":\"acme\\n\"")}}]}""",
+            $$"""{"madeAt":"2026-12-24T03:00:00Z\n","tenants":[{{Known}}]}""",
         })
         {
             Assert.Throws<RecoveryRefusedException>(() => KnownList.Parse(bad));
@@ -157,6 +193,8 @@ public sealed class SourcesTests
     [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: \"active\"\nlifecycle: \"purge\"\n")]
     [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: active\n")]
     [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: \"gone\"\n")]
+    [InlineData("tenants/acme.yaml\n", "id: \"acme\"\ngeneration: 1\nlifecycle: \"active\"\n")]
+    [InlineData("tenants/acme.yaml", "id: \"acme\"\ngeneration: 1\nlifecycle: \"active\"\nhold: \"true\"\n")] // a field that this version does not know
     [InlineData("tenants/Acme.yaml", "id: \"Acme\"\ngeneration: 1\nlifecycle: \"active\"\n")]
     public void AFileThatIsNotATenants_IsRefused(string path, string text) =>
         Assert.Throws<RecoveryRefusedException>(() => TenantFile.Parse(path, text));
@@ -186,6 +224,21 @@ public sealed class RemovalsTests(SigningKeyFixture keys) : IClassFixture<Signin
 
         Assert.Equal([(2, false), (1, true)], removals.Select(r => (TenantFile.Parse("tenants/acme.yaml", r.File).Voice.Generation, r.Offboard)).ToArray());
         Assert.All(removals, r => Assert.Equal("acme", r.TenantId));
+    }
+
+    /// <summary>A copy without its whole history cannot say who was offboarded.</summary>
+    [Fact]
+    public async Task ARepositoryWithoutItsWholeHistory_IsRefused()
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", File(1), keys.Fingerprint);
+        _repo.Remove("acme", "tenant(acme): offboard", keys.Fingerprint);
+        var options = _repo.Options();
+        options.Remote = Path.Combine(_repo.Root, "shallow.git");
+        _repo.Git(_repo.Root, "clone", "--quiet", "--bare", "--depth", "1", "file://" + _repo.Remote, options.Remote);
+        var reader = new GitTenantRepository(options);
+        var head = await reader.ReadHeadAsync(CancellationToken.None);
+
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => reader.RemovalsAsync(head.Sha!, CancellationToken.None));
     }
 }
 

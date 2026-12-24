@@ -62,6 +62,9 @@ public interface ITenantRegistry
 
     Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
 
+    /// <summary>A second person refuses the withdrawal; what was confirmed runs at its date again.</summary>
+    Task<RegistryResult> RefusePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
+
     Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
 
     /// <summary>Every event of the tenant, all generations, oldest first.</summary>

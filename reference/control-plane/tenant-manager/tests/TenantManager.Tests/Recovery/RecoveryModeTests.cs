@@ -104,6 +104,7 @@ public sealed class RecoveryModeTests
         { "POST", "/tenants/acme/held-purge/confirmation", "offboarder" },
         { "POST", "/tenants/acme/held-purge/withdrawal", "offboarder" },
         { "POST", "/tenants/acme/held-purge/withdrawal/approval", "offboarder" },
+        { "POST", "/tenants/acme/held-purge/withdrawal/refusal", "offboarder" },
     };
 
     private static readonly Tenant Acme = new("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow);

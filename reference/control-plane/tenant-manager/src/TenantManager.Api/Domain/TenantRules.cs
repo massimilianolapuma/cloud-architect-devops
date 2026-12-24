@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Domain;
 
@@ -22,7 +23,7 @@ public sealed record Decision(
     DateTimeOffset? PurgeAfter = null,
     string? NewRing = null,
     JsonObject? Detail = null,
-    bool AnswersPurge = false)
+    Func<Tenant, Tenant>? OnRow = null)
 {
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
 
@@ -214,104 +215,107 @@ public static class TenantRules
     /// Why there is no purge of this generation that waits for a person; null when there is one: the
     /// mark in the row, or an approved offboarding without a date.
     /// </summary>
-    private static Decision? NoPurgeWaits(Tenant? tenant, int generation, IEnumerable<(string Kind, string Subject)> newestFirst)
+    private static Decision? NoPurgeWaits(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst)
     {
         if (tenant is null)
         {
             return Decision.NotFound();
         }
-        var waits = tenant.State == TenantStates.Suspended
-            && (tenant.HeldPurge is not null || (tenant.PurgeAfter is null && ApprovedPurge(newestFirst)));
-        return tenant.State == TenantStates.Suspended && tenant.PurgeAfter is { } date
-                ? Decision.Conflict($"the purge of generation {tenant.Generation} is confirmed for {date.ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}: it no longer waits for an answer")
-            : !waits ? Decision.Conflict("no purge of this tenant waits for a person")
+        if (tenant.State == TenantStates.Suspended && tenant.PurgeAfter is { } date)
+        {
+            return Decision.Conflict($"the purge of generation {tenant.Generation} is confirmed for {date.ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}: it no longer waits for an answer");
+        }
+        return tenant.State != TenantStates.Suspended || (tenant.HeldPurge is null && !ApprovedPurge(newestFirst))
+                ? Decision.Conflict("no purge of this tenant waits for a person")
             : tenant.Generation != generation ? Decision.Conflict($"the purge that waits is of generation {tenant.Generation}, not {generation}")
             : null;
     }
+
+    /// <summary>The same for a withdrawal, which also reaches a purge that a person confirmed and that has not started.</summary>
+    private static Decision? NothingToWithdraw(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
+        tenant is { State: TenantStates.Suspended, PurgeAfter: not null } && tenant.Generation == generation && SuspensionEvent(newestFirst) == EventKinds.PurgeConfirmed
+            ? null
+            : NoPurgeWaits(tenant, generation, newestFirst);
 
     /// <summary>
     /// One offboarder confirms the purge of one tenant and one generation (platform recovery). It starts
     /// once the suspension is seen applied again: what the row said of that is as old as its backup.
     /// <para>
-    /// A confirmation never brings a purge forward: the date is the one of the original approval, or now
-    /// if that has passed. When no copy knew the date, a whole grace period counts from now. While
+    /// A confirmation never brings a purge forward: the date is the one that the original approval fixed, or
+    /// now if that has passed. When no copy knew the date, a whole grace period counts from now. While
     /// somebody asks to withdraw the purge, it is not confirmed.
     /// </para>
     /// </summary>
-    public static Decision ConfirmPurge(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, int graceDays, DateTimeOffset now) =>
-        NoPurgeWaits(tenant, generation, newestFirst)
-            ?? (OpenWithdrawalSubject(newestFirst) is { } asked
-                ? Decision.Conflict($"{asked} asked to withdraw the purge of generation {generation}: a second person approves that, and until then nobody confirms it")
-                : Confirmed(tenant!.PurgeNotBefore ?? now.AddDays(graceDays), now));
-
-    private static Decision Confirmed(DateTimeOffset notBefore, DateTimeOffset now)
+    public static Decision ConfirmPurge(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, int graceDays, DateTimeOffset now)
     {
+        if (NoPurgeWaits(tenant, generation, newestFirst) is { } refused)
+        {
+            return refused;
+        }
+        if (tenant!.PurgeWithdrawalBy is { } asked)
+        {
+            return Decision.Conflict($"{asked} asked to withdraw the purge of generation {generation}: a second person approves or refuses that first");
+        }
+        var notBefore = tenant.PurgeNotBefore ?? now.AddDays(graceDays);
         var from = notBefore > now ? notBefore : now;
-        return new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeConfirmed, PurgeAfter: from, AnswersPurge: true,
-            Detail: new JsonObject { ["purgeAfter"] = from.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) });
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeConfirmed,
+            Detail: new JsonObject { ["purgeAfter"] = from.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) },
+            OnRow: t => t with { HeldPurge = null, PurgeNotBefore = null, PurgeAfter = from, SuspensionAppliedAt = null });
     }
 
-    /// <summary>The first of the two people who withdraw a purge; nothing changes until the second.</summary>
-    public static Decision RequestPurgeWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
-        NoPurgeWaits(tenant, generation, newestFirst)
-            ?? (OpenWithdrawalSubject(newestFirst) is not null
-                ? Decision.Conflict("a withdrawal is already asked for")
-                : new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeWithdrawalRequested));
+    /// <summary>The first of the two people who withdraw a purge. From now on it does not start, also if it was confirmed.</summary>
+    public static Decision RequestPurgeWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, string subject) =>
+        NothingToWithdraw(tenant, generation, newestFirst)
+            ?? (tenant!.PurgeWithdrawalBy is { } asked
+                ? Decision.Conflict($"{asked} already asked to withdraw the purge")
+                : new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeWithdrawalRequested, OnRow: t => t with { PurgeWithdrawalBy = subject }));
 
     /// <summary>The second one, another subject. An ordinary suspension is left, which an operator may lift.</summary>
     public static Decision ApprovePurgeWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, string approver) =>
-        NoPurgeWaits(tenant, generation, newestFirst)
-            ?? (OpenWithdrawalSubject(newestFirst) is not { } requester ? Decision.Conflict("no open request to withdraw the purge")
-                : string.Equals(requester, approver, StringComparison.Ordinal) ? new Decision(ResultKind.SameSubject, Reason: "the approver must not be the requester")
-                : new Decision(ResultKind.Accepted, EventKind: EventKinds.PurgeWithdrawn, AnswersPurge: true));
+        AnswerWithdrawal(tenant, generation, newestFirst, approver, EventKinds.PurgeWithdrawn,
+            t => t with { HeldPurge = null, PurgeNotBefore = null, PurgeAfter = null, PurgeWithdrawalBy = null });
+
+    /// <summary>The second one refuses: the purge waits for its confirmation, or for its date, as before.</summary>
+    public static Decision RefusePurgeWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, string refuser) =>
+        AnswerWithdrawal(tenant, generation, newestFirst, refuser, EventKinds.PurgeWithdrawalRefused, t => t with { PurgeWithdrawalBy = null });
+
+    private static Decision AnswerWithdrawal(Tenant? tenant, int generation, IReadOnlyList<(string Kind, string Subject)> newestFirst, string second, string eventKind, Func<Tenant, Tenant> onRow) =>
+        NothingToWithdraw(tenant, generation, newestFirst)
+            ?? (tenant!.PurgeWithdrawalBy is not { } requester ? Decision.Conflict("no open request to withdraw the purge")
+                : string.Equals(requester, second, StringComparison.Ordinal) ? new Decision(ResultKind.SameSubject, Reason: "the one who answers must not be the one who asked")
+                : new Decision(ResultKind.Accepted, EventKind: eventKind, OnRow: onRow));
 
     /// <summary>The row after an accepted decision, for every registry.</summary>
     public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)
     {
         var next = current.MoveTo(decision.NewState ?? current.State, decision.NewMovePhase ?? current.MovePhase, now);
-        return next with
-        {
-            Tier = newTier ?? current.Tier,
-            Ring = decision.NewRing ?? current.Ring,
-            PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter,
-            HeldPurge = decision.AnswersPurge ? null : current.HeldPurge,
-            PurgeNotBefore = decision.AnswersPurge ? null : current.PurgeNotBefore,
-            SuspensionAppliedAt = decision.AnswersPurge ? null : next.SuspensionAppliedAt,
-        };
+        next = next with { Tier = newTier ?? current.Tier, Ring = decision.NewRing ?? current.Ring, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
+        return decision.OnRow?.Invoke(next) ?? next;
     }
 
     /// <summary>
     /// Whether the tenant's current suspension was made by an operator: the
     /// newest of the events that start or end a suspension is a <c>suspended</c>, or the withdrawal of a purge.
     /// </summary>
-    public static bool SuspendedByOperator(IEnumerable<(string Kind, string Subject)> newestFirst)
-    {
-        foreach (var (kind, _) in newestFirst)
-        {
-            if (kind is EventKinds.Suspended or EventKinds.PurgeWithdrawn)
-            {
-                return true;
-            }
-            if (kind is EventKinds.Resumed || IsPurge(kind))
-            {
-                return false;
-            }
-        }
-        return false;
-    }
+    public static bool SuspendedByOperator(IEnumerable<(string Kind, string Subject)> newestFirst) =>
+        SuspensionEvent(newestFirst) is EventKinds.Suspended or EventKinds.PurgeWithdrawn;
 
     /// <summary>Whether the current suspension comes from an offboarding that was approved, held or confirmed.</summary>
     public static bool ApprovedPurge(IEnumerable<(string Kind, string Subject)> newestFirst) =>
-        newestFirst.Select(e => e.Kind).FirstOrDefault(k => k is EventKinds.Suspended or EventKinds.PurgeWithdrawn or EventKinds.Resumed || IsPurge(k)) is { } kind
-            && IsPurge(kind);
+        SuspensionEvent(newestFirst) is { } kind && IsPurge(kind);
+
+    /// <summary>The newest event that starts, ends or explains a suspension.</summary>
+    private static string? SuspensionEvent(IEnumerable<(string Kind, string Subject)> newestFirst) =>
+        newestFirst.Select(e => e.Kind).FirstOrDefault(k => k is EventKinds.Suspended or EventKinds.PurgeWithdrawn or EventKinds.Resumed || IsPurge(k));
+
+    public static SuspensionOrigin OriginOf(Tenant tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
+        tenant.State != TenantStates.Suspended ? SuspensionOrigin.None
+        : SuspendedByOperator(newestFirst) ? SuspensionOrigin.Operator
+        : ApprovedPurge(newestFirst) ? SuspensionOrigin.Purge
+        : SuspensionOrigin.None;
 
     private static bool IsPurge(string kind) =>
-        kind is EventKinds.OffboardingApproved or EventKinds.PurgeHeld or EventKinds.PurgeDateCleared or EventKinds.PurgeConfirmed;
-
-    /// <summary>Who asked to withdraw the purge that waits now; a request made for an earlier one does not count.</summary>
-    private static string? OpenWithdrawalSubject(IEnumerable<(string Kind, string Subject)> newestFirst) =>
-        newestFirst.FirstOrDefault(e => e.Kind is EventKinds.PurgeWithdrawalRequested or EventKinds.PurgeWithdrawn || IsPurge(e.Kind))
-            is (EventKinds.PurgeWithdrawalRequested, var subject) ? subject : null;
+        kind is EventKinds.OffboardingApproved or EventKinds.PurgeHeld or EventKinds.PurgeConfirmed;
 
     /// <summary>
     /// The subject of the open offboarding request, read from the tenant's events

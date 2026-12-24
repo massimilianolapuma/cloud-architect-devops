@@ -43,11 +43,15 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? PurgeNotBefore { get; init; }
 
+    /// <summary>Who asked to withdraw the purge; left out when nobody did.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PurgeWithdrawalBy { get; init; }
+
     public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy };
 }
 
 public static partial class TenantEndpoints
@@ -173,6 +177,7 @@ public static partial class TenantEndpoints
                 .RequireAuthorization(AuthSetup.Offboard);
         MapHeldPurge("confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, graceDays, audit, ct));
         MapHeldPurge("withdrawal", (r, id, g, audit, ct) => r.RequestPurgeWithdrawalAsync(id, g, audit, ct));
+        MapHeldPurge("withdrawal/refusal", (r, id, g, audit, ct) => r.RefusePurgeWithdrawalAsync(id, g, audit, ct));
         MapHeldPurge("withdrawal/approval", (r, id, g, audit, ct) => r.ApprovePurgeWithdrawalAsync(id, g, audit, ct));
     }
 

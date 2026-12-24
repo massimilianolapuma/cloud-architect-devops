@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using TenantManager.Api.Domain;
+using TenantManager.Api.Recovery;
 
 namespace TenantManager.Api.GitOps;
 
@@ -98,6 +99,10 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
         await _gate.WaitAsync(ct);
         try
         {
+            if ((await Ok(ct, "rev-parse", "--is-shallow-repository")).Trim() != "false")
+            {
+                throw new RecoveryRefusedException("the tenants repository comes without its whole history: nobody can tell which tenants were offboarded");
+            }
             var removals = new List<RemovedFile>();
             var log = await Ok(ct, "log", "-m", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
             foreach (var commit in log.Split('\u0001', StringSplitOptions.RemoveEmptyEntries))

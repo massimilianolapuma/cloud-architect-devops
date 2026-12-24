@@ -2,9 +2,11 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Recovery;
 
@@ -65,7 +67,7 @@ internal static class Read
             && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at.ToUniversalTime()
             : throw new RecoveryRefusedException($"{what}: not a date and hour with its offset, like 2026-12-24T10:00:00Z");
 
-    private static readonly Regex HasOffset = new(@"T.*(Z|[+-]\d\d:\d\d)$", RegexOptions.CultureInvariant);
+    private static readonly Regex HasOffset = new(@"T.*(Z|[+-]\d\d:\d\d)\z", RegexOptions.CultureInvariant);
 
     public static JsonElement[] Array(JsonElement e, string name, string what) =>
         Optional(e, name) is { ValueKind: JsonValueKind.Array } a ? a.EnumerateArray().ToArray() : throw new RecoveryRefusedException($"{what}: no list `{name}`");
@@ -92,6 +94,8 @@ internal static class Read
 /// <summary>A file of the tenants repository. The chart and the service know more fields than an old file has.</summary>
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
+    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move"];
+
     public static TenantFile Parse(string path, string text)
     {
         RecoveryRefusedException Refused(string why) => new($"{path}: {why}");
@@ -106,6 +110,10 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
             {
                 throw Refused("a line is not one that the service writes");
             }
+        }
+        if (fields.Keys.FirstOrDefault(k => !Fields.Contains(k)) is { } unknown)
+        {
+            throw Refused($"field {unknown} is not known to this version");
         }
         if (fields.GetValueOrDefault("id") != match.Groups[1].Value)
         {
@@ -134,43 +142,77 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
             fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move));
     }
 
-    [GeneratedRegex("^tenants/([^/]+)\\.yaml$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^tenants/([^/]+)\\.yaml\\z", RegexOptions.CultureInvariant)]
     private static partial Regex PathPattern();
 
-    [GeneratedRegex("^([a-z]+): (?:\"([^\"\\\\]*)\"|([0-9]+))$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^([a-z]+): (?:\"([^\"\\\\]*)\"|([0-9]+))\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LinePattern();
 }
 
-public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeAfter, bool Migrating);
+/// <summary>One tenant of the list. <paramref name="PurgeNotBefore"/>: the date of a purge that waits, if it is known.</summary>
+public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeNotBefore, bool Migrating);
 
 /// <summary>
-/// The last known list, made every hour outside the platform: <c>{ "madeAt", "tenants" }</c>, where
-/// <c>tenants</c> is the answer of <c>GET /tenants</c>. Deleted tenants stay on it.
+/// The last known list, made every hour outside the platform from <c>GET /known-list</c>:
+/// <c>{ "madeAt", "tenants" }</c>. Deleted tenants stay on it. Every entry says in <c>purge</c> whether a
+/// purge of it <c>waits</c>, with a date or without one, or <c>none</c> does: an entry that does not say it
+/// is refused, and one that contradicts itself counts as the more closed.
 /// </summary>
 public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant> Tenants, string Digest)
 {
+    private const string What = "last known list";
+    private const string Waits = "waits";
+    private const string None = "none";
+
+    /// <summary>The list as the service writes it.</summary>
+    public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now) => new()
+    {
+        ["madeAt"] = Text(now),
+        ["tenants"] = new JsonArray(rows.Select(r => (JsonNode?)new JsonObject
+        {
+            ["id"] = r.Tenant.Id,
+            ["displayName"] = r.Tenant.DisplayName,
+            ["env"] = r.Tenant.Env,
+            ["tier"] = r.Tenant.Tier,
+            ["class"] = r.Tenant.Class,
+            ["cluster"] = r.Tenant.Cluster,
+            ["ring"] = r.Tenant.Ring,
+            ["state"] = r.Tenant.State,
+            ["generation"] = r.Tenant.Generation,
+            ["purge"] = r.PurgeWaits ? Waits : None,
+            ["purgeNotBefore"] = (r.Tenant.PurgeAfter ?? r.Tenant.PurgeNotBefore) is { } date ? Text(date) : null,
+        }).ToArray()),
+    };
+
     public static KnownList Parse(string json)
     {
-        const string what = "last known list";
-        var root = Read.Root(json, what);
-        var tenants = Read.Array(root, "tenants", what).Select(t =>
+        var root = Read.Root(json, What);
+        var tenants = Read.Array(root, "tenants", What).Select(t =>
         {
-            var id = Read.TenantId(t, "id", what);
-            var here = $"{what}, {id}";
+            var id = Read.TenantId(t, "id", What);
+            var here = $"{What}, {id}";
             var state = Read.OptionalText(t, "state");
             var says = Read.Of(state) ?? throw new RecoveryRefusedException($"{here}: unknown state");
-            if (Read.Optional(t, "heldPurge") is not null && says < Closedness.Purge)
+            var notBefore = Read.Optional(t, "purgeNotBefore") is { } date ? Read.Moment(date.ValueKind == JsonValueKind.String ? date.GetString() : null, here) : (DateTimeOffset?)null;
+            var purge = Read.OptionalText(t, "purge");
+            if (purge != Waits && notBefore is null && purge != None)
+            {
+                throw new RecoveryRefusedException($"{here}: it does not say whether a purge waits ({Waits} or {None})");
+            }
+            if ((purge == Waits || notBefore is not null) && says < Closedness.Purge)
             {
                 says = Closedness.Purge;
             }
             return new KnownTenant(id, Read.Text(t, "displayName", here), new Voice(Copies.List, Read.Generation(t, here), says),
                 new TenantSettings(Read.Text(t, "env", here), Read.Text(t, "tier", here), Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
-                Read.Optional(t, "purgeAfter") is { } date ? Read.Moment(date.GetString(), here) : null, state == TenantStates.Migrating);
+                notBefore, state == TenantStates.Migrating);
         }).ToList();
         return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
-            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), what), tenants, Read.Digest(json))
-            : throw new RecoveryRefusedException($"{what}: a tenant is on it twice");
+            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json))
+            : throw new RecoveryRefusedException($"{What}: a tenant is on it twice");
     }
+
+    private static string Text(DateTimeOffset at) => at.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture).Replace("+00:00", "Z", StringComparison.Ordinal);
 }
 
 /// <summary>One order in the incident file. <paramref name="From"/> belongs to <c>settings</c> only.</summary>
@@ -261,12 +303,16 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
         {
             throw new RecoveryRefusedException($"{what}: not a list of kubectl");
         }
+        if (Read.Optional(root, "metadata") is { } page && (Read.OptionalText(page, "continue") ?? "") != "")
+        {
+            throw new RecoveryRefusedException($"{what}: only the first page of the list; the tenants of the others would look absent");
+        }
         var tenants = new Dictionary<string, ClusterTenant>(StringComparer.Ordinal);
         var lines = new List<string>();
         var ofList = Read.OptionalText(root, "kind") is { } k && k != "List" ? k[..^4] : null; // NamespaceList and the like
         foreach (var item in Read.Array(root, "items", what))
         {
-            var kind = Read.OptionalText(item, "kind") ?? ofList;
+            var kind = Read.OptionalText(item, "kind") ?? ofList ?? throw new RecoveryRefusedException($"{what}: an object without a kind");
             var metadata = Read.Optional(item, "metadata") ?? throw new RecoveryRefusedException($"{what}: an object without metadata");
             string? Label(string label) => Read.Optional(metadata, "labels") is { } l ? Read.OptionalText(l, $"tenant.cad/{label}") : null;
             var objectName = Read.OptionalText(metadata, "name") ?? "";
@@ -280,7 +326,8 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
             foreach (var id in new[] { labelled, named }.OfType<string>().Distinct(StringComparer.Ordinal).Where(TenantIds.IsValid))
             {
                 var seen = kind == "Namespace" && labelled == named && Speaks(Label("generation"), Label("lifecycle")) is { } voice
-                    ? new ClusterTenant(voice, Label("env"), Label("tier"), ending)
+                    // One that is being deleted is no longer an active tenant, whatever its label says.
+                    ? new ClusterTenant(ending && voice.Says == Closedness.Active ? voice with { Says = Closedness.Suspended } : voice, Label("env"), Label("tier"), ending)
                     : left;
                 if (!tenants.TryGetValue(id, out var before) || before.Voice.Generation is null)
                 {

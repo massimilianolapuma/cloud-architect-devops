@@ -52,6 +52,12 @@ public sealed record Tenant(
     public DateTimeOffset? PurgeNotBefore { get; init; }
 
     /// <summary>
+    /// Who asked to withdraw the purge, until a second person approves or refuses that. While it is set no
+    /// purge starts, also one that was confirmed before: it is in the row so that the start can depend on it.
+    /// </summary>
+    public string? PurgeWithdrawalBy { get; init; }
+
+    /// <summary>
     /// The row after a change of state: what belongs to a suspension stays only while the tenant is
     /// suspended or being deleted, and a new state is not held until the observer says so. The
     /// PostgreSQL registry writes the same in SQL.
@@ -236,12 +242,12 @@ public static class EventKinds
     /// <summary>The comparison after a disaster found a purge and holds it: a person confirms it, or two withdraw it.</summary>
     public const string PurgeHeld = "purge-held";
 
-    /// <summary>The comparison cleared the purge date of an approved offboarding; the same two answers are left.</summary>
-    public const string PurgeDateCleared = "purge-date-cleared";
-
     public const string PurgeConfirmed = "purge-confirmed";
 
     public const string PurgeWithdrawalRequested = "purge-withdrawal-requested";
+
+    /// <summary>A second person refused the withdrawal: the purge waits, or runs at its date, as before.</summary>
+    public const string PurgeWithdrawalRefused = "purge-withdrawal-refused";
 
     /// <summary>Two people withdrew the purge: an ordinary suspension is left.</summary>
     public const string PurgeWithdrawn = "purge-withdrawn";
@@ -266,7 +272,7 @@ public static partial class TenantIds
     // 3 to 30 characters, lowercase letter first, letter or digit last, no two
     // consecutive hyphens (ADR 0006, CP-D13). A valid id is also a valid DNS
     // label and, with "tenant-" in front, a valid namespace name.
-    [GeneratedRegex("^(?!.*--)[a-z][a-z0-9-]{1,28}[a-z0-9]$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^(?!.*--)[a-z][a-z0-9-]{1,28}[a-z0-9]\\z", RegexOptions.CultureInvariant)]
     private static partial Regex Pattern();
 
     public static bool IsValid(string? id) => id is not null && Pattern().IsMatch(id);
