@@ -25,6 +25,7 @@
 # Needs: the machine cad running, task controlplane:up FROM THIS BRANCH (it builds the image with the
 # recovery mode), an empty registry and an empty tenants repository; the .NET SDK, gpg, jq, node. It takes the
 # whole profile: run nothing else on it meanwhile. FAIL and SETUP FAILURE as in reference/control-plane/check.sh.
+case "$-" in *x*) echo "refused: a trace (bash -x) would print passwords and tokens" >&2; exit 2 ;; esac
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:-run}"
@@ -166,10 +167,14 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
   read_cluster
   pf_start control-plane svc/registry-rw 5432; local db="$PF_PORT"
   pf_start gitops svc/git 8080
+  rm -rf "${WORK}/recovery-reader" # its clone names the address of an earlier port-forward
   user="$(secret_field control-plane registry-app username)"; password="$(secret_field control-plane registry-app password)"
-  # Settings by environment, as in the Deployment: no secret on a command line.
+  # Settings by environment: no secret in an argument, and none in the address of the repository, which the
+  # command hands to its `git` as an argument and keeps in its clones. The header reaches every `git` that
+  # the command starts, the shim's included.
   PATH="${SHIM:+${SHIM}:}${PATH}" ConnectionStrings__Registry="Host=127.0.0.1;Port=${db};Username=${user};Password=${password};Database=registry;Timeout=10" \
-    GitOps__Remote="http://tenant-manager:${GIT_PASSWORD}@127.0.0.1:${PF_PORT}/git/tenants.git" GitOps__WorkDir="${WORK}/recovery" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic ${GIT_AUTH}" \
+    GitOps__Remote="http://127.0.0.1:${PF_PORT}/git/tenants.git" GitOps__WorkDir="${WORK}/recovery" \
     GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
     Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
     dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
@@ -208,7 +213,7 @@ shim() { # shim kill|late|off
 }
 late_push() { # late_push <id>: a commit of the old service, signed with its key, that opens the tenant again
   rm -rf "${WORK}/late" "${WORK}/late.done"
-  g clone --quiet "http://tenant-manager:${GIT_PASSWORD}@${GIT_URL#http://}" "${WORK}/late"
+  g clone --quiet "$GIT_URL" "${WORK}/late"
   sed -i '' 's/^lifecycle: .*/lifecycle: "active"/' "${WORK}/late/tenants/$1.yaml"
   g -C "${WORK}/late" -c "user.name=tenant-manager" -c "user.email=tenant-manager@cad.local" commit --quiet -a "-S${FPR}" -m "tenant($1): resume"
 }
@@ -268,7 +273,6 @@ clean_up() {
   note "the rows t2-* stay in the registry as deleted: task ref:control-plane needs task testbed:down and task controlplane:up first"
 }
 
-GIT_PASSWORD="$(secret_field gitops git-server-users users | sed -n 's/^tenant-manager://p')"
 tm_forward
 if [ "$MODE" = down ]; then clean_up; exit 0; fi
 
