@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 9d62b602c459a07c82a23743208331eb52648c2faed260c87804ccd9632c7b00
+source_sha256: 8628ad0337d0e781ede278e20fe31f6da385d8b69c0aadee2994d0eb7bd746c2
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -303,11 +303,12 @@ create table billing.set_aside (
   primary key (source, id, receiver));
 ```
 
-La costruzione del pezzo ha aggiunto tre cose:
+Dopo la costruzione del pezzo eseguibile e la sua revisione si sono aggiunte quattro cose:
 
 - `foreign_mark`: gli id dei messaggi con il contrassegno di un altro tenant. In `set_aside` un id di questo tipo conterebbe come "avuto", e il messaggio giusto con lo stesso id verrebbe saltato.
 - `accepted`: quale ricevente accetta quale tipo, e da quando. La lista ne ha bisogno.
 - Viste senza contenuto, così che i login della piattaforma vedano solo gli identificativi.
+- Un contenuto che si scrive una volta e poi si può solo svuotare, grazie a un trigger. La pulizia deve svuotare i contenuti vecchi; senza il trigger lo stesso diritto le permetteva di mettere al loro posto un altro testo e di farlo inviare dal relay come messaggio del servizio (rifiutato in B6).
 
 ### Il relay
 
@@ -650,7 +651,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). I servizi sono processi sul Mac, il motore e il broker sono container con TLS. Salvo diversa indicazione in una riga, i risultati sono in `reference/service-contracts/RESULTS.md`:
   - `task service-contracts:check`, 2026-12-24: **exit 0, 27 test superati, 11 saltati**, in 4-5 s. Gli 11 sono K4 con oasdiff, che non è installato su questo Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 125,9 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **46 casi su 46**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 127 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **46 casi su 46**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
 
     | Id | Che cosa è stato superato |
     |---|---|
