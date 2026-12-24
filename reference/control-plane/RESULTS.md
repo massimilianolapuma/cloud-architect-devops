@@ -2,6 +2,21 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-24: after the recovery mode was added
+
+Commit `65293e7`, on a profile made new: `check.sh` **exit 0** in 2252 s, 13:38 to 14:15 local time, `All 16 control-plane assertions passed.` The recovery itself has its own trial: `reference/platform-recovery/RESULTS.md`. The slow and failure cases (`task ref:control-plane-failures`) were not run again on this commit.
+
+| Measure (seconds, single observations) | Value |
+|---|---|
+| `202` to `ready`: acme, globex, initech, umbrella | 228, 197, 228, 197 |
+| A13, release commit to the digest in the API | 30 |
+| A6, writes refused during the tier change, 26 MB | 89.2 |
+| A7, approval to `deleted`, premium | 230 |
+| A7b, approval to `deleted`, standard | 199 |
+| Generation 2 `ready`: globex, umbrella | 62, 67 |
+| A8, both files restored | 237 |
+| A9, wait on the unsigned head | 456 |
+
 ## 2026-12-24: the layout of ADR 0012
 
 Built on 2026-12-23. Every result from "Environment" on is of the code before it.

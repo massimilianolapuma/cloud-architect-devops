@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Trial T2 of the platform recovery (design revision 5): the comparison after a disaster, on living tenants.
-# Prepared on 2026-12-24 and NOT RUN: every wait and every expectation below is read from code.
+# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7.
 #
 #   t2.sh        the trial, then its clean-up
 #   t2.sh down   the clean-up alone, after a run that stopped halfway
