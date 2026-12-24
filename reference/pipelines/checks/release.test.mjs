@@ -57,7 +57,11 @@ test('C7 on GitHub the results of the checks come from the forge and the date fr
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho success\n'); chmodSync(join(bin, 'gh'), 0o755);
   const onGitHub = (...args) => node(r, 'release.mjs', ['cut', '--release', '--commit', r.fix, ...args], { FORGE: 'github', PATH: `${bin}:${process.env.PATH}` });
   ok(onGitHub(), /v1\.7\.0/);
-  for (const more of [green(r, r.fix), ['--today', '2020-01-01']]) { const p = onGitHub(...more); assert.equal(p.rc, 1, p.out); assert.match(p.out, /not on a forge/); }
+  for (const more of [green(r, r.fix), ['--today', '2020-01-01'], ['--today='], ['--checks=']]) { const p = onGitHub(...more); assert.equal(p.rc, 1, p.out); assert.match(p.out, /not on a forge/); }
+});
+test('C7 a date that is given has to be a date', () => {
+  const r = started();
+  for (const day of ['', 'x', '2027-3-1', '2027-02-30']) refuses(r, ['cut', '--release', ...at(r, r.fix), `--today=${day}`], /not a date/);
 });
 test('C7 a breaking change raises the first number; a person may raise it, never lower it', () => {
   const r = started();

@@ -94,10 +94,12 @@ function patch(of, commit, late) {
 function cut(o) {
   if (Boolean(o.release) === Boolean(o['patch-of'])) refuse(USAGE);
   // On a forge both come from the forge and from the clock. Given by hand they are for a repository without one.
-  if (process.env.FORGE !== 'none' && (o.checks || o.today)) refuse('--checks and --today are for a repository that is not on a forge');
+  if (process.env.FORGE !== 'none' && (o.checks !== undefined || o.today !== undefined)) refuse('--checks and --today are for a repository that is not on a forge');
+  const today = o.today ?? new Date().toISOString().slice(0, 10);
+  if (new Date(`${today}T00:00:00Z`).toJSON()?.slice(0, 10) !== today) refuse(`"${today}" is not a date`);
   const commit = commitId(o.commit);
   checksAreGreen(o.checks, commit);
-  const late = lateFlags(commit, o.today ?? new Date().toISOString().slice(0, 10));
+  const late = lateFlags(commit, today);
   const { least, only } = o.release ? release(commit, late) : patch(releaseId(o['patch-of']), commit, late);
   console.log(`proposed: v${least.join('.')} on ${commit}`);
   console.log(`Has the fix list for this commit been signed? This workflow does not look: ${o['fix-list'] ?? 'no path was given'}`);

@@ -8,7 +8,7 @@ the tools image.
 
 | Command | Result | Time |
 |---|---|---|
-| `task pipelines:check`, 03:46 | exit 0; 115 tests pass | 31 s |
+| `task pipelines:check`, 03:46 | exit 0; 116 tests pass | 31 s |
 | `task ref:pipelines`, about 02:00 | exit 0; 39 PASS, 2 RECORDED | 188 s, clean-up included |
 | `task ref:pipelines-failures`, about 02:00 | exit 0; 13 PASS, 8 RECORDED | 367 s, clean-up included |
 
