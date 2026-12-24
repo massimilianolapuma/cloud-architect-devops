@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c0d9d2e3dc1829ccc0c78b47d5d77e81b53c2ccfd52db57f20c12ab1893fc4fe
+source_sha256: 56d5c3d7e6568c3ce94d337ff19d174972669c8434b423be1545f17cde07a6ee
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -792,7 +792,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | C7 | Il workflow di release su repository usa e getta; tag che fermano la build; una lista delle correzioni che non ferma nulla |
     | C8 | Un file modificato, mancante, rinominato, aggiunto o collegato in un bundle |
 
-  - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. **`ref:pipelines-failures` è stato eseguito prima, quella notte, senza queste modifiche**, e non è stato ripetuto.
+  - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. `ref:pipelines-failures` è stato eseguito una volta prima di queste modifiche e di nuovo con esse, alle 09:29, con lo stesso esito.
   - `task ref:pipelines`, 2026-12-24: **exit 0, 40 asserzioni superate**, 2 osservazioni registrate, in 189 s.
 
     | Id | Che cosa è passato |
@@ -807,7 +807,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | P10 | Il gate della scansione, con un'eccezione valida e una scaduta |
     | P11 | I tre job del wrapper GitHub, in ordine, con `act` |
 
-  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 asserzioni superate**, 8 osservazioni registrate, in 367 s. X1 registry giù; X2 Kyverno giù, e scalato a zero; X3 configurazione del webhook cancellata; X4 chiave rimossa.
+  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 asserzioni superate**, 8 osservazioni registrate, in 329 s. X1 registry giù; X2 Kyverno giù, e scalato a zero; X3 configurazione del webhook cancellata; X4 chiave rimossa.
   - 20 singole modifiche inserite di proposito nel codice e nei controlli (stesso file): 18 sono state intercettate. Una delle altre due ha mostrato un test mancante, che è stato aggiunto; l'altra non cambia nulla.
 - **Non provato:**
   - **Ogni forge**: approvazioni, environment, permessi, limiti di tempo, OIDC, service connection, trigger. `act` non li conosce; in P11 gli step di accesso sono stati tolti e sono state usate action per gli artifact più vecchie.

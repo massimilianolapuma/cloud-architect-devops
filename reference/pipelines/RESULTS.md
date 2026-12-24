@@ -10,12 +10,13 @@ the tools image.
 |---|---|---|
 | `task pipelines:check`, 03:46 | exit 0; 116 tests pass | 31 s |
 | `task ref:pipelines`, 04:05 | exit 0; 40 PASS, 2 RECORDED | 189 s, clean-up included |
-| `task ref:pipelines-failures`, earlier that night | exit 0; 13 PASS, 8 RECORDED | 367 s, clean-up included |
+| `task ref:pipelines-failures`, 09:29 | exit 0; 13 PASS, 8 RECORDED | 329 s, clean-up included |
 
 ## Changed after the first cluster runs
 
-The first run of `ref:pipelines` (39 PASS) and the run of the failures came before these changes. `ref:pipelines`
-was run again with all of them. **`ref:pipelines-failures` was not**: X1 to X4 below are those of the code before.
+The first runs of `ref:pipelines` (39 PASS) and of `ref:pipelines-failures` (13 PASS, 367 s) came before these
+changes. Both were run again with all of them, and X1 to X4 below are those of the second run. It saw what the first
+had seen; the times differ by a second at most.
 
 | Change | Shown by |
 |---|---|
@@ -62,10 +63,10 @@ was run again with all of them. **`ref:pipelines-failures` was not**: X1 to X4 b
 
 | Id | Observed |
 |---|---|
-| X1 | Registry down: an image verified just before is admitted, **provenance included**; one not verified before is refused. The verified one is refused 133 s after its verification, and admitted again 1 s after the registry is back |
+| X1 | Registry down: an image verified just before is admitted, **provenance included**; one not verified before is refused. The verified one is refused 133 s after its verification, and admitted again as soon as the registry is back |
 | X1 | With a policy that reads the repository in the provenance, the verified image is refused at once |
 | X2 | **Outage** (the replica is gone, the next one finds no node): new Pod refused, running Pod goes on, a Pod in `kube-system` starts. Good image admitted 32 s after Kyverno's return |
-| X2 | **Kyverno scaled to zero: it deletes its own webhook configurations and an unsigned image is ADMITTED.** Closed again 32 s after its return |
+| X2 | **Kyverno scaled to zero: it deletes its own webhook configurations and an unsigned image is ADMITTED.** Closed again 33 s after its return |
 | X3 | Webhook configuration deleted during the outage: an unsigned image starts. Kyverno writes the configuration back in 32 s; the Pod that got in stays |
 | X4 | Key removed: images verified before and after are both refused as soon as the new policy answers. Kyverno's memory did **not** delay it. Running Pods stay |
 
