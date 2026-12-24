@@ -226,12 +226,21 @@ tasks:
       - bash reference/identity/down.sh
 
   ref:gitops-promotion:
-    desc: Prove promotion by signed release files on minikube cad (a chart per tenant by digest, an unsigned commit and its repair, suspension, purge, a failed migration, a deny window, an event per deployment; G1-G11); needs ref:gitops-bootstrap; about 3 hours, most of it waiting for the retries of Argo CD
+    desc: Prove promotion by signed release files on minikube cad (a chart per tenant by digest, an unsigned commit and its repair, suspension, purge, a failed migration, a deny window, an event per deployment; G1-G11); needs ref:gitops-bootstrap
     cmds:
       - task: machine:status
       - bash reference/gitops-promotion/down.sh
       - bash reference/gitops-promotion/up.sh
       - bash reference/gitops-promotion/check.sh
+      - bash reference/gitops-promotion/down.sh
+
+  ref:gitops-promotion-failures:
+    desc: Record the slow cases of G5 on minikube cad (how long a commit waits behind a migration or its retries, with retry.refresh off and on, and with a PreSync hook); on request, not part of e2e; needs ref:gitops-bootstrap
+    cmds:
+      - task: machine:status
+      - bash reference/gitops-promotion/down.sh
+      - bash reference/gitops-promotion/up.sh
+      - bash reference/gitops-promotion/check.sh failures
       - bash reference/gitops-promotion/down.sh
 
   testbed:down:
