@@ -12,8 +12,13 @@ namespace TenantManager.Api.GitOps;
 /// writes no commit. A rejected push is retried once on the new head: since the
 /// file does not depend on the rest of the tree, rebuilding the commit there is
 /// the rebase, without conflicts to resolve.
+/// <para>
+/// It writes only while the registry and the repository are of one history (<see cref="RepositoryTimeline"/>),
+/// looked at on every head it builds on, and before it says that a file is already as wanted: that answer would
+/// put a head into the registry that the registry does not come from.
+/// </para>
 /// </summary>
-public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges) : IGitOpsWriter
+public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges, RepositoryTimeline? timeline = null) : IGitOpsWriter
 {
     private readonly GitRemote _remote = GitRemote.Of(options.Remote);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -59,7 +64,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
                 await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), ct);
                 await GitOk(ct, "add", "--", path);
                 var sha = await CommitAsync(verb is null ? Message(spec, old) : $"tenant({spec.Id}): {verb}", ct);
-                if (await PushAsync(spec.Id, guard, ct))
+                if (await PushAsync(spec.Id, sha, guard, ct))
                 {
                     return (sha, true);
                 }
@@ -106,7 +111,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
                 await GitOk(ct, "rm", "--quiet", "--", path);
                 var sha = await CommitAsync($"tenant({id}): offboard", ct);
-                if (await PushAsync(id, null, ct))
+                if (await PushAsync(id, sha, null, ct))
                 {
                     return sha;
                 }
@@ -239,13 +244,24 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             await GitOk(ct, "reset", "--quiet", "--hard", RemoteRef);
             await GitOk(ct, "clean", "--quiet", "-fdx");
             await VerifyHeadAsync(ct);
+            await CheckTimelineAsync(remoteHead.StdOut.Trim(), ct);
         }
         else
         {
+            await CheckTimelineAsync(null, ct);
             await GitOk(ct, "symbolic-ref", "HEAD", $"refs/heads/{options.Branch}");
             await Git(ct, "update-ref", "-d", $"refs/heads/{options.Branch}");
             await Git(ct, "rm", "-r", "--quiet", "--cached", "--ignore-unmatch", ".");
             await GitOk(ct, "clean", "--quiet", "-fdx");
+        }
+    }
+
+    private async Task CheckTimelineAsync(string? head, CancellationToken ct)
+    {
+        if (timeline is not null && await timeline.CheckAsync(head,
+                async c => CommitLine.Parse(await GitOk(c, "log", "--topo-order", CommitLine.Format, RemoteRef)), ct) is { } why)
+        {
+            throw new OtherTimelineException(why);
         }
     }
 
@@ -276,8 +292,12 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// One try. With a guard the push runs only while the row is the one that the file was made from, also at
     /// the try after a rejected one: a file that opens a tenant never lands after the commit that closed it.
     /// </summary>
-    private async Task<bool> PushAsync(string id, PushGuard? guard, CancellationToken ct)
+    private async Task<bool> PushAsync(string id, string sha, PushGuard? guard, CancellationToken ct)
     {
+        if (timeline is not null)
+        {
+            await timeline.RecordAsync(sha, ct); // before it leaves: a crash after the push must not make it a stranger
+        }
         if (BeforePushForTests is not null)
         {
             await BeforePushForTests();

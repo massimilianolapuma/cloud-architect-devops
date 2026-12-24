@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS registry_schema (
     digest     text        NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now()
 );
+-- And what the tables looked like then: an older dump over them does not touch this table.
+ALTER TABLE registry_schema ADD COLUMN IF NOT EXISTS shape text;
 
 -- One row per id for ever: a deleted tenant keeps its row in state 'deleted',
 -- and onboarding the same id again raises its generation. Uniqueness of id is
@@ -120,6 +122,15 @@ CREATE TABLE IF NOT EXISTS tenant_events (
 ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
+CREATE INDEX IF NOT EXISTS tenant_events_commit ON tenant_events (commit_sha) WHERE commit_sha IS NOT NULL;
+
+-- Every commit that an instance on this registry was about to push, written before the push. A commit of the
+-- service in the tenants repository that is neither here nor in an event was made after the backup that this
+-- registry comes from: then nothing is written (GitOps/RepositoryTimeline.cs).
+CREATE TABLE IF NOT EXISTS repository_commits (
+    sha         text        PRIMARY KEY,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE OR REPLACE FUNCTION tenant_events_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$

@@ -108,4 +108,10 @@ public interface IRecoveryStore
     /// nothing written, when it is not.
     /// </summary>
     Task<bool> WriteAsync(RegistryRow? asRead, RowChange change, CancellationToken ct);
+
+    /// <summary>The registry knows these commits from now on: a normal instance may go on from them.</summary>
+    Task RecordCommitsAsync(IReadOnlyList<string> shas, CancellationToken ct);
+
+    /// <summary>Null when an instance in normal mode, or another command, runs on this registry. Until it is disposed none starts to write.</summary>
+    Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct);
 }

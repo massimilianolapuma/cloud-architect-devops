@@ -196,6 +196,23 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
         Assert.Single(_outbox.Pending);
     }
 
+    /// <summary>A deleted tenant has no file. An entry that is left of it writes none, and does not stop the others.</summary>
+    [Fact]
+    public async Task AnEntryOfADeletedTenant_WritesNoFile_AndTheOthersGoOn()
+    {
+        Seed(TenantStates.Deleted);
+        _registry.Seed(new Tenant("globex", "Globex", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Suspended, 1, DateTimeOffset.UtcNow));
+        _outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Resume));
+        _outbox.Add(new OutboxItem(2, "globex", 1, OutboxKinds.Suspend));
+
+        Assert.Equal(2, await Processor().ProcessPendingAsync(CancellationToken.None));
+
+        Assert.Null(_repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Contains("suspended", _repo.FileAtHead("tenants/globex.yaml"));
+        Assert.Null(_outbox.Completed[0].Sha);
+        Assert.Throws<ArgumentException>(() => OutboxProcessor.SpecOf(_registry.GetAsync("acme", CancellationToken.None).Result!));
+    }
+
     [Fact]
     public async Task Worker_EntryForUnknownTenant_IsNotCompleted()
     {
@@ -212,7 +229,7 @@ internal sealed class FakeOutboxStore : IOutboxStore
 {
     private readonly List<OutboxItem> _pending = [];
 
-    public List<(OutboxItem Item, string Sha)> Completed { get; } = [];
+    public List<(OutboxItem Item, string? Sha)> Completed { get; } = [];
 
     public IReadOnlyList<OutboxItem> Pending => _pending.ToList();
 
@@ -223,7 +240,7 @@ internal sealed class FakeOutboxStore : IOutboxStore
     public Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<OutboxItem>>(_pending.OrderBy(i => i.Id).Take(max).ToList());
 
-    public Task CompleteAsync(OutboxItem item, string commitSha, CancellationToken ct)
+    public Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct)
     {
         if (FailNextCompletion)
         {

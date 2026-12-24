@@ -58,6 +58,9 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddSingleton<PostgresOutbox>();
     builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresOutbox>());
     builder.Services.AddSingleton<IPurgeVerificationLookup>(sp => sp.GetRequiredService<PostgresOutbox>());
+    builder.Services.AddSingleton<ICommitLog, PostgresCommitLog>();
+    builder.Services.AddSingleton<IWriterLease, PostgresWriterLease>();
+    builder.Services.AddSingleton<RepositoryTimeline>();
     builder.Services.AddSingleton<IGitOpsWriter, GitCliWriter>();
     builder.Services.AddSingleton<OutboxProcessor>();
     builder.Services.AddHostedService<OutboxWorker>();

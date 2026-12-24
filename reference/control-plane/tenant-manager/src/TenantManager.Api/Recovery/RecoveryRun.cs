@@ -28,6 +28,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
 
     public async Task<Comparison> CompareAsync(RecoveryInputs inputs, CancellationToken ct)
     {
+        await using var alone = await AloneAsync(ct);
         var now = clock.GetUtcNow();
         var madeAt = new DateTimeOffset(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
         return Comparison.Of(await ReadAsync(inputs, null, ct), madeAt);
@@ -39,8 +40,10 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         {
             throw new RecoveryRefusedException($"{listFile} does not exist");
         }
+        await using var alone = await AloneAsync(ct);
         var bytes = await File.ReadAllBytesAsync(listFile, ct);
-        var signedBy = await ListSignatures.VerifyAsync(bytes, signatures, options.Signers, gitOps.SigningKey, options.GnupgHome ?? gitOps.GnupgHome, ct);
+        var signed = await ListSignatures.VerifyAsync(bytes, signatures, options.Signers, gitOps.SigningKey, options.GnupgHome ?? gitOps.GnupgHome, ct);
+        var signedBy = signed.Select(g => g.Name).ToList();
         var text = Encoding.UTF8.GetString(bytes);
         var madeAt = Comparison.MadeAtOf(text) ?? throw new RecoveryRefusedException("this is not a list of the comparison");
 
@@ -69,6 +72,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             }
             var detail = change.Detail.DeepClone().AsObject();
             detail["signedBy"] = new JsonArray(signedBy.Select(n => (JsonNode?)n).ToArray());
+            detail["signedWith"] = new JsonArray(signed.Select(g => (JsonNode?)g.Fingerprint).ToArray());
             detail["list"] = digest;
             if (!await store.WriteAsync(entry.AsRead, change with { Detail = detail }, ct))
             {
@@ -87,15 +91,26 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException($"changed while the rows were written: {string.Join(", ", changed)}; no file was written: back to the comparison (step 11)");
         }
         await new RecoveryWriter(gitOps).WriteAsync(sources.Head.Sha, files,
-            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", () => StepAsync("push"), ct);
+            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", store.RecordCommitsAsync, () => StepAsync("push"), ct);
         await StepAsync("pushed");
 
         // Read back: the sources, compared again, leave nothing to write.
         var after = Comparison.Of(await ReadAsync(inputs, madeAt, ct), madeAt);
         var left = after.Entries.Where(e => e.Row is not null || e.File is not null || e.Undecided is not null).Select(e => e.Id).ToList();
-        return left.Count == 0 ? new Applied(rows, files.Count, signedBy)
-            : throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
+        if (left.Count > 0)
+        {
+            throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
+        }
+        // The registry agrees with this head now, also where no file had to be written: a normal instance may go on from it.
+        if (files.Count == 0)
+        {
+            await store.RecordCommitsAsync([sources.Head.Sha ?? RepositoryTimeline.EmptyAccepted], ct);
+        }
+        return new Applied(rows, files.Count, signedBy);
     }
+
+    private async Task<IAsyncDisposable> AloneAsync(CancellationToken ct) => await store.WithoutWritersAsync(ct)
+        ?? throw new RecoveryRefusedException("an instance of the service in normal mode, or another recovery command, runs on this registry and could write meanwhile: stop it, or start the service with Recovery:Enabled; nothing was written");
 
     private Task StepAsync(string step) => StepForTests?.Invoke(step) ?? Task.CompletedTask;
 
@@ -119,7 +134,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored);
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList());
     }
 
     private static async Task<string> TextAsync(string file, string what, CancellationToken ct) =>

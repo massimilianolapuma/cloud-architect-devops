@@ -62,15 +62,32 @@ internal sealed class RecoveryScenario : IDisposable
     /// <summary>The tenant's namespace on another cluster, which is alive.</summary>
     public void OnPoolB(string id, string lifecycle, int generation)
     {
-        var before = _namespaces.GetValueOrDefault(id);
+        var before = _namespaces.Where(n => n.Key == id || n.Key == "database of " + id).ToList();
         Cluster(id, lifecycle, generation);
-        _onPoolB[id] = _namespaces[id];
-        _namespaces.Remove(id);
-        if (before is not null)
+        foreach (var key in new[] { id, "database of " + id })
         {
-            _namespaces[id] = before;
+            _onPoolB[key] = _namespaces[key];
+            _namespaces.Remove(key);
+        }
+        foreach (var (key, was) in before)
+        {
+            _namespaces[key] = was;
         }
     }
+
+    /// <summary>The cluster has nothing of the tenant any more.</summary>
+    public void Vanish(string id)
+    {
+        _namespaces.Remove(id);
+        _namespaces.Remove("database of " + id);
+    }
+
+    /// <summary>Only something without a generation is left of it.</summary>
+    public void Leftover(string id) => _namespaces["left of " + id] = new JsonObject
+    {
+        ["kind"] = "DatabaseRole",
+        ["metadata"] = new JsonObject { ["name"] = $"tenant-{id}", ["namespace"] = "data", ["labels"] = new JsonObject { ["tenant.cad/id"] = id } },
+    };
 
     public RestoredTo Restored { get; set; } = new("2026-12-24T02:55:00Z", "2026-12-24T02:55:00Z");
 
@@ -135,7 +152,17 @@ internal sealed class RecoveryScenario : IDisposable
 
     public void Known(string id, string field, JsonNode value) => _known[id][field] = value;
 
-    public void Cluster(string id, string lifecycle, int generation) => _namespaces[id] = new JsonObject
+    /// <summary>The namespace, and the database that a tenant on a cluster has unless a test says otherwise.</summary>
+    public void Cluster(string id, string lifecycle, int generation)
+    {
+        if (!_namespaces.ContainsKey(id))
+        {
+            Database(id, "present");
+        }
+        _namespaces[id] = Namespace(id, lifecycle, generation);
+    }
+
+    private static JsonObject Namespace(string id, string lifecycle, int generation) => new()
     {
         ["kind"] = "Namespace",
         ["metadata"] = new JsonObject
@@ -190,7 +217,7 @@ internal sealed class RecoveryScenario : IDisposable
             System.IO.File.WriteAllText(path, content.ToJsonString());
             return path;
         }
-        JsonObject ListOf(Dictionary<string, JsonObject> objects) => new() { ["kind"] = "List", ["items"] = new JsonArray(objects.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()) };
+        JsonObject ListOf(Dictionary<string, JsonObject> objects) => new() { ["kind"] = "List", ["asked"] = new JsonArray(ClusterSnapshot.Asked.Select(k => (JsonNode?)k).ToArray()), ["items"] = new JsonArray(objects.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()) };
         var cluster = Write("cluster.json", ListOf(_namespaces));
         return new RecoveryInputs(
             Write("incident.json", new JsonObject { ["incident"] = Incident, ["orders"] = _orders.DeepClone() }),

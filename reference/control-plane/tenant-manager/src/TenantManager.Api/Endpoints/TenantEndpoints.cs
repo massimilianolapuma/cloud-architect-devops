@@ -109,8 +109,19 @@ public static partial class TenantEndpoints
 
         // What the last known list of the platform's archive is made of, every hour, by a Job outside the
         // platform (platform recovery): every tenant, the deleted ones too, and whether a purge of it waits.
-        app.MapGet("/known-list", async ([FromServices] IRecoveryStore store, TimeProvider clock, CancellationToken ct) =>
-            Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow())))
+        // It carries the hour of now, so it is made only from a registry that is known to be of now: from a
+        // restored one an archive would take it for the newest.
+        var recovering = RecoveryOptions.From(app.ServiceProvider.GetRequiredService<IConfiguration>()).Enabled;
+        app.MapGet("/known-list", async (IServiceProvider services, [FromServices] IRecoveryStore store, TimeProvider clock, CancellationToken ct) =>
+        {
+            var timeline = services.GetService<RepositoryTimeline>(); // null where no tenants repository is configured
+            var why = recovering ? "the platform is being recovered: this registry may be older than the last list"
+                : timeline is { Checked: false } ? "the registry was not compared with the tenants repository yet since the start"
+                : timeline?.Blocked;
+            return why is null
+                ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow()))
+                : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No list is made", detail: $"{why}. Keep the list that you have");
+        })
             .RequireAuthorization(AuthSetup.Read);
 
         tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>

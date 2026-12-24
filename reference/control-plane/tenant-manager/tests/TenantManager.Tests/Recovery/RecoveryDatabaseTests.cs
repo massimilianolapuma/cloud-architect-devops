@@ -188,6 +188,48 @@ public sealed class RecoveryDatabaseTests : IDisposable
         Assert.False((await Read()).DataDropped);
     }
 
+    /// <summary>
+    /// Instances in normal mode hold the lease together; the command gets it alone, or not at all. Both in one
+    /// test, and nobody else in these tests takes it: the lock belongs to the whole database.
+    /// </summary>
+    [Fact]
+    public async Task TheLeaseOfTheWriters_AndTheCommand_ExcludeEachOther()
+    {
+        await _factory.ClientAs("reader").GetAsync("/tenants"); // the schema
+        await using (var one = new PostgresWriterLease(_db))
+        await using (var two = new PostgresWriterLease(_db))
+        {
+            Assert.True(await one.HeldAsync(CancellationToken.None));
+            Assert.True(await two.HeldAsync(CancellationToken.None));
+            Assert.True(await one.HeldAsync(CancellationToken.None));
+            Assert.Null(await _store.WithoutWritersAsync(CancellationToken.None));
+        }
+        await using var late = new PostgresWriterLease(_db);
+        await using (var command = await _store.WithoutWritersAsync(CancellationToken.None))
+        {
+            Assert.NotNull(command);
+            Assert.False(await late.HeldAsync(CancellationToken.None));
+        }
+        Assert.True(await late.HeldAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TheCommitsThatARegistryKnows_AreThoseRecordedAndThoseInItsEvents()
+    {
+        await Onboard();
+        var log = new PostgresCommitLog(_db);
+        var (recorded, inAnEvent) = ($"{Guid.NewGuid():N}", $"{Guid.NewGuid():N}");
+        await _registry.RecordEventAsync(_id, 1, EventKinds.Committed, inAnEvent, null, CancellationToken.None);
+
+        await log.RecordAsync([recorded], CancellationToken.None);
+        await _store.RecordCommitsAsync([recorded], CancellationToken.None); // twice is once
+
+        Assert.True(await log.KnowsAsync(recorded, CancellationToken.None));
+        Assert.True(await log.KnowsAsync(inAnEvent, CancellationToken.None));
+        Assert.False(await log.KnowsAsync("another", CancellationToken.None));
+        Assert.True(await log.KnowsAnyAsync(CancellationToken.None));
+    }
+
     public static TheoryData<string> ChangesUnderTheObserver =>
         ["withdrawal asked for", "withdrawal asked for and approved", "withdrawal asked for and refused", "purge date", "suspension", "held", "the same values"];
 

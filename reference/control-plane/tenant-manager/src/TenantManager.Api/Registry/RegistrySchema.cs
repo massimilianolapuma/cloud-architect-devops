@@ -100,7 +100,7 @@ public static class RegistrySchema
         }
         await FillOldRowsAsync(connection, tx, migration, ct);
         await using (var applied = new NpgsqlCommand(
-            "INSERT INTO registry_schema (digest) VALUES (@digest) ON CONFLICT (single) DO UPDATE SET digest = EXCLUDED.digest, applied_at = now()", connection, tx))
+            $"INSERT INTO registry_schema (digest, shape) VALUES (@digest, ({Shape})) ON CONFLICT (single) DO UPDATE SET digest = EXCLUDED.digest, shape = EXCLUDED.shape, applied_at = now()", connection, tx))
         {
             applied.Parameters.AddWithValue("digest", digest);
             await applied.ExecuteNonQueryAsync(ct);
@@ -108,15 +108,40 @@ public static class RegistrySchema
         await tx.CommitAsync(ct);
     }
 
-    /// <summary>Whether this very schema was the last one applied. It reads one small table and none of the registry's.</summary>
+    /// <summary>
+    /// The columns, constraints, indexes and triggers of the registry's tables, from the catalogue: it takes no lock on them.
+    /// </summary>
+    private const string Shape = """
+        SELECT md5(string_agg(line, E'\n' ORDER BY line)) FROM (
+            SELECT a.attrelid::regclass || ' column ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull AS line
+              FROM pg_attribute a WHERE a.attrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+               AND a.attnum > 0 AND NOT a.attisdropped
+            UNION ALL
+            SELECT c.conrelid::regclass || ' constraint ' || c.conname FROM pg_constraint c
+             WHERE c.conrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+            UNION ALL
+            SELECT i.indrelid::regclass || ' index ' || i.indexrelid::regclass FROM pg_index i
+             WHERE i.indrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+            UNION ALL
+            SELECT t.tgrelid::regclass || ' trigger ' || t.tgname || ' ' || t.tgenabled FROM pg_trigger t
+             WHERE NOT t.tgisinternal AND t.tgrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
+        ) shape
+        """;
+
+    /// <summary>
+    /// Whether this very schema was the last one applied, and the tables are still as it left them: an older dump
+    /// over them brings its own, and leaves the small table that this reads. Neither question locks them.
+    /// </summary>
     private static async Task<bool> IsAppliedAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string digest, CancellationToken ct)
     {
         if (!await ExistsAsync(connection, tx, "registry_schema", ct))
         {
             return false;
         }
-        await using var read = new NpgsqlCommand("SELECT digest FROM registry_schema", connection, tx);
-        return await read.ExecuteScalarAsync(ct) is string applied && applied == digest;
+        // A table made before the shape was kept has no such column: to_jsonb gives null for it, and no error.
+        await using var read = new NpgsqlCommand($"SELECT to_jsonb(r)->>'digest' = @digest AND to_jsonb(r)->>'shape' = ({Shape}) FROM registry_schema r", connection, tx);
+        read.Parameters.AddWithValue("digest", digest);
+        return await read.ExecuteScalarAsync(ct) is true;
     }
 
     private static async Task<bool> ExistsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string table, CancellationToken ct)

@@ -165,6 +165,23 @@ public sealed class GitTestRepo : IDisposable
         Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
     }
 
+    /// <summary>The file goes on main, a side branch from before still has it, and the side branch is merged.</summary>
+    public void MergeAcrossARemoval(string id, string message, string signingKey)
+    {
+        var dir = Path.Combine(Root, "merge");
+        string[] As(params string[] args) => ["-c", "user.name=T", "-c", "user.email=t@cad.local", .. args];
+        Git(Root, "clone", "--quiet", Remote, dir);
+        Git(dir, "checkout", "--quiet", "-b", "side");
+        File.WriteAllText(Path.Combine(dir, "tenants", "side.txt"), "side\n");
+        Git(dir, "add", "tenants/side.txt");
+        Git(dir, As("commit", "--quiet", $"-S{signingKey}", "-m", "side"));
+        Git(dir, "checkout", "--quiet", "main");
+        Git(dir, "rm", "--quiet", $"tenants/{id}.yaml");
+        Git(dir, As("commit", "--quiet", $"-S{signingKey}", "-m", message));
+        Git(dir, As("merge", "--quiet", "--no-ff", $"-S{signingKey}", "-m", "merge side", "side"));
+        Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    }
+
     /// <summary>Commits on the remote's main branch, oldest first, as "sha subject".</summary>
     public string[] Log()
     {

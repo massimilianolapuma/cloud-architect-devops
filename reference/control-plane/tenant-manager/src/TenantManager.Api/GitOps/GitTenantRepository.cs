@@ -21,6 +21,9 @@ public interface ITenantRepository
     /// them before it compares.
     /// </summary>
     Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct);
+
+    /// <summary>The commits below a head, newest first.</summary>
+    Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct);
 }
 
 /// <summary>
@@ -91,9 +94,23 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
         }
     }
 
+    public async Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            return CommitLine.Parse(await Ok(ct, "log", "--topo-order", CommitLine.Format, head));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>
     /// Every removal of a tenant file in the history of a commit, newest first (platform recovery). Says
-    /// nothing about signatures: a head signed by the service approves what is below it.
+    /// nothing about signatures: a head signed by the service approves what is below it. A merge is listed only
+    /// for a file that every parent still had (<c>-c</c>): any other one went in a commit that is listed itself.
     /// </summary>
     public async Task<IReadOnlyList<RemovedFile>> RemovalsAsync(string head, CancellationToken ct)
     {
@@ -105,7 +122,7 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
                 throw new RecoveryRefusedException("the tenants repository comes without its whole history: nobody can tell which tenants were offboarded");
             }
             var removals = new List<RemovedFile>();
-            var log = await Ok(ct, "log", "-m", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
+            var log = await Ok(ct, "log", "-c", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
             foreach (var commit in log.Split('\u0001', StringSplitOptions.RemoveEmptyEntries))
             {
                 var lines = commit.Split('\n', StringSplitOptions.RemoveEmptyEntries);

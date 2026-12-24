@@ -56,6 +56,8 @@ public sealed class RecoveryModeTests
                 services.AddSingleton<ITenantRegistry>(Registry);
                 services.RemoveAll<IRecoveryStore>();
                 services.AddSingleton<IRecoveryStore>(Registry);
+                services.RemoveAll<ICommitLog>();
+                services.AddSingleton<ICommitLog>(Registry);
             });
         }
 
@@ -161,20 +163,42 @@ public sealed class RecoveryModeTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await service.ClientAs(null).PostAsync("/tenants/acme/suspension", null)).StatusCode);
     }
 
-    /// <summary>The Job that makes the last known list every hour asks the service for it, also outside a recovery.</summary>
-    [Theory]
-    [InlineData("true")]
-    [InlineData("false")]
-    public async Task TheKnownList_IsWrittenByTheService_AndTheComparisonReadsIt(string enabled)
+    /// <summary>The Job that makes the last known list every hour asks the service for it.</summary>
+    [Fact]
+    public async Task TheKnownList_IsWrittenByTheService_AndTheComparisonReadsIt()
     {
-        using var service = new Service(enabled);
+        using var service = new Service("false");
         service.Registry.Seed(Acme);
-
         Assert.Equal(HttpStatusCode.Unauthorized, (await service.ClientAs(null).GetAsync("/known-list")).StatusCode);
+        await service.Services.GetRequiredService<RepositoryTimeline>().CheckAsync(null, _ => throw new InvalidOperationException(), CancellationToken.None);
+
         var response = await service.ClientAs("reader").GetAsync("/known-list");
 
         var tenant = Assert.Single(KnownList.Parse(await response.Content.ReadAsStringAsync()).Tenants);
         Assert.Equal(("acme", new Voice("last known list", 1, Closedness.Active)), (tenant.Id, tenant.Voice));
+    }
+
+    /// <summary>
+    /// From an older registry the list would carry the hour of now, and an archive would take it for the newest:
+    /// none in the recovery mode, none before the registry was compared with the repository, none if it is older.
+    /// </summary>
+    [Theory]
+    [InlineData("true", false)]
+    [InlineData("false", false)]
+    [InlineData("false", true)]
+    public async Task ARegistryThatMayBeOlder_GivesNoKnownList(string recovery, bool foundOlder)
+    {
+        using var service = new Service(recovery);
+        service.Registry.Seed(Acme);
+        service.CreateClient();
+        if (foundOlder)
+        {
+            await service.Services.GetRequiredService<RepositoryTimeline>().CheckAsync("abc",
+                _ => Task.FromResult<IReadOnlyList<CommitLine>>([new CommitLine("abc", "tenant-manager", "2026-12-24T10:00:00Z", "tenant(acme): suspend")]), CancellationToken.None);
+        }
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await service.ClientAs("reader").GetAsync("/known-list")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await service.ClientAs("reader").GetAsync("/tenants/acme")).StatusCode);
     }
 
     [Theory]

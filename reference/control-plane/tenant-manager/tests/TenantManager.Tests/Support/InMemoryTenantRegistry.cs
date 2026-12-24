@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Tests.Support;
@@ -9,7 +10,7 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, ICommitLog, IWriterLease
 {
     private int _processedOutbox;
     private readonly object _gate = new();
@@ -235,6 +236,54 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
+    private readonly HashSet<string> _commits = new(StringComparer.Ordinal);
+
+    public IReadOnlyCollection<string> Commits => _commits;
+
+    public Task<bool> KnowsAsync(string sha, CancellationToken ct) => Task.FromResult(_commits.Contains(sha) || Events.Any(e => e.CommitSha == sha));
+
+    public Task<bool> KnowsAnyAsync(CancellationToken ct) => Task.FromResult(Events.Skip(_eventsAtEmpty).Any(e => e.CommitSha is not null));
+
+    private int _eventsAtEmpty;
+
+    public Task RecordAsync(IReadOnlyList<string> shas, CancellationToken ct)
+    {
+        _commits.UnionWith(shas);
+        if (shas.Contains(RepositoryTimeline.EmptyAccepted))
+        {
+            _eventsAtEmpty = Events.Count;
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task RecordCommitsAsync(IReadOnlyList<string> shas, CancellationToken ct) => RecordAsync(shas, ct);
+
+    /// <summary>An instance in normal mode runs on this registry.</summary>
+    public bool NormalInstanceRuns { get; set; }
+
+    public bool CommandRuns { get; private set; }
+
+    public Task<bool> HeldAsync(CancellationToken ct) => Task.FromResult(!CommandRuns);
+
+    public Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct)
+    {
+        if (NormalInstanceRuns)
+        {
+            return Task.FromResult<IAsyncDisposable?>(null);
+        }
+        CommandRuns = true;
+        return Task.FromResult<IAsyncDisposable?>(new Release(() => CommandRuns = false));
+    }
+
+    private sealed class Release(Action done) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            done();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     /// <summary>Test seeding: every outbox entry so far counts as committed.</summary>
     public void CompleteOutbox()
     {
@@ -267,6 +316,22 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         {
             Put(tenant);
         }
+    }
+
+    /// <summary>What a backup of now brings back: rows, events and the commits it knows; every outbox entry was done.</summary>
+    public InMemoryTenantRegistry Copy()
+    {
+        var copy = new InMemoryTenantRegistry();
+        lock (_gate)
+        {
+            foreach (var (id, row) in _tenants)
+            {
+                copy._tenants[id] = row;
+            }
+            copy._events.AddRange(_events);
+            copy._commits.UnionWith(_commits);
+        }
+        return copy;
     }
 
     /// <summary>Test seeding: the tenant and its events, as in a registry restored from before it existed.</summary>

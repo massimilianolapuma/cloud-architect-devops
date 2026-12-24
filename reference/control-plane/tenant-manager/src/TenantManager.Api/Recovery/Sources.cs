@@ -367,17 +367,29 @@ public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier
     /// <summary>What the <c>Database</c> object says of a standard tenant's data: <see cref="TenantData.Gone"/>, <see cref="DataThere"/>, or null for nothing.</summary>
     public string? Database { get; init; }
 
+    /// <summary>There is a <c>Database</c> object, whatever it says.</summary>
+    public bool DatabaseDeclared { get; init; }
+
+    /// <summary>Without it only leftovers are there: the tenant is not.</summary>
+    public bool HasNamespace { get; init; }
+
     /// <summary>A premium tenant's own database cluster exists and is not being deleted.</summary>
     public bool OwnCluster { get; init; }
 }
 
 /// <summary>
-/// A living cluster, as <c>kubectl get</c> printed it: the namespaces of the tenants, and anything else
-/// that is left of one. A person takes it with the cluster's certificate, because the new hub holds no
+/// A living cluster, as <c>reference/platform-recovery/read-cluster.sh</c> printed it: the namespaces of the
+/// tenants, and anything else that is left of one. A person takes it with the cluster's certificate, because the new hub holds no
 /// credential of any tenant's cluster before the list is signed (runbook, step 4).
 /// </summary>
 public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, ClusterTenant> Tenants, string Digest)
 {
+    /// <summary>What has to be asked of the cluster, for absence to mean absence.</summary>
+    public static readonly string[] Asked = ["namespaces", "databases.postgresql.cnpg.io", "databaseroles.postgresql.cnpg.io", "clusters.postgresql.cnpg.io", "persistentvolumes"];
+
+    /// <summary>How many objects of each kind the file has, for the list: a zero is for a person to notice.</summary>
+    public string Counts { get; init; } = "";
+
     public static ClusterSnapshot Parse(string name, string json)
     {
         var what = $"cluster {name}";
@@ -390,14 +402,22 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
         {
             throw new RecoveryRefusedException($"{what}: only the first page of the list; the tenants of the others would look absent");
         }
+        var asked = Read.Optional(root, "asked") is { ValueKind: JsonValueKind.Array } kinds ? kinds.EnumerateArray().Select(k => k.ToString()).ToHashSet(StringComparer.Ordinal) : [];
+        if (Asked.Where(k => !asked.Contains(k)).ToList() is { Count: > 0 } missing)
+        {
+            throw new RecoveryRefusedException($"{what}: the file does not say that the cluster was asked for {string.Join(", ", missing)}, so what it does not have may only be missing in the file: make it with reference/platform-recovery/read-cluster.sh");
+        }
+        var perKind = new Dictionary<string, int>(StringComparer.Ordinal);
         var tenants = new Dictionary<string, ClusterTenant>(StringComparer.Ordinal);
         var lines = new List<string>();
         var databases = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
         var ownClusters = new HashSet<string>(StringComparer.Ordinal);
+        var withNamespace = new HashSet<string>(StringComparer.Ordinal);
         var ofList = Read.OptionalText(root, "kind") is { } k && k != "List" ? k[..^4] : null; // NamespaceList and the like
         foreach (var item in Read.Array(root, "items", what))
         {
             var kind = Read.OptionalText(item, "kind") ?? ofList ?? throw new RecoveryRefusedException($"{what}: an object without a kind");
+            perKind[kind] = perKind.GetValueOrDefault(kind) + 1;
             var metadata = Read.Optional(item, "metadata") ?? throw new RecoveryRefusedException($"{what}: an object without metadata");
             string? Label(string label) => Read.Optional(metadata, "labels") is { } l ? Read.OptionalText(l, $"tenant.cad/{label}") : null;
             var objectName = Read.OptionalText(metadata, "name") ?? "";
@@ -417,6 +437,10 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
                 if (!tenants.TryGetValue(id, out var before) || before.Voice.Generation is null)
                 {
                     tenants[id] = seen;
+                }
+                if (kind == "Namespace")
+                {
+                    withNamespace.Add(id);
                 }
                 string? data = null;
                 if (kind == "Database")
@@ -438,11 +462,17 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
             {
                 // Two objects for one tenant are not expected: the worse answer counts.
                 Database = all.Contains(TenantData.Gone) ? TenantData.Gone : all.Count > 0 && all.All(d => d == ClusterTenant.DataThere) ? ClusterTenant.DataThere : null,
+                DatabaseDeclared = all.Count > 0,
                 OwnCluster = ownClusters.Contains(id),
+                HasNamespace = withNamespace.Contains(id),
             };
         }
         lines.Sort(StringComparer.Ordinal);
-        return new ClusterSnapshot(name, tenants, Read.Digest(string.Join('\n', lines)));
+        return new ClusterSnapshot(name, tenants, Read.Digest(string.Join('\n', lines)))
+        {
+            Counts = string.Join(", ", Asked.Select(k => (Plural: k.Split('.')[0], Kind: k))
+                .Select(k => $"{perKind.Where(p => string.Equals(p.Key + "s", k.Plural, StringComparison.OrdinalIgnoreCase)).Sum(p => p.Value)} {k.Plural}")),
+        };
     }
 
     /// <summary>What was applied, as CloudNativePG reports it. "There" needs a report on this very declaration: an older one speaks of another.</summary>

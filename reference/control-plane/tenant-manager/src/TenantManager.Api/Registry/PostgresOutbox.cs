@@ -24,7 +24,7 @@ public sealed class PostgresOutbox(NpgsqlDataSource dataSource) : IOutboxStore, 
         return items;
     }
 
-    public async Task CompleteAsync(OutboxItem item, string commitSha, CancellationToken ct)
+    public async Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
@@ -51,9 +51,9 @@ public sealed class PostgresOutbox(NpgsqlDataSource dataSource) : IOutboxStore, 
         {
             evt.Parameters.AddWithValue("tenant", item.TenantId);
             evt.Parameters.AddWithValue("generation", item.Generation);
-            evt.Parameters.AddWithValue("kind", EventKinds.Committed);
+            evt.Parameters.AddWithValue("kind", commitSha is null ? EventKinds.OutboxClosed : EventKinds.Committed);
             evt.Parameters.AddWithValue("request", $"outbox-{item.Id}");
-            evt.Parameters.AddWithValue("sha", commitSha);
+            evt.Parameters.Add(PostgresTenantRegistry.Text("sha", commitSha));
             await evt.ExecuteNonQueryAsync(ct);
         }
         await tx.CommitAsync(ct);

@@ -13,7 +13,31 @@ public sealed class SourcesTests
         $$$"""{"kind":"Namespace","metadata":{"name":"{{{name ?? "tenant-" + id}}}","uid":"u-{{{id}}}"{{{extra}}},"labels":{"tenant.cad/id":"{{{id}}}","tenant.cad/lifecycle":"{{{lifecycle}}}","tenant.cad/generation":"{{{generation}}}","tenant.cad/env":"prod","tenant.cad/tier":"standard"} } }""";
 
     private static ClusterSnapshot Cluster(params string[] items) =>
-        ClusterSnapshot.Parse("in-cluster", $$"""{"kind":"List","items":[{{string.Join(",", items)}}]}""");
+        ClusterSnapshot.Parse("in-cluster", $$"""{"kind":"List","asked":[{{AskedJson}}],"items":[{{string.Join(",", items)}}]}""");
+
+    private static string AskedJson => string.Join(",", ClusterSnapshot.Asked.Select(k => $"\"{k}\""));
+
+    /// <summary>A kind that nobody asked for reads as absence: a tenant would look purged, or its data gone.</summary>
+    [Fact]
+    public void AFileThatDoesNotSayWhatWasAskedFor_IsRefused()
+    {
+        Assert.Contains("read-cluster.sh", Assert.Throws<RecoveryRefusedException>(() => ClusterSnapshot.Parse("c", """{"kind":"List","items":[]}""")).Message);
+        foreach (var missing in ClusterSnapshot.Asked)
+        {
+            var asked = string.Join(",", ClusterSnapshot.Asked.Where(k => k != missing).Select(k => $"\"{k}\""));
+            var refused = Assert.Throws<RecoveryRefusedException>(() => ClusterSnapshot.Parse("c", $$"""{"kind":"List","asked":[{{asked}}],"items":[]}"""));
+            Assert.Contains(missing, refused.Message);
+        }
+    }
+
+    [Fact]
+    public void TheListCountsWhatTheFileHas_ByKind()
+    {
+        var counts = Cluster(Namespace("acme"), Namespace("globex"), Database("present", "null")).Counts;
+        Assert.Contains("2 namespaces", counts);
+        Assert.Contains("1 databases", counts);
+        Assert.Contains("0 persistentvolumes", counts);
+    }
 
     [Fact]
     public void TheCluster_SpeaksThroughTheLabelsOfTheNamespace()
@@ -272,6 +296,25 @@ public sealed class RemovalsTests(SigningKeyFixture keys) : IClassFixture<Signin
         Assert.All(removals, r => Assert.Equal("acme", r.TenantId));
     }
 
+    /// <summary>
+    /// A merge shows a deletion against each parent that still had the file. It was made by another commit, which
+    /// is listed itself; and the first parent need not have the file at all.
+    /// </summary>
+    [Fact]
+    public async Task AHistoryWithAMerge_IsRead_AndEachRemovalIsCountedOnce()
+    {
+        _repo.PushFromOtherClone("tenants/acme.yaml", File(1), keys.Fingerprint);
+        _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", keys.Fingerprint);
+        _repo.MergeAcrossARemoval("acme", "tenant(acme): offboard", keys.Fingerprint);
+        var reader = new GitTenantRepository(_repo.Options());
+        var head = await reader.ReadHeadAsync(CancellationToken.None);
+
+        var removal = Assert.Single(await reader.RemovalsAsync(head.Sha!, CancellationToken.None));
+
+        Assert.Equal(("acme", true), (removal.TenantId, removal.Offboard));
+        Assert.Equal(1, TenantFile.Parse("tenants/acme.yaml", removal.File).Voice.Generation);
+    }
+
     /// <summary>A copy without its whole history cannot say who was offboarded.</summary>
     [Fact]
     public async Task ARepositoryWithoutItsWholeHistory_IsRefused()
@@ -302,7 +345,7 @@ public sealed class ListSignaturesTests(SigningKeyFixture keys) : IClassFixture<
         return path;
     }
 
-    private Task<IReadOnlyList<string>> Verify(string list, IReadOnlyList<RecoverySigner> signers, params string[] signatures) =>
+    private Task<IReadOnlyList<ListSignatures.Signature>> Verify(string list, IReadOnlyList<RecoverySigner> signers, params string[] signatures) =>
         ListSignatures.VerifyAsync(System.IO.File.ReadAllBytes(list), signatures, signers, keys.Fingerprint, keys.GnupgHome, CancellationToken.None);
 
     [Fact]
@@ -314,7 +357,7 @@ public sealed class ListSignaturesTests(SigningKeyFixture keys) : IClassFixture<
         var list = List();
         string By(string key) => keys.Sign(list, key);
 
-        Assert.Equal(["Rita", "Sara"], await Verify(list, signers, By(rita), By(sara)));
+        Assert.Equal([new("Rita", rita), new("Sara", sara)], await Verify(list, signers, By(rita), By(sara)));
 
         await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers));
         await Assert.ThrowsAsync<RecoveryRefusedException>(() => Verify(list, signers, By(rita)));

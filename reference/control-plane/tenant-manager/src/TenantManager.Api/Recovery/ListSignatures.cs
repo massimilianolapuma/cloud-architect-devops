@@ -11,11 +11,14 @@ public static class ListSignatures
 {
     public const int Needed = 2;
 
-    /// <summary>The names of those who signed. Refuses when any signature is not good, or fewer than two people signed.</summary>
-    public static async Task<IReadOnlyList<string>> VerifyAsync(byte[] list, IReadOnlyList<string> signatureFiles, IReadOnlyList<RecoverySigner> signers,
+    /// <summary>One good signature: the person, and the key that made it.</summary>
+    public sealed record Signature(string Name, string Fingerprint);
+
+    /// <summary>Those who signed, each with the key. Refuses when any signature is not good, or fewer than two people signed.</summary>
+    public static async Task<IReadOnlyList<Signature>> VerifyAsync(byte[] list, IReadOnlyList<string> signatureFiles, IReadOnlyList<RecoverySigner> signers,
         string serviceKey, string? gnupgHome, CancellationToken ct)
     {
-        var names = new SortedSet<string>(StringComparer.Ordinal);
+        var by = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var file in signatureFiles)
         {
             var fingerprint = File.Exists(file) ? await SignedByAsync(list, file, gnupgHome, ct) : null;
@@ -28,10 +31,10 @@ public static class ListSignatures
             {
                 throw new RecoveryRefusedException($"{Path.GetFileName(file)}: key {fingerprint} is not of a person who may sign");
             }
-            names.Add(signer.Name.Trim());
+            by[signer.Name.Trim()] = fingerprint.ToUpperInvariant();
         }
-        return names.Count >= Needed ? names.ToList()
-            : throw new RecoveryRefusedException($"signed by {(names.Count == 0 ? "nobody" : string.Join(", ", names))}: two different people sign a list");
+        return by.Count >= Needed ? by.Select(b => new Signature(b.Key, b.Value)).ToList()
+            : throw new RecoveryRefusedException($"signed by {(by.Count == 0 ? "nobody" : string.Join(", ", by.Keys))}: two different people sign a list");
     }
 
     /// <summary>The fingerprint of the primary key of the one good signature in the file; null if there is anything else in it.</summary>

@@ -84,6 +84,22 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
         return true;
     }
 
+    public Task RecordCommitsAsync(IReadOnlyList<string> shas, CancellationToken ct) => new PostgresCommitLog(dataSource).RecordAsync(shas, ct);
+
+    public async Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct)
+    {
+        // A command that was killed a moment ago holds it until the server sees its connection end.
+        for (var attempt = 0; ; attempt++)
+        {
+            var alone = await WritersLock.TryTakeAsync(dataSource, shared: false, ct);
+            if (alone is not null || attempt == 5)
+            {
+                return alone;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+        }
+    }
+
     /// <summary>The rows, or one of them, each with its entries that wait and its events.</summary>
     private static async Task<IReadOnlyList<RegistryRow>> ReadAsync(NpgsqlConnection connection, NpgsqlTransaction tx, string? id, CancellationToken ct)
     {

@@ -11,8 +11,8 @@ public interface IOutboxStore
     /// <summary>Entries not yet completed, oldest first.</summary>
     Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct);
 
-    /// <summary>Marks the entry processed and appends the commit SHA to the tenant's events, in one transaction.</summary>
-    Task CompleteAsync(OutboxItem item, string commitSha, CancellationToken ct);
+    /// <summary>Marks the entry processed and appends the commit SHA to the tenant's events, in one transaction; null: no file was to be written.</summary>
+    Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct);
 }
 
 /// <summary>
@@ -40,12 +40,16 @@ public sealed class OutboxProcessor(
         return done;
     }
 
-    private async Task<string> WriteAsync(OutboxItem item, CancellationToken ct)
+    private async Task<string?> WriteAsync(OutboxItem item, CancellationToken ct)
     {
         for (var reading = 1; ; reading++)
         {
             var tenant = await registry.GetAsync(item.TenantId, ct)
                 ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
+            if (tenant.State == TenantStates.Deleted)
+            {
+                return null; // its file is gone, and an entry that is left of it brings none back
+            }
             try
             {
                 return await writer.WriteTenantAsync(SpecOf(tenant), ct, (push, c) => registry.WhileUnchangedAsync(tenant, push, c));
@@ -57,14 +61,15 @@ public sealed class OutboxProcessor(
         }
     }
 
-    /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006).</summary>
+    /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006). A deleted tenant has none.</summary>
     public static TenantSpec SpecOf(Tenant tenant)
     {
         var lifecycle = tenant.State switch
         {
             TenantStates.Suspended => Lifecycle.Suspended,
             TenantStates.Deleting => Lifecycle.Purge,
-            _ => Lifecycle.Active,
+            TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating or TenantStates.Failed => Lifecycle.Active,
+            _ => throw new ArgumentException($"a tenant in state {tenant.State} has no file", nameof(tenant)),
         };
         // During a tier change the row already holds the target tier, and the phase says
         // which commit of the move the file is (design D10). Only standard to premium is built.
@@ -79,7 +84,7 @@ public sealed class OutboxProcessor(
 }
 
 /// <summary>Runs the processor every few seconds; a failure is logged and the entry retried on the next round.</summary>
-public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker> logger, IConfiguration config) : BackgroundService
+public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker> logger, IConfiguration config, IWriterLease lease) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -89,6 +94,11 @@ public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker
         {
             try
             {
+                if (!await lease.HeldAsync(stoppingToken))
+                {
+                    logger.LogWarning("outbox: a recovery command holds the registry: nothing is done this round");
+                    continue;
+                }
                 var n = await processor.ProcessPendingAsync(stoppingToken);
                 if (n > 0)
                 {

@@ -63,7 +63,7 @@ public sealed class OutboxDatabaseTests : IClassFixture<SigningKeyFixture>, IDis
         public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct) =>
             (await inner.PendingAsync(10_000, ct)).Where(i => i.TenantId == tenantId).Take(max).ToList();
 
-        public Task CompleteAsync(OutboxItem item, string commitSha, CancellationToken ct) =>
+        public Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct) =>
             inner.CompleteAsync(item, commitSha, ct);
     }
 }

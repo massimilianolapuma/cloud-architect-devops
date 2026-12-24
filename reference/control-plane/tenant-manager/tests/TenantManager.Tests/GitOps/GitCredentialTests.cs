@@ -59,7 +59,7 @@ public sealed class GitCredentialTests(SigningKeyFixture keys) : IClassFixture<S
         {
             "writer" => new GitCliWriter(o, new FakePurgeLookup()).WriteTenantAsync(new TenantSpec("acme", "prod", 1, "standard", "customer", "cad", "standard", Lifecycle.Active), CancellationToken.None),
             "reader" => new GitTenantRepository(o).ReadHeadAsync(CancellationToken.None),
-            _ => new RecoveryWriter(o).WriteAsync(null, [new FileChange("acme", null, "x")], "t", () => Task.CompletedTask, CancellationToken.None),
+            _ => new RecoveryWriter(o).WriteAsync(null, [new FileChange("acme", null, "x")], "t", (_, _) => Task.CompletedTask, () => Task.CompletedTask, CancellationToken.None),
         });
 
         Assert.Equal($"Basic {Basic}", seen);

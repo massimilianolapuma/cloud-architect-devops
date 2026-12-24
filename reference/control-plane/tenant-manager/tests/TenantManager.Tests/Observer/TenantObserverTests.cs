@@ -24,9 +24,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer() => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+    private TenantObserver Observer(RepositoryTimeline? timeline = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
-        new Clock(() => _now), NullLogger<TenantObserver>.Instance);
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance, timeline);
 
     private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
     {
@@ -403,7 +403,7 @@ public sealed class TenantObserverTests
         return t;
     }
 
-    private Task Round() => Observer().ObserveOnceAsync(CancellationToken.None);
+    private Task Round(RepositoryTimeline? timeline = null) => Observer(timeline).ObserveOnceAsync(CancellationToken.None);
 
     [Fact]
     public async Task Suspended_SyncedAtItsOwnFile_IsApplied()
@@ -706,6 +706,50 @@ public sealed class TenantObserverTests
     }
 
     /// <summary>
+    /// A row as old as its backup may still have a purge that is due and was withdrawn since. While the registry is
+    /// older than the repository, or was not compared with it yet, nothing is started and no row is changed.
+    /// </summary>
+    [Fact]
+    public async Task OnARegistryThatMayBeOlder_NoPurgeIsStarted()
+    {
+        SeedSuspended(updatedAt: DateTimeOffset.UtcNow.AddHours(-1), purgeAfter: DateTimeOffset.UtcNow.AddMinutes(-1), appliedAt: DateTimeOffset.UtcNow.AddMinutes(-30));
+        var row = Row();
+        var timeline = new RepositoryTimeline(_registry, new GitOpsOptions());
+
+        await Round(timeline); // not compared yet
+        Assert.Equal(row, Row());
+
+        await timeline.CheckAsync("abc", _ => Task.FromResult<IReadOnlyList<CommitLine>>(
+            [new CommitLine("abc", new GitOpsOptions().AuthorName, "2026-12-24T10:00:00Z", "tenant(acme): resume")]), CancellationToken.None);
+        await Round(timeline); // and found older
+        Assert.Equal(row, Row());
+
+        await _registry.RecordAsync(["abc"], CancellationToken.None);
+        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
+        await Round(timeline);
+        Assert.Equal(TenantStates.Deleting, Row().State);
+    }
+
+    /// <summary>A purge that is held, confirmed or withdrawn starts another wait: that it is late is said again.</summary>
+    [Theory]
+    [InlineData(EventKinds.PurgeHeld)]
+    [InlineData(EventKinds.PurgeConfirmed)]
+    [InlineData(EventKinds.PurgeWithdrawn)]
+    public async Task ASuspensionThatIsLateAgain_IsReportedAgain(string since)
+    {
+        SeedSuspended(updatedAt: DateTimeOffset.UtcNow.AddHours(-1));
+        _registry.AddEvent("acme", 1, EventKinds.Suspended, "olga");
+        _registry.AddEvent("acme", 1, EventKinds.SuspensionLate, "tenant-manager");
+        _registry.AddEvent("acme", 1, since, "tenant-manager");
+        _cluster.App = App(sync: "OutOfSync");
+
+        await Round();
+        await Round();
+
+        Assert.Equal(2, _registry.Events.Count(e => e.Kind == EventKinds.SuspensionLate));
+    }
+
+    /// <summary>
     /// The events of a purge that a disaster interrupted come back with the registry. They say nothing of
     /// the purge that was held, confirmed and started again: the file is removed only after a new verification.
     /// </summary>
@@ -955,6 +999,8 @@ internal sealed class FakeFiles : ITenantRepository
     public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => throw new NotSupportedException();
 
     public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.GetValueOrDefault(commit));
+
+    public Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct) => throw new NotSupportedException();
 }
 
 internal sealed class RecordingSyncer : IApplicationSyncer

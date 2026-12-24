@@ -34,7 +34,7 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         var data = new TheoryData<string?, string?, int, string, string>();
         (string?, string[])[] rows =
         [
-            ("ready", ["Open", "Suspended", "Held", "Deleted", "Open"]),
+            ("ready", ["Open", "Suspended", "Held", "Deleted", "Open"]), // without a file it is written, and has to be seen applied again
             ("suspended", ["Suspended", "Suspended", "Held", "Deleted", "Suspended"]),
             ("deleting", ["Held", "Held", "Held", "Deleted", "Held"]),
             ("deleted", ["Deleted", "Deleted", "Deleted", "Deleted", "Deleted"]),
@@ -47,7 +47,7 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
             {
                 var written = verdicts[i] switch
                 {
-                    "Open" => (row is null ? "provisioning/1" : "ready/1") + " | active/1",
+                    "Open" => (row is not null && columns[i].File is not null ? "ready/1" : "provisioning/1") + " | active/1",
                     "Suspended" => "suspended/1 | suspended/1",
                     "Held" => "suspended/1 held/1 | suspended/1",
                     _ => "deleted/1 | none",
@@ -475,6 +475,153 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     }
 
     /// <summary>
+    /// All copies say active, and the tenant was purged after the last of them was made: only what its living
+    /// cluster has, or has not, can tell. It is closed, marked and on the list, and neither one operator nor a
+    /// name opens it: the first sync would make an empty database for them.
+    /// </summary>
+    [Theory]
+    [InlineData("nothing of it", TenantData.Unknown, false)]
+    [InlineData("nothing of it", TenantData.Unknown, true)]
+    [InlineData("only leftovers", TenantData.Unknown, false)]
+    [InlineData("leftovers, and its database is dropped", TenantData.Gone, false)]
+    [InlineData("leftovers, and its database is not reported", TenantData.Unknown, false)]
+    [InlineData("its database is dropped", TenantData.Gone, false)]
+    [InlineData("its database is dropped", TenantData.Gone, true)]
+    [InlineData("its database object is missing", TenantData.Unknown, true)]
+    public async Task ATenantThatItsLivingClusterNoLongerHas_IsMarked_AndNotOpened(string cluster, string data, bool openedByName)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        switch (cluster)
+        {
+            case "nothing of it": _s.Vanish("acme"); break;
+            case "only leftovers": _s.Vanish("acme"); _s.Leftover("acme"); break;
+            case "leftovers, and its database is dropped": _s.Vanish("acme"); _s.Leftover("acme"); _s.Database("acme", "absent"); break;
+            case "leftovers, and its database is not reported": _s.Vanish("acme"); _s.Database("acme", "present", applied: false); break;
+            case "its database is dropped": _s.Database("acme", "absent"); break;
+            default: _s.Database("acme", null); break;
+        }
+        if (openedByName)
+        {
+            _s.Order("acme", 1, "open");
+        }
+
+        var list = await Recover();
+
+        Assert.Equal((VerdictKind.Suspended, data), (Of(list).Verdict.Kind, _s.RowOf("acme")!.DataGone));
+        Assert.Contains(data == TenantData.Gone ? "gone, only the restore" : "not known", DataLine(list));
+        Assert.Contains("1 without their data", list.Text);
+        Assert.Contains("restore", (await Resume()).Reason);
+        Assert.Equal((VerdictKind.Open, null), (Of(list, "initech").Verdict.Kind, _s.RowOf("initech")!.DataGone));
+
+        // The first sync has made its objects again, and an empty database: the mark stays, in a second run too.
+        _s.Vanish("acme");
+        _s.Cluster("acme", "suspended", 1);
+        await Recover();
+        Assert.Equal(data, _s.RowOf("acme")!.DataGone);
+        Assert.Equal(ResultKind.Conflict, (await Resume()).Kind);
+    }
+
+    /// <summary>A restore answers what was missing when it was recorded. A database that is dropped after it is missing again.</summary>
+    [Fact]
+    public async Task ADatabaseDroppedAfterItsRestore_IsMarkedAgain()
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1");
+        await Recover();
+        Assert.Equal(TenantData.Unknown, _s.RowOf("acme")!.DataGone);
+        Assert.Equal(ResultKind.Accepted, (await _s.Registry.RecordDataRestoreAsync("acme", 1, new("operator-2", "r"), CancellationToken.None)).Kind);
+
+        await Recover(); // still absent, and answered
+        Assert.Null(_s.RowOf("acme")!.DataGone);
+
+        _s.Cluster("acme", "suspended", 1);
+        _s.Database("acme", "absent");
+        await Recover();
+        Assert.Equal(TenantData.Gone, _s.RowOf("acme")!.DataGone);
+    }
+
+    /// <summary>A tenant that was onboarded and never applied is absent too, and has lost nothing: a person looks and says so.</summary>
+    [Fact]
+    public async Task ATenantThatWasNeverApplied_IsOpenedByNameOnceAPersonHasLooked()
+    {
+        _s.Tenant("acme", "provisioning/1", "active/1");
+        _s.Order("acme", 1, "open");
+        Assert.Equal(VerdictKind.Suspended, Of(await _s.Compare()).Verdict.Kind);
+
+        _s.Order("acme", 1, "data-there");
+
+        Assert.Equal(VerdictKind.Open, Of(await Recover()).Verdict.Kind);
+        Assert.Null(_s.RowOf("acme")!.DataGone);
+    }
+
+    /// <summary>The database is declared and not yet reported as applied: an operator of the cluster that lags closes nobody. The list says it.</summary>
+    [Fact]
+    public async Task ALivingTenant_WhoseDatabaseIsNotReportedYet_StaysOpen_WithANote()
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        _s.Database("acme", "present", applied: false);
+
+        var list = await Recover();
+
+        Assert.Equal((VerdictKind.Open, null), (Of(list).Verdict.Kind, _s.RowOf("acme")!.DataGone));
+        Assert.Contains(Of(list).Notes, n => n.Contains("Database object"));
+    }
+
+    /// <summary>
+    /// The row comes back as suspended and applied, and the tenant was resumed after the backup: what was seen
+    /// applied is another suspension. The API must not call it applied, no purge may build on it, and the observer
+    /// looks again. Once it has, a second run writes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("active/1", "active/1", false)] // resumed after the backup, in Git and on the cluster
+    [InlineData("suspended/1", "active/1", false)] // Git is older as well
+    [InlineData("active/1", "suspended/1", false)] // the file changes, so it has to be applied again
+    [InlineData("suspended/1", "suspended/1", true)] // everything agrees: it stays as it was seen
+    public async Task ASuspensionSeenAppliedBeforeTheBackup_CountsOnlyIfItStillIs(string file, string cluster, bool stays)
+    {
+        _s.Tenant("acme", "suspended/1", file, list: "suspended/1", cluster: cluster);
+        _s.Registry.Seed(_s.RowOf("acme")! with { SuspensionAppliedAt = DateTimeOffset.UtcNow.AddDays(-1) });
+        var events = _s.Registry.Events.Count;
+
+        await Recover();
+
+        Assert.Equal(stays, _s.RowOf("acme")!.SuspensionAppliedAt is not null);
+        Assert.Equal(stays ? events : events + 1, _s.Registry.Events.Count);
+
+        await _s.Registry.SuspensionAppliedAsync(_s.RowOf("acme")!, [], CancellationToken.None); // the observer
+        _s.Cluster("acme", "suspended", 1);
+        var version = _s.RowOf("acme")!.Version;
+        await Recover();
+        await Recover();
+        Assert.Equal(version, _s.RowOf("acme")!.Version);
+        Assert.Equal(ResultKind.Accepted, (await Resume()).Kind);
+    }
+
+    [Fact]
+    public async Task AHeldPurge_ForgetsAnEarlierAppliedSuspensionToo()
+    {
+        _s.Tenant("acme", "suspended/1", "active/1", cluster: "active/1", purgeAfter: DateTimeOffset.UtcNow.AddDays(-1));
+        _s.Registry.Seed(_s.RowOf("acme")! with { SuspensionAppliedAt = DateTimeOffset.UtcNow.AddDays(-2) });
+
+        await Recover();
+
+        Assert.Equal((true, null), (_s.RowOf("acme")!.HeldPurge is not null, _s.RowOf("acme")!.SuspensionAppliedAt));
+    }
+
+    /// <summary>The list names the keys that may sign it, and each row's event the keys that did.</summary>
+    [Fact]
+    public async Task TheList_NamesWhoMaySign_AndTheEventsTheKeysThatDid()
+    {
+        _s.Tenant("acme", "ready/1", "suspended/1", cluster: "active/1");
+
+        var list = await Recover();
+
+        Assert.Contains($"Rita ({people.Rita})", list.Text);
+        Assert.Contains($"Sara ({people.Sara})", list.Text);
+        var with = _s.Registry.Events[^1].Detail!["signedWith"]!.AsArray().Select(f => f!.GetValue<string>()).ToArray();
+        Assert.Equal(new[] { people.Rita, people.Sara }.Order(), with.Order());
+    }
+
+    /// <summary>
     /// A restore answers the loss it was made for. The comparison again, in the same incident: not marked
     /// again, although the last known list from before the restore still says gone. The cluster lost once
     /// more, in another incident: marked again.
@@ -692,6 +839,21 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         var row = _s.RowOf("acme")!;
         Assert.Equal((TenantStates.Migrating, "premium", "copy"), (row.State, row.Tier, row.MovePhase));
         Assert.Contains("move: \"standard-to-premium\"", _s.FileOf("acme"));
+    }
+
+    /// <summary>A tier change does not hide a purge: neither the source nor the target has the data.</summary>
+    [Fact]
+    public async Task ATierChangeUnderWay_WithoutAnyDatabase_IsMarked()
+    {
+        _s.Tenant("acme", "ready/1", cluster: "active/1");
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1, "premium", "standard-to-premium"));
+        _s.Database("acme", null);
+        _s.Order("acme", 1, "settings", "file");
+
+        await Recover();
+
+        Assert.Equal(TenantData.Unknown, _s.RowOf("acme")!.DataGone);
+        Assert.Equal(ResultKind.Conflict, (await Resume()).Kind);
     }
 
     /// <summary>

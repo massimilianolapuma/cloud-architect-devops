@@ -211,4 +211,29 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
 
         Assert.True(started && readDone, $"started: {started}; read: {readDone}; locks: {locks}");
     }
+
+    /// <summary>
+    /// An older dump, taken with <c>pg_dump --clean</c>, puts its tables over these and does not know the small
+    /// table that says which schema was applied: what the tables are counts, not what that one says.
+    /// </summary>
+    [Theory]
+    [InlineData("ALTER TABLE tenants DROP COLUMN data_gone")]
+    [InlineData("DROP TRIGGER tenants_version ON tenants")]
+    [InlineData("ALTER TABLE tenants DROP CONSTRAINT tenants_data_gone")]
+    [InlineData("DROP TABLE repository_commits")]
+    public async Task AnOlderDumpOverTheTables_IsUpgradedAgain(string older)
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        await Run(older);
+
+        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+
+        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
+        var row = (await registry.GetAsync("acme", CancellationToken.None))!;
+        Assert.True(await registry.HoldAsync(row, "a window", CancellationToken.None));
+        Assert.Equal(row.Version + 1, (await registry.GetAsync("acme", CancellationToken.None))!.Version);
+        await new PostgresCommitLog(_db).RecordAsync(["abc"], CancellationToken.None);
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => Run("UPDATE tenants SET data_gone = 'gone' WHERE id = 'acme'"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, refused.SqlState);
+    }
 }

@@ -19,7 +19,8 @@ public static class RecoveryCommand
           --incident-file <json>
           --known-list <json>|none          the last known list, or a person says that there is none
           --cluster <name>=<json>|lost      once for each cluster that a copy names, by its name in Argo CD: what
-                                            kubectl get printed, or a person says that it is lost
+                                            reference/platform-recovery/read-cluster.sh printed, or a person
+                                            says that it is lost
           --registry-at <moment>|living|unknown
           --openbao-at  <moment>|living|unknown
                                             the moment that each was brought back to, with its offset; two known

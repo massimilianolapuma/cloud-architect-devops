@@ -109,6 +109,8 @@ public static class ObserverRules
 /// and removes the tenant file naming it; once the Application, the namespace and every
 /// volume claimed there are gone, <c>deleted</c> with the evidence record (D9).</item>
 /// </list>
+/// Nothing of this while the registry is older than the tenants repository, or was not compared with it yet
+/// since the start (<see cref="RepositoryTimeline"/>): an old row may have a purge that was withdrawn since.
 /// It also publishes the product of every tenant (<see cref="ProductStatus"/>). It writes the registry
 /// and, through the writer, the tenants repository; on the cluster only a <see cref="LimitedSync"/>.
 /// </summary>
@@ -122,7 +124,8 @@ public sealed class TenantObserver(
     ProductStatus products,
     ObserverOptions options,
     TimeProvider clock,
-    ILogger<TenantObserver> logger)
+    ILogger<TenantObserver> logger,
+    RepositoryTimeline? timeline = null)
 {
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
@@ -133,6 +136,11 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
+        if (timeline is { Checked: false } or { Blocked: not null })
+        {
+            logger.LogWarning("observer: nothing is observed: {Reason}", timeline.Blocked ?? "the registry was not compared with the tenants repository yet");
+            return;
+        }
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {
@@ -191,7 +199,7 @@ public sealed class TenantObserver(
             var since = (await store.EventsAsync(tenant.Id, ct))
                 .Where(e => e.Generation == tenant.Generation)
                 .Reverse()
-                .TakeWhile(e => e.Kind is not (EventKinds.Suspended or EventKinds.OffboardingApproved));
+                .TakeWhile(e => e.Kind is not (EventKinds.Suspended or EventKinds.OffboardingApproved or EventKinds.PurgeHeld or EventKinds.PurgeConfirmed or EventKinds.PurgeWithdrawn));
             if (!since.Any(e => e.Kind == EventKinds.SuspensionLate))
             {
                 await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.SuspensionLate, null, new JsonObject { ["reason"] = seen.Reason }, ct);
@@ -426,7 +434,7 @@ public sealed class TenantObserver(
 }
 
 /// <summary>Runs the observer every <c>Observer:PollSeconds</c>.</summary>
-public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger) : BackgroundService
+public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger, IWriterLease lease) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -435,6 +443,11 @@ public sealed class ObserverWorker(TenantObserver observer, ObserverOptions opti
         {
             try
             {
+                if (!await lease.HeldAsync(stoppingToken))
+                {
+                    logger.LogWarning("observer: a recovery command holds the registry: nothing is done this round");
+                    continue;
+                }
                 await observer.ObserveOnceAsync(stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -14,7 +14,7 @@ public sealed class RecoveryWriter(GitOpsOptions options)
 
     private string Dir => Path.GetFullPath(options.WorkDir).TrimEnd(Path.DirectorySeparatorChar) + "-recovery";
 
-    public async Task WriteAsync(string? expectedHead, IReadOnlyList<FileChange> changes, string trailer, Func<Task> beforePush, CancellationToken ct)
+    public async Task WriteAsync(string? expectedHead, IReadOnlyList<FileChange> changes, string trailer, Func<IReadOnlyList<string>, CancellationToken, Task> record, Func<Task> beforePush, CancellationToken ct)
     {
         if (changes.Count == 0)
         {
@@ -56,6 +56,9 @@ public sealed class RecoveryWriter(GitOpsOptions options)
                 "-m", GitCliWriter.Message(change.TenantId, change.Content, change.Before), "-m", trailer);
         }
 
+        // Before they leave, as the normal writer does: a run that dies after the push must not leave strangers.
+        var made = await Git(ct, expectedHead is null ? ["rev-list", "HEAD"] : ["rev-list", $"{expectedHead}..HEAD"]);
+        await record(made.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries), ct);
         await beforePush();
         var branch = $"refs/heads/{options.Branch}";
         // The lease names the commit on the list. Without it a head that went back would accept this push.
