@@ -67,7 +67,11 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 | `GET /tenants/{id}/events` | any of the three | `200`: every event of the tenant, all generations, oldest first, with `detail` (the evidence of a deletion, the Job that verified a purge, the reason of a failure); `404` |
 | `GET /reconciliation` | any of the three | `200`: the reconciler's last report (head, whether the service signed it, files without a registry row, differing tenants, files written back, why nothing was written); `404` before the first round |
 
-No token gives `401`, a token without the role `403`.
+| `GET /known-list` | any of the three | `200`: every tenant, the deleted ones too, with generation, state, settings and whether a purge of it `waits`: the last known list of a platform recovery |
+| `POST /tenants/{id}/held-purge/confirmation` `{ generation }` | `offboarder` | `202`: a purge that waits after a recovery may run, at the later of now and the date that its approval had fixed, or after a whole grace period if no copy knew that date. `409` for another generation, or while a withdrawal is open |
+| `POST /tenants/{id}/held-purge/withdrawal` `{ generation }`, then `.../withdrawal/approval` or `.../withdrawal/refusal` | `offboarder`, then another subject | `202`: withdrawn, an ordinary suspension is left. While it is open no purge starts, also one already confirmed |
+
+No token gives `401`, a token without the role `403`. During a recovery every call but the reads gives `503`.
 
 What a tenant looks like:
 
@@ -96,6 +100,13 @@ What a tenant looks like:
   - Turns pending entries into commits, oldest first. It builds the file from the tenant's current row, then marks the entry processed and appends a `committed` event with the SHA, in one transaction.
   - A crash between the push and that transaction redoes the entry, which finds the same file and writes no second commit.
   - It runs only when `GitOps:Remote` is set, which also needs `GitOps:WorkDir` and `GitOps:SigningKey`.
+- **After a disaster** (`Recovery/`; for trial T2 of the platform recovery, whose design is not approved; seen in unit tests only):
+  - `Recovery:Enabled` starts the service without outbox worker, reconciler and observer: it writes nothing to Git, starts no sync and no purge, and its API answers `503` to every change, with `Recovery:Contact`, which the mode requires. It does write its own schema at start.
+  - `dotnet TenantManager.Api.dll recovery compare` reads the registry, the tenants repository with its history, the last known list, what `kubectl get` printed of each living cluster, and the incident file; it writes a list for people, with every verdict, its reason, the date of each held purge and the old keys. `recovery apply` writes it: it needs detached GnuPG signatures over that file by two different people of `Recovery:Signers`, makes the list again, and goes on only if it is the same byte for byte. Rows first, each only if it is as it was read, with its event; then the files, in one push on the commit that the list names. After any refusal, or a kill, the way on is a new comparison.
+  - The rule is in `Recovery/Judgement.cs`. A test compares it with the design's model on every combination of voices.
+  - A *held* purge is a mark in the row (`purge_held_*`, `purge_not_before`). The table's checks refuse any change of state that would lose it.
+  - `reference/platform-recovery/t2.sh` is the trial. It has not been run.
+- **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
 - **Release ring** (`Domain/Tenant.cs`, `Rings`; ADR 0009). Kept in the registry and written in the tenant file, where the release writer reads it.
   - Default: `internal` for an internal unit, `premium` for tier `premium`, otherwise `standard`.

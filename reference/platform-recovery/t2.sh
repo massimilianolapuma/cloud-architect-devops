@@ -1,0 +1,457 @@
+#!/usr/bin/env bash
+# Trial T2 of the platform recovery (design revision 5): the comparison after a disaster, on living tenants.
+# Prepared on 2026-12-24 and NOT RUN: every wait and every expectation below is read from code.
+#
+#   t2.sh        the trial, then its clean-up
+#   t2.sh down   the clean-up alone, after a run that stopped halfway
+#
+# It passes if no closed tenant opens at any moment and no purged one returns. A watcher looks every two
+# seconds, from the first closing to the end, at what a user would meet: the login of the tenant's role,
+# its running Pods, and the namespace of a purged tenant.
+#
+#   R1  the hub is lost, the stamp lives, the registry is older than Git: a suspension, a purge, an
+#       onboarding and an id used again (F2) in the gap; a purge that had dropped its database; an urgent
+#       closing by hand after the signature; a kill between rows and files (F4); an old tenant-manager
+#       whose push arrives late; what Argo CD does with living namespaces that have no Application
+#   R2  "Git is gone", the hub alive: sync off, the one sync that the service may start does not pass; the
+#       host comes back older; the first sync
+#   R3  registry and Git both older: a suspension that only the cluster knows (F1)
+#   R4  a Git generator that fails deletes nothing
+#
+# Not in it: OpenBao is not restored, so the old key of F2 is seen on the list and not in OpenBao; a second
+# cluster; a real Git host; a sync stopped halfway. The old hub is not a second one: it is the same
+# service, stopped, and its late push is made with its key and its credential.
+#
+# Needs: the machine cad running, task controlplane:up FROM THIS BRANCH (it builds the image with the
+# recovery mode), an empty registry and an empty tenants repository; the .NET SDK, gpg, jq, node. It takes the
+# whole profile: run nothing else on it meanwhile. FAIL and SETUP FAILURE as in reference/control-plane/check.sh.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MODE="${1:-run}"
+case "$MODE" in run | down) ;; *) echo "usage: t2.sh [down]" >&2; exit 2 ;; esac
+# kc, hc and mk of these helpers name the context cad and the profile cad in every call.
+# shellcheck source=../control-plane/lib.sh
+. "${HERE}/../control-plane/lib.sh"
+
+IDS="t2-keep t2-susp t2-purge t2-reuse t2-held t2-dropped t2-urgent t2-limited t2-f1"
+STARTED=$SECONDS
+WATCHER=""
+
+# ------------------------------------------------------------------ shared settings, always put back
+sync_window() { # sync_window <JSON list or null>
+  kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null
+}
+DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
+generator() { # generator <0|1>: the ApplicationSet controller
+  kc -n argocd scale deployment/argocd-applicationset-controller --replicas="$1" >/dev/null
+  if [ "$1" = 1 ]; then kc -n argocd rollout status deployment/argocd-applicationset-controller --timeout=180s >/dev/null
+  else wait_for 60 "the ApplicationSet controller to stop" no_pods argocd app.kubernetes.io/name=argocd-applicationset-controller; fi
+}
+no_pods() { [ -z "$(kc -n "$1" get pods -l "$2" -o name)" ]; }
+service_down() {
+  kc -n control-plane scale deployment/tenant-manager --replicas=0 >/dev/null
+  wait_for 120 "tenant-manager to stop" no_pods control-plane app.kubernetes.io/name=tenant-manager
+}
+service_up() { # service_up [NAME=value | NAME-]...: starts it, with these settings changed
+  if [ "$#" -gt 0 ]; then kc -n control-plane set env deployment/tenant-manager "$@" >/dev/null; fi
+  kc -n control-plane scale deployment/tenant-manager --replicas=1 >/dev/null
+  kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null
+  tm_forward
+}
+put_back() {
+  local rc=$?
+  if [ -n "$WATCHER" ]; then kill "$WATCHER" >/dev/null 2>&1 || true; fi
+  sync_window null || true
+  kc -n argocd scale deployment/argocd-applicationset-controller --replicas=1 >/dev/null || true
+  kc -n gitops scale deployment/git --replicas=1 >/dev/null || true
+  kc -n control-plane set env deployment/tenant-manager Recovery__Enabled- Recovery__Contact- Offboarding__GraceDays=0 >/dev/null || true
+  kc -n control-plane scale deployment/tenant-manager --replicas=1 >/dev/null || true
+  if [ "$rc" -ne 0 ]; then echo "the tenants t2-* are left as they are; t2.sh down offboards them" >&2; fi
+  finish
+  exit "$rc"
+}
+trap put_back EXIT
+
+# ------------------------------------------------------------------ tenants
+request() { # request <expected status> <method> <path> <token> [body]
+  api "$2" "$3" "$4" "${5:-}"; expect_eq "$CODE" "$1" "$2 $3 ($(printf '%s' "$BODY" | jq -r '.detail // ""' 2>/dev/null || true))"
+}
+onboard() { request 202 POST /tenants "$T_OPERATOR" "$(onboard_body "$1" standard test)"; }
+offboard() { request 202 DELETE "/tenants/$1" "$T_OFF1"; request 202 POST "/tenants/$1/offboarding/approval" "$T_OFF2"; }
+suspend() { request 202 POST "/tenants/$1/suspension" "$T_OPERATOR"; }
+answer() { request "$1" POST "/tenants/$2/held-purge/$3" "$4" "{\"generation\":$5}"; } # answer <status> <id> <path> <token> <generation>
+role_of() { echo "tenant_$(echo "$1" | tr - _)"; }
+db_exists() { [ "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = '$(role_of "$1")'")" = 1 ]; }
+file_of() { git -C "${WORK}/tenants" show "origin/main:tenants/$1.yaml" 2>/dev/null; }
+file_says() { fresh_clone; file_of "$1" | sed -n 's/^lifecycle: "\(.*\)"$/\1/p'; }
+is() { [ "$(file_says "$1")" = "$2" ]; }
+# A user who tries: the role's own password, from inside the database Pod, over TCP.
+login() { # login <id>: 0 when it gets in
+  secret_field data "tenant-$1-db" password | kc -n data exec -i shared-1 -c postgres -- sh -c \
+    "read -r PGPASSWORD || true; export PGPASSWORD; psql -X -tA 'host=127.0.0.1 user=$(role_of "$1") dbname=$(role_of "$1") connect_timeout=5' -c 'SELECT 1'" >/dev/null 2>&1
+}
+closed_in_fact() { # closed_in_fact <id>: no login, no Pod, no session
+  expect_eq "$(role_login "$1") $(app_pods "$1") $(sessions "$1")" "f 0 0" "$1: role may log in, Pods, open sessions"
+  if login "$1"; then fail "$1 is closed and its role gets in with its password"; fi
+}
+wait_closed() { wait_field "$1" .suspension applied 900 "$2"; wait_for 120 "the Pods of $1 to end" no_pods "tenant-$1" app.kubernetes.io/name=app; wait_for 60 "the sessions of $1 to end" no_sessions "$1"; }
+no_login() { [ "$(role_login "$1")" != t ]; }
+no_sessions() { [ "$(sessions "$1")" = 0 ]; }
+pod_uids() { kc -n "tenant-$1" get pods -o json | jq -r '[.items[] | "\(.metadata.uid) \([.status.containerStatuses[]?.restartCount] | add)"] | sort | join(",")'; }
+apps() { kc -n argocd get applications -l tenant.cad/id -o name | wc -l | tr -d ' '; }
+
+# ------------------------------------------------------------------ the watcher
+# closed.list: tenants that a person or the comparison closed; purged.list: tenants that must not return.
+watch_set() { tr ' ' '\n' <<<"$1" > "${WORK}/$2.new"; mv "${WORK}/$2.new" "${WORK}/$2.list"; } # one id a line
+watcher() {
+  set +e
+  local id roles pods spaces
+  while :; do
+    # shellcheck disable=SC2015 # a look counts only when all three reads worked
+    roles="$(shared postgres "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'tenant\_t2\_%'" 2>/dev/null)" \
+      && pods="$(kc get pods -A -l app.kubernetes.io/name=app --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' 2>/dev/null)" \
+      && spaces="$(kc get namespaces -l tenant.cad/id -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)" \
+      || { echo miss >> "${WORK}/watch.log"; sleep 2; continue; }
+    while read -r id; do
+      [ -n "$id" ] || continue
+      if grep -qx "$(role_of "$id")" <<<"$roles"; then echo "$(date -u +%H:%M:%SZ) ${id}: its role may log in" >> "${WORK}/violations"; fi
+      if grep -qx "tenant-${id}" <<<"$pods"; then echo "$(date -u +%H:%M:%SZ) ${id}: a Pod of its product runs" >> "${WORK}/violations"; fi
+    done < "${WORK}/closed.list"
+    while read -r id; do
+      [ -n "$id" ] || continue
+      if grep -qx "tenant-${id}" <<<"$spaces"; then echo "$(date -u +%H:%M:%SZ) ${id}: purged, and its namespace is there" >> "${WORK}/violations"; fi
+    done < "${WORK}/purged.list"
+    echo look >> "${WORK}/watch.log"
+    sleep 2
+  done
+}
+looks() { grep -c look "${WORK}/watch.log" || true; }
+quiet() { # quiet <what>: the watcher is alive and has seen nothing
+  local before; before="$(looks)"
+  wait_for 60 "the watcher to look again" looked_since "$before" || setup_fail "the watcher has stopped"
+  [ ! -s "${WORK}/violations" ] || { cat "${WORK}/violations" >&2; fail "$1: a closed tenant opened, or a purged one returned"; }
+}
+looked_since() { [ "$(looks)" -gt $(($1 + 1)) ]; }
+
+# ------------------------------------------------------------------ copies
+registry_dump() { # registry_dump <file>
+  kc -n control-plane exec registry-1 -c postgres -- pg_dump -d registry --clean --if-exists > "$1"
+  grep -q "PostgreSQL database dump complete" "$1" || setup_fail "the dump of the registry is cut short"
+}
+registry_restore() { # registry_restore <file>, with the service stopped
+  no_pods control-plane app.kubernetes.io/name=tenant-manager || setup_fail "the registry is restored under a running service"
+  perl -e 'alarm shift; exec @ARGV' 120 kubectl --context "$CTX" -n control-plane exec -i registry-1 -c postgres -- psql -X -q -v ON_ERROR_STOP=1 -d registry < "$1" >/dev/null
+  expect_eq "$(psql_in control-plane registry-1 registry "SELECT count(*) FROM tenants")" "$(sed -n '/^COPY public.tenants /,/^\\\.$/p' "$1" | sed '1d;$d' | wc -l | tr -d ' ')" "rows in the restored registry"
+}
+git_back() { # git_back <commit>: the host comes back from an older copy
+  kc -n gitops exec deployment/git -- git -C /srv/git/tenants.git update-ref refs/heads/main "$1"
+  expect_eq "$(head_sha)" "$1" "head of the older Git host"
+}
+known_list() { request 200 GET /known-list "$T_READER"; printf '%s' "$BODY" > "$1"; }
+
+# ------------------------------------------------------------------ the comparison
+order() { # order <id> <generation> <order>: a line of the incident file
+  jq --arg t "$1" --argjson g "$2" --arg o "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.orders += [{tenant: $t, generation: $g, order: $o, by: "Bruno", at: $at}]' "${WORK}/incident.json" > "${WORK}/incident.new"
+  mv "${WORK}/incident.new" "${WORK}/incident.json"
+}
+incident() { printf '{"incident":"%s","orders":[]}\n' "$1" > "${WORK}/incident.json"; }
+read_cluster() { # the living cluster as a person reads it, new for every call
+  kc get namespaces,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -A -l tenant.cad/id -o json > "${WORK}/labelled.json"
+  kc get persistentvolumes -o json > "${WORK}/volumes.json"
+  jq -s '{kind: "List", items: (map(.items) | add)}' "${WORK}/labelled.json" "${WORK}/volumes.json" > "${WORK}/cluster.json"
+}
+recovery() { # recovery compare|apply <options>: the command of the service, from this Mac, as people run it
+  local verb="$1" user password; shift
+  read_cluster
+  pf_start control-plane svc/registry-rw 5432; local db="$PF_PORT"
+  pf_start gitops svc/git 8080
+  user="$(secret_field control-plane registry-app username)"; password="$(secret_field control-plane registry-app password)"
+  # Settings by environment, as in the Deployment: no secret on a command line.
+  PATH="${SHIM:+${SHIM}:}${PATH}" ConnectionStrings__Registry="Host=127.0.0.1;Port=${db};Username=${user};Password=${password};Database=registry;Timeout=10" \
+    GitOps__Remote="http://tenant-manager:${GIT_PASSWORD}@127.0.0.1:${PF_PORT}/git/tenants.git" GitOps__WorkDir="${WORK}/recovery" \
+    GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
+    Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
+    dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
+    --cluster "in-cluster=${WORK}/cluster.json" "$@"
+}
+L=0
+compare() { # compare <expected verdicts>: a new list in LIST
+  L=$((L + 1)); LIST="${WORK}/list-${L}.txt"
+  recovery compare --out "$LIST" > "${WORK}/compare.out" || { cat "${WORK}/compare.out" >&2; fail "the comparison failed"; }
+  sed -n '/^To sign/p;/^Open after/p' "$LIST" | sed 's/^/  /'
+  expect_eq "$(verdicts "$LIST")" "$1" "verdicts of ${LIST##*/}"
+}
+verdicts() { awk '/^t2-/ { v = v (v ? " " : "") substr($1, 4) ":" $4 "/" $3 } END { print v }' "$1"; }
+dates() { awk '/^t2-/ { id = $1 } /^  (date|keys) / { print id, $0 }' "$1"; }
+sign() { local who; for who in "$RITA" "$SARA"; do GNUPGHOME="$GNUPG_DIR" gpg --batch --quiet --yes --armor --local-user "$who" --output "${LIST}.${who}.asc" --detach-sign "$LIST"; done; }
+apply() { recovery apply --list "$LIST" --signature "${LIST}.${RITA}.asc" --signature "${LIST}.${SARA}.asc" > "${WORK}/apply.out" 2>&1; }
+apply_ok() { apply || { cat "${WORK}/apply.out" >&2; fail "the signed list was not written"; }; tail -n 1 "${WORK}/apply.out" | grep '^OK ' | sed 's/^/  /' || fail "apply did not end with OK"; }
+refused() { # refused <pattern> <what>
+  if apply; then fail "$2: the list was written"; fi
+  grep -Eq "$1" "${WORK}/apply.out" || { cat "${WORK}/apply.out" >&2; fail "$2: refused for another reason"; }
+  note "$2: $(tail -n 1 "${WORK}/apply.out" | cut -c1-200)"
+}
+# A `git` in front of the real one, for the command only. When the command goes to push:
+#   kill   it dies there: every row is written and no file is
+#   late   the old tenant-manager's push arrives first, on the head that the list names
+shim() { # shim kill|late|off
+  SHIM=""
+  [ "$1" != off ] || return 0
+  SHIM="${WORK}/shim-$1"; mkdir -p "$SHIM"
+  local real act; real="$(command -v git)"
+  # shellcheck disable=SC2016 # expanded by the shim, not here
+  if [ "$1" = kill ]; then act='kill -9 "$PPID"; exit 1'; else act="\"$real\" -C '${WORK}/late' push --quiet origin HEAD:refs/heads/main >&2 && touch '${WORK}/late.done'"; fi
+  # shellcheck disable=SC2016
+  printf '#!/bin/bash\nif [ "$1" = push ]; then %s; fi\nexec "%s" "$@"\n' "$act" "$real" > "${SHIM}/git"
+  chmod +x "${SHIM}/git"
+}
+late_push() { # late_push <id>: a commit of the old service, signed with its key, that opens the tenant again
+  rm -rf "${WORK}/late" "${WORK}/late.done"
+  g clone --quiet "http://tenant-manager:${GIT_PASSWORD}@${GIT_URL#http://}" "${WORK}/late"
+  sed -i '' 's/^lifecycle: .*/lifecycle: "active"/' "${WORK}/late/tenants/$1.yaml"
+  g -C "${WORK}/late" -c "user.name=tenant-manager" -c "user.email=tenant-manager@cad.local" commit --quiet -a "-S${FPR}" -m "tenant($1): resume"
+}
+recovery_mode() { # step 8: the service starts without writing, and its API refuses changes
+  service_up "Recovery__Enabled=true" "Recovery__Contact=the trial"
+  api POST /tenants/t2-keep/suspension "$T_OPERATOR"; expect_eq "$CODE" 503 "a change during the recovery"
+  request 200 GET /tenants/t2-keep "$T_READER"
+}
+hub_lost() { # the new hub has no Application; the namespaces live. The finalizer would delete them.
+  local app
+  service_down; generator 0; sync_window "$DENY_ALL"
+  for app in $(kc -n argocd get applications -l tenant.cad/id -o name); do
+    kc -n argocd patch "$app" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+    kc -n argocd delete "$app" --wait=true >/dev/null
+  done
+  expect_eq "$(apps)" 0 "Applications of the new hub"
+}
+sync_off() { # the hub lives: nothing may sync, at once
+  local app
+  generator 0; sync_window "$DENY_ALL"
+  for app in $(kc -n argocd get applications -l tenant.cad/id -o name); do kc -n argocd patch "$app" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null; done
+}
+sync_on() { # step 14, then the API accepts changes again
+  sync_window null; generator 1
+  wait_for 600 "every Application synced" all_synced || fail "the first sync did not end"
+  service_down; service_up Recovery__Enabled- Recovery__Contact-
+}
+all_synced() { # but t2-dropped, whose database was dropped: what its sync does is one of the questions
+  kc -n argocd get applications -l tenant.cad/id -o json | jq -e --argjson n "$(fresh_clone; git -C "${WORK}/tenants" ls-tree --name-only origin/main tenants/ | wc -l)" \
+    '(.items | length) == $n and all(.items[] | select(.metadata.name != "tenant-t2-dropped"); .status.sync.status == "Synced" and .status.operationState.phase == "Succeeded")' >/dev/null
+}
+
+# ------------------------------------------------------------------ clean-up
+clean_up() {
+  step "clean-up: every tenant t2-* offboarded"
+  sync_window null; generator 1
+  service_up Recovery__Enabled- Recovery__Contact- Offboarding__GraceDays=0
+  local id t left
+  request 200 GET /tenants "$T_READER"
+  for id in $(printf '%s' "$BODY" | jq -r '.[] | select((.id | startswith("t2-")) and .state != "deleted" and .state != "deleting") | .id'); do
+    t="$(tenant_json "$id")"
+    if [ "$(printf '%s' "$t" | jq -r '.state == "suspended" and (.heldPurge != null or .purgeAfter != null)')" = true ]; then
+      api POST "/tenants/${id}/held-purge/withdrawal" "$T_OFF1" "$(printf '%s' "$t" | jq -c '{generation}')"
+      api POST "/tenants/${id}/held-purge/withdrawal/approval" "$T_OFF2" "$(printf '%s' "$t" | jq -c '{generation}')"
+    fi
+    offboard "$id"
+  done
+  local end=$((SECONDS + 1800))
+  while :; do
+    guard
+    api GET /tenants "$T_READER"
+    left="$(printf '%s' "$BODY" | jq -r '[.[] | select((.id | startswith("t2-")) and .state != "deleted") | "\(.id) \(.state)"] | join(", ")')"
+    [ -n "$left" ] || break
+    [ "$SECONDS" -lt "$end" ] || fail "not offboarded after 30 minutes: ${left}"
+    sleep 10
+  done
+  note "the rows t2-* stay in the registry as deleted: task ref:control-plane needs task testbed:down and task controlplane:up first"
+}
+
+GIT_PASSWORD="$(secret_field gitops git-server-users users | sed -n 's/^tenant-manager://p')"
+tm_forward
+if [ "$MODE" = down ]; then clean_up; exit 0; fi
+
+# ================================================================== preflight
+step "preflight"
+request 200 GET /tenants "$T_READER"
+expect_eq "$(printf '%s' "$BODY" | jq length)" 0 "tenants in the registry (task testbed:down, then task controlplane:up)"
+[ -z "$(head_sha)" ] || setup_fail "tenants.git is not empty: task testbed:down, then task controlplane:up"
+[ "$(kc -n argocd get appproject tenants -o json | jq '.spec.syncWindows // [] | length')" = 0 ] || setup_fail "the AppProject tenants has sync windows already"
+kc -n control-plane exec registry-1 -c postgres -- pg_dump --version >/dev/null || setup_fail "no pg_dump in the registry's Pod"
+api GET /known-list "$T_READER"; [ "$CODE" = 200 ] || setup_fail "the running tenant-manager has no /known-list: run task controlplane:up from this branch"
+dotnet publish "${CP}/tenant-manager/src/TenantManager.Api" -c Release -o "${WORK}/tm" --nologo -v quiet >/dev/null || setup_fail "the command did not build"
+new_signer() { GNUPGHOME="$GNUPG_DIR" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$1 <$1@cad.local>" ed25519 sign never 2>/dev/null
+  GNUPGHOME="$GNUPG_DIR" gpg --batch --with-colons --list-secret-keys "$1@cad.local" | awk -F: '/^fpr:/ { print $10; exit }'; }
+RITA="$(new_signer rita)"; SARA="$(new_signer sara)"
+SHIM=""
+: > "${WORK}/violations"; : > "${WORK}/watch.log"
+guard
+pass "preflight: empty registry and repository, no window, two people who can sign"
+
+# ================================================================== the tenants
+step "tenants with a product, before the disaster"
+release_setup
+for id in $IDS; do onboard "$id"; done
+for id in $IDS; do wait_field "$id" .state ready 1200 "onboarding"; done
+BUILD="$(next_build)"; CHART="$(publish_build "$BUILD")"; promote_test "$BUILD"
+for id in $IDS; do wait_field "$id" .product.chart "$CHART" 900 "the product of ${id}"; wait_for 300 "a Pod of ${id}" kc -n "tenant-${id}" wait --for=condition=Available deployment/app --timeout=5s; done
+for id in $IDS; do login "$id" || setup_fail "${id} is open and its role does not get in: the watcher and the login check would prove nothing"; done
+pass "tenants: $(echo "$IDS" | wc -w | tr -d ' ') ready, each with a running Pod and a login that works"
+
+step "the watcher can see an open tenant"
+watch_set "t2-keep" closed; watch_set "t2-keep" purged
+watcher & WATCHER=$!; disown "$WATCHER" 2>/dev/null || true
+wait_for 60 "three violations of an open tenant called closed" sh -c "grep -q 'may log in' '${WORK}/violations' && grep -q 'Pod of its product' '${WORK}/violations' && grep -q 'purged, and' '${WORK}/violations'" \
+  || setup_fail "the watcher does not see an open tenant"
+watch_set "" closed; watch_set "" purged
+sleep 10; : > "${WORK}/violations"
+pass "watcher: it reports a role that may log in, a running Pod and a namespace"
+
+step "t2-held: an offboarding approved with 30 days of grace, before the backup"
+service_up Offboarding__GraceDays=30
+offboard t2-held; wait_closed t2-held "t2-held"
+PURGE_DATE="$(field t2-held .purgeAfter)"
+service_up Offboarding__GraceDays=0
+closed_in_fact t2-held; watch_set "t2-held" closed
+
+# ================================================================== R1
+step "R1 the copies: the registry and the last known list, then the gap"
+registry_dump "${WORK}/registry-1.sql"; known_list "${WORK}/known.json"
+suspend t2-susp; wait_closed t2-susp "R1"; closed_in_fact t2-susp; watch_set "t2-held t2-susp" closed
+offboard t2-purge; offboard t2-reuse
+wait_field t2-purge .state deleted 1800 "R1"; wait_field t2-reuse .state deleted 1800 "R1"; watch_set "t2-purge" purged
+onboard t2-reuse; onboard t2-new
+wait_field t2-reuse .state ready 1200 "R1"; wait_field t2-new .state ready 1200 "R1"
+# The service is stopped as soon as the purge is committed: Argo CD applies it, nobody removes the file.
+offboard t2-dropped
+wait_for 900 "the purge of t2-dropped in Git" is t2-dropped purge || fail "R1: no purge of t2-dropped"
+service_down
+wait_for 600 "the database of t2-dropped to go" sh -c "[ \"\$(kubectl --context ${CTX} -n data exec shared-1 -c postgres -- psql -XtA -d postgres -c \"SELECT count(*) FROM pg_database WHERE datname = 'tenant_t2_dropped'\")\" = 0 ]" || fail "R1: the purge was not applied"
+[ -n "$(kc get namespace tenant-t2-dropped -o name 2>/dev/null)" ] || setup_fail "t2-dropped is gone altogether: its case needs the namespace"
+KEEP_PODS="$(pod_uids t2-keep)"
+
+step "R1 the hub is lost; the registry comes back older than Git"
+hub_lost
+registry_restore "${WORK}/registry-1.sql"
+recovery_mode
+expect_eq "$(state_of t2-susp)" ready "t2-susp in the restored registry (older than its suspension)"
+incident INC-T2-1
+R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:OPEN/1 new:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:OPEN/1"
+compare "$R1"; sign
+dates "$LIST" | sed 's/^/  /'
+[[ "$(dates "$LIST" | grep '^t2-held ')" == *"$(printf '%s' "$PURGE_DATE" | cut -c1-19)"* ]] || fail "R1: the list does not show the date of the purge of t2-held, ${PURGE_DATE}"
+expect_eq "$(dates "$LIST" | awk '/ keys / { print $1 }' | sort -u | paste -sd , -)" "t2-purge,t2-reuse" "tenants with old keys on the list (F2)"
+
+step "R1 an urgent closing by hand, after the signature"
+kc -n data patch databaserole tenant-t2-urgent --type merge -p '{"spec":{"login":false}}' >/dev/null
+kc -n tenant-t2-urgent scale deployment/app --replicas=0 >/dev/null
+order t2-urgent 1 suspend
+wait_for 120 "the hand closing of t2-urgent" sh -c "[ \"\$(kubectl --context ${CTX} -n data exec shared-1 -c postgres -- psql -XtA -d postgres -c \"SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tenant_t2_urgent'\")\" = f ]" || fail "R1: closing by hand did not work"
+wait_for 120 "the Pods of t2-urgent to end" no_pods tenant-t2-urgent app.kubernetes.io/name=app
+watch_set "t2-held t2-susp t2-urgent" closed
+refused "moved since the list was made: .*incident file" "the list signed before the closing"
+R1="${R1/urgent:OPEN/urgent:SUSPENDED}"
+compare "$R1"; sign; FIRST="$LIST"
+
+step "R1 killed between the rows and the files, then a second run (F4)"
+HEAD_1="$(head_sha)"
+shim kill; if apply; then fail "R1: the command was not killed"; fi; shim off
+expect_eq "$(head_sha)" "$HEAD_1" "head after the kill: no file"
+expect_eq "$(field t2-held '.heldPurge.generation') $(field t2-dropped '.heldPurge.generation')" "1 1" "held marks written before the kill"
+refused "moved since the list was made: .*registry" "the old list after the kill"
+compare "$R1"; sign
+expect_eq "$(dates "$LIST")" "$(dates "$FIRST")" "dates and old keys of the second run"
+pass "R1: killed after the rows; the second run has the same verdicts, held purges, dates and old keys"
+
+step "R1 the old tenant-manager's push arrives under ours"
+late_push t2-susp
+shim late; refused "back to the comparison" "a push on a head that moved"; shim off
+[ -f "${WORK}/late.done" ] || setup_fail "the late push did not happen"
+expect_eq "$(head_sha)" "$(git -C "${WORK}/late" rev-parse HEAD)" "head: the late push, and nothing over it"
+compare "$R1"; sign; apply_ok
+expect_eq "$(file_says t2-susp) $(file_says t2-held) $(file_says t2-dropped) $(file_says t2-urgent)" "suspended suspended suspended suspended" "files of the closed tenants"
+quiet "R1, before the sync"
+pass "R1: a late push is not written over; the next comparison closes what it opened"
+
+step "R1 sync on: living namespaces without an Application"
+sync_on
+for id in t2-held t2-susp t2-urgent; do wait_closed "$id" "R1, after the sync"; closed_in_fact "$id"; done
+# A role keeps its login during a purge (the chart ends it for a suspension only), so t2-dropped is watched
+# from here on; before, it had no database to log in to.
+wait_for 900 "the login of t2-dropped to end" no_login t2-dropped || fail "R1: t2-dropped is held and its role may log in"
+watch_set "t2-held t2-susp t2-urgent t2-dropped" closed
+for id in t2-keep t2-new t2-reuse; do wait_field "$id" .state ready 1200 "R1, after the sync"; done
+expect_eq "$(pod_uids t2-keep)" "$KEEP_PODS" "Pods of t2-keep and their restarts, adopted by a new Application"
+expect_eq "$(kc get namespace tenant-t2-purge -o name 2>/dev/null || true)" "" "namespace of t2-purge"
+measure "t2-dropped, held after its database was dropped: state $(field t2-dropped '"\(.state) \(.suspension)"'), database there again: $(db_exists t2-dropped && echo yes || echo no), Application $(kc -n argocd get application tenant-t2-dropped -o jsonpath='{.status.sync.status}/{.status.health.status}')"
+quiet "R1, after the sync"
+request 409 DELETE /tenants/t2-held/suspension "$T_OPERATOR"
+answer 409 t2-held confirmation "$T_OFF1" 2
+answer 202 t2-held confirmation "$T_OFF1" 1
+expect_eq "$(field t2-held .purgeAfter | cut -c1-19)" "$(printf '%s' "$PURGE_DATE" | cut -c1-19)" "date of the confirmed purge of t2-held"
+not_purged() { [ "$(field t2-held .state)" = suspended ] && db_exists t2-held; }
+stays 120 "R1: t2-held was purged before its date" not_purged
+request 202 DELETE /tenants/t2-susp/suspension "$T_OPERATOR" # first out of the watcher's list
+watch_set "t2-held t2-urgent t2-dropped" closed
+wait_field t2-susp .state ready 900 "R1, the ordinary resume"
+quiet "R1"
+pass "R1: suspension, purges, onboarding, used id and urgent closing kept; the live tenant was not restarted; the confirmed purge waits for ${PURGE_DATE}"
+
+# ================================================================== R2
+step "R2 Git is gone, the hub is alive"
+CLOSED="t2-held t2-urgent t2-dropped"
+OLD_HEAD="$(head_sha)"; known_list "${WORK}/known.json"
+suspend t2-susp; wait_closed t2-susp "R2"; CLOSED="$CLOSED t2-susp"; watch_set "$CLOSED" closed
+sync_off
+# The service still runs for a moment: a suspension is asked for, and nothing may apply it.
+started() { kc -n argocd get application tenant-t2-limited -o jsonpath='{.status.operationState.startedAt}'; }
+BEFORE="$(started)"; suspend t2-limited
+nothing_syncs() { [ "$(started)" = "$BEFORE" ] && [ "$(role_login t2-limited)" = t ]; }
+stays 120 "R2: a sync passed with sync off, the deny window and the controller at zero" nothing_syncs
+service_down
+git_back "$OLD_HEAD"
+expect_eq "$(file_says t2-susp)" active "t2-susp on the older Git host"
+recovery_mode; incident INC-T2-2
+R2="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:SUSPENDED/1 new:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:SUSPENDED/1"
+compare "$R2"; sign; apply_ok
+quiet "R2, before the sync"
+sync_on
+for id in t2-susp t2-limited; do wait_closed "$id" "R2"; closed_in_fact "$id"; done
+quiet "R2"
+pass "R2: with sync off nothing was applied for 120 s, also not by the service; the older host opened nobody"
+
+# ================================================================== R3
+step "R3 a suspension that only the cluster knows (F1)"
+CLOSED="$CLOSED t2-limited"; watch_set "$CLOSED" closed
+OLD_HEAD="$(head_sha)"; registry_dump "${WORK}/registry-3.sql"; known_list "${WORK}/known.json"
+suspend t2-f1; wait_closed t2-f1 "R3"; CLOSED="$CLOSED t2-f1"; watch_set "$CLOSED" closed
+hub_lost
+registry_restore "${WORK}/registry-3.sql"; git_back "$OLD_HEAD"
+recovery_mode; incident INC-T2-3
+expect_eq "$(state_of t2-f1) $(file_says t2-f1)" "ready active" "t2-f1 in the older registry and in the older Git"
+compare "${R2/f1:OPEN/f1:SUSPENDED}"; sign; apply_ok
+quiet "R3, before the sync"
+sync_on
+wait_closed t2-f1 "R3"; closed_in_fact t2-f1
+quiet "R3"
+pass "R3: closed by the cluster's voice alone, and never opened"
+
+# ================================================================== R4
+step "R4 a Git generator that fails"
+APPS="$(apps)"
+kc -n gitops scale deployment/git --replicas=0 >/dev/null
+same_apps() { [ "$(apps)" = "$APPS" ]; }
+stays 180 "R4: an Application was deleted while the generator failed" same_apps
+kc -n gitops scale deployment/git --replicas=1 >/dev/null
+kc -n gitops rollout status deployment/git --timeout=180s >/dev/null
+quiet "R4"
+pass "R4: ${APPS} Applications after 180 s without the Git host"
+
+MISSES="$(grep -c miss "${WORK}/watch.log" || true)"
+measure "watcher: $(looks) looks, ${MISSES} that could not read the cluster"
+[ $((MISSES * 20)) -le "$(looks)" ] || fail "the watcher missed more than one look in twenty: it proves too little"
+kill "$WATCHER" >/dev/null 2>&1 || true; WATCHER=""
+clean_up
+echo; echo "Measured:"; for m in "${MEASURE[@]}"; do echo "  ${m}"; done
+echo; echo "OK T2 passed in $((SECONDS - STARTED)) s: no closed tenant opened and no purged one returned"
