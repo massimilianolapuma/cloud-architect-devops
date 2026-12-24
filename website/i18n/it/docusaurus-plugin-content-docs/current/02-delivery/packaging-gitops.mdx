@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: b8469d3a40e7347a72f72aa647ef9804f3f3051b41de66ee4d5b9b0f41620fc7
+source_sha256: 8719b0e1614c0917efc7a914001d0ade193dbb7002be8c141b7c7d57a014fff3
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -365,7 +365,7 @@ release:
 | Caso | Che cosa succede | Visto nella dimostrazione |
 |---|---|---|
 | **Nuovo tenant** | Prima il segnaposto; poi il writer aggiunge il primo file, con la build del passo del tenant | Sì |
-| **Tenant rimosso** | Dopo una purge verificata, `tenant-manager` rimuove il file del tenant con un commit `offboard` firmato. Solo quel commit permette al writer di rimuovere il file di release | Solo nei test senza cluster (F5) |
+| **Tenant rimosso** | Dopo una purge verificata, `tenant-manager` rimuove il file del tenant con un commit `offboard` firmato. Solo quel commit permette al writer di rimuovere il file di release | La prima metà, il 2026-12-24 con il vero servizio. Quella del writer solo nei test senza cluster (F5) |
 | **Identificatore riutilizzato** | Il vecchio file di release ha la vecchia generazione: segnaposto, mai la vecchia build | Sì (G6) |
 | **File del tenant perso** | L'Application sparisce, workload e guardrail insieme: **un'interruzione, nessuna perdita di isolamento**. Il database rimane | Sì: sparita in 19 s; 60 s dopo il ripristino era in esecuzione la stessa build, e la sua migrazione è stata eseguita ancora una volta (G7) |
 | **File di release perso, o di un'altra generazione o di un altro ambiente** | Il tenant ricade sul segnaposto e **il suo prodotto viene rimosso**: un'interruzione | Sì: lo ha riparato il `follow` del writer, 41 s (G1d) |
@@ -381,7 +381,7 @@ L'ultimo caso è quello pericoloso, perché nulla in Argo CD lo ferma. Il writer
 | Livello | Una sospensione fa, in quest'ordine | Che cosa resta aperto |
 |---|---|---|
 | Standard | Workload a zero, poi il ruolo del database rifiuta i login | Un'istruzione lunga già in esecuzione, vedi sotto |
-| Premium, database nel cluster | Workload a zero, poi ibernazione | L'ibernazione non è mai stata eseguita |
+| Premium, database nel cluster | Workload a zero, poi ibernazione | Non visto con un prodotto: l'ibernazione è stata eseguita il 2026-12-24 per un tenant che non ne aveva |
 | Premium, istanza gestita su cloud | Workload a zero | L'istanza risponde ancora a chiunque possieda una credenziale |
 
 SQL Server e MongoDB: va a zero solo il workload; il rifiuto dei login non è progettato.
@@ -391,9 +391,9 @@ SQL Server e MongoDB: va a zero solo il workload; il rifiuto dei login non è pr
 Quindi, per ogni database di tenant:
 
 - imposta `client_connection_check_interval` per il ruolo del tenant. È stato provato solo per una sessione;
-- in un incidente, controlla dopo la sospensione se ci sono istruzioni in esecuzione e terminale. **Chi lo fa, e con quale diritto, non è progettato.**
+- in un incidente, controlla dopo la sospensione se ci sono istruzioni in esecuzione e terminale. **Chi lo fa dopo una sospensione, e con quale diritto, non è progettato.** In una purge lo fa il chart del tenant della piattaforma, vedi sotto.
 
-**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. Oggi `tenant-manager` non lo controlla. Lo stesso tipo di istruzione blocca anche la purge: in esecuzioni precedenti non è stato possibile eliminare il database finché le sessioni non sono state terminate a mano.
+**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. `tenant-manager` lo controlla: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Il suo passo è stato eseguito sul database condiviso; una purge intera con un'istruzione ancora in esecuzione no.
 
 #### Quanto può aspettare una sospensione
 
@@ -405,15 +405,16 @@ Una sola Application significa una sync alla volta. **Una sync che viene ritenta
 | Dopo 3 tentativi falliti di una sync che viene ritentata | **1.089 s, circa 18 minuti** |
 | Lo stesso, con `retry.refresh: true` nell'ApplicationSet | **100 s** |
 | Mentre un commit di release non è firmato | 805 s dopo il sigillo; 1.268 s dopo il proprio commit |
+| Lo stesso, con `retry.refresh: true` (seconda esecuzione) | **98 s** dopo il sigillo |
 | In una finestra chiusa di un tenant premium | Quando la finestra si apre, o con una sync manuale |
 
 Sono singole osservazioni su un solo Mac, con 10 tentativi e pause da 10 secondi a 2 minuti. Non sono obiettivi.
 
-- **`retry.refresh: true` è ciò verso cui puntano le evidenze**, e **non è deciso**: l'esempio mantiene `false`, il valore predefinito di Argo CD. L'effetto su una migrazione corretta non è stato provato.
+- **Imposta `retry.refresh: true`**, come fanno l'esempio e gli ApplicationSet della piattaforma; il valore predefinito di Argo CD è `false`. Accorcia anche il ritorno da una migrazione fallita: con i dati riparati e il tentativo incrementato, il tenant eseguiva la nuova build dopo **42 s**, contro 1.186 s senza. Una sola osservazione per ciascuno.
 - **Dai una scadenza a ogni migrazione.** Senza, l'attesa non ha limite. L'esempio imposta 900 secondi.
 - **Se non si può aspettare**, una persona porta il workload a zero e rifiuta il login, con accesso a tempo limitato e una registrazione. Mentre una sorgente era rifiutata, Argo CD non ha ripristinato il workload nei 120 secondi osservati (G3). Nel funzionamento normale lo fa: 3 repliche impostate a mano sono tornate 1 dopo 22 secondi (G10).
 
-**Finestre chiuse.** La [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) di Argo CD trattiene l'intera Application, sospensione compresa. `tenant-manager` può avviare una sync manuale, solo per una sospensione o una purge (PG-D11, non costruito). La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
+**Finestre chiuse.** La [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) di Argo CD trattiene l'intera Application, sospensione compresa. `tenant-manager` può avviare una sync manuale, solo per una sospensione o una purge (PG-D11). È costruito, con una admission policy che restringe il diritto, e non è ancora stato eseguito su un cluster; in G8 la sync l'ha avviata uno script. La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
 
 ### Commit non firmati, e come si riprende il lavoro
 
@@ -581,11 +582,11 @@ L'accesso per farlo è personale e a tempo limitato, su AKS per esempio con [Pri
 Pezzo eseguibile: `reference/gitops-promotion/`, un release writer con i suoi test, un piccolo chart di prodotto, la regola per il server Git e l'ApplicationSet, dimostrati insieme su un cluster locale.
 
 ```bash
-task release-files:check      # the writer, the files, the chart, the Git rule; no cluster; about 80 seconds
-task ref:gitops-promotion     # the proof on the local cluster; about 3 hours
+task release-files:check      # the writer, the files, the chart, the Git rule; no cluster; about two minutes
+task ref:gitops-promotion     # the proof on the local cluster; a little over an hour
 ```
 
-Il primo richiede Git, GnuPG, Helm e Node. Il secondo richiede la macchina Podman `cad` e `task ref:gitops-bootstrap`; rimuove ciò che crea.
+Il primo richiede Git, GnuPG, Helm, yq e Node. Il secondo richiede la macchina Podman `cad` e `task ref:gitops-bootstrap`; rimuove ciò che crea.
 
 | Prendi | Percorso nel pezzo |
 |---|---|
@@ -595,7 +596,7 @@ Il primo richiede Git, GnuPG, Helm e Node. Il secondo richiede la macchina Podma
 | Una policy con chiavi proprie per ciascun repository | `manifests/appproject.yaml` |
 | I controlli di cui un chart di prodotto ha bisogno, e il suo schema chiuso | `charts/product/templates/_helpers.tpl`, `charts/product/values.schema.json` |
 
-**Non prendere `charts/tenant/`**: fa le veci del chart della piattaforma, che non accetta ancora questa disposizione.
+**Non prendere `charts/tenant/`**: fa le veci del chart della piattaforma, `reference/charts/tenant`, che accetta questa disposizione dal 2026-12-23. Gli ApplicationSet per i tenant reali sono in `reference/gitops/`.
 
 ### I comandi del writer
 
@@ -614,8 +615,8 @@ La pipeline gli fornisce i cloni dei repository, una registrazione di ciascuna b
 
 **Prima di qualsiasi altra cosa**
 
-- [ ] Controlla che `tenant-manager` e il chart del tenant supportino questa disposizione. Al 2026-12-23 non la supportano: vedi [che cosa non è costruito](/01-multi-tenant/control-plane.mdx#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito).
-- [ ] Decidi `retry.refresh` per l'ApplicationSet, e misura con la tua impostazione una sospensione durante una sync fallita.
+- [ ] Prendi `tenant-manager` e il chart del tenant in una versione che supporti questa disposizione, come quelli in `reference/`. Leggi prima [che cosa non è costruito o non è provato](/01-multi-tenant/control-plane.mdx#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito).
+- [ ] Imposta `retry.refresh: true` nell'ApplicationSet, e misura una sospensione durante una sync fallita.
 - [ ] Decidi chi termina le istruzioni in esecuzione di un tenant sospeso, e con quale diritto.
 - [ ] Mostra a chi approva, prima dell'approvazione, quali tenant cambiano, da quale build a quale, e le evidenze. L'esempio non lo fa.
 - [ ] Nomina gli approvatori. Non devono aver lavorato alla build, e ci sono sei approvazioni per release.
@@ -659,7 +660,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. Le cifre per i pesi spostati sono state calcolate con uno script che non è stato conservato.
 
 - **Provato dal vivo in locale** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 con PostgreSQL 17.12, Helm v4.3.3; un cluster, un prodotto fittizio, chiavi di test):
-  - `task ref:gitops-promotion`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, da G1 a G11 superati**, in 10.154 s. Tutti i tempi di questo capitolo sono singole osservazioni di quel giorno.
+  - `task ref:gitops-promotion`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, da G1 a G11 superati**, in 10.154 s. Tutti i tempi di questo capitolo sono singole osservazioni; sono di questa esecuzione, salvo dove il testo nomina la seconda.
 
     | Id | Che cosa è stato superato |
     |---|---|
@@ -674,18 +675,21 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
     | G10 | Una modifica a mano annullata; un cluster non consentito |
     | G11 | Sette push firmati con un file estraneo rifiutati; i valori propri del chart non scavalcati |
 
-  - `task release-files:check`, 2026-12-23, registrato nello stesso file: **exit 0, 56 test, 56 superati, 0 saltati**. Copre da F1 a F9 e la regola del server Git. Rieseguito mentre si scriveva questo capitolo, lo stesso giorno (77 s): 56 su 56 superati.
+  - Lo stesso task di nuovo, dal 2026-12-23 23:05 al 2026-12-24 00:19 ora locale (stesso file): **exit 0**, 26 asserzioni, in 4.126 s, con le correzioni di una revisione di sicurezza, `retry.refresh: true` dall'inizio e senza i casi lenti di G5.
+  - `task ref:control-plane`, 2026-12-24, registrato in `reference/control-plane/RESULTS.md`: **exit 0**, 16 asserzioni. Esegue questa disposizione con il vero `tenant-manager` e il vero chart del tenant: il release writer ha promosso il prodotto di esempio a un tenant in `test`; il servizio ne ha mostrato il digest, ne ha visto applicata la sospensione, l'ha riportato in funzione, e ha eliminato i dati solo dopo una sospensione.
+  - `task release-files:check`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, 56 test, 56 superati, 0 saltati**. Copre da F1 a F9 e la regola del server Git. Rieseguito mentre si scriveva questo capitolo, lo stesso giorno (77 s): 56 su 56 superati. Con i test aggiunti da allora, 80 su 80 superati quella sera (`reference/control-plane/RESULTS.md`); comprendono una promozione in `prod` per i file che `tenant-manager` scrive.
   - I controlli del writer rotti di proposito, 2026-12-23 (stesso file): ne sono stati rimossi 14, uno alla volta. Dodici rimozioni hanno fatto fallire un test; due no, e quei due test sono stati corretti.
 - **Non provato:**
-  - **`tenant-manager` e il vero chart del tenant con questa disposizione.** La loro parte l'hanno fatta uno script e un chart fittizio. Nulla mostra un tenant che diventa `ready`, `failed` o bloccato, una purge che aspetta una sospensione, o una sync avviata dal servizio.
+  - **Con il vero `tenant-manager`, su un cluster:** un tenant trattenuto da una finestra chiusa, una sync avviata dal servizio, un tenant premium con un prodotto e una release in `prod`. In `task ref:gitops-promotion` la parte del servizio la fanno uno script e un chart fittizio.
+  - `task ref:gitops-promotion-failures` e `task ref:control-plane-failures`, i casi lenti e di errore: nessuno dei due è stato eseguito.
   - Qualsiasi forge: le approvazioni e il loro passaggio al job, il rifiuto dei push non firmati, le regole sui percorsi dei file. Le registrazioni di approvazione della dimostrazione sono state scritte dallo script.
   - Diversi hub o cluster, un hub letto dall'esterno, un tenant che cambia cluster. Un solo Argo CD ha fatto le veci di due hub.
   - Un prodotto con più di un'immagine: quello fittizio ne ha una, e il writer ne confronta una.
   - Una migrazione fallita di un tenant premium, o di una build che non è più l'ultima: `--again` rifiuta entrambe, stando alla lettura del codice. La dimostrazione ha usato un tenant del ring `early`.
   - PREPROD. DEV, gli snapshot, le finestre premium nel writer, il percorso di emergenza e il rilascio offline sono stati eseguiti solo nei test senza cluster.
   - L'anteprima per chi approva, lo slot, le attese, il vincolo sullo stato dell'hub, il train e i blocchi: non costruiti.
-  - `retry.refresh: true` con una migrazione riparata; `client_connection_check_interval` sul ruolo di un tenant, oltre una sola sessione.
-  - Ibernazione, istanze di database gestite, SQL Server, MongoDB, migrazioni reali.
+  - `client_connection_check_interval` sul ruolo di un tenant, oltre una sola sessione.
+  - Ibernazione di un tenant con un prodotto, istanze di database gestite, SQL Server, MongoDB, migrazioni reali.
   - Un registry con TLS o credenziali, Harbor, firme di chart e immagini, trasferimento air-gapped, il primo segreto come descritto qui.
   - Kargo, Flux, Fleet, Config Sync, Cloud Deploy e ogni altra opzione non scelta: confrontati solo sulla carta.
   - AKS, GKE, RKE2 e qualsiasi servizio cloud. Scala e carico.

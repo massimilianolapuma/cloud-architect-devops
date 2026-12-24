@@ -364,7 +364,7 @@ release:
 | Case | What happens | Seen in the proof |
 |---|---|---|
 | **New tenant** | Placeholder first; the writer then adds the first file, with the build of the tenant's step | Yes |
-| **Tenant removed** | After a verified purge, `tenant-manager` removes the tenant file with a signed `offboard` commit. Only that commit lets the writer remove the release file | Only in the tests without a cluster (F5) |
+| **Tenant removed** | After a verified purge, `tenant-manager` removes the tenant file with a signed `offboard` commit. Only that commit lets the writer remove the release file | The first half, on 2026-12-24 with the real service. The writer's half only in the tests without a cluster (F5) |
 | **Identifier used again** | The old release file has the old generation: placeholder, never the old build | Yes (G6) |
 | **Tenant file lost** | The Application goes, workload and guardrails together: **an outage, no loss of isolation**. The database stays | Yes: gone in 19 s; 60 s after the restore the same build ran, and its migration ran once more (G7) |
 | **Release file lost, or of another generation or environment** | The tenant falls to the placeholder and **its product is removed**: an outage | Yes: the writer's `follow` repaired it, 41 s (G1d) |
@@ -380,7 +380,7 @@ The last case is the dangerous one, because nothing in Argo CD stops it. The wri
 | Tier | A suspension does, in this order | What stays open |
 |---|---|---|
 | Standard | Workload to zero, then the database role refuses logins | A long statement that is already running, below |
-| Premium, database in the cluster | Workload to zero, then hibernation | Hibernation has never been run |
+| Premium, database in the cluster | Workload to zero, then hibernation | Not seen with a product: hibernation ran on 2026-12-24 for a tenant without one |
 | Premium, managed instance on cloud | Workload to zero | The instance still answers whoever holds a credential |
 
 SQL Server and MongoDB: only the workload goes to zero; refusing logins is not designed.
@@ -390,9 +390,9 @@ SQL Server and MongoDB: only the workload goes to zero; refusing logins is not d
 So, for each tenant database:
 
 - set `client_connection_check_interval` for the tenant's role. It was tried for one session only;
-- in an incident, check for running statements after the suspension and end them. **Who does it, and with which right, is not designed.**
+- in an incident, check for running statements after the suspension and end them. **Who does it after a suspension, and with which right, is not designed.** At a purge the platform's tenant chart does it, below.
 
-**A purge** is committed only after a suspension has been applied. `tenant-manager` does not check that today. The same kind of statement also blocks it: in earlier runs the database could not be dropped until the sessions were ended by hand.
+**A purge** is committed only after a suspension has been applied. `tenant-manager` checks that: on 2026-12-24 both offboardings of its proof suspended first, and the purge followed the applied suspension (`reference/control-plane/RESULTS.md`). The same kind of statement also blocks the drop: in earlier runs of the sample it had to be ended by hand. The platform's tenant chart now has a Job for it, which uses the credential of the tenant's own role, so no right over other tenants. Its step ran against the shared database; a whole purge with a statement still running has not.
 
 #### How long a suspension can wait
 
@@ -404,15 +404,16 @@ One Application means one sync at a time. **A sync that is being retried keeps t
 | After 3 failed attempts of a sync that is being retried | **1,089 s, about 18 minutes** |
 | The same, with `retry.refresh: true` in the ApplicationSet | **100 s** |
 | While a release commit is unsigned | 805 s after the seal; 1,268 s after its own commit |
+| The same, with `retry.refresh: true` (second run) | **98 s** after the seal |
 | In a closed window of a premium tenant | When the window opens, or by a manual sync |
 
 These are single observations on one Mac, with 10 retries and pauses from 10 seconds to 2 minutes. They are not targets.
 
-- **`retry.refresh: true` is what the evidence points to**, and **it is not decided**: the sample keeps `false`, Argo CD's default. What it does to a corrected migration was not run.
+- **Set `retry.refresh: true`**, as the sample and the platform's ApplicationSets do; Argo CD's default is `false`. It also shortens the way back from a failed migration: with the data repaired and the attempt raised, the tenant ran the new build after **42 s**, against 1,186 s without it. One observation each.
 - **Give every migration a deadline.** Without one the wait has no limit. The sample sets 900 seconds.
 - **If it cannot wait**, a person scales the workload to zero and refuses the login, with time-limited access and a record. While a source was refused, Argo CD did not put the workload back in the 120 seconds observed (G3). In normal operation it does: 3 replicas set by hand were 1 again after 22 seconds (G10).
 
-**Closed windows.** Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) holds the whole Application, a suspension included. `tenant-manager` may start a manual sync, for a suspension or a purge only (PG-D11, not built). The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
+**Closed windows.** Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) holds the whole Application, a suspension included. `tenant-manager` may start a manual sync, for a suspension or a purge only (PG-D11). It is built, with an admission policy that narrows the right, and has not run on a cluster yet; in G8 a script started the sync. The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
 
 ### Unsigned commits, and how work starts again
 
@@ -580,11 +581,11 @@ Access for it is personal and time-limited, on AKS for example with [Privileged 
 Runnable piece: `reference/gitops-promotion/`, a release writer with its tests, a small product chart, the rule for the Git server and the ApplicationSet, proven together on a local cluster.
 
 ```bash
-task release-files:check      # the writer, the files, the chart, the Git rule; no cluster; about 80 seconds
-task ref:gitops-promotion     # the proof on the local cluster; about 3 hours
+task release-files:check      # the writer, the files, the chart, the Git rule; no cluster; about two minutes
+task ref:gitops-promotion     # the proof on the local cluster; a little over an hour
 ```
 
-The first needs Git, GnuPG, Helm and Node. The second needs the Podman machine `cad` and `task ref:gitops-bootstrap`; it removes what it creates.
+The first needs Git, GnuPG, Helm, yq and Node. The second needs the Podman machine `cad` and `task ref:gitops-bootstrap`; it removes what it creates.
 
 | Take | Path in the piece |
 |---|---|
@@ -594,7 +595,7 @@ The first needs Git, GnuPG, Helm and Node. The second needs the Podman machine `
 | A policy with its own keys for each repository | `manifests/appproject.yaml` |
 | The checks a product chart needs, and its closed schema | `charts/product/templates/_helpers.tpl`, `charts/product/values.schema.json` |
 
-**Do not take `charts/tenant/`**: it stands in for the platform's chart, which does not accept this layout yet.
+**Do not take `charts/tenant/`**: it stands in for the platform's chart, `reference/charts/tenant`, which accepts this layout since 2026-12-23. The ApplicationSets for real tenants are in `reference/gitops/`.
 
 ### The commands of the writer
 
@@ -613,8 +614,8 @@ The pipeline gives it clones of the repositories, a record of each build (`<buil
 
 **Before anything else**
 
-- [ ] Check that `tenant-manager` and the tenant chart support this layout. On 2026-12-23 they do not: see [what is not built](/01-multi-tenant/control-plane.mdx#what-adr-0012-changes-and-what-is-not-built).
-- [ ] Decide `retry.refresh` for the ApplicationSet, and measure a suspension during a failed sync with your setting.
+- [ ] Take `tenant-manager` and the tenant chart in a version that supports this layout, as those in `reference/` do. Read first [what is not built or not proven](/01-multi-tenant/control-plane.mdx#what-adr-0012-changes-and-what-is-not-built).
+- [ ] Set `retry.refresh: true` in the ApplicationSet, and measure a suspension during a failed sync.
 - [ ] Decide who ends the running statements of a suspended tenant, and with which right.
 - [ ] Show the approver, before the approval, which tenants change, from which build to which, and the evidence. The sample does not.
 - [ ] Name the approvers. They may not have worked on the build, and there are six approvals per release.
@@ -658,7 +659,7 @@ Statements about products were read from their documentation on 2026-12-22 by th
 The sums are printed under each matrix, so they can be checked by hand. The figures for moved weights were computed with a script that was not kept.
 
 - **Exercised live locally** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 with PostgreSQL 17.12, Helm v4.3.3; one cluster, a stand-in product, test keys):
-  - `task ref:gitops-promotion`, 2026-12-23, recorded in `reference/gitops-promotion/RESULTS.md`: **exit 0, G1 to G11 passed**, in 10,154 s. All times in this chapter are single observations of that day.
+  - `task ref:gitops-promotion`, 2026-12-23, recorded in `reference/gitops-promotion/RESULTS.md`: **exit 0, G1 to G11 passed**, in 10,154 s. All times in this chapter are single observations; they are of this run unless the text names the second.
 
     | Id | What passed |
     |---|---|
@@ -673,18 +674,21 @@ The sums are printed under each matrix, so they can be checked by hand. The figu
     | G10 | A change by hand reverted; a cluster that is not allowed |
     | G11 | Seven signed pushes with a foreign file refused; the chart's own values not overridden |
 
-  - `task release-files:check`, 2026-12-23, recorded in the same file: **exit 0, 56 tests, 56 passed, 0 skipped**. It covers F1 to F9 and the rule of the Git server. Run again while this chapter was written, the same day (77 s): 56 of 56 passed.
+  - The same task again, 2026-12-23 23:05 to 2026-12-24 00:19 local time (same file): **exit 0**, 26 assertions, in 4,126 s, with the fixes of a security review, `retry.refresh: true` from the start and without the slow cases of G5.
+  - `task ref:control-plane`, 2026-12-24, recorded in `reference/control-plane/RESULTS.md`: **exit 0**, 16 assertions. It runs this layout with the real `tenant-manager` and the real tenant chart: the release writer promoted the sample product to a tenant in `test`; the service showed its digest, saw its suspension applied and brought it back, and purged only after a suspension.
+  - `task release-files:check`, 2026-12-23, recorded in the same file: **exit 0, 56 tests, 56 passed, 0 skipped**. It covers F1 to F9 and the rule of the Git server. Run again while this chapter was written, the same day (77 s): 56 of 56 passed. With the tests added since, 80 of 80 passed that evening (`reference/control-plane/RESULTS.md`); they include a promotion to `prod` for the files that `tenant-manager` writes.
   - The checks of the writer broken on purpose, 2026-12-23 (same file): 14 were removed one at a time. Twelve removals made a test fail; two did not, and those two tests were corrected.
 - **Not exercised:**
-  - **`tenant-manager` and the real tenant chart with this layout.** A script and a stand-in chart did their part. Nothing shows a tenant that becomes `ready`, `failed` or held, a purge that waits for a suspension, or a sync started by the service.
+  - **With the real `tenant-manager`, on a cluster:** a tenant held by a closed window, a sync started by the service, a premium tenant with a product, and a release to `prod`. In `task ref:gitops-promotion` a script and a stand-in chart do the service's part.
+  - `task ref:gitops-promotion-failures` and `task ref:control-plane-failures`, the slow and the failure cases: neither has run.
   - Every forge: approvals and their hand-over to the job, the refusal of unsigned pushes, rules on file paths. The approval records of the proof were written by the script.
   - Several hubs or clusters, a hub read from outside, a tenant that changes cluster. One Argo CD stood for two hubs.
   - A product with more than one image: the stand-in has one, and the writer compares one.
   - A failed migration of a premium tenant, or of a build that is no longer the last: `--again` refuses both, by reading the code. The proof used a tenant of the ring `early`.
   - PREPROD. DEV, snapshots, premium windows in the writer, the emergency path and the offline release ran only in the tests without a cluster.
   - The preview for the approver, the slot, the waits, the gate on the hub's state, the train and the holds: not built.
-  - `retry.refresh: true` with a repaired migration; `client_connection_check_interval` on a tenant's role, beyond one session.
-  - Hibernation, managed database instances, SQL Server, MongoDB, real migrations.
+  - `client_connection_check_interval` on a tenant's role, beyond one session.
+  - Hibernation of a tenant with a product, managed database instances, SQL Server, MongoDB, real migrations.
   - A registry with TLS or credentials, Harbor, signatures of charts and images, air-gapped transfer, the first secret as described here.
   - Kargo, Flux, Fleet, Config Sync, Cloud Deploy and every other option not chosen: compared on paper only.
   - AKS, GKE, RKE2 and every cloud service. Scale and load.
