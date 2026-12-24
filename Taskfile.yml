@@ -74,6 +74,11 @@ tasks:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick
 
+  platform-recovery:model:
+    desc: Check the rules of the platform recovery's comparison in their model (every order of events for one tenant, id used twice), and that the service's rule is the model's; about 10 seconds
+    cmds:
+      - node --test "reference/platform-recovery/model/*.test.mjs"
+
   db-releases:model:
     desc: On request. Explore the rules of database releases in full mode (11 scenarios, every rule switched off in turn); 6 to 7 minutes
     cmds:

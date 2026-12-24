@@ -149,7 +149,7 @@ public sealed class JudgementTests
     /// The model of the design in mode `final` is the reference: 360,360 combinations of voices, two
     /// generations. The rows and the last known list go through the code that reads them, so that an approved
     /// offboarding is one here as it is in the registry: a suspension, and an event. The number and the hash
-    /// come from <c>model-verdicts.mjs</c>, run on 2026-12-24 with the model of the third addition.
+    /// come from <c>reference/platform-recovery/model/verdicts.mjs</c>, whose own test compares them with these.
     /// </summary>
     [Fact]
     public void EveryCombination_IsJudgedAsTheModelDoes()
