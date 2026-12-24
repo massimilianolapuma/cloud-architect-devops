@@ -57,6 +57,13 @@ public interface ITenantRegistry
 
     Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
 
+    /// <summary>Confirms a purge that waits after a recovery, for this generation only.</summary>
+    Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, Audit audit, CancellationToken ct);
+
+    Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
+
+    Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
+
     /// <summary>Every event of the tenant, all generations, oldest first.</summary>
     Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct);
 }

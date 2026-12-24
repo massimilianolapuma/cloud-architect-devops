@@ -20,6 +20,10 @@ public sealed record PutTierRequest(string? Tier);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutRingRequest(string? Ring);
 
+/// <summary>The generation is asked for on purpose: a purge is answered for one tenant and one generation.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record HeldPurgeRequest(int? Generation);
+
 /// <summary>Why the tenant waits: a sync window is closed (TR-D25). Not a failure.</summary>
 public sealed record HeldView(DateTimeOffset Since, string Reason);
 
@@ -31,11 +35,15 @@ public sealed record HeldView(DateTimeOffset Since, string Reason);
 public sealed record TenantView(string Id, string DisplayName, string Env, string Tier, string Class, string Cluster, string Ring, string State, int Generation,
     string? Suspension, DateTimeOffset? PurgeAfter, HeldView? Held, ProductView? Product)
 {
+    /// <summary>A purge that waits for a person after a recovery; left out of the answer when there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HeldPurge? HeldPurge { get; init; }
+
     public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id));
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge };
 }
 
 public static partial class TenantEndpoints
@@ -151,6 +159,17 @@ public static partial class TenantEndpoints
             var graceDays = config.GetValue("Offboarding:GraceDays", 30);
             return ToHttp(await registry.ApproveOffboardingAsync(id, AuditOf(http), graceDays, ct));
         }).RequireAuthorization(AuthSetup.Offboard);
+
+        // A purge that waits after a recovery of the platform: confirmed by one offboarder, or withdrawn by two.
+        void MapHeldPurge(string path, Func<ITenantRegistry, string, int, Audit, CancellationToken, Task<RegistryResult>> answer) =>
+            tenants.MapPost($"/{{id}}/held-purge/{path}", async (string id, HeldPurgeRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+                body.Generation is { } generation
+                    ? ToHttp(await answer(registry, id, generation, AuditOf(http), ct))
+                    : BadRequest("generation is required: a purge is answered for one tenant and one generation"))
+                .RequireAuthorization(AuthSetup.Offboard);
+        MapHeldPurge("confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, audit, ct));
+        MapHeldPurge("withdrawal", (r, id, g, audit, ct) => r.RequestPurgeWithdrawalAsync(id, g, audit, ct));
+        MapHeldPurge("withdrawal/approval", (r, id, g, audit, ct) => r.ApprovePurgeWithdrawalAsync(id, g, audit, ct));
     }
 
     private static IResult BadRequest(string detail) =>

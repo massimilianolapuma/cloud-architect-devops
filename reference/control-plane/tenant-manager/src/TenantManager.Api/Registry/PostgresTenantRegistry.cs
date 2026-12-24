@@ -13,8 +13,8 @@ namespace TenantManager.Api.Registry;
 public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProvider clock) : ITenantRegistry, ILifecycleStore
 {
     private const string ServiceSubject = "tenant-manager";
-    private const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class";
+    internal const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason";
 
     public async Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct)
     {
@@ -29,7 +29,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
@@ -105,6 +105,15 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, h) => TenantRules.Resume(t, TenantRules.SuspendedByOperator(h)), null, ct);
 
+    public Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, h) => TenantRules.ConfirmPurge(t, generation, h, clock.GetUtcNow()), null, ct);
+
+    public Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, h) => TenantRules.RequestPurgeWithdrawal(t, generation, h), null, ct);
+
+    public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, h) => TenantRules.ApprovePurgeWithdrawal(t, generation, h, audit.Subject), null, ct);
+
     private async Task<RegistryResult> Apply(
         string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide,
         string? newTier, CancellationToken ct)
@@ -128,7 +137,8 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using (var update = new NpgsqlCommand(
             """
             UPDATE tenants SET tier = @tier, ring = @ring, state = @state, updated_at = @now, move_phase = @phase,
-                   suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL
+                   suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL,
+                   purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason
              WHERE id = @id
             """, connection, tx))
         {
@@ -140,6 +150,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             update.Parameters.AddWithValue("phase", (object?)updated.MovePhase ?? DBNull.Value);
             update.Parameters.Add(Time("applied", updated.SuspensionAppliedAt));
             update.Parameters.Add(Time("purge", updated.PurgeAfter));
+            AddMark(update, updated.HeldPurge);
             await update.ExecuteNonQueryAsync(ct);
         }
 
@@ -288,7 +299,14 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         return true;
     }
 
-    private static NpgsqlParameter Time(string name, DateTimeOffset? value) =>
+    internal static void AddMark(NpgsqlCommand command, HeldPurge? held)
+    {
+        command.Parameters.Add(new NpgsqlParameter<int?>("mark", held?.Generation) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
+        command.Parameters.Add(Time("mark_since", held?.Since));
+        command.Parameters.Add(new NpgsqlParameter<string?>("mark_reason", held?.Reason) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+    }
+
+    internal static NpgsqlParameter Time(string name, DateTimeOffset? value) =>
         new(name, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = (object?)value?.ToUniversalTime() ?? DBNull.Value };
 
     public async Task<long> RecordEventAsync(string tenantId, int generation, string kind, string? commitSha, JsonObject? detail, CancellationToken ct)
@@ -348,7 +366,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         return list;
     }
 
-    private static Tenant Map(NpgsqlDataReader r) => new(
+    internal static Tenant Map(NpgsqlDataReader r) => new(
         r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6),
         r.GetFieldValue<DateTimeOffset>(7), r.IsDBNull(8) ? null : r.GetString(8))
     {
@@ -358,5 +376,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         HeldReason = r.IsDBNull(12) ? null : r.GetString(12),
         Ring = r.GetString(13),
         Class = r.GetString(14),
+        HeldPurge = r.IsDBNull(15) ? null : new HeldPurge(r.GetInt32(15), r.GetFieldValue<DateTimeOffset>(16), r.GetString(17)),
     };
 }

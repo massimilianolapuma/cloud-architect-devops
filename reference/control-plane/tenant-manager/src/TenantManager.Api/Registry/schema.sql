@@ -45,6 +45,18 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_after timestamptz;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS held_since timestamptz;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS held_reason text;
 
+-- A purge that the comparison after a disaster holds until a person confirms it or two withdraw it
+-- (platform recovery). The checks make sure that nothing leaves the suspension, or gives the row
+-- another generation, while the mark is there: the change fails instead of losing the purge.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_generation integer;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_since timestamptz;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS purge_held_reason text;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_purge_held;
+ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
+    (purge_held_generation IS NULL AND purge_held_since IS NULL AND purge_held_reason IS NULL)
+    OR (purge_held_generation IS NOT NULL AND purge_held_generation = generation AND state = 'suspended' AND purge_after IS NULL
+        AND purge_held_since IS NOT NULL AND purge_held_reason IS NOT NULL));
+
 -- Append-only: who, what, when, request id, generation, commit SHA, outcome.
 CREATE TABLE IF NOT EXISTS tenant_events (
     id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

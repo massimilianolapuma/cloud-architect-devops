@@ -95,6 +95,15 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.Resume(t, TenantRules.SuspendedByOperator(History(t))), t => t);
 
+    public Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.ConfirmPurge(t, generation, History(t), DateTimeOffset.UtcNow), t => t);
+
+    public Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.RequestPurgeWithdrawal(t, generation, History(t)), t => t);
+
+    public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.ApprovePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
+
     public Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
         string? commitSha, JsonObject? detail, CancellationToken ct)
     {

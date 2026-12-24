@@ -495,6 +495,40 @@ public sealed class TenantObserverTests
         Assert.Equal(TenantStates.Deleting, State());
     }
 
+    /// <summary>Platform recovery: a purge that waits for a person does not start, whatever date the row has.</summary>
+    [Fact]
+    public async Task AHeldPurge_NeverStarts()
+    {
+        _registry.Seed(Seed(TenantStates.Suspended) with
+        {
+            HeldPurge = new HeldPurge(1, T0, "INC-1"), SuspensionAppliedAt = T0, PurgeAfter = T0,
+        });
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal(TenantStates.Suspended, State());
+        Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.PurgeStarted);
+    }
+
+    /// <summary>
+    /// The events of a purge that a disaster interrupted come back with the registry. They say nothing of
+    /// the purge that was held, confirmed and started again: the file is removed only after a new verification.
+    /// </summary>
+    [Fact]
+    public async Task Deleting_AVerificationFromBeforeTheLastStart_DoesNotCount()
+    {
+        Seed(TenantStates.Deleting);
+        _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
+        _registry.AddEvent("acme", 1, EventKinds.PurgeVerified, "tenant-manager");
+        _registry.AddEvent("acme", 1, EventKinds.FileRemoved, "tenant-manager", "old");
+        _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal(TenantStates.Deleting, State());
+        Assert.Equal(4, _registry.Events.Count);
+    }
+
     [Fact]
     public async Task ASuspensionByAnOperator_IsNeverPurged()
     {

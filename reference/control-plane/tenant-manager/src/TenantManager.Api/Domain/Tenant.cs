@@ -40,6 +40,12 @@ public sealed record Tenant(
     public string? HeldReason { get; init; }
 
     /// <summary>
+    /// A purge that waits for a person after a recovery of the platform; null otherwise. Only a
+    /// suspended tenant has one, and no change of state removes it: the registry refuses the change.
+    /// </summary>
+    public HeldPurge? HeldPurge { get; init; }
+
+    /// <summary>
     /// The row after a change of state: what belongs to a suspension stays only while the tenant is
     /// suspended or being deleted, and a new state is not held until the observer says so. The
     /// PostgreSQL registry writes the same in SQL.
@@ -59,6 +65,9 @@ public sealed record Tenant(
         };
     }
 }
+
+/// <summary>The mark of a held purge: for which generation, since when, and which copies knew of the purge.</summary>
+public sealed record HeldPurge(int Generation, DateTimeOffset Since, string Reason);
 
 /// <summary>
 /// The phases of a tier change from standard to premium (design D10), each one commit:
@@ -217,6 +226,22 @@ public static class EventKinds
 
     /// <summary>The reconciler wrote back a missing or differing tenant file (design D3).</summary>
     public const string Restored = "restored";
+
+    /// <summary>The comparison after a disaster found a purge and holds it: a person confirms it, or two withdraw it.</summary>
+    public const string PurgeHeld = "purge-held";
+
+    /// <summary>The comparison cleared the purge date of an approved offboarding; the same two answers are left.</summary>
+    public const string PurgeDateCleared = "purge-date-cleared";
+
+    public const string PurgeConfirmed = "purge-confirmed";
+
+    public const string PurgeWithdrawalRequested = "purge-withdrawal-requested";
+
+    /// <summary>Two people withdrew the purge: an ordinary suspension is left.</summary>
+    public const string PurgeWithdrawn = "purge-withdrawn";
+
+    /// <summary>The comparison closed outbox entries of the tenant: its signed list has written them.</summary>
+    public const string OutboxClosed = "outbox-closed";
 }
 
 /// <summary>Kinds of entries in the outbox; each becomes one commit in the GitOps repository (Task 9).</summary>

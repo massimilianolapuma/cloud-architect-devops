@@ -3,6 +3,7 @@ using TenantManager.Api.Auth;
 using TenantManager.Api.Endpoints;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Observer;
+using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -13,6 +14,8 @@ builder.Services.AddTenantManagerAuth(builder.Configuration);
 builder.Services.AddSingleton<ReconciliationStatus>();
 builder.Services.AddSingleton<ProductStatus>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
+
+var recovery = RecoveryOptions.From(builder.Configuration);
 
 var connectionString = builder.Configuration.GetConnectionString("Registry");
 if (!string.IsNullOrEmpty(connectionString))
@@ -33,7 +36,8 @@ else
 // The outbox worker runs only where a tenants repository is configured; it
 // needs the registry database, the repository and the service's signing key.
 var gitOps = builder.Configuration.GetSection("GitOps").Get<GitOpsOptions>();
-if (!string.IsNullOrEmpty(gitOps?.Remote))
+// After a disaster (Recovery:Enabled) nothing of this is even registered: no writer, no worker, no observer.
+if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
 {
     if (string.IsNullOrEmpty(connectionString) || string.IsNullOrEmpty(gitOps.WorkDir) || string.IsNullOrEmpty(gitOps.SigningKey))
     {
@@ -80,6 +84,7 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRecoveryMode(recovery);
 app.MapTenantEndpoints();
 
 app.Run();

@@ -161,7 +161,7 @@ public sealed class TenantObserver(
     {
         if (tenant.SuspensionAppliedAt is { } applied)
         {
-            if (tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
+            if (tenant.HeldPurge is null && tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
                 && await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
                     new JsonObject { ["suspensionAppliedAt"] = Text(applied), ["purgeAfter"] = Text(from) }, ct))
             {
@@ -337,7 +337,10 @@ public sealed class TenantObserver(
     {
         var events = (await store.EventsAsync(tenant.Id, ct)).Where(e => e.Generation == tenant.Generation).ToList();
         var name = $"tenant-{tenant.Id}";
-        var purge = events.LastOrDefault(e => e.Kind == EventKinds.PurgeVerified);
+        // A purge may start twice in one generation: held after a disaster, then confirmed. What was
+        // verified and removed before the last start is not this purge's.
+        var thisPurge = events.Skip(events.FindLastIndex(e => e.Kind == EventKinds.PurgeStarted) + 1).ToList();
+        var purge = thisPurge.LastOrDefault(e => e.Kind == EventKinds.PurgeVerified);
         long purgeId;
         if (purge is null)
         {
@@ -359,7 +362,7 @@ public sealed class TenantObserver(
             purgeId = purge.Id;
         }
 
-        var removed = events.LastOrDefault(e => e.Kind == EventKinds.FileRemoved);
+        var removed = thisPurge.LastOrDefault(e => e.Kind == EventKinds.FileRemoved);
         if (removed is null)
         {
             var sha = await writer.RemoveTenantAsync(tenant.Id, new PurgeVerified(purgeId), ct);
@@ -398,6 +401,10 @@ public sealed class TenantObserver(
             ["backupsExpireAt"] = null,
             ["backups"] = "no backup is configured in the proof",
         };
+        if (events.LastOrDefault(e => e.Kind == EventKinds.PurgeConfirmed) is { } confirmed)
+        {
+            evidence["confirmedAfterRecoveryBy"] = confirmed.Subject;
+        }
         if (await store.TransitionAsync(tenant, TenantStates.Deleted, null, EventKinds.Deleted, null, removed.CommitSha, evidence, ct))
         {
             logger.LogInformation("observer: {Tenant} deleted", tenant.Id);
