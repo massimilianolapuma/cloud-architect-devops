@@ -19,6 +19,7 @@ tasks:
       - task: fix-list:test
       - task: multirepo:check:ci
       - task: release-files:check
+      - task: pipelines:check
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -60,6 +61,11 @@ tasks:
     desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F9; Git, GnuPG, Helm, yq and Node; no network, no cluster)
     cmds:
       - node --test "reference/gitops-promotion/**/*.test.mjs" "reference/gitops/**/*.test.mjs"
+
+  pipelines:check:
+    desc: Check the pipelines of the sample product offline (wrappers of three forges, pins, identities, exceptions of the scan, release workflow, evidence bundle; C1-C8; needs actionlint); no network, no machine
+    cmds:
+      - bash reference/pipelines/checks/check.sh
 
   charts:check:
     desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
@@ -149,6 +155,7 @@ tasks:
           IDENTITY_TENANT_A: idr-acme
           IDENTITY_TENANT_B: idr-globex
       - task: ref:gitops-promotion
+      - task: ref:pipelines
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -242,6 +249,24 @@ tasks:
       - bash reference/gitops-promotion/up.sh
       - bash reference/gitops-promotion/check.sh failures
       - bash reference/gitops-promotion/down.sh
+
+  ref:pipelines:
+    desc: Prove signing without a service and admission on minikube cad (unsigned, other key, moved tag, missing provenance, snapshot key, copy to a second registry, key in OpenBao, scan gate, GitHub wrapper with act; P0-P11); needs Kyverno from ref:isolation; stops at 20 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/pipelines/proof/down.sh
+      - bash reference/pipelines/proof/up.sh
+      - bash reference/pipelines/proof/check.sh
+      - bash reference/pipelines/proof/down.sh
+
+  ref:pipelines-failures:
+    desc: On request, not in e2e. Show what admission does with the registry down, Kyverno down, its webhook deleted and a key removed (X1-X4); stops new Pods in every namespace that Kyverno covers while it runs; stops at 45 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/pipelines/proof/down.sh
+      - bash reference/pipelines/proof/up.sh --memory 2m
+      - bash reference/pipelines/proof/failures.sh
+      - bash reference/pipelines/proof/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

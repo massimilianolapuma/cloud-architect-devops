@@ -64,9 +64,9 @@ jobs:
       - name: 'Gate: service tests (no database)'
         run: task services:test
 
-      # helm, kubeconform and yq at the versions used on the workstation, each checked
+      # helm, kubeconform, yq and actionlint at the versions used on the workstation, each checked
       # against the SHA-256 its release publishes (no third-party action).
-      - name: Install helm, kubeconform and yq
+      - name: Install helm, kubeconform, yq and actionlint
         env:
           HELM_VERSION: v4.3.2
           HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
@@ -74,6 +74,8 @@ jobs:
           KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
           YQ_VERSION: v4.54.3
           YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           set -euo pipefail
           bin="${RUNNER_TEMP}/bin"
@@ -88,6 +90,9 @@ jobs:
           curl -fsSLo yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
           echo "${YQ_SHA256}  yq" | sha256sum -c -
           chmod +x yq && mv yq "$bin/yq"
+          curl -fsSLo actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
+          tar -xzf actionlint.tgz actionlint && mv actionlint "$bin/actionlint"
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: 'Gate: multi-repo sample (M1 to M5)'
@@ -96,6 +101,9 @@ jobs:
       # Git, GnuPG and Helm; the runner image brings the first two.
       - name: 'Gate: release writer and release files (F1 to F9)'
         run: task release-files:check
+
+      - name: 'Gate: pipelines of the sample product (C1 to C8)'
+        run: task pipelines:check
 
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check

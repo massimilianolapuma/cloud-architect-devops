@@ -97,3 +97,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/packaging-gitops.mdx @massilp
 /website/docs/exceptions/02-delivery/packaging-gitops/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/packaging-gitops/ @massilp
+
+# Chapter 02-delivery/pipelines-supply-chain: the chapter and its folder of exception records.
+/website/docs/02-delivery/pipelines-supply-chain.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/pipelines-supply-chain.mdx @massilp
+/website/docs/exceptions/02-delivery/pipelines-supply-chain/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/pipelines-supply-chain/ @massilp

@@ -1,0 +1,106 @@
+# The same three jobs on Azure Pipelines. Each job has a service connection of its own; the checks on
+# shop-sign (branch control, required template) are set on the connection, where this file cannot
+# change them. The full versions have to exist in the organization.
+trigger:
+  branches: {exclude: ['*']}
+  tags: {include: ['v*']}
+pr: none
+
+variables:
+  TAG: $(Build.SourceBranchName)
+  REPOSITORY: $(Build.Repository.Name)
+  REGISTRY: shop.azurecr.io
+  REGISTRY_AUTH: acr
+
+jobs:
+  - job: build
+    timeoutInMinutes: 30
+    pool: {vmImage: ubuntu-24.04}
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: false
+      - script: task tag:verify
+      - script: task product:test
+      - task: AzureCLI@2.285.3
+        inputs:
+          azureSubscription: shop-build
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -e
+            task registry:login
+            task product:build
+            task product:push
+      - task: PublishPipelineArtifact@1.284.0
+        inputs:
+          targetPath: out
+          artifact: build
+
+  - job: check
+    dependsOn: build
+    timeoutInMinutes: 30
+    pool: {vmImage: ubuntu-24.04}
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: false
+      - task: DownloadPipelineArtifact@2.284.0
+        inputs:
+          artifactName: build
+          targetPath: out
+      - script: task handover:verify
+      - script: task exceptions:check
+      - task: AzureCLI@2.285.3
+        inputs:
+          azureSubscription: shop-check
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -e
+            task registry:login
+            task check:sbom
+            task check:scan
+      - task: PublishPipelineArtifact@1.284.0
+        inputs:
+          targetPath: out
+          artifact: check
+
+  - job: sign
+    dependsOn: check
+    variables:
+      PUBLIC_KEY_FILE: /etc/shop/release.pub
+      BUILDER_ID: $(System.CollectionUri)$(System.TeamProject)/_build?definitionId=$(System.DefinitionId)
+      RUN_URL: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
+      SIGNING_KEY: azurekms://shop-release.vault.azure.net/release
+      EVIDENCE_STORE: az://shopevidence/releases
+    timeoutInMinutes: 30
+    pool: {vmImage: ubuntu-24.04}
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: false
+      - task: DownloadPipelineArtifact@2.284.0
+        inputs:
+          artifactName: check
+          targetPath: out
+      - script: task tag:verify
+      - script: task handover:verify
+      - task: AzureCLI@2.285.3
+        inputs:
+          azureSubscription: shop-sign
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -e
+            task registry:login
+            task chart:push
+            task sign:release
+            task verify:release
+            task evidence:store

@@ -1,0 +1,24 @@
+# A pull request: untrusted code. No secret, no cloud identity, no push.
+name: pull-request
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: task exceptions:check
+      - run: task product:test
+      - run: task product:build
+        env:
+          TAG: v0.0.0
+          REGISTRY: not-pushed.invalid

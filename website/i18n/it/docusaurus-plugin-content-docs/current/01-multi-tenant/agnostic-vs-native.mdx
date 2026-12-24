@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-11-20
-source_sha256: 095d34173be09eafacbee28277b670f014e1e0d5d13a29097d6c88146081db23
+source_sha256: 644c26ee83b596132fc8849db9182112eefb5373645cdff2675b197cef9ceecc
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -257,7 +257,7 @@ Soglia: C7 (290) e C11 (250) sono sotto 300. C7 è mantenuto e segnalato perché
 | Candidato | Licenza nella ricerca | Manutenzione e percorso di supporto | G1 |
 |---|---|---|---|
 | RKE2, Rancher | Apache-2.0 ([RKE2](https://github.com/rancher/rke2), [Rancher](https://github.com/rancher/rancher)) | [ciclo di vita SUSE](https://www.suse.com/lifecycle/) e abbonamento | superato |
-| Harbor (upstream) | non confermata (UNVERIFIED) | [CNCF Graduated](https://www.cncf.io/projects/harbor/); nessuna fonte di supporto per Harbor upstream nella ricerca | condizionale |
+| Harbor (upstream) | [Apache-2.0](https://github.com/goharbor/harbor) | [CNCF Graduated](https://www.cncf.io/projects/harbor/); nessuna fonte di supporto per Harbor upstream nella ricerca | superato |
 | SDK e Collector OpenTelemetry | Google chiama la sua build ["open-source"](https://docs.cloud.google.com/stackdriver/docs/instrumentation/google-built-otel); licenza upstream UNVERIFIED | [Graduated](https://www.cncf.io/projects/opentelemetry/); [build SUSE](https://apps.rancher.io/applications/opentelemetry-collector) | condizionale |
 | Stack di telemetria gestito in proprio | Grafana, Loki, Tempo [AGPLv3](https://grafana.com/blog/grafana-loki-tempo-relicensing-to-agplv3/), che passa; Prometheus e kube-prometheus-stack UNVERIFIED | Prometheus [Graduated](https://www.cncf.io/projects/); Rancher installa lo stack [separatamente](https://documentation.suse.com/cloudnative/rancher-manager/v2.15/en/observability/monitoring-and-dashboards/monitoring-and-dashboards.html) | condizionale (solo le parti Prometheus) |
 | Traefik | [MIT](https://github.com/traefik/traefik) | [RKE2 lo include](https://docs.rke2.io/networking/networking_services) | superato |
@@ -446,7 +446,7 @@ Quattro altri insiemi di pesi (da K1 a K5): **S1** guadagno operativo più pesan
 | Capability | Interfaccia aperta | Azure | Google Cloud | On-prem (Rancher, RKE2) | Verdetto |
 |---|---|---|---|---|---|
 | C1 Kubernetes | Kubernetes API conforme | AKS Standard o Premium; Standard, non Automatic, [per ambienti regolamentati](https://learn.microsoft.com/azure/architecture/reference-architectures/containers/aks-start-here#path-to-production) | GKE | RKE2 | Split fissato dal brief (365); nessun add-on che solo un provider ha, salvo se elencato nel registro |
-| C2 Registry OCI | Immagini e distribuzione OCI | ACR, o il registry basato su Harbor | Artifact Registry, o il registry basato su Harbor | SUSE Private Registry o Harbor; mirror `registries.yaml` con l'endpoint predefinito disabilitato | Pareggio (355, 355, 340): basato su Harbor on-prem in ogni caso; sul cloud deciso dal topic sulla supply chain della sezione delivery; la replica è la via d'uscita; Harbor G1 condizionale |
+| C2 Registry OCI | Immagini e distribuzione OCI | ACR, o il registry basato su Harbor | Artifact Registry, o il registry basato su Harbor | SUSE Private Registry o Harbor; mirror `registries.yaml` con l'endpoint predefinito disabilitato | Pareggio (355, 355, 340), deciso da [ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md): nativo sul cloud, SUSE Private Registry on-prem; la replica è la via d'uscita |
 | C3 Raccolta della telemetria | OTLP | Collector verso Azure Monitor o lo stack in proprio ([0.132.0 o successivo](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion) per Azure Monitor) | Collector, upstream o build di Google | Collector | Agnostico ovunque (435); fuori dal supporto AKS; Google: best effort per la sua build; G1 condizionale |
 | C4 Backend di telemetria | OTLP in ingresso, PromQL | stack in proprio | stack in proprio | stack in proprio | Agnostico ovunque (325); il nativo vince senza on-prem (430 in S2), e vincerebbe con l'on-prem (395) se la ricerca documentasse Azure Monitor come target per collector on-prem; poggia su una sola cella; fuori dal supporto AKS; G1 condizionale; ripiego: i backend del provider, che accettano OTLP e PromQL |
 | C5 Gateway | Canale standard della Gateway API | Traefik o Envoy Gateway dietro il load balancer del provider | idem | Traefik, il percorso incluso in RKE2; Envoy Gateway installabile | Agnostico (Traefik 420, Envoy Gateway 405: pareggio, deciso da `01-multi-tenant/identity-routing`); fuori dal supporto AKS; ingress-nginx non supera G1 |
@@ -457,7 +457,7 @@ Quattro altri insiemi di pesi (da K1 a K5): **S1** guadagno operativo più pesan
 | C10 Accesso applicativo | nessuna condivisa | Componenti Dapr | Componenti Dapr | Componenti Dapr | Dapr su componenti Stable (345); dove P1 dà un'interfaccia aperta, il codice la usa direttamente; su AKS l'estensione è supportata, il runtime no |
 | C11 Provisioning da Kubernetes | nessuna | non nel substrato | non nel substrato | non nel substrato | Fuori dal substrato (Crossplane 250, ASO e Config Connector 210); il topic `01-multi-tenant/control-plane` decide con la propria matrice se ha bisogno di provisioning in-cluster |
 | C12 Gestione on-prem | Kubernetes API | strumenti di fleet del provider ([ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md)) | fleet GKE | Rancher Prime | Agnostico on-prem (305 contro 265); poggia su una sola cella; i cluster cloud mantengono gli strumenti di fleet del proprio provider |
-| C13 Object storage | API S3 | Ceph RGW tramite Rook; Blob Storage non ha API S3 nella ricerca (UNVERIFIED) | Ceph RGW tramite Rook; Cloud Storage parla S3 tramite l'API XML | Ceph RGW tramite Rook | Agnostico ovunque (335); fuori dal supporto AKS; i backup dei dati propri della piattaforma vanno a uno store fuori dal dominio di guasto che proteggono; cifratura a riposo tramite SSE-KMS con KMIP o tramite SSE-C; RustFS, SeaweedFS, Zenko CloudServer, Garage e Silo G1 con flag |
+| C13 Object storage | API S3 | Ceph RGW tramite Rook; Blob Storage non ha API S3 nella ricerca (UNVERIFIED) | Ceph RGW tramite Rook; Cloud Storage parla S3 tramite l'API XML | Ceph RGW tramite Rook | Agnostico ovunque (335), tranne le evidenze di release di un forge sul cloud ([ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md)); fuori dal supporto AKS; i backup dei dati propri della piattaforma vanno a uno store fuori dal dominio di guasto che proteggono; cifratura a riposo tramite SSE-KMS con KMIP o tramite SSE-C; RustFS, SeaweedFS, Zenko CloudServer, Garage e Silo G1 con flag |
 
 Righe decise altrove, da un gate, o non valutate:
 
@@ -622,7 +622,7 @@ Le versioni e le finestre che la ricerca nomina; fissare ogni vincitore aperto a
 - [ ] Confermare se almeno un tenant girerà on-prem nell'orizzonte di pianificazione; se no, ri-valutare con i servizi nativi come candidati (S2) prima di adottare la mappa.
 - [ ] Mettere ogni oggetto solo del provider in un overlay per provider e da nessun'altra parte; rivedere ogni modifica degli overlay rispetto al registro del lock-in.
 - [ ] Aprire un registro del lock-in con una voce per ogni vincitore nativo, oggetto di overlay e controllo G2, ciascuna con la sua via d'uscita, lo spostamento dei dati, la fonte di supporto e l'ultima prova.
-- [ ] Per ogni componente condizionale a G1 (Harbor, l'OpenTelemetry Collector, le parti Prometheus dello stack di telemetria, Envoy Gateway, cert-manager), confermare e registrare la licenza prima dell'adozione.
+- [ ] Per ogni componente condizionale a G1 (l'OpenTelemetry Collector, le parti Prometheus dello stack di telemetria, Envoy Gateway, cert-manager), confermare e registrare la licenza prima dell'adozione.
 - [ ] Nominare la fonte di supporto di ogni vincitore aperto; per i tenant regolamentati sul cloud, firmare il contratto di supporto di CloudNativePG e trovare un percorso di supporto per ogni componente con flag G1 prima della produzione.
 - [ ] Prima che External Secrets legga OpenBao on-prem, eseguire la verifica sul test bed del suo provider stabile `vault` contro l'attuale rilascio di OpenBao, e rivedere gli oggetti `ExternalSecret` per find by name solo su KV v2.
 - [ ] Scrivere il ripiego di ogni vincitore aperto il cui K5 è 2 o meno (External Secrets, lo stack di telemetria in proprio).

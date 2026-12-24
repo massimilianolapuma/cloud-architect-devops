@@ -1,0 +1,42 @@
+# Check on Cloud Build, a build of its own, started by the message that ends Build. The message is only a
+# signal: the digests, the trigger and the commit are read from the record of that build.
+steps:
+  - name: gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:9ed9e7ffcc8e6530b02a7573bdeb7b089933247d4cd69115ed983bce21b8ce77
+    entrypoint: bash
+    args:
+      - -c
+      - mkdir -p out && gcloud builds describe "$_BUILD_ID" --format=json > out/build-record.json
+  - name: gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:9ed9e7ffcc8e6530b02a7573bdeb7b089933247d4cd69115ed983bce21b8ce77
+    args: [gcloud, storage, cp, 'gs://shop-build-handover/$_TAG/build/*', out/]
+  - name: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: task
+    args:
+      - handover:from-cloud-build
+      - exceptions:check
+      - registry:login
+      - check:sbom
+      - check:scan
+
+artifacts:
+  objects:
+    location: gs://shop-build-handover/$_TAG/check
+    paths: ['out/*']
+
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/shop-check@$PROJECT_ID.iam.gserviceaccount.com
+timeout: 1200s
+
+substitutions:
+  _REGISTRY: europe-west8-docker.pkg.dev/shop-delivery
+  _TAG: from-the-message
+  _BUILD_ID: from-the-message
+  _REPOSITORY: example/shop
+  _BUILD_TRIGGER: id-of-the-trigger-of-build
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - TAG=$_TAG
+    - REPOSITORY=$_REPOSITORY
+    - REGISTRY=$_REGISTRY
+    - REGISTRY_AUTH=gcp
+    - BUILD_TRIGGER=$_BUILD_TRIGGER
