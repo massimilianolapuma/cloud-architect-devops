@@ -201,6 +201,10 @@ public static class TenantRules
         {
             return Decision.Conflict(HeldText(held));
         }
+        if (tenant.DataGone is { } data)
+        {
+            return Decision.Conflict($"{DataText(data, tenant.Generation)}: restore it first (ADR 0016), and record the restore");
+        }
         if (!suspendedByOperator)
         {
             return Decision.Conflict("suspended by an approved offboarding, not by an operator");
@@ -284,6 +288,22 @@ public static class TenantRules
             ?? (tenant!.PurgeWithdrawalBy is not { } requester ? Decision.Conflict("no open request to withdraw the purge")
                 : string.Equals(requester, second, StringComparison.Ordinal) ? new Decision(ResultKind.SameSubject, Reason: "the one who answers must not be the one who asked")
                 : new Decision(ResultKind.Accepted, EventKind: eventKind, OnRow: onRow));
+
+    private static string DataText(string data, int generation) => data == TenantData.Gone
+        ? $"the data of generation {generation} is gone"
+        : $"nobody knows whether the data of generation {generation} is there";
+
+    /// <summary>
+    /// One offboarder records that the data of one tenant and one generation was restored. It is not the
+    /// operator's: whoever may open the tenant does not also declare that its data is back.
+    /// </summary>
+    public static Decision RecordDataRestore(Tenant? tenant, int generation) =>
+        tenant is null ? Decision.NotFound()
+            : tenant.DataGone is null ? Decision.Conflict("no data of this tenant is missing")
+            : tenant.Generation != generation ? Decision.Conflict($"the data that is missing is of generation {tenant.Generation}, not {generation}")
+            : tenant.State != TenantStates.Suspended ? Decision.Conflict($"no restore is recorded in state {tenant.State}")
+            : tenant.PurgeAfter is not null ? Decision.Conflict("a purge of this tenant is approved: it is withdrawn first")
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.DataRestored, Detail: new JsonObject { ["dataWas"] = tenant.DataGone }, OnRow: t => t with { DataGone = null });
 
     /// <summary>The row after an accepted decision, for every registry.</summary>
     public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)

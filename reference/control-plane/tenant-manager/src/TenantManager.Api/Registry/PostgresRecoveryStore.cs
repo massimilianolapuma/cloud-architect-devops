@@ -41,14 +41,14 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             ? $"""
               INSERT INTO tenants ({PostgresTenantRegistry.Columns})
               VALUES (@id, @display_name, @env, @tier, @cluster, @state, @generation, @now, @phase, @applied, @purge, @held, @held_reason, @ring, @class,
-                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1)
+                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1, @data_gone)
               ON CONFLICT (id) DO NOTHING
               """
             : """
               UPDATE tenants SET display_name = @display_name, env = @env, tier = @tier, cluster = @cluster, state = @state, generation = @generation,
                      updated_at = @now, move_phase = @phase, suspension_applied_at = @applied, purge_after = @purge, held_since = @held, held_reason = @held_reason,
                      ring = @ring, class = @class, purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason,
-                     purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by
+                     purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone
                WHERE id = @id
               """, connection, tx))
         {
@@ -109,10 +109,10 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
                 waiting.Add((reader.GetString(0), reader.GetInt64(1)));
             }
         }
-        var events = new List<(string Tenant, long Id, int Generation, string Kind, string Subject, string? Incident, int? OldKeys)>();
+        var events = new List<(string Tenant, long Id, int Generation, string Kind, string Subject, string? Incident, int? OldKeys, bool Marks, DateTimeOffset At)>();
         await using (var log = new NpgsqlCommand(
             """
-            SELECT tenant_id, id, generation, kind, subject, detail->>'incident', (detail->>'oldKeysOfGeneration')::int
+            SELECT tenant_id, id, generation, kind, subject, detail->>'incident', (detail->>'oldKeysOfGeneration')::int, detail->>'data' IS NOT NULL, at
               FROM tenant_events WHERE @id IS NULL OR tenant_id = @id ORDER BY id DESC
             """, connection, tx))
         {
@@ -121,16 +121,20 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             while (await reader.ReadAsync(ct))
             {
                 events.Add((reader.GetString(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetInt32(6)));
+                    reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetInt32(6), reader.GetBoolean(7), reader.GetFieldValue<DateTimeOffset>(8)));
             }
         }
         var waitingOf = waiting.ToLookup(w => w.Tenant, w => w.Id, StringComparer.Ordinal);
         var eventsOf = events.ToLookup(e => e.Tenant, StringComparer.Ordinal);
+        IReadOnlyList<(string Kind, string Subject)> HistoryOf(Tenant t) => eventsOf[t.Id].Where(e => e.Generation == t.Generation).Select(e => (e.Kind, e.Subject)).ToList();
         return tenants.Select(t => new RegistryRow(t,
-            TenantRules.OriginOf(t, eventsOf[t.Id].Where(e => e.Generation == t.Generation).Select(e => (e.Kind, e.Subject)).ToList()),
+            TenantRules.OriginOf(t, HistoryOf(t)),
             waitingOf[t.Id].ToList(),
             eventsOf[t.Id].Select(e => e.Id).FirstOrDefault(),
-            eventsOf[t.Id].Where(e => e.Incident is not null && e.OldKeys is not null).Select(e => (e.Incident!, e.OldKeys!.Value)).Reverse().ToList())).ToList();
+            eventsOf[t.Id].Where(e => e.Incident is not null && e.OldKeys is not null).Select(e => (e.Incident!, e.OldKeys!.Value)).Reverse().ToList())
+        {
+            Data = DataRecord.Of(eventsOf[t.Id].Where(e => e.Generation == t.Generation).Reverse().Select(e => (e.Kind, e.Incident, e.Marks, e.At))),
+        }).ToList();
     }
 }
 

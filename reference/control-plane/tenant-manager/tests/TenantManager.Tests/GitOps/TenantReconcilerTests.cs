@@ -264,6 +264,23 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         Assert.Contains("lifecycle: \"active\"", _repo.FileAtHead("tenants/acme.yaml"));
     }
 
+    /// <summary>The tenant is suspended after the reconciler read its row for the last time and before it pushes: no file says active.</summary>
+    [Fact]
+    public async Task ASuspensionUnderTheRestore_IsNotOvertaken()
+    {
+        await Write(Seed("anchor", TenantStates.Ready));
+        Seed("acme", TenantStates.Ready); // without a file
+        _writer.BeforePushForTests = async () => await _registry.SuspendAsync("acme", new Api.Registry.Audit("olga", "r"), CancellationToken.None);
+
+        Round();
+        var report = await _reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Empty(report.Restored);
+        Assert.Null(_repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal(TenantStates.Suspended, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
+        Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.Restored);
+    }
+
     [Fact]
     public async Task DeletingTenantWithoutItsFile_IsNotRestored()
     {

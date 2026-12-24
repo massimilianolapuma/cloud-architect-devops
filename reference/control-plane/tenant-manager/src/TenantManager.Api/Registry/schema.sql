@@ -68,6 +68,14 @@ ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
     OR (purge_held_generation IS NOT NULL AND purge_held_generation = generation AND state = 'suspended' AND purge_after IS NULL
         AND purge_held_since IS NOT NULL AND purge_held_reason IS NOT NULL));
 
+-- The tenant's database was dropped by a purge that a recovery then held ('gone'), or nobody can tell
+-- ('unknown'). A sync makes an empty database again under the same name, so the check keeps the tenant
+-- closed until an offboarder records the restore.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS data_gone text;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_data_gone;
+ALTER TABLE tenants ADD CONSTRAINT tenants_data_gone CHECK (
+    data_gone IS NULL OR (data_gone IN ('gone', 'unknown') AND state IN ('suspended', 'deleting', 'deleted')));
+
 -- Which write of the row this is. What the observer or a recovery decided on a row is written only while
 -- the row is still the one that was read. The trigger raises it at every update, whoever writes and
 -- whatever changes: updated_at cannot say it, as not every write moves it and two may have the same.

@@ -12,12 +12,14 @@ namespace TenantManager.Tests.GitOps;
 /// </summary>
 public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDisposable
 {
+    private readonly SigningKeyFixture _keys;
     private readonly GitTestRepo _repo;
     private readonly InMemoryTenantRegistry _registry = new();
     private readonly FakeOutboxStore _outbox = new();
 
     public OutboxProcessorTests(SigningKeyFixture keys)
     {
+        _keys = keys;
         _repo = new GitTestRepo(keys);
     }
 
@@ -103,6 +105,95 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
             new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Premium, "pool-a", state, 1, DateTimeOffset.UtcNow, phase));
 
         Assert.Equal(move, spec.Move);
+    }
+
+    private static readonly Audit Olga = new("olga", "r");
+
+    /// <summary>A tenant that is suspended in the registry and in Git, and that an operator has just resumed: the entry waits.</summary>
+    private async Task ResumedAndNotYetWritten()
+    {
+        Seed(TenantStates.Suspended);
+        _registry.AddEvent("acme", 1, EventKinds.Suspended, "olga");
+        _outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Suspend));
+        await Processor().ProcessPendingAsync(CancellationToken.None);
+        Assert.Equal(ResultKind.Accepted, (await _registry.ResumeAsync("acme", Olga, CancellationToken.None)).Kind);
+        _outbox.Add(new OutboxItem(2, "acme", 1, OutboxKinds.Resume));
+    }
+
+    /// <summary>
+    /// The tenant is suspended again after the worker read the resumed row and before it pushes, at the first
+    /// push or at the one that follows a rejected one: the file never says active.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ASuspensionUnderThePush_IsNotOvertakenByTheOlderResume(int atPush)
+    {
+        await ResumedAndNotYetWritten();
+        var pushes = 0;
+        var writer = new GitCliWriter(_repo.Options(), new FakePurgeLookup())
+        {
+            BeforePushForTests = async () =>
+            {
+                pushes++;
+                if (pushes < atPush)
+                {
+                    _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", _keys.Fingerprint); // this push will be rejected
+                }
+                else if (pushes == atPush)
+                {
+                    await _registry.SuspendAsync("acme", Olga, CancellationToken.None);
+                    _outbox.Add(new OutboxItem(3, "acme", 1, OutboxKinds.Suspend));
+                }
+            },
+        };
+
+        await new OutboxProcessor(_registry, _outbox, writer).ProcessPendingAsync(CancellationToken.None);
+        await new OutboxProcessor(_registry, _outbox, writer).ProcessPendingAsync(CancellationToken.None);
+
+        Assert.Equal(atPush, pushes);
+        Assert.DoesNotContain(_repo.Log(), l => l.EndsWith("tenant(acme): resume", StringComparison.Ordinal));
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Empty(_outbox.Pending);
+    }
+
+    /// <summary>A row that changes at every try is not written from an old reading: the entry waits for the next round.</summary>
+    [Fact]
+    public async Task ARowThatNeverStandsStill_LeavesItsEntryPending()
+    {
+        await ResumedAndNotYetWritten();
+        var commits = _repo.Log().Length;
+        var writer = new GitCliWriter(_repo.Options(), new FakePurgeLookup())
+        {
+            BeforePushForTests = async () => _registry.Seed((await _registry.GetAsync("acme", CancellationToken.None))!),
+        };
+
+        await Assert.ThrowsAsync<RowChangedException>(() => new OutboxProcessor(_registry, _outbox, writer).ProcessPendingAsync(CancellationToken.None));
+
+        Assert.Single(_outbox.Pending);
+        Assert.Equal(commits, _repo.Log().Length);
+    }
+
+    /// <summary>While a push runs a request for the tenant waits, so a Git host that hangs must not hold it for ever.</summary>
+    [Fact]
+    public async Task APushThatHangs_IsEnded_AndItsEntryStays()
+    {
+        Seed(TenantStates.Provisioning);
+        _outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Onboard));
+        var hook = Path.Combine(_repo.Remote, "hooks", "pre-receive");
+        await File.WriteAllTextAsync(hook, "#!/bin/sh\nexec sleep 60\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var writer = new GitCliWriter(_repo.Options(), new FakePurgeLookup()) { PushLimit = TimeSpan.FromSeconds(2) };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var ended = await Assert.ThrowsAsync<InvalidOperationException>(() => new OutboxProcessor(_registry, _outbox, writer).ProcessPendingAsync(CancellationToken.None));
+
+        Assert.Contains("longer than", ended.Message);
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        Assert.Single(_outbox.Pending);
     }
 
     [Fact]

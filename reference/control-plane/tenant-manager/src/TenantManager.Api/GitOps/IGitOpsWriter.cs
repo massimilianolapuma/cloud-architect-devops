@@ -44,6 +44,15 @@ public sealed record TenantSpec(
 public sealed record PurgeVerified(long EventId);
 
 /// <summary>
+/// Runs a push while the row that the file was made from is still the one that was read, and keeps it so
+/// until the push has ended. False, and nothing pushed, when the row is another one by now.
+/// </summary>
+public delegate Task<bool> PushGuard(Func<CancellationToken, Task> push, CancellationToken ct);
+
+/// <summary>The row changed before its file was pushed: read it again and decide again.</summary>
+public sealed class RowChangedException(string message) : Exception(message);
+
+/// <summary>
 /// Writes the desired state of one tenant to the GitOps repository and returns
 /// the commit SHA. Suspension and purge are commits of
 /// <see cref="WriteTenantAsync"/> with <see cref="TenantSpec.Lifecycle"/> set;
@@ -52,10 +61,10 @@ public sealed record PurgeVerified(long EventId);
 /// </summary>
 public interface IGitOpsWriter
 {
-    Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct);
+    Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null);
 
     Task<string> RemoveTenantAsync(string id, PurgeVerified proof, CancellationToken ct);
 
     /// <summary>The reconciler's repair of a missing or differing file; null when nothing was written.</summary>
-    Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct);
+    Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null);
 }

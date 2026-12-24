@@ -21,6 +21,15 @@ public enum SuspensionOrigin
 /// </summary>
 public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IReadOnlyList<long> Waiting, long LastEvent, IReadOnlyList<(string Incident, int Generation)> OldKeys)
 {
+    /// <summary>What the events of this generation say of its data.</summary>
+    public DataRecord Data { get; init; } = DataRecord.None;
+
+    /// <summary>The purge of this generation saw the database absent, and no restore was recorded since.</summary>
+    public bool DataDropped => Data.Dropped;
+
+    /// <summary>What the registry itself says of the data: the mark, or the event of the purge.</summary>
+    public string? DataGone => Tenant.DataGone ?? (DataDropped ? TenantData.Gone : null);
+
     /// <summary>
     /// A purge waits for a person or for its date: the mark, an approved offboarding, or a date. In one
     /// place, so that the row and the last known list made from it never say two things.
@@ -36,9 +45,48 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
             var t = Tenant;
             return new JsonArray(t.Version, t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation, t.MovePhase,
                 At(t.UpdatedAt), At(t.SuspensionAppliedAt), At(t.PurgeAfter), At(t.HeldSince), t.HeldReason,
-                t.HeldPurge?.Generation, At(t.HeldPurge?.Since), t.HeldPurge?.Reason, At(t.PurgeNotBefore), t.PurgeWithdrawalBy,
+                t.HeldPurge?.Generation, At(t.HeldPurge?.Since), t.HeldPurge?.Reason, At(t.PurgeNotBefore), t.PurgeWithdrawalBy, t.DataGone, DataDropped,
                 Suspension.ToString(), string.Join(',', Waiting), LastEvent).ToJsonString();
         }
+    }
+}
+
+/// <summary>
+/// The history of a tenant's data in one generation. <paramref name="MarkedIn"/>: the incidents in which a
+/// comparison marked it as gone or unknown. <paramref name="RestoredIn"/>: those that a recorded restore has
+/// answered, because it came after their mark. A cluster of the same name lost again is another incident.
+/// </summary>
+public sealed record DataRecord(bool Dropped, IReadOnlySet<string> MarkedIn, IReadOnlySet<string> RestoredIn, DateTimeOffset? RestoredAt)
+{
+    public static readonly DataRecord None = new(false, new HashSet<string>(), new HashSet<string>(), null);
+
+    /// <summary>From the events of one generation, oldest first. <c>Marks</c>: the event is of a comparison that wrote a mark.</summary>
+    public static DataRecord Of(IEnumerable<(string Kind, string? Incident, bool Marks, DateTimeOffset At)> oldestFirst)
+    {
+        var (dropped, marked, restored) = (false, new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
+        DateTimeOffset? at = null;
+        foreach (var e in oldestFirst)
+        {
+            switch (e.Kind)
+            {
+                case EventKinds.PurgeVerified:
+                    dropped = true;
+                    break;
+                case EventKinds.DataRestored:
+                    dropped = false;
+                    restored.UnionWith(marked);
+                    at = e.At;
+                    break;
+                default:
+                    if (e.Marks && e.Incident is not null)
+                    {
+                        marked.Add(e.Incident);
+                        restored.Remove(e.Incident);
+                    }
+                    break;
+            }
+        }
+        return new DataRecord(dropped, marked, restored, at);
     }
 }
 

@@ -14,7 +14,8 @@ public sealed record RecoverySources(
     RepositoryHead Head,
     IReadOnlyList<RemovedFile> Removals,
     KnownList? Known,
-    IReadOnlyDictionary<string, ClusterSnapshot?> Clusters);
+    IReadOnlyDictionary<string, ClusterSnapshot?> Clusters,
+    RestoredTo Restored);
 
 /// <summary>What the signed list does to a tenant file; <paramref name="Content"/> null: removes it.</summary>
 public sealed record FileChange(string TenantId, string? Before, string? Content)
@@ -36,7 +37,11 @@ public sealed record Entry(
     Tenant? Wanted,
     IReadOnlyList<int> OldKeys,
     IReadOnlyList<string> Notes,
-    string? Undecided);
+    string? Undecided)
+{
+    /// <summary>What the list says of the data of a purge that is held, or of a tenant that waits for a restore.</summary>
+    public string? Data { get; init; }
+}
 
 /// <summary>
 /// The comparison after a disaster (platform recovery, revision 5): from the sources, and from nothing
@@ -52,10 +57,10 @@ public sealed class Comparison
     /// <summary>What one copy says of the settings, for the generation it speaks of.</summary>
     private sealed record Said(string Copy, string? OrderName, int Generation, TenantSettings Settings, bool Moving = false);
 
-    private Comparison(string incident, DateTimeOffset madeAt, IReadOnlyList<(string Name, string State)> sources, IReadOnlyList<Entry> entries)
+    private Comparison(string incident, DateTimeOffset madeAt, IReadOnlyList<(string Name, string State)> sources, IReadOnlyList<Entry> entries, bool oneMoment)
     {
         (Incident, Sources, Entries) = (incident, sources, entries);
-        Text = Render(madeAt);
+        Text = Render(madeAt, oneMoment);
     }
 
     public string Incident { get; }
@@ -74,6 +79,7 @@ public sealed class Comparison
             throw new RecoveryRefusedException($"the head of the tenants repository, {sources.Head.Sha}, is not signed by the service's key: "
                 + "two people read the history and seal it first (ADR 0012)");
         }
+        var oneMoment = sources.Restored.OneMoment(); // refuses two moments
         var rows = sources.Registry.ToDictionary(r => r.Tenant.Id, StringComparer.Ordinal);
         var files = sources.Head.Files.Select(f => TenantFile.Parse(f.Key, f.Value)).ToDictionary(f => f.Id, StringComparer.Ordinal);
         var offboards = sources.Removals.Where(r => r.Offboard)
@@ -99,7 +105,15 @@ public sealed class Comparison
             .Select(t => EntryOf(t.Key, sources, madeAt, rows.GetValueOrDefault(t.Key), files.GetValueOrDefault(t.Key),
                 offboards.GetValueOrDefault(t.Key), known.GetValueOrDefault(t.Key), t.Value))
             .ToList();
-        return new Comparison(sources.Incident.Incident, madeAt, SourcesOf(sources), entries);
+        return new Comparison(sources.Incident.Incident, madeAt, SourcesOf(sources), entries, oneMoment);
+    }
+
+    /// <summary>What a row says. A suspension with a purge that waits says "purge", as the last known list made from this row does.</summary>
+    internal static Voice VoiceOf(RegistryRow row)
+    {
+        var says = Read.Of(row.Tenant.State) ?? throw new RecoveryRefusedException($"registry, {row.Tenant.Id}: unknown state");
+        return new Voice(Copies.Registry, row.Tenant.Generation, row.PurgeWaits && says < Closedness.Purge ? Closedness.Purge
+            : row.DataGone is not null && says < Closedness.Suspended ? Closedness.Suspended : says);
     }
 
     private static List<Said> CopiesOf(RegistryRow? row, TenantFile? file, TenantFile? offboard, KnownTenant? known)
@@ -129,14 +143,11 @@ public sealed class Comparison
     {
         var incident = sources.Incident;
         var notes = new List<string>();
-        var closings = incident.Closings(id);
         var opening = incident.OpeningOf(id);
         var voices = new List<Voice>();
         if (row is not null)
         {
-            // A suspension with a purge that waits says "purge", as the last known list made from this row does.
-            var says = Read.Of(row.Tenant.State) ?? throw new RecoveryRefusedException($"registry, {id}: unknown state");
-            voices.Add(new Voice(Copies.Registry, row.Tenant.Generation, row.PurgeWaits && says < Closedness.Purge ? Closedness.Purge : says));
+            voices.Add(VoiceOf(row));
         }
         if (file is not null)
         {
@@ -160,14 +171,17 @@ public sealed class Comparison
                 voices.Add(last with { Source = Copies.Removed });
             }
         }
-        var (lost, onCluster, found) = OnClusters(id, sources.Clusters, said, notes);
-        if (found is not null)
+        var place = OnClusters(id, sources.Clusters, said, incident.SettingsOrder(id));
+        var (lost, onCluster) = (place.Lost, place.Voice);
+        notes.AddRange(place.Notes);
+        if (place.Found is not null)
         {
-            said = [.. said, new Said(Copies.Cluster, "cluster", onCluster!.Generation!.Value, found)];
+            said = [.. said, place.Found];
         }
+        var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
+        var closings = incident.Closings(id, generations);
         var verdict = Judgement.Of(new TenantVoices([.. voices, .. closings], lost, onCluster, opening));
         var generation = verdict.Generation;
-
         var copies = new[] { Copies.Registry, Copies.File, Copies.Removed, Copies.Offboard, Copies.List }
             .Select(name => (Name: name, Voice: voices.FirstOrDefault(v => v.Source == name)))
             .Where(c => c.Name is not (Copies.Offboard or Copies.Removed) || c.Voice is not null)
@@ -177,18 +191,24 @@ public sealed class Comparison
             .Concat(closings.Select(Judgement.Text))
             .ToList();
         var oldKeys = OldKeys(row, verdict, incident.Incident);
+        if (verdict.Kind == VerdictKind.Deleted && oldKeys.Count == 0 && !sources.Restored.OneMoment())
+        {
+            notes.Add($"its keys are not listed: if OpenBao is older than the registry they may be back, under the name tenant-{id}");
+        }
 
         Entry Unwritten(string? undecided) => new(id, verdict, copies, row, null, null, null, oldKeys, notes, undecided);
         if (verdict.Kind == VerdictKind.Unknown)
         {
             return Unwritten(null);
         }
-        if (verdict.Kind == VerdictKind.Open && opening?.Generation != generation
-            && closings.FirstOrDefault(c => c.Generation != generation && c.Says == Closedness.Suspended) is { } misnamed)
+        if (generations.Count > 0 && incident.Unfitting(id, generation, generations) is { } unfitting)
         {
-            return Unwritten($"the {misnamed.Source} suspends generation {misnamed.Generation}, and generation {generation} is open: name the right generation, with suspend or open");
+            return Unwritten($"the {unfitting.Order} by {unfitting.By} names generation {unfitting.Generation}, "
+                + (generations.Contains(unfitting.Generation) ? $"and generation {generation} is the one that counts" : "which no copy and no cluster knows")
+                + ": name the right generation in the incident file, with suspend, purge or open");
         }
         var settings = SettingsOf(verdict, said, incident.SettingsFrom(id, generation), notes, out var unsettled);
+        unsettled ??= place.Elsewhere;
         if (unsettled is not null)
         {
             return Unwritten(unsettled);
@@ -207,6 +227,21 @@ public sealed class Comparison
                 notes.Add($"{asked} asked to withdraw the purge: it is not confirmed before a second person answers that");
             }
         }
+        // A lost cluster took the databases with it, whatever the tenant's state. A restore that was recorded
+        // after this incident marked the tenant answers this loss, and no other.
+        var lostWith = place.OnNoLivingCluster && sources.Clusters[settings.Cluster!] is null && verdict.Kind != VerdictKind.Deleted ? settings.Cluster : null;
+        var answered = lostWith is not null && same?.Data.RestoredIn.Contains(incident.Incident) == true;
+        var mark = MarkOf(id, generation, row, known, sources.Known?.MadeAt, incident);
+        var (data, evidence) = verdict.Kind == VerdictKind.Deleted ? (null, null)
+            : lostWith is not null && !answered ? (TenantData.Gone, $"its cluster {lostWith} is declared lost")
+            : mark.Data is not null ? mark
+            : verdict.Kind != VerdictKind.Held ? (null, null)
+            : answered ? (null, "its restore was recorded in this incident")
+            : DataOf(id, generation, incident, settings, OwnOn(id, sources.Clusters, settings));
+        if (verdict.Kind == VerdictKind.Open && data is not null)
+        {
+            verdict = new Verdict(VerdictKind.Suspended, generation, [.. verdict.Reasons, "closed: without its data a tenant is opened only after the restore of ADR 0016 is recorded"]);
+        }
         var displayName = same?.Tenant.DisplayName ?? listed?.DisplayName;
         if (displayName is null)
         {
@@ -216,8 +251,11 @@ public sealed class Comparison
 
         var knewOfThePurge = voices.Concat(closings).Where(v => v.Generation == generation && v.Says >= Closedness.Purge).Select(Judgement.Text)
             .DefaultIfEmpty(Judgement.Text(new Voice(Copies.Cluster, generation, Closedness.Purge)));
-        var wanted = Wanted(id, displayName, verdict, settings, same, date, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}");
-        var kind = EventOf(verdict, same, wanted) ?? (row!.Waiting.Count > 0 ? EventKinds.OutboxClosed : null);
+        var wanted = Wanted(id, displayName, verdict, settings, same, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}");
+        // The loss is recorded also where the row has the mark already: a restore is the answer to a recorded loss.
+        var kind = EventOf(verdict, same, wanted)
+            ?? (lostWith is not null && !answered && !same!.Data.MarkedIn.Contains(incident.Incident) ? EventKinds.DataLost : null)
+            ?? (row!.Waiting.Count > 0 ? EventKinds.OutboxClosed : null);
         var detail = new JsonObject { ["incident"] = incident.Incident, ["reason"] = string.Join("; ", verdict.Reasons) };
         if (row is not null)
         {
@@ -227,6 +265,10 @@ public sealed class Comparison
         {
             detail["purgeNotBefore"] = notBefore.ToString("O", CultureInfo.InvariantCulture);
         }
+        if (wanted.DataGone is not null && verdict.Kind != VerdictKind.Deleted)
+        {
+            detail["data"] = $"{wanted.DataGone}: {evidence}";
+        }
         if (NewOldKeys(row, verdict) is { } keys)
         {
             detail["oldKeysOfGeneration"] = keys;
@@ -235,34 +277,90 @@ public sealed class Comparison
         var before = sources.Head.Files.GetValueOrDefault($"tenants/{id}.yaml");
         var content = verdict.Kind == VerdictKind.Deleted ? null : GitCliWriter.Render(OutboxProcessor.SpecOf(wanted));
         return new Entry(id, verdict, copies, row, kind is null ? null : new RowChange(wanted, kind, detail),
-            before == content ? null : new FileChange(id, before, content), wanted, oldKeys, notes, null);
+            before == content ? null : new FileChange(id, before, content), wanted, oldKeys, notes, null)
+        {
+            Data = verdict.Kind == VerdictKind.Held || data is not null ? DataText(data, evidence!) : null,
+        };
     }
 
-    /// <summary>
-    /// The tenant on the clusters. Lost: every cluster that its copies of the newest generation name is
-    /// declared lost, and none that lives has it. Found on another cluster than its own, or on two:
-    /// something of it exists, and that says no more.
-    /// </summary>
-    private static (bool Lost, ClusterVoice? Voice, TenantSettings? Found) OnClusters(string id, IReadOnlyDictionary<string, ClusterSnapshot?> clusters, List<Said> said, List<string> notes)
+    private static string DataText(string? data, string evidence) => data switch
     {
-        var newest = said.Count == 0 ? 0 : said.Max(s => s.Generation);
-        var own = said.Where(s => s.Generation == newest).Select(s => s.Settings.Cluster).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        TenantData.Gone => $"gone, only the restore of ADR 0016 brings it back ({evidence}); a database that is there now may be an empty one",
+        TenantData.Unknown => $"not known ({evidence}): it counts as gone until a person has looked at the database and says so by name, order `data-there` in the incident file",
+        _ => $"there ({evidence})",
+    };
+
+    /// <summary>
+    /// What the registry and the last known list say of the data of one generation; the worse of the two. A
+    /// person who looked answers a doubt, and not a mark that says gone: that takes a recorded restore.
+    /// </summary>
+    private static (string? Data, string? Evidence) MarkOf(string id, int generation, RegistryRow? row, KnownTenant? known, DateTimeOffset? listMadeAt, IncidentFile incident)
+    {
+        var marks = new[]
+        {
+            (Data: row?.Tenant.Generation == generation ? row.DataGone : null, Evidence: "the registry says so"),
+            // A list from before a restore that the registry has does not know of it.
+            (Data: known?.Voice.Generation == generation && !(row?.Tenant.Generation == generation && row.Data.RestoredAt > listMadeAt) ? known.DataGone : null, Evidence: "the last known list says so"),
+        };
+        if (marks.FirstOrDefault(m => m.Data == TenantData.Gone) is { Data: not null } gone)
+        {
+            return gone;
+        }
+        return marks.FirstOrDefault(m => m.Data is not null) is { Data: not null } doubt && incident.SawTheData(id, generation) is null ? doubt : (null, null);
+    }
+
+    /// <summary>For a held purge that nothing marks: what its cluster, which is alive, shows of the database. In doubt, gone.</summary>
+    private static (string? Data, string? Evidence) DataOf(string id, int generation, IncidentFile incident, TenantSettings settings, ClusterTenant? cluster)
+    {
+        var saw = incident.SawTheData(id, generation);
+        if (cluster?.Database == TenantData.Gone && settings.Tier == Tiers.Standard)
+        {
+            return (TenantData.Gone, "the cluster's Database object says that it was dropped");
+        }
+        if (saw is not null)
+        {
+            return (null, $"{saw} looked at it");
+        }
+        return settings.Tier == Tiers.Premium
+            ? cluster?.OwnCluster == true ? (null, "its own database cluster is there") : (TenantData.Unknown, "its own database cluster was not found")
+            : cluster?.Database == ClusterTenant.DataThere ? (null, "the cluster's Database object is applied")
+            : (TenantData.Unknown, cluster is null ? "its cluster does not have it" : "the cluster's Database object is missing, or not applied yet");
+    }
+
+    /// <summary>What the tenant's own cluster has of it.</summary>
+    private static ClusterTenant? OwnOn(string id, IReadOnlyDictionary<string, ClusterSnapshot?> clusters, TenantSettings settings) =>
+        settings.Cluster is { } name ? clusters.GetValueOrDefault(name)?.Tenants.GetValueOrDefault(id) : null;
+
+    /// <summary>
+    /// The tenant on the clusters. <paramref name="Lost"/>: every cluster that counts for it is declared lost,
+    /// and none that lives has it. <paramref name="Elsewhere"/>: a living cluster has it that none of its
+    /// copies names, or two have it, and nobody has said yet which copy counts.
+    /// </summary>
+    private sealed record Place(bool Lost, bool OnNoLivingCluster, ClusterVoice? Voice, Said? Found, string? Elsewhere, IReadOnlyList<string> Notes);
+
+    private static Place OnClusters(string id, IReadOnlyDictionary<string, ClusterSnapshot?> clusters, List<Said> said, IncidentOrder? order)
+    {
         var found = clusters.Values.OfType<ClusterSnapshot>().Where(c => c.Tenants.ContainsKey(id)).Select(c => (c.Name, Tenant: c.Tenants[id])).ToList();
+        var notes = found.Any(f => f.Tenant.Ending) ? new[] { "something of it is being deleted on its cluster" } : [];
+        // The copies of the newest generation say where it is; or the one copy that a person named.
+        var newest = said.Count == 0 ? 0 : said.Max(s => s.Generation);
+        var named = order is null ? null
+            : order.From == "cluster" ? (found.Count == 1 ? found[0].Name : null)
+            : said.FirstOrDefault(s => s.OrderName == order.From && s.Generation == order.Generation)?.Settings.Cluster;
+        List<string> own = named is not null ? [named]
+            : [.. said.Where(s => s.Generation == newest).Select(s => s.Settings.Cluster).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
         if (found.Count == 0)
         {
-            return (own.Count > 0 && own.All(c => clusters[c] is null), null, null);
-        }
-        if (found.Any(f => f.Tenant.Ending))
-        {
-            notes.Add("something of it is being deleted on its cluster");
-        }
-        if (found.Count > 1 || (own.Count > 0 && !own.Contains(found[0].Name)))
-        {
-            notes.Add($"found on {string.Join(", ", found.Select(f => f.Name))}; its copies name {(own.Count == 0 ? "no cluster" : string.Join(", ", own))}");
-            return (false, new ClusterVoice(null, null), null);
+            return new Place(own.Count > 0 && own.All(c => clusters[c] is null), true, null, null, null, notes);
         }
         var (name, tenant) = found[0];
-        return (false, tenant.Voice, tenant.Voice.Generation is null ? null : new TenantSettings(tenant.Env, tenant.Tier, null, name, null));
+        var says = found.Count == 1 && tenant.Voice.Generation is { } g
+            ? new Said(Copies.Cluster, "cluster", g, new TenantSettings(tenant.Env, tenant.Tier, null, name, null))
+            : null;
+        return found.Count == 1 && (own.Count == 0 || own.Contains(name))
+            ? new Place(false, false, tenant.Voice, says, null, notes)
+            : new Place(false, false, new ClusterVoice(null, null), says,
+                $"found on cluster {string.Join(" and ", found.Select(f => f.Name))}, and its copies name {(own.Count == 0 ? "no cluster" : string.Join(", ", own))}. A person names the copy that counts: order `settings` in the incident file", notes);
     }
 
     /// <summary>
@@ -330,7 +428,7 @@ public sealed class Comparison
     }
 
     /// <summary>The row as it has to be; the one that was read, the same object, if that is as wanted already.</summary>
-    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, RegistryRow? same, DateTimeOffset? purgeNotBefore, DateTimeOffset madeAt, string purgeReason)
+    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, RegistryRow? same, DateTimeOffset? purgeNotBefore, string? data, DateTimeOffset madeAt, string purgeReason)
     {
         var held = verdict.Kind == VerdictKind.Held;
         var state = verdict.Kind switch
@@ -346,6 +444,7 @@ public sealed class Comparison
             HeldPurge = held ? same?.Tenant.HeldPurge ?? new HeldPurge(verdict.Generation, madeAt, purgeReason) : null,
             PurgeNotBefore = purgeNotBefore,
             PurgeWithdrawalBy = held ? same?.Tenant.PurgeWithdrawalBy : null,
+            DataGone = data,
         };
         if (same?.Tenant is not { } now)
         {
@@ -354,7 +453,7 @@ public sealed class Comparison
         var asWanted = Read.Of(now.State) == Read.Of(state) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
             && now.PurgeNotBefore == wanted.PurgeNotBefore && now.PurgeWithdrawalBy == wanted.PurgeWithdrawalBy
             && (verdict.Kind == VerdictKind.Deleted
-                || (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase));
+                || (now.DataGone == wanted.DataGone && (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase)));
         return asWanted ? now : wanted;
     }
 
@@ -400,6 +499,7 @@ public sealed class Comparison
         };
         list.AddRange(s.Clusters.OrderBy(c => c.Key, StringComparer.Ordinal)
             .Select(c => ($"cluster {c.Key}", c.Value is null ? "LOST, and a person said so" : $"{c.Value.Tenants.Count} tenants, {c.Value.Digest}")));
+        list.Add(("restored to", s.Restored.Text));
         list.Add(("incident file", $"{s.Incident.Orders.Count} orders, {s.Incident.Digest}"));
         return list;
     }
@@ -423,7 +523,7 @@ public sealed class Comparison
         return Sources.Where(s => !lines.Contains(SourceLine(s))).Select(s => s.Name).ToList();
     }
 
-    private string Render(DateTimeOffset madeAt)
+    private string Render(DateTimeOffset madeAt, bool oneMoment)
     {
         var sb = new StringBuilder();
         void Line(string text) => sb.Append(Read.Printable(text)).Append('\n');
@@ -441,11 +541,15 @@ public sealed class Comparison
         }
         sb.Append('\n');
         Line($"To sign: {Count(e => e.Row is not null)} rows to write, {Count(e => e.File is { Content: not null })} files to write, {Count(e => e.File is { Content: null })} files to remove, "
-            + $"{Count(e => e.Verdict.Kind == VerdictKind.Held)} purges held, {Entries.Sum(e => e.OldKeys.Count)} old keys");
+            + $"{Count(e => e.Verdict.Kind == VerdictKind.Held)} purges held, {Count(e => e.Wanted is { DataGone: not null } && e.Verdict.Kind != VerdictKind.Deleted)} without their data, {Entries.Sum(e => e.OldKeys.Count)} old keys");
         Line($"Open after this: {(Names(e => e.Verdict.Kind == VerdictKind.Open) is { Length: > 0 } open ? open : "nobody")}");
         if (Names(e => e.Undecided is not null) is { Length: > 0 } undecided)
         {
             Line($"CANNOT BE WRITTEN: a person decides first on {undecided}");
+        }
+        if (!oneMoment)
+        {
+            Line("CONDITION: nobody said that the registry and OpenBao are of one moment (step 8). If OpenBao is older, keys of deleted tenants are back and are not counted here: see their notes.");
         }
         Line("Before signing, ask the people who gave orders after the oldest of these sources: an answer goes into the incident file, and the comparison runs again.");
         Line("Releases, Keycloak and database passwords are not in this list.");
@@ -482,6 +586,10 @@ public sealed class Comparison
                 Field("date", waits.PurgeNotBefore is { } date
                     ? $"the purge may not run before {Hour(date)}, also when it is confirmed earlier"
                     : "of the purge not known: a whole grace period counts from the confirmation");
+            }
+            if (e.Data is { } said)
+            {
+                Field("data", said);
             }
             foreach (var g in e.OldKeys)
             {

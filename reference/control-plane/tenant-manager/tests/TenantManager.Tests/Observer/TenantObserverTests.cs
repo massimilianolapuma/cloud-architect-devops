@@ -419,6 +419,85 @@ public sealed class TenantObserverTests
         Assert.Equal("t1", applied.Detail!["tenantsRevision"]!.GetValue<string>());
     }
 
+    /// <summary>
+    /// A living tenant that already is as Git says, under an Application made new: Argo CD compares and has
+    /// nothing to do, so there is no operation (seen in T2 on 2026-12-24).
+    /// </summary>
+    private static ApplicationState WithoutOperation() => App() with { OperationPhase = null, OperationFinishedAt = null, OperationRevisions = [], OperationMessage = null };
+
+    [Fact]
+    public async Task Suspended_SyncedAndHealthyAtItsOwnFile_WithNoOperation_IsApplied()
+    {
+        SeedSuspended();
+        _cluster.App = WithoutOperation();
+
+        await Round();
+
+        Assert.NotNull(Row().SuspensionAppliedAt);
+    }
+
+    public static TheoryData<string> NotSettled => ["old revision", "no revision", "requested", "running", "failed", "out of sync", "degraded", "deleting"];
+
+    [Theory]
+    [MemberData(nameof(NotSettled))]
+    public async Task Suspended_WithNoOperation_StillNeedsItsFileAndASettledApplication(string what)
+    {
+        SeedSuspended();
+        _files.At["t0"] = GitCliWriter.Render(OutboxProcessor.SpecOf(Row() with { State = TenantStates.Ready }));
+        var app = WithoutOperation();
+        _cluster.App = what switch
+        {
+            "old revision" => app with { TenantsRevision = "t0" },
+            "no revision" => app with { TenantsRevision = null },
+            "requested" => app with { OperationRequested = true },
+            "running" => app with { OperationPhase = "Running" },
+            "failed" => app with { OperationPhase = "Failed" },
+            "out of sync" => app with { SyncStatus = "OutOfSync" },
+            "degraded" => app with { Health = "Degraded" },
+            _ => app with { Deleting = true },
+        };
+
+        await Round();
+
+        Assert.Null(Row().SuspensionAppliedAt);
+    }
+
+    /// <summary>The case of T2: a held purge is confirmed, its date has passed, and the living cluster has nothing to sync.</summary>
+    [Fact]
+    public async Task AConfirmedPurge_StartsWithoutAnOperation()
+    {
+        _registry.Seed(Seed(TenantStates.Suspended) with { HeldPurge = new HeldPurge(1, T0, "INC-1"), PurgeNotBefore = T0, DataGone = TenantData.Gone });
+        _registry.AddEvent("acme", 1, EventKinds.PurgeHeld, "tenant-manager");
+        await _registry.ConfirmPurgeAsync("acme", 1, 30, Alice, CancellationToken.None);
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        _cluster.App = WithoutOperation();
+        _now = DateTimeOffset.UtcNow.AddSeconds(1); // after the confirmation
+
+        await Round();
+        await Round();
+
+        Assert.Equal(TenantStates.Deleting, State());
+    }
+
+    /// <summary>The same for the other decisions: the Job of the state is what they wait for, not an operation.</summary>
+    [Theory]
+    [InlineData(TenantStates.Provisioning, "active", true)]
+    [InlineData(TenantStates.Failed, "active", true)]
+    [InlineData(TenantStates.Deleting, "purge", true)]
+    [InlineData(TenantStates.Provisioning, "active", false)] // the Job is older than the Application: step 14 deletes it
+    public async Task WithoutAnOperation_TheJobOfTheStateDecides(string state, string lifecycle, bool newJob)
+    {
+        Seed(state);
+        _cluster.App = WithoutOperation();
+        _cluster.Job = Job(lifecycle: lifecycle, completed: newJob ? null : T0.AddSeconds(1));
+
+        await Round();
+
+        var expected = !newJob ? state : state == TenantStates.Deleting ? TenantStates.Deleting : TenantStates.Ready;
+        Assert.Equal(expected, State());
+        Assert.Equal(newJob && state == TenantStates.Deleting, _registry.Events.Any(e => e.Kind == EventKinds.PurgeVerified));
+    }
+
     [Fact]
     public async Task Suspended_WhileArgoCdHasComparedAnEarlierFileOnly_IsNotApplied()
     {
@@ -933,7 +1012,7 @@ internal sealed class RecordingWriter : IGitOpsWriter
 
     public List<TenantSpec> Restored { get; } = [];
 
-    public Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct) => Task.FromResult("written-sha");
+    public Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null) => Task.FromResult("written-sha");
 
     public Task<string> RemoveTenantAsync(string id, PurgeVerified proof, CancellationToken ct)
     {
@@ -941,7 +1020,7 @@ internal sealed class RecordingWriter : IGitOpsWriter
         return Task.FromResult("removed-sha");
     }
 
-    public Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct)
+    public Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null)
     {
         Restored.Add(spec);
         return Task.FromResult<string?>($"restored-{spec.Id}");

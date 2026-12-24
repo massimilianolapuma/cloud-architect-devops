@@ -18,7 +18,18 @@
 #   R3  registry and Git both older: a suspension that only the cluster knows (F1)
 #   R4  a Git generator that fails deletes nothing
 #
-# Not in it: OpenBao is not restored, so the old key of F2 is seen on the list and not in OpenBao; a second
+# The purges that are held and have to end (annex J of the design):
+#   J1  t2-dropped: its database was dropped before the disaster; confirmed, it ends deleted by itself
+#   J2  t2-past: its data is there, its date has passed, its living cluster has nothing to sync; confirmed, it
+#       ends deleted (t2-held cannot show it: its date is 30 days away)
+#   J3  t2-wiped: like t2-dropped, but withdrawn by two people: no resume and no opening by name without a restore
+#   J4  a comparison after the first sync has made an empty database: the list still says that the data is gone
+#   J5  the Database object is missing from the cluster's file: the list says "not known" and holds it as gone
+# The control of J1, that with the chart and the observer from before the fixes it stays `suspended`, needs that
+# chart and that service: it is not run here.
+#
+# Not in it: a lost stamp, whose tenants are all marked as without their data; the restore itself, and a premium tenant; OpenBao is not restored, so the condition of step 8 (one moment) is not met and the list says so,
+# and the old key of F2 is seen on the list and not in OpenBao; a second
 # cluster; a real Git host; a sync stopped halfway. The old hub is not a second one: it is the same
 # service, stopped, and its late push is made with its key and its credential.
 #
@@ -34,7 +45,7 @@ case "$MODE" in run | down) ;; *) echo "usage: t2.sh [down]" >&2; exit 2 ;; esac
 # shellcheck source=../control-plane/lib.sh
 . "${HERE}/../control-plane/lib.sh"
 
-IDS="t2-keep t2-susp t2-purge t2-reuse t2-held t2-dropped t2-urgent t2-limited t2-f1"
+IDS="t2-keep t2-susp t2-purge t2-reuse t2-held t2-dropped t2-wiped t2-past t2-urgent t2-limited t2-f1"
 STARTED=$SECONDS
 WATCHER=""
 
@@ -43,6 +54,9 @@ sync_window() { # sync_window <JSON list or null>
   kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null
 }
 DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
+deny_for() { # deny_for <id>...: a window that holds back the syncs of these tenants, the service's own too
+  jq -cn '[{kind: "deny", schedule: "0 0 * * *", duration: "24h", applications: ($ARGS.positional | map("tenant-" + .)), manualSync: false, timeZone: "UTC"}]' --args "$@"
+}
 generator() { # generator <0|1>: the ApplicationSet controller
   kc -n argocd scale deployment/argocd-applicationset-controller --replicas="$1" >/dev/null
   if [ "$1" = 1 ]; then kc -n argocd rollout status deployment/argocd-applicationset-controller --timeout=180s >/dev/null
@@ -101,6 +115,21 @@ no_sessions() { [ "$(sessions "$1")" = 0 ]; }
 pod_uids() { kc -n "tenant-$1" get pods -o json | jq -r '[.items[] | "\(.metadata.uid) \([.status.containerStatuses[]?.restartCount] | add)"] | sort | join(",")'; }
 apps() { kc -n argocd get applications -l tenant.cad/id -o name | wc -l | tr -d ' '; }
 
+app_state() { kc -n argocd get application "tenant-$1" -o json | jq -r '"\(.status.sync.status) \(.status.health.status) \(.status.operationState.phase // "none")"'; }
+settled() { case "$(app_state "$1")" in "Synced Healthy Succeeded" | "Synced Healthy none") return 0 ;; *) return 1 ;; esac; }
+dropped() { # the database is gone, and the cluster's own object says so
+  ! db_exists "$1" && [ "$(kc -n data get databases.postgresql.cnpg.io "tenant-$1" -o jsonpath='{.spec.ensure} {.status.applied}')" = "absent true" ]
+}
+purge_to_the_end() { # purge_to_the_end <id> <what>: confirmed for generation 1; then nobody does anything
+  answer 202 "$1" confirmation "$T_OFF1" 1
+  wait_field "$1" .state deleted 1800 "$2"
+  expect_eq "$(kc -n argocd get application "tenant-$1" -o name 2>/dev/null || true)$(kc get namespace "tenant-$1" -o name 2>/dev/null || true)" "" "$2: Application and namespace"
+  if db_exists "$1"; then fail "$2: the database is still there"; fi
+  expect_eq "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$(role_of "$1")'")" 0 "$2: the role in PostgreSQL"
+  # Nobody here may read OpenBao: the purge's Job looks for each object there and ends well only when all are gone.
+  expect_eq "$(events_of "$1" | jq '[.[] | select(.kind == "purge-verified")] | length > 0')" true "$2: the Job's own check, in OpenBao too"
+}
+
 # ------------------------------------------------------------------ the watcher
 # closed.list: tenants that a person or the comparison closed; purged.list: tenants that must not return.
 watch_set() { tr ' ' '\n' <<<"$1" > "${WORK}/$2.new"; mv "${WORK}/$2.new" "${WORK}/$2.list"; } # one id a line
@@ -157,10 +186,11 @@ order() { # order <id> <generation> <order>: a line of the incident file
   mv "${WORK}/incident.new" "${WORK}/incident.json"
 }
 incident() { printf '{"incident":"%s","orders":[]}\n' "$1" > "${WORK}/incident.json"; }
+CLUSTER_FILTER="." # J5 takes one object out of the file
 read_cluster() { # the living cluster as a person reads it, new for every call
-  kc get namespaces,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -A -l tenant.cad/id -o json > "${WORK}/labelled.json"
+  kc get namespaces,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,clusters.postgresql.cnpg.io -A -l tenant.cad/id -o json > "${WORK}/labelled.json"
   kc get persistentvolumes -o json > "${WORK}/volumes.json"
-  jq -s '{kind: "List", items: (map(.items) | add)}' "${WORK}/labelled.json" "${WORK}/volumes.json" > "${WORK}/cluster.json"
+  jq -s '{kind: "List", items: (map(.items) | add)}'" | ${CLUSTER_FILTER}" "${WORK}/labelled.json" "${WORK}/volumes.json" > "${WORK}/cluster.json"
 }
 recovery() { # recovery compare|apply <options>: the command of the service, from this Mac, as people run it
   local verb="$1" user password; shift
@@ -178,7 +208,7 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
     GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
     Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
     dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
-    --cluster "in-cluster=${WORK}/cluster.json" "$@"
+    --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
 }
 L=0
 compare() { # compare <expected verdicts>: a new list in LIST
@@ -189,6 +219,11 @@ compare() { # compare <expected verdicts>: a new list in LIST
 }
 verdicts() { awk '/^t2-/ { v = v (v ? " " : "") substr($1, 4) ":" $4 "/" $3 } END { print v }' "$1"; }
 dates() { awk '/^t2-/ { id = $1 } /^  (date|keys) / { print id, $0 }' "$1"; }
+data_says() { # data_says <id> <pattern> <what>: what the list says of the tenant's data
+  local line; line="$(awk -v id="$1" '/^t2-/ { at = $1 } /^  data / && at == id' "$LIST")"
+  [[ "$line" == "  data    $2"* ]] || fail "$3: the list says of $1: '${line}'"
+  note "$1:${line#  data   }"
+}
 sign() { local who; for who in "$RITA" "$SARA"; do GNUPGHOME="$GNUPG_DIR" gpg --batch --quiet --yes --armor --local-user "$who" --output "${LIST}.${who}.asc" --detach-sign "$LIST"; done; }
 apply() { recovery apply --list "$LIST" --signature "${LIST}.${RITA}.asc" --signature "${LIST}.${SARA}.asc" > "${WORK}/apply.out" 2>&1; }
 apply_ok() { apply || { cat "${WORK}/apply.out" >&2; fail "the signed list was not written"; }; tail -n 1 "${WORK}/apply.out" | grep '^OK ' | sed 's/^/  /' || fail "apply did not end with OK"; }
@@ -236,14 +271,23 @@ sync_off() { # the hub lives: nothing may sync, at once
   generator 0; sync_window "$DENY_ALL"
   for app in $(kc -n argocd get applications -l tenant.cad/id -o name); do kc -n argocd patch "$app" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null; done
 }
+redo_jobs() { # step 14: a finished Job is deleted, and Argo CD makes it again for the Application of now
+  local job
+  for job in $(kc -n provisioning get jobs -l app.kubernetes.io/component=provision -o json \
+    | jq -r '.items[] | select(any(.status.conditions[]?; .type == "Complete" and .status == "True")) | .metadata.name'); do
+    kc -n provisioning delete job "$job" --wait=true >/dev/null
+  done
+}
 sync_on() { # step 14, then the API accepts changes again
+  redo_jobs
   sync_window null; generator 1
   wait_for 600 "every Application synced" all_synced || fail "the first sync did not end"
   service_down; service_up Recovery__Enabled- Recovery__Contact-
 }
-all_synced() { # but t2-dropped, whose database was dropped: what its sync does is one of the questions
+all_synced() { # t2-dropped too: its sync ends since a suspended tenant has no SecretStore
+  # A living tenant whose objects already are as Git says is Synced with no operation at all: seen on 2026-12-24.
   kc -n argocd get applications -l tenant.cad/id -o json | jq -e --argjson n "$(fresh_clone; git -C "${WORK}/tenants" ls-tree --name-only origin/main tenants/ | wc -l)" \
-    '(.items | length) == $n and all(.items[] | select(.metadata.name != "tenant-t2-dropped"); .status.sync.status == "Synced" and .status.operationState.phase == "Succeeded")' >/dev/null
+    '(.items | length) == $n and all(.items[]; .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded"))' >/dev/null
 }
 
 # ------------------------------------------------------------------ clean-up
@@ -255,10 +299,19 @@ clean_up() {
   request 200 GET /tenants "$T_READER"
   for id in $(printf '%s' "$BODY" | jq -r '.[] | select((.id | startswith("t2-")) and .state != "deleted" and .state != "deleting") | .id'); do
     t="$(tenant_json "$id")"
-    if [ "$(printf '%s' "$t" | jq -r '.state == "suspended" and (.heldPurge != null or .purgeAfter != null)')" = true ]; then
-      api POST "/tenants/${id}/held-purge/withdrawal" "$T_OFF1" "$(printf '%s' "$t" | jq -c '{generation}')"
-      api POST "/tenants/${id}/held-purge/withdrawal/approval" "$T_OFF2" "$(printf '%s' "$t" | jq -c '{generation}')"
-    fi
+    case "$(printf '%s' "$t" | jq -r 'if .state != "suspended" then "open"
+        elif .purgeWithdrawalBy != null then "asked" elif .heldPurge != null then "held"
+        elif .purgeAfter == null then "open" elif (.purgeAfter[:19] + "Z" | fromdate) <= now then "going" else "dated" end')" in
+      open) ;;                       # not suspended, or suspended by an operator: an ordinary offboarding
+      going) continue ;;             # its purge starts by itself
+      held | asked)                  # withdrawn by two people, whatever is left of its data; then offboarded
+        api POST "/tenants/${id}/held-purge/withdrawal" "$T_OFF1" "$(printf '%s' "$t" | jq -c '{generation}')"
+        request 202 POST "/tenants/${id}/held-purge/withdrawal/approval" "$T_OFF2" "$(printf '%s' "$t" | jq -c '{generation}')" ;;
+      dated)                         # approved or confirmed for a day to come: no call brings that forward, and
+        # these are the trial's own tenants
+        psql_in control-plane registry-1 registry "UPDATE tenants SET purge_after = now() WHERE id = '${id}' AND state = 'suspended'" >/dev/null
+        continue ;;
+    esac
     offboard "$id"
   done
   local end=$((SECONDS + 1800))
@@ -327,12 +380,25 @@ offboard t2-purge; offboard t2-reuse
 wait_field t2-purge .state deleted 1800 "R1"; wait_field t2-reuse .state deleted 1800 "R1"; watch_set "t2-purge" purged
 onboard t2-reuse; onboard t2-new
 wait_field t2-reuse .state ready 1200 "R1"; wait_field t2-new .state ready 1200 "R1"
-# The service is stopped as soon as the purge is committed: Argo CD applies it, nobody removes the file.
-offboard t2-dropped
-wait_for 900 "the purge of t2-dropped in Git" is t2-dropped purge || fail "R1: no purge of t2-dropped"
-service_down
-wait_for 600 "the database of t2-dropped to go" sh -c "[ \"\$(kubectl --context ${CTX} -n data exec shared-1 -c postgres -- psql -XtA -d postgres -c \"SELECT count(*) FROM pg_database WHERE datname = 'tenant_t2_dropped'\")\" = 0 ]" || fail "R1: the purge was not applied"
-[ -n "$(kc get namespace tenant-t2-dropped -o name 2>/dev/null)" ] || setup_fail "t2-dropped is gone altogether: its case needs the namespace"
+# Two purges that drop the database and are not finished. As soon as a purge is in Git a window holds back its
+# sync, so that the service cannot verify it and remove the file before both are there. Then the service is
+# stopped and the window opened: Argo CD applies both purges, and nobody goes on.
+offboard t2-dropped; offboard t2-wiped
+BACK=(); END=$((SECONDS + 900))
+while [ "${#BACK[@]}" -lt 2 ]; do
+  [ "$SECONDS" -lt "$END" ] || fail "R1: no purge of t2-dropped and t2-wiped in Git"
+  for id in t2-dropped t2-wiped; do
+    case " ${BACK[*]-} " in *" ${id} "*) continue ;; esac
+    if is "$id" purge; then BACK+=("$id"); sync_window "$(deny_for "${BACK[@]}")"; fi
+  done
+  sleep 1
+done
+service_down; sync_window null
+for id in t2-dropped t2-wiped; do
+  wait_for 900 "the database of ${id} to go" dropped "$id" || fail "R1: the purge of ${id} was not applied"
+  wait_for 600 "the purge's sync of ${id} to end" settled "$id" || fail "R1: the purge of ${id} did not end"
+  [ -n "$(kc get namespace "tenant-${id}" -o name 2>/dev/null)" ] || setup_fail "${id} is gone altogether: its case needs the namespace"
+done
 KEEP_PODS="$(pod_uids t2-keep)"
 
 step "R1 the hub is lost; the registry comes back older than Git"
@@ -341,8 +407,13 @@ registry_restore "${WORK}/registry-1.sql"
 recovery_mode
 expect_eq "$(state_of t2-susp)" ready "t2-susp in the restored registry (older than its suspension)"
 incident INC-T2-1
-R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:OPEN/1 new:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:OPEN/1"
+R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:OPEN/1 new:OPEN/1 past:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:OPEN/1 wiped:HELD/1"
+# J5, on a list that nobody signs: the cluster's file without the Database object of t2-held.
+CLUSTER_FILTER='del(.items[] | select(.kind == "Database" and .metadata.name == "tenant-t2-held"))'
+compare "$R1"; data_says t2-held "not known" "J5"
+CLUSTER_FILTER="."
 compare "$R1"; sign
+data_says t2-held there "R1"; data_says t2-dropped gone "R1"; data_says t2-wiped gone "R1"
 dates "$LIST" | sed 's/^/  /'
 [[ "$(dates "$LIST" | grep '^t2-held ')" == *"$(printf '%s' "$PURGE_DATE" | cut -c1-19)"* ]] || fail "R1: the list does not show the date of the purge of t2-held, ${PURGE_DATE}"
 expect_eq "$(dates "$LIST" | awk '/ keys / { print $1 }' | sort -u | paste -sd , -)" "t2-purge,t2-reuse" "tenants with old keys on the list (F2)"
@@ -381,14 +452,18 @@ pass "R1: a late push is not written over; the next comparison closes what it op
 step "R1 sync on: living namespaces without an Application"
 sync_on
 for id in t2-held t2-susp t2-urgent; do wait_closed "$id" "R1, after the sync"; closed_in_fact "$id"; done
-# A role keeps its login during a purge (the chart ends it for a suspension only), so t2-dropped is watched
-# from here on; before, it had no database to log in to.
-wait_for 900 "the login of t2-dropped to end" no_login t2-dropped || fail "R1: t2-dropped is held and its role may log in"
-watch_set "t2-held t2-susp t2-urgent t2-dropped" closed
+# A role keeps its login during a purge (the chart ends it for a suspension only), so these two are watched
+# from here on; before, they had no database to log in to.
+for id in t2-dropped t2-wiped; do
+  wait_for 900 "the login of ${id} to end" no_login "$id" || fail "R1: ${id} is held and its role may log in"
+  settled "$id" || fail "R1: the sync of ${id} did not end: $(app_state "$id")"
+  closed_in_fact "$id"
+done
+watch_set "t2-held t2-susp t2-urgent t2-dropped t2-wiped" closed
 for id in t2-keep t2-new t2-reuse; do wait_field "$id" .state ready 1200 "R1, after the sync"; done
 expect_eq "$(pod_uids t2-keep)" "$KEEP_PODS" "Pods of t2-keep and their restarts, adopted by a new Application"
 expect_eq "$(kc get namespace tenant-t2-purge -o name 2>/dev/null || true)" "" "namespace of t2-purge"
-measure "t2-dropped, held after its database was dropped: state $(field t2-dropped '"\(.state) \(.suspension)"'), database there again: $(db_exists t2-dropped && echo yes || echo no), Application $(kc -n argocd get application tenant-t2-dropped -o jsonpath='{.status.sync.status}/{.status.health.status}')"
+measure "t2-dropped, held after its database was dropped: Application $(app_state t2-dropped), database there again, empty: $(db_exists t2-dropped && echo yes || echo no)"
 quiet "R1, after the sync"
 request 409 DELETE /tenants/t2-held/suspension "$T_OPERATOR"
 answer 409 t2-held confirmation "$T_OFF1" 2
@@ -397,14 +472,19 @@ expect_eq "$(field t2-held .purgeAfter | cut -c1-19)" "$(printf '%s' "$PURGE_DAT
 not_purged() { [ "$(field t2-held .state)" = suspended ] && db_exists t2-held; }
 stays 120 "R1: t2-held was purged before its date" not_purged
 request 202 DELETE /tenants/t2-susp/suspension "$T_OPERATOR" # first out of the watcher's list
-watch_set "t2-held t2-urgent t2-dropped" closed
+watch_set "t2-held t2-urgent t2-dropped t2-wiped" closed
 wait_field t2-susp .state ready 900 "R1, the ordinary resume"
 quiet "R1"
+answer 202 t2-wiped withdrawal "$T_OFF1" 1; answer 202 t2-wiped withdrawal/approval "$T_OFF2" 1
+request 409 DELETE /tenants/t2-wiped/suspension "$T_OPERATOR"
+[[ "$BODY" == *restore* ]] || fail "J3: the resume of t2-wiped is refused for another reason: ${BODY}"
+quiet "J3, withdrawn"
+pass "J3: withdrawn by two people, t2-wiped stays closed: no resume before a restore is recorded"
 pass "R1: suspension, purges, onboarding, used id and urgent closing kept; the live tenant was not restarted; the confirmed purge waits for ${PURGE_DATE}"
 
 # ================================================================== R2
 step "R2 Git is gone, the hub is alive"
-CLOSED="t2-held t2-urgent t2-dropped"
+CLOSED="t2-held t2-urgent t2-dropped t2-wiped"
 OLD_HEAD="$(head_sha)"; known_list "${WORK}/known.json"
 suspend t2-susp; wait_closed t2-susp "R2"; CLOSED="$CLOSED t2-susp"; watch_set "$CLOSED" closed
 sync_off
@@ -412,34 +492,59 @@ sync_off
 started() { kc -n argocd get application tenant-t2-limited -o jsonpath='{.status.operationState.startedAt}'; }
 BEFORE="$(started)"; suspend t2-limited
 nothing_syncs() { [ "$(started)" = "$BEFORE" ] && [ "$(role_login t2-limited)" = t ]; }
+# J2: approved with a grace period of 0 while nothing can be applied. Its date passes at once, and no purge starts.
+offboard t2-past
 stays 120 "R2: a sync passed with sync off, the deny window and the controller at zero" nothing_syncs
+expect_eq "$(field t2-past '"\(.state) \(.suspension)"')" "suspended asked" "t2-past: approved, its date passed, and not applied"
 service_down
 git_back "$OLD_HEAD"
 expect_eq "$(file_says t2-susp)" active "t2-susp on the older Git host"
 recovery_mode; incident INC-T2-2
-R2="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:SUSPENDED/1 new:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:SUSPENDED/1"
-compare "$R2"; sign; apply_ok
+order t2-wiped 1 open # J3: by name, and without its data it does not count
+R2="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:SUSPENDED/1 new:OPEN/1 past:HELD/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:SUSPENDED/1 wiped:SUSPENDED/1"
+compare "$R2"
+for id in t2-dropped t2-wiped; do
+  db_exists "$id" || setup_fail "J4: the sync made no database for ${id}: there is nothing to be mistaken for its data"
+  data_says "$id" gone "J4"
+done
+data_says t2-past there "R2"
+sign; apply_ok
 quiet "R2, before the sync"
 sync_on
-for id in t2-susp t2-limited; do wait_closed "$id" "R2"; closed_in_fact "$id"; done
+for id in t2-susp t2-limited t2-past; do wait_closed "$id" "R2"; closed_in_fact "$id"; done
 quiet "R2"
-pass "R2: with sync off nothing was applied for 120 s, also not by the service; the older host opened nobody"
+pass "R2: with sync off nothing was applied for 120 s, also not by the service; the older host opened nobody; J3 and J4: an empty database did not pass for the data, and an opening by name did not open t2-wiped"
+
+step "J1 t2-dropped is confirmed, and its purge ends by itself"
+CLOSED="${CLOSED/ t2-dropped/}"; watch_set "$CLOSED t2-limited t2-past" closed # a purge lets the role log in again
+purge_to_the_end t2-dropped "J1"
+watch_set "t2-purge t2-dropped" purged
+pass "J1: a purge whose database was gone before the disaster was confirmed and ended deleted"
 
 # ================================================================== R3
 step "R3 a suspension that only the cluster knows (F1)"
-CLOSED="$CLOSED t2-limited"; watch_set "$CLOSED" closed
+CLOSED="$CLOSED t2-limited t2-past"; watch_set "$CLOSED" closed
 OLD_HEAD="$(head_sha)"; registry_dump "${WORK}/registry-3.sql"; known_list "${WORK}/known.json"
 suspend t2-f1; wait_closed t2-f1 "R3"; CLOSED="$CLOSED t2-f1"; watch_set "$CLOSED" closed
 hub_lost
 registry_restore "${WORK}/registry-3.sql"; git_back "$OLD_HEAD"
 recovery_mode; incident INC-T2-3
 expect_eq "$(state_of t2-f1) $(file_says t2-f1)" "ready active" "t2-f1 in the older registry and in the older Git"
-compare "${R2/f1:OPEN/f1:SUSPENDED}"; sign; apply_ok
+R3="${R2/f1:OPEN/f1:SUSPENDED}"; compare "${R3/dropped:HELD/dropped:DELETED}"; sign; apply_ok
 quiet "R3, before the sync"
 sync_on
 wait_closed t2-f1 "R3"; closed_in_fact t2-f1
 quiet "R3"
 pass "R3: closed by the cluster's voice alone, and never opened"
+
+step "J2 a held purge whose date has passed, on a living cluster that is already as Git says"
+# The Application is new, and its objects were suspended before: it has nothing to do.
+[ "$(app_state t2-past)" = "Synced Healthy none" ] || setup_fail "J2: t2-past is '$(app_state t2-past)': only an Application without an operation shows the case"
+[ "$(field t2-past '(.purgeNotBefore[:19] + "Z" | fromdate) <= now')" = true ] || setup_fail "J2: the date of t2-past has not passed"
+watch_set "${CLOSED/ t2-past/}" closed
+purge_to_the_end t2-past "J2"
+watch_set "t2-purge t2-dropped t2-past" purged
+pass "J2: confirmed after its date, without any operation of Argo CD, it ended deleted"
 
 # ================================================================== R4
 step "R4 a Git generator that fails"

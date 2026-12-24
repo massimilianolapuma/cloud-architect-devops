@@ -13,6 +13,34 @@ namespace TenantManager.Api.Recovery;
 /// <summary>The comparison, or the writing of its list, stops: nothing more is written, and a person looks.</summary>
 public sealed class RecoveryRefusedException(string message) : Exception(message);
 
+/// <summary>The moment that a database was brought back to, as a person says it: a moment, <c>living</c> or <c>unknown</c>.</summary>
+public sealed record RestoredTo(string Registry, string OpenBao)
+{
+    public const string Living = "living";
+    public const string Unknown = "unknown";
+
+    /// <summary>
+    /// Step 8 of the runbook brings both back to one moment. If OpenBao is older, the keys of tenants that the
+    /// registry already calls deleted are back, and nothing in the registry tells. True when both are known to
+    /// be of one moment, false when a person does not know; two moments that differ are refused.
+    /// </summary>
+    public bool OneMoment()
+    {
+        var (registry, openBao) = (Moment(Registry, "registry"), Moment(OpenBao, "OpenBao"));
+        if (registry == Unknown || openBao == Unknown)
+        {
+            return false;
+        }
+        return registry == openBao ? true
+            : throw new RecoveryRefusedException($"the registry is of {registry} and OpenBao of {openBao}, not of one moment: keys of deleted tenants may be back, or keys in use may be missing (step 8)");
+    }
+
+    public string Text => $"registry {Moment(Registry, "registry")}, OpenBao {Moment(OpenBao, "OpenBao")}";
+
+    private static string Moment(string said, string what) => said is Living or Unknown ? said
+        : Read.Moment(said, $"moment of the {what}").ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+}
+
 /// <summary>What a copy says of a tenant besides its state; null where it says nothing. <paramref name="Move"/> is a phase of <see cref="MovePhases"/>.</summary>
 public sealed record TenantSettings(string? Env, string? Tier, string? Class, string? Cluster, string? Ring, string? Move = null);
 
@@ -153,19 +181,23 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
 }
 
 /// <summary>One tenant of the list. <paramref name="PurgeNotBefore"/>: the date of a purge that waits, if it is known.</summary>
-public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeNotBefore, bool Migrating);
+public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeNotBefore, bool Migrating)
+{
+    public string? DataGone { get; init; }
+}
 
 /// <summary>
 /// The last known list, made every hour outside the platform from <c>GET /known-list</c>:
 /// <c>{ "madeAt", "tenants" }</c>. Deleted tenants stay on it. Every entry says in <c>purge</c> whether a
-/// purge of it <c>waits</c>, with a date or without one, or <c>none</c> does: an entry that does not say it
-/// is refused, and one that contradicts itself counts as the more closed.
+/// purge of it <c>waits</c>, with a date or without one, or <c>none</c> does, and in <c>data</c> whether its
+/// data is <c>gone</c>, <c>unknown</c>, or <c>unmarked</c>: an entry that does not say them is refused, and one that contradicts itself counts as the more closed.
 /// </summary>
 public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant> Tenants, string Digest)
 {
     private const string What = "last known list";
     private const string Waits = "waits";
     private const string None = "none";
+    private const string Unmarked = "unmarked";
 
     /// <summary>The list as the service writes it.</summary>
     public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now) => new()
@@ -183,6 +215,7 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             ["state"] = r.Tenant.State,
             ["generation"] = r.Tenant.Generation,
             ["purge"] = r.PurgeWaits ? Waits : None,
+            ["data"] = r.DataGone ?? Unmarked,
             ["purgeNotBefore"] = (r.Tenant.PurgeAfter ?? r.Tenant.PurgeNotBefore) is { } date ? Text(date) : null,
         }).ToArray()),
     };
@@ -206,9 +239,18 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             {
                 says = Closedness.Purge;
             }
+            var data = Read.OptionalText(t, "data");
+            if (data is not (TenantData.Gone or TenantData.Unknown or Unmarked))
+            {
+                throw new RecoveryRefusedException($"{here}: it does not say whether the data is {TenantData.Gone}, {TenantData.Unknown} or {Unmarked}");
+            }
+            if (data != Unmarked && says < Closedness.Suspended)
+            {
+                says = Closedness.Suspended; // without its data nobody is open
+            }
             return new KnownTenant(id, Read.Text(t, "displayName", here), new Voice(Copies.List, Read.Generation(t, here), says),
                 new TenantSettings(Read.Text(t, "env", here), Read.Text(t, "tier", here), Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
-                notBefore, state == TenantStates.Migrating);
+                notBefore, state == TenantStates.Migrating) { DataGone = data == Unmarked ? null : data };
         }).ToList();
         return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
             ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json))
@@ -224,6 +266,12 @@ public sealed record IncidentOrder(string Tenant, int Generation, string Order, 
     public const string Suspend = "suspend";
     public const string Purge = "purge";
     public const string Open = "open";
+
+    /// <summary>A person looked at the database of a tenant of which nobody could tell, and its data is there.</summary>
+    public const string DataThere = "data-there";
+
+    /// <summary>Whether the order opens or closes; the other two only answer a question of the list.</summary>
+    public bool OpensOrCloses => Order is Suspend or Purge or Open;
 
     /// <summary>Which copy has the tenant's tier, move and place, when the copies differ or a tier change was under way.</summary>
     public const string Settings = "settings";
@@ -253,9 +301,9 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
             }
             var order = Read.OptionalText(o, "order");
             var from = Read.OptionalText(o, "from");
-            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings))
+            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings or IncidentOrder.DataThere))
             {
-                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open or settings");
+                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open, settings or data-there");
             }
             if (order == IncidentOrder.Settings ? !Sources.Contains(from) : Read.Optional(o, "from") is not null)
             {
@@ -274,22 +322,54 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
         return new IncidentFile(Read.Text(root, "incident", what), orders, Read.Digest(json));
     }
 
-    public IReadOnlyList<Voice> Closings(string tenant) => Orders
-        .Where(o => o.Tenant == tenant && o.Order is (IncidentOrder.Suspend or IncidentOrder.Purge))
-        .Select(o => new Voice($"{Copies.Incident} ({o.By})", o.Generation, o.Order == IncidentOrder.Purge ? Closedness.Purge : Closedness.Suspended))
+    /// <summary>
+    /// The closings by name, given the generations that a copy or a cluster knows. One of a generation that
+    /// nobody knows is a voice until a later order names a known one: then it was a mistake, and is corrected.
+    /// </summary>
+    public IReadOnlyList<Voice> Closings(string tenant, IReadOnlySet<int> known) => ClosingOrders(tenant)
+        .Where(c => known.Contains(c.Order.Generation) || !CorrectedAfter(tenant, c.At, known.Contains))
+        .Select(c => new Voice($"{Copies.Incident} ({c.Order.By})", c.Order.Generation, c.Order.Order == IncidentOrder.Purge ? Closedness.Purge : Closedness.Suspended))
         .ToList();
 
+    /// <summary>The first closing that names another generation than the one that wins, or one that nobody knows, and that no later order corrects.</summary>
+    public IncidentOrder? Unfitting(string tenant, int winner, IReadOnlySet<int> known) => ClosingOrders(tenant)
+        .Where(c => (c.Order.Generation != winner || !known.Contains(c.Order.Generation))
+            && !CorrectedAfter(tenant, c.At, g => g == winner && known.Contains(g)))
+        .Select(c => c.Order).FirstOrDefault();
+
+    private IEnumerable<(IncidentOrder Order, int At)> ClosingOrders(string tenant) => Orders.Select((o, at) => (Order: o, At: at))
+        .Where(o => o.Order.Tenant == tenant && o.Order.Order is (IncidentOrder.Suspend or IncidentOrder.Purge));
+
+    private bool CorrectedAfter(string tenant, int at, Func<int, bool> right) =>
+        Orders.Skip(at + 1).Any(o => o.Tenant == tenant && o.OpensOrCloses && right(o.Generation));
+
     public Opening? OpeningOf(string tenant) =>
-        Orders.LastOrDefault(o => o.Tenant == tenant && o.Order != IncidentOrder.Settings) is { Order: IncidentOrder.Open } last
+        Orders.LastOrDefault(o => o.Tenant == tenant && o.OpensOrCloses) is { Order: IncidentOrder.Open } last
             ? new Opening(last.Generation, last.By)
             : null;
+
+    /// <summary>Who looked and found the data of this generation there; null when nobody said so.</summary>
+    public string? SawTheData(string tenant, int generation) =>
+        Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.DataThere)?.By;
+
+    /// <summary>The newest answer to "which copy counts", and the generation that it is for.</summary>
+    public IncidentOrder? SettingsOrder(string tenant) => Orders.LastOrDefault(o => o.Tenant == tenant && o.Order == IncidentOrder.Settings);
 
     public string? SettingsFrom(string tenant, int generation) =>
         Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.Settings)?.From;
 }
 
 /// <summary>A tenant as its cluster shows it.</summary>
-public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier, bool Ending);
+public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier, bool Ending)
+{
+    public const string DataThere = "there";
+
+    /// <summary>What the <c>Database</c> object says of a standard tenant's data: <see cref="TenantData.Gone"/>, <see cref="DataThere"/>, or null for nothing.</summary>
+    public string? Database { get; init; }
+
+    /// <summary>A premium tenant's own database cluster exists and is not being deleted.</summary>
+    public bool OwnCluster { get; init; }
+}
 
 /// <summary>
 /// A living cluster, as <c>kubectl get</c> printed it: the namespaces of the tenants, and anything else
@@ -312,6 +392,8 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
         }
         var tenants = new Dictionary<string, ClusterTenant>(StringComparer.Ordinal);
         var lines = new List<string>();
+        var databases = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+        var ownClusters = new HashSet<string>(StringComparer.Ordinal);
         var ofList = Read.OptionalText(root, "kind") is { } k && k != "List" ? k[..^4] : null; // NamespaceList and the like
         foreach (var item in Read.Array(root, "items", what))
         {
@@ -336,11 +418,45 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
                 {
                     tenants[id] = seen;
                 }
-                lines.Add($"{id} {kind} {objectName} {Read.OptionalText(metadata, "uid")} {Label("generation")} {Label("lifecycle")} {Label("env")} {Label("tier")} {ending}");
+                string? data = null;
+                if (kind == "Database")
+                {
+                    data = ending ? null : DataOf(item, metadata);
+                    (databases.TryGetValue(id, out var all) ? all : databases[id] = []).Add(data);
+                }
+                else if (kind == "Cluster" && objectName == $"tenant-{id}" && !ending)
+                {
+                    ownClusters.Add(id);
+                }
+                lines.Add($"{id} {kind} {objectName} {Read.OptionalText(metadata, "uid")} {Label("generation")} {Label("lifecycle")} {Label("env")} {Label("tier")} {ending} {data}");
             }
+        }
+        foreach (var id in tenants.Keys.ToList())
+        {
+            var all = databases.GetValueOrDefault(id) ?? [];
+            tenants[id] = tenants[id] with
+            {
+                // Two objects for one tenant are not expected: the worse answer counts.
+                Database = all.Contains(TenantData.Gone) ? TenantData.Gone : all.Count > 0 && all.All(d => d == ClusterTenant.DataThere) ? ClusterTenant.DataThere : null,
+                OwnCluster = ownClusters.Contains(id),
+            };
         }
         lines.Sort(StringComparer.Ordinal);
         return new ClusterSnapshot(name, tenants, Read.Digest(string.Join('\n', lines)));
+    }
+
+    /// <summary>What was applied, as CloudNativePG reports it. "There" needs a report on this very declaration: an older one speaks of another.</summary>
+    private static string? DataOf(JsonElement database, JsonElement metadata)
+    {
+        var ensure = Read.Optional(database, "spec") is { } spec ? Read.OptionalText(spec, "ensure") : null;
+        if (Read.Optional(database, "status") is not { } status || Read.Optional(status, "applied") is not { ValueKind: JsonValueKind.True })
+        {
+            return null;
+        }
+        long? Number(JsonElement e, string name) => Read.Optional(e, name) is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var value) ? value : null;
+        return ensure == "absent" ? TenantData.Gone
+            : ensure == "present" && Number(status, "observedGeneration") is { } seen && seen == Number(metadata, "generation") ? ClusterTenant.DataThere
+            : null;
     }
 
     private static ClusterVoice? Speaks(string? generation, string? lifecycle)

@@ -304,4 +304,139 @@ public sealed class HeldPurgeContractTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, (await Send("confirmation", new { generation = 2 })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Send("withdrawal", new { generation = 2 })).StatusCode);
     }
+
+    private Task<HttpResponseMessage> Restored(object body, string role = "offboarder") =>
+        _factory.ClientAs(role, "alice").PostAsJsonAsync("/tenants/acme/data-restoration", body);
+
+    /// <summary>
+    /// The purge had dropped the database before it was held. Withdrawn, the tenant is an ordinary suspension
+    /// without its data: a sync has made an empty database, and a resume would open that.
+    /// </summary>
+    [Theory]
+    [InlineData(TenantData.Gone)]
+    [InlineData(TenantData.Unknown)]
+    public async Task WithTheDataGone_AWithdrawnPurge_IsNotResumed_UntilARestoreIsRecorded(string data)
+    {
+        Seed();
+        _factory.Fake.Seed(Row() with { DataGone = data });
+        await Send("withdrawal", new { generation = 2 });
+        await Send("withdrawal/approval", new { generation = 2 }, "bob");
+        Assert.Equal(data, Row().DataGone);
+        var shown = await ContractTests.Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+        Assert.Equal(data, shown.GetProperty("dataGone").GetString());
+
+        var refused = await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension");
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("restore", await Detail(refused));
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Restored(new { generation = 2 }, "operator")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Restored(new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Restored(new { generation = 1 })).StatusCode);
+        Assert.Equal(data, Row().DataGone);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await Restored(new { generation = 2 })).StatusCode);
+        Assert.Null(Row().DataGone);
+        var recorded = _factory.Fake.Events[^1];
+        Assert.Equal((EventKinds.DataRestored, "alice", 2), (recorded.Kind, recorded.Subject, recorded.Generation));
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ARestore_IsNotRecorded_WhereNoDataIsMissing_OrWhereAPurgeIsAboutToRun()
+    {
+        Seed();
+        Assert.Equal(HttpStatusCode.Conflict, (await Restored(new { generation = 2 })).StatusCode);
+
+        _factory.Fake.Seed(Row() with { DataGone = TenantData.Gone });
+        await Send("confirmation", new { generation = 2 });
+        Assert.Equal(TenantData.Gone, Row().DataGone);
+        Assert.Equal(HttpStatusCode.Conflict, (await Restored(new { generation = 2 })).StatusCode);
+    }
+
+    /// <summary>A tenant without its data can still be offboarded in the ordinary way.</summary>
+    [Fact]
+    public async Task WithTheDataGone_TheTenantCanBeOffboardedAgain()
+    {
+        Seed();
+        _factory.Fake.Seed(Row() with { DataGone = TenantData.Gone });
+        await Send("withdrawal", new { generation = 2 });
+        await Send("withdrawal/approval", new { generation = 2 }, "bob");
+
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("offboarder", "alice").DeleteAsync("/tenants/acme")).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("offboarder", "bob").PostAsync("/tenants/acme/offboarding/approval", null)).StatusCode);
+        Assert.NotNull(Row().PurgeAfter);
+    }
+
+    private void SeedLost(params string[] ids)
+    {
+        foreach (var id in ids)
+        {
+            _factory.Fake.Seed(new Tenant(id, id, TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Suspended, 1, DateTimeOffset.UtcNow) { DataGone = TenantData.Gone });
+            _factory.Fake.AddEvent(id, 1, EventKinds.Suspended, "tenant-manager");
+        }
+    }
+
+    private Task<HttpResponseMessage> RestoredAll(object body, string role = "offboarder") => _factory.ClientAs(role, "alice").PostAsJsonAsync("/data-restorations", body);
+
+    private string[] Marks(params string[] ids) => ids.Select(id => _factory.Fake.GetAsync(id, CancellationToken.None).Result!.DataGone ?? "none").ToArray();
+
+    /// <summary>After a lost cluster there may be hundreds: one step, and each tenant named with its generation.</summary>
+    [Fact]
+    public async Task TheRestoreOfSeveralTenants_IsRecordedInOneStep_EachWithItsOwnEvent()
+    {
+        SeedLost("acme", "globex", "initech");
+
+        var response = await RestoredAll(new { tenants = new[] { new { id = "globex", generation = 1 }, new { id = "acme", generation = 1 } } });
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["none", "none", TenantData.Gone], Marks("acme", "globex", "initech")); // the third was not named
+        var events = _factory.Fake.Events.Where(e => e.Kind == EventKinds.DataRestored).ToList();
+        Assert.Equal(["acme", "globex"], events.Select(e => e.TenantId).Order().ToArray());
+        Assert.All(events, e => Assert.Equal(("alice", 1), (e.Subject, e.Generation)));
+        Assert.Single(events.Select(e => e.RequestId).Distinct()); // one step can be found again as one
+    }
+
+    [Fact]
+    public async Task IfOneOfThemIsRefused_NoneIsRecorded_AndTheAnswerSaysWhich()
+    {
+        SeedLost("acme", "globex");
+
+        var response = await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 }, new { id = "globex", generation = 2 }, new { id = "nobody", generation = 1 } } });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var detail = await Detail(response);
+        Assert.Contains("globex", detail);
+        Assert.Contains("nobody", detail);
+        Assert.DoesNotContain("acme", detail);
+        Assert.Equal([TenantData.Gone, TenantData.Gone], Marks("acme", "globex"));
+        Assert.DoesNotContain(_factory.Fake.Events, e => e.Kind == EventKinds.DataRestored);
+    }
+
+    [Theory]
+    [InlineData("""{}""")]
+    [InlineData("""{"tenants":[]}""")]
+    [InlineData("""{"tenants":"all"}""")]
+    [InlineData("""{"tenants":["all"]}""")]
+    [InlineData("""{"all":true}""")]
+    [InlineData("""{"tenants":[null]}""")]
+    [InlineData("""{"tenants":[{"id":"acme"}]}""")]
+    [InlineData("""{"tenants":[{"id":"*","generation":1}]}""")]
+    [InlineData("""{"tenants":[{"generation":1}]}""")]
+    [InlineData("""{"tenants":[{"id":"acme","generation":1},{"id":"acme","generation":1}]}""")]
+    public async Task ThereIsNoAll_AndNothingIsLeftUnsaid(string body)
+    {
+        SeedLost("acme");
+
+        var response = await _factory.ClientAs("offboarder").PostAsync("/data-restorations", new StringContent(body, System.Text.Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal([TenantData.Gone], Marks("acme"));
+    }
+
+    [Fact]
+    public async Task TheOperatorAlone_DoesNotRecordRestores()
+    {
+        SeedLost("acme");
+        Assert.Equal(HttpStatusCode.Forbidden, (await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } }, "operator")).StatusCode);
+    }
 }

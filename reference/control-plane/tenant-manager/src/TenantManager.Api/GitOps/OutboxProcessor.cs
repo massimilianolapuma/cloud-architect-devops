@@ -19,23 +19,42 @@ public interface IOutboxStore
 /// Turns outbox entries into commits, oldest first. The file is built from the
 /// tenant's current row, so an entry redone after a crash between push and
 /// completion finds the same file on the head and writes no second commit. An
-/// entry that fails stays pending and stops the batch, keeping the order.
+/// entry that fails stays pending and stops the batch, keeping the order. The push
+/// is bound to the row that was read: if the row changed, it is read again and the
+/// file is made again, so that an older opening never overtakes a closing.
 /// </summary>
 public sealed class OutboxProcessor(
     ITenantRegistry registry, IOutboxStore outbox, IGitOpsWriter writer)
 {
+    /// <summary>After these the entry waits for the next round.</summary>
+    private const int MaxReadings = 3;
+
     public async Task<int> ProcessPendingAsync(CancellationToken ct, int max = 50)
     {
         var done = 0;
         foreach (var item in await outbox.PendingAsync(max, ct))
         {
-            var tenant = await registry.GetAsync(item.TenantId, ct)
-                ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
-            var sha = await writer.WriteTenantAsync(SpecOf(tenant), ct);
-            await outbox.CompleteAsync(item, sha, ct);
+            await outbox.CompleteAsync(item, await WriteAsync(item, ct), ct);
             done++;
         }
         return done;
+    }
+
+    private async Task<string> WriteAsync(OutboxItem item, CancellationToken ct)
+    {
+        for (var reading = 1; ; reading++)
+        {
+            var tenant = await registry.GetAsync(item.TenantId, ct)
+                ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
+            try
+            {
+                return await writer.WriteTenantAsync(SpecOf(tenant), ct, (push, c) => registry.WhileUnchangedAsync(tenant, push, c));
+            }
+            catch (RowChangedException) when (reading < MaxReadings)
+            {
+                // Read again, and decide again.
+            }
+        }
     }
 
     /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006).</summary>

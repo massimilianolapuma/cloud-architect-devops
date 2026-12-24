@@ -14,7 +14,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 {
     private const string ServiceSubject = "tenant-manager";
     internal const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by, version";
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by, version, data_gone";
 
     public async Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct)
     {
@@ -29,7 +29,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL, 1)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL, 1, NULL)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
@@ -41,7 +41,8 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
                    generation   = tenants.generation + 1,
                    updated_at   = EXCLUDED.updated_at,
                    move_phase   = NULL,
-                   suspension_applied_at = NULL, purge_after = NULL, held_since = NULL, held_reason = NULL, purge_not_before = NULL, purge_withdrawal_by = NULL
+                   suspension_applied_at = NULL, purge_after = NULL, held_since = NULL, held_reason = NULL, purge_not_before = NULL, purge_withdrawal_by = NULL,
+                   data_gone = NULL
              WHERE tenants.state = 'deleted'
             RETURNING {Columns}
             """, connection, tx);
@@ -117,13 +118,72 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
     public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, h) => TenantRules.ApprovePurgeWithdrawal(t, generation, h, audit.Subject), null, ct);
 
+    public Task<RegistryResult> RecordDataRestoreAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, (t, _) => TenantRules.RecordDataRestore(t, generation), null, ct);
+
+    public async Task<IReadOnlyList<RegistryResult>> RecordDataRestoresAsync(IReadOnlyList<(string Id, int Generation)> tenants, Audit audit, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        var results = new RegistryResult[tenants.Count];
+        // In one order for every caller, so that two such steps never wait for each other.
+        foreach (var (tenant, at) in tenants.Select((t, at) => (t, at)).OrderBy(t => t.t.Id, StringComparer.Ordinal))
+        {
+            results[at] = await ApplyIn(connection, tx, tenant.Id, audit, (t, _) => TenantRules.RecordDataRestore(t, tenant.Generation), null, ct);
+        }
+        if (results.All(r => r.Kind == ResultKind.Accepted))
+        {
+            await tx.CommitAsync(ct);
+        }
+        else
+        {
+            await tx.RollbackAsync(ct);
+        }
+        return results;
+    }
+
+    public async Task<bool> WhileUnchangedAsync(Tenant asRead, Func<CancellationToken, Task> action, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        // FOR SHARE: whoever changes the row waits until this transaction ends, whoever reads it does not.
+        await using (var hold = new NpgsqlCommand("SELECT version FROM tenants WHERE id = @id FOR SHARE", connection, tx))
+        {
+            hold.Parameters.AddWithValue("id", asRead.Id);
+            if (await hold.ExecuteScalarAsync(ct) is not long version || version != asRead.Version)
+            {
+                await tx.RollbackAsync(ct);
+                return false;
+            }
+        }
+        await action(ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
     private async Task<RegistryResult> Apply(
         string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide,
         string? newTier, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
+        var result = await ApplyIn(connection, tx, id, audit, decide, newTier, ct);
+        if (result.Kind == ResultKind.Accepted)
+        {
+            await tx.CommitAsync(ct);
+        }
+        else
+        {
+            await tx.RollbackAsync(ct);
+        }
+        return result;
+    }
 
+    /// <summary>Decides on the locked row and writes, in the caller's transaction, which it ends.</summary>
+    private async Task<RegistryResult> ApplyIn(NpgsqlConnection connection, NpgsqlTransaction tx,
+        string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide,
+        string? newTier, CancellationToken ct)
+    {
         await using var select = new NpgsqlCommand($"SELECT {Columns} FROM tenants WHERE id = @id FOR UPDATE", connection, tx);
         select.Parameters.AddWithValue("id", id);
         var current = await ReadSingle(select, ct);
@@ -132,7 +192,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         var decision = decide(current, history);
         if (decision.Kind != ResultKind.Accepted)
         {
-            await tx.RollbackAsync(ct);
             return new RegistryResult(decision.Kind, current, decision.Reason);
         }
 
@@ -142,7 +201,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             UPDATE tenants SET tier = @tier, ring = @ring, state = @state, updated_at = @now, move_phase = @phase,
                    suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL,
                    purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason,
-                   purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by
+                   purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone
              WHERE id = @id
             """, connection, tx))
         {
@@ -159,7 +218,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         }
 
         await Record(connection, tx, updated, decision.EventKind!, audit, decision.OutboxKind, ct, decision.Detail);
-        await tx.CommitAsync(ct);
         return RegistryResult.Accepted(updated);
     }
 
@@ -301,6 +359,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
     {
         var held = tenant.HeldPurge;
         command.Parameters.Add(Time("not_before", tenant.PurgeNotBefore));
+        command.Parameters.Add(Text("data_gone", tenant.DataGone));
         command.Parameters.Add(new NpgsqlParameter<string?>("withdrawal_by", tenant.PurgeWithdrawalBy) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         command.Parameters.Add(new NpgsqlParameter<int?>("mark", held?.Generation) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
         command.Parameters.Add(Time("mark_since", held?.Since));
@@ -383,5 +442,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         PurgeNotBefore = r.IsDBNull(18) ? null : r.GetFieldValue<DateTimeOffset>(18),
         PurgeWithdrawalBy = r.IsDBNull(19) ? null : r.GetString(19),
         Version = r.GetInt64(20),
+        DataGone = r.IsDBNull(21) ? null : r.GetString(21),
     };
 }

@@ -67,6 +67,21 @@ public interface ITenantRegistry
 
     Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct);
 
+    /// <summary>Records that the data of this generation was restored: the tenant may be opened again.</summary>
+    Task<RegistryResult> RecordDataRestoreAsync(string id, int generation, Audit audit, CancellationToken ct);
+
+    /// <summary>
+    /// The same for several tenants in one step, each named with its generation: all of them are recorded, or
+    /// none is and the results say of each why.
+    /// </summary>
+    Task<IReadOnlyList<RegistryResult>> RecordDataRestoresAsync(IReadOnlyList<(string Id, int Generation)> tenants, Audit audit, CancellationToken ct);
+
+    /// <summary>
+    /// Runs an action while the row is the one that was read, and keeps it so until the action has ended: a
+    /// request for the same tenant waits. False, and the action not run, when the row changed.
+    /// </summary>
+    Task<bool> WhileUnchangedAsync(Tenant asRead, Func<CancellationToken, Task> action, CancellationToken ct);
+
     /// <summary>Every event of the tenant, all generations, oldest first.</summary>
     Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct);
 }

@@ -34,7 +34,7 @@ The chart also fails when the id or the cluster is not the one that the Applicat
 | `Database` `tenant_<id>` (`ensure: absent` at purge) | `data` | standard | 3 (4 when it is dropped) | yes |
 | CloudNativePG `Cluster` `tenant-<id>`, StorageClass `tenant-data-retain`, CONNECT revoked from PUBLIC on `postgres` and `template1`; hibernated while suspended and at purge | `tenant-<id>` | premium | 1 | yes |
 | `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 when a database is dropped) | no |
-| `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`; not rendered at purge | `tenant-<id>` | both | 0, 5, 6 | no |
+| `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`. The last two only for an active tenant, and in the copy phase of a tier change, which imports with the credential; none at purge | `tenant-<id>` | both | 0, 5, 6 | no |
 
 With `lifecycle: purge` every mark goes, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
 

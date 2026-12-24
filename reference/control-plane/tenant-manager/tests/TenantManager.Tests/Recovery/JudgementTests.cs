@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using TenantManager.Api.Domain;
 using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
 
 namespace TenantManager.Tests.Recovery;
 
@@ -133,9 +135,21 @@ public sealed class JudgementTests
     [Fact]
     public void AllCopiesAgree_OnALivingCluster_IsOpen() => Assert.Equal("Open/1", Judge("active/1", "active/1", list: "active/1", cluster: "active/1"));
 
+    /// <summary>A row as the registry holds it, with the event that made its suspension.</summary>
+    private static RegistryRow Row(string state, int generation, string? suspendedBy = null, bool held = false)
+    {
+        var tenant = new Tenant("acme", "Acme", "prod", "standard", "pool-a", state, generation, DateTimeOffset.UnixEpoch)
+        {
+            HeldPurge = held ? new HeldPurge(generation, DateTimeOffset.UnixEpoch, "INC-0") : null,
+        };
+        return new RegistryRow(tenant, TenantRules.OriginOf(tenant, suspendedBy is null ? [] : [(suspendedBy, "somebody")]), [], 0, []);
+    }
+
     /// <summary>
-    /// The model of the design in mode `final` is the reference: 249,480 combinations of voices, two
-    /// generations. The number and the hash come from <c>model-verdicts.mjs</c>, run on 2026-12-24.
+    /// The model of the design in mode `final` is the reference: 360,360 combinations of voices, two
+    /// generations. The rows and the last known list go through the code that reads them, so that an approved
+    /// offboarding is one here as it is in the registry: a suspension, and an event. The number and the hash
+    /// come from <c>model-verdicts.mjs</c>, run on 2026-12-24 with the model of the third addition.
     /// </summary>
     [Fact]
     public void EveryCombination_IsJudgedAsTheModelDoes()
@@ -144,7 +158,17 @@ public sealed class JudgementTests
         var n = 0;
         static List<Voice?> Said(string source, int levels) =>
             [null, .. from g in new[] { 1, 2 } from l in Enumerable.Range(0, levels) select new Voice(source, g, (Closedness)l)];
-        var rows = Said("registry", 4).Append(new Voice("registry", 1, Closedness.Purge)).Append(new Voice("registry", 2, Closedness.Purge)).ToList();
+        static Voice Listed(RegistryRow row) => Assert.Single(KnownList.Parse(KnownList.Write([row], DateTimeOffset.UnixEpoch).ToJsonString()).Tenants).Voice;
+        List<RegistryRow> states =
+        [
+            .. from g in new[] { 1, 2 }
+               from r in new[] { Row(TenantStates.Ready, g), Row(TenantStates.Suspended, g, EventKinds.Suspended), Row(TenantStates.Deleting, g), Row(TenantStates.Deleted, g) }
+               select r,
+        ];
+        List<RegistryRow> approved = [Row(TenantStates.Suspended, 1, EventKinds.OffboardingApproved), Row(TenantStates.Suspended, 2, EventKinds.OffboardingApproved)];
+        List<RegistryRow> held = [Row(TenantStates.Suspended, 1, held: true), Row(TenantStates.Suspended, 2, held: true)];
+        List<Voice?> rows = [null, .. states.Concat(held).Concat(approved).Select(Comparison.VoiceOf)];
+        List<Voice?> lists = [null, .. states.Concat(approved).Select(Listed)];
         var offboards = new[] { null, new Voice("offboard commit", 1, Closedness.Deleted), new Voice("offboard commit", 2, Closedness.Deleted) };
         var closings = new[] { null, new Voice("incident file", 1, Closedness.Suspended), new Voice("incident file", 1, Closedness.Purge),
             new Voice("incident file", 2, Closedness.Suspended), new Voice("incident file", 2, Closedness.Purge) };
@@ -152,7 +176,7 @@ public sealed class JudgementTests
         foreach (var row in rows)
         foreach (var file in Said("tenant file", 3))
         foreach (var off in offboards)
-        foreach (var list in Said("last known list", 4))
+        foreach (var list in lists)
         foreach (var cluster in lost ? [null] : Said("cluster", 3))
         foreach (var closed in closings)
         foreach (var opened in new[] { 0, 1, 2 })
@@ -163,7 +187,7 @@ public sealed class JudgementTests
             n++;
         }
 
-        Assert.Equal(249480, n);
-        Assert.Equal("afcb2d96f71802a43b06edf627c920600bb67877f1a723768359a26be1850f6a", Convert.ToHexStringLower(hash.GetHashAndReset()));
+        Assert.Equal(360360, n);
+        Assert.Equal("c6923964444e6d7ad5a305d6207247d89d8a5407a4f87879c002dfa2be501b50", Convert.ToHexStringLower(hash.GetHashAndReset()));
     }
 }

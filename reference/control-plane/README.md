@@ -69,6 +69,7 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 
 | `GET /known-list` | any of the three | `200`: every tenant, the deleted ones too, with generation, state, settings and whether a purge of it `waits`: the last known list of a platform recovery |
 | `POST /tenants/{id}/held-purge/confirmation` `{ generation }` | `offboarder` | `202`: a purge that waits after a recovery may run, at the later of now and the date that its approval had fixed, or after a whole grace period if no copy knew that date. `409` for another generation, or while a withdrawal is open |
+| `POST /tenants/{id}/data-restoration` `{ generation }` | `offboarder` | `202`: records that the data of a tenant marked `dataGone` was restored (ADR 0016). Until then its resume gives `409` |
 | `POST /tenants/{id}/held-purge/withdrawal` `{ generation }`, then `.../withdrawal/approval` or `.../withdrawal/refusal` | `offboarder`, then another subject | `202`: withdrawn, an ordinary suspension is left. While it is open no purge starts, also one already confirmed |
 
 No token gives `401`, a token without the role `403`. During a recovery every call but the reads gives `503`.
@@ -103,10 +104,16 @@ What a tenant looks like:
 - **After a disaster** (`Recovery/`; for trial T2 of the platform recovery, whose design is not approved; seen in unit tests only):
   - `Recovery:Enabled` starts the service without outbox worker, reconciler and observer: it writes nothing to Git, starts no sync and no purge, and its API answers `503` to every change, with `Recovery:Contact`, which the mode requires. It does write its own schema at start.
   - `dotnet TenantManager.Api.dll recovery compare` reads the registry, the tenants repository with its history, the last known list, what `kubectl get` printed of each living cluster, and the incident file; it writes a list for people, with every verdict, its reason, the date of each held purge and the old keys. `recovery apply` writes it: it needs detached GnuPG signatures over that file by two different people of `Recovery:Signers`, makes the list again, and goes on only if it is the same byte for byte. Rows first, each only if it is as it was read, with its event; then the files, in one push on the commit that the list names. After any refusal, or a kill, the way on is a new comparison.
+  - The comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
+  - A closing by name in the incident file that does not fit (another generation than the one that wins, or one that nobody knows) blocks the list until a later order names the right one.
+  - *A lost cluster.* When a person declares a cluster `lost`, every tenant on it is marked `gone` and closed, an active one too: a cluster built new has empty databases under the same names. The list says it of each and gives the count. `POST /data-restorations` `{ tenants: [{ id, generation }] }` (`offboarder`) records up to 500 restores in one step, all or none; there is no "all". A recorded restore answers the loss of that incident, also in a second run; the same cluster lost in another incident marks its tenants again. Not exercised on a cluster.
+  - *The product after a new hub*: an Application made new over living objects has no sync of its own yet, so the API shows no `product` for that tenant, and does not report it as overdue, until its next sync.
+  - *Data gone.* A purge may have dropped the database before it was held, and the first sync makes an empty one again. The row keeps the mark `gone`, or `unknown` when nobody can tell, from the registry, the last known list, or the cluster's `Database` object. A tenant with it is not resumed, nor opened by name. A person who looked answers an `unknown` with the order `data-there` in the incident file; only `data-restoration` answers a `gone`.
   - The rule is in `Recovery/Judgement.cs`. A test compares it with the design's model on every combination of voices.
   - A *held* purge is a mark in the row (`purge_held_*`, `purge_not_before`). The table's checks refuse any change of state that would lose it.
   - `reference/platform-recovery/t2.sh` is the trial. It has not been run.
-- **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read.
+- **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read. The outbox worker and the reconciler push a file only while its row is at the version it was made from, and hold the row meanwhile: a request for that tenant waits for the push, at most 20 s, so a closing always lands after an older opening.
+- **The password in `GitOps:Remote`** reaches `git` as a header in its environment. The address without it is what arguments and clones hold.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
 - **Release ring** (`Domain/Tenant.cs`, `Rings`; ADR 0009). Kept in the registry and written in the tenant file, where the release writer reads it.
   - Default: `internal` for an internal unit, `premium` for tier `premium`, otherwise `standard`.
@@ -124,13 +131,13 @@ What a tenant looks like:
 - **Observer** (`Observer/`, design D7, D9, D10; ADR 0012). Every `Observer:PollSeconds` (10) it
   looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, and at
   the product of every tenant:
-  - *Applied* means: the Application `tenant-<id>` is `Synced`, `Healthy`, its last
-    operation `Succeeded`; and the Job in `provisioning` rendered from the current tenant
+  - *Applied* means: the Application `tenant-<id>` is `Synced` and `Healthy`, and no operation is
+    asked for, runs or has failed. None at all is fine: over living objects that are as Git says, a
+    new Application has nothing to do. And the Job in `provisioning` rendered from the current tenant
     file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move`; one Job per state,
     `provision-<id>-<digest of the state>`) completed after the Application was created.
     While suspended no Job is rendered.
-  - *A suspension is applied* when the Application is `Synced`, `Healthy` and its last operation
-    `Succeeded`, **and** the tenant's file at the commit that Argo CD compared
+  - *A suspension is applied* when the Application is settled in the same way, **and** the tenant's file at the commit that Argo CD compared
     (`status.sync.revisions`, the source with `ref: tenants`) is the suspended one. Without the last
     part the state before the suspension would pass: the Application stays `Synced` until Argo CD
     has read the commit. The service reads that file from its own clone. It then writes the event

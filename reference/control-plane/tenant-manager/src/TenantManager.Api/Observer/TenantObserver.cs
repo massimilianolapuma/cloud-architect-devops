@@ -20,8 +20,8 @@ public sealed record Observation(ObservationKind Kind, string Reason)
 
 /// <summary>
 /// When the tenant's desired state counts as applied (design D7), as a pure function of
-/// what the cluster shows. <b>Applied</b>: the Application is synced, healthy and its last
-/// operation succeeded; and the provisioning Job rendered from the current tenant file
+/// what the cluster shows. <b>Applied</b>: the Application is synced and healthy, and no operation
+/// is asked for, runs or has failed; and the provisioning Job rendered from the current tenant file
 /// (labels: generation, tier, lifecycle, move; one Job per state) completed after the
 /// Application was created.
 /// The Job exits 0 only when every postcondition it checks holds, so its completion is the
@@ -58,9 +58,11 @@ public static class ObserverRules
             return new Observation(ObservationKind.Failed,
                 $"sync {app.OperationPhase} at {string.Join(",", app.OperationRevisions)}: {app.OperationMessage}");
         }
-        if (app.SyncStatus != "Synced" || app.Health != "Healthy" || app.OperationPhase != "Succeeded")
+        // No operation at all is settled too: an Application made new over living objects that are as Git says
+        // has nothing to do (seen in T2 on 2026-12-24). What was applied is told by the file and the Job below.
+        if (app.SyncStatus != "Synced" || app.Health != "Healthy" || app.OperationRunning || app.OperationPhase is not (null or "Succeeded"))
         {
-            return Observation.Pending($"Application {app.SyncStatus}/{app.Health}/{app.OperationPhase}");
+            return Observation.Pending($"Application {app.SyncStatus}/{app.Health}/{(app.OperationRequested ? "requested" : app.OperationPhase ?? "no operation")}");
         }
         if (expected.Lifecycle == Lifecycle.Suspended)
         {

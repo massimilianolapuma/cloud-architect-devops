@@ -169,6 +169,33 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
+    public Task<RegistryResult> RecordDataRestoreAsync(string id, int generation, Audit audit, CancellationToken ct) =>
+        Apply(id, audit, t => TenantRules.RecordDataRestore(t, generation), t => t);
+
+    public Task<IReadOnlyList<RegistryResult>> RecordDataRestoresAsync(IReadOnlyList<(string Id, int Generation)> tenants, Audit audit, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<RegistryResult> refusals = tenants.Select(t => (Row: _tenants.GetValueOrDefault(t.Id), t.Generation))
+                .Select(t => (t.Row, Decision: TenantRules.RecordDataRestore(t.Row, t.Generation)))
+                .Select(t => new RegistryResult(t.Decision.Kind, t.Row, t.Decision.Reason)).ToList();
+            return refusals.Any(r => r.Kind != ResultKind.Accepted)
+                ? Task.FromResult(refusals)
+                : Task.FromResult<IReadOnlyList<RegistryResult>>(tenants.Select(t => RecordDataRestoreAsync(t.Id, t.Generation, audit, ct).Result).ToList());
+        }
+    }
+
+    /// <summary>The version is looked at, as in PostgreSQL; the lock that holds it there is proved by the database tests.</summary>
+    public async Task<bool> WhileUnchangedAsync(Tenant asRead, Func<CancellationToken, Task> action, CancellationToken ct)
+    {
+        if ((await GetAsync(asRead.Id, ct))?.Version != asRead.Version)
+        {
+            return false;
+        }
+        await action(ct);
+        return true;
+    }
+
     private readonly HashSet<long> _closedOutbox = [];
 
     public Task<IReadOnlyList<RegistryRow>> SnapshotAsync(CancellationToken ct)
@@ -183,7 +210,11 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     private RegistryRow ReadRow(Tenant t) => new(t, TenantRules.OriginOf(t, History(t)), Waiting(t.Id),
         _events.LastOrDefault(e => e.TenantId == t.Id)?.Id ?? 0,
         _events.Where(e => e.TenantId == t.Id && e.Detail?["oldKeysOfGeneration"] is not null)
-            .Select(e => (e.Detail!["incident"]!.GetValue<string>(), e.Detail["oldKeysOfGeneration"]!.GetValue<int>())).ToList());
+            .Select(e => (e.Detail!["incident"]!.GetValue<string>(), e.Detail["oldKeysOfGeneration"]!.GetValue<int>())).ToList())
+    {
+        Data = DataRecord.Of(_events.Where(e => e.TenantId == t.Id && e.Generation == t.Generation)
+            .Select(e => (e.Kind, e.Detail?["incident"]?.GetValue<string>(), e.Detail?["data"] is not null, e.At))),
+    };
 
     private List<long> Waiting(string id) => Enumerable.Range(0, _outbox.Count)
         .Where(i => i >= _processedOutbox && !_closedOutbox.Contains(i) && _outbox[i].TenantId == id).Select(i => (long)i).ToList();

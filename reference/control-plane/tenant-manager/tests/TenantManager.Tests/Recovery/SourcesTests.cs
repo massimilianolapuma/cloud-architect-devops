@@ -1,4 +1,5 @@
 using System.Text;
+using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Recovery;
 using TenantManager.Tests.GitOps;
@@ -73,7 +74,7 @@ public sealed class SourcesTests
     {
         var incident = Incident(Order("purge"), Order("suspend", at: "2026-12-24T11:00:00Z"));
 
-        Assert.Equal([Closedness.Purge, Closedness.Suspended], incident.Closings("acme").Select(v => v.Says).ToArray());
+        Assert.Equal([Closedness.Purge, Closedness.Suspended], incident.Closings("acme", new HashSet<int> { 1 }).Select(v => v.Says).ToArray());
         Assert.Null(incident.OpeningOf("acme"));
     }
 
@@ -106,7 +107,7 @@ public sealed class SourcesTests
 
     private const string Known = """
         {"id":"acme","displayName":"Acme","env":"prod","tier":"standard","class":"customer","cluster":"pool-a","ring":"early","state":"suspended",
-         "generation":2,"suspension":"applied","purge":"none","purgeNotBefore":null}
+         "generation":2,"suspension":"applied","purge":"none","purgeNotBefore":null,"data":"unmarked"}
         """;
 
     [Fact]
@@ -148,6 +149,51 @@ public sealed class SourcesTests
 
     [Fact]
     public void ADeletedTenantWithAPurgeThatWaits_StaysDeleted() => Assert.Equal(Closedness.Deleted, Listed("deleted", "\"purge\":\"waits\"").Voice.Says);
+
+    private static string Database(string ensure, string status, string id = "acme") =>
+        $$"""{"kind":"Database","metadata":{"name":"tenant-{{id}}","namespace":"data","generation":2,"labels":{"tenant.cad/id":"{{id}}"} },"spec":{"ensure":"{{ensure}}"},"status":{{status}} }""";
+
+    [Theory]
+    [InlineData("absent", """{"applied":true,"observedGeneration":2}""", TenantData.Gone)]
+    [InlineData("present", """{"applied":true,"observedGeneration":2}""", ClusterTenant.DataThere)]
+    [InlineData("present", """{"applied":true,"observedGeneration":1}""", null)] // it speaks of the declaration before this one
+    [InlineData("present", """{"applied":true}""", null)]
+    [InlineData("present", """{"applied":false,"observedGeneration":2}""", null)]
+    [InlineData("absent", """{"applied":false,"observedGeneration":2}""", null)]
+    [InlineData("present", "null", null)]
+    public void TheDatabaseObject_TellsWhetherTheDataIsThere_OrNothing(string ensure, string status, string? data)
+    {
+        foreach (var items in new[] { new[] { Namespace("acme"), Database(ensure, status) }, new[] { Database(ensure, status), Namespace("acme") } })
+        {
+            var acme = Cluster(items).Tenants["acme"];
+            Assert.Equal(data, acme.Database);
+            Assert.Equal(1, acme.Voice.Generation); // and the namespace still speaks
+        }
+    }
+
+    [Fact]
+    public void TheDigestOfACluster_FollowsTheDatabaseToo() => Assert.NotEqual(
+        Cluster(Namespace("acme"), Database("present", """{"applied":true,"observedGeneration":2}""")).Digest,
+        Cluster(Namespace("acme"), Database("absent", """{"applied":true,"observedGeneration":2}""")).Digest);
+
+    [Theory]
+    [InlineData("gone", TenantData.Gone)]
+    [InlineData("unknown", TenantData.Unknown)]
+    [InlineData("unmarked", null)]
+    public void TheList_SaysOfEveryTenantWhetherItsDataIsGone(string said, string? data)
+    {
+        var tenant = Assert.Single(KnownList.Parse($$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("unmarked", said).Replace("\"suspended\"", "\"ready\"")}}]}""").Tenants);
+
+        Assert.Equal(data, tenant.DataGone);
+        Assert.Equal(data is null ? Closedness.Active : Closedness.Suspended, tenant.Voice.Says); // without its data nobody is open
+    }
+
+    [Theory]
+    [InlineData("\"data\":null")]
+    [InlineData("\"data\":\"maybe\"")]
+    [InlineData("\"dat\":\"unmarked\"")]
+    public void AnEntryThatDoesNotSayIt_IsRefused(string data) => Assert.Throws<RecoveryRefusedException>(() =>
+        KnownList.Parse($$"""{"madeAt":"2026-12-24T03:00:00Z","tenants":[{{Known.Replace("\"data\":\"unmarked\"", data)}}]}"""));
 
     [Theory]
     [InlineData("\"held\":null")] // the marker is missing: not "none"

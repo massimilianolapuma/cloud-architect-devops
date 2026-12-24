@@ -15,26 +15,30 @@ namespace TenantManager.Api.GitOps;
 /// </summary>
 public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges) : IGitOpsWriter
 {
+    private readonly GitRemote _remote = GitRemote.Of(options.Remote);
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>Test seam: runs before each push, to make the remote move under the writer.</summary>
     internal Func<Task>? BeforePushForTests { get; set; }
 
-    public async Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct) =>
-        (await WriteAsync(spec, verb: null, ct)).Sha;
+    /// <summary>How long a push may take. While it runs, a request for the same tenant waits.</summary>
+    internal TimeSpan PushLimit { get; set; } = TimeSpan.FromSeconds(20);
+
+    public async Task<string> WriteTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null) =>
+        (await WriteAsync(spec, verb: null, guard, ct)).Sha;
 
     /// <summary>
     /// The reconciler's repair (design D3): writes the file of a live tenant back when it is
     /// missing or differs, with the message <c>tenant(&lt;id&gt;): restore</c>. Null when the
     /// file on the head is already the wanted one, so nothing was written.
     /// </summary>
-    public async Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct)
+    public async Task<string?> RestoreTenantAsync(TenantSpec spec, CancellationToken ct, PushGuard? guard = null)
     {
-        var (sha, written) = await WriteAsync(spec, verb: "restore", ct);
+        var (sha, written) = await WriteAsync(spec, verb: "restore", guard, ct);
         return written ? sha : null;
     }
 
-    private async Task<(string Sha, bool Written)> WriteAsync(TenantSpec spec, string? verb, CancellationToken ct)
+    private async Task<(string Sha, bool Written)> WriteAsync(TenantSpec spec, string? verb, PushGuard? guard, CancellationToken ct)
     {
         var content = Render(spec);
         var path = FilePath(spec.Id);
@@ -55,7 +59,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
                 await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), ct);
                 await GitOk(ct, "add", "--", path);
                 var sha = await CommitAsync(verb is null ? Message(spec, old) : $"tenant({spec.Id}): {verb}", ct);
-                if (await PushAsync(ct))
+                if (await PushAsync(spec.Id, guard, ct))
                 {
                     return (sha, true);
                 }
@@ -102,7 +106,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
                 await GitOk(ct, "rm", "--quiet", "--", path);
                 var sha = await CommitAsync($"tenant({id}): offboard", ct);
-                if (await PushAsync(ct))
+                if (await PushAsync(id, null, ct))
                 {
                     return sha;
                 }
@@ -218,13 +222,15 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(options.WorkDir))!;
             Directory.CreateDirectory(parent);
-            var clone = await GitCli.RunAsync(parent, ["clone", "--quiet", options.Remote, options.WorkDir], options.GnupgHome, ct);
+            var clone = await GitCli.RunAsync(parent, ["clone", "--quiet", _remote.Url, options.WorkDir], options.GnupgHome, ct, _remote);
             if (clone.ExitCode != 0)
             {
                 throw new InvalidOperationException($"git clone failed: {Redact(clone.StdErr)}");
             }
         }
 
+        // Also for a clone from before the credential was kept out of the address.
+        await GitOk(ct, "remote", "set-url", "origin", _remote.Url);
         await GitOk(ct, "fetch", "--quiet", "--prune", "origin");
         var remoteHead = await Git(ct, "rev-parse", "--verify", "-q", RemoteRef);
         if (remoteHead.ExitCode == 0)
@@ -266,12 +272,44 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         return await HeadAsync(ct);
     }
 
-    private async Task<bool> PushAsync(CancellationToken ct)
+    /// <summary>
+    /// One try. With a guard the push runs only while the row is the one that the file was made from, also at
+    /// the try after a rejected one: a file that opens a tenant never lands after the commit that closed it.
+    /// </summary>
+    private async Task<bool> PushAsync(string id, PushGuard? guard, CancellationToken ct)
     {
         if (BeforePushForTests is not null)
         {
             await BeforePushForTests();
         }
+        if (guard is null)
+        {
+            return await PushOnceAsync(ct);
+        }
+        var accepted = false;
+        if (!await guard(async held => accepted = await PushOnceAsync(held), ct))
+        {
+            throw new RowChangedException($"the row of {id} changed before its file was pushed: nothing written");
+        }
+        return accepted;
+    }
+
+    private async Task<bool> PushOnceAsync(CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(PushLimit);
+        try
+        {
+            return await PushToRemoteAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"git push took longer than {PushLimit.TotalSeconds:0} s and was ended");
+        }
+    }
+
+    private async Task<bool> PushToRemoteAsync(CancellationToken ct)
+    {
         var push = await Git(ct, "push", "--porcelain", "origin", $"HEAD:refs/heads/{options.Branch}");
         if (push.ExitCode == 0)
         {
@@ -289,7 +327,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     private async Task<string> HeadAsync(CancellationToken ct) => (await GitOk(ct, "rev-parse", "HEAD")).Trim();
 
     private Task<GitResult> Git(CancellationToken ct, params string[] args) =>
-        GitCli.RunAsync(options.WorkDir, args, options.GnupgHome, ct);
+        GitCli.RunAsync(options.WorkDir, args, options.GnupgHome, ct, _remote);
 
     private async Task<string> GitOk(CancellationToken ct, params string[] args)
     {

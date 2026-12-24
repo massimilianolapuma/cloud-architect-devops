@@ -10,7 +10,8 @@ namespace TenantManager.Api.Recovery;
 /// Where the sources are. <paramref name="KnownListFile"/> null and a cluster without a file are said by a
 /// person ("none", "lost"), never guessed; so is an empty repository.
 /// </summary>
-public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository);
+public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository,
+    RestoredTo Restored);
 
 /// <summary>What was written, and by whose signatures.</summary>
 public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
@@ -118,7 +119,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters);
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored);
     }
 
     private static async Task<string> TextAsync(string file, string what, CancellationToken ct) =>

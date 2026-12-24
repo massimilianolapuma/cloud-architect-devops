@@ -50,7 +50,29 @@ internal sealed class RecoveryScenario : IDisposable
 
     public GitTestRepo Repo { get; }
 
+    /// <summary>The cluster pool-a, where every tenant is, is declared lost.</summary>
     public bool StampLost { get; set; }
+
+    public string Incident { get; set; } = "INC-1";
+
+    public DateTimeOffset ListMadeAt { get; set; } = new(2026, 12, 24, 3, 0, 0, TimeSpan.Zero);
+
+    private readonly Dictionary<string, JsonObject> _onPoolB = new(StringComparer.Ordinal);
+
+    /// <summary>The tenant's namespace on another cluster, which is alive.</summary>
+    public void OnPoolB(string id, string lifecycle, int generation)
+    {
+        var before = _namespaces.GetValueOrDefault(id);
+        Cluster(id, lifecycle, generation);
+        _onPoolB[id] = _namespaces[id];
+        _namespaces.Remove(id);
+        if (before is not null)
+        {
+            _namespaces[id] = before;
+        }
+    }
+
+    public RestoredTo Restored { get; set; } = new("2026-12-24T02:55:00Z", "2026-12-24T02:55:00Z");
 
     public bool ListMissing { get; set; }
 
@@ -91,7 +113,7 @@ internal sealed class RecoveryScenario : IDisposable
             {
                 ["id"] = id, ["displayName"] = $"Tenant {id}", ["env"] = "prod", ["tier"] = "standard", ["class"] = "customer",
                 ["cluster"] = "pool-a", ["ring"] = "standard", ["state"] = state, ["generation"] = g,
-                ["purge"] = "none", ["purgeNotBefore"] = null,
+                ["purge"] = "none", ["purgeNotBefore"] = null, ["data"] = "unmarked",
             };
         }
         if (cluster is not null)
@@ -127,6 +149,22 @@ internal sealed class RecoveryScenario : IDisposable
         },
     };
 
+    /// <summary>The tenant's Database object on the shared cluster, applied as declared; null takes it away.</summary>
+    public void Database(string id, string? ensure, bool applied = true)
+    {
+        _namespaces.Remove("database of " + id);
+        if (ensure is not null)
+        {
+            _namespaces["database of " + id] = new JsonObject
+            {
+                ["kind"] = "Database",
+                ["metadata"] = new JsonObject { ["name"] = $"tenant-{id}", ["namespace"] = "data", ["generation"] = 3, ["labels"] = new JsonObject { ["tenant.cad/id"] = id } },
+                ["spec"] = new JsonObject { ["ensure"] = ensure },
+                ["status"] = new JsonObject { ["applied"] = applied, ["observedGeneration"] = 3 },
+            };
+        }
+    }
+
     public void Order(string id, int generation, string order, string? from = null)
     {
         var entry = new JsonObject { ["tenant"] = id, ["generation"] = generation, ["order"] = order, ["by"] = "Bruno", ["at"] = "2026-12-24T10:00:00Z" };
@@ -137,8 +175,8 @@ internal sealed class RecoveryScenario : IDisposable
         _orders.Add((JsonNode)entry);
     }
 
-    public static string File(string id, string lifecycle, int generation, string tier = "standard", string? move = null) => GitCliWriter.Render(new TenantSpec(
-        id, "prod", generation, tier, "customer", "pool-a", "standard", Enum.Parse<Lifecycle>(lifecycle, ignoreCase: true), move));
+    public static string File(string id, string lifecycle, int generation, string tier = "standard", string? move = null, string cluster = "pool-a") => GitCliWriter.Render(new TenantSpec(
+        id, "prod", generation, tier, "customer", cluster, "standard", Enum.Parse<Lifecycle>(lifecycle, ignoreCase: true), move));
 
     public void Push(string id, string content) => Repo.PushFromOtherClone($"tenants/{id}.yaml", content, _people.Keys.Fingerprint);
 
@@ -152,15 +190,16 @@ internal sealed class RecoveryScenario : IDisposable
             System.IO.File.WriteAllText(path, content.ToJsonString());
             return path;
         }
-        var cluster = Write("cluster.json", new JsonObject { ["kind"] = "List", ["items"] = new JsonArray(_namespaces.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()) });
+        JsonObject ListOf(Dictionary<string, JsonObject> objects) => new() { ["kind"] = "List", ["items"] = new JsonArray(objects.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()) };
+        var cluster = Write("cluster.json", ListOf(_namespaces));
         return new RecoveryInputs(
-            Write("incident.json", new JsonObject { ["incident"] = "INC-1", ["orders"] = _orders.DeepClone() }),
+            Write("incident.json", new JsonObject { ["incident"] = Incident, ["orders"] = _orders.DeepClone() }),
             ListMissing ? null : Write("known.json", new JsonObject
             {
-                ["madeAt"] = "2026-12-24T03:00:00Z", ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
+                ["madeAt"] = ListMadeAt.ToString("O"), ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
             }),
-            new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster },
-            acceptEmpty);
+            new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster, ["pool-b"] = Write("pool-b.json", ListOf(_onPoolB)) },
+            acceptEmpty, Restored);
     }
 
     private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions

@@ -146,6 +146,26 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         Assert.Equal((TenantStates.Deleting, row.PurgeAfter), (deleting.State, deleting.PurgeAfter));
     }
 
+    /// <summary>What binds a push to its row: a suspension asked for while the push runs is written after it, and a push from an old row does not run.</summary>
+    [Fact]
+    public async Task WhileARowIsHeld_ARequestWaits_AndAnOldRowIsNotHeld()
+    {
+        var row = await Onboard(NewId("grd"));
+        Task<HttpResponseMessage>? request = null;
+
+        Assert.True(await _store.WhileUnchangedAsync(row, async ct =>
+        {
+            request = _factory.ClientAs("operator").PostAsync($"/tenants/{row.Id}/suspension", null, ct);
+            await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(2), ct));
+            Assert.False(request.IsCompleted);
+            Assert.Equal(TenantStates.Provisioning, (await _store.GetAsync(row.Id, ct))!.State); // a read does not wait
+        }, CancellationToken.None));
+
+        Assert.Equal(System.Net.HttpStatusCode.Accepted, (await request!).StatusCode);
+        Assert.Equal(TenantStates.Suspended, (await _store.GetAsync(row.Id, CancellationToken.None))!.State);
+        Assert.False(await _store.WhileUnchangedAsync(row, _ => throw new InvalidOperationException("ran on an old row"), CancellationToken.None));
+    }
+
     [Fact]
     public async Task Hold_AndItsEnd_ChangeTheRowOnce_AndRestartTheDeadline()
     {

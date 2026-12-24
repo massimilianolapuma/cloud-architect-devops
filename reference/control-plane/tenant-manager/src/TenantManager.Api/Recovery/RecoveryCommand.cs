@@ -20,6 +20,10 @@ public static class RecoveryCommand
           --known-list <json>|none          the last known list, or a person says that there is none
           --cluster <name>=<json>|lost      once for each cluster that a copy names, by its name in Argo CD: what
                                             kubectl get printed, or a person says that it is lost
+          --registry-at <moment>|living|unknown
+          --openbao-at  <moment>|living|unknown
+                                            the moment that each was brought back to, with its offset; two known
+                                            moments that differ are refused
           --accept-empty-repository         a person says that an empty tenants repository is right
         """;
 
@@ -92,7 +96,7 @@ public static class RecoveryCommand
         {
             return null;
         }
-        string? incident = null, known = null, file = null, list = null;
+        string? incident = null, known = null, file = null, list = null, registryAt = null, openBaoAt = null;
         var clusters = new Dictionary<string, string?>(StringComparer.Ordinal);
         var signatures = new List<string>();
         var acceptEmpty = false;
@@ -112,6 +116,8 @@ public static class RecoveryCommand
             {
                 "--incident-file" => Once(ref incident, value),
                 "--known-list" => Once(ref known, value),
+                "--registry-at" => Once(ref registryAt, value),
+                "--openbao-at" => Once(ref openBaoAt, value),
                 "--out" => Once(ref file, value),
                 "--list" => Once(ref list, value),
                 "--signature" => Add(signatures, value),
@@ -125,9 +131,9 @@ public static class RecoveryCommand
             i++;
         }
         var compare = args[1] == "compare";
-        return incident is null || known is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
+        return incident is null || known is null || registryAt is null || openBaoAt is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
             ? null
-            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty), file, list, signatures);
+            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt)), file, list, signatures);
     }
 
     private static bool Once(ref string? target, string value)

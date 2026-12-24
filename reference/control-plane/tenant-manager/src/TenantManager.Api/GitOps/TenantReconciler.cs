@@ -115,7 +115,15 @@ public sealed partial class TenantReconciler(
             return null;
         }
         var reason = head.Files.ContainsKey(PathOf(row.Id)) ? "differs" : "missing";
-        var sha = await writer.RestoreTenantAsync(OutboxProcessor.SpecOf(row), ct);
+        string? sha;
+        try
+        {
+            sha = await writer.RestoreTenantAsync(OutboxProcessor.SpecOf(row), ct, (push, c) => registry.WhileUnchangedAsync(row, push, c));
+        }
+        catch (RowChangedException)
+        {
+            return null; // a request came first: its outbox entry writes the file
+        }
         if (sha is null)
         {
             return null;

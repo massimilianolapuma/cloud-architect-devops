@@ -32,6 +32,7 @@ public interface ITenantRepository
 public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenantRepository
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly GitRemote _remote = GitRemote.Of(options.Remote);
 
     private string Dir => Path.GetFullPath(options.WorkDir).TrimEnd(Path.DirectorySeparatorChar) + "-reader";
 
@@ -131,19 +132,21 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
         if (!Directory.Exists(Path.Combine(Dir, ".git")))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Dir)!);
-            var clone = await GitCli.RunAsync(Path.GetDirectoryName(Dir)!, ["clone", "--quiet", "--no-checkout", options.Remote, Dir], options.GnupgHome, ct);
+            var clone = await GitCli.RunAsync(Path.GetDirectoryName(Dir)!, ["clone", "--quiet", "--no-checkout", _remote.Url, Dir], options.GnupgHome, ct, _remote);
             if (clone.ExitCode != 0)
             {
                 throw new InvalidOperationException($"git clone failed: {GitCliWriter.Redact(clone.StdErr)}");
             }
         }
+        // Also for a clone from before the credential was kept out of the address.
+        await Ok(ct, "remote", "set-url", "origin", _remote.Url);
         await Ok(ct, "fetch", "--quiet", "--prune", "origin");
     }
 
     [GeneratedRegex("^[0-9a-f]{40}$", RegexOptions.CultureInvariant)]
     private static partial Regex CommitSha();
 
-    private Task<GitResult> Git(CancellationToken ct, params string[] args) => GitCli.RunAsync(Dir, args, options.GnupgHome, ct);
+    private Task<GitResult> Git(CancellationToken ct, params string[] args) => GitCli.RunAsync(Dir, args, options.GnupgHome, ct, _remote);
 
     private async Task<string> Ok(CancellationToken ct, params string[] args)
     {

@@ -26,6 +26,13 @@ public sealed record PutRingRequest(string? Ring);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HeldPurgeRequest(int? Generation);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RestoredTenant(string? Id, int? Generation);
+
+/// <summary>Several restores in one step. There is no "all": each tenant is named, with its generation.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record DataRestorationsRequest(IReadOnlyList<RestoredTenant?>? Tenants);
+
 /// <summary>Why the tenant waits: a sync window is closed (TR-D25). Not a failure.</summary>
 public sealed record HeldView(DateTimeOffset Since, string Reason);
 
@@ -49,16 +56,21 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PurgeWithdrawalBy { get; init; }
 
+    /// <summary><c>gone</c> or <c>unknown</c>: the tenant is not opened before its data is restored; left out when nothing says so.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DataGone { get; init; }
+
     public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone };
 }
 
 public static partial class TenantEndpoints
 {
     private const int MaxDisplayName = 200;
+    private const int MaxRestorations = 500;
 
     [GeneratedRegex("^[A-Za-z0-9._-]{1,64}$", RegexOptions.CultureInvariant)]
     private static partial Regex RequestIdPattern();
@@ -177,16 +189,32 @@ public static partial class TenantEndpoints
 
         // A purge that waits after a recovery of the platform: confirmed by one offboarder, or withdrawn by two.
         var graceDays = GraceDays(app.ServiceProvider.GetRequiredService<IConfiguration>());
-        void MapHeldPurge(string path, Func<ITenantRegistry, string, int, Audit, CancellationToken, Task<RegistryResult>> answer) =>
-            tenants.MapPost($"/{{id}}/held-purge/{path}", async (string id, HeldPurgeRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        void MapAnswer(string path, Func<ITenantRegistry, string, int, Audit, CancellationToken, Task<RegistryResult>> answer) =>
+            tenants.MapPost($"/{{id}}/{path}", async (string id, HeldPurgeRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
                 body.Generation is { } generation
                     ? ToHttp(await answer(registry, id, generation, AuditOf(http), ct))
                     : BadRequest("generation is required: a purge is answered for one tenant and one generation"))
                 .RequireAuthorization(AuthSetup.Offboard);
-        MapHeldPurge("confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, graceDays, audit, ct));
-        MapHeldPurge("withdrawal", (r, id, g, audit, ct) => r.RequestPurgeWithdrawalAsync(id, g, audit, ct));
-        MapHeldPurge("withdrawal/refusal", (r, id, g, audit, ct) => r.RefusePurgeWithdrawalAsync(id, g, audit, ct));
-        MapHeldPurge("withdrawal/approval", (r, id, g, audit, ct) => r.ApprovePurgeWithdrawalAsync(id, g, audit, ct));
+        MapAnswer("held-purge/confirmation", (r, id, g, audit, ct) => r.ConfirmPurgeAsync(id, g, graceDays, audit, ct));
+        MapAnswer("held-purge/withdrawal", (r, id, g, audit, ct) => r.RequestPurgeWithdrawalAsync(id, g, audit, ct));
+        MapAnswer("held-purge/withdrawal/refusal", (r, id, g, audit, ct) => r.RefusePurgeWithdrawalAsync(id, g, audit, ct));
+        MapAnswer("held-purge/withdrawal/approval", (r, id, g, audit, ct) => r.ApprovePurgeWithdrawalAsync(id, g, audit, ct));
+        // The data of a tenant whose purge had dropped it is back (ADR 0016): who, when and for which generation.
+        MapAnswer("data-restoration", (r, id, g, audit, ct) => r.RecordDataRestoreAsync(id, g, audit, ct));
+        app.MapPost("/data-restorations", async (DataRestorationsRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        {
+            var named = body.Tenants ?? [];
+            if (named.Count is 0 or > MaxRestorations || named.Any(t => t is null || !TenantIds.IsValid(t.Id) || t.Generation is null)
+                || named.Select(t => t!.Id).Distinct(StringComparer.Ordinal).Count() != named.Count)
+            {
+                return BadRequest($"tenants names 1 to {MaxRestorations} tenants, each once, with id and generation");
+            }
+            var results = await registry.RecordDataRestoresAsync(named.Select(t => (t!.Id!, t.Generation!.Value)).ToList(), AuditOf(http), ct);
+            var refused = named.Zip(results).Where(r => r.Second.Kind != ResultKind.Accepted).Select(r => $"{r.First!.Id}: {r.Second.Reason}").ToList();
+            return refused.Count == 0
+                ? Results.Accepted(value: results.Select(r => TenantView.From(r.Tenant!, products)))
+                : Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: $"nothing was recorded. {string.Join("; ", refused)}");
+        }).RequireAuthorization(AuthSetup.Offboard);
     }
 
     private static int GraceDays(IConfiguration config) => config.GetValue("Offboarding:GraceDays", 30);

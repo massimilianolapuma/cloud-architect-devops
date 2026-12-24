@@ -63,8 +63,9 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     [MemberData(nameof(Table))]
     public async Task EveryCellOfTheTable(string? row, string? file, int offboard, string verdict, string written)
     {
-        _s.StampLost = true; // the copies decide; the cluster adds its voice in the tests below
-        _s.Tenant("acme", row, file, offboard, list: row is null && file is null && offboard == 0 ? "suspended/1" : null);
+        // The copies decide: the living cluster has the tenant as active, or, for a deleted one, nothing of it.
+        _s.Tenant("acme", row, file, offboard, list: row is null && file is null && offboard == 0 ? "suspended/1" : null,
+            cluster: verdict == "Deleted" ? null : "active/1");
 
         var list = await Recover();
 
@@ -312,6 +313,235 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         }
     }
 
+    private static string DataLine(Comparison c, string id = "acme") =>
+        c.Text.Split("\n\n").Single(e => e.StartsWith(id + "  ", StringComparison.Ordinal)).Split('\n').Single(l => l.StartsWith("  data ", StringComparison.Ordinal));
+
+    /// <summary>What tells that the data of a held purge is gone, in the order of the design; in doubt, gone.</summary>
+    [Theory]
+    [InlineData("row", TenantData.Gone)]
+    [InlineData("list", TenantData.Gone)]
+    [InlineData("event", TenantData.Gone)]
+    [InlineData("restored after the event", null)]
+    [InlineData("database absent", TenantData.Gone)]
+    [InlineData("database present", null)]
+    [InlineData("database absent, not applied yet", TenantData.Unknown)]
+    [InlineData("no database object", TenantData.Unknown)]
+    [InlineData("cluster lost", TenantData.Gone)]
+    public async Task AHeldPurge_RecordsWhetherItsDataIsGone(string evidence, string? data)
+    {
+        _s.Tenant("acme", "deleting/1", "purge/1", list: "deleting/1", cluster: "purge/1");
+        _s.Database("acme", "present"); // an empty one may have come back: it does not outweigh the first three
+        switch (evidence)
+        {
+            case "row": _s.Registry.Seed(_s.RowOf("acme")! with { DataGone = TenantData.Gone }); break;
+            case "list": _s.Known("acme", "data", "gone"); break;
+            case "event": _s.Registry.AddEvent("acme", 1, EventKinds.PurgeVerified, "tenant-manager"); break;
+            case "restored after the event":
+                _s.Registry.AddEvent("acme", 1, EventKinds.PurgeVerified, "tenant-manager");
+                _s.Registry.AddEvent("acme", 1, EventKinds.DataRestored, "alice");
+                break;
+            case "database absent": _s.Database("acme", "absent"); break;
+            case "database absent, not applied yet": _s.Database("acme", "absent", applied: false); break;
+            case "no database object": _s.Database("acme", null); break;
+            case "cluster lost": _s.StampLost = true; break;
+        }
+
+        var list = await Recover();
+
+        Assert.Equal(VerdictKind.Held, Of(list).Verdict.Kind);
+        Assert.Equal(data, _s.RowOf("acme")!.DataGone);
+        Assert.Contains(data switch
+        {
+            TenantData.Gone => "gone, only the restore of ADR 0016 brings it back",
+            TenantData.Unknown => "not known",
+            _ => "there",
+        }, DataLine(list));
+        Assert.Contains(data ?? "there", DataLine(await _s.Compare()).Replace("not known", "unknown")); // the second run says the same
+    }
+
+    /// <summary>J4: after the first sync an empty database is there, applied. The mark in the row outweighs it.</summary>
+    [Theory]
+    [InlineData("absent")]
+    [InlineData(null)]
+    public async Task ASecondComparison_AfterTheSyncMadeAnEmptyDatabase_StillSaysGone(string? before)
+    {
+        _s.Tenant("acme", "ready/1", "purge/1", cluster: "purge/1");
+        _s.Database("acme", before);
+        await _s.Recover();
+        var data = _s.RowOf("acme")!.DataGone;
+        Assert.NotNull(data);
+        _s.Cluster("acme", "suspended", 1);
+        _s.Database("acme", "present");
+
+        await Recover();
+
+        Assert.Equal(data, _s.RowOf("acme")!.DataGone);
+    }
+
+    /// <summary>J3: withdrawn by two people, and opened by name in a new comparison: it does not open without its data.</summary>
+    [Fact]
+    public async Task WithTheDataGone_AnOpeningByName_DoesNotCount_UntilARestoreIsRecorded()
+    {
+        _s.Tenant("acme", "ready/1", "purge/1", cluster: "purge/1");
+        _s.Database("acme", "absent");
+        await _s.Recover();
+        await _s.Registry.RequestPurgeWithdrawalAsync("acme", 1, new("alice", "r"), CancellationToken.None);
+        await _s.Registry.ApprovePurgeWithdrawalAsync("acme", 1, new("bob", "r"), CancellationToken.None);
+        _s.Cluster("acme", "suspended", 1);
+        _s.Database("acme", "present");
+        _s.Order("acme", 1, "open");
+
+        var closed = await Recover();
+
+        Assert.Equal((VerdictKind.Suspended, TenantData.Gone), (Of(closed).Verdict.Kind, _s.RowOf("acme")!.DataGone));
+        Assert.Contains("restore", string.Join(" ", Of(closed).Verdict.Reasons));
+        Assert.Contains("gone", DataLine(closed));
+
+        await _s.Registry.RecordDataRestoreAsync("acme", 1, new("alice", "r"), CancellationToken.None);
+        Assert.Equal(VerdictKind.Open, Of(await Recover()).Verdict.Kind);
+    }
+
+    /// <summary>
+    /// The cluster is lost, and the databases with it: a new one has empty databases under the same names.
+    /// Whatever a tenant's state is, it is closed and marked, and the list says it of each and counts them.
+    /// </summary>
+    [Fact]
+    public async Task OnALostCluster_EveryTenantLosesItsData_AndNobodyIsOpen()
+    {
+        _s.StampLost = true;
+        _s.Tenant("active", "ready/1", "active/1", list: "ready/1");
+        _s.Tenant("closed", "suspended/1", "suspended/1", list: "suspended/1");
+        _s.Tenant("gone", "deleted/1", offboard: 1);
+        _s.Tenant("held", "deleting/1", "purge/1");
+        _s.Tenant("listed", list: "ready/2");
+        _s.Order("closed", 1, "open"); // by name, and it does not count
+
+        var list = await Recover();
+
+        Assert.Equal("active Suspended/1 keys[]; closed Suspended/1 keys[]; gone Deleted/1 keys[]; held Held/1 keys[]; initech Suspended/1 keys[]; listed Suspended/2 keys[]",
+            RecoveryScenario.Verdicts(list));
+        Assert.Contains("1 purges held, 5 without their data, ", list.Text);
+        Assert.Contains("Open after this: nobody", list.Text);
+        foreach (var id in new[] { "active", "closed", "held", "initech", "listed" })
+        {
+            Assert.Equal(TenantData.Gone, _s.RowOf(id)!.DataGone);
+            Assert.Contains("gone, only the restore of ADR 0016 brings it back (its cluster pool-a is declared lost)", DataLine(list, id));
+            Assert.Contains("\"suspended\"", _s.FileOf(id));
+        }
+        Assert.Null(_s.RowOf("gone")!.DataGone);
+        Assert.Equal(ResultKind.Conflict, (await Resume("active")).Kind);
+        await _s.Registry.RecordDataRestoreAsync("active", 1, Somebody, CancellationToken.None);
+        Assert.Equal(ResultKind.Accepted, (await Resume("active")).Kind);
+    }
+
+    /// <summary>
+    /// A restore answers the loss it was made for. The comparison again, in the same incident: not marked
+    /// again, although the last known list from before the restore still says gone. The cluster lost once
+    /// more, in another incident: marked again.
+    /// </summary>
+    [Fact]
+    public async Task ARecordedRestore_IsKept_ForTheLossItWasMadeFor()
+    {
+        _s.StampLost = true;
+        _s.Tenant("acme", "suspended/1", "suspended/1");
+        await _s.Recover();
+        await _s.MakeKnownList(); // it says gone, of both
+        _s.ListMadeAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await _s.Registry.RecordDataRestoreAsync("acme", 1, Somebody, CancellationToken.None);
+
+        await Recover();
+
+        Assert.Equal((null, TenantData.Gone), (_s.RowOf("acme")!.DataGone, _s.RowOf("initech")!.DataGone));
+
+        _s.Incident = "INC-2";
+        await Recover();
+        Assert.Equal(TenantData.Gone, _s.RowOf("acme")!.DataGone);
+    }
+
+    /// <summary>The row had the mark already, from an earlier incident: the loss is still recorded, or the restore would not be known as its answer.</summary>
+    [Fact]
+    public async Task ATenantThatWasMarkedBefore_IsMarkedForThisLossToo()
+    {
+        _s.StampLost = true;
+        await _s.Recover();
+        _s.Incident = "INC-2";
+
+        await Recover();
+
+        Assert.Equal((EventKinds.DataLost, "INC-2"), (_s.Registry.Events[^1].Kind, _s.Registry.Events[^1].Detail!["incident"]!.GetValue<string>()));
+        await _s.Registry.RecordDataRestoreAsync("initech", 1, Somebody, CancellationToken.None);
+        await Recover();
+        Assert.Null(_s.RowOf("initech")!.DataGone);
+    }
+
+    [Fact]
+    public async Task OnALivingCluster_NobodyIsMarked_WhenAnotherOneIsLost()
+    {
+        _s.StampLost = true;
+        _s.Registry.Seed(RecoveryScenario.Row("acme", "ready", 1) with { Cluster = "pool-b" });
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1, cluster: "pool-b"));
+        _s.OnPoolB("acme", "active", 1);
+
+        var list = await Recover();
+
+        Assert.Equal((VerdictKind.Open, VerdictKind.Suspended), (Of(list).Verdict.Kind, Of(list, "initech").Verdict.Kind));
+        Assert.Equal((null, TenantData.Gone), (_s.RowOf("acme")!.DataGone, _s.RowOf("initech")!.DataGone));
+    }
+
+    /// <summary>
+    /// The tenant is no longer on the lost cluster. Where one copy says so, or only the living cluster does, a
+    /// person names what counts; then it is on the living one, and keeps its data.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "file")]
+    [InlineData(false, "cluster")]
+    public async Task ATenantMovedSinceTheCopy_IsNotMarked(bool inTheFile, string from)
+    {
+        _s.StampLost = true;
+        _s.Registry.Seed(RecoveryScenario.Row("acme", "ready", 1)); // pool-a
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1, cluster: inTheFile ? "pool-b" : "pool-a"));
+        _s.OnPoolB("acme", "active", 1);
+
+        var asked = Of(await _s.Compare());
+        Assert.Contains("cluster", asked.Undecided);
+        Assert.Null(asked.Row);
+
+        _s.Order("acme", 1, "settings", from);
+        var list = await Recover();
+        Assert.Equal(VerdictKind.Open, Of(list).Verdict.Kind);
+        Assert.Equal((null, "pool-b"), (_s.RowOf("acme")!.DataGone, _s.RowOf("acme")!.Cluster));
+        Assert.Contains("cluster: \"pool-b\"", _s.FileOf("acme"));
+    }
+
+    /// <summary>A person looked at the database and says so by name. It answers "not known", never "gone".</summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("absent", TenantData.Gone)]
+    public async Task APersonWhoLooked_AnswersTheDoubt_AndNothingElse(string? database, string? data)
+    {
+        _s.Tenant("acme", "ready/1", "purge/1", cluster: "purge/1");
+        _s.Database("acme", database);
+        await _s.Recover();
+        _s.Order("acme", 1, "data-there");
+
+        await Recover();
+
+        Assert.Equal(data, _s.RowOf("acme")!.DataGone);
+        Assert.NotNull(_s.RowOf("acme")!.HeldPurge);
+    }
+
+    /// <summary>Saying that the data is there is not an opening, and does not take back one.</summary>
+    [Fact]
+    public async Task DataThere_IsNoOpeningAndNoClosing()
+    {
+        _s.Tenant("acme", "suspended/1", "suspended/1", cluster: "suspended/1");
+        _s.Order("acme", 1, "data-there");
+        Assert.Equal(VerdictKind.Suspended, Of(await _s.Compare()).Verdict.Kind);
+        _s.Order("acme", 1, "open");
+        _s.Order("acme", 1, "data-there");
+        Assert.Equal(VerdictKind.Open, Of(await _s.Compare()).Verdict.Kind);
+    }
+
     /// <summary>
     /// The service writes the list, the platform is lost, and only the list is left: it says of every tenant
     /// what the registry said, a purge that waits included, with its date or without one.
@@ -329,21 +559,31 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         _s.Tenant("gone", "deleted/3");
         var held = RecoveryScenario.Row("held", "suspended", 2) with { HeldPurge = new HeldPurge(2, date, "INC-0") };
         _s.Registry.Seed(held);
-        _s.Registry.Seed(held with { Id = "helddate", PurgeNotBefore = date });
-        _s.StampLost = true;
+        _s.Registry.Seed(held with { Id = "helddate", PurgeNotBefore = date, DataGone = TenantData.Gone });
+        _s.Registry.Seed(RecoveryScenario.Row("restore", "suspended", 1) with { DataGone = TenantData.Unknown });
+        _s.Registry.AddEvent("restore", 1, EventKinds.PurgeWithdrawn, "bob");
+        foreach (var (id, g) in new[] { ("active", 1), ("closed", 1), ("approved", 1), ("dateless", 1), ("purging", 1), ("held", 2), ("helddate", 2), ("restore", 1) })
+        {
+            _s.Cluster(id, "active", g); // it adds nothing: each of them is open there
+        }
         await _s.MakeKnownList();
         var before = await _s.Compare();
 
-        foreach (var id in new[] { "active", "closed", "approved", "dateless", "purging", "gone", "held", "helddate" })
+        foreach (var id in new[] { "active", "closed", "approved", "dateless", "purging", "gone", "held", "helddate", "restore" })
         {
             _s.Registry.Forget(id);
         }
         var after = await _s.Compare();
 
         Assert.Equal("active Open/1 keys[]; approved Held/1 keys[]; closed Suspended/1 keys[]; dateless Held/1 keys[]; gone Deleted/3 keys[]; "
-            + "held Held/2 keys[]; helddate Held/2 keys[]; initech Open/1 keys[]; purging Held/1 keys[]", RecoveryScenario.Verdicts(before));
+            + "held Held/2 keys[]; helddate Held/2 keys[]; initech Open/1 keys[]; purging Held/1 keys[]; restore Suspended/1 keys[]", RecoveryScenario.Verdicts(before));
         Assert.Equal(RecoveryScenario.Verdicts(before), RecoveryScenario.Verdicts(after));
         Assert.Equal(RecoveryScenario.Dates(before), RecoveryScenario.Dates(after));
+        foreach (var id in new[] { "helddate", "restore" })
+        {
+            Assert.Equal(before.Entries.Single(e => e.Id == id).Wanted!.DataGone, after.Entries.Single(e => e.Id == id).Wanted!.DataGone);
+            Assert.NotNull(after.Entries.Single(e => e.Id == id).Wanted!.DataGone);
+        }
         Assert.Equal(3, RecoveryScenario.Dates(after).Count(d => d.Contains("2027-01-20T00:00:00Z")));
         Assert.Equal(2, RecoveryScenario.Dates(after).Count(d => d.Contains("not known")));
     }
@@ -414,13 +654,90 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("move: \"standard-to-premium\"", _s.FileOf("acme"));
     }
 
+    /// <summary>
+    /// A closing by name that does not fit stops the list, whatever it closes and whatever the verdict is: an
+    /// earlier generation than the one that wins, or one that no copy and no cluster knows.
+    /// </summary>
+    [Theory]
+    [InlineData("suspend", 1, "ready/2", "active/2")]
+    [InlineData("purge", 1, "ready/2", "active/2")]
+    [InlineData("purge", 1, "suspended/2", "suspended/2")]
+    [InlineData("suspend", 3, "ready/2", "active/2")]
+    [InlineData("purge", 3, "ready/2", "active/2")]
+    public async Task AClosingThatNamesAnotherGeneration_StopsTheList_UntilAPersonNamesTheRightOne(string order, int named, string row, string file)
+    {
+        _s.Tenant("acme", row, file, cluster: "active/2");
+        _s.Order("acme", named, order);
+
+        var stopped = Of(await _s.Compare());
+
+        Assert.Contains($"generation {named}", stopped.Undecided);
+        Assert.Null(stopped.Row);
+        Assert.Null(stopped.File);
+
+        _s.Order("acme", 2, "purge");
+        await Recover();
+        Assert.Equal("suspended/2 held/2 | suspended/2", _s.Now("acme"));
+    }
+
+    /// <summary>The answer may also be that the tenant stays open: an opening of the right generation, by name.</summary>
     [Fact]
-    public async Task AnUrgentSuspensionThatNamesAnotherGeneration_StopsTheList_InsteadOfLeavingTheTenantOpen()
+    public async Task AWrongClosing_IsAnsweredByAnOpeningToo()
     {
         _s.Tenant("acme", "ready/2", "active/2", cluster: "active/2");
-        _s.Order("acme", 1, "suspend");
+        _s.Order("acme", 3, "purge");
+        _s.Order("acme", 2, "open");
 
-        Assert.Contains("generation 1", Of(await _s.Compare()).Undecided);
+        Assert.Equal((VerdictKind.Open, 2), (Of(await Recover()).Verdict.Kind, Of(await _s.Compare()).Verdict.Generation));
+    }
+
+    /// <summary>
+    /// Keys of a tenant that the registry already calls deleted came back only if OpenBao is older than the
+    /// registry. The comparison does not see OpenBao: the list says whether both are of one moment.
+    /// </summary>
+    [Fact]
+    public async Task RegistryAndOpenBao_OfTwoMoments_AreRefused()
+    {
+        foreach (var (registry, openBao) in new[]
+        {
+            ("2026-12-24T02:55:00Z", "2026-12-24T02:50:00Z"), ("living", "2026-12-24T02:55:00Z"), ("2026-12-24T02:55:00Z", "living"),
+        })
+        {
+            _s.Restored = new RestoredTo(registry, openBao);
+            Assert.Contains("one moment", (await Assert.ThrowsAsync<RecoveryRefusedException>(_s.Compare)).Message);
+        }
+        foreach (var bad in new[] { "soon", "", "2026-12-24T02:55:00", "Living" })
+        {
+            _s.Restored = new RestoredTo(bad, "unknown");
+            await Assert.ThrowsAsync<RecoveryRefusedException>(_s.Compare);
+        }
+    }
+
+    [Theory]
+    [InlineData("2026-12-24T03:55:00+01:00", "2026-12-24T02:55:00Z", false)] // the same moment, written in two ways
+    [InlineData("living", "living", false)]
+    [InlineData("2026-12-24T02:55:00Z", "unknown", true)]
+    [InlineData("unknown", "unknown", true)]
+    public async Task WhenAMomentIsNotKnown_TheListSaysTheCondition_AndNamesTheDeletedTenants(string registry, string openBao, bool condition)
+    {
+        _s.Restored = new RestoredTo(registry, openBao);
+        _s.Tenant("acme", "deleted/1", offboard: 1);
+
+        var list = await Recover();
+
+        Assert.Empty(Of(list).OldKeys);
+        Assert.Equal(condition, list.Text.Contains("CONDITION: "));
+        Assert.Equal(condition, Of(list).Notes.Any(n => n.Contains("tenant-acme")));
+        Assert.Contains("  restored to: registry ", list.Text);
+    }
+
+    [Fact]
+    public async Task AMomentThatIsSaidOtherwiseAfterTheSignature_IsAMovedSource()
+    {
+        var (_, list, signatures) = await _s.CompareAndSign();
+        _s.Restored = new RestoredTo("unknown", "unknown");
+
+        Assert.Contains("restored to", (await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Apply(list, signatures))).Message);
     }
 
     [Fact]
@@ -434,11 +751,11 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     [Fact]
     public async Task ACluster_ThatACopyNamesAndNobodyRead_StopsTheComparison()
     {
-        _s.Registry.Seed(RecoveryScenario.Row("acme", "ready", 1) with { Cluster = "pool-b" });
+        _s.Registry.Seed(RecoveryScenario.Row("acme", "ready", 1) with { Cluster = "pool-c" });
 
         var refused = await Assert.ThrowsAsync<RecoveryRefusedException>(_s.Compare);
 
-        Assert.Contains("pool-b", refused.Message);
+        Assert.Contains("pool-c", refused.Message);
         Assert.Contains("acme", refused.Message);
     }
 
@@ -458,6 +775,6 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("  copies  registry active/1 | tenant file suspended/1 | last known list active/1 | cluster active/1\n", text);
         Assert.Contains("\ninitech  generation 1  OPEN\n", text);
         Assert.DoesNotContain("\nglobex", text);
-        Assert.Contains("1 rows to write, 0 files to write, 0 files to remove, 0 purges held, 0 old keys", text);
+        Assert.Contains("1 rows to write, 0 files to write, 0 files to remove, 0 purges held, 0 without their data, 0 old keys", text);
     }
 }

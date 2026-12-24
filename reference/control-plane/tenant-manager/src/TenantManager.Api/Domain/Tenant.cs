@@ -58,6 +58,13 @@ public sealed record Tenant(
     public string? PurgeWithdrawalBy { get; init; }
 
     /// <summary>
+    /// The tenant's database was dropped, <see cref="TenantData.Gone"/>, or nobody can tell,
+    /// <see cref="TenantData.Unknown"/>; null when nothing says so. A sync makes an empty database again under
+    /// the same name, so the mark stays until a restore is recorded, and the tenant is not opened before.
+    /// </summary>
+    public string? DataGone { get; init; }
+
+    /// <summary>
     /// Which write of the row this is: the registry raises it at every write, whoever writes. What was
     /// decided on a row is written only while the version is still the one that was read. The hour of the
     /// last change cannot say that: not every write moves it, and two may have the same.
@@ -83,6 +90,15 @@ public sealed record Tenant(
             HeldReason = null,
         };
     }
+}
+
+/// <summary>What <see cref="Tenant.DataGone"/> says.</summary>
+public static class TenantData
+{
+    public const string Gone = "gone";
+
+    /// <summary>In doubt it counts as gone, until a person has looked.</summary>
+    public const string Unknown = "unknown";
 }
 
 /// <summary>The mark of a held purge: for which generation, since when, and which copies knew of the purge.</summary>
@@ -258,6 +274,12 @@ public static class EventKinds
 
     /// <summary>Two people withdrew the purge: an ordinary suspension is left.</summary>
     public const string PurgeWithdrawn = "purge-withdrawn";
+
+    /// <summary>The cluster of a tenant that has the mark already was lost, again or in another incident.</summary>
+    public const string DataLost = "data-lost";
+
+    /// <summary>An offboarder recorded that the data of a tenant was restored (ADR 0016).</summary>
+    public const string DataRestored = "data-restored";
 
     /// <summary>The comparison closed outbox entries of the tenant: its signed list has written them.</summary>
     public const string OutboxClosed = "outbox-closed";

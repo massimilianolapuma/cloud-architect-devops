@@ -10,6 +10,8 @@ namespace TenantManager.Api.Recovery;
 /// </summary>
 public sealed class RecoveryWriter(GitOpsOptions options)
 {
+    private readonly GitRemote _remote = GitRemote.Of(options.Remote);
+
     private string Dir => Path.GetFullPath(options.WorkDir).TrimEnd(Path.DirectorySeparatorChar) + "-recovery";
 
     public async Task WriteAsync(string? expectedHead, IReadOnlyList<FileChange> changes, string trailer, Func<Task> beforePush, CancellationToken ct)
@@ -25,7 +27,7 @@ public sealed class RecoveryWriter(GitOpsOptions options)
         }
         Directory.CreateDirectory(Dir);
         await Ok(ct, "init", "--quiet", $"--initial-branch={options.Branch}", ".");
-        await Ok(ct, "remote", "add", "origin", options.Remote);
+        await Ok(ct, "remote", "add", "origin", _remote.Url);
         await Ok(ct, "fetch", "--quiet", "origin");
         var head = await Git(ct, "rev-parse", "--verify", "-q", $"refs/remotes/origin/{options.Branch}");
         if ((head.ExitCode == 0 ? head.StdOut.Trim() : null) != expectedHead)
@@ -68,7 +70,7 @@ public sealed class RecoveryWriter(GitOpsOptions options)
     private static RecoveryRefusedException Moved() =>
         new("the head of the tenants repository is not the commit on the signed list, and no file was written: back to the comparison (step 11), no second try");
 
-    private Task<GitResult> Git(CancellationToken ct, params string[] args) => GitCli.RunAsync(Dir, args, options.GnupgHome, ct);
+    private Task<GitResult> Git(CancellationToken ct, params string[] args) => GitCli.RunAsync(Dir, args, options.GnupgHome, ct, _remote);
 
     private async Task Ok(CancellationToken ct, params string[] args)
     {

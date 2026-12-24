@@ -112,7 +112,7 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         await RegistrySchema.ApplyAsync(_db, settings, CancellationToken.None);
         await Run("""
             DROP TRIGGER tenants_version ON tenants;
-            ALTER TABLE tenants DROP COLUMN version, DROP COLUMN purge_withdrawal_by, DROP COLUMN purge_not_before,
+            ALTER TABLE tenants DROP COLUMN version, DROP COLUMN data_gone, DROP COLUMN purge_withdrawal_by, DROP COLUMN purge_not_before,
                 DROP COLUMN purge_held_generation, DROP COLUMN purge_held_since, DROP COLUMN purge_held_reason;
             UPDATE tenants SET state = 'suspended', purge_after = '2027-01-20T00:00:00Z', suspension_applied_at = now() WHERE id = 'acme';
             UPDATE tenants SET state = 'deleted' WHERE id = 'globex'

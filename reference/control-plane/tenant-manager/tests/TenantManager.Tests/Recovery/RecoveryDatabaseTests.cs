@@ -127,6 +127,62 @@ public sealed class RecoveryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
     }
 
+    /// <summary>The mark goes through every write, and the table refuses to open a tenant that has it.</summary>
+    [Fact]
+    public async Task ATenantWithoutItsData_IsNotOpened_UntilTheRestoreIsRecorded()
+    {
+        await Onboard();
+        var read = await Read();
+        var wanted = read.Tenant with { State = TenantStates.Suspended, HeldPurge = new HeldPurge(1, Date, "INC-1"), DataGone = TenantData.Gone };
+        Assert.True(await _store.WriteAsync(read, new RowChange(wanted, EventKinds.PurgeHeld, []), CancellationToken.None));
+        await Answer("withdrawal", "carol");
+        await Answer("withdrawal/approval", "bob");
+        Assert.Equal(TenantData.Gone, (await Row()).DataGone);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await _factory.ClientAs("operator").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
+        Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => Sql("UPDATE tenants SET state = 'provisioning' WHERE id = @id"))).SqlState);
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("offboarder", "alice").PostAsJsonAsync($"/tenants/{_id}/data-restoration", new { generation = 1 })).StatusCode);
+
+        Assert.Null((await Row()).DataGone);
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
+    }
+
+    /// <summary>One transaction for several tenants; and what the comparison reads of losses and restores.</summary>
+    [Fact]
+    public async Task RestoresOfSeveralTenants_AreAllRecorded_OrNone()
+    {
+        var other = $"rcw-{Guid.NewGuid():N}"[..20];
+        foreach (var id in new[] { _id, other })
+        {
+            var lost = new Tenant(id, "T", "prod", "standard", "pool-a", TenantStates.Suspended, 3, DateTimeOffset.UtcNow) { DataGone = TenantData.Gone };
+            Assert.True(await _store.WriteAsync(null, new RowChange(lost, EventKinds.Suspended, new JsonObject { ["incident"] = "INC-1", ["data"] = "gone" }), CancellationToken.None));
+        }
+        Assert.Equal((true, false), ((await Read()).Data.MarkedIn.Contains("INC-1"), (await Read()).Data.RestoredIn.Contains("INC-1")));
+        var audit = new Audit("alice", "one-step");
+
+        var refused = await _registry.RecordDataRestoresAsync([(_id, 3), (other, 2)], audit, CancellationToken.None);
+        Assert.Equal([ResultKind.Accepted, ResultKind.Conflict], refused.Select(r => r.Kind).ToArray());
+        Assert.Equal(TenantData.Gone, (await Row()).DataGone);
+
+        var done = await _registry.RecordDataRestoresAsync([(other, 3), (_id, 3)], audit, CancellationToken.None);
+        Assert.All(done, r => Assert.Equal(ResultKind.Accepted, r.Kind));
+        Assert.Null((await Row()).DataGone);
+        Assert.Null((await _registry.GetAsync(other, CancellationToken.None))!.DataGone);
+        var read = await Read();
+        Assert.True(read.Data.RestoredIn.Contains("INC-1"));
+        Assert.NotNull(read.Data.RestoredAt);
+    }
+
+    [Fact]
+    public async Task ThePurgesEvent_SaysThatTheDataIsGone_UntilARestoreIsRecorded()
+    {
+        await Onboard();
+        await _registry.RecordEventAsync(_id, 1, EventKinds.PurgeVerified, null, null, CancellationToken.None);
+        Assert.True((await Read()).DataDropped);
+        await _registry.RecordEventAsync(_id, 1, EventKinds.DataRestored, null, null, CancellationToken.None);
+        Assert.False((await Read()).DataDropped);
+    }
+
     public static TheoryData<string> ChangesUnderTheObserver =>
         ["withdrawal asked for", "withdrawal asked for and approved", "withdrawal asked for and refused", "purge date", "suspension", "held", "the same values"];
 

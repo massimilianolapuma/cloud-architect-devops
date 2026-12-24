@@ -215,6 +215,10 @@ expect "the last Job also verifies that the source is gone" "$(pjob | grep -o --
 # The same in the copy phase: the freeze logs in too.
 CASE="move copy, not active"
 render acme premium suspended 1 standard-to-premium
+# The new cluster imports from the source with the delivered credential, and waits for it in an earlier wave
+# than the delivery's: taken away here, a resume would never get past the cluster.
+expect "the delivered credential stays in the copy phase: the import needs it" \
+  "$(q "$(sel Cluster tenant-acme) | .spec.externalClusters[0].password.name") $(q "$(sel ExternalSecret db-credentials) | .spec.target.name")" "db-credentials db-credentials"
 expect "no Job while suspended" "$(q 'select(.kind == "Job") | .metadata.name')" ""
 render acme premium purge 1 standard-to-premium
 expect "no freeze at purge" "$(q "${FJOB} | .metadata.name")" ""
@@ -241,9 +245,22 @@ expect "no provisioning Job while suspended" "$(q 'select(.kind == "Job") | .met
 
 expect "connection limit of an ordinary role" "$(q "$(sel DatabaseRole tenant-initech) | .spec.connectionLimit")" "20"
 expect "no Job that ends sessions outside a purge" "$(q "$EJOB")" ""
+# Nothing runs that could use the credential, and a purge that was held may have removed the OpenBao role
+# that the store signs in with: then the store would keep the sync from ever ending (T2, 2026-12-24).
+delivery() { q "select((.kind == \"SecretStore\" or .kind == \"ExternalSecret\") and .metadata.namespace == \"tenant-$1\") | .kind + \"/\" + .metadata.name" | sort | tr '\n' ' '; }
+expect "no credential is delivered while suspended" "$(delivery initech)" ""
+expect "the service account of the delivery stays" "$(q "$(sel ServiceAccount tenant-secrets) | .metadata.namespace")" "tenant-initech"
+expect "the role's password stays, with its marks" "$(q "$(sel ExternalSecret tenant-initech-db) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+CASE="standard resumed"
+render initech standard active
+expect "the delivery is back" "$(delivery initech)" "ExternalSecret/db-credentials SecretStore/openbao "
+wave_of() { q "$1 | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]"; }
+expect "waves: the Job that makes the OpenBao role, the store, the credential; the product's come at 10" \
+  "$(wave_of "$PJOB") $(wave_of "$(sel SecretStore openbao)") $(wave_of "$(sel ExternalSecret db-credentials)")" "4 5 6"
 
 CASE="premium suspended"
 render globex premium suspended
+expect "no credential is delivered while suspended" "$(delivery globex)" ""
 expect "Cluster hibernated" "$(q "$(sel Cluster tenant-globex) | .metadata.annotations[\"cnpg.io/hibernation\"]")" "on"
 
 # ------------------------------------------------------- refused tenant files
