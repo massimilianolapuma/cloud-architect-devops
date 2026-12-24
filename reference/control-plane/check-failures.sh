@@ -14,11 +14,14 @@
 # It works beside the tenants of task ref:control-plane, with ids that begin with `cpf-`, and offboards
 # them at the end. It changes two shared things and puts both back, also when it fails: the sync windows
 # of the AppProject `tenants`, and the placement settings of tenant-manager.
+# `check-failures.sh C4` starts at C4: C1 to C3 take most of an hour, and C4 to C6 do not need them.
 # Every wait has a limit and looks every few seconds. FAIL and SETUP FAILURE as in check.sh.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+FROM="${1:-C1}"
+case "$FROM" in C1 | C4) ;; *) echo "usage: check-failures.sh [C4]" >&2; exit 2 ;; esac
 RUN_START=$SECONDS
 DEADLINE=$((30 * 60))
 PLACED=""
@@ -57,6 +60,7 @@ left="$(printf '%s' "$BODY" | jq -r '[.[] | select((.id | startswith("cpf-")) an
 [ "$(kc -n argocd get appproject tenants -o json | jq '.spec.syncWindows // [] | length')" = 0 ] || setup_fail "the AppProject tenants has sync windows already"
 guard
 
+if [ "$FROM" = C1 ]; then
 # ================================================================== C1
 step "C1 a tenant that waits for a closed window: held, not failed"
 windows "$(closed cpf-held true)"
@@ -113,6 +117,9 @@ wait_field cpf-held .state deleted 1800 "C3, once the window is open"
 purge_order cpf-held 1
 if db_exists cpf-held; then fail "C3: the database of cpf-held is still there"; fi
 pass "C3: with a grace period of 0 and the approval given, 180 s without a purge; after the window opened suspension, purge and deletion in this order"
+else
+  onboard cpf-idle standard test
+fi
 
 # ================================================================== C4
 step "C4 a statement that outlives its Pod does not block the purge"
@@ -196,4 +203,4 @@ echo
 echo "Measured:"
 printf '  %s\n' "${MEASURE[@]}"
 echo
-echo "All ${N} assertions of the slow and failure cases passed, in $((SECONDS - RUN_START)) s."
+echo "All ${N} assertions of the slow and failure cases passed, from ${FROM} on, in $((SECONDS - RUN_START)) s."

@@ -193,13 +193,18 @@ stays() {
   local end=$((SECONDS + $1)) what="$2"; shift 2
   while [ "$SECONDS" -lt "$end" ]; do guard; "$@" || fail "$what"; sleep 5; done
 }
-# purge_order <id> <generation>: the purge came after an applied suspension, in the registry's events and
-# in the repository's commits. A suspension that was applied and lifted before the approval is left out.
+# purge_order <id> <generation>: the purge came after the approval and after an applied suspension that no
+# resume had lifted, in the registry's events and in the repository's commits. The suspension may be older
+# than the approval: a tenant that is suspended already is not suspended again.
+ORDER='[.[] | select(.generation == $g) | .kind] as $k
+  | ($k | index("purge-started")) as $p | ($k | index("offboarding-approved")) as $a | ($k | index("purge-verified")) as $v
+  | if $p == null or $a == null or $v == null then "an event is missing: \($k | join(","))"
+    elif $a > $p then "purge before the approval" elif $v < $p then "verified before it started"
+    else ([$k[:$p][] | select(. == "suspension-applied" or . == "resumed")] | last) as $s
+      | if $s == "suspension-applied" then "ok" else "no suspension in force when the purge started: \($k | join(","))" end end'
 purge_order() {
-  local order commits
-  order="$(events_of "$1" | jq -r --argjson g "$2" '[.[] | select(.generation == $g and (.kind | IN("offboarding-approved", "suspension-applied", "purge-started", "purge-verified")))] | map(.kind)
-    | (index("offboarding-approved") // -1) as $i | [to_entries[] | select(.value != "suspension-applied" or .key > $i) | .value] | join(",")')"
-  expect_eq "$order" "offboarding-approved,suspension-applied,purge-started,purge-verified" "order of the events of $1"
+  local commits
+  expect_eq "$(events_of "$1" | jq -r --argjson g "$2" "$ORDER")" ok "order of the events of $1"
   commits="$(signed_log | grep -oE " tenant\($1\): (suspend|purge)$" | awk '{ print $2 }' | tail -n 2 | paste -sd , -)"
   expect_eq "$commits" "suspend,purge" "last commits of $1 before its removal"
 }
