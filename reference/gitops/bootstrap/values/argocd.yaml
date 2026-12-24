@@ -105,7 +105,9 @@ controller:
     # 512Mi was enough until Kyverno was on the profile first (the order of `task e2e`):
     # its CRDs are over half of the CRD schemas the controller loads. On 2026-12-22 it was
     # OOMKilled at 512Mi and peaked at 676 MiB while syncing four tenants.
-    limits: {cpu: "1", memory: 1Gi}
+    # OOMKilled at 1Gi on 2026-12-24, while nine tenants with a product synced for the first time at once
+    # (reference/platform-recovery/t2.sh): what it needs grows with the syncs that run together.
+    limits: {cpu: "1", memory: 2Gi}
 repoServer:
   replicas: 1
   resources:
