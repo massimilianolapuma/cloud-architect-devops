@@ -1,0 +1,10 @@
+{
+  "1.5.1": {"release": "1.5", "previous": null, "shape": "R0", "migrations": ["init"]},
+  "1.6.1": {"release": "1.6", "previous": "1.5", "shape": "R1", "asks_owner_mark": true, "backfill": "number", "migrations": ["init", "number"]},
+  "1.6.2": {"release": "1.6", "previous": "1.5", "shape": "R1", "asks_owner_mark": true, "backfill": "number", "migrations": ["init", "number", "fix"]},
+  "1.7.0": {"release": "1.7", "previous": "1.6", "shape": "R2", "asks_owner_mark": true, "needs_backfill": ["number"], "migrations": ["init", "number", "note"]},
+  "1.7.1": {"release": "1.7", "previous": "1.6", "shape": "R2", "asks_owner_mark": true, "needs_backfill": ["number"], "migrations": ["init", "number", "note", "fix"]},
+  "1.8.1": {"release": "1.8", "previous": "1.7", "shape": "R3", "asks_owner_mark": true, "needs_backfill": ["number"], "migrations": ["init", "number", "note", "fix", "relax"]},
+  "1.8.7": {"release": "1.8", "previous": "1.6", "shape": "R2", "asks_owner_mark": true, "needs_backfill": ["number"], "migrations": ["init", "number", "note", "fix"], "comment": "The release after a withdrawn 1.7: its previous is 1.6"},
+  "1.9.1": {"release": "1.9", "previous": "1.8", "shape": "R4", "asks_owner_mark": true, "needs_backfill": ["number"], "removes": ["code"], "migrations": ["init", "number", "note", "fix", "relax", "remove"]}
+}

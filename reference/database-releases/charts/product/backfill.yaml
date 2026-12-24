@@ -1,0 +1,43 @@
+{{- if and (include "product.active" .) .Values.product.backfill }}
+# Long work: every run works for four minutes at most and ends well, finished or not, so the sync does not
+# wait for it and a suspension is not blocked.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backfill
+  labels:
+    {{- include "product.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "12"
+spec:
+  schedule: {{ .Values.product.backfillSchedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 290
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: backfill
+            {{- include "product.labels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "product.podSecurity" . | nindent 10 }}
+          {{- include "product.drDns" . | nindent 10 }}
+          containers:
+            - name: backfill
+              {{- include "product.drImage" . | nindent 14 }}
+              args: [backfill]
+              env:
+                {{- include "product.drEnv" (dict "root" . "secret" "db-credentials") | nindent 16 }}
+                {{- include "product.drLimits" . | nindent 16 }}
+                - {name: DR_RUN_SECONDS, value: "240"}
+                - {name: DR_BATCH_PAUSE, value: {{ .Values.product.backfillBatchPause | quote }}}
+              {{- include "product.drResources" . | nindent 14 }}
+              {{- include "product.containerSecurity" . | nindent 14 }}
+              volumeMounts: [{name: tmp, mountPath: /tmp}, {{ include "product.drCaMount" . }}]
+          volumes: [{name: tmp, emptyDir: {sizeLimit: 16Mi}}, {{ include "product.drCaVolume" . }}]
+{{- end }}

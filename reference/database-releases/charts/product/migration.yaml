@@ -1,0 +1,69 @@
+{{- include "product.check" . -}}
+{{- if include "product.active" . }}
+# One Job per build, attempt, tier and move. It runs before every other object of the product.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-{{ .Values.release.build }}-{{ .Values.release.attempt }}-{{ .Values.tier }}-{{ .Values.move | default "none" }}
+  labels:
+    {{- include "product.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  activeDeadlineSeconds: {{ .Values.product.migrationDeadlineSeconds }}
+  # 10: the migration is wrong. 11: refused, no data was changed; if the copy failed, the older release
+  # stays shut out. No container is named, so the rule holds for the init containers too. Anything else is
+  # tried again.
+  podFailurePolicy:
+    rules:
+      - {action: FailJob, onExitCodes: {operator: In, values: [10, 11]}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrate
+        {{- include "product.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "product.podSecurity" . | nindent 6 }}
+      {{- include "product.drDns" . | nindent 6 }}
+      {{- if .Values.product.removes }}
+      initContainers:
+        - name: shut-out
+          {{- include "product.drImage" . | nindent 10 }}
+          args: [migrate, --until-shut]
+          env:
+            {{- include "product.drEnv" (dict "root" . "secret" "db-credentials") | nindent 12 }}
+            {{- include "product.drLimits" . | nindent 12 }}
+          {{- include "product.drResources" . | nindent 10 }}
+          {{- include "product.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {{ include "product.drCaMount" . }}]
+        # In a real chart: an identity of its own for the backup, and a store that outlives the server.
+        - name: copy
+          {{- include "product.drImage" . | nindent 10 }}
+          command: [bash, /app/gate/pg-copy.sh, {{ .Values.release.build | quote }}, {{ .Values.release.attempt | quote }}, /copies]
+          env:
+            {{- include "product.drEnv" (dict "root" . "secret" "db-backup") | nindent 12 }}
+            {{- include "product.pgEnv" (dict "root" . "secret" "db-backup") | nindent 12 }}
+          {{- include "product.drResources" . | nindent 10 }}
+          {{- include "product.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {{ include "product.drCaMount" . }}, {name: copies, mountPath: /copies}]
+      {{- end }}
+      containers:
+        - name: migrate
+          {{- include "product.drImage" . | nindent 10 }}
+          args: [migrate]
+          env:
+            {{- include "product.drEnv" (dict "root" . "secret" "db-credentials") | nindent 12 }}
+            {{- include "product.drLimits" . | nindent 12 }}
+          {{- include "product.drResources" . | nindent 10 }}
+          {{- include "product.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {{ include "product.drCaMount" . }}{{ if .Values.product.removes }}, {name: copies, mountPath: /copies}{{ end }}]
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        - {{ include "product.drCaVolume" . }}
+        {{- if .Values.product.removes }}
+        - {name: copies, persistentVolumeClaim: {claimName: copies}}
+        {{- end }}
+{{- end }}

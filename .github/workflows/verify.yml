@@ -105,6 +105,9 @@ jobs:
       - name: 'Gate: pipelines of the sample product (C1 to C8)'
         run: task pipelines:check
 
+      - name: 'Gate: database release rules (L1 to L6)'
+        run: task db-releases:check
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

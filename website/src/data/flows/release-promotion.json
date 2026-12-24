@@ -7,7 +7,7 @@
   "nodes": [
     { "id": "person", "label": { "en": "A person approves", "it": "Una persona approva" }, "x": 0, "y": 0 },
     { "id": "writer", "label": { "en": "Release writer", "it": "Release writer" }, "x": 154, "y": 0 },
-    { "id": "commit", "label": { "en": "One signed commit", "it": "Un commit firmato" }, "x": 308, "y": 0 },
+    { "id": "commit", "label": { "en": "Signed commit", "it": "Commit firmato" }, "x": 308, "y": 0 },
     { "id": "checks", "label": { "en": "Checks", "it": "Controlli" }, "x": 0, "y": 70 },
     { "id": "hub", "label": { "en": "Hub: Argo CD", "it": "Hub: Argo CD" }, "x": 308, "y": 70 },
     { "id": "build", "label": { "en": "Chart of 1.6.1", "it": "Chart della 1.6.1" }, "x": 0, "y": 270 },
@@ -75,10 +75,10 @@
       "highlight": ["checks", "writer"]
     },
     {
-      "title": { "en": "One signed commit, and the hub applies it", "it": "Un commit firmato, e l'hub lo applica" },
+      "title": { "en": "The writer signs, and the hub applies", "it": "Il writer firma, e l'hub applica" },
       "body": {
-        "en": "The writer changes the files of that wave only, and records the step in waves.yaml, in one signed commit. Argo CD checks the signature and moves the tenants whose file changed: first the migration, then the workload. In the local proof one tenant moved in 44 seconds, and its neighbour kept its chart, its objects and its Pod.",
-        "it": "Il writer cambia solo i file di quell'ondata e registra il passo in waves.yaml, in un unico commit firmato. Argo CD controlla la firma e aggiorna i tenant il cui file è cambiato: prima la migrazione, poi il workload. Nella prova locale un tenant si è aggiornato in 44 secondi, e il suo vicino ha mantenuto chart, oggetti e Pod."
+        "en": "Today's writer changes the files of that step's tenants only, and records the step in waves.yaml, in one signed commit. It leaves out only a tenant at purge. The decision is stricter and not built yet: a wave is a group of active tenants approved together, written in signed commits of at most 10 tenants, and none follows a failure. Argo CD checks the signature and moves the tenants whose file changed: first the migration, then the workload. In the local proof one tenant moved in 44 seconds, and its neighbour kept its chart, its objects and its Pod.",
+        "it": "Il writer di oggi cambia solo i file dei tenant di quel passo e registra il passo in waves.yaml, in un unico commit firmato. Lascia fuori solo un tenant in purge. La decisione è più severa e non è ancora costruita: un'ondata è un gruppo di tenant attivi approvati insieme, scritta in commit firmati di al massimo 10 tenant, e nessuno segue un fallimento. Argo CD controlla la firma e aggiorna i tenant il cui file è cambiato: prima la migrazione, poi il workload. Nella prova locale un tenant si è aggiornato in 44 secondi, e il suo vicino ha mantenuto chart, oggetti e Pod."
       },
       "highlight": ["writer", "commit", "hub"]
     },
@@ -101,16 +101,16 @@
     {
       "title": { "en": "If the gate fails", "it": "Se il gate non tiene" },
       "body": {
-        "en": "No next step is committed, so the later rings keep the build they have. Nothing goes back by itself: the way out is a patch build, or a commit that returns to the earlier build, which this writer accepts only as an emergency. The tenants of a wave already committed are not stopped automatically.",
-        "it": "Il passo successivo non viene scritto, quindi i ring seguenti mantengono la build che hanno. Nulla torna indietro da solo: la via d'uscita è una patch build, oppure un commit che riporta alla build precedente, che questo writer accetta solo come emergenza. I tenant di un'ondata già scritta non vengono fermati in automatico."
+        "en": "No next step is committed, so the later rings keep the build they have. Nothing goes back by itself: the way out is a patch build, or a commit that returns to the earlier build, which this writer accepts only as an emergency. The tenants already committed are not stopped automatically. A tenant whose migration was refused does not fail the gate: its data is unchanged and it runs its earlier build. That case is decided, and this writer does not know it yet.",
+        "it": "Il passo successivo non viene scritto, quindi i ring seguenti mantengono la build che hanno. Nulla torna indietro da solo: la via d'uscita è una patch build, oppure un commit che riporta alla build precedente, che questo writer accetta solo come emergenza. I tenant già scritti in un commit non vengono fermati in automatico. Un tenant la cui migrazione è stata rifiutata non fa fallire il gate: i suoi dati sono invariati ed esegue la build precedente. Questo caso è deciso, e questo writer non lo conosce ancora."
       },
       "highlight": ["gate", "nonext", "wayout"]
     },
     {
       "title": { "en": "If a migration fails", "it": "Se una migrazione fallisce" },
       "body": {
-        "en": "Only that tenant stops, and its old build keeps running. After the data is repaired, a person approves a raised attempt in its release file, and the migration runs again. The writer refuses this for a premium tenant, and for any tenant once a later build has started: that tenant keeps its old build until a newer one reaches it. A commit that arrives while Argo CD is still retrying waits for the retries to end: in the proof a suspension waited 1089 seconds, and 100 seconds with retry.refresh on.",
-        "it": "Si ferma solo quel tenant, e la sua vecchia build continua a funzionare. Dopo la riparazione dei dati, una persona approva un nuovo tentativo nel suo file di release, e la migrazione gira di nuovo. Il writer lo rifiuta per un tenant premium, e per qualunque tenant quando è già partita una build successiva: quel tenant mantiene la vecchia build finché non gliene arriva una più recente. Un commit che arriva mentre Argo CD sta ancora riprovando attende la fine dei tentativi: nella prova una sospensione ha atteso 1089 secondi, e 100 secondi con retry.refresh attivo."
+        "en": "Only that tenant stops, and its old build keeps running. By the decision no further commit of the wave follows; today the whole wave is already in one commit. After the data is repaired, a person approves a raised attempt in its release file, and the migration runs again. The writer refuses this for a premium tenant, and for any tenant once a later build has started: that tenant keeps its old build until a newer one reaches it. A commit that arrives while Argo CD is still retrying waits for the retries to end: in the proof a suspension waited 1089 seconds, and 100 seconds with retry.refresh on.",
+        "it": "Si ferma solo quel tenant, e la sua vecchia build continua a funzionare. Secondo la decisione non segue nessun altro commit dell'ondata; oggi l'intera ondata è già in un solo commit. Dopo la riparazione dei dati, una persona approva un nuovo tentativo nel suo file di release, e la migrazione gira di nuovo. Il writer lo rifiuta per un tenant premium, e per qualunque tenant quando è già partita una build successiva: quel tenant mantiene la vecchia build finché non gliene arriva una più recente. Un commit che arriva mentre Argo CD sta ancora riprovando attende la fine dei tentativi: nella prova una sospensione ha atteso 1089 secondi, e 100 secondi con retry.refresh attivo."
       },
       "highlight": ["migration", "onetenant", "attempt"]
     },

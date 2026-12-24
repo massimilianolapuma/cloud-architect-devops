@@ -62,7 +62,7 @@ generator, the order of the value files and the two sources with a `path`. Befor
 - One Argo CD stands here for two hubs, so each ApplicationSet has a selector on `env`. A hub with a tenants repository of its own needs none.
 - `proof-rules.json` has two environments and allows a hook, for the comparison of G5. `writer/rules.json` is the real one: a migration as a hook is refused.
 - The tables `proof_slow` and `proof_blocked`, read by the migration of the product chart, exist for the proof only.
-- `retry.refresh` is `false`, as Argo CD has it by default. With `true` a suspension committed during the retries of a failed sync was applied after 100 s instead of 1089 s (`RESULTS.md`); decide it before use.
+- `retry.refresh` is `true`: `appset.sh` sets it unless `RETRY_REFRESH=false` is given, as the slow cases of G5 do for the comparison. Argo CD's own default is `false`. With `true` a suspension committed during the retries of a failed sync was applied after 100 s instead of 1089 s (`RESULTS.md`).
 - The registry has no TLS and no credentials. The address in the OCI source ends with a dot, like those of Git: without it a search domain of the network answered for the name (`RESULTS.md`).
 - The platform's own chart is unsigned and outside the rings, as the design says.
 

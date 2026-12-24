@@ -1,0 +1,121 @@
+{{/* One login for each release that the release file names, four at most; without them this file renders nothing. */}}
+{{- define "t.logins" -}}
+{{- $l := dig "logins" list (.Values.release | default dict) -}}
+{{- if gt (len $l) 4 }}{{ fail "tenant: more than four logins in the release file" }}{{ end -}}
+{{- toJson $l -}}
+{{- end -}}
+{{- define "t.inRoles" -}}
+{{- with include "t.logins" . | fromJsonArray }}
+  # The owner ends the sessions of these logins: it needs their membership, and no right on the server.
+  inRoles: [{{ range $i, $r := . }}{{ if $i }}, {{ end }}{{ include "t.role" $ }}_{{ $r | replace "." "_" }}{{ end }}]
+{{- end }}
+{{- end -}}
+{{- $db := .Values.platform.database -}}
+{{- $ns := include "t.ns" . -}}
+{{- range $r := include "t.logins" . | fromJsonArray }}
+{{- $slug := $r | replace "." "-" }}
+{{- $name := printf "%s-%s" $ns $slug }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec: {length: 32, digits: 8, symbols: 0, noUpper: false, allowRepeat: true}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ $name }}-db
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels: {cnpg.io/reload: "true"}
+      data:
+        username: {{ include "t.role" $ }}_{{ $r | replace "." "_" }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: {{ $name }}-db}
+---
+# No protection from pruning: a login that leaves the release file goes. Before the owner's role, which
+# becomes a member of it in wave 2.
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $name }}
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec:
+  cluster: {name: {{ $db.cluster }}}
+  name: {{ include "t.role" $ }}_{{ $r | replace "." "_" }}
+  login: {{ ne $.Values.lifecycle "suspended" }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  connectionLimit: 20
+  passwordSecret: {name: {{ $name }}-db}
+  databaseRoleReclaimPolicy: delete
+{{- if ne $.Values.lifecycle "purge" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 4) | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $name }}-db], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 4) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-db}
+subjects:
+  - {kind: ServiceAccount, name: tenant-secrets, namespace: {{ $ns }}}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db-{{ $slug }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 6) | nindent 4 }}
+spec:
+  refreshInterval: 1m
+  secretStoreRef: {kind: SecretStore, name: database}
+  target: {name: db-{{ $slug }}, creationPolicy: Owner}
+  dataFrom:
+    - extract: {key: {{ $name }}-db}
+{{- end }}
+{{- end }}

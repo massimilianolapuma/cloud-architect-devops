@@ -49,7 +49,7 @@ import releasePromotion from '@site/src/data/flows/release-promotion.json';
 | **Git, commit, signed commit** | Git keeps files with their full history. A commit is one recorded change. A signature shows which key made it |
 | **GitOps, engine** | What must run is written in Git, and a tool in the platform, the engine, makes the cluster match. Here the engine is Argo CD |
 | **Application** | Argo CD's unit of work: which sources to read and where to apply them. Here there is one per tenant |
-| **Sync, wave** | A sync applies the sources to the cluster. Inside it, objects go in numbered waves, one after the other. (A *wave of tenants*, in the rings, is something else: the tenants moved by one commit) |
+| **Sync, wave** | A sync applies the sources to the cluster. Inside it, objects go in numbered waves, one after the other. (A *wave of tenants*, in the rings, is something else: active tenants approved together) |
 | **Hub** | One installation of the engine that serves several clusters |
 | **Release file** | The signed file that says which build a tenant runs. The **tenant file** says who the tenant is; [`tenant-manager`](/01-multi-tenant/control-plane.mdx) writes it |
 | **Release writer** | The program that is the only one to write release files |
@@ -392,7 +392,7 @@ So, for each tenant database:
 - set `client_connection_check_interval` for the tenant's role. It was tried for one session only;
 - in an incident, check for running statements after the suspension and end them. **Who does it after a suspension, and with which right, is not designed.** At a purge the platform's tenant chart does it, below.
 
-**A purge** is committed only after a suspension has been applied. `tenant-manager` checks that: on 2026-12-24 both offboardings of its proof suspended first, and the purge followed the applied suspension (`reference/control-plane/RESULTS.md`). The same kind of statement also blocks the drop: in earlier runs of the sample it had to be ended by hand. The platform's tenant chart now has a Job for it, which uses the credential of the tenant's own role, so no right over other tenants. Its step ran against the shared database; a whole purge with a statement still running has not.
+**A purge** is committed only after a suspension has been applied. `tenant-manager` checks that: on 2026-12-24 both offboardings of its proof suspended first, and the purge followed the applied suspension (`reference/control-plane/RESULTS.md`). The same kind of statement also blocks the drop: in earlier runs of the sample it had to be ended by hand. The platform's tenant chart now has a Job for it, which uses the credential of the tenant's own role, so no right over other tenants. A whole purge with a statement still running passed on 2026-12-24: 153 s from the approval to `deleted`, one observation (C4).
 
 #### How long a suspension can wait
 
@@ -410,10 +410,10 @@ One Application means one sync at a time. **A sync that is being retried keeps t
 These are single observations on one Mac, with 10 retries and pauses from 10 seconds to 2 minutes. They are not targets.
 
 - **Set `retry.refresh: true`**, as the sample and the platform's ApplicationSets do; Argo CD's default is `false`. It also shortens the way back from a failed migration: with the data repaired and the attempt raised, the tenant ran the new build after **42 s**, against 1,186 s without it. One observation each.
-- **Give every migration a deadline.** Without one the wait has no limit. The sample sets 900 seconds.
+- **Give every migration a deadline.** Without one the wait has no limit. The sample sets 900 seconds; [ADR 0014](/adr/0014-schema-change-and-rollback.md) sets 600, or 1,800 when the build removes something (not built here).
 - **If it cannot wait**, a person scales the workload to zero and refuses the login, with time-limited access and a record. While a source was refused, Argo CD did not put the workload back in the 120 seconds observed (G3). In normal operation it does: 3 replicas set by hand were 1 again after 22 seconds (G10).
 
-**Closed windows.** Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) holds the whole Application, a suspension included. `tenant-manager` may start a manual sync, for a suspension or a purge only (PG-D11). It is built, with an admission policy that narrows the right, and has not run on a cluster yet; in G8 a script started the sync. The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
+**Closed windows.** Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) holds the whole Application, a suspension included. `tenant-manager` may start a manual sync, for a suspension or a purge only (PG-D11). It is built, with an admission policy that narrows the right, and it ran on 2026-12-24 for a standard tenant: the suspension was applied after 61 s in a closed window, and the resume was held until the window opened (`reference/control-plane/RESULTS.md`, C2). In G8 a script started the sync. The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
 
 ### Unsigned commits, and how work starts again
 
@@ -460,7 +460,7 @@ A *stamp* is a shared cluster with its database servers.
 2. The pipeline's protected environment asks for approval: [GitHub environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) or [Azure Pipelines approvals](https://learn.microsoft.com/azure/devops/pipelines/process/approvals?view=azure-devops).
    **The approver is shown nothing by the sample.** In the design the job prints the difference and the evidence before the approval. That is not built: `promote` needs the approval to run, and lists the files it writes only afterwards. Until it exists, the approver has to look up the build, its evidence and the tenants of the step.
 3. The writer checks everything in the table below.
-4. It writes the files of that step's tenants, and the record of the step, in **one signed commit** that names the approver.
+4. It writes the files of that step's tenants, and the record of the step, in **one signed commit** that names the approver. *Decided in [ADR 0014](/adr/0014-schema-change-and-rollback.md), not built*: a wave, that is active tenants approved together, goes out in signed commits of at most 10 tenants, and none follows a failure. Today's writer puts the whole wave in one commit and leaves out only a tenant at purge, so it also advances a suspended one.
 
 | The writer refuses | Tested |
 |---|---|
@@ -505,7 +505,7 @@ The hook is better in one case only, and it blocks a tenant in two. The Job has 
 1. A named operator runs `promote --emergency` with a reason. Waits and the approval before are skipped. Signature, digest, chart checks **and the evidence of the previous environment stay**. The fix still starts from the first step.
 2. If the pipeline is down, the same program runs offline with the emergency key, which opens only with two people. `adopt` follows.
 3. By the end of the next working day an approver who did not ask for it, cut the build or write a commit in it approves or refuses, with `approve`. After the deadline the writer refuses the next normal step. **It does not refuse another `--emergency`**, so a build can pass every step without an approval ever being given. The writer raises no alarm: somebody outside the team that releases has to watch `waves.yaml` for approvals that stay `pending`. Who does it is not decided.
-4. Going back to an earlier build is also an emergency in the sample. The design states no rule for it.
+4. Going back to an earlier build is also an emergency. [ADR 0014](/adr/0014-schema-change-and-rollback.md) sets the rule, with two exceptions: to return a refused tenant to the build it runs, and to rehearse with the synthetic tenant. The sample does not know the exceptions: it asks for `--emergency` each time.
 
 The sample ends the working day at 23:59 UTC and does not know public holidays. It moves premium tenants only with `follow`, when their window is named as open: **an emergency for a premium tenant in a closed window has no command of its own yet**.
 
@@ -520,7 +520,7 @@ The sample ends the working day at 23:59 UTC and does not know public holidays. 
 | Requirement | State on 2026-12-23 |
 |---|---|
 | A version per tenant | **Ran**, by chart digest |
-| Order of the steps, one commit per wave | **Ran** in the tests without a cluster |
+| Order of the steps | **Ran** in the tests without a cluster, with one commit for a whole wave. Commits of at most 10 tenants, and none after a failure ([ADR 0014](/adr/0014-schema-change-and-rollback.md)): not built |
 | A wait counted from "synced and healthy" | Not built. On a disconnected site it needs a writer there |
 | A failed migration stops its tenant | **Ran**. An automatic stop inside a wave: **not met** |
 | Windows | A `deny` window and a manual sync through it **ran**, started by a script |
@@ -676,11 +676,12 @@ The sums are printed under each matrix, so they can be checked by hand. The figu
 
   - The same task again, 2026-12-23 23:05 to 2026-12-24 00:19 local time (same file): **exit 0**, 26 assertions, in 4,126 s, with the fixes of a security review, `retry.refresh: true` from the start and without the slow cases of G5.
   - `task ref:control-plane`, 2026-12-24, recorded in `reference/control-plane/RESULTS.md`: **exit 0**, 16 assertions. It runs this layout with the real `tenant-manager` and the real tenant chart: the release writer promoted the sample product to a tenant in `test`; the service showed its digest, saw its suspension applied and brought it back, and purged only after a suspension.
-  - `task release-files:check`, 2026-12-23, recorded in the same file: **exit 0, 56 tests, 56 passed, 0 skipped**. It covers F1 to F9 and the rule of the Git server. Run again while this chapter was written, the same day (77 s): 56 of 56 passed. With the tests added since, 80 of 80 passed that evening (`reference/control-plane/RESULTS.md`); they include a promotion to `prod` for the files that `tenant-manager` writes.
+  - `task ref:control-plane-failures`, 2026-12-24, recorded in the same file: the six slow and failure cases passed, over two runs. The first passed C1 to C3 and stopped at C4 with **exit 201**, on an error of the check script. The second, `check-failures.sh C4` with the script corrected, passed C4 to C6 with **exit 0**. No single run covers all six.
+  - `task release-files:check`, 2026-12-23, recorded in `reference/gitops-promotion/RESULTS.md`: **exit 0, 56 tests, 56 passed, 0 skipped**. It covers F1 to F9 and the rule of the Git server. Run again while this chapter was written, the same day (77 s): 56 of 56 passed. With the tests added since, 80 of 80 passed that evening (`reference/control-plane/RESULTS.md`); they include a promotion to `prod` for the files that `tenant-manager` writes.
   - The checks of the writer broken on purpose, 2026-12-23 (same file): 14 were removed one at a time. Twelve removals made a test fail; two did not, and those two tests were corrected.
 - **Not exercised:**
-  - **With the real `tenant-manager`, on a cluster:** a tenant held by a closed window, a sync started by the service, a premium tenant with a product, and a release to `prod`. In `task ref:gitops-promotion` a script and a stand-in chart do the service's part.
-  - `task ref:gitops-promotion-failures` and `task ref:control-plane-failures`, the slow and the failure cases: neither has run.
+  - **With the real `tenant-manager`, on a cluster:** the closed window of a premium tenant (a standard one was used), a premium tenant whose product works on its own database, and a release to `prod`. In `task ref:gitops-promotion` a script and a stand-in chart do the service's part.
+  - `task ref:gitops-promotion-failures`, the slow cases of G5 as a task of their own: no result yet.
   - Every forge: approvals and their hand-over to the job, the refusal of unsigned pushes, rules on file paths. The approval records of the proof were written by the script.
   - Several hubs or clusters, a hub read from outside, a tenant that changes cluster. One Argo CD stood for two hubs.
   - A product with more than one image: the stand-in has one, and the writer compares one.

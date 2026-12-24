@@ -103,3 +103,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/pipelines-supply-chain.mdx @massilp
 /website/docs/exceptions/02-delivery/pipelines-supply-chain/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/pipelines-supply-chain/ @massilp
+
+# Chapter 03-database-releases/schema-change-and-rollback: the chapter and its folder of exception records.
+/website/docs/03-database-releases/schema-change-and-rollback.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/schema-change-and-rollback.mdx @massilp
+/website/docs/exceptions/03-database-releases/schema-change-and-rollback/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/schema-change-and-rollback/ @massilp

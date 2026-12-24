@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 8719b0e1614c0917efc7a914001d0ade193dbb7002be8c141b7c7d57a014fff3
+source_sha256: bcf4f1cccb58a1c4ca6420ce0f4ac8c77a1bec0e1ddb5e3c0b20130a807feea9
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -50,7 +50,7 @@ import releasePromotion from '@site/src/data/flows/release-promotion.json';
 | **Git, commit, commit firmato** | Git conserva i file con tutta la loro storia. Un commit è una modifica registrata. Una firma mostra quale chiave lo ha fatto |
 | **GitOps, motore** | Ciò che deve essere in esecuzione è scritto in Git, e uno strumento sulla piattaforma, il motore, fa sì che il cluster vi corrisponda. Qui il motore è Argo CD |
 | **Application** | L'unità di lavoro di Argo CD: quali sorgenti leggere e dove applicarle. Qui ce n'è una per tenant |
-| **Sync, wave** | Una sync applica le sorgenti al cluster. Al suo interno, gli oggetti passano in wave numerate, una dopo l'altra. (Un'*ondata di tenant*, nei ring, è un'altra cosa: i tenant spostati da un solo commit) |
+| **Sync, wave** | Una sync applica le sorgenti al cluster. Al suo interno, gli oggetti passano in wave numerate, una dopo l'altra. (Un'*ondata di tenant*, nei ring, è un'altra cosa: tenant attivi approvati insieme) |
 | **Hub** | Una sola installazione del motore che serve diversi cluster |
 | **File di release** | Il file firmato che dice quale build esegue un tenant. Il **file del tenant** dice chi è il tenant; lo scrive [`tenant-manager`](/01-multi-tenant/control-plane.mdx) |
 | **Release writer** | Il programma che è l'unico a scrivere i file di release |
@@ -393,7 +393,7 @@ Quindi, per ogni database di tenant:
 - imposta `client_connection_check_interval` per il ruolo del tenant. È stato provato solo per una sessione;
 - in un incidente, controlla dopo la sospensione se ci sono istruzioni in esecuzione e terminale. **Chi lo fa dopo una sospensione, e con quale diritto, non è progettato.** In una purge lo fa il chart del tenant della piattaforma, vedi sotto.
 
-**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. `tenant-manager` lo controlla: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Il suo passo è stato eseguito sul database condiviso; una purge intera con un'istruzione ancora in esecuzione no.
+**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. `tenant-manager` lo controlla: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Una purge intera con un'istruzione ancora in esecuzione è riuscita il 2026-12-24: 153 s dall'approvazione a `deleted`, una sola osservazione (C4).
 
 #### Quanto può aspettare una sospensione
 
@@ -411,10 +411,10 @@ Una sola Application significa una sync alla volta. **Una sync che viene ritenta
 Sono singole osservazioni su un solo Mac, con 10 tentativi e pause da 10 secondi a 2 minuti. Non sono obiettivi.
 
 - **Imposta `retry.refresh: true`**, come fanno l'esempio e gli ApplicationSet della piattaforma; il valore predefinito di Argo CD è `false`. Accorcia anche il ritorno da una migrazione fallita: con i dati riparati e il tentativo incrementato, il tenant eseguiva la nuova build dopo **42 s**, contro 1.186 s senza. Una sola osservazione per ciascuno.
-- **Dai una scadenza a ogni migrazione.** Senza, l'attesa non ha limite. L'esempio imposta 900 secondi.
+- **Dai una scadenza a ogni migrazione.** Senza, l'attesa non ha limite. L'esempio imposta 900 secondi; l'[ADR 0014](/adr/0014-schema-change-and-rollback.md) ne imposta 600, o 1800 quando la build rimuove qualcosa (qui non costruito).
 - **Se non si può aspettare**, una persona porta il workload a zero e rifiuta il login, con accesso a tempo limitato e una registrazione. Mentre una sorgente era rifiutata, Argo CD non ha ripristinato il workload nei 120 secondi osservati (G3). Nel funzionamento normale lo fa: 3 repliche impostate a mano sono tornate 1 dopo 22 secondi (G10).
 
-**Finestre chiuse.** La [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) di Argo CD trattiene l'intera Application, sospensione compresa. `tenant-manager` può avviare una sync manuale, solo per una sospensione o una purge (PG-D11). È costruito, con una admission policy che restringe il diritto, e non è ancora stato eseguito su un cluster; in G8 la sync l'ha avviata uno script. La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
+**Finestre chiuse.** La [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/) di Argo CD trattiene l'intera Application, sospensione compresa. `tenant-manager` può avviare una sync manuale, solo per una sospensione o una purge (PG-D11). È costruito, con una admission policy che restringe il diritto, ed è stato eseguito il 2026-12-24 per un tenant standard: la sospensione è stata applicata dopo 61 s in una finestra chiusa, e la ripresa è rimasta trattenuta fino all'apertura della finestra (`reference/control-plane/RESULTS.md`, C2). In G8 la sync l'ha avviata uno script. La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
 
 ### Commit non firmati, e come si riprende il lavoro
 
@@ -461,7 +461,7 @@ Uno *stamp* è un cluster condiviso con i suoi server di database.
 2. L'environment protetto della pipeline chiede l'approvazione: [environment di GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) o [approvazioni di Azure Pipelines](https://learn.microsoft.com/azure/devops/pipelines/process/approvals?view=azure-devops).
    **L'esempio non mostra nulla a chi approva.** Nel design il job stampa la differenza e le evidenze prima dell'approvazione. Questo non è costruito: `promote` ha bisogno dell'approvazione per essere eseguito, ed elenca i file che scrive solo dopo. Finché non esiste, chi approva deve cercare da sé la build, le sue evidenze e i tenant del passo.
 3. Il writer controlla tutto ciò che è nella tabella qui sotto.
-4. Scrive i file dei tenant di quel passo, e la registrazione del passo, in **un solo commit firmato** che nomina chi ha approvato.
+4. Scrive i file dei tenant di quel passo, e la registrazione del passo, in **un solo commit firmato** che nomina chi ha approvato. *Deciso nell'[ADR 0014](/adr/0014-schema-change-and-rollback.md), non costruito*: un'ondata, cioè tenant attivi approvati insieme, esce in commit firmati di al massimo 10 tenant, e nessuno segue un fallimento. Il writer di oggi mette l'intera ondata in un solo commit ed esclude solo un tenant in purge, quindi fa avanzare anche uno sospeso.
 
 | Il writer rifiuta | Testato |
 |---|---|
@@ -506,7 +506,7 @@ L'hook è migliore in un solo caso, e blocca un tenant in due. Il Job deve resta
 1. Un operatore nominativo esegue `promote --emergency` con una motivazione. Le attese e l'approvazione preventiva sono saltate. I controlli di firma, digest e chart **e le evidenze dell'ambiente precedente restano**. La correzione parte comunque dal primo passo.
 2. Se la pipeline è fuori servizio, lo stesso programma gira offline con la chiave di emergenza, che si apre solo con due persone. Segue `adopt`.
 3. Entro la fine del giorno lavorativo successivo un approvatore che non l'ha richiesta, non ha tagliato la build e non ha scritto un commit in essa approva o rifiuta, con `approve`. Dopo la scadenza il writer rifiuta il passo normale successivo. **Non rifiuta un altro `--emergency`**, quindi una build può superare ogni passo senza che un'approvazione sia mai data. Il writer non lancia alcun allarme: qualcuno fuori dal team che rilascia deve controllare in `waves.yaml` le approvazioni che restano `pending`. Chi lo fa non è deciso.
-4. Anche tornare a una build precedente è un'emergenza nell'esempio. Il design non stabilisce una regola in merito.
+4. Anche tornare a una build precedente è un'emergenza. L'[ADR 0014](/adr/0014-schema-change-and-rollback.md) stabilisce la regola, con due eccezioni: riportare un tenant rifiutato alla build che esegue, e fare la prova con il tenant sintetico. L'esempio non conosce le eccezioni: chiede `--emergency` ogni volta.
 
 L'esempio fa terminare il giorno lavorativo alle 23:59 UTC e non conosce i giorni festivi. Sposta i tenant premium solo con `follow`, quando la loro finestra è indicata come aperta: **un'emergenza per un tenant premium in una finestra chiusa non ha ancora un comando proprio**.
 
@@ -521,7 +521,7 @@ L'esempio fa terminare il giorno lavorativo alle 23:59 UTC e non conosce i giorn
 | Requisito | Stato al 2026-12-23 |
 |---|---|
 | Una versione per tenant | **Eseguito**, per digest del chart |
-| Ordine dei passi, un commit per ondata | **Eseguito** nei test senza cluster |
+| Ordine dei passi | **Eseguito** nei test senza cluster, con un solo commit per un'intera ondata. Commit di al massimo 10 tenant, e nessuno dopo un fallimento ([ADR 0014](/adr/0014-schema-change-and-rollback.md)): non costruito |
 | Un'attesa contata da "sincronizzato e sano" | Non costruito. Su un sito disconnesso richiede un writer in loco |
 | Una migrazione fallita ferma il suo tenant | **Eseguito**. Un arresto automatico all'interno di un'ondata: **non soddisfatto** |
 | Finestre | Una finestra `deny` e una sync manuale attraverso di essa **eseguite**, avviate da uno script |
@@ -677,11 +677,12 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
 
   - Lo stesso task di nuovo, dal 2026-12-23 23:05 al 2026-12-24 00:19 ora locale (stesso file): **exit 0**, 26 asserzioni, in 4.126 s, con le correzioni di una revisione di sicurezza, `retry.refresh: true` dall'inizio e senza i casi lenti di G5.
   - `task ref:control-plane`, 2026-12-24, registrato in `reference/control-plane/RESULTS.md`: **exit 0**, 16 asserzioni. Esegue questa disposizione con il vero `tenant-manager` e il vero chart del tenant: il release writer ha promosso il prodotto di esempio a un tenant in `test`; il servizio ne ha mostrato il digest, ne ha visto applicata la sospensione, l'ha riportato in funzione, e ha eliminato i dati solo dopo una sospensione.
+  - `task ref:control-plane-failures`, 2026-12-24, registrato nello stesso file: i sei casi lenti e di errore sono stati superati, in due esecuzioni. La prima ha superato da C1 a C3 e si è fermata a C4 con **exit 201**, per un errore dello script di controllo. La seconda, `check-failures.sh C4` con lo script corretto, ha superato da C4 a C6 con **exit 0**. Nessuna singola esecuzione li copre tutti e sei.
   - `task release-files:check`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, 56 test, 56 superati, 0 saltati**. Copre da F1 a F9 e la regola del server Git. Rieseguito mentre si scriveva questo capitolo, lo stesso giorno (77 s): 56 su 56 superati. Con i test aggiunti da allora, 80 su 80 superati quella sera (`reference/control-plane/RESULTS.md`); comprendono una promozione in `prod` per i file che `tenant-manager` scrive.
   - I controlli del writer rotti di proposito, 2026-12-23 (stesso file): ne sono stati rimossi 14, uno alla volta. Dodici rimozioni hanno fatto fallire un test; due no, e quei due test sono stati corretti.
 - **Non provato:**
-  - **Con il vero `tenant-manager`, su un cluster:** un tenant trattenuto da una finestra chiusa, una sync avviata dal servizio, un tenant premium con un prodotto e una release in `prod`. In `task ref:gitops-promotion` la parte del servizio la fanno uno script e un chart fittizio.
-  - `task ref:gitops-promotion-failures` e `task ref:control-plane-failures`, i casi lenti e di errore: nessuno dei due è stato eseguito.
+  - **Con il vero `tenant-manager`, su un cluster:** la finestra chiusa di un tenant premium (ne è stato usato uno standard), un tenant premium il cui prodotto lavora sul proprio database, e una release in `prod`. In `task ref:gitops-promotion` la parte del servizio la fanno uno script e un chart fittizio.
+  - `task ref:gitops-promotion-failures`, i casi lenti di G5 come task a sé: ancora nessun risultato.
   - Qualsiasi forge: le approvazioni e il loro passaggio al job, il rifiuto dei push non firmati, le regole sui percorsi dei file. Le registrazioni di approvazione della dimostrazione sono state scritte dallo script.
   - Diversi hub o cluster, un hub letto dall'esterno, un tenant che cambia cluster. Un solo Argo CD ha fatto le veci di due hub.
   - Un prodotto con più di un'immagine: quello fittizio ne ha una, e il writer ne confronta una.

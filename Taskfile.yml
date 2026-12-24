@@ -20,6 +20,7 @@ tasks:
       - task: multirepo:check:ci
       - task: release-files:check
       - task: pipelines:check
+      - task: db-releases:check
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -66,6 +67,17 @@ tasks:
     desc: Check the pipelines of the sample product offline (wrappers of three forges, pins, identities, exceptions of the scan, release workflow, evidence bundle; C1-C8; needs actionlint); no network, no machine
     cmds:
       - bash reference/pipelines/checks/check.sh
+
+  db-releases:check:
+    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L6; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
+    cmds:
+      - node --test "reference/database-releases/**/*.test.mjs"
+      - node reference/database-releases/model/run.mjs quick
+
+  db-releases:model:
+    desc: On request. Explore the rules of database releases in full mode (11 scenarios, every rule switched off in turn); 6 to 7 minutes
+    cmds:
+      - node reference/database-releases/model/run.mjs full
 
   charts:check:
     desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
@@ -156,6 +168,8 @@ tasks:
           IDENTITY_TENANT_B: idr-globex
       - task: ref:gitops-promotion
       - task: ref:pipelines
+      - task: ref:database-releases
+      - task: ref:database-releases-cluster
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -198,7 +212,7 @@ tasks:
       - bash reference/control-plane/check.sh
 
   ref:control-plane-failures:
-    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, a tier change with a connected product, another placement); after ref:control-plane or controlplane:up; not in e2e; about 100 minutes, not measured
+    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, a tier change with a connected product, another placement); after ref:control-plane or controlplane:up; not in e2e; about 80 minutes, added up from two partial runs
     cmds:
       - task: machine:status
       - bash reference/control-plane/check-failures.sh
@@ -267,6 +281,30 @@ tasks:
       - bash reference/pipelines/proof/up.sh --memory 2m
       - bash reference/pipelines/proof/failures.sh
       - bash reference/pipelines/proof/down.sh
+
+  ref:database-releases:
+    desc: Prove on PostgreSQL, SQL Server and MongoDB that an old release is shut out, that a refusal changes nothing and that no value is lost (EF Core, Alembic, migrate-mongo; E0-E7); containers only; name engines after -- to run some
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/check.sh {{.CLI_ARGS}}
+
+  ref:database-releases-cluster:
+    desc: Prove one login per release through Argo CD on minikube cad, PostgreSQL only (move forward and back, a refused build, a suspension during a backfill, a purge; K1-K3); needs ref:gitops-bootstrap
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/cluster/down.sh
+      - bash reference/database-releases/cluster/up.sh
+      - bash reference/database-releases/cluster/check.sh
+      - bash reference/database-releases/cluster/down.sh
+
+  ref:database-releases-cluster-failures:
+    desc: On request, not in e2e. Measure on minikube cad how long a returned release file waits behind the retries of a refused build when nobody ends its sync; about 25 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/cluster/down.sh
+      - bash reference/database-releases/cluster/up.sh
+      - bash reference/database-releases/cluster/check.sh failures
+      - bash reference/database-releases/cluster/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
