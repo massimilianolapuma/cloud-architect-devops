@@ -519,7 +519,7 @@ What the proof showed:
 - **A Deployment with an unsigned image is refused when it is applied**, not only when its Pods are made. So the error shows in the sync.
 - An image keeps its admission when its tag moves to a foreign image; the foreign one is refused.
 
-**An image mounted as a volume is refused**, signed or not (`spec.volumes[].image`): the first policy does not allow that kind of volume at all. The proof has a case for it, written after the run of 2026-12-24, so [its result is still to come](#verification-status).
+**An image mounted as a volume is refused**, signed or not (`spec.volumes[].image`): the first policy does not allow that kind of volume at all. Shown on the local cluster on 2026-12-24, with an unsigned and with a signed image.
 
 **Limits, by choice:**
 
@@ -791,8 +791,8 @@ Statements about products were read from their documentation on 2026-12-23 by th
     | C7 | The release workflow on throwaway repositories; tags that stop the build; a fix list that stops nothing |
     | C8 | A changed, missing, renamed, added or linked file in a bundle |
 
-  - **The two cluster runs below are older than the code.** They ran on 2026-12-24 at about 02:00. Later that night the GitHub wrapper got its environments, the policies the label `tenant.cad/env` (the runs used another one) and the refusal of image volumes. The rerun is queued and has no result yet.
-  - `task ref:pipelines`, 2026-12-24: **exit 0, 39 assertions passed**, 2 observations recorded, in 188 s.
+  - `ref:pipelines` ran at 04:05 on 2026-12-24, with the environments of the GitHub wrapper, the label `tenant.cad/env` and the refusal of image volumes. **`ref:pipelines-failures` ran earlier that night, before those changes**, and was not run again.
+  - `task ref:pipelines`, 2026-12-24: **exit 0, 40 assertions passed**, 2 observations recorded, in 189 s.
 
     | Id | What passed |
     |---|---|
@@ -817,7 +817,7 @@ Statements about products were read from their documentation on 2026-12-23 by th
   - Provenance made by a platform, and its level. Ours was made by a script on a workstation. Keyless signing was left out, because it publishes data.
   - Harbor, SUSE Private Registry, and any registry with credentials or with the referrers API.
   - AKS, GKE, RKE2; several Kyverno replicas; its default memory of 60 minutes; a site without a network and its copy of Trivy's database.
-  - **The policies as they are now**: with the label `tenant.cad/env`, and with an image mounted as a volume, which they are to refuse. The proof has the cases; it was not run again yet on 2026-12-24.
+  - The failures, X1 to X4, with the policies as they are now.
   - The policies in namespaces made by this repository's tenant chart.
   - A Check that tries to sign in as Build on a real forge, and the limit of the three environments to release tags.
   - The platform team as required owner of `Taskfile.yml`, `ci/` and the wrappers.

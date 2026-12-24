@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 5699c22f80463bfef2e97d2a805a9593036becd87d0206de6378d7180c96a55d
+source_sha256: c0d9d2e3dc1829ccc0c78b47d5d77e81b53c2ccfd52db57f20c12ab1893fc4fe
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -520,7 +520,7 @@ Che cosa ha mostrato la prova:
 - **Un Deployment con un'immagine non firmata viene rifiutato quando è applicato**, non solo quando vengono creati i suoi Pod. Così l'errore si vede nella sync.
 - Un'immagine mantiene la sua ammissione quando il suo tag viene spostato su un'immagine estranea; quella estranea viene rifiutata.
 
-**Un'immagine montata come volume viene rifiutata**, firmata o no (`spec.volumes[].image`): la prima policy non consente affatto quel tipo di volume. La prova ha un caso per questo, scritto dopo l'esecuzione del 2026-12-24, quindi [il suo risultato deve ancora arrivare](#stato-di-verifica).
+**Un'immagine montata come volume viene rifiutata**, firmata o no (`spec.volumes[].image`): la prima policy non consente affatto quel tipo di volume. Mostrato sul cluster locale il 2026-12-24, con un'immagine non firmata e con una firmata.
 
 **Limiti, per scelta:**
 
@@ -792,8 +792,8 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | C7 | Il workflow di release su repository usa e getta; tag che fermano la build; una lista delle correzioni che non ferma nulla |
     | C8 | Un file modificato, mancante, rinominato, aggiunto o collegato in un bundle |
 
-  - **Le due esecuzioni sul cluster qui sotto sono più vecchie del codice.** Sono del 2026-12-24, verso le 02:00. Più tardi, quella notte, il wrapper GitHub ha ricevuto i suoi environment, e le policy la label `tenant.cad/env` (le esecuzioni ne usavano un'altra) e il rifiuto dei volumi immagine. La nuova esecuzione è in coda e non ha ancora un risultato.
-  - `task ref:pipelines`, 2026-12-24: **exit 0, 39 asserzioni superate**, 2 osservazioni registrate, in 188 s.
+  - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. **`ref:pipelines-failures` è stato eseguito prima, quella notte, senza queste modifiche**, e non è stato ripetuto.
+  - `task ref:pipelines`, 2026-12-24: **exit 0, 40 asserzioni superate**, 2 osservazioni registrate, in 189 s.
 
     | Id | Che cosa è passato |
     |---|---|
@@ -818,7 +818,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - La provenance prodotta da una piattaforma, e il suo livello. La nostra è stata prodotta da uno script su una workstation. La firma keyless è stata tralasciata, perché pubblica dati.
   - Harbor, SUSE Private Registry, e qualsiasi registry con credenziali o con la referrers API.
   - AKS, GKE, RKE2; più repliche di Kyverno; la sua memoria predefinita di 60 minuti; un sito senza rete e la sua copia del database di Trivy.
-  - **Le policy come sono adesso**: con la label `tenant.cad/env`, e con un'immagine montata come volume, che devono rifiutare. La prova ha i casi; al 2026-12-24 non era ancora stata rieseguita.
+  - I guasti, da X1 a X4, con le policy come sono adesso.
   - Le policy nei namespace creati dal chart dei tenant di questo repository.
   - Un Check che tenta di autenticarsi come Build su un forge reale, e il limite dei tre environment ai tag di release.
   - Il team di piattaforma come owner obbligatorio di `Taskfile.yml`, `ci/` e dei wrapper.

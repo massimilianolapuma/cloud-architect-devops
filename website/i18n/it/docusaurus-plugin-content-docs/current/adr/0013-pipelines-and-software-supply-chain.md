@@ -4,7 +4,7 @@ title: Pipeline e supply chain del software, con una firma basata su chiave veri
 status: proposed
 date: 2026-12-23
 deciders: Massimiliano La Puma
-source_sha256: 490b1b8e5d4b7a2afa8f1bb029036e9f1902d03243f48029958aafdf7806f772
+source_sha256: 5e466ff2cdf63863760424b8492354f1fc5828eb3e9c9202e318d79cc793beb0
 ---
 
 # ADR 0013: Pipeline e supply chain del software, con una firma basata su chiave verificata all'ammissione ed evidenze in storage bloccato
@@ -90,9 +90,9 @@ Il 2026-12-24 un pezzo eseguibile è stato costruito ed eseguito su un solo clus
 
 ### Conferma
 
-Le due esecuzioni sul cluster qui sotto sono del 2026-12-24, verso le 02:00. Più tardi, quella notte, il wrapper ha ricevuto i suoi environment, e le policy la label `tenant.cad/env` e il rifiuto dei volumi immagine. La nuova esecuzione è in coda e non ha ancora un risultato.
+L'esecuzione normale sul cluster qui sotto è delle 04:05 del 2026-12-24, con le policy come sono adesso. Quella dei guasti è di qualche ora prima, precedente alla label `tenant.cad/env` e al rifiuto dei volumi immagine, e non è stata ripetuta.
 
-- `task ref:pipelines`, sulla macchina `cad`. Eseguito il 2026-12-24: exit 0, 39 asserzioni superate, 188 s. **Primo controllo: Cosign firma e attesta con una chiave e senza alcun servizio esterno, e l'immagine è ammessa.** Poi: un'immagine non firmata, una firmata con un'altra chiave, un tag spostato, una provenance mancante e uno snapshot fuori da DEV sono rifiutati con il messaggio della policy stessa; una copia in un secondo registry lì supera la verifica; la rete di firma non raggiunge i quattro indirizzi esterni provati.
+- `task ref:pipelines`, sulla macchina `cad`. Eseguito il 2026-12-24: exit 0, 40 asserzioni superate, 189 s. **Primo controllo: Cosign firma e attesta con una chiave e senza alcun servizio esterno, e l'immagine è ammessa.** Poi: un'immagine non firmata, una firmata con un'altra chiave, un tag spostato, una provenance mancante e uno snapshot fuori da DEV sono rifiutati con il messaggio della policy stessa; una copia in un secondo registry lì supera la verifica; la rete di firma non raggiunge i quattro indirizzi esterni provati.
 - `task ref:pipelines-failures`, su richiesta. Eseguito il 2026-12-24: exit 0, 13 asserzioni superate, 367 s. Registry fermato, Kyverno in un guasto e scalato a zero, configurazione del webhook cancellata, chiave rimossa.
 - `task pipelines:check`, offline. Eseguito il 2026-12-24: exit 0, 110 test superati, in 31 s. Da quel giorno fa parte di `task verify` e del workflow di CI. Copre i pin, il diritto di firmare in un solo job, un client id, una service connection o un account diverso per job, un environment per ogni job su GitHub, gli step che non sono una chiamata a un task, ciò che sta intorno a uno step (shell, cartella, variabili, il codice di cui si fa il checkout), gli stessi task nei tre wrapper, le eccezioni con una data valida, il workflow di release su repository usa e getta, un file modificato in un bundle di evidenze.
 - I file di Azure Pipelines e Cloud Build sono controllati solo contro uno schema. Nessun forge, servizio cloud, store bloccato o provenance di piattaforma è esercitato.
@@ -204,4 +204,4 @@ Le due esecuzioni sul cluster qui sotto sono del 2026-12-24, verso le 02:00. Pi�
   - un cliente o una norma chiede per nome SLSA Build L3;
   - un tenant vieta il registry o lo storage del provider;
   - l'ADR 0003 rivaluta le sue capability.
-- UNVERIFIED: che un'immagine montata come volume sia rifiutata su un cluster, finché la prova non è stata rieseguita; se più repliche di Kyverno condividano la sua memoria; se il lock di Ceph regga sulla versione in uso; uno stream GitHub diretto in uno store bloccato; il confronto del log del servizio delle chiavi con le build; i log dei rifiuti di ammissione su AKS e GKE; Azure Pipelines verso Google Cloud, su cui le pagine dei due fornitori non concordano; come ciascun forge dia a un job il nome dell'approvatore; le firme elencate da Artifact Registry; il livello che Cloud Build scrive; Kyverno su GKE Autopilot; l'L2 di GitHub con runner self-hosted; i prezzi di SUSE Private Registry e Nexus Pro.
+- UNVERIFIED: se più repliche di Kyverno condividano la sua memoria; se il lock di Ceph regga sulla versione in uso; uno stream GitHub diretto in uno store bloccato; il confronto del log del servizio delle chiavi con le build; i log dei rifiuti di ammissione su AKS e GKE; Azure Pipelines verso Google Cloud, su cui le pagine dei due fornitori non concordano; come ciascun forge dia a un job il nome dell'approvatore; le firme elencate da Artifact Registry; il livello che Cloud Build scrive; Kyverno su GKE Autopilot; l'L2 di GitHub con runner self-hosted; i prezzi di SUSE Private Registry e Nexus Pro.

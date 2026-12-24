@@ -9,23 +9,23 @@ the tools image.
 | Command | Result | Time |
 |---|---|---|
 | `task pipelines:check`, 03:46 | exit 0; 116 tests pass | 31 s |
-| `task ref:pipelines`, about 02:00 | exit 0; 39 PASS, 2 RECORDED | 188 s, clean-up included |
-| `task ref:pipelines-failures`, about 02:00 | exit 0; 13 PASS, 8 RECORDED | 367 s, clean-up included |
+| `task ref:pipelines`, 04:05 | exit 0; 40 PASS, 2 RECORDED | 189 s, clean-up included |
+| `task ref:pipelines-failures`, earlier that night | exit 0; 13 PASS, 8 RECORDED | 367 s, clean-up included |
 
-## Changed after the cluster runs
+## Changed after the first cluster runs
 
-These changes were made after the two cluster runs above, in the same night. **The rerun on the cluster is
-queued and has no result yet.** The results of P0 to P11 and X1 to X4 below are those of the code before them.
+The first run of `ref:pipelines` (39 PASS) and the run of the failures came before these changes. `ref:pipelines`
+was run again with all of them. **`ref:pipelines-failures` was not**: X1 to X4 below are those of the code before.
 
 | Change | Shown by |
 |---|---|
-| The GitHub wrapper names an environment for each job: `build-release`, `check-release`, `sign-release` | C2, offline. P11 ran without the first two |
-| The policies select the label `tenant.cad/env`, which the tenant chart sets; before, another one | Nothing yet |
-| The policies refuse an image mounted as a volume, signed or not | Nothing yet: a case of P1 is written |
+| The GitHub wrapper names an environment for each job: `build-release`, `check-release`, `sign-release` | C2, offline; P11 ran the wrapper with them, and `act` ignores environments |
+| The policies select the label `tenant.cad/env`, which the tenant chart sets; before, another one | P0 to P5, on namespaces that the proof labels itself |
+| The policies refuse an image mounted as a volume, signed or not | P1 |
 | The check on the wrappers reports every step that is not a call of a task or on a short list | C2, offline |
 | The same check reports what surrounds a step and is not on a list: shell, folder, variables, another repository or commit, where an artifact is unpacked, the image of a job | C2, offline |
 | On Cloud Build the id from the message reaches the shell as a variable and has to be an id; the record of the build is read after the files of the job before | C2, offline, with six hostile ids in a real shell; not on Cloud Build |
-| Sign refuses an SBOM, a scan or an attestation of another image, and runs the gate on the report again | A test, offline |
+| Sign refuses an SBOM, a scan or an attestation of another image, and runs the gate on the report again | A test, offline; the good results pass in P0 |
 | On a forge `cut` takes neither `--checks` nor `--today` | C7, offline |
 
 ## Offline: C1 to C8
@@ -46,7 +46,7 @@ queued and has no result yet.** The results of P0 to P11 and X1 to X4 below are 
 | Id | Observed |
 |---|---|
 | P0 | Signed and attested with a local key and an empty signing configuration, on a network with no way out, by the same tasks that the wrappers call. Both images admitted, and **a Pod ran** |
-| P1 | Unsigned: refused, also as init container and as ephemeral container of a running Pod. A provenance without a signature: refused. An image from elsewhere, by digest: refused. A **Deployment** with an unsigned image is refused at its apply, not only its Pods. **Not run yet**: an image mounted as a volume, unsigned or signed, which the policy is to refuse |
+| P1 | Unsigned: refused, also as init container and as ephemeral container of a running Pod. An image as a volume: refused, unsigned or signed. A provenance without a signature: refused. An image from elsewhere, by digest: refused. A **Deployment** with an unsigned image is refused at its apply, not only its Pods. **Not run yet**: an image mounted as a volume, unsigned or signed, which the policy is to refuse |
 | P2 | Another key: refused |
 | P3 | By tag: refused. Tag moved to a foreign image: its digest refused, the old one admitted |
 | P4 | No provenance, or one of another key: refused. **A provenance of our key that names another repository is admitted**, unless the policy is told to read the repository |
