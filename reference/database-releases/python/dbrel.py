@@ -25,6 +25,7 @@ from alembic import command
 from alembic.config import Config
 from psycopg import errors, sql
 
+import names
 import tls
 
 HERE = Path(__file__).resolve().parent
@@ -65,7 +66,12 @@ def pause(point):
 
 
 def login(release):
-    return f"{OWNER}_{release.replace('.', '_')}"
+    return names.login(OWNER, release)
+
+
+def own(roles):
+    """Of these roles, the logins of this tenant's releases."""
+    return [r for r in roles if names.release_of(OWNER, r)]
 
 
 def number(build):
@@ -105,7 +111,7 @@ def take_lock(c, seconds):
 
 
 def logins(c):
-    return column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, current_user || '_') AND pg_has_role(current_user, oid, 'USAGE')")
+    return own(column(c, "SELECT rolname::text FROM pg_roles WHERE pg_has_role(current_user, oid, 'USAGE')"))
 
 
 def take_rights(c, names):
@@ -510,7 +516,7 @@ class Admin:
     def reset(self, q):
         with self.conn("postgres") as c:
             c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(DB)))
-            for r in column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, %s || '_')", OWNER) + [OWNER]:
+            for r in own(column(c, "SELECT rolname::text FROM pg_roles")) + [OWNER]:
                 c.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(r)))
             c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(OWNER), sql.Literal(env("DR_PASSWORD"))))
             c.execute(sql.SQL("CREATE DATABASE {0} OWNER {0}").format(sql.Identifier(DB)))
@@ -518,6 +524,18 @@ class Admin:
             c.execute(sql.SQL("DROP ROLE IF EXISTS {0}; CREATE ROLE {0} LOGIN CREATEDB PASSWORD {1}; GRANT pg_read_all_data TO {0}; GRANT CONNECT ON DATABASE {2} TO {0}").format(b, sql.Literal(env("DR_PASSWORD")), sql.Identifier(DB)))
             c.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(DB)))
         return "ready"
+
+    def names(self, q):  # the logins of this tenant on the server
+        with self.conn("postgres") as c:
+            return sorted(own(column(c, "SELECT rolname::text FROM pg_roles")))
+
+    def remove(self, q):  # reset, and then without the tenant
+        self.reset(q)
+        with self.conn("postgres") as c:
+            c.execute(sql.SQL("DROP DATABASE {0} WITH (FORCE); ").format(sql.Identifier(DB)))
+            for r in (f"backup_{DB}", OWNER):
+                c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(r)))
+        return "gone"
 
     def logins(self, q):
         with self.conn() as c:
@@ -561,15 +579,14 @@ class Admin:
                 return None
             f = facts(c)
             app = one(c, "SELECT to_regclass('app.item') IS NOT NULL")
-            names = column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, %s || '_')", OWNER)
-            has = [n for n in names if app and one(c, "SELECT has_table_privilege(%s, 'app.item', 'INSERT') OR has_table_privilege(%s, 'app.item', 'UPDATE') OR has_table_privilege(%s, 'app.item', 'SELECT')", n, n, n)]
+            has = [n for n in own(column(c, "SELECT rolname::text FROM pg_roles")) if app and one(c, "SELECT has_table_privilege(%s, 'app.item', 'INSERT') OR has_table_privilege(%s, 'app.item', 'UPDATE') OR has_table_privilege(%s, 'app.item', 'SELECT')", n, n, n)]
             b = c.execute("SELECT status, position FROM release.backfill").fetchone()
             return {"pair": [f["newest"], f["previous"]], "newestBuild": f["newest_build"], "isNew": f["new"], "last": f["last"], "list": sorted(f["list"]), "shut": sorted(f["shut"]),
-                    "rights": sorted(n.removeprefix(OWNER + "_").replace("_", ".") for n in has), "backfill": b[0] if b else None, "position": b[1] if b else None,
+                    "rights": sorted(names.release_of(OWNER, n) for n in has), "backfill": b[0] if b else None, "position": b[1] if b else None,
                     "columns": sorted(column(c, "SELECT column_name::text FROM information_schema.columns WHERE table_schema = 'app' AND table_name = 'item'")),
                     "indexes": sorted(column(c, "SELECT c.relname || CASE WHEN i.indisvalid THEN '' ELSE ' INVALID' END FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid WHERE t.relname = 'item'")) if app else [],
                     "copies": one(c, "SELECT count(*) FROM release.copies"), "kept": [list(r) for r in c.execute("SELECT item, value, settled FROM release.kept_code ORDER BY 1, 2").fetchall()],
-                    "sessions": {n: k for n, k in c.execute("SELECT usename::text, count(*) FROM pg_stat_activity WHERE starts_with(usename, %s) GROUP BY 1", (OWNER,)).fetchall()}}
+                    "sessions": {n: k for n, k in c.execute("SELECT usename::text, count(*) FROM pg_stat_activity WHERE usename IS NOT NULL GROUP BY 1").fetchall() if n == OWNER or own([n])}}
 
     def rows(self, q):
         cols = [x for x in ("code", "number") if x in self.facts({})["columns"]]
@@ -589,7 +606,7 @@ class Admin:
             c.execute(sql.SQL("ALTER DATABASE {0} RENAME TO {1}").format(sql.Identifier(f"moment_{DB}"), sql.Identifier(DB)))
             c.execute(sql.SQL("ALTER DATABASE {0} OWNER TO {0}").format(sql.Identifier(DB)))
         with self.conn() as c:  # no right comes back with it: the migrator has to give them
-            for r in column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, %s || '_')", OWNER):
+            for r in own(column(c, "SELECT rolname::text FROM pg_roles")):
                 c.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA app, release FROM {0}; REVOKE ALL (build) ON release.started FROM {0}").format(sql.Identifier(r)))
         return "restored"
 

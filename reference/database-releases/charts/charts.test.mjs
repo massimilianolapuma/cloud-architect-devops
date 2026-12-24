@@ -27,7 +27,7 @@ const two = { previous: '1.6', logins: ['1.7', '1.6'] };
 test('L4 a tenant without a release file renders as today; a file without previous adds the delivery of the CA and nothing else', () => {
   const today = renderTenant(null, {}, TODAY); assert.equal(renderTenant(null), today);
   const id = (o) => `${o.kind}/${o.metadata.namespace}/${o.metadata.name}`; const [a, b] = [objects(today), objects(renderTenant(release('1.7.1')))];
-  assert.deepEqual(b.filter((o) => !a.some((x) => id(x) === id(o))).map(id).sort(), ['ExternalSecret/tenant-dr-a/db-ca', 'Role/data/tenant-dr-a-db-ca', 'RoleBinding/data/tenant-dr-a-db-ca']);
+  assert.deepEqual(b.filter((o) => !a.some((x) => id(x) === id(o))).map(id).sort(), ['ExternalSecret/tenant-dr-a/db-ca', 'Role/data/tenant-dr-a--db-ca', 'RoleBinding/data/tenant-dr-a--db-ca']);
   for (const o of a) assert.deepEqual(b.find((x) => id(x) === id(o)), o);
 });
 test('L4 a tenant may read the CA\'s certificate and never the Secret of CloudNativePG, which holds the CA\'s key too', () => {
@@ -61,14 +61,42 @@ test('L4 every container that connects has the CA file of the server, mounted, a
 test('L4 the logins of the file, up to four: a role, a password and a delivered Secret for each; the owner is a member of each', () => {
   for (const logins of [['1.7', '1.6'], ['1.7', '1.6', '1.5', '1.4']]) {
     const o = objects(renderTenant(release('1.7.1', { previous: '1.6', logins }))); const slug = logins.map((l) => l.replace('.', '-')).sort();
-    assert.deepEqual(names(o, 'DatabaseRole'), ['tenant-dr-a', ...slug.map((s) => `tenant-dr-a-${s}`)]); assert.deepEqual(names(o, 'Password'), ['tenant-dr-a-db', ...slug.map((s) => `tenant-dr-a-${s}-db`)].sort());
+    assert.deepEqual(names(o, 'DatabaseRole').sort(), ['tenant-dr-a', ...slug.map((s) => `tenant-dr-a--r-${s}`)].sort()); assert.deepEqual(names(o, 'Password'), ['tenant-dr-a-db', ...slug.map((s) => `tenant-dr-a--r-${s}-db`)].sort());
     const roles = Object.fromEntries(of(o, 'DatabaseRole').map((r) => [r.metadata.name, r.spec]));
-    assert.deepEqual(roles['tenant-dr-a'].inRoles.sort(), logins.map((l) => `tenant_dr_a_${l.replace('.', '_')}`).sort());
-    for (const s of slug) { const r = roles[`tenant-dr-a-${s}`]; assert.equal(r.databaseRoleReclaimPolicy, 'delete'); assert.equal(r.login, true); assert.equal(r.connectionLimit, 20); assert.equal(r.superuser || r.createdb || r.createrole, false); }
+    assert.deepEqual(roles['tenant-dr-a'].inRoles.sort(), logins.map((l) => `tenant_dr_a__r_${l.replace('.', '_')}`).sort());
+    for (const s of slug) { const r = roles[`tenant-dr-a--r-${s}`]; assert.equal(r.databaseRoleReclaimPolicy, 'delete'); assert.equal(r.login, true); assert.equal(r.connectionLimit, 20); assert.equal(r.superuser || r.createdb || r.createrole, false); }
     assert.ok(slug.every((s) => names(o, 'ExternalSecret').includes(`db-${s}`)));
     assert.ok(of(o, 'DatabaseRole').filter((r) => r.metadata.name !== 'tenant-dr-a').every((r) => !r.metadata.annotations['argocd.argoproj.io/sync-options']), 'a login that leaves the file is pruned');
   }
   assert.throws(() => renderTenant(release('1.7.1', two).replace('["1.7","1.6"]', '["1","2","3","4","5"]')), /four|logins/);
+});
+const renderId = (id, rel, chart = tenant) => objects(helm(chart, [file(tenantText({ id })), file(rel)], [`expectedId=${id}`, 'expectedCluster=in-cluster']));
+// Every name that a tenant's objects bring outside its own namespace: objects, roles of the server, Secrets that a Role opens.
+const claims = (list, id) => list.flatMap((o) => [
+  ...(o.metadata.namespace === `tenant-${id}` ? [] : [`${o.kind}/${o.metadata.namespace ?? ''}/${o.metadata.name}`]),
+  ...(o.kind === 'DatabaseRole' ? [`role of the server ${o.spec.name}`] : []), ...(o.kind === 'Database' ? [`database ${o.spec.name}`] : []),
+  ...(o.kind === 'ExternalSecret' && o.spec.target?.name ? [`Secret/${o.metadata.namespace}/${o.spec.target.name}`] : []),
+  ...(o.kind === 'Role' ? o.rules.flatMap((r) => r.resourceNames).filter((n) => n !== 'shared-ca-cert').map((n) => `opens ${o.metadata.namespace}/${n}`) : []),
+]);
+test('L7 tenants whose ids begin alike share no object, no role of the server and no Secret that a Role opens', () => {
+  const ids = ['acme', 'acme-1-6', 'acme-1-6-db', 'acme-1-7', 'acme-corp', 'acme-db', 'acme-db-ca', 'acme-r-1-6']; const owner = new Map(); const shared = [];
+  for (const id of ids) for (const c of new Set(claims(renderId(id, release('1.7.1', two).replaceAll('dr-a', id)), id))) { if (owner.has(c)) shared.push(`${c}: ${owner.get(c)} and ${id}`); owner.set(c, id); }
+  assert.deepEqual(shared, []); assert.ok(owner.size > ids.length * 10);
+});
+test('L7 the longest id and the longest release number stay within 63 characters, in Kubernetes and in PostgreSQL', () => {
+  const id = `a${'b'.repeat(28)}c`; const o = renderId(id, release('1.7.1', { previous: '1.6', logins: ['9999.9999', '1.6'] }).replaceAll('dr-a', id)); const all = claims(o, id).map((c) => c.split(/[/ ]/).at(-1));
+  assert.ok(all.some((n) => n.includes('9999-9999')) && all.some((n) => n.includes('9999_9999'))); for (const n of all) assert.ok(n.length <= 63, `${n}: ${n.length}`);
+  assert.deepEqual(o.filter((x) => x.metadata.name.length > 63).map((x) => x.metadata.name), []);
+});
+test('L7 the charts refuse an id with two hyphens in a row or over 30 characters, and a login that is not a release number', () => {
+  for (const id of ['acme--r-1-6', 'a'.repeat(31)]) {
+    assert.throws(() => renderId(id, release('1.7.1', two).replaceAll('dr-a', id)), /two hyphens|30 characters/, id);
+    assert.throws(() => helm(product['1.7.1'], [file(tenantText({ id })), file(release('1.7.1', two).replaceAll('dr-a', id))], [`expectedId=${id}`, 'expectedEnv=prod', 'expectedGeneration=1', `expectedChart=${digest}`]), /\/id|at '\/id'|id:/, id);
+  }
+  for (const bad of ['1.6-db', '01.6', '1.6.1', '12345.1', '1.6\\n', '1', '1_6']) {
+    const text = release('1.7.1', two).replace('["1.7","1.6"]', `["1.7","${bad}"]`); assert.ok(text.includes(bad));
+    assert.throws(() => renderTenant(text), /not a release number/, bad); assert.throws(() => helm(product['1.7.1'], [file(tenantText()), file(text)], ['expectedId=dr-a', 'expectedEnv=prod', 'expectedGeneration=1', `expectedChart=${digest}`]), /pattern/, bad);
+  }
 });
 test('L4 a suspension switches off every login; a purge deletes every role', () => {
   for (const r of of(objects(renderTenant(release('1.7.1', two), { lifecycle: 'suspended' })), 'DatabaseRole')) assert.equal(r.spec.login, false, r.metadata.name);

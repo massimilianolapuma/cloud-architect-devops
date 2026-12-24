@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import type { ClientSession, Db, MongoClient as Client } from 'mongodb';
+import * as names from './names.ts';
 import { options } from './tls.ts';
 
 type Build = { release: string; previous: string | null; shape: string; migrations: string[]; asks_owner_mark?: boolean; backfill?: string; needs_backfill?: string[]; removes?: string[] };
@@ -26,7 +27,7 @@ class Stop extends Error { code: number; constructor(code: number, why: string) 
 const refuse = (why: string): never => { throw new Stop(11, `refused: ${why}`); };
 const say = (s: string) => { process.stdout.write(`${s}\n`); };
 const pause = async (point: string) => { if (env('DR_PAUSE') === point) { say(`PAUSED ${point}`); await sleep(600_000); } };
-const login = (r: string) => `${DB}_${r.replace('.', '_')}`; const releaseOf = (l: string) => l.slice(DB.length + 1).replace('_', '.');
+const login = (r: string) => names.login(DB, r); const releaseOf = (l: string) => names.releaseOf(DB, l);
 const compare = (a: string, b: string) => { const [x, y] = [a, b].map((v) => v.split('.').map(Number)); for (let i = 0; i < 3; i += 1) if ((x![i] ?? 0) !== (y![i] ?? 0)) return (x![i] ?? 0) - (y![i] ?? 0); return 0; };
 const connect = (user = env('DR_USER'), source = DB, more = {}): Promise<Client> => {
   const host = env('DR_HOST', '127.0.0.1');
@@ -47,7 +48,7 @@ async function read(db: Db, session?: ClientSession) {
 }
 type Facts = Awaited<ReturnType<typeof read>>;
 const log = (db: Db, direction: string, result: number) => db.collection<any>('release_log').insertOne({ at: new Date(), release: me.release, build: BUILD, attempt: ATTEMPT, direction, result }, MAJORITY);
-const users = async (db: Db) => ((await db.command({ usersInfo: 1, ...M })).users as { user: string; roles: { role: string }[] }[]).filter((u) => u.user.startsWith(`${DB}_`));
+const users = async (db: Db) => ((await db.command({ usersInfo: 1, ...M })).users as { user: string; roles: { role: string }[] }[]).filter((u) => releaseOf(u.user));
 const collections = async (db: Db) => (await db.listCollections({ type: 'collection' }, { nameOnly: true, ...M }).toArray()).map((c) => c.name).filter((n) => !n.startsWith('release_') && !n.startsWith('changelog') && !n.startsWith('system.'));
 
 // One document with a lease and an owner. A killed migrator's lock is free when its lease ends.
@@ -122,7 +123,7 @@ async function migrate(untilShut: boolean) {
     checkForward(f);
     // The pair, then the rights, then the sessions: a crash between them is made good by the next run.
     const previous = f.isNew ? null : me.previous; const keep = new Set([me.release, previous].filter((r): r is string => !!r && !f.shut.has(r)).map(login));
-    for (const r of env('DR_OUT').split(',')) keep.delete(login(r)); // the proof repeats one shut-out
+    for (const r of env('DR_OUT').split(',').filter(Boolean)) keep.delete(login(r)); // the proof repeats one shut-out
     const out = (await users(db)).map((u) => u.user).filter((u) => !keep.has(u));
     await state.updateOne({ _id: 1 }, { $set: { newest: me.release, previous, newestBuild: BUILD } }, MAJORITY);
     await takeRights(db, out); say('rights taken'); await pause('after-rights'); await endOrBarrier(client, db, out); await state.updateOne({ _id: 1 }, { $set: { shutOutAt: new Date() } }, MAJORITY); say(`pair (${me.release}, ${previous}); shut out: ${set(out)}`);
@@ -249,6 +250,8 @@ async function admin() {
       if (!(await client.db('admin').command({ rolesInfo: 'end_sessions' })).roles.length) await client.db('admin').command({ createRole: 'end_sessions', roles: [], privileges: [{ resource: { cluster: true }, actions: ['killAnySession'] }] });
       await make(DB, ['dbOwner', ...(SHARED ? [] : [{ role: 'end_sessions', db: 'admin' }])]); await make(`backup_${DB}`, ['readWrite', { role: 'dbOwner', db: `scratch_${DB}` }]); return 'ready';
     },
+    async names() { return (await users(db)).map((u) => u.user).sort(); }, // the logins of this tenant's releases
+    async remove() { await db.dropDatabase(); await db.command({ dropAllUsersFromDatabase: 1 }); await db.command({ dropAllRolesFromDatabase: 1 }); return 'gone'; },
     async logins(q) { for (const r of q.releases) { if ((await db.command({ usersInfo: login(r) })).users.length) await db.command({ updateUser: login(r), pwd: env('DR_PASSWORD') }); else await make(login(r), []); } return 'made'; },
     mark: () => db.collection<any>('release_state').updateOne({ _id: 1 }, { $set: { ownerMark: true } }),
     async facts() {

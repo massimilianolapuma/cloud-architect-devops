@@ -69,7 +69,7 @@ tasks:
       - bash reference/pipelines/checks/check.sh
 
   db-releases:check:
-    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L6; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
+    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L7; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
     cmds:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick

@@ -5,7 +5,7 @@
   "required": ["env", "id", "generation", "lifecycle", "release", "expectedId", "expectedEnv", "expectedGeneration", "expectedChart", "product"],
   "properties": {
     "env": { "type": "string" },
-    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*[a-z0-9]$" },
+    "id": { "type": "string", "maxLength": 30, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
     "generation": { "type": "integer", "minimum": 1 },
     "tier": { "enum": ["standard", "premium"] },
     "class": { "type": "string" },

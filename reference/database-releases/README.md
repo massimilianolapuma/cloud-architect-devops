@@ -4,7 +4,7 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 
 | Command | What it does | Needs |
 |---|---|---|
-| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection (L1 to L6) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
+| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection, the names of the logins (L1 to L7) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
 | `task db-releases:model` | The rules explored in full mode; 5 to 7 minutes | Node |
 | `task ref:database-releases` | E0 to E7 on PostgreSQL, SQL Server and MongoDB, containers only. `-- postgres` runs one engine | Machine `cad` with Rosetta, 3 GB of free disk in it, .NET SDK 11, uv, Node, npm |
 | `task ref:database-releases-cluster` | K1 to K3 through Argo CD, PostgreSQL only | Machine `cad`, `task ref:gitops-bootstrap` |
@@ -25,7 +25,7 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 | `gate/` | The copy before a removal, read back and compared |
 | `writer/` | What the release writer decides: next build, refused tenant, logins, waves |
 | `charts/` | The changes to the tenant chart and the product chart of `reference/gitops-promotion/`, as files laid over them; the delivery of the CA |
-| `suite/` | The cases, the same for every stack; `tls*` and `certs.sh`: the connection |
+| `suite/` | The cases, the same for every stack; `rules.test.mjs`: the rules that the languages share, offline; `tls-wire.mjs` and `certs.sh`: the connection |
 | `cluster/` | The stage, the assertions and the clean-up on the cluster |
 
 ## The releases
@@ -41,6 +41,16 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 ## The connection to the database
 
 If you copy one thing, copy this rule; it is the same in `dotnet/Tls.cs`, `python/tls.py`, `typescript/tls.ts` and `gate/pg-copy.sh`. The connection is encrypted, and the server's certificate and host name are verified. Only a server on the same machine may go without the check: the host must be exactly `127.0.0.1`, `::1` or `localhost`, which is what the test containers use. There is no switch to turn the check off. `DR_DB_CA` names a file with the CA to trust, and with it loopback is verified too; without it the CAs of the system count (for Python, the OpenSSL inside the psycopg wheel has none of its own, so name a file in `DR_DB_CA` or `SSL_CERT_FILE`; without one it refuses). SqlClient has no option for a CA file, so there the program stops when `DR_DB_CA` is set: add the CA to the system's trust, or on Linux name it in `SSL_CERT_FILE`. On the cluster the charts deliver the CA's certificate of CloudNativePG, never its key (`cluster/ca.yaml`, `charts/tenant/ca.yaml`). A refused certificate ends as a failed connection: 12, or 1 with SQL Server.
+
+## The names of the logins
+
+Every release has a login of its own, `tenant_<id>__r_1_6` in the database and `tenant-<id>--r-1-6` in Kubernetes, with the Secret `tenant-<id>--r-1-6-db`. **The doubled sign is what keeps tenants apart.** An id may end in digits, so the plain form `tenant_acme_1_6` is also the owner of the tenant `acme-1-6`, and one tenant would get the other's credential; an id never has two hyphens in a row. The rule is in `charts/tenant/logins.yaml`, `python/names.py`, `dotnet/Names.cs` and `typescript/names.ts`:
+
+- a login is recognised by its whole name, never by how it begins, or `tenant_acme` would shut out `tenant_acme_corp`;
+- the charts and the release writer refuse an id with two hyphens in a row or over 30 characters;
+- a release number is checked whole before it becomes a name: two numbers of four digits at most. With the longest id that gives 50 characters, 53 for the Secret, of the 63 that Kubernetes labels and PostgreSQL allow.
+
+Inside the tenant's own namespace the Secret is `db-1-6`: nobody else is there.
 
 ## Exit codes of the migrator
 

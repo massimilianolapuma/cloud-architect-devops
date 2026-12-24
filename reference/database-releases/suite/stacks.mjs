@@ -28,7 +28,7 @@ async function script(name, args, more) {
 function postgres(name, argv, more) {
   const db = `tenant_${name.toLowerCase().replace(/-/g, "_")}`; const box = 'cad-dbrel-postgres';
   return new Stack(name, argv, env(db, 'postgres', { DR_ENGINE: 'postgres' }), {
-    denied: /42501/, untrusted: /certificate|SSL/, invalidIndex: true, duplicate: /23505/, tamper: { ...tamper('app'), 'a right for itself': sql(`GRANT ${db} TO ${db}_1_6`) }, reads, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']],
+    denied: /42501/, untrusted: /certificate|SSL/, invalidIndex: true, duplicate: /23505/, tamper: { ...tamper('app'), 'a right for itself': sql(`GRANT ${db} TO ${db}__r_1_6`) }, reads, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']],
     copy(build, attempt, dir, x) { this.env.DR_COPIES = dir; return script('pg-copy.sh', [build, attempt, dir], { DR_DB: db, PGUSER: `backup_${db}`, PGPASSWORD: process.env.DR_PASSWORD, PGHOST: '127.0.0.1', PG_RUN: `podman ${PODMAN.join(' ')} -e PGUSER -e PGPASSWORD -e PGHOST ${box}`, ...x }); },
     loseCopies: async (dir) => clear(dir),
     async readCopy(dir) {
@@ -45,7 +45,7 @@ const linuxDotnet = (box, certs, more) => ['podman', '--connection', 'cad', 'run
   ...Object.entries({ ...more, DR_ROOT: '/dr', DR_PORT: '1433' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), process.env.DOTNET_IMAGE, 'dotnet', '/app/Dbrel.dll'];
 function sqlserver(name, argv) {
   const db = 'tenant_net_efcore'; const box = 'cad-dbrel-sqlserver';
-  const x = { ...tamper('app', 'sqlserver'), 'a right for itself': sql(`ALTER ROLE db_owner ADD MEMBER ${db}_1_6`) };
+  const x = { ...tamper('app', 'sqlserver'), 'a right for itself': sql(`ALTER ROLE db_owner ADD MEMBER ${db}__r_1_6`) };
   return new Stack(name, argv, env(db, 'sa', { DR_ENGINE: 'sqlserver' }), {
     denied: /^(229|230|916|4060|18456):/, untrusted: /pre-login handshake|certificate|SSL/, linux: (certs, more) => linuxDotnet(box, certs, { ...env(db, 'sa', { DR_ENGINE: 'sqlserver' }), ...more }), tamperDenied: /^(229|230|547|3701|4902|1088|15151|15247):/, duplicate: /^(2601|2627):/, tamper: x, reads, toolBackIsQuiet: true, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']],
     copy(build, attempt, dir, more) { this.env.DR_COPIES = dir; return script('mssql-copy.sh', [build, attempt, dir], { DR_DB: db, SQLCMDPASSWORD: process.env.DR_PASSWORD, BOX: box, ...more }); },
@@ -60,7 +60,7 @@ function mongodb(name, argv) {
     denied: /^13:/, untrusted: /certificate|SSL|TLS/i, duplicate: /^11000:/, toolBackIsQuiet: true, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']], unlock: () => new Promise((r) => { setTimeout(r, 4500); }), blocked: '1.6.1',
     // Not here: the start row of another release. MongoDB has no rule that ties a field to the user who writes it.
     tamper: { 'the pair': write('release_state', { $set: { newest: '1.5' } }), 'the log': raw({ insert: 'release_log', documents: [{ release: '1.7', result: 0 }] }), 'the list': raw({ insert: 'changelog', documents: [{ fileName: 'x' }] }), 'the backfill': write('release_backfill', { $set: { status: 'complete' } }), 'who is shut out': raw({ delete: 'release_shut', deletes: [{ q: {}, limit: 0 }] }),
-      'the copies': raw({ insert: 'release_copies', documents: [{ object: 'code' }] }), 'the values kept aside': write('release_kept', { $set: { settled: true } }), 'its start row again': raw({ delete: 'release_started', deletes: [{ q: {}, limit: 0 }] }), 'a collection': raw({ drop: 'item' }), 'an index': raw({ dropIndexes: 'item', index: 'ux_item_code' }), 'a right for itself': raw({ grantRolesToUser: `${db}_1_6`, roles: ['dbOwner'] }) },
+      'the copies': raw({ insert: 'release_copies', documents: [{ object: 'code' }] }), 'the values kept aside': write('release_kept', { $set: { settled: true } }), 'its start row again': raw({ delete: 'release_started', deletes: [{ q: {}, limit: 0 }] }), 'a collection': raw({ drop: 'item' }), 'an index': raw({ dropIndexes: 'item', index: 'ux_item_code' }), 'a right for itself': raw({ grantRolesToUser: `${db}__r_1_6`, roles: ['dbOwner'] }) },
     reads: ['release_state', 'changelog', 'release_backfill', 'release_copies'].map((c) => raw({ find: c })),
     copy(build, attempt, dir, x) { this.env.DR_COPIES = dir; return script('mongo-copy.sh', [build, attempt, dir], { ...more(), ...x }); },
     loseCopies: async (dir) => clear(dir),
