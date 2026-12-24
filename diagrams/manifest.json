@@ -34,5 +34,7 @@
   "02-delivery/trunk-to-production.drawio": "c20090ca6526e1a1add4a4bf2b3fecd2cb3c1610082dbb48d92d50cd9e53fed5",
   "03-database-releases/expand-contract.drawio": "ff4d90d46187077ed6ce3e60d2edb56b9f05ca49235fa0e513792fcd330706e1",
   "03-database-releases/migration-job.drawio": "fd82f83fc356f1817d677690301753aeb29f597f0f347d379e8157c21928486b",
+  "03-database-releases/outbox-inbox.drawio": "e1e362a6d69fa3629a1c6bac11474e594ddef209178bea6c1775bb36363e2929",
+  "03-database-releases/reader-first.drawio": "0e5c7a1e064529f9dbb8681b30762d669c8678e9717148ff2a3b5a7744c6f670",
   "03-database-releases/rollback-levels.drawio": "b33eb8375f241e8addc99667295a351331d57b38d8747970d9ccfb44f3911741"
 }

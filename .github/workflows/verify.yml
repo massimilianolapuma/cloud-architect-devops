@@ -108,6 +108,10 @@ jobs:
       - name: 'Gate: database release rules (L1 to L7)'
         run: task db-releases:check
 
+      # K4 needs oasdiff, which the runner does not have: it is skipped here and runs with the containers.
+      - name: 'Gate: contracts and events (K1 to K3, K5)'
+        run: task service-contracts:check
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

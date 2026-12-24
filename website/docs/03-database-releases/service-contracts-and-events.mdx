@@ -1,0 +1,690 @@
+---
+doc_type: chapter
+title: 'Contracts and events between services'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-24
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import messageOneReleaseBack from '@site/src/data/flows/message-one-release-back.json';
+
+# Contracts and events between services
+
+## Understand
+
+**The problem.** A product is made of several programs, called *services*. One takes orders, another sends invoices. Each keeps its own data, so they have to talk: one asks another a question (a *call*), or tells the others that something happened (an *event*). When a new release changes what a service says, the others may no longer understand it.
+
+**Why it matters.**
+
+- *A message cannot be taken back.* A release that goes wrong can be replaced by the one before it. The messages it has already sent are still waiting to be read, and now the older release has to read them.
+- *A lost message makes no noise.* The order exists, the invoice does not, and no program reports an error. The customer finds out first.
+- *Each customer has a database of its own.* When one customer's database is [restored to an earlier moment](/03-database-releases/schema-change-and-rollback.mdx#restore-one-tenant-to-a-moment), others may still know facts that this database has forgotten.
+
+**The outcome.**
+
+- A release can go back by one step while messages are on their way, and they are still read.
+- A message sent twice has one effect.
+- A message that did not arrive is on a list that somebody receives.
+- After a restore the platform shows what no longer agrees, and **a person decides**. Nothing repairs it automatically.
+
+### One rule: read it before you send it
+
+A new form of a message is *understood* in one release and *sent* only from the next. So the release before always understands what the present one sends.
+
+![Three releases of a product: the first knows version 1 of a message only, the second still sends version 1 and reads both, the third sends version 2; below, the way back from each release to the one before, where the messages already sent are still read, and what happens if the rule is broken](pathname:///diagrams/03-database-releases/reader-first.svg)
+
+The price is patience: a new form takes one release more, and the code that reads the old form stays for six further releases.
+
+### One message, step by step
+
+The branches show a version sent too early, a duplicate, a message of another customer, and a restore.
+
+<FlowExplorer flow={messageOneReleaseBack} />
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| **Contract** | The written form of what a service offers or sends. Others rely on it |
+| **Call, event** | A call is a question to one service, which answers. An event tells that something happened; its sender does not wait |
+| **Broker** | The product that carries events and keeps them until they are read |
+| **Tenant** | A customer, or a unit of a customer, with its own data. `acme` and `globex` are two examples |
+| **Space** | The part of the broker that belongs to one tenant and one product, with its own credentials |
+| **N, N-1** | A release, and the one before it |
+| **Major version** | `v1`, `v2`: it changes only when the change would break a reader |
+| **Outbox** | A table in the sender's database where events wait to be sent |
+| **Relay** | The loop that sends what is in the outbox |
+| **Lease** | The right to work for some seconds, written in the database, so that one relay works at a time |
+| **Inbox** | A table in the receiver's database with the identifiers of the messages it has had |
+| **Set aside** | Kept in a table, with an alert, because this release cannot read or apply the message |
+| **The list** | Every event that a receiver has neither had nor set aside |
+| **Saga** | One business act in several services, with a way to undo the first steps if a later one is refused |
+
+## Decide
+
+**Already fixed, and not weighed here**: a database for each tenant ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); one release for the whole product, from one repository ([ADR 0011](/adr/0011-repository-strategy.md)); going back one release while the data stay ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Those records are still proposed.
+
+**How it was settled.** On 2026-12-23 the decider approved the designs of this phase in advance, on condition that they rest on best practice and make sense. SC-D7 is the coordinator's, of 2026-12-24: it withdrew an earlier promise to bring other services back in line automatically after a restore. The decider can overturn any line before the ADR is accepted.
+
+| Id | Decision |
+|---|---|
+| SC-D1 | A service owns its tables; others use its contract |
+| SC-D2 | Contracts are files: OpenAPI for calls, JSON Schema in a CloudEvents envelope for events |
+| SC-D3 | **Read it one release before you send it.** An old reader stays for six releases |
+| SC-D4 | An outbox of our own, with one relay per service and tenant, held by a lease |
+| SC-D5 | An event that feeds a copy carries the whole state that the copy keeps |
+| SC-D6 | In the broker, a space and credentials per tenant and product. The receiver checks again |
+| SC-D7 | One list per receiver, daily and before every opening of a tenant. A person decides |
+| SC-D8 | A saga only when a later step can be refused, run by the service that owns the act |
+| SC-D9 | Contract files compared in the pull request with the last six releases |
+
+**Where a statement comes from.** A link is a source. *Seen* means the runnable piece on 2026-12-24 (cases K1 to K5 and B1 to B7, [Verification status](#verification-status)), which ran on PostgreSQL and NATS with Node.js, and nowhere else. Before that, [a small program](#what-the-exploration-says) had explored the rules. "Inference" is this chapter's deduction, "proposed" a choice or a figure with no source, UNVERIFIED a statement that nobody has checked.
+
+**Order of adoption.** One language on PostgreSQL first: outbox, inbox and list, then the checks of contracts. Three languages on three engines would be nine copies of critical code, too many for a team of five. Another language or engine comes only when a service needs it, and only after it has passed cases B1 to B6. Those cases drive the sample, so [the suite has to be adapted first](#the-suite-on-your-own-service), which is work to plan. **On an engine where B1 to B3 have not passed there is no outbox.** If time is short, drop the saga first, then everything between products; never the inbox, the list or the tenant check.
+
+### Options
+
+**How an event leaves the database**
+
+- **An own table with a polling relay**: the event is a row, written with the change; a loop sends it. It [works with any SQL database](https://microservices.io/patterns/data/polling-publisher.html), and on MongoDB [with a transaction](https://www.mongodb.com/docs/manual/core/transactions/). Code to keep, nothing more to run.
+- **The Dapr outbox**: no relay to write, but the data go through [Dapr's own state API](https://docs.dapr.io/developing-applications/building-blocks/state-management/howto-outbox/), and its page does not speak of order. Its stores are [Stable on the three engines](https://docs.dapr.io/reference/components-reference/supported-state-stores/).
+- **Reading the engine's log**: it has the order. It needs [a connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html), another [for MongoDB](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html), and on PostgreSQL an unused slot [makes the disk grow](https://docs.cloud.google.com/sql/docs/postgres/replication/configure-logical-replication). SQL Server's own change event streaming is in preview and goes [only to Azure Event Hubs or Fabric](https://learn.microsoft.com/sql/relational-databases/track-changes/change-event-streaming/message-format?view=sql-server-ver17); it is [not supported on Linux](https://learn.microsoft.com/sql/relational-databases/track-changes/change-event-streaming/configure?view=sql-server-ver17).
+- **A messaging framework**: [Microsoft advises one](https://learn.microsoft.com/azure/architecture/guide/architecture-styles/microservices) over custom logic. Those it names are for .NET, and [MassTransit v9 is commercial](https://masstransit.massient.com/introduction/v9-announcement).
+
+**How a contract is checked**
+
+- **Files compared in the pull request**: [oasdiff](https://github.com/oasdiff/oasdiff) for calls, a script of ours for events. They see shapes, not use.
+- **Pact files, without a server**: they test [what consumers really use](https://docs.pact.io/), for calls and [messages in the three languages](https://docs.pact.io/roadmap/feature_support). It is [a layer to learn](https://microsoft.github.io/code-with-engineering-playbook/automated-testing/cdc-testing/).
+- **Pact with a broker**: it also answers [whether a version may be deployed](https://docs.pact.io/pact_broker/can_i_deploy). It is [a service with a database](https://github.com/pact-foundation/pact_broker) to run.
+- **A schema registry**: its [modes include our rule](https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html). On Azure its checks cover [Avro only](https://learn.microsoft.com/azure/event-hubs/schema-registry-concepts), not the JSON Schema chosen here. It is one more service, it knows no calls, and it refuses a message only after the change is committed (inference).
+
+**The other choices**, compared in words; the arguments are in [ADR 0015](/adr/0015-service-contracts-and-events.md).
+
+| Choice | Chosen | Left out |
+|---|---|---|
+| A change that concerns two services of a product | Each changes its own tables, and an event tells the other | One transaction across the tables of both, possible where they share a database: [shared tables are the problem](https://learn.microsoft.com/azure/architecture/microservices/design/data-considerations). One service for both, where they [continually exchange data](https://learn.microsoft.com/azure/architecture/microservices/design/data-considerations): see [Contracts and versions](#contracts-and-versions) |
+| A breaking change of an event | Reader first, one version sent | Both versions for a time, as [CloudEvents encourages](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/primer.md): a receiver that changes release between the two can lose or repeat the fact (inference) |
+| Version of an API | In the path | A query parameter, a header, a media type |
+| Format of an event | JSON Schema | AsyncAPI, Protobuf with `buf`, Avro |
+| Tenants in the broker | A space per tenant and product | A shared topic with the tenant in the message |
+| After a restore of one tenant | A list and a person | Automatic reconciliation: no source was found for one |
+| Saga | Orchestration in the owning service | Choreography, Dapr Workflow |
+
+### Weighted matrix
+
+The rules are those of [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): scores from 1 to 5, a total is the sum of weight x score, and a gap of 15 points or less is a tie. Weights and scores are proposed. The case scored: engines that we run, a team of five.
+
+| How an event leaves the database | Weight | Own table | Dapr outbox | Engine's log | Framework |
+|---|---|---|---|---|---|
+| Three engines, managed ones too | 25 | 3 | 4 | 3 | 3 |
+| Little to run and to keep | 25 | 3 | 3 | 2 | 4 |
+| Order and duplicates | 20 | 4 | 2 | 4 | 3 |
+| Fits ADR 0003 and the languages | 15 | 5 | 2 | 3 | 1 |
+| Licence and exit | 15 | 5 | 3 | 3 | 2 |
+| **Total** | **100** | **380** | **290** | **295** | **280** |
+
+- Own table: 25x3 + 25x3 + 20x4 + 15x5 + 15x5 = 75 + 75 + 80 + 75 + 75 = **380**
+- Dapr outbox: 25x4 + 25x3 + 20x2 + 15x2 + 15x3 = 100 + 75 + 40 + 30 + 45 = **290**
+- Engine's log: 25x3 + 25x2 + 20x4 + 15x3 + 15x3 = 75 + 50 + 80 + 45 + 45 = **295**
+- Framework: 25x3 + 25x4 + 20x3 + 15x1 + 15x2 = 75 + 100 + 60 + 15 + 30 = **280**. It was not researched for each engine, so its 3 there is neutral, not a finding.
+
+**This lead is robust**: 85 points. With any one score of the first option two points lower, it still leads by at least 35.
+
+| How a contract is checked | Weight | Files compared | Pact files | Pact, broker | Registry |
+|---|---|---|---|---|---|
+| Finds what would stop a return | 30 | 3 | 4 | 4 | 3 |
+| Effort | 30 | 4 | 2 | 1 | 2 |
+| Calls, events, languages | 20 | 4 | 4 | 4 | 2 |
+| Between repositories | 10 | 4 | 3 | 5 | 4 |
+| Licence and exit | 10 | 5 | 4 | 3 | 4 |
+| **Total** | **100** | **380** | **330** | **310** | **270** |
+
+- Files compared: 30x3 + 30x4 + 20x4 + 10x4 + 10x5 = 90 + 120 + 80 + 40 + 50 = **380**
+- Pact files: 30x4 + 30x2 + 20x4 + 10x3 + 10x4 = 120 + 60 + 80 + 30 + 40 = **330**
+- Pact with a broker: 30x4 + 30x1 + 20x4 + 10x5 + 10x3 = 120 + 30 + 80 + 50 + 30 = **310**
+- Registry: 30x3 + 30x2 + 20x2 + 10x4 + 10x4 = 90 + 60 + 40 + 40 + 40 = **270**
+
+**This lead depends on the weight of effort.** With ten points moved from effort to findings it is 20 (370 to 350). With twenty it is a tie, and both forms of Pact are ahead (370 to 360).
+
+### Recommendation
+
+**An outbox of our own with a polling relay, and contract files compared in the pull request, reader first**, because:
+
+1. *The outbox is [a published pattern](https://microservices.io/patterns/data/transactional-outbox.html)*, adds nothing to run, and works with any broker, which is chosen in a later topic. The lease and the version taken from the clock are ours. They held on PostgreSQL (seen) and are UNVERIFIED on SQL Server and MongoDB.
+2. *One published rule makes the return safe.* It is [Kubernetes' rule for its own versions](https://kubernetes.io/docs/reference/using-api/deprecation-policy/), made so that users can go back a release. A tool checks it before the merge.
+
+### When to deviate
+
+| Condition | Then |
+|---|---|
+| Two services whose data must agree at every moment, or that [continually exchange data](https://learn.microsoft.com/azure/architecture/microservices/design/data-considerations) | One service, one local transaction, no event between them |
+| Receivers that we cannot list, outside the group for example | Both versions for an announced time, with a key that the two share; or a webhook product |
+| Two teams need more than a check of shapes | Pact files for that pair. Pact suits [teams of one organisation](https://docs.pact.io/getting_started/what_is_pact_good_for) |
+| Protobuf already in use | [`buf breaking`](https://buf.build/docs/breaking/), which works offline |
+| Several teams publish to one log | A schema registry. On Azure that means events in Avro |
+| .NET only, or an engine where the suite fails | A messaging framework, its licence checked first |
+| Polling costs too much, measured. 50 tenants with 5 services are 250 small queries a second | A longer sleep; on PostgreSQL [`NOTIFY`](https://www.postgresql.org/docs/current/sql-notify.html) to wake the relay |
+| Many long sagas with timers | [Dapr Workflow](https://docs.dapr.io/developing-applications/building-blocks/workflow/workflow-overview/) |
+
+### Decision record
+
+See [ADR 0015](/adr/0015-service-contracts-and-events.md) (proposed). It also holds the texts that it asks to change in other records. None of those changes is made.
+
+## What must always hold
+
+| | Invariant | Enforced by | Seen when broken on purpose |
+|---|---|---|---|
+| I1 | A change and its event exist together, or not at all | The engine: one transaction. That the code writes the event: a test for each operation | B1: an order without its event |
+| I2 | What a release sends, the one before reads. What the last six sent, this one reads | The check in the pull request | K2, K3: refused. B5: set aside when sent a release early |
+| I3 | A duplicate or a late message changes nothing, and nothing goes missing from a copy | The engine: the key of the inbox. Our code: the version. The authors: whole state | B2: two effects. B3: an old value, a lost address |
+| I4 | A message of one tenant is neither applied nor stored in another's database | The broker's credential, then the receiver | B4: stored with the check off |
+| I5 | An event that a receiver has not had, or cannot read, is kept or on a list, and somebody is told | The receiver; the daily list | B5: lost when unknown types are skipped. B6: an empty list, although one receiver lacks the event |
+
+## Contracts and versions
+
+The service that offers a call or sends an event owns the contract, and [must not break its users](https://cloud.google.com/resources/rearchitecting-to-cloud-native). Each receiver writes down what it reads. No source says where the files live; this layout is proposed:
+
+```text
+components/orders/contract/openapi.yaml                          what orders offers
+components/orders/contract/sends/order-placed.v1.json            what orders sends
+components/billing/contract/accepts/orders.order-placed.v1.json  only the fields and values that billing reads
+components/billing/contract/ignores.yaml                         types that billing receives and does not want
+components/billing/contract/calls.yaml                           operations of others that billing calls
+```
+
+- **Between products** the same files come from a repository of their own, because [more than one product uses them](/02-delivery/repo-strategy.mdx). They are schemas, not classes: a shared library of events [couples the services](https://learn.microsoft.com/dotnet/architecture/microservices/multi-container-microservice-net-applications/integration-event-based-microservice-communications).
+- **Tables are not shared.** Two services on [the same tables](https://learn.microsoft.com/azure/architecture/microservices/design/data-considerations) is the problem, not two on the same server. ADR 0014 gives one login per release and product, so *the engine does not separate the services of a product*. The check is that each service's tests run on a database that holds only its own schema. The runnable piece does not do this.
+- **Why events, although one transaction could change both.** Inside a product the services of a tenant may stand in one database, as `orders` and `billing` do in the runnable piece. A transaction across both schemas would then work, with no outbox. It is left out because one service would have to know and write the tables of the other: these become a contract that no file states and no check compares, and the tests above fail (inference). Data that must agree at every moment belong in one service, with one local transaction.
+
+**Why JSON Schema for events.** A person can read a message without a schema, and [unknown fields are allowed by default](https://json-schema.org/understanding-json-schema/reference/object). The price is a small checker of our own: of the two comparison tools found, one calls itself [alpha](https://docs.rs/crate/jsoncompat/0.4.2) and the other [shows no release](https://github.com/asyncapi/diff).
+
+- *AsyncAPI* adds a document around the same schemas.
+- *Protobuf* has the best tool. Its binary form [keeps unknown fields](https://protobuf.dev/programming-guides/proto3/), its [JSON form does not](https://protobuf.dev/programming-guides/json/), and a person cannot read the binary form of a message that was set aside (inference).
+- *Avro* needs [the schema that wrote the message](https://docs.cloud.google.com/pubsub/docs/schemas-valid) to read it.
+
+### Compatible or breaking
+
+| Change | Verdict |
+|---|---|
+| New optional field in an event or a response | [Compatible](https://learn.microsoft.com/azure/architecture/microservices/design/api-design) |
+| The same, where a receiver **stores the message and sends it on** | Only if that service [keeps the fields it does not know](https://learn.microsoft.com/azure/service-fabric/service-fabric-work-with-reliable-collections): it sends on from the text it received, never from its typed object (seen, K5) |
+| New optional field in a request | Compatible. Reader first if harm comes from the older release ignoring it (inference) |
+| New value of a known field; new event that somebody must act on; new operation | **Reader first** |
+| Field removed, renamed or of another type; new required field; another default or meaning | **Breaking**, [for Google](https://google.aip.dev/180) too: new major version, reader first |
+| Required made optional, or the reverse; a value removed | **Breaking**, [as in Azure's guidelines](https://raw.githubusercontent.com/microsoft/api-guidelines/vNext/azure/Guidelines.md) |
+
+- *On a new value the sources disagree.* It is compatible for [Microsoft Graph](https://learn.microsoft.com/graph/versioning-and-support), allowed with caution [for Google](https://google.aip.dev/180), and [not compatible for Kubernetes](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api_changes.md). The strictest is taken.
+- *A change of meaning is seen by no tool.* `total` in cents becomes `total` in euros, and the shape is the same. It is a question in the pull request template.
+
+### Where the version goes
+
+- **Calls: in the path**, `/v1/orders`, as [Google](https://google.aip.dev/185) and [Kubernetes](https://kubernetes.io/docs/reference/using-api/) do. Azure's own services use [a query parameter](https://raw.githubusercontent.com/microsoft/api-guidelines/vNext/azure/Guidelines.md), and the path becomes [unwieldy as versions add up](https://learn.microsoft.com/azure/architecture/best-practices/api-design). It is chosen because routers and reviewers see it.
+- **Events: at the end of `type`** (proposed), `orders.order-placed.v1`. The type [changes only for a breaking change](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/primer.md).
+
+### The envelope
+
+Every event travels in a [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md) envelope, the form that [Dapr uses too](https://docs.dapr.io/developing-applications/building-blocks/pubsub/pubsub-cloudevents/):
+
+```json
+{
+  "specversion": "1.0",
+  "id": "6f1c2a0e-5c0b-4c56-9a53-0c1d6f0b7e11",
+  "source": "/shop/orders",
+  "type": "orders.order-address-changed.v2",
+  "subject": "0b0c7c0e-52a4-4b0e-8f0d-2f8f2f6f9a10",
+  "time": "2026-12-24T09:30:00.000Z",
+  "datacontenttype": "application/json",
+  "dataschema": "https://contracts.example.com/shop/orders/order-address-changed.v2.json",
+  "tenantid": "acme",
+  "entityversion": "1798104600000",
+  "data": {
+    "order": "0b0c7c0e-52a4-4b0e-8f0d-2f8f2f6f9a10",
+    "address": "Via Po 2",
+    "status": "placed",
+    "total": { "amount": 1200, "currency": "EUR" }
+  }
+}
+```
+
+- `source` and `id` together name one event. `subject` is the entity.
+- `tenantid` and `entityversion` are ours. The version is text because an integer of CloudEvents [has 32 bits](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md).
+- `data` has at most 60,000 bytes (proposed), so that the whole stays under the [64 KiB that every intermediary must forward](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md). Nothing sensitive stands outside `data`.
+
+## One release back
+
+**The rule.** *What a release sends, the release before it can read. What the last six releases sent, this release can read.* Registries call this [full compatibility](https://docs.cloud.google.com/managed-service-for-apache-kafka/docs/schema-registry/schema-lifecycle).
+
+| Release | Sends | Reads |
+|---|---|---|
+| R0 | v1 | v1 |
+| **R1** | v1 | v1 and v2 |
+| **R2** to R7 | v2 | v1 and v2 |
+| **R8**, the first that may drop the v1 reader | v2 | v2 |
+
+- *Why six* (proposed): after a withdrawal the releases in service can be [six](/adr/0009-tenant-release-rings-and-version-policy.md).
+- *If the stored form changes too*, v2 is sent in R2 of [the four releases](/03-database-releases/schema-change-and-rollback.mdx#the-four-releases) of ADR 0014, or later.
+
+**When a tenant goes back to N-1, the messages that N wrote stay where they are, and N-1 reads them.** This holds for a message waiting in the broker, for one in a log that is [read again](https://kafka.apache.org/43/design/design/), and for one still in the outbox, because a relay never opens `data`. Both v2 in the stream and v2 in the outbox were read after a return (seen, B5). No source was found that describes this case.
+
+- *They are not taken back.* A wrong event is followed by a new one.
+- *If the rule was broken*, the receiver sets the message aside, alerts, and tries again: late, not lost, as long as a release that can read it follows (seen, B5). The new try comes at every start of the service, so also when a Pod restarts, and for every message not settled, those that failed five times included. Many of them make each start slower (inference).
+
+**Between products**, which are released apart from each other, v2 is not sent until **every tenant's** receiving product, the slowest included, is one release past the first that reads it. A script is to read this from [the release files](/02-delivery/packaging-gitops.mdx#the-release-file) before the sending release is cut. **That script is not written**; until it is, a person has to read the files. For calls, the old version stays until no caller has been seen for 45 days (proposed).
+
+## The outbox and the receiver
+
+![A sender writes its change and the event in one transaction; the relay, holding a lease, sends the event to the tenant's space in the broker; the receiver asks its five questions and writes the inbox and the effect in one transaction, or sets the message aside with an alert](pathname:///diagrams/03-database-releases/outbox-inbox.svg)
+
+Without an outbox, a crash between saving and sending [loses the event](https://learn.microsoft.com/azure/architecture/databases/guide/transactional-out-box-cosmos). With one, the crash can only send it twice, which brokers [can do anyway](https://learn.microsoft.com/azure/architecture/patterns/idempotent-consumer).
+
+```sql
+create table orders.outbox (
+  seq     bigint generated always as identity primary key,
+  id      uuid not null unique,   type    text not null,
+  subject text not null,          version bigint not null,
+  data    text check (octet_length(data) <= 60000),  -- emptied after 14 days
+  sent_at timestamptz,            refused text,      -- the broker's reason
+  tries   integer not null default 0, next_try timestamptz); -- a refused row waits
+create index on orders.outbox (tries, seq) where sent_at is null and refused is null;
+
+create table billing.inbox (
+  source text, id uuid, receiver text, type text not null,
+  first_seen timestamptz not null, last_seen timestamptz not null,
+  result text,                    -- for a call: the id of what was made
+  primary key (source, id, receiver));
+
+create table billing.set_aside (
+  source text, id uuid, receiver text, type text not null,
+  message text, reason text not null, since timestamptz not null,
+  settled text,                   -- who and why; then message is emptied
+  primary key (source, id, receiver));
+```
+
+The build of the piece added three things to this:
+
+- `foreign_mark`: the ids of messages with another tenant's mark. In `set_aside` such an id would count as "had", and the right message with the same id would be skipped.
+- `accepted`: which receiver accepts which type, and since when. The list needs it.
+- Views without content, so that the platform's logins see identifiers only.
+
+### The relay
+
+A loop inside the service. All its figures are proposed.
+
+1. Take the lease: one row with an owner and an end, changed only if it is mine or has ended. No row changed: another relay works.
+2. Read up to 100 rows that are not sent and not waiting: those refused less often first, then in the order of `seq`.
+3. Send them, **with no transaction open**. Stop 10 seconds before the lease of 30 seconds ends.
+4. Set `sent_at`, only if the lease is still mine. Sleep a second if there was nothing to send.
+5. A row that the broker refuses waits longer after each try, from a second to a minute, and comes after the rows refused less often. So refused rows, however many, do not keep good ones from leaving (seen with 150, B2). After five tries, each with another row sent since the one before, it is marked `refused`, with an alert, and stays until a person sends it again or settles it. If nothing passes, it only waits.
+
+**Alert** when the oldest unsent row is older than 10 minutes. The outbox has no time of creation, so the piece reads that age from `version`, which is a time. With another kind of version it needs a column.
+
+- *Why a lease and not a lock.* A lock would keep a transaction open during up to 100 network calls. A relay that was frozen past its lease marked nothing when it woke up, and there was one effect (seen, B2).
+- *It selects "not sent", never "after the last number"*, because [a lower number can commit later](https://www.postgresql.org/message-id/20191218232003.GZ3195%40tamriel.snowman.net). With "after the last number" that event was never sent (seen, B3).
+
+### The receiver
+
+It asks five questions in one transaction. Only then does it acknowledge the message to the broker.
+
+1. **Is it my tenant?** If not: refuse, alert, keep `id` and `source` only.
+2. **Have I had it?** The keys of `inbox` and `set_aside` answer; [a unique key](https://learn.microsoft.com/azure/architecture/patterns/idempotent-consumer) settles two copies at once. If so: renew `last_seen` and stop.
+3. **Is it for me?** A type in `ignores.yaml` is acknowledged. *There is no filter in the broker*: on Pub/Sub [it cannot be changed, and what does not match is acknowledged](https://docs.cloud.google.com/pubsub/docs/subscription-message-filter) without a word.
+4. **Can I read it?** If not: into `set_aside`, with an alert.
+5. **Is it newer?** Asked only by a receiver that keeps a copy.
+
+- *A step that fails five times* is set aside too (proposed; seen, B5). A lost connection does not count: it is not the message's fault.
+- *A call that changes something* carries a request id. [A second call with the same id](https://google.aip.dev/155) gets the present state of what the first one made (seen, B2).
+- *An effect outside*, a payment for example, gets the message's id as its key. If the other side takes no key, it can happen twice.
+
+### Order, whole state and the version
+
+**Order is promised for one entity only.** The service changes the entity's row first and inserts the event second (inference). A redelivery [can still change the order](https://www.rabbitmq.com/docs/queues), so a copy accepts [only a higher version](https://learn.microsoft.com/azure/architecture/patterns/idempotent-consumer). A refused event can also leave after a later one of the same entity; the copy still ended right (seen, B2). A receiver that adds up must not depend on the order.
+
+**An event that feeds a copy carries the whole state that the copy keeps**, never only what changed. Otherwise the check of the version throws a change away in silence:
+
+- An address changes, then a status. The status arrives first. The address is now "old", is refused, and is lost.
+- One transaction sends two events with the same version. The second is lost.
+
+Both were seen when events carried only what changed (B3). It is a rule for authors. The check helps: files in `accepts/` that name the same copy in `x-feeds` must require the same fields.
+
+**The version comes from the database's clock**: `greatest(version + 1, now in milliseconds)`. A plain counter goes back with a restore and repeats numbers that receivers already hold. Then the next change of that entity never reaches the copy, and nothing says so (seen, B6). *Limit*: the server's clock must not be behind.
+
+### What is known per engine
+
+| | PostgreSQL | SQL Server | MongoDB |
+|---|---|---|---|
+| Change and event | One transaction (seen) | One transaction | One transaction, [on a replica set and by default under a minute](https://www.mongodb.com/docs/manual/core/transactions-production-consideration/); [30 seconds on Azure DocumentDB](https://learn.microsoft.com/azure/documentdb/tutorial-nodejs-mongoose); on Cosmos DB (RU) [not across collections](https://learn.microsoft.com/azure/cosmos-db/mongodb/feature-support-50) |
+| Lease | One `UPDATE` (seen) | The same (inference) | One update: [one document is atomic](https://www.mongodb.com/docs/manual/core/transactions/) |
+| May be used | Yes, in Node.js | **Not before B1 to B3 pass there** | **Not before B1 to B3 pass there** |
+
+### How long things are kept
+
+All proposed. The clean-up runs daily and after each opening of a tenant.
+
+| What | How long | Why |
+|---|---|---|
+| Content of a sent event | 14 days | 7 in the broker, 7 for a person to act on the list |
+| Identifiers in `outbox` | 45 days after `sent_at` | 35, [the longest restore window found](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/configure-pitr), 7 in the broker, 3 spare |
+| Identifiers in `inbox`, settled rows | 100 days after `last_seen` | A restored outbox can hold rows 45 days old at a moment 35 days ago; 14 for a late answer to the list, 6 spare |
+| Unsent, refused, set aside | Until sent, or settled by their owner | The person on call, after 30 days the product's owner |
+
+## The list
+
+This is the net under everything above. *For each receiver: every sent event of a type that it accepts, sent since it began to accept it, that is neither in its inbox nor set aside.* A platform Job makes it, with a login that sees identifiers and no content:
+
+- **every day**, for events sent more than an hour ago, with an alert. It finds a message that the broker dropped, or moved to its own dead-letter place, as Service Bus does [after 10 deliveries by default](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues);
+- **before every opening of a tenant**: a resume after any suspension, a change of tier, a restore.
+
+The usual answer is to **send again**: the event is marked unsent, and receivers that had it recognise the id.
+
+**It asks receiver by receiver.** The shorter question, "events that are in *no* inbox", gives an empty list as soon as one of two receivers has the event (seen, B6).
+
+**Its limits:**
+
+- A type that a receiver did not accept yet when it was sent is on no list. The check in the pull request has to stop that.
+- After 14 days the content is gone, and the fact is entered by hand. After 45 the line is gone too.
+- With 10 days to repair at 1,000 events a day, the list can have 10,000 lines. How long a person needs for that is UNVERIFIED.
+
+### After a restore
+
+**A restore loses everything written after the moment, by definition.** Other services still know some of it. Services with separate backups [cannot be both available and consistent](https://design.inf.usi.ch/sites/default/files/biblio/bac-theorem.pdf), and no source was found for an automatic repair.
+
+This comes on top of [the act in ADR 0014](/03-database-releases/schema-change-and-rollback.mdx#restore-one-tenant-to-a-moment), before the tenant is opened:
+
+1. The product's databases go back to the same moment, as near as possible.
+2. **The list is made twice.** *On the databases as they are now*: what a restored receiver no longer has. *With the outbox of the damaged database as second source*: facts that this tenant lost, and which receivers had them.
+3. **A person decides, by case or by type, and signs.** The tenant's owner is told what was lost.
+4. One approved Job carries it out, with the level "Tenant data change" of [ADR 0008](/adr/0008-operator-access-to-tenant-data.md). It marks events unsent, refuses ids by writing them into the inbox of each receiver named, and renews every id. Nothing else.
+5. The tenant is opened. Its relay sends what is unsent.
+
+| The line says | The person can |
+|---|---|
+| A receiver no longer has the event | Send it again, within 14 days; enter it by hand; accept the loss |
+| The tenant lost a fact that others had | Enter the fact again; ask the other side to cancel; leave it |
+| The tenant lost a fact whose message is still in the broker | Any of these, or **refuse the message** before it arrives, [once for every receiver that accepts it](#copy) |
+
+**Decide on every line of the second source, not only on the first list.** A lost event that nobody refuses still arrives if it is in the broker. In the proof two lost changes of an address did: the copy showed the lost address until the order changed again (seen, B6).
+
+**What is on no list**: a payment, a mail or any other effect outside; the person asks those systems. Calls that receivers recorded after the moment are printed beside the list. If the damaged database cannot be read, the relay's log, kept 45 days (proposed; the piece keeps none), takes its place.
+
+### Suspension, change of tier, purge
+
+- **Suspension.** The relay stops first, and the receivers empty the space for at most 10 minutes (proposed; skipped in an emergency). Then the workload stops. *Before the resume* the list is made. An empty one needs no person, but the Job still renews the ids.
+- *Why the list also after a suspension.* Pub/Sub drops unread messages [after 7 days by default, and an idle subscription after 31](https://docs.cloud.google.com/pubsub/docs/subscription-properties). The platform sets subscriptions never to expire.
+- **Change of tier.** The tenant gets a new space. The old one is deleted only when the list is empty and nothing older is unsent.
+- **Purge.** It also deletes the tenant's spaces and credentials, and what other products hold of it.
+
+## Tenants in the broker
+
+A shared queue or topic [is not a boundary between tenants](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html). So each tenant has a space of its own for each product. The broker's credential keeps tenants apart, and the receiver checks the mark in the message as well. In the proof `acme`'s credentials could neither send to nor read from `globex`'s space, and the credential that sends could not read (seen on NATS, B4). Give each tenant a limit in the broker: without one, `acme` filled the server and `globex` could not send (seen, B4).
+
+**One topic per product, not per type of event**, keeps the numbers small:
+
+| | Tenants x products x receivers | Limit |
+|---|---|---|
+| Pub/Sub, one project | 300 x 3 x 5 = 900 topics and 4,500 subscriptions | [10,000 of each](https://docs.cloud.google.com/pubsub/quotas), so near 660 tenants |
+| Service Bus, one stamp | 50 x 3 = 150 topics | [1,000 per messaging unit in Premium](https://learn.microsoft.com/azure/service-bus-messaging/service-bus-quotas) |
+
+One project or namespace per stamp (proposed). The limits on identities per project or namespace, and on accounts in NATS, are UNVERIFIED.
+
+**The strength differs by product.** On Service Bus separate entities are rated [medium, a namespace per tenant high](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/service-bus). RabbitMQ calls its virtual hosts [soft isolation](https://www.rabbitmq.com/docs/vhosts), for tenants that are not malicious. A NATS account is [an isolated tenant with subjects of its own](https://docs.nats.io/running-a-nats-service/configuration/securing_nats/accounts), and the proof used one for each tenant. Kafka separates by [topic names, access lists by prefix and quotas](https://kafka.apache.org/43/operations/multi-tenancy/). A premium or regulated tenant gets a namespace, project or broker of its own (proposed).
+
+**The platform makes the spaces**, not the product and not Dapr, whose Google component [creates topics by default](https://docs.dapr.io/reference/components-reference/supported-pubsub/setup-gcp-pubsub/). Calls carry the tenant in [the token of ADR 0007](/01-multi-tenant/identity-routing.mdx#the-token-contract).
+
+### What a messaging product must offer
+
+The product is chosen in a later topic. It must offer:
+
+- delivery at least once, with acknowledgement;
+- a space per tenant and product with a credential that it enforces, in the numbers above, which can be deleted alone;
+- separate rights to publish and to read;
+- unread messages kept 7 days, and subscriptions that never expire;
+- messages of 64 KiB, with attributes that can be read without the content;
+- an open client in the three languages, or a Stable Dapr component (that for NATS JetStream [is Beta](https://docs.dapr.io/reference/components-reference/supported-pubsub/));
+- a form that runs locally.
+
+*Not required*: order, replay, filters, a dead-letter place. If there is one, it is watched and emptied. NATS is used for the proof only; that is not a choice.
+
+## Saga
+
+**Only when one act changes data of several services and a later step can be refused.** Otherwise the data [belong in one service](https://learn.microsoft.com/azure/architecture/microservices/design/data-considerations), or every step succeeds when it is tried again and events are enough.
+
+**Orchestration, in the service that owns the act**, as [AWS advises](https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-integrating-microservices/choosing-approach.html) where a rollback is needed. Choreography [suits few services](https://learn.microsoft.com/azure/architecture/patterns/saga), but it is hard to see who reacts to what. Here one table shows where every case stands.
+
+- *Form*: a row `saga(id, kind, version, step, state, due)`, moved only through outbox and inbox. A step is known in N and used from N+1.
+- *Order of the steps*: first what can be undone, then the step that decides, then what [succeeds when tried again](https://learn.microsoft.com/azure/architecture/patterns/saga). What [cannot be undone](https://learn.microsoft.com/azure/architecture/patterns/compensating-transaction) follows every check.
+- *A compensation is a new fact*. It [does not bring back the state before](https://www.cs.cornell.edu/andru/cs711/2002fa/reading/sagas.pdf). One that fails goes to a person.
+- *After a suspension* due times have passed. The saga asks the other service first, and cancels nothing on its own (seen, B7).
+- *After a restore* open sagas join the list. *Before a purge* they are ended, or listed and signed. Neither was run, and no source covers them.
+
+## Checks before the merge
+
+**In the pull request**, against the release tags of the repository:
+
+| Check | What it refuses | By |
+|---|---|---|
+| **E1, events** | A message of this release that `previous` cannot read. A message of the last six releases, withdrawn ones included, that this one cannot read. A type that a receiver neither accepts nor ignores. A change inside a major version | Our script |
+| **E2, calls** | A breaking change of `openapi.yaml` since `previous`. A call that `previous` does not offer | [oasdiff](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md) with `--fail-on WARN`, which also fails on what it cannot confirm; our script |
+| **E3, real messages** | An example written by the sender's code that the receiver's contract does not accept | Tests |
+
+- `previous` comes from [the manifest of ADR 0014](/03-database-releases/schema-change-and-rollback.mdx#copy). **A missing tag is a failure, not a skip.** So the pipeline has to fetch the tags.
+- Our script knows a small part of JSON Schema: `type`, `properties`, `required`, `enum`, `items`. It refuses any other keyword, because it could not compare it. It also refuses `additionalProperties: false`, which would close a reader to new fields.
+- oasdiff [does not check callbacks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES.md), so a file with any is refused.
+- Readers have to ignore unknown fields. [.NET](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/missing-members) and [Pydantic](https://pydantic.dev/docs/validation/latest/concepts/models/) do by default. For libraries of Node.js it is UNVERIFIED.
+
+**Before a release is cut**, the test of ADR 0014 with the neighbour release also exchanges messages. It is not built.
+
+## What not to do
+
+- Read another service's tables, for reports too. [There should be no back door](https://cloud.google.com/resources/rearchitecting-to-cloud-native).
+- Publish after the commit without an outbox.
+- [Distributed transactions](https://learn.microsoft.com/dotnet/architecture/microservices/architect-microservice-container-applications/distributed-data-management) between services, or long chains of calls.
+- [Event sourcing by default](https://learn.microsoft.com/azure/architecture/patterns/event-sourcing), or a registry before it is needed.
+- [Database entities as events](https://learn.microsoft.com/azure/architecture/guide/architecture-styles/microservices), or shared classes of events.
+- Trust in the broker's "exactly once". On Pub/Sub a subscription [can still receive copies](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) made by the publisher.
+
+## What is not solved
+
+| Case | What happens, and who acts |
+|---|---|
+| Others hold facts that a restored tenant lost | They keep them until a person decides |
+| The damaged database and the relay's log are both lost | There is no list of those facts. The tenant's owner is told |
+| Effects outside, and calls that nobody recorded, after a restore | On no list. The person asks those systems |
+| Nobody answers the daily list | After 14 days the content is gone, after 45 the line too |
+| More than six releases passed with an old message unread | It stays set aside. The person on call |
+| The same shape with another meaning; a field that no reader requires is left out of an event | No tool sees it. The reviewer |
+| An effect outside that takes no key | It can happen twice |
+| The broker always refuses many rows of one outbox | The other rows still leave. The refused ones wait, then are marked, with an alert. The person on call |
+| A relay with another tenant's credential *and* identity | Everybody accepts it. Provisioning has to prevent it ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md)) |
+
+**Open for the owner:**
+
+- *Do products exchange events today, and with whom outside?* Recommended: first only inside a product.
+- *Personal data*, for the data protection officer. Sent events keep their content 14 days, identifiers 45 and 100. **Unsent, refused and set-aside messages keep theirs without an upper limit.** Recommended: send sensitive data as identifiers.
+- *Who decides on the lists, and who signs open sagas before a purge?* Recommended: the person on call for daily lists and resumes, the product's owner after a restore, the second `offboarder` of ADR 0006 before a purge.
+
+## Copy
+
+Runnable piece: `reference/service-contracts/`. Two small services of one product, `orders` and `billing`, exchange events through PostgreSQL and NATS, while releases go back, processes are killed and a database is put back.
+
+```bash
+task service-contracts:check          # offline: K1 to K3, K5, names, envelope, connection; seconds
+task ref:service-contracts            # K4 with oasdiff, the connection, B1 to B7; about 2 minutes
+task ref:service-contracts -- B3 B6   # some cases only
+```
+
+The first needs Node, Git and `pnpm install` in this repository. Without an `oasdiff` command it prints that K4 was skipped, **which is not a pass**. The second needs the Podman machine `cad` with 3 GB of free disk in it, Node, npm and OpenSSL.
+
+| Take | Path in the piece |
+|---|---|
+| The contract files | `components/*/contract/` |
+| The manifest of builds, with `previous` | `releases.json` |
+| The check of the pull request | `contracts/` |
+| The tables | `service/schema.sql` |
+| The relay and the receiver | `service/outbox.mjs`, `service/inbox.mjs` |
+| The two services; the saga is in `orders.mjs` | `service/orders.mjs`, `service/billing.mjs` |
+| The rule of the connection | `service/tls.mjs` |
+| The list and the approved Job, as commands; the database, the space and the clean-up (`clean` in `job.mjs`), as functions without a command | `platform/` |
+| The broker's credentials and their rights, for NATS | `suite/nats-conf.mjs` |
+| Cases B1 to B7. They drive the sample; [see below](#the-suite-on-your-own-service) | `suite/` |
+
+**The check in the pull request** runs on your own repository, with your own manifest. It does not run on the sample as it stands: the manifest there ends at 1.8.0, and this repository has no release tags for it.
+
+```bash
+node contracts/check.mjs --repo <your repository> --manifest <your manifest> --build <the build of this pull request>
+```
+
+It needs, before the first run:
+
+- an entry for that build in the manifest, in the form of `releases.json`, with `previous`;
+- a tag `v<build>` for every build of the release in `previous` and of the last six releases, fetched in the pipeline;
+- the contract files under `components/*/contract/`, in the working tree and at those tags;
+- oasdiff. `--without-calls` goes without it, and then the calls are not compared.
+
+Exit 0: nothing found. 1: refused, and the text says whether it is the contract (`neither accepts nor ignores it`, for example) or the set-up (`is not in the manifest`, `the tag ... is missing`, `oasdiff not found`). 2: wrong use. The offline task runs this command, without oasdiff, on a temporary repository that it makes with such tags.
+
+**What a receiver accepts**, shortened from `accepts/orders.order-address-changed.v2.json`. `x-feeds` names the copy that the event feeds:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["order", "address", "status", "total"],
+  "properties": {
+    "order": { "type": "string" },
+    "address": { "type": "string" },
+    "status": { "type": "string", "enum": ["placed", "packed", "shipped", "cancelled"] },
+    "total": {
+      "type": "object",
+      "required": ["amount", "currency"],
+      "properties": { "amount": { "type": "integer" }, "currency": { "type": "string" } }
+    }
+  },
+  "x-feeds": "billing.order_copy"
+}
+```
+
+**The list and the decision after a restore.** The Job refuses to run while the tenant's login is on or connected, without a signature, and for an event whose content is gone (seen, B6). An empty decision still renews the ids.
+
+Install the packages first, with `npm ci` in a copy of the piece. The environment gives the server, `SC_DB_HOST`, `SC_DB_PORT` and `SC_DB_CA`, and the passwords, `SC_LIST_PASSWORD` and `SC_JOB_PASSWORD`.
+
+```bash
+node platform/list.mjs acme --older-than 0 --damaged acme__shop__damaged --moment 2026-12-24T10:00:00Z
+node platform/job.mjs acme decision.json
+```
+
+```json
+{
+  "signedBy": "the owner of shop",
+  "again": [{ "source": "/shop/orders", "id": "6f1c2a0e-5c0b-4c56-9a53-0c1d6f0b7e11" }],
+  "refuse": [
+    { "receiver": "billing.ledger", "source": "/shop/orders",
+      "id": "a3d0f6c2-1b7e-4d0a-8c55-7e2b9f4c1d20", "type": "orders.order-placed.v2" },
+    { "receiver": "billing.copy", "source": "/shop/orders",
+      "id": "a3d0f6c2-1b7e-4d0a-8c55-7e2b9f4c1d20", "type": "orders.order-placed.v2" }
+  ]
+}
+```
+
+**A refusal holds for one receiver only.** Write one entry for every receiver that accepts the type; the table `accepted` of each service names them. Here, with the entry for the copy alone, the ledger would still book the lost order. The Job does not notice a receiver that was left out.
+
+**Change before use:**
+
+- One program holds every release here, and `SC_BUILD` picks one. A real image holds the files of its own release only.
+- `SC_BREAK` and `SC_PAUSE` exist for the proof: they switch a rule off, or stop the process at a point. The suite needs them, so keep them in a build for tests and **leave them out of the image that is released**.
+- Both services use one login of the tenant. ADR 0014 gives one for each release.
+- The calls are not authenticated. That is the token of ADR 0007.
+- **Encryption.** Connections to the database and the broker check the certificate and the host name, for every host except exactly `127.0.0.1`, `::1` and `localhost`. There is no switch to turn it off. `SC_DB_CA` and `SC_NATS_CA` name the file of the certificate authority.
+
+### The suite on your own service
+
+`SC_COMMAND` replaces the command that starts a service. That is enough only for **the same two services written again in another language**, on PostgreSQL. The suite is tied to the sample:
+
+- *Calls*: `/v1/orders`, to place, change and read an order.
+- *Names*: the product `shop`, the services `orders` and `billing`, their event types and receivers.
+- *Tables that it reads*: outbox, inbox and set-aside of both, and `orders.orders`, `billing.ledger`, `billing.order_copy`.
+- *What the process does*: it takes the `SC_` variables that `suite/harness.mjs` sets, prints a line of JSON when it is ready, paused or raises an alert, and has the points of `SC_PAUSE` (B1, B2, B7) and the broken rules of `SC_BREAK` (B1 to B6).
+
+| You have | You write |
+|---|---|
+| Another language, on PostgreSQL | The sample's two services in that language, with the points and the broken rules |
+| A service of your own | Your calls, names and tables in `suite/harness.mjs` and `suite/cases.mjs`, and the points and broken rules in a build of your service for tests |
+| Another engine | Also the tables, the queries of the suite and those of `platform/` |
+
+None of the three was done, and the effort is not estimated. Do not drop the runs with a broken rule: they show that a case can fail.
+
+### Adoption checklist
+
+**Before the first event**
+
+- [ ] Choose one language, on PostgreSQL.
+- [ ] Give each service a schema of its own, and run its tests on a database that holds only that schema.
+- [ ] Create outbox, lease, inbox, set-aside and the views in every tenant's database.
+- [ ] Have the platform make the space and two credentials, one to send and one to read, for each tenant and product. Set the subscriptions never to expire.
+- [ ] Adapt [the suite](#the-suite-on-your-own-service) to your own service, and pass B1 to B6. On another engine, B1 to B3 come before any use.
+- [ ] Give the clean-up a command, schedule it and the daily list, and name who gets the alerts.
+
+**In the product's pipeline**
+
+- [ ] Install oasdiff at a pinned release with its checksum, and fetch the release tags.
+- [ ] Run the check on every pull request.
+- [ ] Ask in the pull request template: does a field change its meaning? Does this event carry the whole state?
+
+**For each breaking change**
+
+- [ ] R1: accept v2 and still send v1.
+- [ ] R2: send v2.
+- [ ] R8 at the earliest: drop the v1 reader.
+
+**In operation**
+
+- [ ] Make the list before every opening of a tenant, and run the Job, also when the list is empty.
+- [ ] Name who decides after a restore, and rehearse it with a synthetic tenant.
+- [ ] Settle what was set aside. It keeps its content until somebody does.
+
+## Verification status
+
+Statements about products were read from their documentation on 2026-12-24. The totals of the two matrices and their changes of weight were computed again for this chapter on the same day.
+
+- **Exercised live locally** (one Apple silicon Mac; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). The services are processes on the Mac, the engine and the broker containers with TLS. Unless a line says otherwise, the results are in `reference/service-contracts/RESULTS.md`:
+  - `task service-contracts:check`, 2026-12-24: **exit 0, 24 tests passed, 8 skipped**, in 1.8 s. The 8 are K4 with oasdiff, which is not installed on this Mac.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 120.6 s, from a clean state: K4 8 of 8, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **38 of 38 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
+
+    | Id | What passed |
+    |---|---|
+    | K1 | Refused: a field removed, renamed or retyped inside v1, also when no receiver reads it. A new optional field passes |
+    | K2 | Refused: v2, or a new value, that the release before does not accept. One release later it passes |
+    | K3 | Refused: the v1 reader dropped in 1.3; a missing tag; a manifest that does not reach back far enough; a closed reader; an unknown keyword; a type neither accepted nor ignored; two files for one copy with different fields. Dropping the reader in 1.8 passes |
+    | K4 | oasdiff refused a removed operation, a removed or retyped field of a response, a new required field of a request, and a new value in a response. Our script refused a call that the release before lacks, and callbacks |
+    | K5 | The release before and the six after read what each release sends. A stored message sent on from its text keeps an unknown field |
+    | Connection | No password reached a server with an unknown authority, another authority, another name, or no TLS where TLS was due |
+    | B1 | Killed before the commit: neither order nor event |
+    | B2 | Killed between sending and mark: two messages, one effect. A frozen relay; 150 refused rows in front of good ones; a refused event that leaves after a later one; a refused row marked, then sent again; an old unsent row; a repeated call |
+    | B3 | A lower number that commits last is sent. Events in reverse, of one type and of two, and two of one transaction: the copy is right |
+    | B4 | `acme`'s credentials refused on `globex`'s space. A message with another tenant's mark: only id and source kept. `acme` fills its space: `globex` still sends |
+    | B5 | Back from 1.2 to 1.1 with v2 in the stream and in the outbox: both read. No envelope, a wrong shape, a step that fails five times: set aside |
+    | B6 | The list names exactly the missing pairs after one receiver missed an event, after the broker dropped a message, after an emptied space and after a database was put back. `globex` was the same before and after |
+    | B7 | A checkout accepted, refused at the first step, refused after it: compensated once, also when killed at each step |
+
+  - Rules broken on purpose: 17 offline, all noticed. Live, 7 of 10 were noticed at once. Three were not: a list that ignores what was set aside, a relay that marks without holding the lease, and no lease at all. The cases were extended, and now all are noticed.
+- **Limits of that proof:**
+  - One program holds every release. The neighbours are not separate images by digest.
+  - "Put back" is a copy of the database made while the tenant was suspended, not a restore to a chosen moment. Both services share that database, so they went back together.
+  - The lease was 3 or 6 seconds, not 30, and a redelivery came after 2. The database did not force its writes to disk. Ages of 15 to 101 days were written into the rows.
+  - The suite changed the stream itself to reverse the order, to lose messages and to refuse a size.
+- **Not exercised:**
+  - **SQL Server and MongoDB; .NET and Python.**
+  - **Every cloud broker**, with its quotas, its expiry of idle subscriptions and its dead-letter place. Statements about them come from documentation. Dapr as well.
+  - A cluster; a real restore; a real change of tier; the approval of ADR 0008; the daily schedule of the list and of the clean-up.
+  - Products released apart from each other, and the script that reads the slowest tenant's release: it is not written.
+  - The check in a real pull request. K4 inside the offline task.
+  - A suspension in which the relay stops first and the receivers empty the space: in the suite the processes are killed at once. The deletion of spaces and credentials in a purge. Two products of one tenant kept apart in the broker: the proof has one product.
+  - The suite on anything but the sample.
+  - Settling a set-aside message by hand; open sagas in a restore or a purge; load; many tenants; several copies of a receiver at once.
+
+### What the exploration says
+
+Before the piece was built, a small program tried every order of a bounded set of actions: one sender whose entity has two fields, two types of event, one or two receivers, a channel without order. On 2026-12-24 its eight scenarios (releases with a return, a message dropped by the broker, suspensions, a change of tier, restores) ended and found nothing, in 429 s. **Each of fourteen rules, taken away alone, led to a failure.** A fifteenth, renewing `last_seen` on a duplicate, was not shown to be needed.
+
+It says nothing about engines, brokers, our code, two tenants, refused rows, or a wrong decision by a person. The program is in the working files of the topic, not in this repository. **So this is a record, not a proof that a reader can repeat.** A second run on this Mac, with Node's default memory, stopped for lack of memory in the fifth scenario; the first four found nothing.

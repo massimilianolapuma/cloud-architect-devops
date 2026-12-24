@@ -109,3 +109,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/schema-change-and-rollback.mdx @massilp
 /website/docs/exceptions/03-database-releases/schema-change-and-rollback/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/schema-change-and-rollback/ @massilp
+
+# Chapter 03-database-releases/service-contracts-and-events: the chapter and its folder of exception records.
+/website/docs/03-database-releases/service-contracts-and-events.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/service-contracts-and-events.mdx @massilp
+/website/docs/exceptions/03-database-releases/service-contracts-and-events/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/service-contracts-and-events/ @massilp

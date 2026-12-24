@@ -21,6 +21,7 @@ tasks:
       - task: release-files:check
       - task: pipelines:check
       - task: db-releases:check
+      - task: service-contracts:check
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -73,6 +74,11 @@ tasks:
     cmds:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick
+
+  service-contracts:check:
+    desc: Check the contract files of the sample offline (against the release before and the last six; envelope, names, rule of the connection; K1 to K3, K5, and K4 with oasdiff only when it is on the PATH); no network, no machine
+    cmds:
+      - node --test "reference/service-contracts/contracts/*.test.mjs" "reference/service-contracts/service/*.test.mjs"
 
   db-releases:model:
     desc: On request. Explore the rules of database releases in full mode (11 scenarios, every rule switched off in turn); 6 to 7 minutes
@@ -170,6 +176,7 @@ tasks:
       - task: ref:pipelines
       - task: ref:database-releases
       - task: ref:database-releases-cluster
+      - task: ref:service-contracts
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -305,6 +312,12 @@ tasks:
       - bash reference/database-releases/cluster/up.sh
       - bash reference/database-releases/cluster/check.sh failures
       - bash reference/database-releases/cluster/down.sh
+
+  ref:service-contracts:
+    desc: Prove contracts and events between two services on PostgreSQL and NATS (oasdiff, the connection, outbox, order, tenants, a release back, the list after a restore, a saga; K4, B1-B7); containers only; name cases after -- to run some
+    cmds:
+      - task: machine:status
+      - bash reference/service-contracts/check.sh {{.CLI_ARGS}}
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
