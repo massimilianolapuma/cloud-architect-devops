@@ -165,12 +165,16 @@ internal sealed class RecoveryScenario : IDisposable
         }
     }
 
-    public void Order(string id, int generation, string order, string? from = null)
+    public void Order(string id, int generation, string order, string? from = null, string? subject = null)
     {
         var entry = new JsonObject { ["tenant"] = id, ["generation"] = generation, ["order"] = order, ["by"] = "Bruno", ["at"] = "2026-12-24T10:00:00Z" };
         if (from is not null)
         {
             entry["from"] = from;
+        }
+        if (subject is not null)
+        {
+            entry["subject"] = subject;
         }
         _orders.Add((JsonNode)entry);
     }

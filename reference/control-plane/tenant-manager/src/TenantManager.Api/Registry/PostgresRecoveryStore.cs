@@ -133,7 +133,8 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             eventsOf[t.Id].Select(e => e.Id).FirstOrDefault(),
             eventsOf[t.Id].Where(e => e.Incident is not null && e.OldKeys is not null).Select(e => (e.Incident!, e.OldKeys!.Value)).Reverse().ToList())
         {
-            Data = DataRecord.Of(eventsOf[t.Id].Where(e => e.Generation == t.Generation).Reverse().Select(e => (e.Kind, e.Incident, e.Marks, e.At))),
+            Data = DataRecord.Of(eventsOf[t.Id].Where(e => e.Generation == t.Generation).Reverse().Select(e => (e.Kind, e.Incident, e.Marks, e.At)))
+                with { RestoredBy = TenantRules.RestoredBy(HistoryOf(t)) },
         }).ToList();
     }
 }

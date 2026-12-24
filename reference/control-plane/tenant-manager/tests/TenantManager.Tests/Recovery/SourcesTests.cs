@@ -88,13 +88,17 @@ public sealed class SourcesTests
     }
 
     [Fact]
+    public void AnOpening_MayNameTheSubjectOfItsAuthor() =>
+        Assert.Equal(new Opening(1, "Rita", "u-17"), Incident(Order("open", more: ""","subject":"u-17" """)).OpeningOf("acme"));
+
+    [Fact]
     public void TheIncidentFile_IsRefused_WhenAnOrderIsNotClear()
     {
         foreach (var bad in new[]
         {
             Order("resume"), Order("open", 0), Order("open", by: " "), Order("open", by: "Rita\\nSUSPENDED"), Order("open", at: "soon"),
             Order("open", at: "2026-12-24T10:00:00"), Order("open", more: ""","note":"x" """), Order("settings"), Order("settings", more: ""","from":"memory" """),
-            Order("open", more: ""","from":"registry" """), Order("open").Replace("acme", "Acme!"), Order("open").Replace("acme", "acme\\n"), Order("open", at: "2026-12-24T10:00:00Z\\n"), """{"order":"open"}""",
+            Order("open", more: ""","from":"registry" """), Order("open", more: ""","subject":" " """), Order("open", more: ""","subject":17 """), Order("open").Replace("acme", "Acme!"), Order("open").Replace("acme", "acme\\n"), Order("open", at: "2026-12-24T10:00:00Z\\n"), """{"order":"open"}""",
         })
         {
             Assert.Throws<RecoveryRefusedException>(() => Incident(bad));

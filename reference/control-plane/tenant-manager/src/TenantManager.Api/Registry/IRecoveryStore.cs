@@ -58,6 +58,9 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
 /// </summary>
 public sealed record DataRecord(bool Dropped, IReadOnlySet<string> MarkedIn, IReadOnlySet<string> RestoredIn, DateTimeOffset? RestoredAt)
 {
+    /// <summary>The subjects who recorded a restore since the tenant was last active: they do not open it.</summary>
+    public IReadOnlySet<string> RestoredBy { get; init; } = new HashSet<string>();
+
     public static readonly DataRecord None = new(false, new HashSet<string>(), new HashSet<string>(), null);
 
     /// <summary>From the events of one generation, oldest first. <c>Marks</c>: the event is of a comparison that wrote a mark.</summary>

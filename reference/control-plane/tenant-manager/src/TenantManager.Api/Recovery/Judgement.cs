@@ -18,8 +18,11 @@ public sealed record Voice(string Source, int Generation, Closedness Says);
 /// </summary>
 public sealed record ClusterVoice(int? Generation, Closedness? Says);
 
-/// <summary>A person opened this generation by name, in the incident file.</summary>
-public sealed record Opening(int Generation, string By);
+/// <summary>A person opened this generation by name, in the incident file; <paramref name="Subject"/> if the order names it.</summary>
+public sealed record Opening(int Generation, string By, string? Subject = null)
+{
+    public string Author => Subject is null ? By : $"{By} ({Subject})";
+}
 
 /// <summary><paramref name="Cluster"/> is null for a tenant that is absent; with <paramref name="ClusterLost"/> nobody can tell.</summary>
 public sealed record TenantVoices(IReadOnlyList<Voice> Copies, bool ClusterLost, ClusterVoice? Cluster, Opening? Opened);
@@ -108,10 +111,10 @@ public static class Judgement
         if (voices.Opened is { } opened)
         {
             var counts = opened.Generation == generation && says == Closedness.Suspended;
-            reasons.Add(counts ? $"opened by name by {opened.By}"
-                : opened.Generation != generation ? $"the opening by {opened.By} is for generation {opened.Generation} and does not count"
-                : says == Closedness.Active ? $"opened by name by {opened.By}, and nothing closes it"
-                : $"the opening by {opened.By} does not count: a purge is not opened by name");
+            reasons.Add(counts ? $"opened by name by {opened.Author}"
+                : opened.Generation != generation ? $"the opening by {opened.Author} is for generation {opened.Generation} and does not count"
+                : says == Closedness.Active ? $"opened by name by {opened.Author}, and nothing closes it"
+                : $"the opening by {opened.Author} does not count: a purge is not opened by name");
             says = counts ? Closedness.Active : says;
         }
         return new Verdict((VerdictKind)((int)says + 1), generation, reasons);

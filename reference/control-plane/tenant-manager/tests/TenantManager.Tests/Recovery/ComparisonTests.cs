@@ -398,6 +398,7 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("gone", DataLine(closed));
 
         await _s.Registry.RecordDataRestoreAsync("acme", 1, new("alice", "r"), CancellationToken.None);
+        _s.Order("acme", 1, "open", subject: "bruno");
         Assert.Equal(VerdictKind.Open, Of(await Recover()).Verdict.Kind);
     }
 
@@ -430,8 +431,48 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         }
         Assert.Null(_s.RowOf("gone")!.DataGone);
         Assert.Equal(ResultKind.Conflict, (await Resume("active")).Kind);
-        await _s.Registry.RecordDataRestoreAsync("active", 1, Somebody, CancellationToken.None);
+        await _s.Registry.RecordDataRestoreAsync("active", 1, new("bob", "r"), CancellationToken.None);
         Assert.Equal(ResultKind.Accepted, (await Resume("active")).Kind);
+    }
+
+    /// <summary>
+    /// The incident file is written by hand: its author is known only by the subject that the order names. An
+    /// opening of a tenant whose restore was recorded counts when that is another person's, and not when nobody can tell.
+    /// </summary>
+    [Theory]
+    [InlineData("alice", false)]
+    [InlineData(null, false)]
+    [InlineData("bruno", true)]
+    public async Task AfterARestore_AnOpeningByName_NeedsAnotherPerson(string? subject, bool counts)
+    {
+        _s.Tenant("acme", "suspended/1", "suspended/1", cluster: "suspended/1");
+        _s.Registry.Seed(_s.RowOf("acme")! with { DataGone = TenantData.Gone });
+        await _s.Registry.RecordDataRestoreAsync("acme", 1, Somebody, CancellationToken.None); // alice
+        _s.Order("acme", 1, "open", subject: subject);
+
+        var list = await Recover();
+
+        Assert.Equal(counts ? VerdictKind.Open : VerdictKind.Suspended, Of(list).Verdict.Kind);
+        var why = string.Join(" ", Of(list).Verdict.Reasons);
+        Assert.Contains(counts ? "Bruno (bruno)" : subject is null ? "does not name its subject" : "alice recorded the restore", why);
+    }
+
+    /// <summary>Without a restore an opening needs no subject, as before; and once the tenant was active the rule has ended.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WithoutARestoreSinceItWasActive_AnOpeningIsAsBefore(bool restoredLongAgo)
+    {
+        _s.Tenant("acme", "suspended/1", "suspended/1", cluster: "suspended/1");
+        if (restoredLongAgo)
+        {
+            _s.Registry.AddEvent("acme", 1, EventKinds.DataRestored, "alice");
+            _s.Registry.AddEvent("acme", 1, EventKinds.Ready, "tenant-manager");
+            _s.Registry.AddEvent("acme", 1, EventKinds.Suspended, "operator-1");
+        }
+        _s.Order("acme", 1, "open");
+
+        Assert.Equal(VerdictKind.Open, Of(await Recover()).Verdict.Kind);
     }
 
     /// <summary>

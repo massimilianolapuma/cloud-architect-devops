@@ -180,7 +180,20 @@ public sealed class Comparison
         }
         var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
         var closings = incident.Closings(id, generations);
+        // Who recorded the restore of a tenant does not open it; and an author who cannot be told apart may be the same.
+        string? ownRestore = null;
+        if (opening is not null && row?.Tenant.Generation == opening.Generation && row.Data.RestoredBy.Count > 0
+            && (opening.Subject is null || row.Data.RestoredBy.Contains(opening.Subject)))
+        {
+            ownRestore = $"the opening by {opening.Author} does not count: {string.Join(" and ", row.Data.RestoredBy.Order(StringComparer.Ordinal))} recorded the restore, another person opens the tenant"
+                + (opening.Subject is null ? ", and the order does not name its subject" : "");
+            opening = null;
+        }
         var verdict = Judgement.Of(new TenantVoices([.. voices, .. closings], lost, onCluster, opening));
+        if (ownRestore is not null)
+        {
+            verdict = verdict with { Reasons = [.. verdict.Reasons, ownRestore] };
+        }
         var generation = verdict.Generation;
         var copies = new[] { Copies.Registry, Copies.File, Copies.Removed, Copies.Offboard, Copies.List }
             .Select(name => (Name: name, Voice: voices.FirstOrDefault(v => v.Source == name)))

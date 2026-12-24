@@ -338,7 +338,7 @@ public sealed class HeldPurgeContractTests : IDisposable
         Assert.Null(Row().DataGone);
         var recorded = _factory.Fake.Events[^1];
         Assert.Equal((EventKinds.DataRestored, "alice", 2), (recorded.Kind, recorded.Subject, recorded.Generation));
-        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync("/tenants/acme/suspension")).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator", "bob").DeleteAsync("/tenants/acme/suspension")).StatusCode);
     }
 
     [Fact]
@@ -438,5 +438,67 @@ public sealed class HeldPurgeContractTests : IDisposable
     {
         SeedLost("acme");
         Assert.Equal(HttpStatusCode.Forbidden, (await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } }, "operator")).StatusCode);
+    }
+
+    private Task<HttpResponseMessage> ResumeAs(string subject) => _factory.ClientAs("operator", subject).DeleteAsync("/tenants/acme/suspension");
+
+    /// <summary>
+    /// One person with two roles, in two tokens, or in one: the subject is the same, and that is what counts.
+    /// Whoever says that the data is back is not the one who opens the tenant on it.
+    /// </summary>
+    [Fact]
+    public async Task WhoRecordedTheRestore_DoesNotResumeTheTenant_AndAnotherPersonDoes()
+    {
+        SeedLost("acme", "globex");
+        await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } }); // alice, as offboarder
+
+        var refused = await ResumeAs("alice"); // alice, with another token, as operator
+
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("alice recorded the restore of generation 1", await Detail(refused));
+        Assert.Equal(TenantStates.Suspended, Row().State);
+        Assert.Equal(HttpStatusCode.Accepted, (await ResumeAs("Alice")).StatusCode); // another subject: compared exactly
+    }
+
+    [Fact]
+    public async Task ARestoreRecordedForOneTenant_SaysNothingOfAnother()
+    {
+        SeedLost("acme", "globex");
+        await _factory.ClientAs("offboarder", "alice").PostAsJsonAsync("/tenants/globex/data-restoration", new { generation = 1 });
+        await _factory.ClientAs("offboarder", "bob").PostAsJsonAsync("/tenants/acme/data-restoration", new { generation = 1 });
+
+        Assert.Equal(HttpStatusCode.Accepted, (await ResumeAs("alice")).StatusCode);
+    }
+
+    /// <summary>It holds until the tenant was active again, which the observer says: a resume alone does not end it.</summary>
+    [Theory]
+    [InlineData(false, HttpStatusCode.Conflict)]
+    [InlineData(true, HttpStatusCode.Accepted)]
+    public async Task OnceTheTenantWasActiveAgain_TheRuleHasEnded(bool wasActive, HttpStatusCode expected)
+    {
+        SeedLost("acme");
+        await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } });
+        await ResumeAs("bob");
+        if (wasActive)
+        {
+            await _factory.Fake.TransitionAsync(Row(), TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
+        }
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator", "bob").PostAsync("/tenants/acme/suspension", null)).StatusCode);
+
+        Assert.Equal(expected, (await ResumeAs("alice")).StatusCode);
+    }
+
+    /// <summary>The data was lost and restored twice before anybody opened the tenant: both who recorded it are out.</summary>
+    [Fact]
+    public async Task EverybodyWhoRecordedARestoreSince_IsRefused()
+    {
+        SeedLost("acme");
+        await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } });
+        _factory.Fake.Seed(Row() with { DataGone = TenantData.Gone });
+        await _factory.ClientAs("offboarder", "bob").PostAsJsonAsync("/tenants/acme/data-restoration", new { generation = 1 });
+
+        Assert.Equal(HttpStatusCode.Conflict, (await ResumeAs("alice")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await ResumeAs("bob")).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await ResumeAs("carol")).StatusCode);
     }
 }

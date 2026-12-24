@@ -187,7 +187,7 @@ public static class TenantRules
     /// <c>provisioning</c>, and readiness is established again by whatever
     /// observes the cluster.
     /// </summary>
-    public static Decision Resume(Tenant? tenant, bool suspendedByOperator)
+    public static Decision Resume(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, string subject)
     {
         if (tenant is null)
         {
@@ -205,7 +205,11 @@ public static class TenantRules
         {
             return Decision.Conflict($"{DataText(data, tenant.Generation)}: restore it first (ADR 0016), and record the restore");
         }
-        if (!suspendedByOperator)
+        if (RestoredBy(newestFirst).Contains(subject))
+        {
+            return Decision.Conflict($"{subject} recorded the restore of generation {tenant.Generation}: another person resumes the tenant");
+        }
+        if (!SuspendedByOperator(newestFirst))
         {
             return Decision.Conflict("suspended by an approved offboarding, not by an operator");
         }
@@ -304,6 +308,13 @@ public static class TenantRules
             : tenant.State != TenantStates.Suspended ? Decision.Conflict($"no restore is recorded in state {tenant.State}")
             : tenant.PurgeAfter is not null ? Decision.Conflict("a purge of this tenant is approved: it is withdrawn first")
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.DataRestored, Detail: new JsonObject { ["dataWas"] = tenant.DataGone }, OnRow: t => t with { DataGone = null });
+
+    /// <summary>
+    /// Who recorded a restore of this generation since the tenant was last seen active, by the subject of their
+    /// token: the same person has the same one in every token and with every role. None of them opens it.
+    /// </summary>
+    public static IReadOnlySet<string> RestoredBy(IEnumerable<(string Kind, string Subject)> newestFirst) =>
+        newestFirst.TakeWhile(e => e.Kind != EventKinds.Ready).Where(e => e.Kind == EventKinds.DataRestored).Select(e => e.Subject).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The row after an accepted decision, for every registry.</summary>
     public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)

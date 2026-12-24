@@ -93,7 +93,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         Apply(id, audit, TenantRules.Suspend, t => t);
 
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.Resume(t, TenantRules.SuspendedByOperator(History(t))), t => t);
+        Apply(id, audit, t => TenantRules.Resume(t, History(t), audit.Subject), t => t);
 
     public Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, int graceDays, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.ConfirmPurge(t, generation, History(t), graceDays, DateTimeOffset.UtcNow), t => t);
@@ -213,7 +213,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             .Select(e => (e.Detail!["incident"]!.GetValue<string>(), e.Detail["oldKeysOfGeneration"]!.GetValue<int>())).ToList())
     {
         Data = DataRecord.Of(_events.Where(e => e.TenantId == t.Id && e.Generation == t.Generation)
-            .Select(e => (e.Kind, e.Detail?["incident"]?.GetValue<string>(), e.Detail?["data"] is not null, e.At))),
+            .Select(e => (e.Kind, e.Detail?["incident"]?.GetValue<string>(), e.Detail?["data"] is not null, e.At))) with { RestoredBy = TenantRules.RestoredBy(History(t)) },
     };
 
     private List<long> Waiting(string id) => Enumerable.Range(0, _outbox.Count)

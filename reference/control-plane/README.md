@@ -69,7 +69,7 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 
 | `GET /known-list` | any of the three | `200`: every tenant, the deleted ones too, with generation, state, settings and whether a purge of it `waits`: the last known list of a platform recovery |
 | `POST /tenants/{id}/held-purge/confirmation` `{ generation }` | `offboarder` | `202`: a purge that waits after a recovery may run, at the later of now and the date that its approval had fixed, or after a whole grace period if no copy knew that date. `409` for another generation, or while a withdrawal is open |
-| `POST /tenants/{id}/data-restoration` `{ generation }` | `offboarder` | `202`: records that the data of a tenant marked `dataGone` was restored (ADR 0016). Until then its resume gives `409` |
+| `POST /tenants/{id}/data-restoration` `{ generation }` | `offboarder` | `202`: records that the data of a tenant marked `dataGone` was restored (ADR 0016). Until then its resume gives `409`, and afterwards too for the person who recorded it, until the tenant was `ready` again |
 | `POST /tenants/{id}/held-purge/withdrawal` `{ generation }`, then `.../withdrawal/approval` or `.../withdrawal/refusal` | `offboarder`, then another subject | `202`: withdrawn, an ordinary suspension is left. While it is open no purge starts, also one already confirmed |
 
 No token gives `401`, a token without the role `403`. During a recovery every call but the reads gives `503`.
@@ -107,6 +107,16 @@ What a tenant looks like:
   - The comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
   - A closing by name in the incident file that does not fit (another generation than the one that wins, or one that nobody knows) blocks the list until a later order names the right one.
   - *A lost cluster.* When a person declares a cluster `lost`, every tenant on it is marked `gone` and closed, an active one too: a cluster built new has empty databases under the same names. The list says it of each and gives the count. `POST /data-restorations` `{ tenants: [{ id, generation }] }` (`offboarder`) records up to 500 restores in one step, all or none; there is no "all". A recorded restore answers the loss of that incident, also in a second run; the same cluster lost in another incident marks its tenants again. Not exercised on a cluster.
+  - *Who does what after a lost cluster:*
+
+    | Who | Does | May not |
+    |---|---|---|
+    | The two who compare | Declare the cluster `lost`, make the list, ask, sign it | Sign alone |
+    | Who restores (ADR 0016) | Brings back the data of each tenant and checks it | |
+    | An offboarder | Records the restore, each tenant with its generation: `POST /data-restorations` | Resume those tenants, also with the role `operator`: `409` |
+    | An operator, another person | Resumes each tenant, one by one | Record a restore |
+
+    Persons are compared by the subject of their token, the same in every token and with every role; one person with two accounts is two subjects, which only the identity provider can prevent. The rule ends when the observer has seen the tenant `ready` again. An opening by name in the incident file follows it too: the order names its author's subject in `subject`, and without it does not count for a tenant whose restore was recorded. The file is written by hand, so that subject is what the author says: the list prints it for the two who sign.
   - *The product after a new hub*: an Application made new over living objects has no sync of its own yet, so the API shows no `product` for that tenant, and does not report it as overdue, until its next sync.
   - *Data gone.* A purge may have dropped the database before it was held, and the first sync makes an empty one again. The row keeps the mark `gone`, or `unknown` when nobody can tell, from the registry, the last known list, or the cluster's `Database` object. A tenant with it is not resumed, nor opened by name. A person who looked answers an `unknown` with the order `data-there` in the incident file; only `data-restoration` answers a `gone`.
   - The rule is in `Recovery/Judgement.cs`. A test compares it with the design's model on every combination of voices.

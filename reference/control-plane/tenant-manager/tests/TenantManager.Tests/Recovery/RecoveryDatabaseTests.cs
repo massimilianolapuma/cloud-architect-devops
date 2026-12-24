@@ -144,7 +144,12 @@ public sealed class RecoveryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("offboarder", "alice").PostAsJsonAsync($"/tenants/{_id}/data-restoration", new { generation = 1 })).StatusCode);
 
         Assert.Null((await Row()).DataGone);
-        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
+        // Alice recorded it: her other role does not open the tenant, and another person does.
+        Assert.Equal(["alice"], (await Read()).Data.RestoredBy);
+        Assert.Equal(HttpStatusCode.Conflict, (await _factory.ClientAs("operator", "alice").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await _factory.ClientAs("operator", "bob").DeleteAsync($"/tenants/{_id}/suspension")).StatusCode);
+        await _registry.TransitionAsync(await Row(), TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
+        Assert.Empty((await Read()).Data.RestoredBy);
     }
 
     /// <summary>One transaction for several tenants; and what the comparison reads of losses and restores.</summary>

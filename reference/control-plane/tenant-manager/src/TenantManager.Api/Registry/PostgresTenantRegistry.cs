@@ -104,7 +104,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         Apply(id, audit, (t, _) => TenantRules.Suspend(t), null, ct);
 
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, (t, h) => TenantRules.Resume(t, TenantRules.SuspendedByOperator(h)), null, ct);
+        Apply(id, audit, (t, h) => TenantRules.Resume(t, h, audit.Subject), null, ct);
 
     public Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, int graceDays, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, h) => TenantRules.ConfirmPurge(t, generation, h, graceDays, clock.GetUtcNow()), null, ct);
