@@ -225,7 +225,7 @@ bao_install() { # bao_install <folder of keys> [root]
 # bao_restart <folder of keys>: a new Pod, because the chart changes a running one only when it is deleted. After
 # a change of the configuration, or to start one that was scaled to zero.
 bao_restart() {
-  local was; was="$(bao_pod | jq -r '.metadata.uid // empty')"
+  local was; was="$(bao_pod | jq -r '.metadata.uid // empty' || true)"
   kc -n openbao scale statefulset openbao --replicas=1 >/dev/null
   if [ -n "$was" ]; then kc -n openbao delete pod openbao-0 --wait=true --timeout=120s >/dev/null; fi
   bao_start "$1"

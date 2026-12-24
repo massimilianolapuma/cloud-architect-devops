@@ -86,7 +86,7 @@ A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, 
 - **The namespace gives the access.** Whoever can make a namespace `tenant-<id>` with a service account `tenant-secrets`, or start a Pod or take a token there, reads that one tenant's credential. On this cluster these are Argo CD's application controller, so whoever may merge into the platform or tenants repository, the CloudNativePG operator, which may start Pods and make service accounts in every namespace, and the cluster's administrators. The provisioner, `tenant-manager` and OpenBao's own service account cannot (B18).
 - **External Secrets can take the token of any service account** (its chart's ClusterRole), the provisioner's and `platform-secrets` among them; Argo CD's application controller can too, and the CloudNativePG operator can start a Pod with any of them. Whoever controls one of these three has everything that the roles above open.
 - **A namespace made again for a new generation of a tenant reads the same path.** The purge has deleted the credential and the key before; a token from before the purge lives two minutes more. The identity entity of the old service account stays in OpenBao: it holds no policy and opens nothing. Nobody but a root token could delete it, and the right to delete entities would reach those of the operators.
-- **`oa-admin` may point a database connection at any PostgreSQL that OpenBao's Pod reaches**, with credentials that it supplies. OpenBao's own database is one of them, so its password must not be in a variable that the engine's driver reads (`values/openbao.yaml`).
+- **`oa-admin` may point a database connection at any PostgreSQL that OpenBao's Pod reaches**, with credentials that it supplies. OpenBao's own database is one of them, so its password must not be in a variable that the engine's driver reads (`values/openbao.yaml`). OpenBao itself comes to that database with TLS, checks its certificate against CloudNativePG's CA, and the server lets nobody in without TLS. After a new password or a new CA the Pod has to be made again.
 
 ## The parts
 
@@ -98,7 +98,7 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B18), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B19), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
@@ -128,6 +128,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
 - **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value.
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
+- **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
 
 All sixteen passed on 2026-12-24, in two runs: `RESULTS.md`.
 

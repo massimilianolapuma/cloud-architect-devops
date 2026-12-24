@@ -530,5 +530,24 @@ unset prov mine
 b18_down; trap cleanup EXIT
 pass "a tenant's SecretStore reads its own path; another tenant's, the platform's and every write are refused; the provisioner writes no policy, no role and no exportable key, and reads nothing of the platform"
 
+step "B19 OpenBao's connection to its own database is encrypted, and nothing else is let in"
+db_sql() { kc -n openbao exec -i openbao-db-1 -c postgres -- psql -X -qtA -v ON_ERROR_STOP=1 -d openbao; }
+sessions="$(db_sql <<<"SELECT count(*) || ' ' || count(*) FILTER (WHERE s.ssl) FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid) WHERE a.usename = 'openbao' AND a.client_addr IS NOT NULL")"
+read -r all ssl <<<"$sessions"
+[ "$all" -ge 1 ] || fail "no session of OpenBao in its database: nothing was shown"
+expect_eq "$ssl" "$all" "sessions of OpenBao with TLS"
+url="$(kc -n openbao get pod openbao-0 -o json | jq -r '.spec.containers[0].env[] | select(.name == "BAO_PG_CONNECTION_URL") | .value')"
+case "$url" in *"sslmode=verify-full&sslrootcert=/db-ca/ca.crt"*) ;; *) fail "OpenBao does not check the certificate of its database" ;; esac
+expect_eq "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'env | cut -d= -f1 | grep "^PG" || true' </dev/null)" "" "variables that a PostgreSQL driver would read"
+# From the network, as OpenBao comes: the Pod's own address, not its socket.
+try_tls() { # try_tls <sslmode>: the answer to a login with the right password
+  { secret_field openbao openbao-db-app password; echo; } | kc -n openbao exec -i openbao-db-1 -c postgres -- sh -c \
+    'read -r PGPASSWORD; export PGPASSWORD; psql -X -tA "host=$(hostname -i) user=openbao dbname=openbao connect_timeout=5 sslmode=$1" -c "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()" 2>&1' _ "$1" || true
+}
+expect_eq "$(try_tls require)" "t" "control: the right password over TLS"
+answer="$(try_tls disable)"
+case "$answer" in *"pg_hba.conf rejects connection"*"no encryption"*) ;; *) fail "a login without TLS: expected a refusal by pg_hba, got '$(cut -c1-200 <<<"$answer")'" ;; esac
+pass "${all} sessions of OpenBao, all with TLS and a checked certificate; a login without TLS is refused by the server, the same one with TLS is not"
+
 echo
 echo "All ${N} bootstrap assertions passed."

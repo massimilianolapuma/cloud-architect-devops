@@ -54,6 +54,9 @@ spec:
     requests: {cpu: 50m, memory: 192Mi}
     limits: {cpu: 500m, memory: 256Mi}
   postgresql:
+    # Nobody comes in over the network without TLS, whatever the client is content with.
+    pg_hba:
+      - hostnossl all all all reject
     parameters:
       shared_buffers: 32MB
       max_connections: "50"
