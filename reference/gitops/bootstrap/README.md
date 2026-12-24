@@ -68,7 +68,25 @@ What `oa-admin` still reaches, stated as a convenience of the proof and not a pa
 - Through Kubernetes roles under `oa-k8s/`, it defines roles with any namespace and Role names. OpenBao can create only what its service account's Roles in `tenant-oa-a` and `tenant-oa-b` allow (`bind` on Role `oa-l1` only). The proof asserts that a RoleBinding to `cluster-admin` is refused.
 - `sys/audit-hash/to-file`: the HMAC of any value under the key of the file audit device.
 
-**The provisioner has a reach of the same kind.** This was observed on 2026-12-10, not exercised and not changed. Its policy writes any policy named `tenant-*` and any Kubernetes-auth role named `tenant-*`, and the name of a policy does not limit its content. It can therefore write a `tenant-` policy with every capability and bind it to its own service account. B5 shows that its paths stop at `tenant-*` names; it does not show what those policies may contain.
+## Who may do what in OpenBao
+
+A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, with its first root token, writes a policy, a role or a sign-in. Until 2026-12-24 the provisioning Job wrote a policy and a role for each tenant, and could have given itself any path with them.
+
+| Who signs in | From where | May | Shown refused, on the cluster |
+|---|---|---|---|
+| Every tenant's `SecretStore`: role `tenant-credential` | Service account `tenant-secrets` in a namespace `tenant-*` | Read `secret/tenants/<its own namespace>/db`. One policy serves all: OpenBao fills the path in from the namespace that signed in | Another tenant's path, `platform/*`, every write (B18) |
+| `provisioner` | The provisioning Job | Write, read and delete `secret/tenants/<namespace>/db` and the Transit keys `tenant-*` | Policies, roles, `platform/*`, an exportable or imported key (B5, B18) |
+| `platform-tenant-manager-gpg` | `control-plane/platform-secrets` | Read the service's signing key | Everything else (B17) |
+| `platform-archiver` | `control-plane/platform-archiver` | Read versions and public keys of Transit, and the list of mounts | Values, exports, decryption (B17) |
+| `operator-access-admin` | `operator-access/operator-access-admin` | The run-time paths of `oa-*`, listed above | Policies, attachments, OpenBao's own database (B14) |
+
+**Limits that are left, none of them narrowed here:**
+
+- **The provisioner reads and writes the credential of every tenant, and may delete every tenant's key.** One Job identity serves all tenants. It needs to read, to write only what differs and to check what it wrote.
+- **The namespace gives the access.** Whoever can make a namespace `tenant-<id>` with a service account `tenant-secrets`, or start a Pod or take a token there, reads that one tenant's credential. On this cluster these are Argo CD's application controller, so whoever may merge into the platform or tenants repository, the CloudNativePG operator, which may start Pods and make service accounts in every namespace, and the cluster's administrators. The provisioner, `tenant-manager` and OpenBao's own service account cannot (B18).
+- **External Secrets can take the token of any service account** (its chart's ClusterRole), the provisioner's and `platform-secrets` among them; Argo CD's application controller can too, and the CloudNativePG operator can start a Pod with any of them. Whoever controls one of these three has everything that the roles above open.
+- **A namespace made again for a new generation of a tenant reads the same path.** The purge has deleted the credential and the key before; a token from before the purge lives two minutes more. The identity entity of the old service account stays in OpenBao: it holds no policy and opens nothing. Nobody but a root token could delete it, and the right to delete entities would reach those of the operators.
+- **`oa-admin` may point a database connection at any PostgreSQL that OpenBao's Pod reaches**, with credentials that it supplies. OpenBao's own database is one of them, so its password must not be in a variable that the engine's driver reads (`values/openbao.yaml`).
 
 ## The parts
 
@@ -80,7 +98,7 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B17), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B18), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
@@ -93,7 +111,7 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 - **B2:** every container has requests and limits;
 - **B3:** the running versions are the pinned ones;
 - **B4:** OpenBao is initialised, unsealed and not in dev mode, on PostgreSQL; its key and its shares are in no Secret, and the listener for a new root token is not there;
-- **B5:** the provisioner's rights in OpenBao stop at `tenant-*` objects;
+- **B5:** the provisioner writes credentials and keys of tenants, and no policy and no role;
 - **B6:** the AppProject is `strict` on each of the three repositories of files, with its own keys, and the four keys are in the repo-server keyring;
 - **B7:** the two ApplicationSets have the fixed project, the Merge, the 30-second requeue and `retry.refresh`, and the placeholder that tenant-manager knows and the registry holds;
 - **B8:** reads of the Git server are anonymous, and each repository takes a push from its own writer and nobody else;
@@ -109,6 +127,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 
 - **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
 - **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value.
+- **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 
 All sixteen passed on 2026-12-24, in two runs: `RESULTS.md`.
 

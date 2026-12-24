@@ -99,7 +99,7 @@ expect_eq "$(stat -f '%Lp' "$KEYS" 2>/dev/null || stat -c '%a' "$KEYS")" "700" "
 echo "  version $(printf '%s' "$status" | jq -r .version), storage $(printf '%s' "$status" | jq -r .storage_type), opened by: ${SEAL}"
 pass "OpenBao initialised and unsealed (${SEAL}), not dev mode, on PostgreSQL; its key and its shares are in no Secret"
 
-step "B5 OpenBao: the provisioner logs in with its service account and may only touch tenant paths"
+step "B5 OpenBao: the provisioner logs in with its service account and touches credentials and keys of tenants only"
 jwt="$(kc -n provisioning create token provisioner --duration=10m)"
 token="$(printf '{"role":"provisioner","jwt":"%s"}' "$jwt" | curl -fsS -X POST --data-binary @- \
   "http://127.0.0.1:${PF_PORT}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
@@ -108,13 +108,15 @@ cap() { # cap <path>: the provisioner's capabilities on a path
   printf '{"paths":["%s"]}' "$1" | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- \
     "http://127.0.0.1:${PF_PORT}/v1/sys/capabilities-self" | jq -r --arg p "$1" '.[$p] | sort | join(",")'
 }
-expect_eq "$(cap sys/policies/acl/tenant-acme)" "create,delete,read,update" "provisioner on tenant policy"
-expect_eq "$(cap secret/data/tenants/acme/db)" "create,read,update" "provisioner on tenant credential"
+expect_eq "$(cap sys/policies/acl/tenant-acme)" "deny" "provisioner on a policy named after a tenant"
+expect_eq "$(cap auth/kubernetes/role/tenant-acme)" "deny" "provisioner on a role named after a tenant"
+expect_eq "$(cap secret/data/tenants/tenant-acme/db)" "create,read,update" "provisioner on tenant credential"
+expect_eq "$(cap secret/data/tenants/tenant-acme/x)" "deny" "provisioner on another entry of a tenant"
 expect_eq "$(cap sys/policies/acl/provisioner)" "deny" "provisioner on its own policy"
 expect_eq "$(cap sys/mounts/secret)" "deny" "provisioner on mounts"
 expect_eq "$(cap secret/data/platform/x)" "deny" "provisioner outside tenants/"
 unset token
-pass "kubernetes auth works; the provisioner's rights stop at tenant-* objects"
+pass "kubernetes auth works; the provisioner writes credentials and keys of tenants, no policy and no role"
 
 step "B6 Argo CD: AppProject tenants verifies each repository of files in mode strict, with its own keys"
 proj="$(kc -n argocd get appproject tenants -o json)"
@@ -349,7 +351,7 @@ expect_eq "$(echo '{"type":"userpass"}' | write_code "$oa_token" POST sys/auth/o
 expect_eq "$(echo '{"type":"kv"}' | write_code "$oa_token" POST sys/mounts/oa-other)" "403" "operator-access-admin enables a secrets engine"
 for p in sys/policies/acl/oa-admin sys/policies/acl/provisioner sys/policies/acl/tenant-acme \
          auth/kubernetes/role/provisioner auth/kubernetes/role/operator-access-admin auth/kubernetes/config \
-         secret/data/tenants/acme/db secret/metadata/tenants/acme/db transit/keys/tenant-acme transit/encrypt/tenant-acme \
+         secret/data/tenants/tenant-acme/db secret/metadata/tenants/tenant-acme/db transit/keys/tenant-acme transit/encrypt/tenant-acme \
          sys/mounts/secret sys/mounts/oa-db sys/auth/kubernetes sys/auth/oa-userpass sys/audit sys/audit/to-file \
          oa-db/creds/oa-a-l1 oa-k8s/creds/oa-a-l1 auth/oa-userpass/users/oa-req-1 identity/entity-alias; do
   c="$(cap_of "$oa_token" "$p")"
@@ -365,7 +367,26 @@ for p in sys/policies/acl/oa-req-oa-a sys/policies/acl/oa-admin sys/mounts/oa-db
 done
 echo "  provisioner: denied on every oa- object tried"
 unset oa_token prov_token
-pass "operator-access-admin: run-time paths only, no policy writes or attachments; the provisioner cannot touch oa- objects"
+# The database engine must not find a way into OpenBao's own database: no password in its environment that the
+# engine's driver would use. The control shows that the refusal is about the password, not about the address.
+connect() { # connect <name> <user:password@ or user@>: the answer to a connection to that database, as operator-access-admin
+  jq -n --arg u "postgresql://$2openbao-db-rw.openbao.svc.cluster.local.:5432/openbao?sslmode=require" '{plugin_name: "postgresql-database-plugin", connection_url: $u, allowed_roles: ["none"], verify_connection: true}' \
+    | curl -s -X POST -H @<(printf 'X-Vault-Token: %s\n' "$oa_token") --data-binary @- "http://127.0.0.1:${BAO_PF_PORT}/v1/oa-db/config/$1" | jq -r '(.errors // ["connected"]) | join(" ")'
+}
+oa_token="$(login operator-access operator-access-admin operator-access-admin)"
+case "$(connect oa-probe openbao@)" in *"password authentication failed"* | *"no password"* | *"empty password"*) ;; *) fail "operator-access-admin reaches OpenBao's own database, or was refused for another reason: $(connect oa-probe openbao@ | cut -c1-300)" ;; esac
+expect_eq "$(connect oa-probe "openbao:$(secret_field openbao openbao-db-app password)@")" "connected" "control: the same address with the right password"
+expect_eq "$(write_code "$oa_token" DELETE oa-db/config/oa-probe </dev/null)" "204" "the probe's connection removed"
+# The Kubernetes engine acts with OpenBao's service account, which may not take the identities that open other paths.
+# sa_may <namespace:service account> <namespace> <resource> [subresource]. `serviceaccounts/token` in one word would
+# ask for a service account named token.
+sa_may() { kc auth can-i create "$3" ${4:+"--subresource=$4"} -n "$2" --as "system:serviceaccount:$1" 2>/dev/null || true; }
+expect_eq "$(sa_may external-secrets:external-secrets provisioning serviceaccounts token)" "yes" "control: External Secrets may take a token"
+for ns in provisioning control-plane external-secrets; do
+  expect_eq "$(sa_may openbao:openbao "$ns" serviceaccounts token) $(sa_may openbao:openbao "$ns" serviceaccounts) $(sa_may openbao:openbao "$ns" pods)" "no no no" "OpenBao's service account in ${ns}: tokens, service accounts, Pods"
+done
+unset oa_token
+pass "operator-access-admin: run-time paths only, no policy writes or attachments, no way into OpenBao's own database; the provisioner cannot touch oa- objects"
 
 step "B15 tenants.git: main holds tenants/<id>.yaml and nothing else, whoever pushes"
 # Pushed with tenant-manager's own credential, unsigned: the hook answers before Argo CD would
@@ -447,7 +468,7 @@ pass "both release repositories refuse seven other files and two other reference
 step "B17 the service's signing key comes from OpenBao, through a role that reads nothing else"
 key_token="$(login control-plane platform-secrets platform-tenant-manager-gpg)"
 expect_eq "$(cap_of "$key_token" secret/data/platform/tenant-manager-gpg)" "read" "the role on the service's key"
-for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/acme/db transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
+for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/tenant-acme/db transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
   expect_eq "$(cap_of "$key_token" "$p")" "deny" "the role of the service's key on ${p}"
 done
 same="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$key_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/secret/data/platform/tenant-manager-gpg" \
@@ -461,11 +482,53 @@ for who in "provisioning provisioner provisioner" "operator-access operator-acce
 done
 arch_token="$(login control-plane platform-archiver platform-archiver)"
 expect_eq "$(cap_of "$arch_token" transit/keys/tenant-acme)" "read" "the archiver on a Transit key's entry"
-for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/acme/db; do
+for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/tenant-acme/db; do
   expect_eq "$(cap_of "$arch_token" "$p")" "deny" "the archiver on ${p}"
 done
 unset key_token other arch_token
 pass "the service signs with the key that OpenBao holds; its role reads that entry only, and the two other roles do not; the archiver sees versions and public keys of Transit, no value"
+
+step "B18 OpenBao: a tenant reads its own credential only, and the provisioner cannot give rights to anybody"
+# Two namespaces as the tenant chart makes them, with real requests. Each refusal has a control of the same login.
+b18_down() { kc delete namespace tenant-b18-one tenant-b18-two b18-other --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+trap 'b18_down; cleanup' EXIT
+for ns in tenant-b18-one tenant-b18-two b18-other; do kc create namespace "$ns" >/dev/null; kc -n "$ns" create serviceaccount tenant-secrets >/dev/null; done
+kc -n tenant-b18-one create serviceaccount somebody >/dev/null
+prov="$(login provisioning provisioner provisioner)"
+read_code() { curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "http://127.0.0.1:${BAO_PF_PORT}/v1/$2"; }
+for t in one two; do
+  expect_eq "$(echo '{"data":{"password":"b18"}}' | write_code "$prov" POST "secret/data/tenants/tenant-b18-${t}/db")" "200" "control: the provisioner writes a credential"
+done
+expect_eq "$(echo '{"type":"aes256-gcm96"}' | write_code "$prov" POST transit/keys/tenant-b18-one)" "200" "control: the provisioner makes a tenant's key"
+expect_eq "$(printf '{"policy":"path \\"secret/data/platform/*\\" { capabilities = [\\"read\\"] }"}' | write_code "$prov" PUT sys/policies/acl/tenant-b18-one)" "403" "the provisioner writes a policy tenant-*"
+expect_eq "$(printf '{"policy":"path \\"*\\" { capabilities = [\\"read\\"] }"}' | write_code "$prov" PUT sys/policies/acl/tenant-credential)" "403" "the provisioner rewrites the tenants' policy"
+for r in tenant-b18-one tenant-credential; do
+  expect_eq "$(echo '{"bound_service_account_names":["provisioner"],"bound_service_account_namespaces":["provisioning"],"token_policies":["platform-tenant-manager-gpg"]}' | write_code "$prov" POST "auth/kubernetes/role/${r}")" "403" "the provisioner writes the role ${r}"
+done
+expect_eq "$(read_code "$prov" secret/data/platform/tenant-manager-gpg)" "403" "the provisioner reads the service's key"
+expect_eq "$(echo '{"exportable":true}' | write_code "$prov" POST transit/keys/tenant-b18-one/config)" "403" "the provisioner makes a key exportable"
+expect_eq "$(echo '{"type":"aes256-gcm96"}' | write_code "$prov" POST transit/keys/b18)" "403" "the provisioner makes a key that is no tenant's"
+mine="$(login tenant-b18-one tenant-secrets tenant-credential)"
+expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db)" "200" "control: a tenant reads its own credential"
+for p in secret/data/tenants/tenant-b18-two/db secret/data/platform/tenant-manager-gpg secret/metadata/tenants/tenant-b18-one/db transit/keys/tenant-b18-one; do
+  expect_eq "$(read_code "$mine" "$p")" "403" "a tenant reads ${p}"
+done
+expect_eq "$(echo '{"data":{"password":"x"}}' | write_code "$mine" POST secret/data/tenants/tenant-b18-one/db)" "403" "a tenant writes its credential"
+refused_login() { printf '{"role":"%s","jwt":"%s"}' "$3" "$(kc -n "$1" create token "$2" --duration=10m)" | curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @- "http://127.0.0.1:${BAO_PF_PORT}/v1/auth/kubernetes/login"; }
+expect_eq "$(refused_login tenant-b18-one tenant-secrets tenant-credential)" "200" "control: the sign-in of a tenant"
+expect_eq "$(refused_login b18-other tenant-secrets tenant-credential)" "403" "a sign-in from a namespace that is no tenant's"
+expect_eq "$(refused_login tenant-b18-one somebody tenant-credential)" "403" "a sign-in of another service account of the tenant"
+# The namespace's name gives the access: who can make one, or take the service account's place.
+for sa in provisioning:provisioner control-plane:tenant-manager openbao:openbao control-plane:platform-secrets; do
+  expect_eq "$(sa_may "$sa" tenant-b18-one namespaces) $(sa_may "$sa" tenant-b18-one serviceaccounts token) $(sa_may "$sa" tenant-b18-one pods) $(sa_may "$sa" tenant-b18-one serviceaccounts)" "no no no no" "${sa} in a tenant's namespace: the namespace, a token, a Pod, a service account"
+done
+for t in one two; do expect_eq "$(write_code "$prov" DELETE "secret/metadata/tenants/tenant-b18-${t}/db" </dev/null)" "204" "the purge of a credential"; done
+expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db)" "404" "a tenant after its purge"
+echo '{"deletion_allowed":true}' | write_code "$prov" POST transit/keys/tenant-b18-one/config >/dev/null
+expect_eq "$(write_code "$prov" DELETE transit/keys/tenant-b18-one </dev/null)" "204" "the purge of a key"
+unset prov mine
+b18_down; trap cleanup EXIT
+pass "a tenant's SecretStore reads its own path; another tenant's, the platform's and every write are refused; the provisioner writes no policy, no role and no exportable key, and reads nothing of the platform"
 
 echo
 echo "All ${N} bootstrap assertions passed."

@@ -86,9 +86,9 @@ expect "provisioning Job runs in namespace provisioning" "$(q 'select(.kind == "
 expect "provisioning Job mode" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode provision"
 expect "provisioning Job reads the role Secret in data" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--credential-secret [a-z0-9/-]*')" "--credential-secret data/tenant-acme-db"
 expect "provisioner may read that one Secret" "$(q "$(sel Role provision-tenant-acme) | .metadata.namespace + \" \" + (.rules[0].resourceNames | join(\",\")) + \" \" + (.rules[0].verbs | join(\",\"))")" "data tenant-acme-db get"
-expect "SecretStore uses the tenant's role" "$(q "$(sel SecretStore openbao) | .spec.provider.vault.auth.kubernetes.role")" "tenant-acme"
+expect "SecretStore uses the one role of all tenants" "$(q "$(sel SecretStore openbao) | .spec.provider.vault.auth.kubernetes.role")" "tenant-credential"
 expect "SecretStore service account" "$(q "$(sel SecretStore openbao) | .spec.provider.vault.auth.kubernetes.serviceAccountRef.name")" "tenant-secrets"
-expect "ExternalSecret reads the tenant's path" "$(q "$(sel ExternalSecret db-credentials) | .spec.dataFrom[0].extract.key")" "tenants/acme/db"
+expect "ExternalSecret reads the tenant's path" "$(q "$(sel ExternalSecret db-credentials) | .spec.dataFrom[0].extract.key")" "tenants/tenant-acme/db"
 
 job_label() { q "${PJOB} | .metadata.labels[\"tenant.cad/$2\"]"; }
 expect "Job labelled with the generation" "$(job_label acme generation)" "1"

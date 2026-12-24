@@ -19,8 +19,6 @@ namespace TenantProvisioner;
 /// </summary>
 public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpan databaseWait)
 {
-    private const int RoleTtlSeconds = 600;
-
     /// <summary>True when PUBLIC holds CONNECT on the current database.</summary>
     public const string PublicCanConnectSql = """
         SELECT EXISTS (
@@ -29,13 +27,10 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
           WHERE d.datname = current_database() AND a.grantee = 0 AND a.privilege_type = 'CONNECT')
         """;
 
-    public static string PolicyFor(string id, BaoSettings settings) =>
-        $"path \"{settings.KvMount}/data/tenants/{id}/*\" {{\n  capabilities = [\"read\"]\n}}\n";
-
-    private string KvPath(TenantTarget t) => $"{settings.KvMount}/data/tenants/{t.Id}/db";
-    private string KvMetadataPath(TenantTarget t) => $"{settings.KvMount}/metadata/tenants/{t.Id}/db";
-    private string RolePath(TenantTarget t) => $"auth/{settings.AuthMount}/role/{t.BaoName}";
-    private static string PolicyPath(TenantTarget t) => $"sys/policies/acl/{t.BaoName}";
+    // The path holds the tenant's namespace, because the one policy of all tenants takes it from who signs in
+    // (reference/gitops/bootstrap/parts.sh). The Job writes no policy and no role: a name cannot limit what is in one.
+    private string KvPath(TenantTarget t) => $"{settings.KvMount}/data/tenants/{t.BaoName}/db";
+    private string KvMetadataPath(TenantTarget t) => $"{settings.KvMount}/metadata/tenants/{t.BaoName}/db";
     private string KeyPath(TenantTarget t) => $"{settings.TransitMount}/keys/{t.BaoName}";
 
     public async Task<Report> ProvisionAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, CancellationToken ct)
@@ -54,50 +49,27 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             }
         }
 
-        // 2. Policy: read on the tenant's own KV path only.
-        var policy = PolicyFor(t.Id, settings);
-        var current = await bao.ReadAsync(PolicyPath(t), ct);
-        if (current?.GetProperty("data").GetProperty("policy").GetString() != policy)
-        {
-            await bao.WriteAsync(PolicyPath(t), new { policy }, ct);
-            report.Changes.Add($"policy {t.BaoName}");
-        }
-
-        // 3. Kubernetes-auth role bound to the tenant's service account and namespace.
-        var role = await bao.ReadAsync(RolePath(t), ct);
-        if (role is null || !RoleMatches(role.Value.GetProperty("data"), t))
-        {
-            await bao.WriteAsync(RolePath(t), new
-            {
-                bound_service_account_names = new[] { t.ServiceAccount },
-                bound_service_account_namespaces = new[] { t.Namespace },
-                token_policies = new[] { t.BaoName },
-                token_ttl = RoleTtlSeconds,
-            }, ct);
-            report.Changes.Add($"kubernetes role {t.BaoName}");
-        }
-
-        // 4. Transit key of the tenant (envelope encryption of selected fields, ADR 0005).
+        // 2. Transit key of the tenant (envelope encryption of selected fields, ADR 0005).
         if (await bao.ReadAsync(KeyPath(t), ct) is null)
         {
             await bao.WriteAsync(KeyPath(t), new { type = "aes256-gcm96" }, ct);
             report.Changes.Add($"transit key {t.BaoName}");
         }
 
-        // 5. The database credential at the tenant's KV v2 path.
+        // 3. The database credential at the tenant's KV v2 path.
         var wanted = CredentialData(t, credential);
         var stored = await bao.ReadAsync(KvPath(t), ct);
         if (stored is null || !SameData(stored.Value.GetProperty("data").GetProperty("data"), wanted))
         {
             await bao.WriteAsync(KvPath(t), new { data = wanted }, ct);
-            report.Changes.Add($"credential {settings.KvMount}/tenants/{t.Id}/db");
+            report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db");
         }
 
-        await VerifyProvisionedAsync(t, credential, connect, policy, wanted, report, ct);
+        await VerifyProvisionedAsync(t, credential, connect, wanted, report, ct);
         return report;
     }
 
-    private async Task VerifyProvisionedAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, string policy,
+    private async Task VerifyProvisionedAsync(TenantTarget t, DbCredential credential, DbEndpoint connect,
         Dictionary<string, string> wanted, Report report, CancellationToken ct)
     {
         await using (var c = await OpenAsync(connect, credential.Username, credential.Password, t.DbName, ct))
@@ -115,15 +87,11 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             report.Verified.Add($"role {credential.Username} cannot open database postgres ({e.SqlState})");
         }
 
-        Check((await bao.ReadAsync(PolicyPath(t), ct))?.GetProperty("data").GetProperty("policy").GetString() == policy,
-            $"policy {t.BaoName} differs");
-        var role = await bao.ReadAsync(RolePath(t), ct);
-        Check(role is not null && RoleMatches(role.Value.GetProperty("data"), t), $"kubernetes role {t.BaoName} differs");
         Check(await bao.ReadAsync(KeyPath(t), ct) is not null, $"transit key {t.BaoName} missing");
         var stored = await bao.ReadAsync(KvPath(t), ct);
         Check(stored is not null && SameData(stored.Value.GetProperty("data").GetProperty("data"), wanted),
-            $"credential at {settings.KvMount}/tenants/{t.Id}/db differs");
-        report.Verified.Add($"OpenBao: policy, kubernetes role, transit key and credential of {t.BaoName} as declared");
+            $"credential at {settings.KvMount}/tenants/{t.BaoName}/db differs");
+        report.Verified.Add($"OpenBao: transit key and credential of {t.BaoName} as declared");
     }
 
     public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct)
@@ -133,17 +101,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         if (await bao.ReadAsync(KvMetadataPath(t), ct) is not null)
         {
             await bao.DeleteAsync(KvMetadataPath(t), ct);
-            report.Changes.Add($"credential {settings.KvMount}/tenants/{t.Id}/db deleted, all versions");
-        }
-        if (await bao.ReadAsync(RolePath(t), ct) is not null)
-        {
-            await bao.DeleteAsync(RolePath(t), ct);
-            report.Changes.Add($"kubernetes role {t.BaoName} deleted");
-        }
-        if (await bao.ReadAsync(PolicyPath(t), ct) is not null)
-        {
-            await bao.DeleteAsync(PolicyPath(t), ct);
-            report.Changes.Add($"policy {t.BaoName} deleted");
+            report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db deleted, all versions");
         }
         if (await bao.ReadAsync(KeyPath(t), ct) is not null)
         {
@@ -155,12 +113,12 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
 
         foreach (var (path, what) in new[]
         {
-            (KvMetadataPath(t), "credential"), (RolePath(t), "kubernetes role"), (PolicyPath(t), "policy"), (KeyPath(t), "transit key"),
+            (KvMetadataPath(t), "credential"), (KeyPath(t), "transit key"),
         })
         {
             Check(await bao.ReadAsync(path, ct) is null, $"{what} {path} still exists");
         }
-        report.Verified.Add($"OpenBao: credential, kubernetes role, policy and transit key of {t.BaoName} absent");
+        report.Verified.Add($"OpenBao: credential and transit key of {t.BaoName} absent");
 
         if (t.Tier == "standard")
         {
@@ -435,17 +393,6 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         data.ValueKind == JsonValueKind.Object
         && data.EnumerateObject().Count() == wanted.Count
         && wanted.All(kv => data.TryGetProperty(kv.Key, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() == kv.Value);
-
-    private static bool RoleMatches(JsonElement data, TenantTarget t) =>
-        Strings(data, "bound_service_account_names").SequenceEqual([t.ServiceAccount])
-        && Strings(data, "bound_service_account_namespaces").SequenceEqual([t.Namespace])
-        && Strings(data, "token_policies").SequenceEqual([t.BaoName])
-        && data.TryGetProperty("token_ttl", out var ttl) && ttl.GetInt64() == RoleTtlSeconds;
-
-    private static IEnumerable<string> Strings(JsonElement data, string name) =>
-        data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
-            ? v.EnumerateArray().Select(x => x.GetString() ?? "")
-            : [];
 
     private static void Check(bool condition, string message)
     {

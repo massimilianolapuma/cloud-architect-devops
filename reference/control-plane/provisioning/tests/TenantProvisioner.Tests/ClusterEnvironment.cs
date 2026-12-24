@@ -33,7 +33,7 @@ public sealed class ClusterEnvironment
     public static string NewTenantId() => "jt" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3));
 
     public TenantTarget Target(string id) => TenantTarget.Create(
-        id, "standard", TenantIds.DatabaseName(id), $"tenant-{id}", "tenant-secrets",
+        id, "standard", TenantIds.DatabaseName(id), $"tenant-{id}",
         "shared-rw.data.svc.cluster.local.", 5432);
 
     public async Task<Provisioner> ProvisionerAsync(CancellationToken ct, TimeSpan? databaseWait = null)
@@ -130,20 +130,13 @@ public sealed class ClusterEnvironment
         var publicConnect = await c.ScalarAsync<bool>(Provisioner.PublicCanConnectSql, ct);
 
         var bao = await LoginAsync(ct);
-        var policy = (await bao.ReadAsync($"sys/policies/acl/tenant-{id}", ct))!.Value.GetProperty("data").GetProperty("policy").GetString()!;
-        var role = (await bao.ReadAsync($"auth/kubernetes/role/tenant-{id}", ct))!.Value.GetProperty("data");
-        var roleConfig = string.Join("|",
-            role.GetProperty("bound_service_account_names").GetRawText(),
-            role.GetProperty("bound_service_account_namespaces").GetRawText(),
-            role.GetProperty("token_policies").GetRawText(),
-            role.GetProperty("token_ttl").GetRawText());
         var key = (await bao.ReadAsync($"transit/keys/tenant-{id}", ct))!.Value.GetProperty("data").GetProperty("keys");
         var created = key.EnumerateObject().Select(p => p.Value.GetInt64()).Min();
-        var meta = (await bao.ReadAsync($"secret/metadata/tenants/{id}/db", ct))!.Value.GetProperty("data");
+        var meta = (await bao.ReadAsync($"secret/metadata/tenants/tenant-{id}/db", ct))!.Value.GetProperty("data");
         var versions = meta.GetProperty("versions").EnumerateObject().Count();
-        var stored = (await bao.ReadAsync($"secret/data/tenants/{id}/db", ct))!.Value
+        var stored = (await bao.ReadAsync($"secret/data/tenants/tenant-{id}/db", ct))!.Value
             .GetProperty("data").GetProperty("data").GetProperty("password").GetString()!;
-        return new TenantSnapshot(publicConnect, acl, policy, roleConfig, created, versions, stored);
+        return new TenantSnapshot(publicConnect, acl, created, versions, stored);
     }
 
     public async Task<bool> OpenBaoObjectsAbsentAsync(string id, CancellationToken ct)
@@ -151,8 +144,7 @@ public sealed class ClusterEnvironment
         var bao = await LoginAsync(ct);
         foreach (var path in new[]
         {
-            $"sys/policies/acl/tenant-{id}", $"auth/kubernetes/role/tenant-{id}",
-            $"transit/keys/tenant-{id}", $"secret/metadata/tenants/{id}/db",
+            $"transit/keys/tenant-{id}", $"secret/metadata/tenants/tenant-{id}/db",
         })
         {
             if (await bao.ReadAsync(path, ct) is not null)

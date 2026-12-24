@@ -205,10 +205,12 @@ bao_enter_shares() { # bao_enter_shares <folder of keys>: two of the three
 # bao_open <folder of keys>: an initialised OpenBao that is sealed, for example after its Pod was made again.
 bao_open() {
   opened() { [ "$(bao_status sealed)" = false ]; }
+  active() { curl -fsS -o /dev/null "${BAO}/v1/sys/health"; } # open and serving: right after the last share it answers 500
   if ! opened; then
     if [ "$(cat "$1/seal")" = shares ]; then bao_enter_shares "$1"; fi
     wait_for 60 "OpenBao to open" opened || setup_fail "OpenBao stays sealed: $(kc -n openbao logs openbao-0 --tail=20 | grep -E 'ERROR|rror ' | tail -n 1 | cut -c1-200)"
   fi
+  wait_for 60 "OpenBao to serve" active || setup_fail "OpenBao is open and does not serve"
   kc -n openbao wait --for=condition=Ready pod/openbao-0 --timeout=120s
 }
 bao_root() { # bao_root <method> <path>, JSON body (if any) on standard input
@@ -263,23 +265,32 @@ part_openbao() {
 kv_ready() { bao_root GET secret/config </dev/null; } # it refuses writes for a moment after it was mounted
 # What a new OpenBao holds, written with its first root token.
 bao_configure() {
-  local p oa_accessor approver_ids user name eid
+  local p accessor oa_accessor approver_ids user name eid
   echo '{"type":"kubernetes"}' | bao_root POST sys/auth/kubernetes
   # By name, with the certificate and the token that OpenBao finds in its Pod: a copy opened in a new cluster
   # then takes that cluster's sign-ins at once. By address it refused them (trial T1).
   echo '{"kubernetes_host":"https://kubernetes.default.svc"}' | bao_root POST auth/kubernetes/config
   echo '{"type":"kv","options":{"version":"2"}}' | bao_root POST sys/mounts/secret
   echo '{"type":"transit"}' | bao_root POST sys/mounts/transit
-  # The provisioning Job's policy: tenant policies, roles, transit keys and credentials,
-  # nothing else.
-  jq -n --arg p 'path "sys/policies/acl/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
-path "auth/kubernetes/role/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
-path "secret/data/tenants/*" { capabilities = ["create", "read", "update"] }
-path "secret/metadata/tenants/*" { capabilities = ["read", "delete"] }
-path "transit/keys/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
+  # The provisioning Job: the credential and the Transit key of a tenant, and nothing that gives rights. It writes
+  # no policy and no role, because their names would limit nothing of what is in them. The parameters are the two
+  # that it sends: it cannot make a key exportable, nor import one.
+  jq -n --arg p 'path "secret/data/tenants/+/db" { capabilities = ["create", "read", "update"] }
+path "secret/metadata/tenants/+/db" { capabilities = ["read", "delete"] }
+path "transit/keys/tenant-*" {
+  capabilities = ["create", "read", "update", "delete"]
+  allowed_parameters = { "type" = ["aes256-gcm96"], "deletion_allowed" = [true] }
+}
 ' '{policy: $p}' | bao_root PUT sys/policies/acl/provisioner
   echo '{"bound_service_account_names":["provisioner"],"bound_service_account_namespaces":["provisioning"],"token_policies":["provisioner"],"token_ttl":900}' \
     | bao_root POST auth/kubernetes/role/provisioner
+  # Every tenant's SecretStore: one role, for the service account tenant-secrets in a namespace tenant-*, and one
+  # policy, whose path is the namespace that signed in. A short life: a token outlives its namespace.
+  accessor="$(bao_root GET sys/auth </dev/null | jq -r '(.data // .)["kubernetes/"].accessor')"
+  jq -n --arg a "$accessor" '{policy: ("path \"secret/data/tenants/{{identity.entity.aliases." + $a + ".metadata.service_account_namespace}}/db\" { capabilities = [\"read\"] }\n")}' \
+    | bao_root PUT sys/policies/acl/tenant-credential
+  echo '{"bound_service_account_names":["tenant-secrets"],"bound_service_account_namespaces":["tenant-*"],"token_policies":["tenant-credential"],"token_ttl":120,"token_max_ttl":120}' \
+    | bao_root POST auth/kubernetes/role/tenant-credential
   wait_for 60 "the key-value engine" kv_ready || setup_fail "the key-value engine does not answer"
   # The service's signing key lives here and nowhere else in a lasting way: it comes back with OpenBao's backup.
   # External Secrets brings it to the service, with a role that reads this one entry.

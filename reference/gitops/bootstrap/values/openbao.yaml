@@ -32,7 +32,11 @@ server:
         limits: {cpu: 100m, memory: 32Mi}
       volumeMounts: [{name: key, mountPath: /key}]
   extraSecretEnvironmentVars:
-    - {envName: PGPASSWORD, secretName: openbao-db-app, secretKey: password}
+    # OpenBao's own name for it, which nothing else reads. Not PGPASSWORD, and no address below without a password:
+    # the driver of the database engine takes PGPASSWORD from this environment, and whoever may define a connection
+    # there (oa-admin) came into OpenBao's own database with it (seen on 2026-12-24).
+    # `uri` and not `fqdn-uri`: that name has no dot at its end, and here a search domain answers it with 127.0.0.1.
+    - {envName: BAO_PG_CONNECTION_URL, secretName: openbao-db-app, secretKey: uri}
   volumes:
     - name: key
       emptyDir: {medium: Memory, sizeLimit: 1Mi}
@@ -53,7 +57,6 @@ server:
         cluster_address = "[::]:8201"
       }
       storage "postgresql" {
-        connection_url = "postgres://openbao@openbao-db-rw.openbao.svc.cluster.local.:5432/openbao?sslmode=require"
         ha_enabled = "true"
         max_parallel = "16"
       }

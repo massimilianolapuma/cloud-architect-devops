@@ -25,8 +25,6 @@ public class ClusterTests(ClusterEnvironment env) : IClassFixture<ClusterEnviron
         {
             var first = await provisioner.ProvisionAsync(target, credential, env.Connect, ct);
             Assert.Contains(first.Changes, c => c.Contains("REVOKE CONNECT", StringComparison.Ordinal));
-            Assert.Contains(first.Changes, c => c.StartsWith("policy", StringComparison.Ordinal));
-            Assert.Contains(first.Changes, c => c.StartsWith("kubernetes role", StringComparison.Ordinal));
             Assert.Contains(first.Changes, c => c.StartsWith("transit key", StringComparison.Ordinal));
             Assert.Contains(first.Changes, c => c.StartsWith("credential", StringComparison.Ordinal));
             var before = await env.SnapshotAsync(id, credential, ct);
@@ -111,8 +109,6 @@ public class ClusterTests(ClusterEnvironment env) : IClassFixture<ClusterEnviron
 public sealed record TenantSnapshot(
     bool PublicCanConnect,
     string DatabaseAcl,
-    string Policy,
-    string RoleConfig,
     long TransitKeyCreated,
     int CredentialVersions,
     string StoredPassword);

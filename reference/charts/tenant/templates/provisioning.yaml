@@ -99,8 +99,8 @@ spec:
 {{- if ne .Values.lifecycle "suspended" }}
 ---
 # Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):
-# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's policy,
-# Kubernetes-auth role and transit key, and the database credential at its KV v2 path;
+# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's
+# transit key and the database credential at its KV v2 path;
 # postconditions verified before exit. With lifecycle purge it removes the OpenBao
 # objects and verifies their absence and the database's. Idempotent.
 # A plain resource of the Application, not an Argo CD hook: Argo CD puts a finalizer on a
@@ -157,8 +157,6 @@ spec:
             - {{ include "tenant.db" . }}
             - --tenant-namespace
             - {{ include "tenant.ns" . }}
-            - --tenant-service-account
-            - {{ .Values.platform.secretsServiceAccount }}
             - --openbao-address
             - {{ $bao.address }}
             - --openbao-auth-mount

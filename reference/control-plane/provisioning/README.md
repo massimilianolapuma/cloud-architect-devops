@@ -11,19 +11,19 @@ The chart renders it as a Job in sync wave 4 of the tenant's Application, in nam
 1. Reads the tenant role's credential through the Kubernetes API. That is the only Secret the chart's per-tenant `Role` lets it read: `data/tenant-<id>-db` for a standard tenant, `tenant-<id>/tenant-<id>-app` for a premium one.
 2. Connects to the tenant database as that role, its owner. If `PUBLIC` holds `CONNECT`, runs `REVOKE CONNECT ON DATABASE ... FROM PUBLIC`. PostgreSQL builds the statement with `format('%I')`, so the name is never concatenated.
 3. Logs in to OpenBao with Kubernetes auth (role `provisioner`) and writes, only where they differ:
-   - the policy `tenant-<id>`: read on `secret/data/tenants/<id>/*`, nothing else;
-   - the Kubernetes-auth role `tenant-<id>`, bound to service account `tenant-secrets` in namespace `tenant-<id>` (CP-D19);
    - the transit key `tenant-<id>`;
-   - the credential (`username`, `password`, `host`, `port`, `dbname`) at `secret/data/tenants/<id>/db`. The tenant's `ExternalSecret` delivers it to the namespace through its own `SecretStore`. The Job copies no Secret.
+   - the credential (`username`, `password`, `host`, `port`, `dbname`) at `secret/data/tenants/tenant-<id>/db`. The tenant's `ExternalSecret` delivers it to the namespace through its own `SecretStore`. The Job copies no Secret.
+
+   It writes no policy and no role: one policy and one role, made by the bootstrap, serve every tenant, and take the path from the namespace that signs in (`reference/gitops/bootstrap/README.md`, "Who may do what in OpenBao"). Until 2026-12-24 the Job wrote a pair for each tenant, and with that right it could have written any: a name limits nothing of what is in a policy.
 4. Verifies the postconditions and exits non-zero if one fails:
    - the database opens with the tenant's credential;
    - `PUBLIC` has no `CONNECT`;
    - the role cannot open `postgres` (SQLSTATE 42501);
-   - policy, role, key and credential are as declared.
+   - key and credential are as declared.
 
 **`--mode deprovision`** (`lifecycle: purge`):
 
-1. Deletes the credential (all versions, through its metadata), the role, the policy and the transit key. The transit key gets `deletion_allowed` first.
+1. Deletes the credential (all versions, through its metadata) and the transit key. The transit key gets `deletion_allowed` first.
 2. Verifies each absence.
 3. For a standard tenant, and for the source of a tier change that a purge cut short, verifies that the database is gone: the tenant's own role gets SQLSTATE 3D000 for it. A premium tenant's database goes with its own cluster when the file is removed; its retained volumes are deleted by `reference/control-plane/purge-volumes.sh`, not here.
 

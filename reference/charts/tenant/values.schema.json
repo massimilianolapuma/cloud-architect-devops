@@ -118,6 +118,9 @@
             },
             "provisionerRole": {
               "type": "string"
+            },
+            "credentialRole": {
+              "type": "string"
             }
           }
         },

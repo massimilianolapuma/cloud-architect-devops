@@ -43,7 +43,7 @@ public sealed record JobOptions(
     private static readonly string[] Flags =
     [
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
-        "--tenant-service-account", "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
+        "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
     ];
 
@@ -77,7 +77,7 @@ public sealed record JobOptions(
         }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
-            Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), Get("--tenant-service-account"), host, 5432);
+            Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
         return new JobOptions(
             mode, target, secret[0], secret[1],
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),

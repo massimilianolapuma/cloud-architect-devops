@@ -39,12 +39,11 @@ bao_login() { # bao_login <namespace> <service account> <role>: prints a token
 bao_code() { # bao_code <token> <path>: HTTP status of a read
   curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${BAO}/v1/$2"
 }
-bao_absent() { # bao_absent <id>: policy, role and secret path of the tenant all answer 404
+bao_absent() { # bao_absent <id>: the Transit key and the credential of the tenant answer 404
   local tok
   tok="$(bao_login provisioning provisioner provisioner)"
-  expect_eq "$(bao_code "$tok" "sys/policies/acl/tenant-$1")" 404 "OpenBao policy tenant-$1"
-  expect_eq "$(bao_code "$tok" "auth/kubernetes/role/tenant-$1")" 404 "OpenBao role tenant-$1"
-  expect_eq "$(bao_code "$tok" "secret/metadata/tenants/$1/db")" 404 "OpenBao secret path tenants/$1/db"
+  expect_eq "$(bao_code "$tok" "transit/keys/tenant-$1")" 404 "OpenBao key tenant-$1"
+  expect_eq "$(bao_code "$tok" "secret/metadata/tenants/tenant-$1/db")" 404 "OpenBao secret path tenants/tenant-$1/db"
 }
 
 # ------------------------------------------------------------------ memory (PC18)
@@ -272,11 +271,11 @@ pass "A12: an internal unit gets the ring internal, and no premium tier; 400 wit
 step "A11 acme's credential arrives through OpenBao and External Secrets; a cross-tenant ExternalSecret is refused"
 owner="$(kc -n tenant-acme get secret db-credentials -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')"
 expect_eq "$owner" "ExternalSecret/db-credentials" "owner of the Secret db-credentials"
-tok="$(bao_login tenant-acme tenant-secrets tenant-acme)"
-bao_hash="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$tok") "${BAO}/v1/secret/data/tenants/acme/db" | jq -S -c .data.data | shasum -a 256 | cut -c1-64)"
+tok="$(bao_login tenant-acme tenant-secrets tenant-credential)"
+bao_hash="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$tok") "${BAO}/v1/secret/data/tenants/tenant-acme/db" | jq -S -c .data.data | shasum -a 256 | cut -c1-64)"
 k8s_hash="$(kc -n tenant-acme get secret db-credentials -o json | jq -S -c '.data | map_values(@base64d)' | shasum -a 256 | cut -c1-64)"
 unset tok
-expect_eq "$k8s_hash" "$bao_hash" "db-credentials against OpenBao secret/tenants/acme/db (digest of the values)"
+expect_eq "$k8s_hash" "$bao_hash" "db-credentials against OpenBao secret/tenants/tenant-acme/db (digest of the values)"
 expect_eq "$(probe tenant-acme probe connect --db tenant_acme)" "ok" "db-credentials opens tenant_acme"
 others="$(kc -n tenant-acme get secrets -o json | jq -r '.items[] | select(.metadata.labels["app.kubernetes.io/part-of"] != "control-plane-check")
   | select((.metadata.ownerReferences // []) | map(.kind) | index("ExternalSecret") | not) | .metadata.name')"
@@ -296,8 +295,8 @@ spec:
   dataFrom: [{extract: {key: $2}}]
 YAML
 }
-es a11-own tenants/acme/db
-es a11-cross tenants/initech/db
+es a11-own tenants/tenant-acme/db
+es a11-cross tenants/tenant-initech/db
 own_ready=""
 for _ in $(seq 1 45); do
   own_ready="$(kc -n tenant-acme get externalsecret a11-own -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
@@ -316,7 +315,7 @@ expect_eq "$own_ready" True "ExternalSecret on acme's own path (control)"
 expect_eq "$cross_secret" "" "Secret created by the cross-tenant ExternalSecret"
 kc -n tenant-acme delete externalsecret a11-own a11-cross >/dev/null
 note "versions: External Secrets $(kc -n external-secrets get deploy external-secrets -o jsonpath='{.spec.template.spec.containers[0].image}'), OpenBao $(kc -n openbao get statefulset openbao -o jsonpath='{.spec.template.spec.containers[0].image}')"
-pass "A11: db-credentials owned by its ExternalSecret, equal to OpenBao's tenants/acme/db, opens tenant_acme, no Job-written Secret; initech's path refused, acme's own path synced"
+pass "A11: db-credentials owned by its ExternalSecret, equal to OpenBao's tenants/tenant-acme/db, opens tenant_acme, no Job-written Secret; initech's path refused, acme's own path synced"
 
 # ================================================================== A13
 step "A13 the product: the placeholder until a release file, then its chart digest, in the API"

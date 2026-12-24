@@ -32,7 +32,7 @@ if ! kc get nodes >/dev/null 2>&1; then echo "profile cad is not running: nothin
     for id in $TENANTS; do rules setField "$(text_json "$(file_of "$id")")" '"lifecycle"' '"purge"' > "${WORK}/p"; cp "${WORK}/p" "$(file_of "$id")"; done
     push tenants "purge the tenants of the proof"
     for id in $TENANTS; do
-      if until_ok 300 purged "$id"; then note "${id}: purged, OpenBao too"; else echo "NOT PURGED: ${id}: its entries in OpenBao may stay (tenants/${id}, role and policy tenant-${id}); $(app_line "$id")" >&2; fi
+      if until_ok 300 purged "$id"; then note "${id}: purged, OpenBao too"; else echo "NOT PURGED: ${id}: its entries in OpenBao may stay (tenants/tenant-${id}, key tenant-${id}); $(app_line "$id")" >&2; fi
     done
   fi
 

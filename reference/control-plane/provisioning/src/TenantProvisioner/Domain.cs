@@ -17,9 +17,9 @@ public static partial class TenantIds
 
 /// <summary>The tenant as the Job sees it. <see cref="DbHost"/> and <see cref="DbPort"/> are what
 /// the tenant's workloads use; they are written to OpenBao with the credential.</summary>
-public sealed record TenantTarget(string Id, string Tier, string DbName, string Namespace, string ServiceAccount, string DbHost, int DbPort)
+public sealed record TenantTarget(string Id, string Tier, string DbName, string Namespace, string DbHost, int DbPort)
 {
-    public static TenantTarget Create(string id, string tier, string dbName, string ns, string serviceAccount, string dbHost, int dbPort)
+    public static TenantTarget Create(string id, string tier, string dbName, string ns, string dbHost, int dbPort)
     {
         if (!TenantIds.IsValid(id))
         {
@@ -37,7 +37,7 @@ public sealed record TenantTarget(string Id, string Tier, string DbName, string 
         {
             throw new ArgumentException($"namespace {ns} is not tenant {id}'s", nameof(ns));
         }
-        return new TenantTarget(id, tier, dbName, ns, serviceAccount, dbHost, dbPort);
+        return new TenantTarget(id, tier, dbName, ns, dbHost, dbPort);
     }
 
     public string BaoName => $"tenant-{Id}";

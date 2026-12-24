@@ -27,7 +27,9 @@ platform:
     transitMount: transit
     authMount: kubernetes
     provisionerRole: provisioner
-  # Service account of the tenant namespace that the tenant's OpenBao role is bound to.
+    # The one role with which every tenant's SecretStore signs in.
+    credentialRole: tenant-credential
+  # Service account of the tenant namespace that this role is bound to.
   secretsServiceAccount: tenant-secrets
   cnpgOperatorNamespace: cnpg-system
   # Quota per tier (ADR 0004). Requests only; limits are required per container.
