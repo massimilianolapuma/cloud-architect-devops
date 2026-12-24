@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Trial T2 of the platform recovery (design revision 5): the comparison after a disaster, on living tenants.
-# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7.
+# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7. The cases that
+# were added after it (M1, M2, M3 below), and the service as it is since then, have not run on the cluster.
 #
 #   t2.sh        the trial, then its clean-up
 #   t2.sh down   the clean-up alone, after a run that stopped halfway
@@ -17,6 +18,13 @@
 #       host comes back older; the first sync
 #   R3  registry and Git both older: a suspension that only the cluster knows (F1)
 #   R4  a Git generator that fails deletes nothing
+#
+# Added after the review of 2026-12-24:
+#   M1  t2-late: purged after every copy was made, so that only its living cluster, which has nothing of it,
+#       can tell (in R3): closed, "not known" on the list, and its resume is refused
+#   M2  t2-susp: suspended and applied in the backup, resumed after it (in R3): not called applied until it is
+#   M3  the service started in normal mode by mistake on the older registry (in R1): it writes nothing, says
+#       why, and gives no last known list
 #
 # The purges that are held and have to end (annex J of the design):
 #   J1  t2-dropped: its database was dropped before the disaster; confirmed, it ends deleted by itself
@@ -45,7 +53,7 @@ case "$MODE" in run | down) ;; *) echo "usage: t2.sh [down]" >&2; exit 2 ;; esac
 # shellcheck source=../control-plane/lib.sh
 . "${HERE}/../control-plane/lib.sh"
 
-IDS="t2-keep t2-susp t2-purge t2-reuse t2-held t2-dropped t2-wiped t2-past t2-urgent t2-limited t2-f1"
+IDS="t2-keep t2-susp t2-purge t2-reuse t2-held t2-dropped t2-wiped t2-past t2-urgent t2-limited t2-f1 t2-late"
 STARTED=$SECONDS
 WATCHER=""
 
@@ -173,11 +181,14 @@ registry_restore() { # registry_restore <file>, with the service stopped
   perl -e 'alarm shift; exec @ARGV' 120 kubectl --context "$CTX" -n control-plane exec -i registry-1 -c postgres -- psql -X -q -v ON_ERROR_STOP=1 -d registry < "$1" >/dev/null
   expect_eq "$(psql_in control-plane registry-1 registry "SELECT count(*) FROM tenants")" "$(sed -n '/^COPY public.tenants /,/^\\\.$/p' "$1" | sed '1d;$d' | wc -l | tr -d ' ')" "rows in the restored registry"
 }
+rows() { psql_in control-plane registry-1 registry "SELECT string_agg(id || ' ' || version, ',' ORDER BY id) FROM tenants"; }
 git_back() { # git_back <commit>: the host comes back from an older copy
   kc -n gitops exec deployment/git -- git -C /srv/git/tenants.git update-ref refs/heads/main "$1"
   expect_eq "$(head_sha)" "$1" "head of the older Git host"
 }
-known_list() { request 200 GET /known-list "$T_READER"; printf '%s' "$BODY" > "$1"; }
+# The service gives the list only after it has compared its registry with the repository, once since its start.
+gives_list() { api GET /known-list "$T_READER"; [ "$CODE" = 200 ]; }
+known_list() { wait_for 180 "the last known list" gives_list || fail "no last known list: ${CODE} ${BODY}"; printf '%s' "$BODY" > "$1"; }
 
 # ------------------------------------------------------------------ the comparison
 order() { # order <id> <generation> <order>: a line of the incident file
@@ -188,9 +199,8 @@ order() { # order <id> <generation> <order>: a line of the incident file
 incident() { printf '{"incident":"%s","orders":[]}\n' "$1" > "${WORK}/incident.json"; }
 CLUSTER_FILTER="." # J5 takes one object out of the file
 read_cluster() { # the living cluster as a person reads it, new for every call
-  kc get namespaces,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,clusters.postgresql.cnpg.io -A -l tenant.cad/id -o json > "${WORK}/labelled.json"
-  kc get persistentvolumes -o json > "${WORK}/volumes.json"
-  jq -s '{kind: "List", items: (map(.items) | add)}'" | ${CLUSTER_FILTER}" "${WORK}/labelled.json" "${WORK}/volumes.json" > "${WORK}/cluster.json"
+  "${HERE}/read-cluster.sh" "$CTX" 2>/dev/null > "${WORK}/cluster.read" || fail "the cluster was not read"
+  jq "$CLUSTER_FILTER" "${WORK}/cluster.read" > "${WORK}/cluster.json"
 }
 recovery() { # recovery compare|apply <options>: the command of the service, from this Mac, as people run it
   local verb="$1" user password; shift
@@ -336,7 +346,7 @@ expect_eq "$(printf '%s' "$BODY" | jq length)" 0 "tenants in the registry (task 
 [ -z "$(head_sha)" ] || setup_fail "tenants.git is not empty: task testbed:down, then task controlplane:up"
 [ "$(kc -n argocd get appproject tenants -o json | jq '.spec.syncWindows // [] | length')" = 0 ] || setup_fail "the AppProject tenants has sync windows already"
 kc -n control-plane exec registry-1 -c postgres -- pg_dump --version >/dev/null || setup_fail "no pg_dump in the registry's Pod"
-api GET /known-list "$T_READER"; [ "$CODE" = 200 ] || setup_fail "the running tenant-manager has no /known-list: run task controlplane:up from this branch"
+wait_for 180 "the last known list" gives_list || setup_fail "the running tenant-manager gives no /known-list (${CODE}): run task controlplane:up from this branch"
 dotnet publish "${CP}/tenant-manager/src/TenantManager.Api" -c Release -o "${WORK}/tm" --nologo -v quiet >/dev/null || setup_fail "the command did not build"
 new_signer() { GNUPGHOME="$GNUPG_DIR" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$1 <$1@cad.local>" ed25519 sign never 2>/dev/null
   GNUPGHOME="$GNUPG_DIR" gpg --batch --with-colons --list-secret-keys "$1@cad.local" | awk -F: '/^fpr:/ { print $10; exit }'; }
@@ -404,10 +414,22 @@ KEEP_PODS="$(pod_uids t2-keep)"
 step "R1 the hub is lost; the registry comes back older than Git"
 hub_lost
 registry_restore "${WORK}/registry-1.sql"
+
+step "M3 the service is started in normal mode by mistake, on the older registry"
+OLDER_HEAD="$(head_sha)"; ROWS="$(rows)"
+service_up
+says_older() { grep -q "the registry is older than the tenants repository" <<<"$(kc -n control-plane logs deployment/tenant-manager --tail=-1)"; }
+wait_for 180 "the service to say that its registry is older" says_older || fail "M3: the service does not say that its registry is older"
+untouched() { [ "$(head_sha)" = "$OLDER_HEAD" ] && [ "$(rows)" = "$ROWS" ]; }
+stays 90 "M3: the service wrote from an older registry" untouched
+request 503 GET /known-list "$T_READER"
+service_down
+pass "M3: in normal mode on an older registry no file and no row was written, and no last known list was given"
+
 recovery_mode
 expect_eq "$(state_of t2-susp)" ready "t2-susp in the restored registry (older than its suspension)"
 incident INC-T2-1
-R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:OPEN/1 new:OPEN/1 past:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:OPEN/1 wiped:HELD/1"
+R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 late:OPEN/1 limited:OPEN/1 new:OPEN/1 past:OPEN/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:OPEN/1 wiped:HELD/1"
 # J5, on a list that nobody signs: the cluster's file without the Database object of t2-held.
 CLUSTER_FILTER='del(.items[] | select(.kind == "Database" and .metadata.name == "tenant-t2-held"))'
 compare "$R1"; data_says t2-held "not known" "J5"
@@ -501,7 +523,7 @@ git_back "$OLD_HEAD"
 expect_eq "$(file_says t2-susp)" active "t2-susp on the older Git host"
 recovery_mode; incident INC-T2-2
 order t2-wiped 1 open # J3: by name, and without its data it does not count
-R2="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 limited:SUSPENDED/1 new:OPEN/1 past:HELD/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:SUSPENDED/1 wiped:SUSPENDED/1"
+R2="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 late:OPEN/1 limited:SUSPENDED/1 new:OPEN/1 past:HELD/1 purge:DELETED/1 reuse:OPEN/2 susp:SUSPENDED/1 urgent:SUSPENDED/1 wiped:SUSPENDED/1"
 compare "$R2"
 for id in t2-dropped t2-wiped; do
   db_exists "$id" || setup_fail "J4: the sync made no database for ${id}: there is nothing to be mistaken for its data"
@@ -525,14 +547,29 @@ pass "J1: a purge whose database was gone before the disaster was confirmed and 
 step "R3 a suspension that only the cluster knows (F1)"
 CLOSED="$CLOSED t2-limited t2-past"; watch_set "$CLOSED" closed
 OLD_HEAD="$(head_sha)"; registry_dump "${WORK}/registry-3.sql"; known_list "${WORK}/known.json"
-suspend t2-f1; wait_closed t2-f1 "R3"; CLOSED="$CLOSED t2-f1"; watch_set "$CLOSED" closed
+suspend t2-f1; wait_closed t2-f1 "R3"; CLOSED="$CLOSED t2-f1"
+CLOSED="${CLOSED/ t2-susp/}"; watch_set "$CLOSED" closed
+request 202 DELETE /tenants/t2-susp/suspension "$T_OPERATOR"; wait_field t2-susp .state ready 900 "M2, resumed after the copies"
+offboard t2-late; wait_field t2-late .state deleted 1800 "M1, purged after the copies"
 hub_lost
 registry_restore "${WORK}/registry-3.sql"; git_back "$OLD_HEAD"
 recovery_mode; incident INC-T2-3
 expect_eq "$(state_of t2-f1) $(file_says t2-f1)" "ready active" "t2-f1 in the older registry and in the older Git"
-R3="${R2/f1:OPEN/f1:SUSPENDED}"; compare "${R3/dropped:HELD/dropped:DELETED}"; sign; apply_ok
+expect_eq "$(state_of t2-late) $(file_says t2-late)" "ready active" "t2-late, purged, in the older registry and in the older Git"
+expect_eq "$(field t2-susp .suspension)" applied "t2-susp, open on the cluster, in the older registry"
+R3="${R2/f1:OPEN/f1:SUSPENDED}"; R3="${R3/late:OPEN/late:SUSPENDED}"; compare "${R3/dropped:HELD/dropped:DELETED}"
+data_says t2-late "not known" "M1"
+sign; apply_ok
+expect_eq "$(field t2-susp .suspension)" asked "M2: the suspension of t2-susp, which is open on the cluster"
 quiet "R3, before the sync"
 sync_on
+wait_closed t2-susp "M2"; closed_in_fact t2-susp
+wait_closed t2-late "M1"; closed_in_fact t2-late
+CLOSED="$CLOSED t2-susp t2-late"; watch_set "$CLOSED" closed
+request 409 DELETE /tenants/t2-late/suspension "$T_OPERATOR"
+[[ "$BODY" == *restore* ]] || fail "M1: the resume of t2-late is refused for another reason: ${BODY}"
+pass "M1: purged after every copy, t2-late came back closed and without its data, and its resume is refused"
+pass "M2: a suspension that was applied before the backup was called applied only when it was again"
 wait_closed t2-f1 "R3"; closed_in_fact t2-f1
 quiet "R3"
 pass "R3: closed by the cluster's voice alone, and never opened"

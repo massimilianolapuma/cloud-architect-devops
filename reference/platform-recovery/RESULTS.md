@@ -2,6 +2,8 @@
 
 `t2.sh` on the minikube profile `cad`, Podman machine `cad`, on 2026-12-24. Local times. Only what was seen in these runs is recorded.
 
+**The code was changed after these runs and has not run on the cluster since:** see "Changed after the run".
+
 ## The run that passed
 
 Commit `65293e7`, nothing uncommitted, a profile made new for the trial.
@@ -14,7 +16,20 @@ Commit `65293e7`, nothing uncommitted, a profile made new for the trial.
 | `task testbed:down`, `task controlplane:up` | 13:38 | exit 0 |
 | `reference/control-plane/check.sh` on the same commit | 14:15 | **exit 0**, `All 16 control-plane assertions passed.`, 2252 s |
 
-Eleven tenants with a product, two people who sign, and a watcher that tried the login, the Pods and the namespace of the closed and purged tenants every two seconds: 846 looks, none of which failed to read the cluster. No closed tenant opened and no purged one returned.
+Eleven tenants with a product, two people who sign, and a watcher: 846 looks, with two seconds between one and the next, none of which failed to read the cluster. No closed tenant opened and no purged one returned, as far as the watcher and the checks saw.
+
+**What the watcher saw.** Of a closed tenant, whether its role *may* log in (`rolcanlogin`) and whether a Pod of its product runs; of a purged one, whether its namespace is there. It did not log in. Real logins, with the role's own password, were tried only at single moments, when a tenant had just been closed.
+
+**From when.** A tenant was watched from the moment it was known to be closed, not before:
+
+| Tenant | Watched as closed |
+|---|---|
+| `t2-held` | From before the backup |
+| `t2-susp` | From its suspension in R1; not between its resume at the end of R1 and its suspension in R2 |
+| `t2-urgent` | From its closing by hand in R1 |
+| `t2-dropped`, `t2-wiped` | From the end of the first sync of R1, once their login had ended. Not during their purge, nor from the restore of the registry to that sync: a role keeps its login during a purge. `t2-dropped` until J1 |
+| `t2-limited`, `t2-past` | From the end of the first sync of R2. Not from their request to that sync, when they were still open. `t2-past` until J2 |
+| `t2-f1` | From its suspension in R3 |
 
 | Case | What was seen (single observations) |
 |---|---|
@@ -38,6 +53,22 @@ Highest memory of the Argo CD application controller: 1123 MiB, with a limit of 
 | 3 | `ea76902` | Stopped before the trial: 3 database tests failed, because the schema was applied, with its locks, at every start |
 
 **What run 2 showed about the service.** The first sync after a recovery made a new, empty database for a tenant whose purge had already dropped it, and a purge confirmed for such a tenant would never have started. The service now marks the data as gone (`reference/control-plane/README.md`, "Data gone") and takes an Application without an operation as settled. J1 to J5 are the cases for it.
+
+## Changed after the run
+
+A review by reading, on 2026-12-24, found three faults that the trial had not met. They are corrected, each with a test that failed before; **on the cluster neither the corrections nor the new cases have run.**
+
+| Fault | Now | Case added to `t2.sh` |
+|---|---|---|
+| A tenant purged after every copy was made, and absent from its living cluster, was closed without a word on its data: one ordinary resume opened it, empty | Marked as without its data, on the list too; its resume gives `409` | M1, in R3 |
+| A suspension seen applied before the backup still counted when the tenant had been resumed since: the API said `applied` of an open tenant, and a purge could have started on it | `asked` again, until it is seen applied | M2, in R3 |
+| A service started in normal mode on the restored registry wrote the older rows over the newer files | It writes nothing and says why; the comparison refuses to run beside it | M3, in R1 |
+
+Also changed, and part of every case: the cluster is read by `read-cluster.sh`; the last known list is given only after the service has compared its registry with the repository; the list names who may sign.
+
+**What has to run again**: `t2.sh` as a whole. R1, R2 and R3 read, compare and restart with the changed code; J1 to J5 use the changed rule for the data; R4 is not affected. Then `reference/control-plane/check.sh`: the outbox worker, the reconciler and the observer now look at the lock and at the history before each round, and A8, where a commit by hand is repaired, is the case to watch.
+
+**The model of the rules** (`model/`, `task platform-recovery:model`): one tenant, every order of events. With the rule for M1, on 2026-12-24: 3,807,065 states with an id used at most twice, 14,959,400 with three; every search ended, and only what no surviving copy knows is left. Of 37 faults put into the rules 27 were found; without the rule for M1 a purged tenant can be opened after 23 steps. The larger runs: `node run.mjs final 3 --short` and `node --max-old-space-size=14000 run.mjs final-faults`, in that folder.
 
 ## Not exercised
 
