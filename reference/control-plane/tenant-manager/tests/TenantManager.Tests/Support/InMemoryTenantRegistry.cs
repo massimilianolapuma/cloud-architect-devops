@@ -232,6 +232,15 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
+    /// <summary>Test seeding: the tenant and its events, as in a registry restored from before it existed.</summary>
+    public void Forget(string id)
+    {
+        lock (_gate)
+        {
+            _tenants.Remove(id);
+        }
+    }
+
     private Task<RegistryResult> Apply(string id, Audit audit, Func<Tenant?, Decision> decide, Func<Tenant, Tenant> change)
     {
         lock (_gate)

@@ -1,0 +1,119 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Registry;
+
+namespace TenantManager.Api.Recovery;
+
+/// <summary>
+/// Where the sources are. <paramref name="KnownListFile"/> null and a cluster without a file are said by a
+/// person ("none", "lost"), never guessed; so is an empty repository.
+/// </summary>
+public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository);
+
+/// <summary>What was written, and by whose signatures.</summary>
+public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
+
+/// <summary>
+/// Steps 11 and 12 of the runbook: makes the list, and writes a signed one. The writing makes the list
+/// again from the sources as they are now and goes on only if it is the signed one, byte for byte. Rows
+/// first, then the files in one push. Killed at any point, the way on is a new comparison.
+/// </summary>
+public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock)
+{
+    /// <summary>Test seam: runs after each row, before the push and after it, to kill the run or to move a source.</summary>
+    internal Func<string, Task>? StepForTests { get; set; }
+
+    public async Task<Comparison> CompareAsync(RecoveryInputs inputs, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var madeAt = new DateTimeOffset(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        return Comparison.Of(await ReadAsync(inputs, null, ct), madeAt);
+    }
+
+    public async Task<Applied> ApplyAsync(string listFile, IReadOnlyList<string> signatures, RecoveryInputs inputs, CancellationToken ct)
+    {
+        if (!File.Exists(listFile))
+        {
+            throw new RecoveryRefusedException($"{listFile} does not exist");
+        }
+        var bytes = await File.ReadAllBytesAsync(listFile, ct);
+        var signedBy = await ListSignatures.VerifyAsync(bytes, signatures, options.Signers, gitOps.SigningKey, options.GnupgHome ?? gitOps.GnupgHome, ct);
+        var text = Encoding.UTF8.GetString(bytes);
+        var madeAt = Comparison.MadeAtOf(text) ?? throw new RecoveryRefusedException("this is not a list of the comparison");
+
+        var sources = await ReadAsync(inputs, madeAt, ct);
+        var now = Comparison.Of(sources, madeAt);
+        if (now.Text != text)
+        {
+            var moved = now.MovedSince(text);
+            throw new RecoveryRefusedException(moved.Count > 0
+                ? $"moved since the list was made: {string.Join(", ", moved)}; nothing was written: back to the comparison (step 11)"
+                : "the signed list is not the one that the comparison makes from these sources; nothing was written");
+        }
+        var undecided = now.Entries.Where(e => e.Undecided is not null).Select(e => e.Id).ToList();
+        if (undecided.Count > 0)
+        {
+            throw new RecoveryRefusedException($"a person decides first on {string.Join(", ", undecided)}; nothing was written");
+        }
+
+        var digest = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(bytes))}";
+        var rows = 0;
+        foreach (var entry in now.Entries)
+        {
+            if (entry.Row is not { } change)
+            {
+                continue;
+            }
+            var detail = change.Detail.DeepClone().AsObject();
+            detail["signedBy"] = new JsonArray(signedBy.Select(n => (JsonNode?)n).ToArray());
+            detail["list"] = digest;
+            if (!await store.WriteAsync(entry.AsRead, change with { Detail = detail }, ct))
+            {
+                throw new RecoveryRefusedException(
+                    $"the row of {entry.Id} is not as it was read, and was not written; {rows} rows before it were, and no file: back to the comparison (step 11)");
+            }
+            rows++;
+            await StepAsync($"row {entry.Id}");
+        }
+        var files = now.Entries.Select(e => e.File).OfType<FileChange>().ToList();
+        await new RecoveryWriter(gitOps).WriteAsync(sources.Head.Sha, files,
+            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", () => StepAsync("push"), ct);
+        await StepAsync("pushed");
+
+        // Read back: the sources, compared again, leave nothing to write.
+        var after = Comparison.Of(await ReadAsync(inputs, madeAt, ct), madeAt);
+        var left = after.Entries.Where(e => e.Row is not null || e.File is not null || e.Undecided is not null).Select(e => e.Id).ToList();
+        return left.Count == 0 ? new Applied(rows, files.Count, signedBy)
+            : throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
+    }
+
+    private Task StepAsync(string step) => StepForTests?.Invoke(step) ?? Task.CompletedTask;
+
+    private async Task<RecoverySources> ReadAsync(RecoveryInputs inputs, DateTimeOffset? listMadeAt, CancellationToken ct)
+    {
+        var incident = IncidentFile.Parse(await TextAsync(inputs.IncidentFile, "incident file", ct));
+        var known = inputs.KnownListFile is null ? null : KnownList.Parse(await TextAsync(inputs.KnownListFile, "last known list", ct));
+        var clusters = new Dictionary<string, ClusterSnapshot?>(StringComparer.Ordinal);
+        foreach (var (name, file) in inputs.Clusters)
+        {
+            if (file is not null && listMadeAt is { } madeAt && File.GetLastWriteTimeUtc(file) < madeAt.UtcDateTime)
+            {
+                throw new RecoveryRefusedException($"read cluster {name} again: its file is older than the list, so it cannot say that nothing has moved; nothing was written");
+            }
+            clusters[name] = file is null ? null : ClusterSnapshot.Parse(name, await TextAsync(file, $"cluster {name}", ct));
+        }
+        var repository = new GitTenantRepository(gitOps);
+        var head = await repository.ReadHeadAsync(ct);
+        if (head.Sha is null && !inputs.AcceptEmptyRepository)
+        {
+            throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
+        }
+        var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters);
+    }
+
+    private static async Task<string> TextAsync(string file, string what, CancellationToken ct) =>
+        File.Exists(file) ? await File.ReadAllTextAsync(file, ct) : throw new RecoveryRefusedException($"{what}: {file} does not exist");
+}

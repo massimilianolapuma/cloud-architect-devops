@@ -6,6 +6,15 @@ using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 
+if (RecoveryCommand.Is(args))
+{
+    // Steps 11 and 12 of a recovery of the platform: a command, with the service's settings and no server.
+    await using var recoveryDb = new LazyDataSource();
+    return await RecoveryCommand.RunAsync(args,
+        new ConfigurationBuilder().AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: true).AddEnvironmentVariables().Build(),
+        Console.Out, recoveryDb.Open, CancellationToken.None);
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddProblemDetails();
@@ -24,6 +33,7 @@ if (!string.IsNullOrEmpty(connectionString))
     builder.Services.AddSingleton<PostgresTenantRegistry>();
     builder.Services.AddSingleton<ITenantRegistry>(sp => sp.GetRequiredService<PostgresTenantRegistry>());
     builder.Services.AddSingleton<ILifecycleStore>(sp => sp.GetRequiredService<PostgresTenantRegistry>());
+    builder.Services.AddSingleton<IRecoveryStore, PostgresRecoveryStore>();
 }
 else
 {
@@ -88,6 +98,7 @@ app.UseRecoveryMode(recovery);
 app.MapTenantEndpoints();
 
 app.Run();
+return 0;
 
 /// <summary>Entry point, public for the integration tests.</summary>
 public partial class Program;

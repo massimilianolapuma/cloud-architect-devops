@@ -55,6 +55,9 @@ public static class Judgement
 
     public static string Text(Closedness says) => Says[(int)says];
 
+    /// <summary><c>source level/generation</c>, as the list prints every voice.</summary>
+    public static string Text(Voice voice) => $"{voice.Source} {Text(voice.Says)}/{voice.Generation}";
+
     public static Verdict Of(TenantVoices voices)
     {
         var reasons = new List<string>();
@@ -116,5 +119,5 @@ public static class Judgement
 
     private static Closedness Max(Closedness a, Closedness b) => a > b ? a : b;
 
-    private static string Names(IEnumerable<Voice> voices) => string.Join(", ", voices.Select(v => $"{v.Source} {Text(v.Says)}/{v.Generation}"));
+    private static string Names(IEnumerable<Voice> voices) => string.Join(", ", voices.Select(Text));
 }

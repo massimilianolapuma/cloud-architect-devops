@@ -314,6 +314,8 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         command.Parameters.Add(new NpgsqlParameter<string?>("mark_reason", held?.Reason) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
     }
 
+    internal static NpgsqlParameter Text(string name, string? value) => new NpgsqlParameter<string?>(name, value) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text };
+
     internal static NpgsqlParameter Time(string name, DateTimeOffset? value) =>
         new(name, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = (object?)value?.ToUniversalTime() ?? DBNull.Value };
 
@@ -335,7 +337,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         return set;
     }
 
-    private static async Task<long> InsertEvent(NpgsqlConnection connection, NpgsqlTransaction? tx, string tenantId, int generation,
+    internal static async Task<long> InsertEvent(NpgsqlConnection connection, NpgsqlTransaction? tx, string tenantId, int generation,
         string kind, string? commitSha, JsonObject? detail, CancellationToken ct)
     {
         await using var evt = new NpgsqlCommand(

@@ -1,0 +1,211 @@
+using System.Text.Json.Nodes;
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
+using TenantManager.Tests.GitOps;
+using TenantManager.Tests.Support;
+
+namespace TenantManager.Tests.Recovery;
+
+/// <summary>Two people who sign, in the keyring of the class.</summary>
+public sealed class SignersFixture : IDisposable
+{
+    public SignersFixture()
+    {
+        Rita = Keys.GenerateKey("rita <rita@cad.local>");
+        Sara = Keys.GenerateKey("sara <sara@cad.local>");
+    }
+
+    public SigningKeyFixture Keys { get; } = new();
+
+    public string Rita { get; }
+
+    public string Sara { get; }
+
+    public void Dispose() => Keys.Dispose();
+}
+
+/// <summary>
+/// A platform after a disaster, for one test: a registry, a real tenants repository, a cluster, a last
+/// known list, an incident file, and two people who sign.
+/// </summary>
+internal sealed class RecoveryScenario : IDisposable
+{
+    private readonly SignersFixture _people;
+    private readonly Dictionary<string, JsonObject> _namespaces = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonObject> _known = new(StringComparer.Ordinal);
+    private readonly JsonArray _orders = [];
+    private int _lists;
+
+    public RecoveryScenario(SignersFixture people)
+    {
+        _people = people;
+        Repo = new GitTestRepo(people.Keys);
+        // The repository is never empty: another tenant, untouched, on every copy.
+        Tenant("initech", "ready/1", file: "active/1", list: "ready/1", cluster: "active/1");
+    }
+
+    public InMemoryTenantRegistry Registry { get; } = new();
+
+    public GitTestRepo Repo { get; }
+
+    public bool StampLost { get; set; }
+
+    public bool ListMissing { get; set; }
+
+    public Func<string, Task>? Step { get; set; }
+
+    public void Dispose() => Repo.Dispose();
+
+    public static Tenant Row(string id, string state, int generation) =>
+        new(id, $"Tenant {id}", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, generation, DateTimeOffset.UtcNow.AddHours(-1));
+
+    /// <summary>Puts a tenant in each copy, as <c>state/generation</c>; null: that copy does not know it.</summary>
+    public void Tenant(string id, string? row = null, string? file = null, int offboard = 0, string? list = null, string? cluster = null, DateTimeOffset? purgeAfter = null)
+    {
+        static (string, int) Split(string s) => (s.Split('/')[0], int.Parse(s.Split('/')[1]));
+        if (row is not null)
+        {
+            var (state, g) = Split(row);
+            Registry.Seed(Row(id, state, g) with { PurgeAfter = purgeAfter });
+            if (state is TenantStates.Suspended)
+            {
+                Registry.AddEvent(id, g, purgeAfter is null ? EventKinds.Suspended : EventKinds.OffboardingApproved, "somebody");
+            }
+        }
+        if (offboard > 0)
+        {
+            Push(id, File(id, "purge", offboard));
+            Repo.Remove(id, $"tenant({id}): offboard", _people.Keys.Fingerprint);
+        }
+        if (file is not null)
+        {
+            var (lifecycle, g) = Split(file);
+            Push(id, File(id, lifecycle, g));
+        }
+        if (list is not null)
+        {
+            var (state, g) = Split(list);
+            _known[id] = new JsonObject
+            {
+                ["id"] = id, ["displayName"] = $"Tenant {id}", ["env"] = "prod", ["tier"] = "standard", ["class"] = "customer",
+                ["cluster"] = "pool-a", ["ring"] = "standard", ["state"] = state, ["generation"] = g,
+                ["purge"] = "none", ["purgeNotBefore"] = null,
+            };
+        }
+        if (cluster is not null)
+        {
+            var (lifecycle, g) = Split(cluster);
+            Cluster(id, lifecycle, g);
+        }
+    }
+
+    /// <summary>The list as the service writes it now, in place of what the test put together.</summary>
+    public async Task MakeKnownList()
+    {
+        _known.Clear();
+        foreach (var t in KnownList.Write(await Registry.SnapshotAsync(CancellationToken.None), DateTimeOffset.UtcNow)["tenants"]!.AsArray())
+        {
+            _known[t!["id"]!.GetValue<string>()] = t.DeepClone().AsObject();
+        }
+    }
+
+    public void Known(string id, string field, JsonNode value) => _known[id][field] = value;
+
+    public void Cluster(string id, string lifecycle, int generation) => _namespaces[id] = new JsonObject
+    {
+        ["kind"] = "Namespace",
+        ["metadata"] = new JsonObject
+        {
+            ["name"] = $"tenant-{id}", ["uid"] = $"uid-{id}",
+            ["labels"] = new JsonObject
+            {
+                ["tenant.cad/id"] = id, ["tenant.cad/lifecycle"] = lifecycle, ["tenant.cad/generation"] = $"{generation}",
+                ["tenant.cad/env"] = "prod", ["tenant.cad/tier"] = "standard",
+            },
+        },
+    };
+
+    public void Order(string id, int generation, string order, string? from = null)
+    {
+        var entry = new JsonObject { ["tenant"] = id, ["generation"] = generation, ["order"] = order, ["by"] = "Bruno", ["at"] = "2026-12-24T10:00:00Z" };
+        if (from is not null)
+        {
+            entry["from"] = from;
+        }
+        _orders.Add((JsonNode)entry);
+    }
+
+    public static string File(string id, string lifecycle, int generation, string tier = "standard", string? move = null) => GitCliWriter.Render(new TenantSpec(
+        id, "prod", generation, tier, "customer", "pool-a", "standard", Enum.Parse<Lifecycle>(lifecycle, ignoreCase: true), move));
+
+    public void Push(string id, string content) => Repo.PushFromOtherClone($"tenants/{id}.yaml", content, _people.Keys.Fingerprint);
+
+    public void PushUnsigned(string id, string content) => Repo.PushFromOtherClone($"tenants/{id}.yaml", content, null);
+
+    public RecoveryInputs Inputs(bool acceptEmpty = false)
+    {
+        string Write(string name, JsonNode content)
+        {
+            var path = Path.Combine(Repo.Root, name);
+            System.IO.File.WriteAllText(path, content.ToJsonString());
+            return path;
+        }
+        var cluster = Write("cluster.json", new JsonObject { ["kind"] = "List", ["items"] = new JsonArray(_namespaces.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()) });
+        return new RecoveryInputs(
+            Write("incident.json", new JsonObject { ["incident"] = "INC-1", ["orders"] = _orders.DeepClone() }),
+            ListMissing ? null : Write("known.json", new JsonObject
+            {
+                ["madeAt"] = "2026-12-24T03:00:00Z", ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
+            }),
+            new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster },
+            acceptEmpty);
+    }
+
+    private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions
+    {
+        Enabled = true, Contact = "x", Signers = [new() { Name = "Rita", Fingerprint = _people.Rita }, new() { Name = "Sara", Fingerprint = _people.Sara }],
+    }, TimeProvider.System) { StepForTests = Step };
+
+    public Task<Comparison> Compare() => Run().CompareAsync(Inputs(), CancellationToken.None);
+
+    /// <summary>The comparison, and its list with two signatures.</summary>
+    public async Task<(Comparison Comparison, string List, string[] Signatures)> CompareAndSign()
+    {
+        var comparison = await Compare();
+        var list = Path.Combine(Repo.Root, $"list-{++_lists}.txt");
+        await System.IO.File.WriteAllTextAsync(list, comparison.Text);
+        return (comparison, list, [_people.Keys.Sign(list, _people.Rita), _people.Keys.Sign(list, _people.Sara)]);
+    }
+
+    public Task<Applied> Apply(string list, params string[] signatures) => Apply(Inputs(), list, signatures);
+
+    public Task<Applied> Apply(RecoveryInputs inputs, string list, params string[] signatures) => Run().ApplyAsync(list, signatures, inputs, CancellationToken.None);
+
+    /// <summary>Steps 11 and 12 without an incident.</summary>
+    public async Task<Comparison> Recover()
+    {
+        var (comparison, list, signatures) = await CompareAndSign();
+        await Apply(list, signatures);
+        return comparison;
+    }
+
+    public Tenant? RowOf(string id) => Registry.GetAsync(id, CancellationToken.None).Result;
+
+    public string? FileOf(string id) => Repo.FileAtHead($"tenants/{id}.yaml");
+
+    /// <summary>Row and file together: <c>state/generation[ held/generation] | lifecycle/generation</c>.</summary>
+    public string Now(string id)
+    {
+        var row = RowOf(id);
+        var file = FileOf(id) is { } text ? TenantFile.Parse($"tenants/{id}.yaml", text).Voice : null;
+        return $"{(row is null ? "none" : $"{row.State}/{row.Generation}{(row.HeldPurge is { } h ? $" held/{h.Generation}" : "")}")} | {(file is null ? "none" : $"{Judgement.Text(file.Says)}/{file.Generation}")}";
+    }
+
+    public static string Verdicts(Comparison c) =>
+        string.Join("; ", c.Entries.Select(e => $"{e.Id} {e.Verdict.Kind}/{e.Verdict.Generation} keys[{string.Join(",", e.OldKeys)}]{(e.Undecided is null ? "" : " undecided")}"));
+
+    /// <summary>The dates of the waiting purges, as the list prints them.</summary>
+    public static string[] Dates(Comparison c) => c.Text.Split('\n').Where(l => l.StartsWith("  date", StringComparison.Ordinal)).ToArray();
+}

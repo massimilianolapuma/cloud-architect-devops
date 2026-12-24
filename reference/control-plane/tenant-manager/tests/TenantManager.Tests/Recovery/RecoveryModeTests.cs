@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Observer;
+using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 using TenantManager.Tests.Support;
 
@@ -53,6 +54,8 @@ public sealed class RecoveryModeTests
                 }
                 services.RemoveAll<ITenantRegistry>();
                 services.AddSingleton<ITenantRegistry>(Registry);
+                services.RemoveAll<IRecoveryStore>();
+                services.AddSingleton<IRecoveryStore>(Registry);
             });
         }
 
@@ -154,6 +157,22 @@ public sealed class RecoveryModeTests
         Assert.Equal(HttpStatusCode.OK, (await service.ClientAs("reader").GetAsync("/tenants/acme/events")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await service.ClientAs("reader").PostAsync("/tenants/acme/suspension", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await service.ClientAs(null).PostAsync("/tenants/acme/suspension", null)).StatusCode);
+    }
+
+    /// <summary>The Job that makes the last known list every hour asks the service for it, also outside a recovery.</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public async Task TheKnownList_IsWrittenByTheService_AndTheComparisonReadsIt(string enabled)
+    {
+        using var service = new Service(enabled);
+        service.Registry.Seed(Acme);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await service.ClientAs(null).GetAsync("/known-list")).StatusCode);
+        var response = await service.ClientAs("reader").GetAsync("/known-list");
+
+        var tenant = Assert.Single(KnownList.Parse(await response.Content.ReadAsStringAsync()).Tenants);
+        Assert.Equal(("acme", new Voice("last known list", 1, Closedness.Active)), (tenant.Id, tenant.Voice));
     }
 
     [Theory]

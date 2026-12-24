@@ -22,6 +22,9 @@ public static class Copies
     public const string Registry = "registry";
     public const string File = "tenant file";
     public const string Offboard = "offboard commit";
+
+    /// <summary>The last content of a file that a commit removed without offboarding the tenant.</summary>
+    public const string Removed = "removed file";
     public const string List = "last known list";
     public const string Incident = "incident file";
     public const string Cluster = "cluster";

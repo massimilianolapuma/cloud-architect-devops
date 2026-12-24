@@ -178,17 +178,22 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// from what changes against the file on the head; <c>offboard</c> is the
     /// removal. A change outside these is <c>update</c>.
     /// </summary>
-    private static string Message(TenantSpec spec, string? old)
+    private static string Message(TenantSpec spec, string? old) => Message(spec.Id, Render(spec), old);
+
+    /// <summary>The same from the two contents; no new content is the removal.</summary>
+    internal static string Message(string id, string? content, string? old)
     {
-        var verb = old is null
+        bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
+        var verb = content is null ? "offboard"
+            : old is null
             ? "onboard"
-            : spec.Lifecycle == Lifecycle.Suspended && Field(old, "lifecycle") != "suspended" ? "suspend"
-            : spec.Lifecycle == Lifecycle.Purge && Field(old, "lifecycle") != "purge" ? "purge"
-            : spec.Lifecycle == Lifecycle.Active && Field(old, "lifecycle") == "suspended" ? "resume"
-            : spec.Tier != Field(old, "tier") || spec.Move != Field(old, "move") ? $"change tier to {spec.Tier}"
-            : spec.Ring != Field(old, "ring") ? $"change ring to {spec.Ring}"
+            : Becomes("suspended") ? "suspend"
+            : Becomes("purge") ? "purge"
+            : Field(content, "lifecycle") == "active" && Field(old, "lifecycle") == "suspended" ? "resume"
+            : Field(content, "tier") != Field(old, "tier") || Field(content, "move") != Field(old, "move") ? $"change tier to {Field(content, "tier")}"
+            : Field(content, "ring") != Field(old, "ring") ? $"change ring to {Field(content, "ring")}"
             : "update";
-        return $"tenant({spec.Id}): {verb}";
+        return $"tenant({id}): {verb}";
     }
 
     private static string? Field(string yaml, string name)

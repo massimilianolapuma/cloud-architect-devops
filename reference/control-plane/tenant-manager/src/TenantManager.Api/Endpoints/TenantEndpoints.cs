@@ -1,10 +1,12 @@
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Mvc;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Observer;
+using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Endpoints;
@@ -91,6 +93,12 @@ public static partial class TenantEndpoints
             status.Last is { } report
                 ? Results.Ok(report)
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no reconciliation round yet"))
+            .RequireAuthorization(AuthSetup.Read);
+
+        // What the last known list of the platform's archive is made of, every hour, by a Job outside the
+        // platform (platform recovery): every tenant, the deleted ones too, and whether a purge of it waits.
+        app.MapGet("/known-list", async ([FromServices] IRecoveryStore store, TimeProvider clock, CancellationToken ct) =>
+            Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow())))
             .RequireAuthorization(AuthSetup.Read);
 
         tenants.MapPost("/", async (PostTenantRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>
