@@ -1,0 +1,50 @@
+# The service's signing key, from OpenBao (ADR 0017). The role reads one entry and is bound to this service account.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-secrets
+  namespace: control-plane
+automountServiceAccountToken: false
+---
+# Who asks OpenBao for the versions and public keys of its Transit keys, for the daily archive.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-archiver
+  namespace: control-plane
+automountServiceAccountToken: false
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: platform
+  namespace: control-plane
+spec:
+  provider:
+    vault:
+      server: http://openbao.openbao.svc.cluster.local.:8200
+      path: secret
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: platform-tenant-manager-gpg
+          serviceAccountRef:
+            name: platform-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tenant-manager-gpg
+  namespace: control-plane
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: SecretStore
+    name: platform
+  target:
+    name: tenant-manager-gpg
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: platform/tenant-manager-gpg

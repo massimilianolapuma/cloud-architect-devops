@@ -11,6 +11,8 @@ ROOT="$(cd "${HERE}/../../.." && pwd)"
 . "${HERE}/versions.sh"
 # shellcheck source=lib.sh
 . "${HERE}/lib.sh"
+# shellcheck source=parts.sh
+. "${HERE}/parts.sh"
 
 require_machine "$ROOT"
 trap cleanup EXIT
@@ -33,13 +35,13 @@ for ns in argocd cnpg-system external-secrets gitops control-plane; do
     | jq -r '.items[] | "\(.kind) \(.metadata.name) \(.spec.replicas) \(.status.readyReplicas // 0)"')
 done
 expect_eq "$(kc -n openbao get pod openbao-0 -o jsonpath='{.status.containerStatuses[0].ready}')" "true" "openbao-0 ready"
-for c in "control-plane registry" "data shared"; do
+for c in "control-plane registry" "openbao openbao-db" "data shared"; do
   read -r ns name <<<"$c"
   expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.status.phase}')" "Cluster in healthy state" "cluster ${ns}/${name}"
   expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.status.readyInstances}')" "1" "cluster ${ns}/${name} ready instances"
   echo "  CloudNativePG cluster ${ns}/${name}: healthy, 1 instance"
 done
-pass "Argo CD, CloudNativePG (operator, registry, shared), OpenBao, External Secrets, git server, chart registry and tenant-manager ready, one replica each"
+pass "Argo CD, CloudNativePG (operator, registry, openbao-db, shared), OpenBao, External Secrets, git server, chart registry and tenant-manager ready, one replica each"
 
 step "B2 every running container declares CPU and memory requests and limits"
 missing="$(for ns in $NAMESPACES; do kc -n "$ns" get pods -o json; done | jq -r '
@@ -61,7 +63,7 @@ eso_img="$(img external-secrets deployment/external-secrets)"
 case "$eso_img" in *":${ESO_VERSION}") ;; *) fail "External Secrets image ${eso_img}, expected ${ESO_VERSION}" ;; esac
 bao_img="$(img openbao statefulset/openbao)"
 case "$bao_img" in *":${OPENBAO_VERSION#v}") ;; *) fail "OpenBao image ${bao_img}, expected ${OPENBAO_VERSION#v}" ;; esac
-for c in "control-plane registry" "data shared"; do
+for c in "control-plane registry" "openbao openbao-db" "data shared"; do
   read -r ns name <<<"$c"
   expect_eq "$(kc -n "$ns" get clusters.postgresql.cnpg.io "$name" -o jsonpath='{.spec.imageName}')" "$PG_IMAGE" "PostgreSQL image of ${ns}/${name}"
 done
@@ -74,18 +76,28 @@ echo "  OpenBao ${bao_img}"
 echo "  PostgreSQL ${PG_IMAGE} (server_version ${pg_version})"
 pass "images match versions.sh"
 
-step "B4 OpenBao is initialised, unsealed, not in dev mode, storage pebbledb"
+step "B4 OpenBao is initialised, unsealed, not in dev mode, on PostgreSQL; its key material is in no Secret"
 pf_start openbao svc/openbao 8200
 BAO_PF_PORT="$PF_PORT" # B14 uses it again after other port-forwards
 status="$(curl -fsS "http://127.0.0.1:${PF_PORT}/v1/sys/seal-status")"
 expect_eq "$(printf '%s' "$status" | jq -r .initialized)" "true" "OpenBao initialized"
 expect_eq "$(printf '%s' "$status" | jq -r .sealed)" "false" "OpenBao sealed"
-expect_eq "$(printf '%s' "$status" | jq -r .storage_type)" "pebbledb" "OpenBao storage"
+expect_eq "$(printf '%s' "$status" | jq -r .storage_type)" "postgresql" "OpenBao storage"
 args="$(kc -n openbao get pod openbao-0 -o json | jq -r '[.spec.containers[0].command, .spec.containers[0].args] | flatten | map(select(. != null)) | join(" ")')"
 case "$args" in *-dev*) fail "OpenBao runs with a -dev flag: ${args}" ;; esac
-expect_eq "$(kc -n openbao get pod openbao-0 -o json | jq -r '.spec.volumes[] | select(.name == "data") | has("emptyDir")')" "true" "OpenBao data on emptyDir"
-echo "  version $(printf '%s' "$status" | jq -r .version), storage $(printf '%s' "$status" | jq -r .storage_type), data volume emptyDir"
-pass "OpenBao initialised and unsealed, not dev mode, pebbledb on emptyDir"
+KEYS="$(bao_keys)"
+SEAL="$(cat "${KEYS}/seal")"
+expect_eq "$(printf '%s' "$status" | jq -r .type)" "$([ "$SEAL" = static ] && echo static || echo shamir)" "how OpenBao is opened"
+expect_eq "$(kc -n openbao get configmap openbao-config -o json | jq '[.data[] | contains("127.0.0.1:8210")] | any')" "false" "the listener for a new root token"
+# The key and the shares against every value of every Secret, inside jq: nothing is printed. The control is a
+# value that is in a Secret.
+in_secrets() { kc get secrets -A -o json | jq --rawfile v /dev/fd/3 '($v | rtrimstr("\n")) as $v | [.items[].data // {} | .[] | (. == $v) or (@base64d | contains($v))] | any'; }
+expect_eq "$(in_secrets 3< <(secret_field control-plane tenant-manager-gpg fingerprint))" "true" "control: a value that is in a Secret is found"
+if [ "$SEAL" = static ]; then expect_eq "$(in_secrets 3< <(base64 < "${KEYS}/seal.key" | tr -d '\n'))" "false" "the static key in a Secret"; fi
+for n in 0 1 2; do expect_eq "$(in_secrets 3< <(jq -r ".[$n]" "${KEYS}/shares.json"))" "false" "share $((n + 1)) in a Secret"; done
+expect_eq "$(stat -f '%Lp' "$KEYS" 2>/dev/null || stat -c '%a' "$KEYS")" "700" "rights of the folder of keys"
+echo "  version $(printf '%s' "$status" | jq -r .version), storage $(printf '%s' "$status" | jq -r .storage_type), opened by: ${SEAL}"
+pass "OpenBao initialised and unsealed (${SEAL}), not dev mode, on PostgreSQL; its key and its shares are in no Secret"
 
 step "B5 OpenBao: the provisioner logs in with its service account and may only touch tenant paths"
 jwt="$(kc -n provisioning create token provisioner --duration=10m)"
@@ -202,8 +214,8 @@ case "$probe_msg" in *[Ss]ignature*|*[Ii]ntegrity*|*GPG*|*gpg*|*signed*) ;; *) f
 [ -z "$(git ls-remote "${git_url}/tenants.git" refs/heads/integrity-probe)" ] || fail "probe branch not removed"
 pass "an unsigned commit of tenants.git is refused by source integrity; probe branch and Application removed"
 
-step "B10 shared and registry clusters: CONNECT revoked from PUBLIC on every non-tenant database"
-for c in "data shared-1" "control-plane registry-1"; do
+step "B10 every platform cluster: CONNECT revoked from PUBLIC on every non-tenant database"
+for c in "data shared-1" "control-plane registry-1" "openbao openbao-db-1"; do
   read -r ns pod <<<"$c"
   open="$(kc -n "$ns" exec "$pod" -c postgres -- psql -tAc "SELECT string_agg(datname, ',') FROM pg_database d
     WHERE datallowconn AND EXISTS (SELECT 1 FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
@@ -211,7 +223,7 @@ for c in "data shared-1" "control-plane registry-1"; do
   expect_eq "$open" "" "databases open to PUBLIC on ${ns}/${pod}"
   echo "  ${ns}/${pod}: no database grants CONNECT to PUBLIC ($(kc -n "$ns" exec "$pod" -c postgres -- psql -tAc "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datallowconn"))"
 done
-pass "REVOKE CONNECT ... FROM PUBLIC holds on postgres, template1 and the initdb database of both clusters"
+pass "REVOKE CONNECT ... FROM PUBLIC holds on postgres, template1 and the initdb database of the three clusters"
 
 step "B11 StorageClass tenant-data-retain"
 sc="$(kc get storageclass tenant-data-retain -o json)"
@@ -431,6 +443,29 @@ for r in "releases release-writer test prod" "releases-prod release-writer-prod 
   expect_eq "$(git ls-remote "${git_url}/${repo}.git")" "$refs_before" "references of ${repo}.git"
 done
 pass "both release repositories refuse seven other files and two other references, with their writer's own credential; references unchanged (that they take release files: task ref:control-plane, A13)"
+
+step "B17 the service's signing key comes from OpenBao, through a role that reads nothing else"
+key_token="$(login control-plane platform-secrets platform-tenant-manager-gpg)"
+expect_eq "$(cap_of "$key_token" secret/data/platform/tenant-manager-gpg)" "read" "the role on the service's key"
+for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/acme/db transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
+  expect_eq "$(cap_of "$key_token" "$p")" "deny" "the role of the service's key on ${p}"
+done
+same="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$key_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/secret/data/platform/tenant-manager-gpg" \
+  | jq --slurpfile s <(kc -n control-plane get secret tenant-manager-gpg -o json) '.data.data == ($s[0].data | map_values(@base64d))')"
+expect_eq "$same" "true" "the Secret tenant-manager-gpg is what OpenBao holds"
+expect_eq "$(kc -n control-plane get secret tenant-manager-gpg -o json | jq -r '.metadata.ownerReferences[0].kind')" "ExternalSecret" "who owns the Secret"
+for who in "provisioning provisioner provisioner" "operator-access operator-access-admin operator-access-admin"; do
+  read -r ns sa role <<<"$who"
+  other="$(login "$ns" "$sa" "$role")"
+  expect_eq "$(cap_of "$other" secret/data/platform/tenant-manager-gpg)" "deny" "${role} on the service's key"
+done
+arch_token="$(login control-plane platform-archiver platform-archiver)"
+expect_eq "$(cap_of "$arch_token" transit/keys/tenant-acme)" "read" "the archiver on a Transit key's entry"
+for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/acme/db; do
+  expect_eq "$(cap_of "$arch_token" "$p")" "deny" "the archiver on ${p}"
+done
+unset key_token other arch_token
+pass "the service signs with the key that OpenBao holds; its role reads that entry only, and the two other roles do not; the archiver sees versions and public keys of Transit, no value"
 
 echo
 echo "All ${N} bootstrap assertions passed."

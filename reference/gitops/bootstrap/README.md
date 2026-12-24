@@ -10,7 +10,8 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
 | PostgreSQL cluster `registry` (registry only, PC1) | `control-plane` | PostgreSQL 17.12, `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie` | `manifests/postgres.yaml` |
 | PostgreSQL cluster `shared` (standard tenants' databases only) | `data` | as above | `manifests/postgres.yaml`; CONNECT revoked from PUBLIC on `postgres`, `template1`, `app` |
-| OpenBao, not in dev mode | `openbao` | 2.7.3, chart `openbao` 0.30.8 | Helm, `values/openbao.yaml`: standalone, storage `pebbledb` on an `emptyDir`, two audit devices declared in the server configuration: `to-stdout` and `to-file` (`/openbao/audit/audit.log` on its own `emptyDir`, read by `reference/operator-access`) |
+| OpenBao, not in dev mode | `openbao` | 2.7.3, chart `openbao` 0.30.8 | Helm, `values/openbao.yaml`: standalone, storage in the PostgreSQL cluster `openbao-db`, opened by a static key or by shares ("How OpenBao is opened"), two audit devices declared in the server configuration: `to-stdout` and `to-file` (`/openbao/audit/audit.log` on its own `emptyDir`, read by `reference/operator-access`) |
+| PostgreSQL cluster `openbao-db` (OpenBao's storage only, ADR 0017) | `openbao` | PostgreSQL 17.12, as below | `manifests/postgres.yaml` |
 | OpenBao objects of `reference/operator-access` (OA-D26) | `openbao` | | `up.sh` with the root token, from `openbao/`: policies `oa-admin`, `oa-req-oa-a`, `oa-req-oa-b`, `oa-approver`; mounts `oa-db/` and `oa-k8s/` with their non-HMAC response keys, and the Kubernetes engine's connection; auth mount `oa-userpass/` with the users of `oa-users.json`, one entity and alias each; identity group `oa-approvers`; Kubernetes-auth role `operator-access-admin` |
 | Namespace `operator-access` and service account `operator-access-admin` | `operator-access` | | `manifests/namespaces.yaml`, `manifests/platform-policies.yaml`: the identity that role `operator-access-admin` is bound to |
 | External Secrets Operator (controller only) | `external-secrets` | 2.15.0, chart 2.15.0 | Helm, `values/external-secrets.yaml`; webhook and cert controller not installed |
@@ -36,11 +37,25 @@ No secret is in the repository. `up.sh` makes each one when it is absent, keeps 
 | `gitops/git-server-users` | Push passwords of `tenant-manager` (for `tenants.git`), `platform` (for `platform.git`), `release-writer` (for `releases.git`) and `release-writer-prod` (for `releases-prod.git`) | the cluster |
 | `gitops/release-writer-gpg`, `gitops/release-writer-prod-gpg`, `gitops/release-emergency-gpg` | The keys that sign release files, one per repository, and the emergency key that both trust | the cluster, for the proof. In an installation the first two are the pipeline's, and the emergency key opens only with two people |
 | `control-plane/tenant-manager-git` | URL of `tenants.git` with `tenant-manager`'s password | the cluster |
-| `control-plane/tenant-manager-gpg` | The service's GnuPG key: private key, fingerprint, public key | the cluster. The key is generated in a temporary GnuPG home outside the repository, which is removed straight after |
+| `control-plane/tenant-manager-gpg` | The service's GnuPG key: private key, fingerprint, public key | OpenBao, at `secret/platform/tenant-manager-gpg`; External Secrets copies it to this Secret with a role that reads that entry only (`manifests/service-key.yaml`). It is generated in a temporary GnuPG home outside the repository, which is removed straight after |
 | `control-plane/tenant-manager-auth` | The key that signs API tokens (32 random bytes) | the cluster |
-| OpenBao unseal key and root token | | `up.sh`'s environment only, for the length of the script. The root token is revoked at the end |
+| OpenBao's static key, or its shares | | a folder outside the repository and the profile, see below; never a Kubernetes Secret (B4) |
+| OpenBao's root token | | the script's environment only. It is revoked at the end |
 
-OpenBao's storage is an `emptyDir`. It goes with the pod, and its unseal key goes with the script. A restarted container keeps the `emptyDir` and comes back sealed. A deleted pod gets a new, empty one: OpenBao then starts uninitialised, and `up.sh` initialises and configures it again. That was done once on 2026-12-10 (see `RESULTS.md`); everything stored in it before is lost. So OpenBao is a temporary proof, not an installation to copy (plan point 7). If its pod restarts, OpenBao is sealed and cannot be unsealed: run `task testbed:down`, then `task controlplane:up` again. `up.sh` stops and says so if it finds OpenBao sealed.
+## How OpenBao is opened
+
+One setting for the life of an OpenBao, read when it is made: `CAD_BAO_SEAL`.
+
+| Value | What it is | At each start of the Pod |
+|---|---|---|
+| `static`, the default | A key of 32 bytes. It stands for a key mounted from the provider's secret store, which the proof does not have | `up.sh` hands the key to the Pod's memory; the Pod waits for it, then OpenBao opens by itself. Beside it there are three recovery shares, two of which allow a new root token |
+| `shares` | Three shares, two of which open it, as on premises | `up.sh` enters two |
+
+The key or the shares are in `~/.cad-platform-keys/openbao-<date>/` (`CAD_KEYS_DIR` changes it), readable by its owner only. The folder stands for what people hold in an installation: whoever has it and a backup of `openbao-db` has everything in OpenBao. It stays after `task testbed:down`, because a backup may need it; the next new OpenBao removes the folders of the profiles before it, except one that holds a file `keep`.
+
+A Pod that was deleted comes back with its data and waits to be opened: run `task controlplane:up`. A container that only restarted opens by itself with a static key.
+
+OpenBao signs in to Kubernetes, and its Kubernetes engine connects, by the name `https://kubernetes.default.svc` with the certificate and token of its own Pod. A copy opened in a new cluster then takes that cluster's sign-ins without a change (ADR 0017).
 
 ## The administrative path of `reference/operator-access` (OA-D26)
 
@@ -55,13 +70,17 @@ What `oa-admin` still reaches, stated as a convenience of the proof and not a pa
 
 **The provisioner has a reach of the same kind.** This was observed on 2026-12-10, not exercised and not changed. Its policy writes any policy named `tenant-*` and any Kubernetes-auth role named `tenant-*`, and the name of a policy does not limit its content. It can therefore write a `tenant-` policy with every capability and bind it to its own service account. B5 shows that its paths stop at `tenant-*` names; it does not show what those policies may contain.
 
+## The parts
+
+`parts.sh` holds the steps of `up.sh` as functions. `up.sh` calls them in the order for a new platform; `reference/platform-recovery/rebuild.sh` calls the same ones in the order of a rebuild.
+
 ## Commands
 
 Prerequisite: the Podman machine `cad` is the running machine (`task machine:status`). You also need `minikube`, `kubectl`, `helm`, `jq`, `yq`, `gpg`, `openssl`, `git`, `curl`, the .NET SDK 11.0.100, and network access for images and charts.
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B16), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B17), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
@@ -73,7 +92,7 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 - **B1:** every component is ready, with one replica;
 - **B2:** every container has requests and limits;
 - **B3:** the running versions are the pinned ones;
-- **B4:** OpenBao is initialised, unsealed and not in dev mode, on `pebbledb` on an `emptyDir`;
+- **B4:** OpenBao is initialised, unsealed and not in dev mode, on PostgreSQL; its key and its shares are in no Secret, and the listener for a new root token is not there;
 - **B5:** the provisioner's rights in OpenBao stop at `tenant-*` objects;
 - **B6:** the AppProject is `strict` on each of the three repositories of files, with its own keys, and the four keys are in the repo-server keyring;
 - **B7:** the two ApplicationSets have the fixed project, the Merge, the 30-second requeue and `retry.refresh`, and the placeholder that tenant-manager knows and the registry holds;
@@ -89,6 +108,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B15:** `main` of `tenants.git` holds `tenants/<id>.yaml` and nothing else. With `tenant-manager`'s own credential four other references (a tag called `main` among them) and six other files are refused, `.argocd-source.yaml` first, because Argo CD would let it change the verified source; a commit with a tenant file is accepted.
 
 - **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
+- **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value.
 
 All sixteen passed on 2026-12-24, in two runs: `RESULTS.md`.
 

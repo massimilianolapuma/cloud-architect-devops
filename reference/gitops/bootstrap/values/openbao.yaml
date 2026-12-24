@@ -1,7 +1,7 @@
-# OpenBao, NOT in dev mode (plan point 7): standalone server, storage pebbledb on an
-# emptyDir (it disappears with the pod), TLS off inside the cluster. up.sh initialises and
-# unseals it; the unseal key and the root token exist only in that script's environment,
-# and the root token is revoked at the end of the bootstrap. Two audit devices, both declared
+# OpenBao, NOT in dev mode (plan point 7): standalone server, storage in the PostgreSQL database
+# openbao-db (manifests/postgres.yaml), TLS off inside the cluster. parts.sh fills in the two lines
+# marked __...__: how it is opened (a static key or shares) and, during a rebuild only, the second
+# listener for a new root token. The root token is revoked at the end of the bootstrap. Two audit devices, both declared
 # here: one to stdout, one to a file on its own emptyDir, which reference/operator-access
 # reads for its assertion E8 (user decision OA-D26).
 injector:
@@ -20,14 +20,27 @@ server:
     enabled: false
   authDelegator:
     enabled: true
+  # With a static key: the Pod waits until the key is in its memory. No Secret holds it. In an installation the
+  # provider's secret store is mounted here instead, with OpenBao's own identity.
+  extraInitContainers:
+    - name: wait-key
+      image: quay.io/openbao/openbao:2.7.3
+      command: [sh, -c, "until [ -f /key/given ]; do sleep 1; done"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources:
+        requests: {cpu: 5m, memory: 8Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+      volumeMounts: [{name: key, mountPath: /key}]
+  extraSecretEnvironmentVars:
+    - {envName: PGPASSWORD, secretName: openbao-db-app, secretKey: password}
   volumes:
-    - name: data
-      emptyDir: {sizeLimit: 256Mi}
+    - name: key
+      emptyDir: {medium: Memory, sizeLimit: 1Mi}
     - name: audit
       emptyDir: {sizeLimit: 512Mi}
   volumeMounts:
-    - name: data
-      mountPath: /openbao/data
+    - name: key
+      mountPath: /key
     - name: audit
       mountPath: /openbao/audit
   standalone:
@@ -39,9 +52,13 @@ server:
         address = "[::]:8200"
         cluster_address = "[::]:8201"
       }
-      storage "pebbledb" {
-        path = "/openbao/data/pebbledb"
+      storage "postgresql" {
+        connection_url = "postgres://openbao@openbao-db-rw.openbao.svc.cluster.local.:5432/openbao?sslmode=require"
+        ha_enabled = "true"
+        max_parallel = "16"
       }
+      # __SEAL__
+      # __ROOT_LISTENER__
       # Declarative audit device (API creation is off by default in OpenBao 2.x).
       audit "file" "to-stdout" {
         description = "Audit log of the proof, to the pod's standard output."

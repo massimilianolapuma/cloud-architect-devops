@@ -1,5 +1,5 @@
 # Namespaces of the platform in the proof. Everything runs on one cluster (the separate
-# management cluster of CP-D4 is not exercised). Argo CD, CloudNativePG, OpenBao and
+# management cluster of CP-D4 is not exercised). Argo CD, CloudNativePG and
 # External Secrets get theirs from `helm --create-namespace`.
 apiVersion: v1
 kind: Namespace
@@ -39,3 +39,11 @@ metadata:
   name: operator-access
   labels:
     pod-security.kubernetes.io/enforce: restricted
+---
+# OpenBao and its database. Not `restricted`: the chart's container does not drop its capabilities.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openbao
+  labels:
+    pod-security.kubernetes.io/enforce: baseline

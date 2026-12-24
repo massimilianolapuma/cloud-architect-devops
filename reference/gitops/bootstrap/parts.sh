@@ -1,0 +1,475 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # variables used by the scripts that source this file
+# The parts of the bootstrap, in the order of up.sh. Sourced by up.sh, which makes a new platform, and by
+# reference/platform-recovery/rebuild.sh, which calls the same parts in another order and brings the
+# databases, the repositories and OpenBao back from their backups (ADR 0017). Needs lib.sh and versions.sh.
+BOOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${BOOT}/../../.." && pwd)"
+PROMOTION="${ROOT}/reference/gitops-promotion"
+GIT_SVC="git.gitops.svc.cluster.local.:8080"
+
+# The three images built in the node.
+part_images() {
+  step "images, built in the cluster"
+  # The rule of the release repositories belongs to reference/gitops-promotion; the build gets a copy.
+  mkdir "${WORK}/git-server"
+  cp "${BOOT}"/git-server/* "${PROMOTION}/git-server/releases-pre-receive" "${WORK}/git-server/"
+  mk image build -t "$GIT_SERVER_IMAGE" "${WORK}/git-server"
+  mk image build -t "$TENANT_MANAGER_IMAGE" "${ROOT}/reference/control-plane/tenant-manager"
+  mk image build -t "$PROVISIONER_IMAGE" "${ROOT}/reference/control-plane/provisioning"
+  mk image ls --format table | grep -E 'cad/|IMAGE' || true
+  # `minikube image build` exits 0 when a build fails (seen on 2026-12-23, when the machine's DNS
+  # did not answer AAAA queries).
+  built="$(mk image ls)"
+  for image in "$GIT_SERVER_IMAGE" "$TENANT_MANAGER_IMAGE" "$PROVISIONER_IMAGE"; do
+    grep -qF "$image" <<<"$built" || setup_fail "image ${image} was not built: see the build output above"
+  done
+}
+
+# CloudNativePG and External Secrets.
+part_operators() {
+  step "CloudNativePG operator ${CNPG_VERSION} (chart ${CNPG_CHART_VERSION})"
+  hc upgrade --install cnpg cloudnative-pg --repo "$CNPG_CHART_REPO" --version "$CNPG_CHART_VERSION" \
+    -n cnpg-system --create-namespace -f "${BOOT}/values/cnpg.yaml" --wait --timeout 10m
+
+  step "External Secrets ${ESO_VERSION} (chart ${ESO_CHART_VERSION})"
+  hc upgrade --install external-secrets external-secrets --repo "$ESO_CHART_REPO" --version "$ESO_CHART_VERSION" \
+    -n external-secrets --create-namespace -f "${BOOT}/values/external-secrets.yaml" --wait --timeout 10m
+}
+
+# Namespaces, network policies, the StorageClass of tenant data.
+part_platform() {
+  step "platform namespaces, network policies, StorageClass tenant-data-retain"
+  kc apply -f "${BOOT}/manifests/namespaces.yaml"
+  kc apply -f "${BOOT}/manifests/platform-policies.yaml"
+  default_provisioner="$(kc get storageclass -o json | jq -r '.items[]
+    | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .provisioner' | head -n1)"
+  [ -n "$default_provisioner" ] || setup_fail "no default StorageClass in profile ${PROFILE}"
+  echo "default StorageClass provisioner: ${default_provisioner}"
+  sed "s|__DEFAULT_PROVISIONER__|${default_provisioner}|" "${BOOT}/manifests/storageclass.yaml" | kc apply -f -
+}
+
+# part_database <name>...: the PostgreSQL clusters of manifests/postgres.yaml, made new and empty.
+part_database() {
+  local name
+  for name in "$@"; do
+    step "PostgreSQL cluster ${name}, new"
+    N="$name" yq 'select(.metadata.name == strenv(N))' "${BOOT}/manifests/postgres.yaml" | kc apply -f -
+  done
+}
+
+# The push password of each writer of the Git server, and tenant-manager's remote.
+part_git_users() {
+  local TM_GIT_PW PLATFORM_GIT_PW
+  if ! secret_exists gitops git-server-users; then
+    TM_GIT_PW="$(gen_secret)"
+    PLATFORM_GIT_PW="$(gen_secret)"
+    printf 'tenant-manager:%s\nplatform:%s\nrelease-writer:%s\nrelease-writer-prod:%s\n' "$TM_GIT_PW" "$PLATFORM_GIT_PW" "$(gen_secret)" "$(gen_secret)" \
+      | kc -n gitops create secret generic git-server-users --from-file=users=/dev/stdin
+    printf 'http://tenant-manager:%s@%s/git/tenants.git' "$TM_GIT_PW" "$GIT_SVC" \
+      | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin
+    unset TM_GIT_PW
+    echo "created git-server-users and tenant-manager-git"
+  else
+    echo "git-server-users exists; kept"
+  fi
+}
+
+# gpg_key <user id>: a signing key as JSON (private-key, fingerprint, public-key) on standard output, made for
+# this run in a temporary GnuPG home outside the repository, which is removed at once.
+gpg_key() {
+  local gh fpr
+  gh="$(mktemp -d "${WORK}/g.XXXXXX")"
+  chmod 700 "$gh"
+  GNUPGHOME="$gh" gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+    --quick-gen-key "$1" ed25519 sign never 2>/dev/null
+  fpr="$(GNUPGHOME="$gh" gpg --batch --with-colons --list-keys 2>/dev/null | awk -F: '/^fpr:/ { print $10; exit }')"
+  jq -n --arg f "$fpr" --rawfile k <(GNUPGHOME="$gh" gpg --batch --armor --export-secret-keys "$fpr") \
+    --rawfile p <(GNUPGHOME="$gh" gpg --batch --armor --export "$fpr") '{"private-key": $k, fingerprint: $f, "public-key": $p}'
+  gpgconf --homedir "$gh" --kill all >/dev/null 2>&1 || true
+  rm -rf "$gh"
+}
+# signing_key <namespace> <secret> <user id>: such a key in a Secret, moved there through a pipe.
+signing_key() {
+  if secret_exists "$1" "$2"; then echo "$2 exists; kept"; return 0; fi
+  gpg_key "$3" | jq --arg ns "$1" --arg n "$2" '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: $n, namespace: $ns}, stringData: .}' \
+    | kc create -f - >/dev/null
+  echo "created $2 (fingerprint $(secret_field "$1" "$2" fingerprint))"
+}
+
+# The keys of the release repositories (ADR 0012): one per repository for the release writer, and the
+# emergency key, which both trust. In an installation the writer's keys are the pipeline's, and the emergency
+# key opens only with two people; here all three stand in the cluster, for the proof.
+part_release_keys() {
+  signing_key gitops release-writer-gpg 'release-writer <release-writer@cad.local>'
+  signing_key gitops release-writer-prod-gpg 'release-writer-prod <release-writer-prod@cad.local>'
+  signing_key gitops release-emergency-gpg 'release-emergency <release-emergency@cad.local>'
+}
+
+# key_id <namespace> <secret>: the id that Argo CD knows the key by
+key_id() { local fpr; fpr="$(secret_field "$1" "$2" fingerprint)"; echo "${fpr: -16}"; }
+# The ids and the public keys that Argo CD gets: KEY_ID, WRITER_KEY_ID, ... and gpg_values.
+part_key_ids() {
+  KEY_ID="$(key_id control-plane tenant-manager-gpg)"
+  WRITER_KEY_ID="$(key_id gitops release-writer-gpg)"
+  WRITER_PROD_KEY_ID="$(key_id gitops release-writer-prod-gpg)"
+  EMERGENCY_KEY_ID="$(key_id gitops release-emergency-gpg)"
+  gpg_values=()
+  for k in "control-plane tenant-manager-gpg" "gitops release-writer-gpg" "gitops release-writer-prod-gpg" "gitops release-emergency-gpg"; do
+    read -r ns name <<<"$k"
+    secret_field "$ns" "$name" public-key > "${WORK}/${name}.asc"
+    gpg_values+=(--set-file "configs.gpg.keys.$(key_id "$ns" "$name")=${WORK}/${name}.asc")
+  done
+}
+
+# The key that signs API tokens.
+part_api_key() {
+  if ! secret_exists control-plane tenant-manager-auth; then
+    openssl rand -base64 32 | tr -d '\n' \
+      | kc -n control-plane create secret generic tenant-manager-auth --from-file=signing-key=/dev/stdin
+    echo "created tenant-manager-auth"
+  else
+    echo "tenant-manager-auth exists; kept"
+  fi
+}
+
+# --- OpenBao --------------------------------------------------------------------------------------------------
+# Its storage is a PostgreSQL database, so it has the backups of a database (ADR 0017). It is opened in one of
+# two ways, one setting, CAD_BAO_SEAL, for the life of an installation:
+#   static   a key of 32 bytes, given to the Pod's memory at each start; OpenBao then opens by itself. It stands
+#            for a key mounted from the provider's secret store. Never in a Kubernetes Secret.
+#   shares   two of three shares, entered at each start, as on premises.
+# The key or the shares are in a folder outside the repository and outside the profile, CAD_KEYS_DIR, one
+# folder for each OpenBao ever initialised. They stand for what people hold in an installation.
+KEYS_ROOT="${CAD_KEYS_DIR:-${HOME}/.cad-platform-keys}"
+bao_keys() { # the folder of the OpenBao of this profile
+  local name; name="$(kc get namespace openbao -o json | jq -r '.metadata.annotations["cad.bootstrap/keys"] // empty')"
+  [ -n "$name" ] || setup_fail "this profile's OpenBao names no folder of keys: it is of an earlier bootstrap. Run task testbed:down, then this again"
+  [ -s "${KEYS_ROOT}/${name}/seal" ] || setup_fail "${KEYS_ROOT}/${name} is not there: this OpenBao cannot be opened again. Run task testbed:down, then this again"
+  echo "${KEYS_ROOT}/${name}"
+}
+bao_keys_new() { # bao_keys_new <static|shares>: a folder for an OpenBao that will be initialised
+  local dir name old
+  case "$1" in static | shares) ;; *) setup_fail "CAD_BAO_SEAL is static or shares, not '$1'" ;; esac
+  case "${KEYS_ROOT}/" in "${ROOT}/"*) setup_fail "CAD_KEYS_DIR is inside the repository: ${KEYS_ROOT}" ;; esac
+  # The folders of profiles that are gone open nothing any more, unless somebody kept a backup: then `keep`.
+  for old in "$KEYS_ROOT"/openbao-*; do [ ! -d "$old" ] || [ -e "${old}/keep" ] || rm -rf "$old"; done
+  name="openbao-$(date -u +%Y%m%dT%H%M%SZ)"; dir="${KEYS_ROOT}/${name}"
+  (umask 077; mkdir -p "$dir"; echo "$1" > "${dir}/seal"; echo "${name#openbao-}" > "${dir}/key-id"
+    if [ "$1" = static ]; then openssl rand 32 > "${dir}/seal.key"; fi)
+  chmod 700 "$KEYS_ROOT"
+  kc annotate namespace openbao "cad.bootstrap/keys=${name}" >/dev/null
+  echo "keys of this OpenBao: ${dir} (${1})"
+}
+# bao_values <folder of keys> [root]: the Helm values. With `root` a second listener, on 127.0.0.1 only, lets the
+# holders of two shares make a root token, which OpenBao refuses by default. For the length of a rebuild.
+bao_values() {
+  local seal="" listener=""
+  if [ "$(cat "$1/seal")" = static ]; then
+    seal="$(printf 'seal "static" {\n  current_key_id = "%s"\n  current_key = "file:///key/seal.key"\n}' "$(cat "$1/key-id")")"
+  fi
+  if [ "${2:-}" = root ]; then
+    listener="$(printf 'listener "tcp" {\n  tls_disable = 1\n  address = "127.0.0.1:8210"\n  cluster_address = "127.0.0.1:8211"\n  disable_unauthed_generate_root_endpoints = false\n}')"
+  fi
+  SEAL="$seal" LISTENER="$listener" yq '
+    .server.standalone.config |= (sub("# __SEAL__", strenv(SEAL)) | sub("# __ROOT_LISTENER__", strenv(LISTENER)))
+    | with(select(strenv(SEAL) == ""); del(.server.extraInitContainers))' "${BOOT}/values/openbao.yaml"
+}
+bao_pod() { kc -n openbao get pod openbao-0 -o json 2>/dev/null; }
+bao_waits_for_key() { bao_pod | jq -e '.status.initContainerStatuses[0].state.running != null' >/dev/null; }
+bao_runs() { bao_pod | jq -e '.status.phase == "Running" and .metadata.deletionTimestamp == null' >/dev/null; }
+bao_status() { curl -fsS "${BAO}/v1/sys/seal-status" | jq -r ".$1"; }
+bao_connect() { pf_start openbao pod/openbao-0 8200; BAO="http://127.0.0.1:${PF_PORT}"; wait_for 120 "OpenBao API" curl -fsS -o /dev/null "${BAO}/v1/sys/seal-status"; }
+# bao_start <folder of keys>: gives a waiting Pod its key, waits until the server answers. BAO is its address.
+bao_start() {
+  if [ "$(cat "$1/seal")" = static ]; then
+    started_or_waiting() { bao_waits_for_key || bao_runs; }
+    wait_for 300 "pod openbao-0" started_or_waiting || setup_fail "pod openbao-0 does not start"
+    if bao_waits_for_key; then
+      # From a file outside the cluster into the Pod's memory. The size is compared: `cat` in a Pod has cut
+      # files short and ended with 0 (trial T1).
+      kc -n openbao exec -i openbao-0 -c wait-key -- sh -c 'umask 077; cat > /key/seal.key; [ "$(wc -c < /key/seal.key)" -eq 32 ] && touch /key/given' < "$1/seal.key" \
+        || setup_fail "the key did not reach the Pod"
+      echo "key $(cat "$1/key-id") given to the Pod's memory"
+    fi
+  fi
+  wait_for 300 "pod openbao-0 running" bao_runs || setup_fail "pod openbao-0 does not run"
+  bao_connect
+}
+bao_enter_shares() { # bao_enter_shares <folder of keys>: two of the three
+  local n
+  for n in 0 1; do
+    jq --argjson n "$n" '{key: .[$n]}' "$1/shares.json" | curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/unseal" | jq -r '"share entered: sealed \(.sealed), \(.progress) of \(.t)"'
+  done
+}
+# bao_open <folder of keys>: an initialised OpenBao that is sealed, for example after its Pod was made again.
+bao_open() {
+  opened() { [ "$(bao_status sealed)" = false ]; }
+  if ! opened; then
+    if [ "$(cat "$1/seal")" = shares ]; then bao_enter_shares "$1"; fi
+    wait_for 60 "OpenBao to open" opened || setup_fail "OpenBao stays sealed: $(kc -n openbao logs openbao-0 --tail=20 | grep -E 'ERROR|rror ' | tail -n 1 | cut -c1-200)"
+  fi
+  kc -n openbao wait --for=condition=Ready pod/openbao-0 --timeout=120s
+}
+bao_root() { # bao_root <method> <path>, JSON body (if any) on standard input
+  curl -fsS -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") \
+    -H 'Content-Type: application/json' --data-binary @- "${BAO}/v1/$2"
+}
+bao_install() { # bao_install <folder of keys> [root]
+  bao_values "$@" > "${WORK}/openbao-values.yaml"
+  hc upgrade --install openbao openbao --repo "$OPENBAO_CHART_REPO" --version "$OPENBAO_CHART_VERSION" \
+    -n openbao --create-namespace -f "${WORK}/openbao-values.yaml"
+}
+# bao_restart <folder of keys>: a new Pod, because the chart changes a running one only when it is deleted. After
+# a change of the configuration, or to start one that was scaled to zero.
+bao_restart() {
+  local was; was="$(bao_pod | jq -r '.metadata.uid // empty')"
+  kc -n openbao scale statefulset openbao --replicas=1 >/dev/null
+  if [ -n "$was" ]; then kc -n openbao delete pod openbao-0 --wait=true --timeout=120s >/dev/null; fi
+  bao_start "$1"
+}
+part_openbao() {
+  local keys init
+  step "OpenBao ${OPENBAO_VERSION} (chart ${OPENBAO_CHART_VERSION}), standalone, on its own PostgreSQL"
+  wait_for 600 "CloudNativePG cluster openbao/openbao-db" cluster_ready openbao openbao-db || setup_fail "the database of OpenBao is not healthy"
+  if [ "$(kc get namespace openbao -o json | jq -r '.metadata.annotations["cad.bootstrap/keys"] // empty')" = "" ]; then
+    if kc -n openbao get statefulset openbao >/dev/null 2>&1; then bao_keys >/dev/null; fi # says what to do
+    bao_keys_new "${CAD_BAO_SEAL:-static}"
+  fi
+  keys="$(bao_keys)"
+  [ "${CAD_BAO_SEAL:-$(cat "${keys}/seal")}" = "$(cat "${keys}/seal")" ] || setup_fail "this OpenBao is opened by $(cat "${keys}/seal"): the setting is for a new one (task testbed:down first)"
+  bao_install "$keys"
+  bao_start "$keys"
+  if [ "$(bao_status initialized)" = "false" ]; then
+    # The root token stays in this script's environment and is revoked at its end. The shares go to the folder:
+    # they open this OpenBao, or, beside a static key, only allow a new root token.
+    if [ "$(cat "${keys}/seal")" = static ]; then init='{"recovery_shares":3,"recovery_threshold":2}'; else init='{"secret_shares":3,"secret_threshold":2}'; fi
+    init="$(printf '%s' "$init" | curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/init")"
+    (umask 077; printf '%s' "$init" | jq '(.recovery_keys_base64 // []) + (.keys_base64 // [])' > "${keys}/shares.json")
+    [ "$(jq length "${keys}/shares.json")" = 3 ] || setup_fail "OpenBao did not give three shares"
+    BAO_ROOT_TOKEN="$(printf '%s' "$init" | jq -r '.root_token')"
+    unset init
+    bao_open "$keys"
+    bao_configure
+    echo '{}' | bao_root POST auth/token/revoke-self
+    unset BAO_ROOT_TOKEN
+    echo "initialised, opened and configured; root token revoked"
+  else
+    bao_open "$keys"
+    echo "OpenBao is initialised and open; configuration kept"
+  fi
+}
+
+kv_ready() { bao_root GET secret/config </dev/null; } # it refuses writes for a moment after it was mounted
+# What a new OpenBao holds, written with its first root token.
+bao_configure() {
+  local p oa_accessor approver_ids user name eid
+  echo '{"type":"kubernetes"}' | bao_root POST sys/auth/kubernetes
+  # By name, with the certificate and the token that OpenBao finds in its Pod: a copy opened in a new cluster
+  # then takes that cluster's sign-ins at once. By address it refused them (trial T1).
+  echo '{"kubernetes_host":"https://kubernetes.default.svc"}' | bao_root POST auth/kubernetes/config
+  echo '{"type":"kv","options":{"version":"2"}}' | bao_root POST sys/mounts/secret
+  echo '{"type":"transit"}' | bao_root POST sys/mounts/transit
+  # The provisioning Job's policy: tenant policies, roles, transit keys and credentials,
+  # nothing else.
+  jq -n --arg p 'path "sys/policies/acl/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
+path "auth/kubernetes/role/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
+path "secret/data/tenants/*" { capabilities = ["create", "read", "update"] }
+path "secret/metadata/tenants/*" { capabilities = ["read", "delete"] }
+path "transit/keys/tenant-*" { capabilities = ["create", "read", "update", "delete"] }
+' '{policy: $p}' | bao_root PUT sys/policies/acl/provisioner
+  echo '{"bound_service_account_names":["provisioner"],"bound_service_account_namespaces":["provisioning"],"token_policies":["provisioner"],"token_ttl":900}' \
+    | bao_root POST auth/kubernetes/role/provisioner
+  wait_for 60 "the key-value engine" kv_ready || setup_fail "the key-value engine does not answer"
+  # The service's signing key lives here and nowhere else in a lasting way: it comes back with OpenBao's backup.
+  # External Secrets brings it to the service, with a role that reads this one entry.
+  gpg_key 'tenant-manager <tenant-manager@cad.local>' | jq '{data: .}' | bao_root POST secret/data/platform/tenant-manager-gpg >/dev/null
+  jq -n '{policy: "path \"secret/data/platform/tenant-manager-gpg\" { capabilities = [\"read\"] }\n"}' \
+    | bao_root PUT sys/policies/acl/platform-tenant-manager-gpg
+  echo '{"bound_service_account_names":["platform-secrets"],"bound_service_account_namespaces":["control-plane"],"token_policies":["platform-tenant-manager-gpg"],"token_ttl":900}' \
+    | bao_root POST auth/kubernetes/role/platform-tenant-manager-gpg
+  # The daily archive keeps the version and the public key of every Transit key outside (ADR 0017). Reading a
+  # key's entry never gives a private or a symmetric key.
+  jq -n '{policy: "path \"sys/mounts\" { capabilities = [\"read\"] }\npath \"transit/keys\" { capabilities = [\"list\"] }\npath \"transit/keys/*\" { capabilities = [\"read\"] }\n"}' \
+    | bao_root PUT sys/policies/acl/platform-archiver
+  echo '{"bound_service_account_names":["platform-archiver"],"bound_service_account_namespaces":["control-plane"],"token_policies":["platform-archiver"],"token_ttl":600}' \
+    | bao_root POST auth/kubernetes/role/platform-archiver
+  # reference/operator-access (OA-D26). Everything that can be fixed in advance is created
+  # here, with the root token, from the files in openbao/: the piece's ACL policies, its two
+  # secrets engines with the response keys left in clear in the audit log, the Kubernetes
+  # engine's connection, its userpass mount and users (policies fixed here; passwords random
+  # and not kept), one entity and alias per user, and the approvers' group. The role
+  # operator-access-admin (policy oa-admin) keeps only what needs run-time values.
+  for p in oa-admin oa-req-oa-a oa-req-oa-b oa-approver; do
+    jq -n --rawfile p "${BOOT}/openbao/${p}.hcl" '{policy: $p}' | bao_root PUT "sys/policies/acl/${p}"
+  done
+  echo '{"type":"database","config":{"audit_non_hmac_response_keys":["username"]}}' | bao_root POST sys/mounts/oa-db
+  echo '{"type":"kubernetes","config":{"audit_non_hmac_response_keys":["service_account_name","service_account_namespace"]}}' \
+    | bao_root POST sys/mounts/oa-k8s
+  echo '{"kubernetes_host":"https://kubernetes.default.svc"}' | bao_root POST oa-k8s/config
+  echo '{"type":"userpass"}' | bao_root POST sys/auth/oa-userpass
+  oa_accessor="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/auth" | jq -r '.data["oa-userpass/"].accessor // .["oa-userpass/"].accessor')"
+  approver_ids=()
+  while read -r user; do
+    name="$(printf '%s' "$user" | jq -r .name)"
+    # The password is random and dropped at once: the piece sets its own per run.
+    printf '%s' "$user" | jq -c --rawfile pw <(gen_secret) '{password: ($pw | rtrimstr("\n")), token_policies, token_ttl, token_max_ttl}' \
+      | bao_root POST "auth/oa-userpass/users/${name}"
+    echo '{}' | bao_root POST "identity/entity/name/${name}" >/dev/null
+    eid="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/identity/entity/name/${name}" | jq -r .data.id)"
+    jq -n --arg n "$name" --arg c "$eid" --arg a "$oa_accessor" '{name: $n, canonical_id: $c, mount_accessor: $a}' \
+      | bao_root POST identity/entity-alias >/dev/null
+    if [ "$(printf '%s' "$user" | jq -r .approver_group)" = "true" ]; then approver_ids+=("$eid"); fi
+    echo "userpass user ${name}: policies $(printf '%s' "$user" | jq -r '.token_policies | join(",")'), entity ${eid}"
+  done < <(jq -c '.[]' "${BOOT}/openbao/oa-users.json")
+  printf '%s\n' "${approver_ids[@]}" | jq -R . | jq -sc '{type: "internal", member_entity_ids: .}' \
+    | bao_root POST identity/group/name/oa-approvers >/dev/null
+  echo '{"bound_service_account_names":["operator-access-admin"],"bound_service_account_namespaces":["operator-access"],"token_policies":["oa-admin"],"token_ttl":3600}' \
+    | bao_root POST auth/kubernetes/role/operator-access-admin
+  curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/audit" \
+    | jq -r '.data // . | to_entries[] | select(.value | type == "object" and has("type")) | "audit device \(.key) type \(.value.type) file_path \(.value.options.file_path)"' || true
+}
+
+# The service's signing key, from OpenBao to a Secret of the control plane.
+part_service_key() {
+  step "the service's signing key, from OpenBao through External Secrets"
+  kc apply -f "${BOOT}/manifests/service-key.yaml"
+  service_key_there() { secret_exists control-plane tenant-manager-gpg; }
+  wait_for 240 "the Secret tenant-manager-gpg" service_key_there || setup_fail "External Secrets does not bring the service's key: $(kc -n control-plane get externalsecret tenant-manager-gpg -o json | jq -r '[.status.conditions[]? | .message] | join("; ")')"
+  echo "tenant-manager-gpg: fingerprint $(secret_field control-plane tenant-manager-gpg fingerprint)"
+}
+
+# The Git server and the registry of charts.
+part_git_and_registry() {
+  step "Git server ($(basename "$GIT_SERVER_IMAGE")), chart registry ($(basename "$REGISTRY_IMAGE"))"
+  kc apply -f "${BOOT}/manifests/git-server.yaml" -f "${BOOT}/manifests/registry.yaml"
+  kc -n gitops rollout status deployment/registry --timeout=300s
+  # The image tag does not change between builds of the proof: restart to run the build
+  # above. The repositories are on the volume and survive the restart.
+  kc -n gitops rollout restart deployment/git
+  kc -n gitops rollout status deployment/git --timeout=300s
+}
+
+# Argo CD with the public keys. Further Helm arguments may follow.
+part_argocd() {
+  step "Argo CD ${ARGOCD_VERSION} (chart ${ARGOCD_CHART_VERSION}), public keys of the service, the release writer and the emergency in argocd-gpg-keys-cm"
+  hc upgrade --install argocd argo-cd --repo "$ARGOCD_CHART_REPO" --version "$ARGOCD_CHART_VERSION" \
+    -n argocd --create-namespace -f "${BOOT}/values/argocd.yaml" \
+    "${gpg_values[@]}" "$@" --wait --timeout 10m
+}
+
+# The platform repository: the tenant chart and this cluster's values.
+part_platform_repository() {
+  local api_endpoint api_addr api_port repo PLATFORM_GIT_PW
+  step "platform repository: the tenant chart and this cluster's values"
+  PLATFORM_GIT_PW="$(secret_field gitops git-server-users users | sed -n 's/^platform://p')"
+  api_endpoint="$(kc get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o json \
+    | jq -r '.items[0] | "\(.endpoints[0].addresses[0]) \(.ports[0].port)"')"
+  read -r api_addr api_port <<EOF_API
+${api_endpoint}
+EOF_API
+  echo "API server endpoint: ${api_addr}:${api_port}"
+  pf_start gitops svc/git 8080
+  GIT_URL="http://127.0.0.1:${PF_PORT}/git"
+  repo="${WORK}/platform"
+  git_local() { git -c "user.name=platform" -c "user.email=platform@cad.local" -c commit.gpgsign=false -C "$repo" "$@"; }
+  wait_for 60 "git server" git ls-remote "${GIT_URL}/platform.git"
+  git clone --quiet "${GIT_URL}/platform.git" "$repo" 2>/dev/null
+  git_local checkout --quiet -B main
+  rm -rf "${repo}/charts/tenant"
+  mkdir -p "${repo}/charts/tenant"
+  cp -R "${ROOT}/reference/charts/tenant/Chart.yaml" "${ROOT}/reference/charts/tenant/values.yaml" \
+    "${ROOT}/reference/charts/tenant/values.schema.json" "${ROOT}/reference/charts/tenant/templates" "${repo}/charts/tenant/"
+  printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n' \
+    "$PROFILE" "$api_addr" "$api_port" > "${repo}/charts/tenant/values-cluster.yaml"
+  git_local add -A .
+  if git_local diff --cached --quiet; then
+    echo "platform repository unchanged"
+  else
+    git_local commit --quiet -m "platform: tenant chart $(yq -r .version "${ROOT}/reference/charts/tenant/Chart.yaml")"
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+      GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'platform:%s' "$PLATFORM_GIT_PW" | base64 | tr -d '\n')" \
+      git -C "$repo" push --quiet origin main
+    echo "platform repository: pushed $(git_local rev-parse --short HEAD)"
+  fi
+  unset PLATFORM_GIT_PW
+}
+
+# start_releases <repository> <signing key's Secret> <environment>...
+start_releases() {
+  local r="$1" key="$2" dir gh fpr env password; shift 2
+  if [ -n "$(git ls-remote "${GIT_URL}/${r}.git" refs/heads/main)" ]; then echo "${r}.git has main; kept"; return 0; fi
+  dir="${WORK}/${r}"; gh="$(mktemp -d "${WORK}/g.XXXXXX")"
+  secret_field gitops "$key" private-key | GNUPGHOME="$gh" gpg --batch --quiet --import 2>/dev/null
+  fpr="$(secret_field gitops "$key" fingerprint)"
+  password="$(secret_field gitops git-server-users users | sed -n "s/^${key%-gpg}://p")"
+  [ -n "$password" ] || setup_fail "git-server-users has no user ${key%-gpg}: it was made by an earlier bootstrap; run task testbed:down, then this again"
+  git init --quiet -b main "$dir"
+  for env in "$@"; do mkdir -p "${dir}/${env}"; printf 'env: "%s"\nsteps:\n' "$env" > "${dir}/${env}/waves.yaml"; done
+  git -C "$dir" add -- "$@"
+  GNUPGHOME="$gh" git -C "$dir" -c gpg.format=openpgp -c "user.name=release-writer" -c "user.email=release-writer@cad.local" \
+    commit --quiet "--gpg-sign=${fpr}" -m "start"
+  gpgconf --homedir "$gh" --kill all >/dev/null 2>&1 || true
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+    GIT_CONFIG_VALUE_0="Authorization: Basic $(printf '%s:%s' "${key%-gpg}" "$password" | base64 | tr -d '\n')" \
+    git -C "$dir" push --quiet "${GIT_URL}/${r}.git" main
+  echo "${r}.git: pushed $(git -C "$dir" rev-parse --short HEAD), signed with ${fpr: -16}"
+}
+# A first commit in each release repository, signed by its writer.
+part_releases() {
+  step "release repositories: a first commit, signed by the writer of each (a generator fails on a repository without main)"
+  start_releases releases release-writer-gpg dev test preprod
+  start_releases releases-prod release-writer-prod-gpg prod
+}
+
+# The placeholder chart: PLACEHOLDER is its digest.
+part_placeholder() {
+  step "chart registry: the placeholder, the chart of a tenant without a release file"
+  pf_start gitops svc/registry 5000
+  CHARTS_URL="http://127.0.0.1:${PF_PORT}/charts/product"
+  wait_for 60 "chart registry" curl -fsS -o /dev/null "http://127.0.0.1:${PF_PORT}/v2/"
+  # An archive holds the time it was made, so packaging again gives another digest: the first one stays.
+  PLACEHOLDER="$(curl -sS -o /dev/null -D - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/0.0.0" \
+    | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }')"
+  if [ -z "$PLACEHOLDER" ]; then
+    helm package "${PROMOTION}/charts/placeholder" -d "$WORK" >/dev/null
+    PLACEHOLDER="$(node --input-type=module -e '
+      const [oci, url, tgz] = process.argv.slice(1);
+      const { packChart, pushChart } = await import(oci);
+      process.stdout.write(await pushChart(url, packChart(tgz)));' "${PROMOTION}/writer/oci.mjs" "$CHARTS_URL" "${WORK}/product-0.0.0.tgz")"
+  fi
+  case "$PLACEHOLDER" in sha256:*) echo "placeholder: ${PLACEHOLDER}" ;; *) setup_fail "no digest for the placeholder chart: '${PLACEHOLDER}'" ;; esac
+}
+
+# Argo CD's entry for the registry of charts.
+part_registry_secret() {
+  kc apply -f - <<'EOF_REGISTRY'
+apiVersion: v1
+kind: Secret
+metadata: {name: product-registry, namespace: argocd, labels: {argocd.argoproj.io/secret-type: repository}}
+stringData: {type: oci, name: product-registry, url: "oci://registry.gitops.svc.cluster.local.:5000/charts/product", insecureOCIForceHttp: "true"}
+EOF_REGISTRY
+}
+
+# The AppProject, from its template and the key ids.
+part_project() {
+  step "AppProject tenants (sourceIntegrity strict)"
+  sed "s/__SERVICE_KEY_ID__/${KEY_ID}/; s/__WRITER_KEY_ID__/${WRITER_KEY_ID}/; s/__WRITER_PROD_KEY_ID__/${WRITER_PROD_KEY_ID}/; s/__EMERGENCY_KEY_ID__/${EMERGENCY_KEY_ID}/" \
+    "${BOOT}/manifests/appproject.yaml" | kc apply -f -
+}
+
+# The two ApplicationSets.
+part_applicationsets() {
+  step "ApplicationSets tenants-nonprod and tenants-prod"
+  bash "${ROOT}/reference/gitops/applicationsets.sh" "$PLACEHOLDER" | kc apply -f -
+}
+
+# tenant-manager. Further Helm arguments may follow.
+part_tenant_manager() {
+  step "tenant-manager"
+  hc upgrade --install tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane \
+    -f "${ROOT}/reference/charts/tenant-manager/examples/proof.yaml" --set "observer.placeholderChart=${PLACEHOLDER}" "$@" --wait --timeout 5m
+  # The image tag does not change between builds of the proof: restart to run the build above.
+  kc -n control-plane rollout restart deployment/tenant-manager
+  kc -n control-plane rollout status deployment/tenant-manager --timeout=300s
+}

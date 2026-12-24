@@ -121,6 +121,10 @@ spec:
             - {name: Observer__ProvisioningNamespace, value: {{ .Values.observer.provisioningNamespace | quote }}}
             - {name: Observer__FailedAfterMinutes, value: {{ .Values.observer.failedAfterMinutes | quote }}}
             - {name: Observer__PollSeconds, value: {{ .Values.observer.pollSeconds | quote }}}
+            {{- if .Values.recovery.enabled }}
+            - {name: Recovery__Enabled, value: "true"}
+            - {name: Recovery__Contact, value: {{ required "recovery.contact: whom a refused change is sent to" .Values.recovery.contact | quote }}}
+            {{- end }}
             - {name: Reconciler__PeriodSeconds, value: {{ .Values.reconciler.periodSeconds | quote }}}
             - {name: Reconciler__Confirmations, value: {{ .Values.reconciler.confirmations | quote }}}
           readinessProbe:

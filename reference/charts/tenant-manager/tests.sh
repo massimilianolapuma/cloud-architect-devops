@@ -59,6 +59,12 @@ expect "no value for the rows of an old registry unless it is given" "$(q "${dep
 helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set observer.placeholderChart=sha256:aa \
   --set registry.migration.env=prod,registry.migration.standardCluster=pool-a,registry.migration.premiumCluster='premium-\{id\}' > "$OUT"
 expect "placeholder and migration values reach the service" "$(env Observer__PlaceholderChart) $(env Registry__Migration__Env) $(env Registry__Migration__StandardCluster) $(env Registry__Migration__PremiumCluster)" "sha256:aa prod pool-a premium-{id}"
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set recovery.enabled=true,recovery.contact=on-call > "$OUT"
+expect "recovery mode and its contact, when asked" "$(env Recovery__Enabled) $(env Recovery__Contact)" "true on-call"
+if helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set recovery.enabled=true > "$OUT" 2>&1; then got=rendered; else got=refused; fi
+expect "recovery mode without a contact" "$got" "refused"
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" > "$OUT"
+expect "no recovery mode unless it is asked for" "$(q "${dep} | .spec.template.spec.containers[0].env[].name" | grep -c Recovery__ || true)" "0"
 expect "no Secret rendered by the chart" "$(q 'select(.kind == "Secret") | .metadata.name')" ""
 
 if [ "$fails" -ne 0 ]; then

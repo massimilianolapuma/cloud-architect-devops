@@ -63,6 +63,13 @@ reconciler:
   periodSeconds: 150
   confirmations: 2
 
+# After a disaster (ADR 0017): the service starts without writing to Git, starts no sync and no purge, and its
+# API refuses changes and names the contact. A value of the chart, so that a rebuilt service never starts in
+# normal mode first.
+recovery:
+  enabled: false
+  contact: ""
+
 resources:
   requests: {cpu: 50m, memory: 128Mi}
   limits: {cpu: 500m, memory: 256Mi}
