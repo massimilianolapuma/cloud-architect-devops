@@ -1,0 +1,2 @@
+# Operations of other services that billing calls.
+- { service: orders, method: get, path: '/v1/orders/{order}' }

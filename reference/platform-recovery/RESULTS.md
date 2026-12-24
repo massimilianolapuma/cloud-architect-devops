@@ -2,7 +2,7 @@
 
 `t2.sh` on the minikube profile `cad`, Podman machine `cad`, on 2026-12-24. Local times. Only what was seen in these runs is recorded.
 
-**The code was changed after these runs and has not run on the cluster since:** see "Changed after the run".
+**There are two complete runs.** The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
 
 ## The run that passed
 
@@ -44,6 +44,25 @@ Eleven tenants with a product, two people who sign, and a watcher: 846 looks, wi
 
 Highest memory of the Argo CD application controller: 1123 MiB, with a limit of 2 GiB.
 
+## The run on the changed code
+
+Commit `50d017b`, nothing uncommitted, a profile made new for the trial, on 2026-12-24.
+
+| Step | Ended | Result |
+|---|---|---|
+| `task testbed:down`, `task controlplane:up` | 18:54 | exit 0 |
+| `t2.sh` | 19:38 | **exit 0**, 15 assertions passed, 2679 s |
+
+Twelve tenants with a product, and 953 looks of the watcher, none of which failed to read the cluster. All the cases of the table above passed again, with 10 Applications in R4, and the three new ones with them:
+
+| Case | What was seen (single observations) |
+|---|---|
+| M1, in R3 | `t2-late`, purged after every copy was made, came back closed and marked as without its data; its resume was refused |
+| M2, in R3 | A suspension applied before the backup was called applied only when it was seen applied again |
+| M3, in R1 | The service started in normal mode on the older registry wrote no file and no row, and gave no last known list |
+
+The first list of this run also marked `t2-held` as not known, because the cluster's `Database` object was missing: it counted as gone until the object was back, as in J5.
+
 ## The runs before it
 
 | Run | Commit | Result |
@@ -56,7 +75,7 @@ Highest memory of the Argo CD application controller: 1123 MiB, with a limit of 
 
 ## Changed after the run
 
-A review by reading, on 2026-12-24, found three faults that the trial had not met. They are corrected, each with a test that failed before; **on the cluster neither the corrections nor the new cases have run.** What did run on 2026-12-24 are the tests of the service: 681 without a database, and `task services:test:db` twice, 63 tests of the registry and 5 of the step `end-sessions` on PostgreSQL 17.12.
+A review by reading, on 2026-12-24, found three faults that the first run had not met. They are corrected, each with a test that failed before, and the corrections and the new cases then ran on the cluster ("The run on the changed code"). The tests of the service ran on the same day: 681 without a database, and `task services:test:db` twice, 63 tests of the registry and 5 of the step `end-sessions` on PostgreSQL 17.12.
 
 | Fault | Now | Case added to `t2.sh` |
 |---|---|---|
@@ -66,7 +85,7 @@ A review by reading, on 2026-12-24, found three faults that the trial had not me
 
 Also changed, and part of every case: the cluster is read by `read-cluster.sh`; the last known list is given only while the head of the repository is the one that the registry recorded; the list names who may sign.
 
-**What has to run again**: `t2.sh` as a whole. R1, R2 and R3 read, compare and restart with the changed code; J1 to J5 use the changed rule for the data; R4 is not affected. Then `reference/control-plane/check.sh`: the service now writes only on a head that its registry recorded. The case to watch is A8, which the script changes: a commit made outside the service with its key is repaired only after two people have confirmed the head.
+**What had to run again**: `t2.sh` as a whole, which it did, and `reference/control-plane/check.sh`, whose result is in `reference/control-plane/RESULTS.md`: the service now writes only on a head that its registry recorded. The case to watch is A8, which the script changes: a commit made outside the service with its key is repaired only after two people have confirmed the head.
 
 **The model of the rules** (`model/`, `task platform-recovery:model`): one tenant, every order of events. With the rule for M1, on 2026-12-24: 3,807,065 states with an id used at most twice, 14,959,400 with three; every search ended, and only what no surviving copy knows is left. Of 37 faults put into the rules 27 were found; without the rule for M1 a purged tenant can be opened after 23 steps. The larger runs: `node run.mjs final 3 --short` and `node --max-old-space-size=14000 run.mjs final-faults`, in that folder.
 

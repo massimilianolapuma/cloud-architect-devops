@@ -2,7 +2,7 @@
 
 ## Second run, with the settings that are recommended now
 
-`task ref:gitops-promotion`, 2026-12-23 23:05 to 2026-12-24 00:19 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 4126 s`. 26 assertions passed. It ran with the fixes of the security review (below), with `retry.refresh: true` from the start, and without the slow cases of G5, which are now `task ref:gitops-promotion-failures`. **That second task has not been run yet**: what it records was measured in the first run.
+`task ref:gitops-promotion`, 2026-12-23 23:05 to 2026-12-24 00:19 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 4126 s`. 26 assertions passed. It ran with the fixes of the security review (below), with `retry.refresh: true` from the start, and without the slow cases of G5, which are now `task ref:gitops-promotion-failures`. That second task ran on 2026-12-24, with its own section below.
 
 | Wait | First run, `retry.refresh` off | Second run, on |
 |---|---|---|
@@ -11,6 +11,22 @@
 | The whole check | 10154 s, slow cases and hook included | 4126 s |
 
 One observation for each. Node container at the end: 4.276 GB of 6.442 GB, with the other pieces of phase 1 on the profile. The disk of the machine was almost full during the run (about 500 MB free).
+
+## The slow cases of G5, as a task of their own
+
+`task ref:gitops-promotion-failures`, 2026-12-24, 15:05 to 16:55 local time, commit `531effe`: **exit 0** in 6581 s, 4 assertions passed and 10 observations recorded. An earlier start was stopped by hand after 7 minutes, to free the cluster, and gave no result.
+
+| Wait | First run | This run |
+|---|---|---|
+| Suspension committed after 3 retries of a failed sync, Job | 1089 s | 1095 s |
+| The same, with `retry.refresh: true` | 100 s | 99 s |
+| The same, with the hook | 1020 s | 1020 s |
+| Data repaired and attempt raised, until the new build runs, Job, `retry.refresh` off | 1186 s | 1189 s |
+| The same, with the hook | 90 s | 28 s |
+| Suspension committed at the start of a migration of 240 s, Job | 260 s | 264 s |
+| The same, with the hook | 285 s | 285 s |
+
+The two cases against the hook were seen again: 420 s after a resume, and 420 s after a lost tenant file came back, the tenant did not run. After the resume the hook had failed with `role "tenant_gp_beta" is not permitted to log in`. An attempt raised on a tenant that is in sync does nothing with a hook, because Argo CD does not compare hooks.
 
 ## First run
 

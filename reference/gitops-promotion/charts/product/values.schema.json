@@ -12,6 +12,7 @@
     "ring": { "type": "string" },
     "move": { "type": "string" },
     "cluster": { "type": "string" },
+    "databaseServer": { "type": "string" },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
     "expectedId": { "type": "string" },
     "expectedEnv": { "type": "string" },

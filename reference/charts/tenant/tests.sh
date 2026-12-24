@@ -248,6 +248,62 @@ sed 's/^ring:.*/ring: "early"/' "${OUT}.values" > "${TMP}/early.values"
 expect "another ring renders the same objects" "$(helm template tenant-acme "$HERE" -n tenant-acme -f "${TMP}/early.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
   --set-string expectedId=acme,expectedCluster=in-cluster | cmp -s - <(printf '%s\n' "$standard_ring") && echo same || echo changed)" "same"
 
+# ------------------------------------------- a premium tenant on a recovered server
+# `databaseServer` names the server that a recovery made (reference/tenant-recovery). Without it, or with
+# the name that the chart gives anyway, nothing changes.
+CASE="server field"
+on_server() { # on_server <tenant> <tier> <lifecycle> <databaseServer> [extra lines]  -> sets OUT
+  OUT="${TMP}/server.yaml"
+  { tenant_file "$1" "$2" "$3"; printf 'databaseServer: "%s"\n' "$4"; } > "${OUT}.values"
+  helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${OUT}.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
+    ${5:+-f "$5"} --set-string "expectedId=$1,expectedCluster=in-cluster" > "$OUT"
+}
+render globex premium active
+default_job="$(q "${PJOB} | .metadata.name")"
+default_render="$(cat "$OUT")"
+on_server globex premium active tenant-globex
+expect "the default name renders what no name does" "$([ "$(cat "$OUT")" = "$default_render" ] && echo same || echo changed)" "same"
+on_server globex premium active tenant-globex--inc43
+expect "one Cluster, the recovered one" "$(q 'select(.kind == "Cluster") | .metadata.namespace + "/" + .metadata.name')" "tenant-globex/tenant-globex--inc43"
+expect "Cluster marks" "$(q "$(sel Cluster tenant-globex--inc43) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
+# Argo CD leaves the bootstrap of a live Cluster alone. For a server that does not exist this one is what is
+# sent, and CloudNativePG refuses it: its source is not declared. An initdb would make an empty server.
+expect "a server that does not exist is not made empty" "$(q "$(sel Cluster tenant-globex--inc43) | (.spec.bootstrap | keys | join(\",\")) + \" \" + .spec.bootstrap.recovery.source + \" \" + ((.spec.externalClusters // []) | length | tostring)")" "recovery only-a-recovery-makes-this-server 0"
+expect "the network rules select it" "$(q 'select(.kind == "NetworkPolicy" and .spec.podSelector.matchLabels["cnpg.io/cluster"] != null) | .metadata.name + "=" + .spec.podSelector.matchLabels["cnpg.io/cluster"]' | sort | tr '\n' ' ')" \
+  "allow-cnpg-apiserver-egress=tenant-globex--inc43 allow-cnpg-operator=tenant-globex--inc43 allow-provisioner=tenant-globex--inc43 "
+expect "the Job gets its address and its owner's Secret" "$(q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")" | grep -oE -- '--(credential-secret|db-host) [a-z0-9./-]*' | tr '\n' ' ')" \
+  "--credential-secret tenant-globex/tenant-globex--inc43-app --db-host tenant-globex--inc43-rw.tenant-globex.svc.cluster.local. "
+expect "the provisioner may read that Secret" "$(q "$(sel Role provision-tenant-globex) | .rules[0].resourceNames | join(\",\")")" "tenant-globex--inc43-app"
+expect "another server, another Job" "$([ "$(q "${PJOB} | .metadata.name")" != "$default_job" ] && echo differs)" "differs"
+on_server globex premium suspended tenant-globex--inc43
+expect "a suspended tenant's recovered server sleeps" "$(q "$(sel Cluster tenant-globex--inc43) | .metadata.annotations[\"cnpg.io/hibernation\"]")" "on"
+
+server_refused() { # server_refused <description> <tenant file and field> <expectedId>
+  CASE="server field refused"
+  printf '%s' "$2" > "${TMP}/server-refused.values"
+  local err
+  if err="$(helm template t "$HERE" -f "${TMP}/server-refused.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string "expectedId=$3,expectedCluster=in-cluster" 2>&1 >/dev/null)"; then
+    expect "$1" "rendered" "refused"
+  else
+    expect "$1" "$(grep -c databaseServer <<<"$err" | sed 's/^[1-9].*/names the field/')" "names the field"
+  fi
+}
+server_refused "another tenant's server" "$(tenant_file globex premium active; echo 'databaseServer: "tenant-acme"')" globex
+server_refused "the server of a tenant whose id begins the same" "$(tenant_file globex premium active; echo 'databaseServer: "tenant-globex-two"')" globex
+server_refused "a name with a line feed at its end" "$(tenant_file globex premium active; echo 'databaseServer: "tenant-globex--inc43\n"')" globex
+server_refused "a word too long for a Cluster name" "$(tenant_file globex premium active; echo 'databaseServer: "tenant-globex--abcdefghijkl"')" globex
+server_refused "a standard tenant" "$(tenant_file acme standard active; echo 'databaseServer: "tenant-acme--inc43"')" acme
+server_refused "during a tier change" "$(tenant_file acme premium active 1 standard-to-premium; echo 'databaseServer: "tenant-acme--inc43"')" acme
+
+# `platform.backup` switches the archive on. Empty, as in values.yaml, it renders nothing.
+CASE="backup"
+printf 'platform:\n  backup: {objectStore: backup, storeNamespace: backup-store, storePort: 9000}\n' > "${TMP}/backup.yaml"
+on_server globex premium active tenant-globex--inc43 "${TMP}/backup.yaml"
+expect "the server archives through the plugin" "$(q "$(sel Cluster tenant-globex--inc43) | .spec.plugins[0] | .name + \" \" + (.isWALArchiver|tostring) + \" \" + .parameters.barmanObjectName")" "barman-cloud.cloudnative-pg.io true backup"
+expect "and reaches the store, nothing else there" "$(q "$(sel NetworkPolicy allow-backup-store-egress) | .spec.podSelector.matchLabels[\"cnpg.io/cluster\"] + \" \" + .spec.egress[0].to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"] + \" \" + (.spec.egress[0].ports[0].port|tostring)")" "tenant-globex--inc43 backup-store 9000"
+printf 'platform:\n  backup: {objectStore: backup}\n' > "${TMP}/backup-half.yaml"
+expect "a store without its namespace is refused" "$(on_server globex premium active tenant-globex--inc43 "${TMP}/backup-half.yaml" 2>/dev/null && echo rendered || echo refused)" "refused"
+
 # --------------------------------------------------------------- suspended
 CASE="standard suspended"
 render initech standard suspended

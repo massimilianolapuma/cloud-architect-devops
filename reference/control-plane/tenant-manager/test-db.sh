@@ -19,12 +19,12 @@ pc() { podman --connection "$MACHINE" "$@"; }
 
 cleanup() {
   if [ "${CAD_KEEP:-0}" != "1" ]; then
-    pc rm -f "$NAME" >/dev/null 2>&1 || true
+    pc rm -f -v "$NAME" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
 
-pc rm -f "$NAME" >/dev/null 2>&1 || true
+pc rm -f -v "$NAME" >/dev/null 2>&1 || true
 
 POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export POSTGRES_PASSWORD

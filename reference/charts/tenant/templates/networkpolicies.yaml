@@ -102,7 +102,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      cnpg.io/cluster: tenant-{{ .Values.id }}
+      cnpg.io/cluster: {{ include "tenant.server" . }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -126,7 +126,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      cnpg.io/cluster: tenant-{{ .Values.id }}
+      cnpg.io/cluster: {{ include "tenant.server" . }}
   policyTypes: [Egress]
   egress:
     - to:
@@ -149,7 +149,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      cnpg.io/cluster: tenant-{{ .Values.id }}
+      cnpg.io/cluster: {{ include "tenant.server" . }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -158,4 +158,29 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.platform.provisioning.namespace }}
       ports:
         - {protocol: TCP, port: 5432}
+{{- if .Values.platform.backup.objectStore }}
+---
+# The backup plugin runs beside PostgreSQL and writes to the store.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backup-store-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ include "tenant.server" . }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.platform.backup.storeNamespace }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.platform.backup.storePort }}}
+{{- end }}
 {{- end }}

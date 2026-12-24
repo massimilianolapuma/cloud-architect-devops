@@ -18,6 +18,7 @@
     "ring": { "enum": ["internal", "early", "standard", "premium"] },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
     "move": { "enum": ["standard-to-premium", "standard-to-premium-retire"] },
+    "databaseServer": { "type": "string", "pattern": "^tenant-[a-z][a-z0-9-]{1,28}[a-z0-9](--[a-z0-9]{1,11})?$" },
     "expectedId": { "type": "string" },
     "expectedCluster": { "type": "string" },
     "platform": {
@@ -268,6 +269,15 @@
                 }
               }
             }
+          }
+        },
+        "backup": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "objectStore": { "type": "string" },
+            "storeNamespace": { "type": "string" },
+            "storePort": { "type": "integer" }
           }
         },
         "apiServer": {

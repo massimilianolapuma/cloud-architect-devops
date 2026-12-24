@@ -1,0 +1,704 @@
+---
+doc_type: chapter
+title: 'Backup e ripristino di un tenant'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-24
+source_sha256: c4aac848a8d558b005d4285f9a619580eebfd28b0c276a0653f23b634a69bd54
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import restoreOneTenant from '@site/src/data/flows/restore-one-tenant.json';
+
+# Backup e ripristino di un tenant
+
+## Capire
+
+**Il problema.** Molti clienti usano la stessa piattaforma, e ognuno ha dati propri. Un giorno i dati di *un* cliente sono sbagliati: qualcuno ha cancellato mille ordini, o un programma difettoso li ha modificati. Quei dati devono tornare all'istante prima del danno, mentre ogni altro cliente continua a lavorare e non perde nulla.
+
+**Perché conta.**
+
+- *Una copia che nessuno ha provato è una speranza.* Se un backup si può leggere, e quanto tempo impiega a tornare, lo si sa solo dopo averlo fatto.
+- *Chi può cancellare i dati spesso può cancellare anche le copie.* Un attaccante che prende l'account di un amministratore va prima sui backup, perché non resti nulla da ripristinare.
+- *Una copia ricorda anche ciò che andrebbe dimenticato.* Un cliente che se n'è andato, o una persona che ha chiesto di essere cancellata, è ancora nel backup della settimana scorsa. Un ripristino può riportarli indietro.
+
+**Il risultato.**
+
+- Un cliente torna a un istante scelto degli ultimi 30 giorni. Il ripristino è costruito *a fianco* dei dati vivi, mai sopra, così un errore durante il ripristino non distrugge nulla.
+- Il design blocca ogni backup per 32 giorni: in quel tempo nessuno, amministratori compresi, può cancellarlo tramite l'interfaccia dello storage. **Ciò che è stato mostrato è meno**: un piccolo store locale ha rifiutato ogni cancellazione sotto un blocco di *un giorno*. I 32 giorni, la loro fine e gli store reali non sono stati provati. Soprattutto sul cloud, una prova viene prima di qualsiasi promessa.
+- La data entro cui un cliente cancellato sparisce anche dai backup può essere dichiarata.
+- **Nessun tempo di ripristino è promesso finché un'esercitazione non l'ha misurato.** Oggi nessuna l'ha fatto.
+
+### Che cosa torna indietro, e da dove
+
+Solo una parte di un tenant ha bisogno di un backup. Il suo posto sulla piattaforma è descritto in file, ed è ricostruito a partire da essi.
+
+![Le parti di un tenant, da dove torna ciascuna e come: Git, i backup, l'object storage, OpenBao e i database degli altri servizi](pathname:///diagrams/04-business-continuity/what-comes-back.svg)
+
+### Un ripristino, passo per passo
+
+Quattordici passi e un file che li ricorda. I rami mostrano un passo fallito, un ripristino rifiutato e la perdita di un intero server.
+
+<FlowExplorer flow={restoreOneTenant} />
+
+### Le parole usate qui
+
+| Parola | Significato |
+|---|---|
+| **Tenant** | Un cliente, o un'unità di un cliente, con dati propri. `acme`, `umbrella` e `globex` sono esempi |
+| **Standard, premium** | Un tenant standard ha un database proprio su un server che condivide. Un tenant premium ha il server tutto per sé |
+| **RTO** | Il tempo massimo per cui un sistema [può essere non disponibile](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-34r1.pdf) |
+| **RPO** | Quanto indietro può trovarsi l'ultimo istante recuperabile: quanto lavoro si può perdere |
+| **Backup di base, archivio dei log** | Una copia completa di un server di database, e la registrazione continua di ogni modifica successiva. Insieme danno qualsiasi istante intermedio |
+| **L'istante** | Il punto nel tempo a cui il tenant torna: appena prima del danno |
+| **Finestra di ripristino** | Quanto indietro può essere l'istante. Qui 30 giorni |
+| **Blocco (lock)** | Una regola dello storage: questo file non può essere cancellato né modificato prima di una data |
+| **Copia, switch** | I due modi di concludere un ripristino: riportare un database sul suo server, o spostare il tenant sul server recuperato |
+| **File dell'incidente** | Un piccolo file per ogni ripristino. Contiene ciò che è stato deciso e ciò che è stato fatto |
+| **Custode** | La persona che amministra i backup e nient'altro sulla piattaforma |
+| **Argo CD** | Il programma che costruisce sulla piattaforma ciò che i file in Git descrivono |
+| **OpenBao** | Il secret store: conserva password e chiavi |
+| **Job di provisioning** | Un breve programma che prepara il database di un tenant e le sue password |
+| **Purge, cancellazione di una persona** | Un purge cancella un intero tenant. Una cancellazione di una persona (erasure) cancella i dati di una persona |
+
+## Decidere
+
+**Già fissato, e qui non pesato**: un database per ogni tenant standard e un server per ogni tenant premium ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); namespace e release da Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); il ripristino come ultimo dei [quattro livelli di rollback](/03-database-releases/schema-change-and-rollback.mdx#quattro-livelli-di-rollback), perché perde ogni scrittura successiva ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Quei registri sono ancora proposti. Il ripristino della piattaforma stessa (Git, le pipeline, il secret store, un intero cluster o sito) è un secondo topic.
+
+**Come è stato deciso.** Il 2026-12-23 il decisore ha approvato in anticipo i design di questa fase, a condizione che poggino sulle buone pratiche e abbiano senso. In base a quell'approvazione il coordinatore ha scelto la via di ritorno per i tenant premium, il luogo del recupero, le copie degli oggetti, l'uso degli snapshot dei volumi e il file dell'incidente. Il decisore può rovesciare qualsiasi riga prima che l'ADR sia accettato.
+
+| Id | Decisione |
+|---|---|
+| RD-D1 | Un target è un obiettivo finché un'esercitazione non l'ha misurato |
+| RD-D2 | Una sola finestra di ripristino, 30 giorni, dove il servizio può darla. Un tenant cancellato resta nei backup 36 giorni, 43 su Google Cloud. Una persona cancellata fino a 7 in più, **una volta che un Job settimanale pulisce anche i database danneggiati che sono conservati** ([perché](#cancellazione-di-una-persona)); non è costruito |
+| RD-D3 | Due atti, *copia* e *switch*, sempre a fianco del database vivo. Lo script calcola quale |
+| RD-D4 | Il recupero parte subito. Le due approvazioni arrivano prima che si perda qualcosa |
+| RD-D5 | I backup stanno in un account che gli operatori non amministrano, sotto un blocco che nessuno può accorciare. Sul cloud questo è promesso solo dopo una prova in un account |
+| RD-D6 | On-premises il custode tiene anche la chiave di backup, separata dalla piattaforma e dai backup |
+| RD-D7 | I purge e le cancellazioni fatti dopo l'istante sono applicati **prima che qualcosa di nuovo venga archiviato**, e le tabelle sono riscritte |
+| RD-D8 | Nessun Velero per i tenant, e nessuna copia più vecchia della finestra |
+| RD-D9 | Un test automatico recupera backup reali ogni settimana; le persone lo fanno ogni trimestre |
+| RD-D10 | Gli oggetti dei tenant sono copiati per intero ogni settimana, quelli nuovi ogni giorno |
+| RD-D11 | Un file per ogni incidente accompagna il ripristino |
+
+**Da dove viene un'affermazione.** Un link è una fonte.
+
+- *Visto* indica il pezzo eseguibile il 2026-12-24 (casi da R1 a R10 e da F1 a F4, [Stato di verifica](#stato-di-verifica)): PostgreSQL su un cluster locale, con un piccolo store al posto di quello reale, e da nessun'altra parte.
+- *Prova preliminare* indica [due prove precedenti](#le-prove-prima-del-pezzo-eseguibile) dello stesso giorno.
+- "Inferenza" è la deduzione di questo capitolo, "proposto" una scelta o una cifra senza fonte, UNVERIFIED un'affermazione che nessuno ha controllato.
+- **[account]** segna ciò che solo un account cloud può mostrare. Non è promesso.
+
+**Ordine di adozione.** Prima PostgreSQL, su un solo target: lo store bloccato, gli allarmi, la seconda copia della chiave, poi il test automatico. Un obiettivo si firma solo dopo che quel test è stato eseguito. **Servono almeno due persone che non siano operatori** (inferenza dai [ruoli](#backup-che-non-si-possono-cancellare)): il custode, e una seconda persona. Insieme possono amministrare il cluster di recupero e tenere le due metà della chiave sigillata (proposto). Quindi un team di cinque operatori ha bisogno di due persone da altrove. *Abbandonati per primi* se il tempo è poco: gli snapshot dei volumi, poi i motori diversi da PostgreSQL. *Mai abbandonati*: l'account separato, la seconda copia della chiave, il file dell'incidente, il test automatico.
+
+### Opzioni
+
+**Un tenant standard, su un server PostgreSQL condiviso.** L'archivio dei log ripristina [un intero server, non un sottoinsieme](https://www.postgresql.org/docs/17/continuous-archiving.html), quindi un tenant costa sempre più della propria dimensione.
+
+- **A. Recuperare a fianco, ricopiare un database.** CloudNativePG [recupera sempre in un cluster nuovo](https://cloudnative-pg.io/docs/1.30/recovery/); poi [`pg_dump`](https://www.postgresql.org/docs/17/app-pgdump.html) e `pg_restore` riportano indietro un database. Microsoft descrive [la stessa via](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/postgresql) per i tenant su un server condiviso.
+- **B. Recuperare a fianco, importare in un server proprio del tenant**, con l'[import di CloudNativePG](https://cloudnative-pg.io/docs/1.30/database_import/). Il tenant finisce in un'altra fascia.
+- **C. pgBackRest, un database.** Ripristina gli altri [come file vuoti](https://pgbackrest.org/command.html), il che risparmia disco. CloudNativePG supporta ufficialmente [solo il plugin Barman Cloud](https://cloudnative-pg.io/docs/1.30/wal_archiving/) per l'archivio dei log.
+- **D. Un dump notturno di ogni tenant.** Arriva all'ora del dump e a nessun'altra. CloudNativePG definisce i dump [non adatti alla continuità operativa](https://cloudnative-pg.io/docs/1.30/backup/).
+
+**Un tenant premium, su un server proprio.**
+
+- **P1. Recuperare su un server nuovo e passarvi con uno switch**, senza copia. È la via nativa di [CloudNativePG](https://cloudnative-pg.io/docs/1.30/recovery/), [Azure](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), [Cloud SQL](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/pitr) e [AlloyDB](https://docs.cloud.google.com/alloydb/docs/backup/overview).
+- **P2. Recuperare a fianco e ricopiare**, come in A.
+- **P3. Un dump notturno**, come in D.
+
+**Le altre scelte**, confrontate a parole; gli argomenti sono nell'[ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md).
+
+| Scelta | Scelto | Escluso |
+|---|---|---|
+| Blocco | Uno che nessuno può accorciare | Uno che [un diritto può aggirare](https://ceph.io/en/news/blog/2025/rgw-deep-dive-3/). Nessun diritto di cancellazione e nessun blocco: un amministratore può concedere il diritto (inferenza) |
+| Luogo sul cloud | Lo storage del provider, in una subscription o un progetto separato | Ceph nel cluster stesso della piattaforma, che ne condividerebbe la sorte. Il prodotto di backup del provider: su Google Cloud [PostgreSQL su Kubernetes non è tra i suoi carichi](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/backup-dr), e su Azure lo stesso è un'inferenza. Per un tenant premium sul flexible server di Azure esiste, [settimanale e ripristinato come file](https://learn.microsoft.com/azure/backup/backup-azure-database-postgresql-flex-support-matrix): non una via di ritorno a un istante, quindi solo [un'aggiunta](#quando-derogare) |
+| Namespace | Ricostruito da Git | [Velero](#velero-o-no) |
+| Snapshot dei volumi come base | Offerti per un server premium grande, a fianco della copia bloccata. Un Job li cancella a 30 giorni | Sui server condivisi: su GKE un volume da uno snapshot [deve stare nel namespace dello snapshot](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/backup-pd-volume-snapshots), non in quello chiuso |
+| Copie degli oggetti | Complete ogni settimana, quelli nuovi ogni giorno | Complete ogni giorno; un mirror ([perché](#gli-oggetti)) |
+
+### Matrice pesata
+
+Le regole sono quelle dell'[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): punteggi da 1 a 5, un totale è la somma di peso x punteggio, e un distacco di 15 punti o meno è un pareggio. Pesi e punteggi sono proposti.
+
+| Tenant standard, server condiviso | Peso | A. Ricopiare | B. Server proprio | C. pgBackRest | D. Dump notturno |
+|---|---|---|---|---|---|
+| Qualsiasi istante della finestra, poco perso | 30 | 5 | 5 | 5 | 1 |
+| Supportato dall'operator o dal servizio, su ogni target | 20 | 3 | 5 | 1 | 2 |
+| Tempo e disco per un tenant | 20 | 2 | 2 | 3 | 5 |
+| Nient'altro deve cambiare | 15 | 5 | 2 | 5 | 5 |
+| Poco da gestire | 15 | 4 | 3 | 2 | 3 |
+| **Totale** | **100** | **385** | **365** | **335** | **290** |
+
+- A: 30x5 + 20x3 + 20x2 + 15x5 + 15x4 = 150 + 60 + 40 + 75 + 60 = **385**
+- B: 30x5 + 20x5 + 20x2 + 15x2 + 15x3 = 150 + 100 + 40 + 30 + 45 = **365**
+- C: 30x5 + 20x1 + 20x3 + 15x5 + 15x2 = 150 + 20 + 60 + 75 + 30 = **335**
+- D: 30x1 + 20x2 + 20x5 + 15x5 + 15x3 = 30 + 40 + 100 + 75 + 45 = **290**
+
+*A ha solo 3 sul supporto*, perché l'operator supporta il recupero e non la copia: il suo import [fa parte della creazione di un cluster](https://cloudnative-pg.io/docs/1.30/database_import/), e [non rinomina un database](https://cloudnative-pg.io/docs/1.30/declarative_database_management/). Il caricamento e la ridenominazione sono nostri.
+
+**Questo vantaggio è piccolo e dipende dai pesi**: 20 punti. Con il tempo a 40 e la perdita a 10 i totali sono 325, 305, 295 e 370, e **vince il dump notturno**.
+
+| Tenant premium, server proprio | Peso | P1. Switch | P2. Ricopiare | P3. Dump notturno |
+|---|---|---|---|---|
+| Qualsiasi istante della finestra, poco perso | 30 | 5 | 5 | 1 |
+| Supportato dall'operator o dal servizio, su ogni target | 20 | 5 | 3 | 2 |
+| Tempo e disco per un tenant | 20 | 4 | 2 | 5 |
+| Nient'altro deve cambiare | 15 | 3 | 5 | 5 |
+| Poco da gestire | 15 | 4 | 2 | 3 |
+| **Totale** | **100** | **435** | **355** | **290** |
+
+- P1: 30x5 + 20x5 + 20x4 + 15x3 + 15x4 = 150 + 100 + 80 + 45 + 60 = **435**
+- P2: 30x5 + 20x3 + 20x2 + 15x5 + 15x2 = 150 + 60 + 40 + 75 + 30 = **355**
+- P3: 30x1 + 20x2 + 20x5 + 15x5 + 15x3 = 30 + 40 + 100 + 75 + 45 = **290**
+
+**Questo vantaggio è robusto**: con la stessa variazione di pesi i totali sono 415, 295 e 370, e lo switch vince ancora.
+
+### Raccomandazione
+
+**Ricopiare (A) per i tenant standard, switch (P1) per quelli premium**, perché:
+
+1. *Entrambi raggiungono qualsiasi istante della finestra*, e nessuno dei due scrive mai sopra il database vivo.
+2. *La copia lascia un tenant standard dov'era*: stesso server, stesso indirizzo, stessa fascia.
+3. *Lo switch non ha vicini da proteggere.* Risparmia un dump e un caricamento nella fascia con l'obiettivo più breve.
+
+**Il prezzo.** Ripristinare un tenant standard richiede tempo e disco in proporzione a *tutti* i tenant del suo server. Con uno switch cambia il nome del server. Il chart del tenant ora ha un campo per questo, `databaseServer`, ma il control plane non lo conosce ancora, quindi in un'installazione ogni atto è una copia finché non lo conosce.
+
+### Quando derogare
+
+| Condizione | Allora |
+|---|---|
+| La velocità conta più dell'ultimo giorno di dati | Un dump notturno *in aggiunta*, bloccato e datato come un backup |
+| Il control plane non conosce `databaseServer` | Ogni atto è una copia, anche per i tenant premium |
+| Un server condiviso non riesce a rispettare il suo obiettivo in un'esercitazione | Backup di base più frequenti; poi meno tenant sul server; poi premium |
+| Un server premium grande supera il suo obiettivo | Snapshot dei volumi come base più veloce. [Richiedono comunque l'archivio dei log e non hanno una retention policy](https://cloudnative-pg.io/docs/1.30/backup/) |
+| Un tenant premium su Azure deve avere una copia che nessuno possa cancellare | Il [backup settimanale in vault](https://learn.microsoft.com/azure/backup/backup-azure-database-postgresql-flex-support-matrix) di Azure Backup *in aggiunta*, in [un vault la cui immutabilità è bloccata](https://learn.microsoft.com/azure/backup/backup-azure-immutable-vault-concept). Si perde fino a una settimana; server fino a 1 TB; solo l'intero server. Torna [come file](https://learn.microsoft.com/azure/backup/restore-azure-database-postgresql-flex), e i ruoli si ricreano a mano. Conservato non più a lungo della finestra, se la sua policy consente così poco (UNVERIFIED), altrimenti la seconda data del tenant si sposta. **[account]** |
+| Una copia completa settimanale degli oggetti richiede più di un giorno | Un mirror, il cui blocco finisce mentre l'oggetto esiste ancora |
+| Un prodotto tiene dati su un volume, o ha bisogno di oggetti che non sono in Git | Velero, per quel prodotto |
+
+### Registro della decisione
+
+Vedi [ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md) (proposto). Contiene anche i testi che chiede di modificare in altri registri.
+
+## Obiettivi di ripristino
+
+Il NIST deriva i target dal business e [non dà una cifra da copiare](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-34r1.pdf). Queste sono proposte, da firmare:
+
+| | Standard | Premium | Unità interne |
+|---|---|---|---|
+| Obiettivo: i dati di un tenant sono di nuovo disponibili (RTO) | 8 ore | 4 ore | Giorno lavorativo successivo |
+| **Misurato** | **non ancora** | **non ancora** | **non ancora** |
+| Perdita massima (RPO), database | 15 minuti | 15 minuti | 15 minuti |
+| Perdita massima, oggetti, se il loro store va perso | 24 ore | 24 ore | 24 ore |
+| Finestra | 30 giorni | 30 giorni | 30 giorni |
+
+- *Perché 15 minuti*: CloudNativePG chiude e archivia un file di log [almeno ogni 5 minuti](https://cloudnative-pg.io/docs/1.30/wal_archiving/) e dichiara [un RPO di 5 minuti o meno](https://cloudnative-pg.io/docs/1.30/backup/). Ne prendiamo il triplo.
+- *Il cronometro* va dal passo 1 fino a quando il tenant torna a funzionare. L'attesa per l'approvatore del tenant stesso è misurata a parte.
+- *Dall'obiettivo alla promessa.* Il business firma l'obiettivo [con RTO e RPO](https://learn.microsoft.com/azure/well-architected/design-guides/disaster-recovery) e vede accanto il tempo misurato. Microsoft dice che ciò di cui non si è testato il ripristino [non dovrebbe avere uno SLA garantito](https://learn.microsoft.com/azure/well-architected/reliability/metrics). La promessa è il doppio del tempo più lungo delle ultime due esercitazioni (proposto).
+- **I tempi del pezzo eseguibile non sostengono nessuna di queste cifre**: 60.000 righe piccole su un portatile.
+
+**Quanto costa al mese**, calcolato dai [prezzi di listino di Azure](https://prices.azure.com/api/retail/prices) per West Europe, letti il 2026-12-24, prima di compressione e operazioni:
+
+| Voce | EUR al mese |
+|---|---|
+| 35 copie giornaliere di un server da 100 GB, storage cool | 42 |
+| Cinque copie complete di 1 TB di oggetti, storage cool | 60 |
+| Per confronto: un server gestito dedicato da 2 vCore, solo compute | 141 |
+
+I log si aggiungono: un file è [normalmente di 16 MB](https://www.postgresql.org/docs/17/continuous-archiving.html), e uno ogni 5 minuti fa almeno 4,6 GB al giorno per ciascun server.
+
+## Di che cosa è fatto un tenant
+
+| Parte | Dove sta la verità | Come torna indietro |
+|---|---|---|
+| Namespace, regole di rete, prodotto | File del tenant, file di release e chart in Git | Argo CD li ricostruisce (visto, R6). I file **non** sono riportati all'istante |
+| **Database** | Il database stesso | **Backup** |
+| **Oggetti** | Object storage | Versioni precedenti; **le copie settimanali e giornaliere** se lo store va perso |
+| Password del database | Il secret store, OpenBao | Reimpostate dal Job di provisioning. CloudNativePG [non fa il backup dei suoi Secret](https://cloudnative-pg.io/docs/1.30/recovery/) |
+| **La chiave di cifratura propria del tenant**, se ne ha una | OpenBao | **Il backup di OpenBao stesso.** Il suo ripristino è UNVERIFIED |
+| Eventi che altri servizi conservano | I loro database | [La lista per ciascun ricevente](/03-database-releases/service-contracts-and-events.mdx#dopo-un-ripristino) |
+
+**Ogni server CloudNativePG che ospita tenant ha:**
+
+- un backup di base ogni giorno e un archivio continuo dei log, tramite [il plugin Barman Cloud](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/). Il supporto integrato [è rimosso nella 1.32](https://cloudnative-pg.io/docs/1.30/backup/), quindi non c'è motivo di partire con quello;
+- un piccolo database, `recovery_check`, con una riga nuova al minuto (proposto). Ha due usi. Un recupero a un istante [fallisce se nessuna transazione segue quell'istante](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/recovery.md), quindi un server poco attivo ne ha bisogno. E dopo un recupero la sua ultima riga mostra quanto si è davvero perso.
+
+### Gli oggetti
+
+I file che i tenant caricano sono conservati [su Ceph RGW su ogni target](/adr/0003-agnostic-or-native-per-capability.md). Quanto segue è proposto.
+
+1. **Un bucket per ciascun tenant, con le versioni precedenti conservate 35 giorni.** Ogni oggetto riceve un nome nuovo e non è mai sovrascritto. Così ciò che un database ripristinato nomina esiste ancora, nel peggiore dei casi nascosto sotto un delete marker.
+2. **Copie nell'account di backup.** Ogni domenica una copia completa va in una cartella datata. In ciascuno degli altri sei giorni, gli oggetti caricati dal giorno prima.
+   - *Perché non solo gli oggetti nuovi*: ogni copia scade dopo i suoi 35 giorni. Un contratto caricato 40 giorni fa non avrebbe più alcuna copia, pur essendo ancora in uso. Con la copia settimanale ne ha una (visto, F4).
+   - *Perché non tutto ogni giorno*: sette volte lo storage.
+   - *Perché non un mirror*: il suo blocco finisce mentre l'oggetto esiste ancora. È il ripiego per uno store molto grande.
+3. **Lo strumento che fa le copie non è scelto.** Finché non lo è, le 24 ore sono solo un obiettivo.
+
+*Se invece gli oggetti stanno nello store di un provider*, attenzione su Azure: il point-in-time restore dei blob [scrive sopra i container vivi](https://learn.microsoft.com/azure/storage/blobs/point-in-time-restore-overview) ed è rifiutato. Il backup in vault ripristina [in un account diverso](https://learn.microsoft.com/azure/backup/blob-backup-configure-quick), che è ciò che si vuole.
+
+## Il ripristino di un tenant
+
+Lo fanno due persone: una agisce, una legge ad alta voce e controlla. Ogni passo è un solo comando, `restore.sh <incident> <step>`, e la sua ultima riga inizia con `OK`. **Se non è così, eseguire di nuovo il passo. Se fallisce due volte, chiamare il secondo nome sul foglio**, che prosegue dal file dell'incidente.
+
+| | Fare | Che cosa si vede quando è andata bene |
+|---|---|---|
+| 1 | **Aprire l'incidente.** Se il danno continua, sospendere subito un tenant standard, **uno premium solo dopo il passo 2**. Chiedere al custode un hold. Scrivere una domanda che sia falsa sui dati danneggiati e vera su quelli buoni | Un numero; gli incidenti precedenti di questo tenant, se ci sono; l'hold con la sua data di fine |
+| 2 | **Scegliere l'istante**, con il suo offset (`14:30+01:00`). Leggere la risposta ad alta voce e confermare | L'istante in UTC, come è stato dato, e come "9 ore fa"; l'atto, `copy` o `switch`; "space: enough" |
+| 3 | **Recuperare a fianco** | "1 of 1 ready", il tempo impiegato e la data in cui la copia sarà cancellata |
+| 4 | **Controllare la copia** | L'ultima riga di `recovery_check` è meno di 2 minuti prima dell'istante; nessun danno trovato; la domanda è vera; il responsabile del prodotto dice "questi sono i nostri dati" |
+| 5 | **Pulire la copia**: le cancellazioni di persone e i purge fatti dopo l'istante | Due numeri; una seconda esecuzione dice 0 e 0 |
+| 6 | **Ottenere due firme**: l'approvatore del tenant e l'approvatore di release | Due nomi sotto l'istante e la perdita di ciò che è venuto dopo. Rifiutato: andare al 14 |
+| 7 | **Sospendere** il tenant e attendere, fino a 13 minuti. Durante una rimozione può richiedere [circa 33](/03-database-releases/schema-change-and-rollback.mdx) (aritmetica): lo script rinuncia dopo 13, quindi eseguirlo fino a tre volte prima di chiamare | `suspended`, "0 sessions" |
+| 8 | **Portare i dati.** *Copia*: caricare a fianco del database danneggiato. *Switch*: nulla da caricare | "All tables equal", righe e checksum; "all owned by the tenant" |
+| 9 | **Dare il nome del tenant ai dati ripristinati** | "The name opens: restored"; il database danneggiato rifiuta il tenant e ha una data di scadenza |
+| 10 | **Confrontare gli oggetti** con il database | Quelli nascosti sono tornati; una persona ha deciso su quelli mancanti e su quelli sconosciuti |
+| 11 | **Definire la lista per ciascun ricevente** di eventi | Ogni riga ha una decisione e un nome |
+| 12 | **Rimettere la release** che il log ripristinato nomina, o la sua `previous` se è stata ritirata. Poi riprendere | `ready`, con quella release |
+| 13 | **Far provare il tenant.** Fermare il cronometro. Inviare la lista di ciò che è andato perso | L'approvatore del tenant dice sì; un'ora di fine |
+| 14 | **Fare pulizia** del server recuperato non in uso e del dump. **Guardare dentro lo store** | "Nothing left"; un backup di base e un file di log di oggi, per nome |
+
+**Che cosa lo script non fa ancora.** L'hold del passo 1, il confronto del passo 10, la lista del passo 11 e la release del passo 12 non sono costruiti. Per 6, 10, 11 e 13 lo script annota un nome e una decisione e non controlla nulla di ciò che sta dietro.
+
+**La via di ritorno, per una copia, è aperta solo finché il passo 10 non è avviato.** Fino ad allora il passo 9 con `--back` nomina di nuovo il database danneggiato, e non si perde nulla (visto, R5). **Quindi essere certi dei dati prima del passo 10.** Dal passo 10 in poi lo script lo rifiuta. Il database danneggiato c'è ancora, ma riaprirlo è un lavoro manuale che non è scritto; dopo il passo 12 perde anche ciò che il tenant ha scritto da allora. Per uno switch la via di ritorno è un commit che nomina il vecchio server; non è costruita.
+
+**Se la domanda è falsa al passo 4, l'istante era sbagliato: rieseguire il passo 2** con un altro istante, nello stesso incidente. Prima delle firme del passo 6 è possibile dopo qualsiasi passo, anche dopo uno fallito. Il passo 2 rimuove allora la copia dell'istante sbagliato, con il suo `ObjectStore` e i Secret, e nulla prosegue con il vecchio istante. Per rinunciare a un ripristino prima del passo 6, la copia si rimuove a mano: lo script chiude un incidente solo dal passo 6 in poi.
+
+**Solo poche righe?** Non ripristinare il tenant. Eseguire i passi da 1 a 5 e leggere le righe dalla copia pulita. Chiudere l'incidente come rifiutato al passo 6, fare pulizia con il passo 14, e rimettere le righe come [una correzione ordinaria](/03-database-releases/schema-change-and-rollback.mdx#quattro-livelli-di-rollback).
+
+### Il file dell'incidente
+
+Un ripristino può durare una notte, e chi l'ha iniziato può non essere chi lo conclude. Perciò nulla resta nella testa o nel terminale di qualcuno. Un piccolo file, nell'archivio delle evidenze dell'[ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md), contiene il tenant, l'istante, l'atto, i nomi dei database, le approvazioni, le decisioni e lo stato dopo ogni passo.
+
+1. Un passo legge prima il file e **si rifiuta se lo stato non è quello che si aspetta**. Eseguito di nuovo, termina nello stesso stato.
+2. Ogni database porta un contrassegno: l'incidente, e `loading`, `restored` o `damaged`. Una seconda esecuzione elimina solo il caricamento incompiuto dello stesso incidente.
+
+Visto in R5: il passo 8 è stato interrotto nel mezzo del caricamento, e l'esecuzione di una seconda persona ha eliminato il database incompiuto e lo ha ricaricato. Il passo 9 è stato interrotto prima del suo commit, quando nulla era cambiato, e dopo, quando l'esecuzione successiva ha trovato il nome al suo posto.
+
+*Il suo limite*: il file mostra chi ha avviato un passo, non lo blocca. Due persone non devono eseguire passi dello stesso incidente nello stesso momento.
+
+### Perché i passi fanno quello che fanno
+
+- **Passo 1, una sospensione immediata.** Sospendere un tenant premium mette a dormire il suo server, e i passi 1 e 2 devono leggere quel server: la domanda, la dimensione, lo spazio libero. Quindi vengono prima; nel pezzo hanno richiesto 1 e 2 secondi. Dopo di che l'istante non si può più scegliere finché il server non è sveglio. Un server condiviso non dorme. Il pezzo sospende solo al passo 7: una sospensione anticipata non è stata eseguita, per nessuna delle due fasce.
+- **Passo 1, l'hold.** Il custode prolunga il blocco sull'ultimo backup di base buono e sui suoi log, così che nulla di buono scada mentre le persone decidono. 14 giorni, rinnovabili (proposto). Sposta anche la data entro cui un tenant cancellato di quel server sparisce.
+- **Passo 2, l'offset.** Un'ora senza offset [è letta come UTC](https://cloudnative-pg.io/docs/1.30/recovery/): in Italia sbagliata di un'ora o due, e forse dopo il danno. Lo script la rifiuta (visto, R2).
+- **Passo 2, l'atto.** `switch` solo se il tenant aveva lo stesso server proprio all'istante e lo ha adesso. In ogni altro caso `copy`, nel server di oggi. Il server ha bisogno di spazio libero per il doppio del database (proposto): PostgreSQL [si arresta quando il suo log non ha spazio](https://www.postgresql.org/docs/17/continuous-archiving.html), e questo ferma ogni tenant.
+- **Passo 3, dove.** Per una copia, in un **namespace chiuso**, perché il server recuperato contiene *tutti* i tenant di quello condiviso. Non lo ha raggiunto né il Pod di un tenant né uno senza alcuna regola sulle proprie chiamate (visto, R4). Per uno switch, a fianco del workload del tenant.
+  - **Se sul server c'è un tenant soggetto a DORA, in un cluster di recupero separato.** L'EIOPA legge l'articolo 12(3) come sistemi ["not directly connected with the main one"](https://www.eiopa.europa.eu/qa-regulation/questions-and-answers-database/dora038-2991_en). Per un tenant premium soggetto a DORA un secondo recupero viene eseguito lì per il passo 4. La lettura legale è aperta.
+- **Passo 3, per quanto tempo.** La copia è cancellata dopo 72 ore (proposto), e solo una persona nominata le prolunga. Lo script scrive la data; il Job che cancella non è costruito.
+- **Passo 4.** [`pg_amcheck`](https://www.postgresql.org/docs/17/app-pgamcheck.html) trova tabelle e indici rotti. Non può dire se i dati sono quelli giusti: lo dicono la domanda e il responsabile.
+- **Passo 5** è [il motivo per cui le date dichiarate reggono](#cancellazione-di-una-persona). Su un server che archivierà, le tabelle sono anche riscritte.
+- **Passo 8.** Un database nuovo [lascia connettere tutti](https://www.postgresql.org/docs/17/ddl-priv.html) per impostazione predefinita, quindi viene chiuso *prima* di caricare qualcosa. Il caricamento gira con il ruolo proprio del tenant; altrimenti le tabelle appartengono all'amministratore e il tenant non può usarle (prova preliminare). Le impostazioni del database stesso tornano [solo con l'opzione `--create`](https://www.postgresql.org/docs/17/app-pgdump.html), che questo caricamento in un altro nome non usa, quindi sono impostate di nuovo (visto, R5).
+  - **Tutto ciò che può eseguire codice del tenant ha un login proprio.** Un database porta con sé i trigger, i vincoli e i cast del tenant, che girano durante un caricamento, una cancellazione o una query. Una sessione di amministratore che assume soltanto il ruolo del tenant non li trattiene: il codice può ripristinare il ruolo di partenza. Su un PostgreSQL 17.12 separato, il 2026-12-24, un caricamento con `pg_restore --role` come amministratore ha permesso a un vincolo di rendere amministratore il ruolo del tenant, e sul server condiviso questo apre ogni tenant. Quindi i passi 1, 4, 5, 8 e 9 usano un login temporaneo che è membro del ruolo del tenant e di nient'altro; lo stesso vincolo allora non ha ottenuto nulla.
+- **Passo 9** è un obiettivo, non uno scambio: "il nome del tenant appartiene al database contrassegnato `restored`". Eseguito due volte, uno scambio rimetterebbe i dati danneggiati (prova preliminare).
+  - *Copia*: due ridenominazioni in una sola transazione. CloudNativePG [non sovrascrive le modifiche manuali a un database](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/declarative_database_management.md) finché il suo oggetto non cambia, e ha lasciato la ridenominazione com'era (prova preliminare).
+  - *Switch*: il campo `databaseServer` nel file del tenant, impostato solo quando il server esiste, è sano e ospita solo questo tenant (visto, R7). Su Azure la rete, l'alta disponibilità e gli allarmi [si impostano di nuovo](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore).
+  - Il database danneggiato, `tenant_acme__damaged_inc42`, resta 30 giorni (proposto). Un secondo ripristino conserva i precedenti più a lungo (visto, F2): il tempo perso può essere in uno qualsiasi di essi.
+- **Passo 12.** Dopo uno switch la credenziale del tenant ha nominato il vecchio server per un massimo di un minuto (visto). Il passo aspetta finché non nomina quello nuovo.
+- **Passo 14.** Anche un server *senza* archivio riporta che l'archiviazione funziona (prova preliminare). Perciò l'ultimo passo cerca i file di oggi nello store stesso.
+
+### Due trappole di uno switch
+
+Entrambe sono state trovate mentre si costruiva il pezzo.
+
+1. **Il server recuperato deve dimenticare da dove viene.** Nominava ancora lo store del recupero. Quando le impostazioni di quello store sono state rimosse, il plugin ha fermato il lavoro dell'operator sul server: nessun purge, nessun riavvio, mentre la fase diceva ancora "Cluster in healthy state". Il passo 9 ora rimuove il riferimento, e R7 riavvia il server.
+2. **Un nome di server sbagliato nel file del tenant taglia fuori il tenant.** CloudNativePG ha rifiutato il server sconosciuto, e non ne è stato creato uno vuoto (visto, R7). Ma le regole di rete erano già cambiate, e selezionavano il nome che non esisteva finché il file non è stato corretto. Lo script controlla il server prima di scrivere il file; il chart da solo non può.
+
+### Se va perso tutto il server condiviso
+
+Un solo incidente per il server, all'ultimo istante disponibile. L'ordine conta più della velocità:
+
+1. Chiudere la rete a ogni tenant.
+2. Recuperare il server con il suo vecchio nome, **senza** archivio.
+3. Confrontare l'ultima riga di `recovery_check` con l'ora della perdita. Un divario oltre l'RPO richiede una decisione con un nome.
+4. Eliminare i tenant sottoposti a purge da allora, applicare le cancellazioni di persone di ogni tenant, riscrivere le tabelle.
+5. Solo allora accendere l'archivio, [in una cartella propria](https://cloudnative-pg.io/docs/1.30/recovery/), e fare un backup di base.
+6. I passi da 10 a 13 per ciascun tenant. La sua rete si apre al passo 12.
+
+In F1 un tenant sottoposto a purge e una persona cancellata **sono tornati con il server**, e le due liste li hanno rimossi. `restore.sh` non ha passi per questo caso: la prova esegue l'ordine in `failures.sh`, e apre la rete per tutti i tenant in una volta. **Nessun obiettivo copre l'ultimo tenant della coda.**
+
+## Backup che non si possono cancellare
+
+![Il lato vivo, l'account di backup, l'account della chiave e il cluster di recupero, con chi amministra ciascuno e chi può scrivere o leggere](pathname:///diagrams/04-business-continuity/backup-accounts.svg)
+
+**Quattro ruoli, quattro credenziali:**
+
+| Ruolo | Può |
+|---|---|
+| Server di database | Scrivere nella propria cartella; elencare e leggere. Mai cancellare |
+| Ripristino | Elencare e leggere |
+| Operatore della piattaforma | Nulla nell'account di backup |
+| **Custode dei backup** | Amministrare l'account e prolungare un blocco, mai accorciarlo. Può comunque *nascondere* un file, non distruggerlo ([più sotto](#che-cosa-il-blocco-non-fa)). Non ha alcun ruolo di operatore. Legge le versioni precedenti solo dopo un attacco, con una seconda persona |
+
+**Dove.** On-premises, su un Ceph diverso da quello dei tenant: le regole di NIS2 chiedono copie [non nella stessa rete del sistema](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402690). Sul cloud, in una [subscription](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/) o un [progetto](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/best-practices-ransomware) proprio.
+
+### La vita di un file
+
+Contata dal suo caricamento (proposto):
+
+| Giorno | Che cosa succede |
+|---|---|
+| 0 | Scritto e bloccato |
+| 30 | La finestra finisce. Il backup di base [che serve all'istante più vecchio](https://www.postgresql.org/docs/17/continuous-archiving.html) è un po' più vecchio, quindi il blocco continua |
+| 32 | Il blocco finisce |
+| 33 | Il lifecycle dello store fa scadere il file, e rimuove la vecchia versione un giorno dopo |
+| 35 | Sparito, se il lifecycle gira ogni giorno (inferenza). **Il soft delete di un provider si aggiunge** |
+
+**Cancella lo store, non il server di database**, come [raccomanda la documentazione del plugin](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/). Perciò `retentionPolicy` resta vuoto. Un server che può cancellare può nascondere tutta la propria storia sotto delete marker, blocco o no (prova preliminare).
+
+**Il blocco deve consentire la sostituzione.** Barman, lo strumento dentro il plugin, scrive il file `backup.info` due volte con lo stesso nome ([il suo sorgente](https://pypi.org/project/barman/3.20.1/), `barman/cloud.py`, nella [versione che il plugin fissa](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/v0.16.0/containers/sidecar-requirements.txt); visto, R1). Un blocco che conserva le *versioni* lo accetta. Su uno store sostitutivo che vieta la sostituzione, ogni backup di base è fallito, e un file di log inviato due volte ha fermato l'archivio (prova preliminare). Questo decide il tipo di blocco nelle tabelle seguenti.
+
+### On-premises
+
+| | PostgreSQL, entrambe le fasce, su Ceph RGW |
+|---|---|
+| Che cosa torna indietro | L'intero server, come nuovo server |
+| Blocco | Object Lock [in compliance mode](https://ceph.io/en/news/blog/2025/rgw-deep-dive-3/), 32 giorni, tramite [la regola predefinita del bucket](https://docs.ceph.com/en/latest/radosgw/s3/bucketops/) |
+| Può scrivere | Il server: elencare, leggere, scrivere |
+| Può cancellare | Nessuno prima della data, poi il lifecycle. *Fuori dalla promessa*: gli amministratori degli host di storage, perché la promessa [vale per l'endpoint S3](https://ceph.io/en/news/blog/2025/rgw-deep-dive-3/) |
+| Chiave | Nostra, inviata con ogni richiesta, una per lo store di ciascun server |
+| Da impostare | Il blocco quando il bucket viene creato; le regole di lifecycle |
+| Finestra | 30 giorni, scelta nostra |
+| **Sparito dopo un purge** | **36 giorni** |
+
+- *SQL Server, gestito da noi*: [un database a un istante](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-sql-server-database-to-a-point-in-time-full-recovery-model?view=sql-server-ver17); poi si scambiano i nomi. Il suo utente di storage ha bisogno [solo di elencare e scrivere](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/sql-server-backup-to-url-s3-compatible-object-storage?view=sql-server-ver17). Un database cifrato si apre altrove solo con [il suo certificato e la chiave privata](https://learn.microsoft.com/en-us/sql/relational-databases/security/encryption/move-a-tde-protected-database-to-another-sql-server?view=sql-server-ver17), conservati come la nostra chiave. Lo stesso blocco lì è UNVERIFIED.
+- *MongoDB, gestito da noi*: lo strumento di Percona ripristina [collection scelte a un istante](https://docs.percona.com/percona-backup-mongodb/usage/pitr-selective.html), solo da un backup di base logico, e dopo richiede un nuovo backup. [Può rompere le transazioni che attraversano più collection](https://docs.percona.com/percona-backup-mongodb/features/known-limitations.html), e [non si usa mai sul cluster vivo](/03-database-releases/schema-change-and-rollback.mdx#ripristinare-un-tenant-a-un-istante). Blocco e chiave non sono decisi.
+
+### Azure
+
+Tutto è **[account]**.
+
+| | CloudNativePG su Blob Storage, standard | Flexible server, premium |
+|---|---|---|
+| Che cosa torna indietro | L'intero server | L'intero server, [con un nome nuovo](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), in "few minutes up to a few hours"; un'altra pagina dice [fino a 12 ore](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-business-continuity) |
+| Blocco | [A livello di versione](https://learn.microsoft.com/azure/storage/blobs/immutable-version-level-worm-policies), bloccato. A livello di container è rifiutato: [vieta la sovrascrittura](https://learn.microsoft.com/azure/storage/blobs/immutable-container-level-worm-policies) | [In anteprima, e solo alla creazione](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore): **nessuna promessa** per un istante. Disponibile oggi: un [backup settimanale in vault](https://learn.microsoft.com/azure/backup/backup-azure-database-postgresql-flex-support-matrix) in un vault [che si può bloccare](https://learn.microsoft.com/azure/backup/backup-azure-immutable-vault-concept), come [un'aggiunta](#quando-derogare). La sua [versione 2](https://learn.microsoft.com/azure/backup/backup-azure-postgresql-flex-server-elastic-cluster-v2-overview), giornaliera e ripristinata in un server, è in anteprima |
+| Può scrivere | L'identità del server, con un ruolo nostro (inferenza) | Il servizio |
+| Può cancellare | Nessuno prima della data. Il ruolo nella [guida di Microsoft](https://learn.microsoft.com/azure/aks/create-postgresql-ha) [può cancellare blob e container](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-contributor), quindi non è usato | Nessun utente. Se i backup sopravvivano al server è contraddetto tra [una pagina](https://learn.microsoft.com/azure/postgresql/backup-restore/how-to-restore-deleted-server) e [un'altra](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore): mettere un resource lock sul server |
+| Chiave | Key Vault, nella subscription di backup. **Un backup di chiave si apre [solo nella stessa subscription e geografia](https://learn.microsoft.com/azure/key-vault/general/backup)** | Lo stesso limite. Senza la chiave il server si ferma, [in genere entro 60 minuti](https://learn.microsoft.com/azure/postgresql/security/security-data-encryption) |
+| Da impostare | Versioni attive. Purge protection, [disattivata per impostazione predefinita](https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview), attiva, con 90 giorni per le chiavi cancellate. Soft delete dei blob disattivato (il suo valore predefinito è UNVERIFIED) | La retention, [7 giorni per impostazione predefinita](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), a 30 |
+| Finestra più lunga | 30, scelta nostra | [35](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) |
+| **Sparito dopo un purge** | **36 giorni** | 33: 30, e [fino a 3 in più](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) |
+
+- *Azure SQL Database*: [un database, come nuovo database](https://learn.microsoft.com/azure/azure-sql/database/recovery-using-backups?view=azuresql); poi si scambiano i nomi. La finestra è di [7 giorni per impostazione predefinita, e di 7 al massimo su Basic](https://learn.microsoft.com/azure/azure-sql/database/automated-backups-overview?view=azuresql): impostarla a 30. Il blocco esiste [solo per i backup a lungo termine](https://learn.microsoft.com/azure/azure-sql/database/backup-immutability?view=azuresql). Cancellare il server porta via con sé i backup, a meno che [il suo soft delete](https://learn.microsoft.com/azure/azure-sql/database/ransomware-recovery-restore?view=azuresql) sia attivo.
+- *Compatibile con MongoDB*: DocumentDB torna [come cluster nuovo](https://learn.microsoft.com/azure/documentdb/how-to-restore-cluster), da 35 giorni, **7 sui cluster burstable**. Su Cosmos DB un database vivo torna [solo in un account nuovo](https://learn.microsoft.com/azure/cosmos-db/restore-in-account-continuous-backup-introduction). Per nessuno dei due è stato trovato un blocco.
+
+### Google Cloud
+
+Tutto è **[account]**.
+
+| | CloudNativePG su Cloud Storage, standard | Cloud SQL o AlloyDB, premium |
+|---|---|---|
+| Che cosa torna indietro | L'intero server | [Un'istanza nuova](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/pitr) o un [cluster nuovo](https://docs.cloud.google.com/alloydb/docs/backup/overview); il tempo [cresce con la dimensione](https://docs.cloud.google.com/sql/docs/postgres/clone-instance) |
+| Blocco | [Una data su ogni oggetto, `Locked`](https://docs.cloud.google.com/storage/docs/object-lock), impostata da un nostro Job. Bucket Lock è rifiutato: [vieta la sostituzione](https://docs.cloud.google.com/storage/docs/bucket-lock) | [Enhanced backups](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/backup-options) in [un vault bloccato](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/backup-vault). Che copra i log è UNVERIFIED: **nessuna promessa per un istante** |
+| Può scrivere | L'identità del server, con un diritto di sostituire, [che include la cancellazione](https://docs.cloud.google.com/storage/docs/access-control/iam-roles) (inferenza) | Il servizio |
+| Può cancellare | **Anche il server, finché il nostro Job non è passato.** Il [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete) conserva il file 7 giorni. Poi nessuno prima della data | Backup conservati dopo l'istanza: [chiunque abbia un permesso](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/manage-backups-deleted-instance), in qualsiasi momento |
+| Chiave | Cloud KMS, nel progetto di backup. [Non può essere distrutta finché cifra oggetti bloccati](https://docs.cloud.google.com/storage/docs/encryption/customer-managed-keys). Nessuna copia fuori | Distruggere la versione [distrugge i backup](https://docs.cloud.google.com/sql/docs/postgres/cmek) |
+| Da impostare | Soft delete ai suoi 7 giorni, non di più. Distruzione delle chiavi ritardata di 60 giorni, [scelta alla creazione](https://docs.cloud.google.com/kms/docs/create-key) | **Backup automatici e recupero dei log attivi**: su Enterprise sono [disattivati quando l'istanza è creata con Terraform](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/configure-pitr). La finestra a 30 |
+| Finestra più lunga | 30, scelta nostra | [35](https://docs.cloud.google.com/alloydb/docs/backup/overview); **Cloud SQL Enterprise [7](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/configure-pitr)** |
+| **Sparito dopo un purge** | **43 giorni**: il soft delete ne aggiunge 7 | 30, se [il backup finale](https://docs.cloud.google.com/sql/docs/postgres/instance-settings) e il vault sono impostati a 30 |
+
+- **Quando il nostro Job blocca** (lì non provato): un file di log solo dopo che ne è stato archiviato uno *successivo*, un backup di base solo dopo il suo `backup.info` finale. Altrimenti un secondo invio è rifiutato, e l'archivio si ferma. Le copie degli oggetti sono scritte una sola volta, quindi Bucket Lock va bene per loro.
+- **Un tenant premium ha bisogno di Enterprise Plus o di AlloyDB** per avere i 30 giorni.
+- *Firestore con compatibilità MongoDB*: un clone o un database nuovo, quindi l'indirizzo cambia. **A un istante, solo [7 giorni](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/pitr)**; backup pianificati [fino a 14 settimane](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/backups), qui impostati a 4.
+- *Cloud SQL per SQL Server*: [un database, in un'istanza nuova](https://docs.cloud.google.com/sql/docs/sqlserver/backup-recovery/pitr); poi viene ricopiato indietro.
+
+### Che cosa il blocco non fa
+
+- **Un amministratore dell'account può nascondere ogni backup.** Il blocco protegge [una versione, non un nome](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html), e un delete marker, che fa sparire un file dalla vista, [non è fermato da esso](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html). Il pezzo lo ha rifiutato ai server e al lettore. Per l'amministratore dello store non è stato provato: a quella credenziale è consentito. Le versioni restano intere sotto, e un recupero inizia rimuovendo i marker (inferenza). L'allarme sulle età, più sotto, lo mostrerebbe.
+- **Chi può scrivere può deporre un file falso sopra uno buono.** La credenziale del server l'ha fatto, e un lettore non trovava più quel backup. La versione bloccata è rimasta intera sotto; i file buoni, copiati in un bucket pulito, hanno dato un recupero completo (visto, F3).
+- **Chi scrive può smettere di scrivere, e nessuno se ne accorge.** Mentre i backup fallivano, il cluster diceva ancora "healthy", e la metrica di fallimento del plugin stesso è rimasta a 0 (prova preliminare).
+- **Non ferma gli amministratori degli host di storage.** `radosgw-admin` [opera a fianco dell'endpoint S3](https://docs.ceph.com/en/latest/man/8/radosgw-admin/), e che cosa faccia a un file bloccato è UNVERIFIED. La CISA chiede anche [copie offline](https://www.cisa.gov/stopransomware/ransomware-guide); è una [questione aperta](#che-cosa-non-è-risolto).
+- **Non sostituisce [la chiave](#la-chiave).**
+
+**Perciò gli allarmi guardano** (età proposte):
+
+| Guardare | Mai |
+|---|---|
+| La condition `LastBackupSucceeded` | La fase del cluster |
+| La condition `ContinuousArchiving`. Da sola non basta: anche un server senza archivio riporta `True` | La metrica di fallimento del plugin |
+| **Nello store**: l'età dell'ultimo backup di base buono, 26 ore, e dell'ultimo file di log, 10 minuti | |
+
+### La chiave
+
+I backup sono cifrati, e un blocco [non protegge dalla perdita della chiave](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html). Senza di essa sono [irrecuperabili per sempre](https://cloudnative-pg.io/plugin-barman-cloud/docs/object_stores/).
+
+- **On-premises** il plugin invia la nostra chiave con ogni richiesta (SSE-C). OpenBao la tiene per l'uso quotidiano. Il custode l'ha altre due volte: in un secret store di *un account diverso da quello dei backup*, e sigillata, divisa tra due persone. Altrimenti il backup di OpenBao stesso avrebbe bisogno di una chiave che sta dentro OpenBao.
+- **Una chiave cambiata rende illeggibili i nuovi backup, in silenzio.** E con una chiave sbagliata il recupero dice solo `no target backup found` (prova preliminare). Perciò ogni giorno il backup di base e il file di log più recenti sono aperti *con la copia del custode*. Nel pezzo ogni recupero ha usato quella copia.
+- **Quel controllo e il test settimanale girano su un piccolo cluster di recupero**, uno per ciascun target, che gli operatori non amministrano. I suoi amministratori possono leggere insieme backup e chiave: sono due persone nominate, con un allarme a ogni accesso. Il custode può essere uno di loro (proposto), perché può già raggiungere entrambi.
+- **Una chiave nuova** richiede [un percorso o un nome di server nuovo nello store](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md) e un nuovo backup di base.
+- **Sul cloud** il plugin documenta la sua opzione di chiave propria [tra le credenziali degli store S3](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md). Lì si usa il servizio di chiavi del provider, senza copia fuori da esso. La perdita dell'intera subscription o dell'intero progetto di backup non è coperta.
+
+## Velero o no
+
+**Non per i tenant.** Velero salva [oggetti Kubernetes](https://velero.io/docs/main/how-velero-works/) che Git contiene già.
+
+- Il suo file backup [non è di un solo istante, e usa una chiave statica per tutto](https://velero.io/docs/main/file-system-backup/). Le sue copie di snapshot sono [crash-consistent](https://velero.io/docs/main/csi-snapshot-data-movement/), con la stessa chiave.
+- Il supporto adeguato di uno store bloccato è [una richiesta aperta](https://github.com/velero-io/velero/issues/8686).
+- Le forme gestite sono più lente di un archivio dei log: AKS Backup ha [un RPO di 4 ore al meglio](https://learn.microsoft.com/azure/backup/azure-kubernetes-service-backup-overview); Backup for GKE [un RPO obiettivo di almeno 60 minuti, o una pianificazione ogni 10](https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/backup-plan).
+
+**Diventa un "sì"** se un prodotto tiene dati su un volume, o ha bisogno di [stato che Git non cattura](https://learn.microsoft.com/azure/architecture/reference-architectures/containers/aks/baseline-aks).
+
+## Cancellazione dopo un purge
+
+Un blocco che nessuno può accorciare vincola anche noi: **un tenant cancellato resta nei backup finché i suoi file non scadono.** L'[ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) registra due date, quando i dati vivi sono stati cancellati e quando scade l'ultimo backup.
+
+| | CloudNativePG on-premises, su Azure | CloudNativePG su Google Cloud |
+|---|---|---|
+| Un tenant cancellato è sparito dopo | 36 giorni: 35, e uno per un backup di base che era in corso | 43 |
+| Una persona cancellata è sparita al più tardi dopo, **con il Job settimanale qui sotto** | 43 | 50 |
+
+- **La seconda data è quella del servizio più lento usato.** Un hold la sposta. Azure Backup, dove è usato, aggiunge [14 giorni per impostazione predefinita](https://learn.microsoft.com/azure/backup/secure-by-default).
+- **Il purge elimina prima i database danneggiati dei ripristini precedenti**; altrimenti il ruolo del tenant non può essere cancellato (prova preliminare). Poi gli oggetti con le loro versioni precedenti, snapshot, copie recuperate e dump.
+- **La data è confermata, non presunta.** Un elenco cerca l'ultimo backup che *può contenere* il tenant, qualunque server lo abbia fatto, con le vecchie versioni e gli oggetti in soft delete.
+
+**È lecito?** Non è stabilito, e questo è supporto tecnico, non consulenza legale. Il Comitato europeo per la protezione dei dati scrive che modificare i backup ["might not always be advisable"](https://www.edpb.europa.eu/system/files/2026-02/edpb_cef-report_2025_right-to-erasure_en.pdf), a seconda delle impostazioni e dei rischi. Allora le cancellazioni devono essere tracciate e applicate ai sistemi ripristinati. Non dà un numero di giorni, e dice che potranno seguire ulteriori indicazioni. Microsoft rimanda il conflitto con lo storage bloccato [alle condizioni di servizio](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/blob-storage).
+
+**Non si conservano copie più vecchie della finestra**, perché sopravvivrebbero alla lista delle cancellazioni. Un danno scoperto più tardi si ripara a mano.
+
+### Cancellazione di una persona
+
+È il caso comune, su un server vivo, e nasconde una trappola. PostgreSQL [non rimuove subito una riga cancellata](https://www.postgresql.org/docs/17/routine-vacuuming.html), e un semplice `VACUUM` [ne libera solo lo spazio per il riuso](https://www.postgresql.org/docs/17/sql-vacuum.html). I byte restano nel file, e il backup di base successivo li copia. Con un semplice `VACUUM` il valore era ancora in tre file di un backup *nuovo* (prova preliminare).
+
+**Perciò i giorni si contano dalla riscrittura della tabella, non dal `DELETE`.** La sequenza che ha funzionato (visto, R7, R9, F1):
+
+```sql
+VACUUM (FULL, ANALYZE) public.persons;  -- each table in which somebody was erased
+VACUUM FULL pg_statistic;               -- the statistics hold values too
+CHECKPOINT;
+SELECT pg_switch_wal();                 -- closes the log file that holds the old rows
+CHECKPOINT;                             -- a second one, as the piece runs it
+```
+
+Su un server che non ha ancora un archivio, l'archivio si accende solo dopo questo; su uno che ce l'ha, segue un nuovo backup di base.
+
+Quando la riscrittura è stata omessa apposta, il valore cancellato era nel nuovo backup di base, e R7 e R9 sono falliti.
+
+- **Un Job settimanale** (proposto, non costruito) fa questo per le tabelle in cui qualcuno è stato cancellato, e scrive la data nella lista. Quella settimana è la differenza tra 36 e 43 giorni.
+- **Il Job deve coprire ogni database del tenant su quel server, compresi quelli danneggiati che un ripristino conserva** (proposto). Lì applica prima le cancellazioni della settimana, poi riscrive. Il passo 9 fa entrambe le cose una volta, per le cancellazioni fatte *prima* di esso (visto, R9); nulla lo fa per quelle fatte dopo.
+  - *Senza questo le date sono sbagliate.* Chi è cancellato il giorno dopo un ripristino resta nel database danneggiato, e quindi in ogni backup giornaliero del server, per 30 giorni. L'ultimo di quei backup sparisce circa 66 giorni dopo il ripristino, 73 su Google Cloud, e ancora più tardi se un secondo ripristino conserva il database più a lungo (aritmetica).
+  - *Il vecchio server di uno switch* dorme e non fa backup. Il suo volume va via alla sua data, al più 30 giorni dopo l'ultimo ripristino (inferenza). Se viene svegliato, le cancellazioni vengono prima.
+  - **Finché il Job non gira, non dichiarare a nessuno 43 o 50 giorni.**
+- *Il costo*: `VACUUM FULL` chiude la tabella mentre gira e [ha bisogno di spazio per una seconda copia](https://www.postgresql.org/docs/17/sql-vacuum.html). I tempi a dimensioni reali non sono misurati.
+- *Una tabella troppo grande per la sua finestra* viene divisa, o riceve una data più lontana nel contratto. Gli altri motori non sono stati studiati.
+
+**La lista delle cancellazioni.** Ogni cancellazione è scritta nel database del tenant *e fuori di esso*, perché un ripristino riporta indietro nel tempo il primo. Indica la data, le righe e gli oggetti. Una riga vive più a lungo della copia più longeva, 55 giorni contro 50 (proposto), e nessuna va via mentre un hold è aperto. Anche i 55 giorni bastano solo con il Job settimanale. Un istante più vecchio della lista è rifiutato.
+
+## Esercitazioni
+
+Il benchmark di Microsoft suggerisce [un test ogni trimestre per i sistemi critici](https://learn.microsoft.com/security/benchmark/azure/mcsb-v2-backup-recovery); l'ENISA dà [controlli settimanali](https://www.enisa.europa.eu/sites/default/files/2025-06/ENISA_Technical_implementation_guidance_on_cybersecurity_risk_management_measures_version_1.0.pdf) come esempio per i dati altamente critici. I nostri sono proposti, e nessuno è costruito:
+
+| | Test automatico | Esercitazione con persone |
+|---|---|---|
+| Quanto spesso | Ogni server condiviso ogni settimana, ogni premium ogni 2 settimane | Ogni trimestre, un tenant per ciascun motore in uso |
+| Che cosa | I passi 3 e 4 sul backup reale, con la chiave del custode, sul cluster di recupero. Sempre all'ultima ora; una volta su due anche a un istante casuale. Dieci oggetti ricopiati indietro | Tutti i 14 passi, cronometrati, su un tenant sintetico con il namespace cancellato. Copia e switch a turno |
+| Reso più difficile | | Un passo interrotto e ripreso dalla seconda persona. Una volta su due dopo la perdita del server. Una volta l'anno di notte |
+
+**È fallito** se un passo non ha dato `OK`, il divario era oltre l'RPO, il tempo oltre la promessa, un altro tenant è cambiato, mancava una chiave o una persona, **o il test non è stato eseguito**. Un fallimento sospende la promessa.
+
+Chi è di reperibilità tiene un runbook *stampato*: deve essere [raggiungibile durante un'interruzione](https://learn.microsoft.com/azure/well-architected/design-guides/disaster-recovery).
+
+## Che cosa succede se
+
+| Caso | Che cosa si perde | Che cosa fa la persona |
+|---|---|---|
+| [**Poche righe**](#il-ripristino-di-un-tenant) | Nulla, se ci si accorge in tempo | Le legge dalla copia pulita e le inserisce come una correzione ordinaria. Un tenant sospeso riprende con la release in uso |
+| **L'intero server condiviso** | Fino a 15 minuti, per ogni tenant | [Un incidente per il server](#se-va-perso-tutto-il-server-condiviso) |
+| **L'object store dei tenant** | Gli oggetti dall'ultima copia giornaliera | L'ultima copia completa e quelle giornaliere successive, in uno store nuovo. *Prima che si apra*: nessun bucket di un tenant sottoposto a purge, e la lista delle cancellazioni applicata. Poi il passo 10 |
+| **Lo store di backup** | Tutta la storia, nessun dato vivo | Uno store nuovo, e subito un backup di base di ogni server. Nel frattempo i log si accumulano sui dischi dei server |
+| **La chiave** | Solo in OpenBao: nulla. Ogni copia: tutti i suoi backup, per sempre | Prende la copia del custode; poi una chiave nuova, un percorso nuovo, un nuovo backup di base |
+| **Si vuole indietro un tenant sottoposto a purge** | Tutto, dopo la seconda data | Rifiuta, a meno che l'errore fosse il purge. Allora il tenant chiede per iscritto, due `offboarder` e il responsabile della protezione dei dati firmano, e il file riporta l'eccezione. *Un tenant con una chiave propria non riceve promesse*: il purge ha cancellato la chiave. `restore.sh` rifiuta sempre |
+| **Un attaccante con i diritti dell'operatore** | Tutto ciò che segue l'ultimo istante pulito | Chiude la via di accesso e [conserva i sistemi danneggiati](https://learn.microsoft.com/azure/azure-sql/database/ransomware-recovery-restore?view=azuresql). Poi un bucket pulito e un cluster che l'attaccante non ha mai avuto in mano. *Se è stato lì per 30 giorni, non esiste un backup pulito* |
+
+**Un tenant premium sospeso per più di 30 giorni** ha un server che dorme e nessun nuovo backup, quindi l'ultimo scadrebbe. Una persona lo sveglia ogni 3 settimane per un backup (proposto).
+
+## Le regole che lo chiedono
+
+Non è consulenza legale.
+
+| Regola | Che cosa chiede |
+|---|---|
+| [DORA](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32022R2554), articoli 11(6) e 12 | Piani testati almeno ogni anno; RTO e RPO per ciascuna funzione; controlli di integrità durante il recupero; **ripristino su sistemi separati dall'origine** |
+| NIS2, [Regolamento 2024/2690](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=OJ:L_202402690), allegato 4.2, per i soggetti che copre | Copie complete, in un'altra rete, con controllo degli accessi; test di ripristino con registrazioni |
+| [GDPR](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679), articoli 17, 28(3)(g), 32(1)(c) e (d) | Cancellazione; cancellazione alla fine del servizio; ripristino tempestivo; test regolari |
+| Dati sanitari | Non è stata trovata alcuna regola specifica sui backup (UNVERIFIED) |
+
+## Che cosa non è risolto
+
+- **Un danno più vecchio di 30 giorni** non ha una copia da cui tornare.
+- **Un recupero a un istante non cancellabile su un database gestito** non è promesso su nessuno dei due cloud. Su Azure si può [aggiungere](#quando-derogare) una copia *settimanale* non cancellabile; se farlo è aperto per il responsabile.
+- **Due lacune nel control plane.** Non conosce `databaseServer`, e non ha uno stato con il prodotto fermo e il database sveglio. Oggi una sospensione mette a dormire un server premium, mentre i passi 1, 2, 10 e 11 devono leggerlo.
+- **I tempi di ripristino a dimensioni reali** non sono noti per nessun motore o servizio.
+- **Quattro ore di break-glass** nell'[ADR 0008](/adr/0008-operator-access-to-tenant-data.md) sono meno di un obiettivo di otto. L'ADR 0016 chiede una riga propria, con 12.
+
+**Aperto per il responsabile:**
+
+- *Gli obiettivi*, da far firmare al business.
+- *La lettura legale dell'articolo 12(3) di DORA*, e il costo di un cluster di recupero per ciascun target, che serve anche ai test.
+- *Una copia offline*, fuori dalla portata degli amministratori dello storage. Raccomandata: settimanale, per i tenant regolamentati. Per gli oggetti, l'[archive zone](https://docs.ceph.com/en/latest/radosgw/archive-sync-module/) di Ceph conserva le versioni su un altro cluster, ma resta sotto gli amministratori di Ceph, quindi non risponde a questo.
+- *I giorni di un purge e di una cancellazione di persona*, e una lista delle cancellazioni che contiene identificativi: per il responsabile della protezione dei dati.
+- *Chi sono le due persone fuori dagli operatori*: il custode, e il secondo amministratore del cluster di recupero? **Senza di loro nulla di quanto descritto qui protegge da un operatore.**
+- *Su Google Cloud, premium su Enterprise Plus o AlloyDB?* Raccomandato: sì.
+
+## Copiare
+
+Pezzo eseguibile: `reference/tenant-recovery/`. Due tenant standard condividono un server PostgreSQL, uno premium ha il proprio; i loro backup sono bloccati; i dati vengono danneggiati; un tenant alla volta è riportato indietro, con una copia e con uno switch.
+
+```bash
+task tenant-recovery:check         # offline: the rules of the incident file, the moment, copy or switch; seconds
+task ref:tenant-recovery           # R1 to R10; about 17 minutes
+task ref:tenant-recovery-failures  # on request, F1 to F4: a lost server, a second restore, a false backup, old objects; about 17 minutes
+```
+
+Il primo richiede Node. Gli altri richiedono la macchina Podman `cad`, il bootstrap (`task ref:gitops-bootstrap`), 3 GB di disco libero nel nodo, e Node, Git, GnuPG, OpenSSL, `jq` e `yq`. Installano cert-manager e il plugin Barman Cloud se mancano, e li rimuovono dopo solo in quel caso.
+
+| Prendere | Percorso nel pezzo |
+|---|---|
+| Il runbook, da stampare | `RUNBOOK.md` |
+| I quattordici passi | `restore.sh` |
+| Le regole, senza cluster: ordine dei passi, subentro, istante, copia o switch, nomi, cancellazioni | `incident.mjs` |
+| "Il nome appartiene al database contrassegnato `restored`" | `sql/name.sql` |
+| Righe e checksum di ogni tabella | `sql/sums.sql` |
+| Il server recuperato, le cancellazioni, la riscrittura, gli oggetti dello store per il plugin | `lib.sh` |
+| L'ordine per un server perso | `failures.sh`, parte F1 |
+| Che cosa qui sta al posto di qualcos'altro | `README.md` |
+
+**Un ripristino, così come si digita**, i primi passi:
+
+```bash
+bash restore.sh inc42 1 --by anna --tenant acme --question-file q.sql
+bash restore.sh inc42 2 --by anna --moment 2026-12-24T14:30:00+01:00
+bash restore.sh inc42 2 --by anna --moment 2026-12-24T14:30:00+01:00 --confirm 2026-12-24T13:30:00.000Z
+bash restore.sh inc42 3 --by anna
+bash restore.sh inc42 4 --by anna --owner olga
+```
+
+`q.sql` contiene una sola espressione SQL: falsa sui dati danneggiati, vera su quelli buoni. Per esempio:
+
+```sql
+NOT EXISTS (SELECT FROM orders WHERE body = 'DAMAGED') AND (SELECT count(*) FROM orders) > 60000
+```
+
+`OK` all'inizio dell'ultima riga: fatto. `REFUSED`, exit 3: il passo dice perché, e si è fermato lì. Exit 2: aspetta `--confirm`.
+
+**`REFUSED` non significa sempre che nulla è stato modificato.** Il database vivo è com'era, ma guardare che cosa il passo aveva già creato. Nel passo 3, se il server ospita anche altri tenant, il server recuperato è *in esecuzione*, una copia completa dei dati. Porta la data in cui va cancellato, ma il Job che lo cancella non è costruito: rimuoverlo a mano. Nel passo 8, un caricamento incompiuto può essere stato eliminato.
+
+**L'archivio di un server.** Le impostazioni che contano, abbreviate da ciò che `lib.sh` crea:
+
+```yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata: {name: backup}
+spec:
+  # No retentionPolicy: the store deletes, not the server.
+  configuration:
+    destinationPath: s3://backup/
+    endpointURL: https://store.example.internal:9000   # no dot at the end, or the signature may not match
+    endpointCA: {name: backup--ca, key: ca.crt}
+    s3Credentials:
+      accessKeyId: {name: backup--s3, key: ak}
+      secretAccessKey: {name: backup--s3, key: sk}
+      region: {name: backup--s3, key: region}
+      sseCustomerKey: {name: backup--s3, key: key}     # the custodian has this key too
+    wal: {compression: gzip}
+    data: {compression: gzip}
+```
+
+**Il chart del tenant**, `reference/charts/tenant`, ha due parti opzionali per questo, entrambe disattivate per impostazione predefinita:
+
+```yaml
+# In the values of the cluster: premium servers archive through the plugin.
+platform:
+  backup: {objectStore: backup, storeNamespace: backup-store, storePort: 9000}
+```
+
+```yaml
+# In the file of a premium tenant, after a switch. It has to be the tenant's own server.
+databaseServer: "tenant-globex--inc43"
+```
+
+**Da cambiare prima dell'uso:**
+
+- **Gli script sono cablati sulla prova.** Nominano i suoi namespace (`rec-data`, `rec-store`, `rec-copy`), il suo server Git e il kube context `cad`. Un solo Pod detiene ogni credenziale e ogni chiave dello store, cosa che in un'installazione nessuno può fare.
+- **Il file del tenant è scritto dal control plane**, dopo le sue approvazioni. `tenant-manager` non conosce `databaseServer` e riscriverebbe il file senza di esso.
+- **Ogni chart di prodotto in uso deve accettare `databaseServer`** prima che un file di tenant lo riporti, altrimenti l'intera Application di quel tenant si ferma. Il chart di prodotto di esempio, `reference/gitops-promotion/charts/product`, lo accetta nel suo schema dal 2026-12-24 e non ne fa nulla.
+- **La regola di rete del chart** apre la strada verso uno store in un namespace dello stesso cluster. Uno store in un altro account, come chiede questo capitolo, richiede una regola per indirizzo.
+- **Nessun chart crea l'`ObjectStore` e i suoi Secret** nel namespace di un tenant premium. Anche la credenziale del server verso lo store sta lì, perché lì sta il suo server.
+- **Il blocco è di un giorno** nella prova. In un'installazione 32, provato prima su un bucket usa e getta: nessuno può correggere un periodo sbagliato.
+- `sql/sums.sql` legge ogni tabella in una sola stringa. Oltre 1 GB di testo una tabella richiede un altro confronto.
+- La lista delle cancellazioni conosce le tabelle nello schema `public`, una colonna e un valore per riga.
+
+### Checklist di adozione
+
+**Prima del primo bucket bloccato**
+
+- [ ] Nominare il custode dei backup, e non dare a quella persona alcun ruolo di operatore.
+- [ ] Creare l'account, la subscription o il progetto per i backup, separato da quello della piattaforma.
+- [ ] Su un bucket usa e getta, provare a cancellare, sovrascrivere e accorciare, con ciascuno dei quattro ruoli. Soprattutto su Ceph RGW.
+- [ ] Creare il bucket con il suo blocco (32 giorni) e le regole di lifecycle. Sul cloud, impostare il soft delete come nelle tabelle qui sopra.
+
+**Per ciascun server**
+
+- [ ] Dargli una credenziale che elenchi, legga e scriva nella propria cartella, e non possa cancellare.
+- [ ] Creare la sua chiave, e consegnare al custode entrambe le copie *prima* del primo backup.
+- [ ] Pianificare il backup di base giornaliero, e la riga al minuto in `recovery_check`.
+- [ ] Impostare gli allarmi sulle due condition e sulle età lette nello store.
+- [ ] Su un servizio gestito, impostare la finestra a 30 giorni e controllare i valori predefiniti.
+
+**Prima di promettere qualsiasi cosa**
+
+- [ ] Recuperare un backup reale con la chiave del custode, e confrontare i dati.
+- [ ] Eseguire tutti i 14 passi su un tenant sintetico con due persone, e annotare il tempo.
+- [ ] Far firmare al business l'obiettivo con quel tempo accanto.
+- [ ] Dichiarare nel contratto le due date di una cancellazione, con il responsabile della protezione dei dati. La data per una persona cancellata solo quando gira il Job settimanale, anche sui database danneggiati conservati.
+
+**In esercizio**
+
+- [ ] Scrivere ogni cancellazione di persona e ogni purge nella lista fuori dal database, il giorno in cui viene fatto.
+- [ ] Ogni settimana, applicare le cancellazioni ai database danneggiati che sono conservati, e riscrivere le tabelle con cancellazioni in ogni database del tenant.
+- [ ] Eseguire il test automatico ogni settimana, e considerare fallito un test non eseguito.
+- [ ] Tenere l'esercitazione ogni trimestre, e mantenere aggiornato il runbook stampato.
+
+## Stato di verifica
+
+Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-24. I totali delle due matrici, le loro variazioni di peso e i costi sono stati ricalcolati per questo capitolo lo stesso giorno.
+
+- **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
+  - `task tenant-recovery:check`, 2026-12-24: **exit 0, 22 test superati**.
+  - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 19 min 55 s, da R1 a R10.
+  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 53 s, da F1 a F4.
+
+    | Id | Che cosa è passato |
+    |---|---|
+    | R1 | 30 versioni di 26 file, tutte sotto un blocco compliance. La cancellazione di una versione, l'aggiramento e l'accorciamento sono stati rifiutati alle credenziali di entrambi i server, a quella del lettore e a quella dell'amministratore dello store. Nascondere un file dietro un delete marker è stato rifiutato alle prime tre; **per l'amministratore non è stato provato, perché quella credenziale può farlo**. Un server non può scrivere fuori dalla propria cartella |
+    | R2 | Rifiutati: un passo prima del suo turno, una domanda che non vede il danno, un istante senza offset, precedente all'esistenza del tenant, precedente al più vecchio backup di base, o non confermato |
+    | R3 | Un istante sbagliato è scoperto dalla domanda, e sceglierne un altro rimuove la sua copia. La copia recuperata ha le righe e i checksum annotati prima del danno |
+    | R4 | Né il Pod di un tenant né un Pod senza regole sulle proprie chiamate raggiunge la copia. Una persona non può firmare due volte |
+    | R5 | I passi 8 e 9 interrotti e ripresi; la via di ritorno, e di nuovo avanti. Un trigger, un vincolo e un'impostazione con cui il tenant provava a diventare amministratore non gli hanno dato nulla |
+    | R6 | Il login di una release e il ruolo del tenant aprono i dati ripristinati. Il database danneggiato è intero e rifiuta il tenant. La credenziale del vicino è rifiutata. Il namespace cancellato è uno nuovo, da Git. Della copia non resta nulla |
+    | R7 | Lo switch tramite Argo CD: stesso server e volume prima e dopo, e sopravvive a un riavvio. Rifiutato finché il server ospitava un secondo tenant. Un server sconosciuto: rifiutato, e nessuno vuoto creato. Il valore cancellato non è in nessuno dei 9 file del nuovo archivio |
+    | R8 | Il vicino ha tutto ciò che ha scritto, anche dopo l'istante |
+    | R9 | La persona cancellata non è nel database ripristinato, né in nessuno degli 8 file inviati dopo il passo 9 |
+    | R10 | I tempi sono stati registrati. Il recupero a fianco ha richiesto 47 e 48 s |
+    | F1 | Un server condiviso perso ricostruito in 102 s, chiuso finché non era pulito. Il tenant sottoposto a purge e la persona cancellata sono tornati con esso, e sono stati rimossi |
+    | F2 | Un secondo ripristino dopo il primo: una riga scritta tra i due c'è, ed entrambi i database danneggiati sono conservati |
+    | F3 | Un falso `backup.info` sopra uno buono nasconde il backup. 25 file copiati in un bucket pulito hanno dato i dati dell'istante |
+    | F4 | Un oggetto più vecchio della prima copia completa è nella seconda. La copia giornaliera da sola non lo ha |
+
+  - Controlli rotti apposta, 2026-12-24, prima che il codice del tenant avesse un login proprio: senza la rete chiusa, R4 è fallito; con il database danneggiato lasciato aperto, R6 è fallito; senza la riscrittura, R7 e R9 sono falliti. *Non rotti apposta*: il blocco, i contrassegni del passo 9, le liste di F1.
+- `task charts:check`, 2026-12-24, exit 0, con il campo `databaseServer`. Due esecuzioni precedenti dello stesso giorno erano finite con exit 201: il chart di prodotto di esempio rifiutava il campo, e ora il suo schema lo accetta. La prova sul cluster non ha incontrato il problema, perché i suoi tenant non hanno un prodotto.
+- **Limiti di quella prova:**
+  - Tutti i tempi sono osservazioni singole su al massimo 60.000 righe piccole. **Nessuno sostiene un obiettivo di ripristino.**
+  - Il blocco era di un giorno, e la sua fine non è stata vista.
+  - Il luogo chiuso era un namespace dello stesso cluster, i cui amministratori raggiungono tutto. Il Pod del tenant in R4 era fermato anche dalle regole del proprio namespace, quindi quella metà non mette alla prova il luogo chiuso.
+  - `restore.sh` ha committato i file del tenant da sé, al posto del control plane. Il login di una release e i suoi diritti sono stati dati a mano.
+  - In F4 la prima copia è stata rimossa a mano, al posto della sua scadenza.
+- **Non provato:**
+  - **Ceph RGW. Ogni servizio cloud, il suo blocco e le sue chiavi.** Le affermazioni su di essi vengono dalla documentazione.
+  - Un blocco di 32 giorni e la sua fine; il lifecycle dello store; l'hold.
+  - Un cluster di recupero; il test automatico; un'esercitazione con due persone.
+  - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; la release del passo 12; il confronto degli oggetti; la lista per ciascun ricevente.
+  - La pianificazione giornaliera dei backup di base; una riga al minuto in `recovery_check`; gli allarmi; i Job che cancellano copie e database danneggiati; la riscrittura settimanale, le sue cancellazioni nei database danneggiati che sono conservati, e il suo lock su una tabella in uso.
+  - La via di ritorno di uno switch; un ripristino rifiutato dal passo 6 al passo 14 sul cluster (la regola è testata offline); un tenant che ha cambiato fascia dopo l'istante; un tenant sospeso prima del passo 7.
+  - Dimensioni reali; più di un'istanza; SQL Server e MongoDB; gli snapshot dei volumi; i backup di OpenBao.
+
+### Le prove prima del pezzo eseguibile
+
+La mattina del 2026-12-24 due prove sono state eseguite sullo stesso cluster locale, con script propri. Hanno testato il blocco, uno store che vieta la sostituzione, la pulizia del plugin, una chiave sbagliata e la ridenominazione mentre l'operator era in funzione. Le affermazioni contrassegnate "prova preliminare" poggiano solo su di esse. Gli script sono nei file di lavoro del topic, non in questo repository. **Questa è quindi una registrazione, non una dimostrazione che un lettore possa ripetere.** Lo store che vieta la sostituzione era un nostro piccolo proxy: non sono stati provati né il Bucket Lock di Google né il blocco a livello di container di Azure.
