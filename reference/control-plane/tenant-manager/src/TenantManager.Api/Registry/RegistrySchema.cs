@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Npgsql;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
@@ -42,9 +44,24 @@ public sealed class RegistryMigrationOptions
     }
 }
 
-/// <summary>Applies the embedded <c>schema.sql</c>. A schema migration tool is the database-release topic's choice.</summary>
+/// <summary>
+/// Applies the embedded <c>schema.sql</c>. A schema migration tool is the database-release topic's choice.
+/// <para>
+/// Two instances may overlap, at a rolling update or while an old one ends. A start with a schema that is
+/// applied already takes no lock on the tables: an exclusive lock that waits, for a row that a push holds,
+/// makes every later read and request wait behind it. An upgrade needs those locks, and takes them all at
+/// first, in the order in which the transactions of the service begin: <c>tenants</c>, then <c>outbox</c>,
+/// then <c>tenant_events</c>. While it waits for one it holds none that a running transaction still needs.
+/// </para>
+/// </summary>
 public static class RegistrySchema
 {
+    /// <summary>
+    /// A transaction that touches <c>tenants</c> touches it first; the completion of an outbox entry, which does
+    /// not, takes <c>outbox</c> before <c>tenant_events</c>. A new transaction has to follow the same order.
+    /// </summary>
+    private static readonly string[] LockOrder = ["tenants", "outbox", "tenant_events"];
+
     public static async Task ApplyAsync(NpgsqlDataSource dataSource, RegistryMigrationOptions migration, CancellationToken ct)
     {
         await using var stream = typeof(RegistrySchema).Assembly
@@ -52,20 +69,61 @@ public static class RegistrySchema
             ?? throw new InvalidOperationException("embedded schema.sql not found");
         using var reader = new StreamReader(stream);
         var sql = await reader.ReadToEndAsync(ct);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
 
         await using var connection = await dataSource.OpenConnectionAsync(ct);
+        if (await IsAppliedAsync(connection, null, digest, ct))
+        {
+            return;
+        }
         await using var tx = await connection.BeginTransactionAsync(ct);
         // One instance at a time applies the schema.
         await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(712001)", connection, tx))
         {
             await lockCommand.ExecuteNonQueryAsync(ct);
         }
+        if (await IsAppliedAsync(connection, tx, digest, ct))
+        {
+            return; // another instance did it meanwhile
+        }
+        foreach (var table in LockOrder)
+        {
+            if (await ExistsAsync(connection, tx, table, ct))
+            {
+                await using var lockTable = new NpgsqlCommand($"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE", connection, tx);
+                await lockTable.ExecuteNonQueryAsync(ct);
+            }
+        }
         await using (var command = new NpgsqlCommand(sql, connection, tx))
         {
             await command.ExecuteNonQueryAsync(ct);
         }
         await FillOldRowsAsync(connection, tx, migration, ct);
+        await using (var applied = new NpgsqlCommand(
+            "INSERT INTO registry_schema (digest) VALUES (@digest) ON CONFLICT (single) DO UPDATE SET digest = EXCLUDED.digest, applied_at = now()", connection, tx))
+        {
+            applied.Parameters.AddWithValue("digest", digest);
+            await applied.ExecuteNonQueryAsync(ct);
+        }
         await tx.CommitAsync(ct);
+    }
+
+    /// <summary>Whether this very schema was the last one applied. It reads one small table and none of the registry's.</summary>
+    private static async Task<bool> IsAppliedAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string digest, CancellationToken ct)
+    {
+        if (!await ExistsAsync(connection, tx, "registry_schema", ct))
+        {
+            return false;
+        }
+        await using var read = new NpgsqlCommand("SELECT digest FROM registry_schema", connection, tx);
+        return await read.ExecuteScalarAsync(ct) is string applied && applied == digest;
+    }
+
+    private static async Task<bool> ExistsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string table, CancellationToken ct)
+    {
+        await using var exists = new NpgsqlCommand("SELECT to_regclass(@table) IS NOT NULL", connection, tx);
+        exists.Parameters.AddWithValue("table", table);
+        return (bool)(await exists.ExecuteScalarAsync(ct))!;
     }
 
     private static async Task FillOldRowsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, RegistryMigrationOptions migration, CancellationToken ct)

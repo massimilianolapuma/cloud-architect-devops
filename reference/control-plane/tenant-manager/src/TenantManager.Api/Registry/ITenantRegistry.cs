@@ -78,7 +78,8 @@ public interface ITenantRegistry
 
     /// <summary>
     /// Runs an action while the row is the one that was read, and keeps it so until the action has ended: a
-    /// request for the same tenant waits. False, and the action not run, when the row changed.
+    /// request for the same tenant waits. False, and the action not run, when the row changed. The action must
+    /// not use the registry: what it would wait for may wait for this row, and PostgreSQL cannot see that circle.
     /// </summary>
     Task<bool> WhileUnchangedAsync(Tenant asRead, Func<CancellationToken, Task> action, CancellationToken ct);
 

@@ -1,5 +1,13 @@
 -- Registry of tenant-manager (ADR 0006). Applied at startup when
--- Registry:ApplySchema is true; every statement is idempotent.
+-- Registry:ApplySchema is true and this very text was not the last one applied; every statement is idempotent.
+
+-- Which schema was applied last, by the digest of this file: a start that finds its own takes no lock on
+-- the tables below (RegistrySchema.cs).
+CREATE TABLE IF NOT EXISTS registry_schema (
+    single     boolean     PRIMARY KEY DEFAULT true CHECK (single),
+    digest     text        NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- One row per id for ever: a deleted tenant keeps its row in state 'deleted',
 -- and onboarding the same id again raises its generation. Uniqueness of id is

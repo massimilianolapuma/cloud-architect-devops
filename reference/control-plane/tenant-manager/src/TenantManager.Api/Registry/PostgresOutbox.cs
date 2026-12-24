@@ -7,6 +7,9 @@ namespace TenantManager.Api.Registry;
 /// <summary>The outbox and the purge verification lookup on the registry database.</summary>
 public sealed class PostgresOutbox(NpgsqlDataSource dataSource) : IOutboxStore, IPurgeVerificationLookup
 {
+    /// <summary>Test seam: runs inside the transaction of a completion, after the entry and before the event.</summary>
+    internal Func<Task>? BetweenForTests { get; set; }
+
     public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct)
     {
         await using var command = dataSource.CreateCommand(
@@ -35,6 +38,10 @@ public sealed class PostgresOutbox(NpgsqlDataSource dataSource) : IOutboxStore, 
                 await tx.RollbackAsync(ct);
                 return;
             }
+        }
+        if (BetweenForTests is not null)
+        {
+            await BetweenForTests();
         }
         await using (var evt = new NpgsqlCommand(
             """

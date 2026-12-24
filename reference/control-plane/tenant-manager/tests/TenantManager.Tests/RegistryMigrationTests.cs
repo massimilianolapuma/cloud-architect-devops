@@ -111,6 +111,7 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         var settings = new RegistryMigrationOptions { Env = "test", StandardCluster = "pool-a", PremiumCluster = "premium-{id}" };
         await RegistrySchema.ApplyAsync(_db, settings, CancellationToken.None);
         await Run("""
+            DROP TABLE IF EXISTS registry_schema;
             DROP TRIGGER tenants_version ON tenants;
             ALTER TABLE tenants DROP COLUMN version, DROP COLUMN data_gone, DROP COLUMN purge_withdrawal_by, DROP COLUMN purge_not_before,
                 DROP COLUMN purge_held_generation, DROP COLUMN purge_held_since, DROP COLUMN purge_held_reason;
@@ -130,5 +131,84 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         Assert.True(await registry.HoldAsync(rows[0], "a window", CancellationToken.None));
         Assert.False(await registry.HoldAsync(rows[0], "a window", CancellationToken.None));
         Assert.Equal(2L, (await registry.GetAsync("acme", CancellationToken.None))!.Version);
+    }
+
+    private static readonly RegistryMigrationOptions Settings = new() { Env = "test", StandardCluster = "pool-a", PremiumCluster = "premium-{id}" };
+
+    /// <summary>Waits until another transaction of this database waits for a table, and says who holds and who waits for what.</summary>
+    private async Task<string> SomebodyWaits()
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            await using var command = _db.CreateCommand("""
+                SELECT string_agg(relation::regclass || ' ' || mode || CASE WHEN granted THEN ' held' ELSE ' WAITS' END || ' by ' || pid, '; ' ORDER BY pid, granted DESC)
+                  FROM pg_locks WHERE locktype = 'relation' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND relation::regclass::text IN ('tenants', 'tenant_events', 'outbox')
+                HAVING bool_or(NOT granted)
+                """);
+            if (await command.ExecuteScalarAsync() is string locks)
+            {
+                return locks;
+            }
+            await Task.Delay(100);
+        }
+        return "nobody waits";
+    }
+
+    /// <summary>
+    /// Two instances at a rolling update: the old one completes an outbox entry (outbox, then tenant_events)
+    /// while the new one upgrades the schema. Both have to end, in whatever order they came.
+    /// </summary>
+    [Fact]
+    public async Task AnUpgrade_AndACompletionOfAnotherInstance_DoNotWaitForEachOther()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        await Run("INSERT INTO outbox (tenant_id, generation, kind) VALUES ('acme', 1, 'onboard')");
+        await Run("DROP TABLE IF EXISTS registry_schema"); // as a registry that an earlier version made
+        Task? upgrade = null;
+        var locks = "";
+        var outbox = new PostgresOutbox(_db)
+        {
+            BetweenForTests = async () =>
+            {
+                upgrade = RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+                locks = await SomebodyWaits();
+            },
+        };
+        var item = Assert.Single(await outbox.PendingAsync(1, CancellationToken.None));
+
+        var completed = await Record.ExceptionAsync(() => outbox.CompleteAsync(item, "abc", CancellationToken.None));
+        var upgraded = await Record.ExceptionAsync(() => upgrade!);
+
+        Assert.True(completed is null && upgraded is null, $"completion: {completed?.Message}; upgrade: {upgraded?.Message}; locks: {locks}");
+        Assert.Empty(await outbox.PendingAsync(1, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A push holds its row while the Git host is slow. Another instance that starts with the same schema has
+    /// nothing to change: it must not wait for the push, nor make every read and request wait behind it.
+    /// </summary>
+    [Fact]
+    public async Task AStartWithNothingToChange_DoesNotWaitForAPush_NorStopTheReads()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
+        var row = (await registry.GetAsync("acme", CancellationToken.None))!;
+        Task start = Task.CompletedTask, read = Task.CompletedTask;
+        var (started, readDone, locks) = (false, false, "");
+
+        await registry.WhileUnchangedAsync(row, async ct =>
+        {
+            start = RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+            await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(3), ct));
+            started = start.IsCompletedSuccessfully;
+            read = registry.GetAsync("globex", CancellationToken.None);
+            await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(3), ct));
+            readDone = read.IsCompletedSuccessfully;
+            locks = started && readDone ? "" : await SomebodyWaits();
+        }, CancellationToken.None);
+        await Task.WhenAll(start, read); // once the push has ended nobody waits any more
+
+        Assert.True(started && readDone, $"started: {started}; read: {readDone}; locks: {locks}");
     }
 }

@@ -158,7 +158,7 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
             request = _factory.ClientAs("operator").PostAsync($"/tenants/{row.Id}/suspension", null, ct);
             await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(2), ct));
             Assert.False(request.IsCompleted);
-            Assert.Equal(TenantStates.Provisioning, (await _store.GetAsync(row.Id, ct))!.State); // a read does not wait
+            Assert.Equal(TenantStates.Provisioning, (await _store.GetAsync(row.Id, ct))!.State); // a read does not wait for the row; the service itself never reads in here
         }, CancellationToken.None));
 
         Assert.Equal(System.Net.HttpStatusCode.Accepted, (await request!).StatusCode);
