@@ -114,6 +114,12 @@ add('B6 the platform logins see no content; the clean-up keeps ids 45 and 100 da
   for (const db of [l, j]) for (const q of ['select data from orders.outbox', 'select message from billing.set_aside', 'select * from orders.orders']) await assert.rejects(db.query(q), /permission denied/);
   await assert.rejects(l.query('update orders.outbox set sent_at = null'), /permission denied/);
   const [ex, ey, ez] = [await eventOf(x.order), await eventOf(y.order), await eventOf(z.order)];
+  const before = await sql(A, 'select id, data, sent_at from orders.outbox order by seq');
+  const app = as(databaseOf(A), env.SC_APP);
+  for (const db of [j, app]) await assert.rejects(db.query("update orders.outbox set data = '{}', sent_at = null where id = $1", [ez]), /only emptied, never replaced/);
+  await app.end();
+  await assert.rejects(j.query("insert into orders.outbox (id, type, subject, version, data) values (gen_random_uuid(), 'x', 'x', 1, '{}')"), /permission denied/);
+  same(await sql(A, 'select id, data, sent_at from orders.outbox order by seq'), before);
   const age = (id, days) => sql(A, "update orders.outbox set sent_at = now() - $2 * interval '1 day' where id = $1", [id, days]); await age(ex, 15); await age(ey, 46);
   const seen = (id, days) => sql(A, "update billing.inbox set last_seen = now() - $2 * interval '1 day' where id = $1", [id, days]); await seen(ey, 99); await seen(ez, 101);
   await clean(j); same(await sql(A, 'select id, data is not null as has from orders.outbox order by seq'), [{ id: ex, has: false }, { id: ez, has: true }]);

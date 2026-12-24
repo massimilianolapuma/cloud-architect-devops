@@ -9,9 +9,11 @@ Versions: Node 26.15.1 on the Mac, `pg` 8.23.1, `@nats-io/transport-node` and `@
 | Command | Result |
 |---|---|
 | `task service-contracts:check` | exit 0 in 4 to 5 s: 27 tests passed, **11 skipped**: K4 with oasdiff, which is not installed on this Mac |
-| `task ref:service-contracts` | exit 0 in 125.9 s, 14:50 to 14:52, from a clean state: K4 11 of 11, 20 checks of the connection, 46 of 46 cases (108.8 s) |
+| `task ref:service-contracts` | exit 0 in 127 s, 23:12 to 23:15, from a clean state: K4 11 of 11, 20 checks of the connection, 46 of 46 cases (107.7 s). Also at 14:50, before the correction below: 125.9 s |
 
 The first live run of the piece had 30 of 33 cases. The three failures were faults of the suite: its wait for "everything is read" could end too early, and two cases waited for a service that they had not started. A full run at 14:35 had 42 of 43: the case with 150 refused rows counted the unsent rows before the relay had marked those of its turn. Its wait was corrected; the case then passed in the two full runs after it and three times alone.
+
+**Corrected after a security review, before the run of 23:12.** The clean-up's login, `cad_job`, may empty a content, and for that it had the right to update the column. The same right let it put another text in its place and mark the row unsent, so that the relay sent it as the service's own message. A trigger now lets nobody replace a content, only empty it. In the case B6 of the platform's logins both `cad_job` and the tenant's login are refused, and the rows stay as they were.
 
 ## What was seen
 

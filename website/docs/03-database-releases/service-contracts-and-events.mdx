@@ -302,11 +302,12 @@ create table billing.set_aside (
   primary key (source, id, receiver));
 ```
 
-The build of the piece added three things to this:
+After the build of the piece and its review, four things were added to this:
 
 - `foreign_mark`: the ids of messages with another tenant's mark. In `set_aside` such an id would count as "had", and the right message with the same id would be skipped.
 - `accepted`: which receiver accepts which type, and since when. The list needs it.
 - Views without content, so that the platform's logins see identifiers only.
+- A content that is written once and then only emptied, by a trigger. The clean-up has to empty old contents; without the trigger the same right let it put another text there and have the relay send it as the service's own (refused in B6).
 
 ### The relay
 
@@ -649,7 +650,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
 
 - **Exercised live locally** (one Apple silicon Mac; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). The services are processes on the Mac, the engine and the broker containers with TLS. Unless a line says otherwise, the results are in `reference/service-contracts/RESULTS.md`:
   - `task service-contracts:check`, 2026-12-24: **exit 0, 27 tests passed, 11 skipped**, in 4 to 5 s. The 11 are K4 with oasdiff, which is not installed on this Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 125.9 s, from a clean state: K4 11 of 11, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **46 of 46 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 127 s, from a clean state: K4 11 of 11, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **46 of 46 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
 
     | Id | What passed |
     |---|---|

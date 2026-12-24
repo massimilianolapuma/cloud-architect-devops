@@ -26,6 +26,12 @@ begin
         sent_at timestamptz,            refused text,      -- the broker's reason
         tries   integer not null default 0, next_try timestamptz); -- a row that was refused waits
       create index on %1$I.outbox (tries, seq) where sent_at is null and refused is null;
+      -- A content is written once, with its row; after that it is only emptied. Whoever may empty it may not put another
+      -- in its place and have the relay send that as the service's own.
+      create function %1$I.content_written_once() returns trigger language plpgsql as $f$
+        begin raise exception 'the content of a message is only emptied, never replaced' using errcode = 'insufficient_privilege'; end $f$;
+      create trigger content_written_once before update on %1$I.outbox for each row
+        when (new.data is not null and new.data is distinct from old.data) execute function %1$I.content_written_once();
       create table %1$I.lease (one boolean primary key default true check (one), owner uuid, until timestamptz not null default '-infinity');
       insert into %1$I.lease default values;
       create table %1$I.inbox (
@@ -47,7 +53,7 @@ begin
       grant usage on schema %1$I to {{app}}, cad_list, cad_job;
       grant select, insert, update, delete on all tables in schema %1$I to {{app}};
       grant select on %1$I.outbox_ids, %1$I.set_aside_ids, %1$I.inbox, %1$I.accepted to cad_list, cad_job;
-      -- The approved Job: marks rows unsent, writes and renews ids, and cleans up. It empties a content and cannot read one.
+      -- The approved Job: marks rows unsent, writes and renews ids, and cleans up. It empties a content; it cannot read one, nor write one (content_written_once).
       grant select (id, sent_at), update (sent_at, refused, data), delete on %1$I.outbox to cad_job;
       grant insert, update (last_seen), delete on %1$I.inbox to cad_job;
       grant select (since, settled), update (since), delete on %1$I.set_aside to cad_job;
