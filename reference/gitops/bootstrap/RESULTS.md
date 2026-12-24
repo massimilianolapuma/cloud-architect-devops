@@ -2,6 +2,27 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-24 and 25: OpenBao on PostgreSQL, the service's key in it, and who may do what there (ADR 0017)
+
+`task ref:gitops-bootstrap`, each time from a deleted profile. Local times.
+
+| Run | Commit | Seal | Result |
+|---|---|---|---|
+| 23:26 to 23:33 | `4cf05ab`, before it was committed | `static` | exit 0: 17 assertions, 6 of 6 tests of the Job; `up.sh` alone 231 s |
+| 23:33 to 23:34 | the same profile | `static` | The Pod of OpenBao deleted: the new one waited for its key; `up.sh` gave it, the data was there, 17 assertions |
+| 23:49 to 23:57 | `9b93686`, before it was committed | `shares` | exit 0: 18 assertions, 6 of 6; then the Pod deleted, opened again with two shares, 18 assertions |
+| 00:00 to 00:43 | `ea8a3cd` | `static` | exit 0: 19 assertions, 6 of 6; then `task services:test:db`, 63 and 5 tests, and `task ref:control-plane`, `All 16 control-plane assertions passed.` in 2101 s |
+
+**Three things were wrong in the first version, and none was found by its own 17 assertions.**
+
+- **The provisioner could give itself any path.** It had always written a policy and a role `tenant-*`, whose content nothing limits. With the service's signing key in the same OpenBao that became a way to sign as `tenant-manager`. Found by reading. Tried before the change on OpenBao 2.7.3, with a control each: a role bound to namespaces `tenant-*` takes `tenant-lab1` and refuses `labother` and `tenantlab`; a policy whose path holds the namespace of the caller opens that path (200) and no other (403); after the namespace was made again, the old token still read the path, so it now lives 120 s instead of 600.
+- **`oa-admin` could connect to OpenBao's own database.** The password stood in `PGPASSWORD`, which the driver of the database engine reads too: a connection without any password was accepted (204), one with a wrong password refused (400). B14 now asks for it.
+- **TLS to that database was optional** for the time of one commit. B19 now shows it demanded by both sides.
+
+**Seen on the way:** `openbao-db-rw.openbao.svc.cluster.local` without a dot at its end was answered with 127.0.0.1 by a search domain of this network; after its last share OpenBao answered 500 for a moment, so the scripts wait until it serves; `kubectl auth can-i create serviceaccounts/token` asks for a service account *named* token, and `--subresource=token` for the right that was meant.
+
+**Not exercised:** a change of the static key or of the shares, a new password or CA of the database under a running OpenBao, several Pods of OpenBao, a key mounted from a provider's store.
+
 ## 2026-12-24: the layout of ADR 0012
 
 Built on 2026-12-23. Every result further down is of the code before it.
