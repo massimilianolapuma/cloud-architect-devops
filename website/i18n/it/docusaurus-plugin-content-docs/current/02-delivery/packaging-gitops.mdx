@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: bcf4f1cccb58a1c4ca6420ce0f4ac8c77a1bec0e1ddb5e3c0b20130a807feea9
+source_sha256: 9b9c4ffac92d22055d9ff7e6d46077f7a59fba23c53537280b263a90b745bb85
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -677,12 +677,12 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
 
   - Lo stesso task di nuovo, dal 2026-12-23 23:05 al 2026-12-24 00:19 ora locale (stesso file): **exit 0**, 26 asserzioni, in 4.126 s, con le correzioni di una revisione di sicurezza, `retry.refresh: true` dall'inizio e senza i casi lenti di G5.
   - `task ref:control-plane`, 2026-12-24, registrato in `reference/control-plane/RESULTS.md`: **exit 0**, 16 asserzioni. Esegue questa disposizione con il vero `tenant-manager` e il vero chart del tenant: il release writer ha promosso il prodotto di esempio a un tenant in `test`; il servizio ne ha mostrato il digest, ne ha visto applicata la sospensione, l'ha riportato in funzione, e ha eliminato i dati solo dopo una sospensione.
+  - `task ref:gitops-promotion-failures`, i casi lenti di G5 come task a sé, 2026-12-24 (stesso file): **exit 0** in 6.581 s, 4 asserzioni superate. Le attese sono vicine a quelle della prima esecuzione: una sospensione durante una sync fallita applicata dopo 1.095 s, e dopo 99 s con `retry.refresh: true`. Con l'hook, il tenant di nuovo non era in esecuzione 420 s dopo una riattivazione e 420 s dopo il ritorno di un file del tenant perso.
   - `task ref:control-plane-failures`, 2026-12-24, registrato nello stesso file: i sei casi lenti e di errore sono stati superati, in due esecuzioni. La prima ha superato da C1 a C3 e si è fermata a C4 con **exit 201**, per un errore dello script di controllo. La seconda, `check-failures.sh C4` con lo script corretto, ha superato da C4 a C6 con **exit 0**. Nessuna singola esecuzione li copre tutti e sei.
   - `task release-files:check`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, 56 test, 56 superati, 0 saltati**. Copre da F1 a F9 e la regola del server Git. Rieseguito mentre si scriveva questo capitolo, lo stesso giorno (77 s): 56 su 56 superati. Con i test aggiunti da allora, 80 su 80 superati quella sera (`reference/control-plane/RESULTS.md`); comprendono una promozione in `prod` per i file che `tenant-manager` scrive.
   - I controlli del writer rotti di proposito, 2026-12-23 (stesso file): ne sono stati rimossi 14, uno alla volta. Dodici rimozioni hanno fatto fallire un test; due no, e quei due test sono stati corretti.
 - **Non provato:**
   - **Con il vero `tenant-manager`, su un cluster:** la finestra chiusa di un tenant premium (ne è stato usato uno standard), un tenant premium il cui prodotto lavora sul proprio database, e una release in `prod`. In `task ref:gitops-promotion` la parte del servizio la fanno uno script e un chart fittizio.
-  - `task ref:gitops-promotion-failures`, i casi lenti di G5 come task a sé: ancora nessun risultato.
   - Qualsiasi forge: le approvazioni e il loro passaggio al job, il rifiuto dei push non firmati, le regole sui percorsi dei file. Le registrazioni di approvazione della dimostrazione sono state scritte dallo script.
   - Diversi hub o cluster, un hub letto dall'esterno, un tenant che cambia cluster. Un solo Argo CD ha fatto le veci di due hub.
   - Un prodotto con più di un'immagine: quello fittizio ne ha una, e il writer ne confronta una.
