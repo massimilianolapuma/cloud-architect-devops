@@ -313,7 +313,7 @@ tasks:
       - |
         orig="$(kubectl config current-context 2>/dev/null || true)"
         for c in $(podman --connection cad ps -aq --filter 'name=^cad-smoke-'); do
-          podman --connection cad rm -f "$c"
+          podman --connection cad rm -f -v "$c"
         done
         CONTAINER_CONNECTION=cad minikube delete -p cad || true
         if [ -n "$orig" ]; then kubectl config use-context "$orig" >/dev/null 2>&1 || true; fi

@@ -35,7 +35,7 @@ pass "machine cad active"
 teardown() {
   local c
   for c in "$PGB" "$PG" "$MONGO" "$MSSQL"; do
-    pc rm -f -t 0 "$c" >/dev/null 2>&1 || true
+    pc rm -f -v -t 0 "$c" >/dev/null 2>&1 || true
   done
   pc pod rm -f "$POD" >/dev/null 2>&1 || true
 }
