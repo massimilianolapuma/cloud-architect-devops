@@ -56,7 +56,7 @@ Highest memory of the Argo CD application controller: 1123 MiB, with a limit of 
 
 ## Changed after the run
 
-A review by reading, on 2026-12-24, found three faults that the trial had not met. They are corrected, each with a test that failed before; **on the cluster neither the corrections nor the new cases have run.**
+A review by reading, on 2026-12-24, found three faults that the trial had not met. They are corrected, each with a test that failed before; **on the cluster neither the corrections nor the new cases have run.** What did run on 2026-12-24 are the tests of the service: 681 without a database, and `task services:test:db` twice, 63 tests of the registry and 5 of the step `end-sessions` on PostgreSQL 17.12.
 
 | Fault | Now | Case added to `t2.sh` |
 |---|---|---|

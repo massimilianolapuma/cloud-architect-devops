@@ -123,7 +123,7 @@ public static class RegistrySchema
             SELECT i.indrelid::regclass || ' index ' || i.indexrelid::regclass FROM pg_index i
              WHERE i.indrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
             UNION ALL
-            SELECT t.tgrelid::regclass || ' trigger ' || t.tgname || ' ' || t.tgenabled FROM pg_trigger t
+            SELECT t.tgrelid::regclass || ' trigger ' || t.tgname || ' ' || t.tgenabled::text FROM pg_trigger t
              WHERE NOT t.tgisinternal AND t.tgrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
         ) shape
         """;
