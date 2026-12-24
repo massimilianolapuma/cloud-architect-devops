@@ -143,7 +143,7 @@ public sealed partial class TenantReconciler(
         ? m.Groups[1].Value
         : null;
 
-    [GeneratedRegex("^tenants/([^/]+)\\.yaml$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^tenants/([^/]+)\\.yaml\\z", RegexOptions.CultureInvariant)]
     private static partial Regex FilePattern();
 }
 

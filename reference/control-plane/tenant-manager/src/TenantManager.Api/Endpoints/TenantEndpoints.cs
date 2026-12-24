@@ -42,7 +42,7 @@ public static partial class TenantEndpoints
 {
     private const int MaxDisplayName = 200;
 
-    [GeneratedRegex("^[A-Za-z0-9._-]{1,64}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[A-Za-z0-9._-]{1,64}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex RequestIdPattern();
 
     public static void MapTenantEndpoints(this IEndpointRouteBuilder app)

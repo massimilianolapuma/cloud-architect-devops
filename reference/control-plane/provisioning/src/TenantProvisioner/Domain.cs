@@ -11,7 +11,7 @@ public static partial class TenantIds
     /// <summary>PostgreSQL database and role: <c>tenant_&lt;id&gt;</c>, hyphens to underscores.</summary>
     public static string DatabaseName(string id) => "tenant_" + id.Replace('-', '_');
 
-    [GeneratedRegex("^[a-z][a-z0-9-]{1,28}[a-z0-9]$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[a-z][a-z0-9-]{1,28}[a-z0-9]\\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdRule();
 }
 

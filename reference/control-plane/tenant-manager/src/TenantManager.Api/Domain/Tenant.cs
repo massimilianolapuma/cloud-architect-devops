@@ -235,7 +235,7 @@ public static partial class TenantIds
     // 3 to 30 characters, lowercase letter first, letter or digit last, no two
     // consecutive hyphens (ADR 0006, CP-D13). A valid id is also a valid DNS
     // label and, with "tenant-" in front, a valid namespace name.
-    [GeneratedRegex("^(?!.*--)[a-z][a-z0-9-]{1,28}[a-z0-9]$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^(?!.*--)[a-z][a-z0-9-]{1,28}[a-z0-9]\\z", RegexOptions.CultureInvariant)]
     private static partial Regex Pattern();
 
     public static bool IsValid(string? id) => id is not null && Pattern().IsMatch(id);

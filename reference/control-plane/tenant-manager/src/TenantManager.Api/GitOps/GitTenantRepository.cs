@@ -100,7 +100,7 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
         await Ok(ct, "fetch", "--quiet", "--prune", "origin");
     }
 
-    [GeneratedRegex("^[0-9a-f]{40}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[0-9a-f]{40}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex CommitSha();
 
     private Task<GitResult> Git(CancellationToken ct, params string[] args) => GitCli.RunAsync(Dir, args, options.GnupgHome, ct);

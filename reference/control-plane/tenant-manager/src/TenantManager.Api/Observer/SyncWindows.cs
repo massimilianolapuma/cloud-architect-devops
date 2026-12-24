@@ -77,7 +77,7 @@ public sealed partial class SyncWindows
         {
             throw new FormatException($"sync window: pattern {pattern} uses a syntax that is not read here (only * and ?)");
         }
-        return new Regex("^" + Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal).Replace("\\?", ".", StringComparison.Ordinal) + "$",
+        return new Regex("^" + Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal).Replace("\\?", ".", StringComparison.Ordinal) + "\\z",
             RegexOptions.CultureInvariant | RegexOptions.Singleline);
     }
 
@@ -115,7 +115,7 @@ public sealed partial class SyncWindows
         return TimeSpan.FromHours(Part("h")) + TimeSpan.FromMinutes(Part("m")) + TimeSpan.FromSeconds(Part("s"));
     }
 
-    [GeneratedRegex(@"^(?:(?<h>\d+(?:\.\d+)?)h)?(?:(?<m>\d+(?:\.\d+)?)m)?(?:(?<s>\d+(?:\.\d+)?)s)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:(?<h>\d+(?:\.\d+)?)h)?(?:(?<m>\d+(?:\.\d+)?)m)?(?:(?<s>\d+(?:\.\d+)?)s)?\z", RegexOptions.CultureInvariant)]
     private static partial Regex DurationPattern();
 
     /// <summary>The five fields of robfig/cron: lists, ranges, steps, <c>?</c>, names of months and days (0 to 6).</summary>
