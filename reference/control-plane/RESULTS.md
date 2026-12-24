@@ -2,11 +2,47 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
-## The layout of ADR 0012: not run on a cluster yet
+## 2026-12-24: the layout of ADR 0012
 
-Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*` task was run for it, because other proofs held the machine. Every result further down is of the code before it.
+Built on 2026-12-23. Every result from "Environment" on is of the code before it.
 
-**Ran, without a cluster (2026-12-23):**
+| Run | Commit | Local time | Result |
+|---|---|---|---|
+| 1 | `e0898e5` | 00:19 to 00:49 | `task services:test:db` exit 0: 29 tests of the registry and 5 of the step `end-sessions`. `task testbed:down`, `task ref:gitops-bootstrap` exit 0 in 357 s. `task ref:control-plane` **exit 201** after 1415 s, stopped at A7b |
+| 2 | `94a6933` | 02:17 to 03:01 | from a deleted profile again: `task ref:gitops-bootstrap` exit 0 in 347 s; `task ref:control-plane` **exit 0** in 2282 s, `All 16 control-plane assertions passed.` (`check.sh` alone: 2251 s, 01:24:18Z to 02:01:49Z) |
+
+**Why run 1 stopped.** A7b expected `offboarding-approved` before `suspension-applied` in the events of `umbrella`, and found an earlier `suspension-applied`: the one of A14, already lifted. The service was right and the script was not. `lib.sh` now judges the order from the approval on; it is the only file that differs between the two commits.
+
+**What run 2 showed, beyond the assertions of phase 1:**
+
+- **A12:** an internal unit (`ops-hq`) gets the ring `internal` and no premium tier; `400` without a known environment and for a cluster of the caller's choice; `409` with a reason for a change of either; the file and the destination name the cluster.
+- **A13:** the placeholder shown for four ready tenants; the release writer's commit gave `umbrella`, in `test`, the sample product 1.6.1; the API showed its digest and the state stayed `ready`; `acme` untouched.
+- **A14:** the suspension asked, then applied, with no Pod, no session and logins refused; resumed on the same build.
+- **A7:** the offboarding of the premium tenant suspended first, which hibernates its database cluster, and purged only after that was applied. **A7b:** the same for a standard tenant; its old release file gave generation 2 nothing.
+- **A9:** while an unsigned commit was the head, the ApplicationSet and the tenants' Applications reported it, and nothing was applied for 456 s.
+
+**Times, next to those of phase 1** (seconds, single observations; run 1 stopped before the ones marked with a dash):
+
+| Measure | Phase 1, runs 4 to 6 | Run 1 | Run 2 |
+|---|---|---|---|
+| `202` to `ready`: acme, globex, initech, umbrella | 166 to 225 | 238, 216, 206, 238 | 228, 207, 197, 228 |
+| A13, release commit to the digest in the API | no such step | 31 | 30 |
+| A14, suspension asked to applied, with a product | no such step | 77 | 76 |
+| A6, writes refused during the tier change, 26 MB | 92.4, 87.8, 164.9 | 117.7 | 142.6 |
+| A7, approval to `deleted`, premium | 143, 173, 138 | 214 | 229 |
+| A7b, approval to `deleted`, standard | 108, 118, 113 | 199 | 199 |
+| Generation 2 `ready`: globex | 62, 51, 47 | 51 | 61 |
+| Generation 2 `ready`: umbrella | 51, 41, 46 | - | 36 |
+| A8, both files restored | 227, 207, 207 | - | 240 |
+| A9, wait on the unsigned head | 394 to 450 | - | 456 |
+
+The offboardings take longer because a suspension now comes first. The other differences are within or close to the spread of phase 1.
+
+**The tier change under load (A6, run 2):** the writer had 367 writes accepted and 431 refused (412 with `25006`, 1 with `57P01`, 18 at the connection), then 564 accepted on the destination. From `PUT` to `ready`: 234 s.
+
+**Memory requests of the running Pods:** 1850 MiB after the bootstrap, 2106 after A2, 2442 after A6, 2618 at the end (phase 1: 2522 at the end). Planned peak 3418 MiB of 6144 (phase 1: 3194).
+
+**Ran without a cluster (2026-12-23):**
 
 - `task services:test`: tenant-manager 288 passed, 0 failed; provisioning 34 passed, 0 failed.
 - `task charts:check`: `charts:check OK`.
@@ -14,23 +50,17 @@ Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*`
 - Twenty-five rules of the service were broken on purpose, one at a time; each made a test fail.
 - The evaluation of sync windows against robfig/cron at the version that Argo CD v3.6.7 uses: 20,000 random windows, no difference. A first comparison found one, a date that never comes, which Argo CD counts as always active; the code follows it now.
 - The admission policy, evaluated by the library of the API server (`k8s.io/apiserver` v0.37.0): the service's own patch admitted in two forms, 21 others refused.
-- The functions that seed the release repositories, publish a build and promote it, against local repositories and a stub registry: the writer put a build in `test` for a tenant file without a ring, and refused `prod`.
+- Two of the five tests of `end-sessions` failed at first, on a PostgreSQL 17.12 started as a plain process, and show what was wrong: `25006`, the source of a tier change is read-only after the freeze, and `53300`, the connection limit of zero refused the Job's own second attempt.
 
-**Ran on PostgreSQL 17 (2026-12-23):**
+**Not exercised on a cluster:**
 
-- `task services:test:db` at 23:34, at commit `bb5c7dc`, run by the coordinator: exit 0, 28 of 28 passed.
-- After that commit one registry test (the class) and five tests of the Job step `end-sessions` were added. They ran, with the 28, on a PostgreSQL 17.12 started as a plain process on the Mac, not in the container of the task: 29 and 5 passed, 0 failed, the five of them seven times in a row. Two of the five failed first and show what was wrong: `25006`, the source of a tier change is read-only after the freeze, and `53300`, the connection limit of zero refused the Job's own second attempt.
-
-**Not run:**
-
-- `task services:test:db` with these six tests.
-
-- `task provisioning:test`, with the new test of `end-sessions`.
-- `task ref:gitops-bootstrap` (B6, B7, B8, B12 changed, B16 new).
-- `task ref:control-plane`: A1, A7, A7b and A9 changed, A12 (with an internal tenant), A13 and A14 new.
-- `task ref:control-plane-failures` (C1 to C6).
-
-**So nothing shows yet, on a cluster:** a tenant's suspension seen as applied, with or without a product; the hibernation of a premium tenant's cluster, which was only rendered before and is now a step of every premium offboarding, with a health check of our own; the purge after it; the end of the sessions, at purge and in a tier change with a running product; a tenant held by a window; a sync started by the service, and the admission policy in force; the product's digest and the placeholder in the API; a tenant's Application with the real tenant chart and a product; the migration of an old registry.
+- `task ref:control-plane-failures`, no result yet: a tenant held by a closed window past the deadline (C1), the one sync that the service may start (C2), no purge before an applied suspension (C3), a whole offboarding with a statement still running (C4), a tier change while a product is connected (C5), a change of the placement settings (C6);
+- a release to `prod` for a tenant file of the service: the runs promoted to `test` only;
+- a premium tenant with a product;
+- a grace period longer than 0 (`services:test` only);
+- the migration of a registry made before this layout (`services:test:db` only);
+- a tenant suspended or purged while its data is being copied;
+- two management clusters, and any forge.
 
 ## Environment
 
@@ -295,9 +325,9 @@ From the design ("Planned runnable piece"), and what this proof leaves out:
 - Git hosts, their credentials and their audit logs;
 - Kubernetes API audit logging on any target;
 - a control plane on a management cluster of its own (CP-D4), and its recovery from a lost registry or a lost repository (D15);
-- the grace period of 30 days (the proof uses 0) and the cancellation of an offboarding; the move from `suspended` to `deleting` at its end;
+- a grace period longer than 0 (the proof uses 0), and the cancellation of an offboarding (not built);
 - backup retention after deletion and every provider deletion window (no backup is configured in the proof; the evidence record says so);
-- scale beyond the four tenants of the proof (CP-D16);
+- scale beyond the five tenants of the proof (CP-D16);
 - a `failed` deadline for premium tenants on cloud; the `failed` deadline itself firing (no tenant reached it: it is covered by `services:test` only);
 - Argo CD's notification webhooks as a faster signal for the observer (D7);
 - a commit pushed between the two resolutions of `main` by the tenants source and its values file (the remaining window after the fix of run 3);

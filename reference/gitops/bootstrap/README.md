@@ -90,7 +90,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 
 - **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
 
-B6, B7, B8, B12 and B16 have not run in this form yet: `RESULTS.md`.
+All sixteen passed on 2026-12-24, in two runs: `RESULTS.md`.
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
 

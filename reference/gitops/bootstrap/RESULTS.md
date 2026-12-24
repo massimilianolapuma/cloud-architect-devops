@@ -2,13 +2,25 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
-## The layout of ADR 0012: not run on a cluster yet
+## 2026-12-24: the layout of ADR 0012
 
-Built on 2026-12-23 and **not exercised live**: no cluster, container or `ref:*` task was run for it, because other proofs held the machine. Every result further down is of the code before it.
+Built on 2026-12-23. Every result further down is of the code before it.
 
-Ran without a cluster: `task charts:check` (it validates the ApplicationSets, the AppProject and the new manifests against the pinned schemas, and `reference/gitops/tests.sh` asserts on them), `task release-files:check`, 72 passed, 0 failed (it starts the Git server's entrypoint without its web server and pushes to each repository), and the health check of the CloudNativePG `Cluster` in gopher-lua next to Argo CD's own: the same answer in the seven states without hibernation that Argo CD's handles, `Healthy` instead of `Suspended` for a hibernated cluster, `Progressing` while it is on its way.
+`task ref:gitops-bootstrap` ran twice, each time from a deleted profile: at `e0898e5`, exit 0 in 357 s, and at `94a6933`, exit 0 in 347 s. Both ended `All 16 bootstrap assertions passed.`; `up.sh` alone took 198 s in the second. The assertions that changed or are new, as the second run printed them:
 
-Not run: `up.sh` with the chart registry, the four keys and the release repositories; `check.sh` with B6, B7, B8 and B12 changed and B16 new; the test of `end-sessions` in `task provisioning:test`. The memory of the chart registry (32 MiB requested) is not in the figures below.
+- **B6:** `strict` on `tenants.git` with the service's key, and on each release repository with its writer's key and the emergency key; the four keys in `argocd-gpg-keys-cm` and in the repo-server keyring.
+- **B7:** two ApplicationSets in the project `tenants`, and the placeholder chart that tenant-manager knows is the one the registry holds. Their condition is recorded, not asserted, because the tenants repository starts empty.
+- **B8:** each of the four repositories takes pushes from its own writer and from nobody else.
+- **B12:** on Applications, tenant-manager may read, and start a sync of the revisions already compared; nine other patches were refused by the admission policy.
+- **B16:** both release repositories refuse seven other files and two other references, with their writer's own credential. That they take release files is shown by A13 of `task ref:control-plane`.
+
+**The provisioning Job:** the six cluster tests of `task provisioning:test`, which are part of this task, passed in both runs. One is new: a running statement of a role is ended, nothing of another tenant is, and the step can be run again.
+
+**Memory:** 1850 MiB requested by the running Pods, the chart registry's 32 MiB included; the node container used 2.405 GB of 6.442 GB. The figures further down are without it.
+
+Without a cluster, on 2026-12-23: `task charts:check` (it validates the ApplicationSets, the AppProject and the new manifests against the pinned schemas, and `reference/gitops/tests.sh` asserts on them); `task release-files:check`, 80 passed, 0 failed (it starts the Git server's entrypoint without its web server and pushes to each repository); and the health check of the CloudNativePG `Cluster` in gopher-lua next to Argo CD's own: the same answer in the seven states without hibernation that Argo CD's handles, `Healthy` instead of `Suspended` for a hibernated cluster, `Progressing` while it is on its way.
+
+**Not exercised:** `up.sh` on a profile made before this layout, where it stops on purpose.
 
 ## 2026-12-10: profile with audit flags (OA-D27) and the administrative path of operator-access (OA-D26)
 

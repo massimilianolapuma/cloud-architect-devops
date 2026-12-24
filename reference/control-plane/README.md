@@ -27,8 +27,7 @@ measured and printed under `Measured:` at the end. Results: `RESULTS.md`.
 Prerequisites: the machine `cad` running (`task machine:status`), the bootstrap's
 tools (`reference/gitops/bootstrap/README.md`), `node`, `shasum`, and network access
 for the images `nginxinc/nginx-unprivileged:1.31-alpine` and `curlimages/curl:8.23.0`
-(A4). It ran about 30 to 40 minutes before A12 to A14 were added; it has not run with them
-yet (`RESULTS.md`). It leaves the profile `cad` running with the
+(A4). It takes about 40 minutes: 2282 s on 2026-12-24 (`RESULTS.md`). It leaves the profile `cad` running with the
 five tenants; `task testbed:down` removes everything.
 
 **The slow and the failure cases** are in `check-failures.sh`, `task
@@ -246,7 +245,7 @@ What a tenant looks like:
   - `early` is not checked against the two conditions of TR-D21, never a regulated tenant and at most 10%
     of a stamp: the record does not hold the first, and the second is not built.
   - A tier change of a tenant with a running product ends, because the source database is closed and its
-    sessions are ended before the drop (not run yet), but it does not move the product: one that does
+    sessions are ended before the drop (C5, no result yet), but it does not move the product: one that does
     not read the delivered credential again keeps trying the old server until it is restarted. Nothing
     restarts it, and the state `ready` does not show it.
   - The sample product connects to the shared database only, so it does not serve a premium tenant.
