@@ -116,8 +116,7 @@ public static partial class TenantEndpoints
         {
             var timeline = services.GetService<RepositoryTimeline>(); // null where no tenants repository is configured
             var why = recovering ? "the platform is being recovered: this registry may be older than the last list"
-                : timeline is { Checked: false } ? "the registry was not compared with the tenants repository yet since the start"
-                : timeline?.Blocked;
+                : timeline?.WhyNot;
             return why is null
                 ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow()))
                 : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No list is made", detail: $"{why}. Keep the list that you have");

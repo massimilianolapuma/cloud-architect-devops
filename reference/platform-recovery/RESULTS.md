@@ -66,7 +66,7 @@ A review by reading, on 2026-12-24, found three faults that the trial had not me
 
 Also changed, and part of every case: the cluster is read by `read-cluster.sh`; the last known list is given only after the service has compared its registry with the repository; the list names who may sign.
 
-**What has to run again**: `t2.sh` as a whole. R1, R2 and R3 read, compare and restart with the changed code; J1 to J5 use the changed rule for the data; R4 is not affected. Then `reference/control-plane/check.sh`: the outbox worker, the reconciler and the observer now look at the lock and at the history before each round, and A8, where a commit by hand is repaired, is the case to watch.
+**What has to run again**: `t2.sh` as a whole. R1, R2 and R3 read, compare and restart with the changed code; J1 to J5 use the changed rule for the data; R4 is not affected. Then `reference/control-plane/check.sh`: the outbox worker, the reconciler and the observer now pass the lock before each round and work only while the registry and the repository agree. The cases to watch are A8, where a commit by hand is repaired, and A9, where the observer now rests while the head is unsigned.
 
 **The model of the rules** (`model/`, `task platform-recovery:model`): one tenant, every order of events. With the rule for M1, on 2026-12-24: 3,807,065 states with an id used at most twice, 14,959,400 with three; every search ended, and only what no surviving copy knows is left. Of 37 faults put into the rules 27 were found; without the rule for M1 a purged tenant can be opened after 23 steps. The larger runs: `node run.mjs final 3 --short` and `node --max-old-space-size=14000 run.mjs final-faults`, in that folder.
 

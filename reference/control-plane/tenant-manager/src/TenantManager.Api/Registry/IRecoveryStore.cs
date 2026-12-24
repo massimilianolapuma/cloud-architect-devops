@@ -109,8 +109,11 @@ public interface IRecoveryStore
     /// </summary>
     Task<bool> WriteAsync(RegistryRow? asRead, RowChange change, CancellationToken ct);
 
-    /// <summary>The registry knows these commits from now on: a normal instance may go on from them.</summary>
-    Task RecordCommitsAsync(IReadOnlyList<string> shas, CancellationToken ct);
+    /// <summary>Before the push of a commit for a tenant, as the normal writer does.</summary>
+    Task RecordCommitAsync(string tenantId, string sha, CancellationToken ct);
+
+    /// <summary>The recovery is complete: registry and head agree, and a normal instance may go on from them.</summary>
+    Task AcceptHeadAsync(string sha, CancellationToken ct);
 
     /// <summary>Null when an instance in normal mode, or another command, runs on this registry. Until it is disposed none starts to write.</summary>
     Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct);

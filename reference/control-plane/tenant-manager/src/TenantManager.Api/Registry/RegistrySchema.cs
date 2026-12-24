@@ -114,14 +114,14 @@ public static class RegistrySchema
     private const string Shape = """
         SELECT md5(string_agg(line, E'\n' ORDER BY line)) FROM (
             SELECT a.attrelid::regclass || ' column ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull AS line
-              FROM pg_attribute a WHERE a.attrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+              FROM pg_attribute a WHERE a.attrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
                AND a.attnum > 0 AND NOT a.attisdropped
             UNION ALL
             SELECT c.conrelid::regclass || ' constraint ' || c.conname FROM pg_constraint c
-             WHERE c.conrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+             WHERE c.conrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
             UNION ALL
             SELECT i.indrelid::regclass || ' index ' || i.indexrelid::regclass FROM pg_index i
-             WHERE i.indrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox'), to_regclass('repository_commits')]::oid[])
+             WHERE i.indrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])
             UNION ALL
             SELECT t.tgrelid::regclass || ' trigger ' || t.tgname || ' ' || t.tgenabled FROM pg_trigger t
              WHERE NOT t.tgisinternal AND t.tgrelid = ANY (ARRAY[to_regclass('tenants'), to_regclass('tenant_events'), to_regclass('outbox')]::oid[])

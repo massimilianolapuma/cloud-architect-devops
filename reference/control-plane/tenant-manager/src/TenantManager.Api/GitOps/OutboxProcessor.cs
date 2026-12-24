@@ -84,7 +84,7 @@ public sealed class OutboxProcessor(
 }
 
 /// <summary>Runs the processor every few seconds; a failure is logged and the entry retried on the next round.</summary>
-public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker> logger, IConfiguration config, IWriterLease lease) : BackgroundService
+public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker> logger, IConfiguration config, WriterGate gate) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -94,9 +94,8 @@ public sealed class OutboxWorker(OutboxProcessor processor, ILogger<OutboxWorker
         {
             try
             {
-                if (!await lease.HeldAsync(stoppingToken))
+                if (!await gate.MayWorkAsync("outbox", stoppingToken))
                 {
-                    logger.LogWarning("outbox: a recovery command holds the registry: nothing is done this round");
                     continue;
                 }
                 var n = await processor.ProcessPendingAsync(stoppingToken);

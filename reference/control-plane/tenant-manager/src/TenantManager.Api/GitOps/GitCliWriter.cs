@@ -223,6 +223,19 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// </summary>
     private async Task SyncAsync(CancellationToken ct)
     {
+        try
+        {
+            await SyncAndCheckAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OtherTimelineException)
+        {
+            timeline?.Doubt("the writer could not read the tenants repository, or did not find the service's signature on its head");
+            throw;
+        }
+    }
+
+    private async Task SyncAndCheckAsync(CancellationToken ct)
+    {
         if (!Directory.Exists(Path.Combine(options.WorkDir, ".git")))
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(options.WorkDir))!;
@@ -296,7 +309,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     {
         if (timeline is not null)
         {
-            await timeline.RecordAsync(sha, ct); // before it leaves: a crash after the push must not make it a stranger
+            await timeline.RecordAsync(id, sha, ct); // before it leaves: a crash after the push must not make it a stranger
         }
         if (BeforePushForTests is not null)
         {

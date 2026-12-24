@@ -266,13 +266,13 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
     {
         var (_, list, signatures) = await _s.CompareAndSign();
         var held = new List<bool>();
-        _s.Step = async _ => held.Add(await _s.Registry.HeldAsync(CancellationToken.None));
+        _s.Step = async _ => held.Add(await _s.Registry.TermAsync(CancellationToken.None) is not null);
 
         await _s.Apply(list, signatures);
 
         Assert.NotEmpty(held);
         Assert.DoesNotContain(true, held);
-        Assert.True(await _s.Registry.HeldAsync(CancellationToken.None));
+        Assert.NotNull(await _s.Registry.TermAsync(CancellationToken.None));
     }
 
     /// <summary>

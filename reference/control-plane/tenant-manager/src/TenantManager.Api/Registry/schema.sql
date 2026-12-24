@@ -91,10 +91,18 @@ ALTER TABLE tenants ADD CONSTRAINT tenants_data_gone CHECK (
 -- whatever changes: updated_at cannot say it, as not every write moves it and two may have the same.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
 
+-- The last commit made for the tenant, written before its push together with an event 'pushing'. The two
+-- disagree as soon as a dump replaces only one of the tables, and then nothing is written
+-- (GitOps/RepositoryTimeline.cs). A dump from before this column leaves it empty, which disagrees too.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS pushed_sha text;
+
 CREATE OR REPLACE FUNCTION tenants_next_version() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    NEW.version := OLD.version + 1;
+    -- The name of the commit made from the row is not a change of it: the push holds the row at its version.
+    IF NEW.pushed_sha IS NOT DISTINCT FROM OLD.pushed_sha THEN
+        NEW.version := OLD.version + 1;
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -124,13 +132,7 @@ ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
 CREATE INDEX IF NOT EXISTS tenant_events_commit ON tenant_events (commit_sha) WHERE commit_sha IS NOT NULL;
 
--- Every commit that an instance on this registry was about to push, written before the push. A commit of the
--- service in the tenants repository that is neither here nor in an event was made after the backup that this
--- registry comes from: then nothing is written (GitOps/RepositoryTimeline.cs).
-CREATE TABLE IF NOT EXISTS repository_commits (
-    sha         text        PRIMARY KEY,
-    recorded_at timestamptz NOT NULL DEFAULT now()
-);
+CREATE INDEX IF NOT EXISTS tenant_events_pushing ON tenant_events (tenant_id, id) WHERE kind = 'pushing';
 
 CREATE OR REPLACE FUNCTION tenant_events_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$

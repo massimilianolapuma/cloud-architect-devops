@@ -109,8 +109,9 @@ public static class ObserverRules
 /// and removes the tenant file naming it; once the Application, the namespace and every
 /// volume claimed there are gone, <c>deleted</c> with the evidence record (D9).</item>
 /// </list>
-/// Nothing of this while the registry is older than the tenants repository, or was not compared with it yet
-/// since the start (<see cref="RepositoryTimeline"/>): an old row may have a purge that was withdrawn since.
+/// Nothing of this unless the last comparison showed that the registry is not older than the tenants repository
+/// (<see cref="RepositoryTimeline"/>), and a purge starts only on a comparison made for it: an old row may have
+/// one that was withdrawn since.
 /// It also publishes the product of every tenant (<see cref="ProductStatus"/>). It writes the registry
 /// and, through the writer, the tenants repository; on the cluster only a <see cref="LimitedSync"/>.
 /// </summary>
@@ -136,9 +137,10 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
-        if (timeline is { Checked: false } or { Blocked: not null })
+        // In doubt it looks for itself, and does not wait for the reconciler, whose rounds are minutes apart.
+        if (timeline?.WhyNot is not null && await ProveNowAsync(timeline, ct) is { } whyNot)
         {
-            logger.LogWarning("observer: nothing is observed: {Reason}", timeline.Blocked ?? "the registry was not compared with the tenants repository yet");
+            logger.LogWarning("observer: nothing is observed: {Reason}", whyNot);
             return;
         }
         var tenants = await registry.ListAsync(ct);
@@ -167,12 +169,34 @@ public sealed class TenantObserver(
         await ObserveProductsAsync(tenants, ct);
     }
 
+    private async Task<string?> ProveNowAsync(RepositoryTimeline timeline, CancellationToken ct)
+    {
+        try
+        {
+            return await timeline.ProveNowAsync(repository, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "observer: the registry could not be compared with the tenants repository");
+            return timeline.WhyNot ?? "the comparison failed";
+        }
+    }
+
     private async Task ObserveSuspensionAsync(Tenant tenant, CancellationToken ct)
     {
         if (tenant.SuspensionAppliedAt is { } applied)
         {
-            if (tenant is { HeldPurge: null, PurgeWithdrawalBy: null } && tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
-                && await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
+            if (tenant is not { HeldPurge: null, PurgeWithdrawalBy: null, PurgeAfter: { } from } || clock.GetUtcNow() < from)
+            {
+                return;
+            }
+            // It cannot be taken back, so it does not rest on what the last round had found.
+            if (timeline is not null && await ProveNowAsync(timeline, ct) is { } older)
+            {
+                logger.LogWarning("observer: the purge of {Tenant} is due and not started: {Reason}", tenant.Id, older);
+                return;
+            }
+            if (await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
                     new JsonObject { ["suspensionAppliedAt"] = Text(applied), ["purgeAfter"] = Text(from) }, ct))
             {
                 logger.LogInformation("observer: {Tenant} suspension applied and grace period over: purge queued", tenant.Id);
@@ -434,7 +458,7 @@ public sealed class TenantObserver(
 }
 
 /// <summary>Runs the observer every <c>Observer:PollSeconds</c>.</summary>
-public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger, IWriterLease lease) : BackgroundService
+public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger, WriterGate gate) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -443,9 +467,8 @@ public sealed class ObserverWorker(TenantObserver observer, ObserverOptions opti
         {
             try
             {
-                if (!await lease.HeldAsync(stoppingToken))
+                if (!await gate.MayWorkAsync("observer", stoppingToken))
                 {
-                    logger.LogWarning("observer: a recovery command holds the registry: nothing is done this round");
                     continue;
                 }
                 await observer.ObserveOnceAsync(stoppingToken);

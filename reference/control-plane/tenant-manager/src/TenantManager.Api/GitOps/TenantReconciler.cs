@@ -41,7 +41,7 @@ public sealed partial class TenantReconciler(
 
     public async Task<ReconciliationReport> ReconcileOnceAsync(CancellationToken ct)
     {
-        var head = await repository.ReadHeadAsync(ct);
+        var head = timeline is null ? await repository.ReadHeadAsync(ct) : await timeline.ReadHeadAsync(repository, ct);
         var rows = await registry.ListAsync(ct);
         var pending = await store.TenantsWithPendingOutboxAsync(ct);
 
@@ -162,7 +162,7 @@ public sealed partial class TenantReconciler(
 }
 
 /// <summary>Runs the reconciler every <c>Reconciler:PeriodSeconds</c>.</summary>
-public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOptions options, ILogger<ReconcilerWorker> logger, IWriterLease lease) : BackgroundService
+public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOptions options, ILogger<ReconcilerWorker> logger, WriterGate gate) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -171,9 +171,8 @@ public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOpti
         {
             try
             {
-                if (!await lease.HeldAsync(stoppingToken))
+                if (!await gate.MayWorkAsync("reconciler", stoppingToken))
                 {
-                    logger.LogWarning("reconciler: a recovery command holds the registry: nothing is done this round");
                     continue;
                 }
                 await reconciler.ReconcileOnceAsync(stoppingToken);

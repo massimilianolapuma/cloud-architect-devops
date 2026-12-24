@@ -719,13 +719,25 @@ public sealed class TenantObserverTests
         await Round(timeline); // not compared yet
         Assert.Equal(row, Row());
 
-        await timeline.CheckAsync("abc", _ => Task.FromResult<IReadOnlyList<CommitLine>>(
-            [new CommitLine("abc", new GitOpsOptions().AuthorName, "2026-12-24T10:00:00Z", "tenant(acme): resume")]), CancellationToken.None);
+        _files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
+        _files.History = [new CommitLine("abc", [], new GitOpsOptions().AuthorName, "2026-12-24T10:00:00Z", "tenant(acme): resume")];
         await Round(timeline); // and found older
         Assert.Equal(row, Row());
+        Assert.Contains("the registry is older", timeline.WhyNot);
 
-        await _registry.RecordAsync(["abc"], CancellationToken.None);
+        await _registry.AcceptHeadAsync("abc", CancellationToken.None);
         await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
+        // The last round found it in order, and the purge is due: it looks again, and something has changed since.
+        _files.Head = new RepositoryHead("abc", false, new Dictionary<string, string>());
+        await Round(timeline);
+        Assert.Equal(row, Row());
+        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
+        _files.Head = null; // Git does not answer
+        await Round(timeline);
+        Assert.Equal(row, Row());
+
+        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
+        _files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
         await Round(timeline);
         Assert.Equal(TenantStates.Deleting, Row().State);
     }
@@ -996,11 +1008,15 @@ internal sealed class FakeFiles : ITenantRepository
     /// <summary>The tenant's file by commit.</summary>
     public Dictionary<string, string> At { get; } = [];
 
-    public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => throw new NotSupportedException();
+    public RepositoryHead? Head { get; set; }
+
+    public IReadOnlyList<CommitLine> History { get; set; } = [];
+
+    public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => Head is { } head ? Task.FromResult(head) : throw new InvalidOperationException("Git does not answer");
 
     public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.GetValueOrDefault(commit));
 
-    public Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct) => throw new NotSupportedException();
+    public Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct) => Task.FromResult(History);
 }
 
 internal sealed class RecordingSyncer : IApplicationSyncer

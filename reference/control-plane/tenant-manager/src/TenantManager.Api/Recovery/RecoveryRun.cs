@@ -91,21 +91,19 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException($"changed while the rows were written: {string.Join(", ", changed)}; no file was written: back to the comparison (step 11)");
         }
         await new RecoveryWriter(gitOps).WriteAsync(sources.Head.Sha, files,
-            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", store.RecordCommitsAsync, () => StepAsync("push"), ct);
+            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", store.RecordCommitAsync, () => StepAsync("push"), ct);
         await StepAsync("pushed");
 
         // Read back: the sources, compared again, leave nothing to write.
-        var after = Comparison.Of(await ReadAsync(inputs, madeAt, ct), madeAt);
+        var readBack = await ReadAsync(inputs, madeAt, ct);
+        var after = Comparison.Of(readBack, madeAt);
         var left = after.Entries.Where(e => e.Row is not null || e.File is not null || e.Undecided is not null).Select(e => e.Id).ToList();
         if (left.Count > 0)
         {
             throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
         }
-        // The registry agrees with this head now, also where no file had to be written: a normal instance may go on from it.
-        if (files.Count == 0)
-        {
-            await store.RecordCommitsAsync([sources.Head.Sha ?? RepositoryTimeline.EmptyAccepted], ct);
-        }
+        // Also where no file had to be written: a normal instance may go on from this head.
+        await store.AcceptHeadAsync(readBack.Head.Sha ?? RepositoryTimeline.EmptyAccepted, ct);
         return new Applied(rows, files.Count, signedBy);
     }
 

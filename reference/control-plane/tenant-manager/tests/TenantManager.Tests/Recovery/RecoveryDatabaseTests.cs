@@ -199,35 +199,43 @@ public sealed class RecoveryDatabaseTests : IDisposable
         await using (var one = new PostgresWriterLease(_db))
         await using (var two = new PostgresWriterLease(_db))
         {
-            Assert.True(await one.HeldAsync(CancellationToken.None));
-            Assert.True(await two.HeldAsync(CancellationToken.None));
-            Assert.True(await one.HeldAsync(CancellationToken.None));
+            Assert.Equal(1, await one.TermAsync(CancellationToken.None));
+            Assert.Equal(1, await two.TermAsync(CancellationToken.None));
+            Assert.Equal(1, await one.TermAsync(CancellationToken.None)); // the same lock
+            await using (var cut = _db.CreateCommand("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = 712002 AND pid <> pg_backend_pid()"))
+            {
+                await cut.ExecuteNonQueryAsync();
+            }
+            Assert.Equal(2, await one.TermAsync(CancellationToken.None)); // lost with its connection, and taken again
+            Assert.Equal(2, await two.TermAsync(CancellationToken.None));
             Assert.Null(await _store.WithoutWritersAsync(CancellationToken.None));
         }
         await using var late = new PostgresWriterLease(_db);
         await using (var command = await _store.WithoutWritersAsync(CancellationToken.None))
         {
             Assert.NotNull(command);
-            Assert.False(await late.HeldAsync(CancellationToken.None));
+            Assert.Null(await late.TermAsync(CancellationToken.None));
         }
-        Assert.True(await late.HeldAsync(CancellationToken.None));
+        Assert.NotNull(await late.TermAsync(CancellationToken.None));
     }
 
+    /// <summary>The name of the pushed commit is written into the row, and the row stays at the version that the push holds.</summary>
     [Fact]
-    public async Task TheCommitsThatARegistryKnows_AreThoseRecordedAndThoseInItsEvents()
+    public async Task ARecordedCommit_IsKnown_AndDoesNotMoveTheRow()
     {
         await Onboard();
         var log = new PostgresCommitLog(_db);
-        var (recorded, inAnEvent) = ($"{Guid.NewGuid():N}", $"{Guid.NewGuid():N}");
+        var row = (await _registry.GetAsync(_id, CancellationToken.None))!;
+        var (pushed, inAnEvent) = ($"{Guid.NewGuid():N}", $"{Guid.NewGuid():N}");
         await _registry.RecordEventAsync(_id, 1, EventKinds.Committed, inAnEvent, null, CancellationToken.None);
 
-        await log.RecordAsync([recorded], CancellationToken.None);
-        await _store.RecordCommitsAsync([recorded], CancellationToken.None); // twice is once
+        await log.RecordAsync(_id, pushed, CancellationToken.None);
 
-        Assert.True(await log.KnowsAsync(recorded, CancellationToken.None));
-        Assert.True(await log.KnowsAsync(inAnEvent, CancellationToken.None));
-        Assert.False(await log.KnowsAsync("another", CancellationToken.None));
-        Assert.True(await log.KnowsAnyAsync(CancellationToken.None));
+        Assert.Equal(new[] { pushed, inAnEvent }.Order(), (await log.KnownAsync([pushed, "another", inAnEvent], CancellationToken.None)).Order());
+        Assert.Equal(row, await _registry.GetAsync(_id, CancellationToken.None));
+        Assert.True(await _registry.WhileUnchangedAsync(row, _ => Task.CompletedTask, CancellationToken.None));
+        Assert.DoesNotContain(_id, await log.DisagreeingAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => log.RecordAsync("nobody-here", pushed, CancellationToken.None));
     }
 
     public static TheoryData<string> ChangesUnderTheObserver =>

@@ -84,7 +84,9 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
         return true;
     }
 
-    public Task RecordCommitsAsync(IReadOnlyList<string> shas, CancellationToken ct) => new PostgresCommitLog(dataSource).RecordAsync(shas, ct);
+    public Task RecordCommitAsync(string tenantId, string sha, CancellationToken ct) => new PostgresCommitLog(dataSource).RecordAsync(tenantId, sha, ct);
+
+    public Task AcceptHeadAsync(string sha, CancellationToken ct) => new PostgresCommitLog(dataSource).AcceptHeadAsync(sha, ct);
 
     public async Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct)
     {

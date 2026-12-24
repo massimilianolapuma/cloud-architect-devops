@@ -165,6 +165,20 @@ public sealed class GitTestRepo : IDisposable
         Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
     }
 
+    /// <summary>
+    /// Works in a clone of its own and pushes what is left on its main. The second argument runs git there;
+    /// a commit or a merge gets the author and the signature by itself.
+    /// </summary>
+    public void InClone(string author, string signingKey, Action<string, Action<string[]>> work)
+    {
+        var dir = Path.Combine(Root, $"clone-{Guid.NewGuid():N}");
+        Git(Root, "clone", "--quiet", Remote, dir);
+        work(dir, args => Git(dir, args[0] is "commit" or "merge"
+            ? ["-c", $"user.name={author}", "-c", "user.email=a@cad.local", args[0], "--quiet", $"-S{signingKey}", .. args.Skip(1)]
+            : args));
+        Git(dir, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    }
+
     /// <summary>The file goes on main, a side branch from before still has it, and the side branch is merged.</summary>
     public void MergeAcrossARemoval(string id, string message, string signingKey)
     {

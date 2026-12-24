@@ -61,6 +61,7 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddSingleton<ICommitLog, PostgresCommitLog>();
     builder.Services.AddSingleton<IWriterLease, PostgresWriterLease>();
     builder.Services.AddSingleton<RepositoryTimeline>();
+    builder.Services.AddSingleton<WriterGate>();
     builder.Services.AddSingleton<IGitOpsWriter, GitCliWriter>();
     builder.Services.AddSingleton<OutboxProcessor>();
     builder.Services.AddHostedService<OutboxWorker>();

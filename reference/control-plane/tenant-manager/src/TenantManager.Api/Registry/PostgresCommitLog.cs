@@ -1,36 +1,98 @@
+using System.Text.Json.Nodes;
 using Npgsql;
+using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 
 namespace TenantManager.Api.Registry;
 
 public sealed class PostgresCommitLog(NpgsqlDataSource dataSource) : ICommitLog
 {
-    public async Task<bool> KnowsAsync(string sha, CancellationToken ct)
+    /// <summary>The event of a head that a recovery accepted belongs to no tenant: no id looks like this.</summary>
+    private const string NoTenant = "-";
+
+    public async Task<IReadOnlyList<string>> DisagreeingAsync(CancellationToken ct)
     {
-        // The events too: they name the commits of the versions that did not record them.
-        await using var command = dataSource.CreateCommand(
-            "SELECT EXISTS (SELECT 1 FROM repository_commits WHERE sha = @sha) OR EXISTS (SELECT 1 FROM tenant_events WHERE commit_sha = @sha)");
-        command.Parameters.AddWithValue("sha", sha);
-        return (bool)(await command.ExecuteScalarAsync(ct))!;
+        // One statement, so one moment of both tables. A tenant without a row, which a recovery has seen and
+        // left without one, is settled by the head that it accepted.
+        await using var command = dataSource.CreateCommand("""
+            SELECT coalesce(t.id, e.tenant_id)
+              FROM tenants t
+              FULL JOIN (SELECT DISTINCT ON (tenant_id) tenant_id, id, commit_sha FROM tenant_events
+                          WHERE kind = @pushing ORDER BY tenant_id, id DESC) e ON e.tenant_id = t.id
+             WHERE t.pushed_sha IS DISTINCT FROM e.commit_sha
+               AND NOT (t.id IS NULL AND e.id < coalesce((SELECT max(id) FROM tenant_events WHERE kind = @accepted), 0))
+             ORDER BY 1
+            """);
+        command.Parameters.AddWithValue("pushing", EventKinds.Pushing);
+        command.Parameters.AddWithValue("accepted", EventKinds.HeadAccepted);
+        var ids = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetString(0));
+        }
+        return ids;
+    }
+
+    public async Task<IReadOnlySet<string>> KnownAsync(IReadOnlyList<string> shas, CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand("SELECT DISTINCT commit_sha FROM tenant_events WHERE commit_sha = ANY (@shas)");
+        command.Parameters.AddWithValue("shas", shas.ToArray());
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            known.Add(reader.GetString(0));
+        }
+        return known;
     }
 
     public async Task<bool> KnowsAnyAsync(CancellationToken ct)
     {
-        // The events only: a commit recorded before a first push that failed was never there.
+        // Not those that were about to be pushed: a first push that failed never made the repository anything but empty.
         await using var command = dataSource.CreateCommand("""
-            SELECT EXISTS (SELECT 1 FROM tenant_events WHERE commit_sha IS NOT NULL
-               AND at > coalesce((SELECT recorded_at FROM repository_commits WHERE sha = @empty), '-infinity'))
+            SELECT EXISTS (SELECT 1 FROM tenant_events WHERE commit_sha IS NOT NULL AND kind <> @pushing AND commit_sha <> @empty
+               AND id > coalesce((SELECT max(id) FROM tenant_events WHERE commit_sha = @empty), 0))
             """);
+        command.Parameters.AddWithValue("pushing", EventKinds.Pushing);
         command.Parameters.AddWithValue("empty", RepositoryTimeline.EmptyAccepted);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    public async Task RecordAsync(IReadOnlyList<string> shas, CancellationToken ct)
+    public async Task RecordAsync(string tenantId, string sha, CancellationToken ct)
     {
-        await using var command = dataSource.CreateCommand("INSERT INTO repository_commits (sha) SELECT unnest(@shas) ON CONFLICT (sha) DO UPDATE SET recorded_at = now()");
-        command.Parameters.AddWithValue("shas", shas.ToArray());
-        await command.ExecuteNonQueryAsync(ct);
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        int generation;
+        await using (var row = new NpgsqlCommand("UPDATE tenants SET pushed_sha = @sha WHERE id = @id RETURNING generation", connection, tx))
+        {
+            row.Parameters.AddWithValue("sha", sha);
+            row.Parameters.AddWithValue("id", tenantId);
+            generation = await row.ExecuteScalarAsync(ct) is int g ? g : throw new InvalidOperationException($"no row of {tenantId}: a commit for it is not pushed");
+        }
+        await InsertAsync(connection, tx, tenantId, generation, EventKinds.Pushing, sha, ct);
+        await tx.CommitAsync(ct);
     }
+
+    /// <summary>A completed recovery has made the registry and this head agree: a normal instance may go on from it.</summary>
+    public async Task AcceptHeadAsync(string sha, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using (var rows = new NpgsqlCommand("""
+            WITH last AS (SELECT t.id, (SELECT e.commit_sha FROM tenant_events e WHERE e.tenant_id = t.id AND e.kind = @pushing ORDER BY e.id DESC LIMIT 1) AS sha FROM tenants t)
+            UPDATE tenants t SET pushed_sha = last.sha FROM last WHERE last.id = t.id AND t.pushed_sha IS DISTINCT FROM last.sha
+            """, connection, tx))
+        {
+            rows.Parameters.AddWithValue("pushing", EventKinds.Pushing);
+            await rows.ExecuteNonQueryAsync(ct);
+        }
+        await InsertAsync(connection, tx, NoTenant, 0, EventKinds.HeadAccepted, sha, ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task InsertAsync(NpgsqlConnection connection, NpgsqlTransaction tx, string tenantId, int generation, string kind, string sha, CancellationToken ct) =>
+        await PostgresTenantRegistry.InsertEvent(connection, tx, tenantId, generation, kind, sha, (JsonObject?)null, ct);
 }
 
 /// <summary>One advisory lock of the registry's database, on a connection of its own, for as long as this object lives.</summary>
@@ -99,8 +161,9 @@ public sealed class PostgresWriterLease(NpgsqlDataSource dataSource) : IWriterLe
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WritersLock? _lock;
+    private int _term;
 
-    public async Task<bool> HeldAsync(CancellationToken ct)
+    public async Task<int?> TermAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -110,8 +173,12 @@ public sealed class PostgresWriterLease(NpgsqlDataSource dataSource) : IWriterLe
                 await _lock.DisposeAsync();
                 _lock = null;
             }
-            _lock ??= await WritersLock.TryTakeAsync(dataSource, shared: true, ct);
-            return _lock is not null;
+            if (_lock is null)
+            {
+                _lock = await WritersLock.TryTakeAsync(dataSource, shared: true, ct);
+                _term++;
+            }
+            return _lock is null ? null : _term;
         }
         finally
         {

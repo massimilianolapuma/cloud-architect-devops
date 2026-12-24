@@ -109,8 +109,9 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
 
     /// <summary>
     /// Every removal of a tenant file in the history of a commit, newest first (platform recovery). Says
-    /// nothing about signatures: a head signed by the service approves what is below it. A merge is listed only
-    /// for a file that every parent still had (<c>-c</c>): any other one went in a commit that is listed itself.
+    /// nothing about signatures: a head signed by the service approves what is below it. A merge is looked at
+    /// against each parent: a file that one of them had and the merge does not is a removal of the merge itself,
+    /// unless a removal of that generation, or of a later one, came in with the other parents.
     /// </summary>
     public async Task<IReadOnlyList<RemovedFile>> RemovalsAsync(string head, CancellationToken ct)
     {
@@ -121,28 +122,59 @@ public sealed partial class GitTenantRepository(GitOpsOptions options) : ITenant
             {
                 throw new RecoveryRefusedException("the tenants repository comes without its whole history: nobody can tell which tenants were offboarded");
             }
+            // --full-history: git leaves out a side of a merge whose files are the same as the result's.
+            var commits = Lines(await Ok(ct, "log", "--topo-order", "--full-history", "--format=%H%x1f%P%x1f%s", head)).Select(l => l.Split('\u001f', 3)).ToList();
             var removals = new List<RemovedFile>();
-            var log = await Ok(ct, "log", "-c", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
+            var log = await Ok(ct, "log", "--full-history", "--no-merges", "--no-renames", "--diff-filter=D", "--name-only", "--format=%x01%H%x02%s", head, "--", "tenants/");
             foreach (var commit in log.Split('\u0001', StringSplitOptions.RemoveEmptyEntries))
             {
-                var lines = commit.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                var lines = Lines(commit);
                 var (sha, subject) = (lines[0].Split('\u0002')[0], lines[0].Split('\u0002')[1]);
                 foreach (var path in lines.Skip(1))
                 {
-                    var id = Path.GetFileNameWithoutExtension(path);
-                    if (TenantIds.IsValid(id) && path == $"tenants/{id}.yaml")
+                    await AddAsync(sha, subject, path, $"{sha}^");
+                }
+            }
+            foreach (var merge in Enumerable.Reverse(commits).Where(c => c[1].Contains(' '))) // the oldest first: it may explain a later one
+            {
+                foreach (var parent in merge[1].Split(' '))
+                {
+                    HashSet<string>? cameIn = null;
+                    foreach (var path in Lines(await Ok(ct, "diff-tree", "-r", "--no-renames", "--diff-filter=D", "--name-only", parent, merge[0], "--", "tenants/")))
                     {
-                        removals.Add(new RemovedFile(id, sha, subject, subject == $"tenant({id}): offboard", await Ok(ct, "show", $"{sha}^:{path}")));
+                        cameIn ??= Lines(await Ok(ct, "rev-list", $"{parent}..{merge[0]}")).ToHashSet(StringComparer.Ordinal);
+                        var generation = GenerationOf(await Ok(ct, "show", $"{parent}:{path}"));
+                        if (generation is null || !removals.Any(r => $"tenants/{r.TenantId}.yaml" == path && cameIn.Contains(r.Commit) && GenerationOf(r.File) >= generation))
+                        {
+                            await AddAsync(merge[0], merge[2], path, parent);
+                        }
                     }
                 }
             }
-            return removals;
+            var order = commits.Select((c, i) => (Sha: c[0], i)).ToDictionary(c => c.Sha, c => c.i, StringComparer.Ordinal);
+            return removals.OrderBy(r => order[r.Commit]).ToList();
+
+            async Task AddAsync(string sha, string subject, string path, string had)
+            {
+                var id = Path.GetFileNameWithoutExtension(path);
+                if (TenantIds.IsValid(id) && path == $"tenants/{id}.yaml")
+                {
+                    removals.Add(new RemovedFile(id, sha, subject, subject == $"tenant({id}): offboard", await Ok(ct, "show", $"{had}:{path}")));
+                }
+            }
         }
         finally
         {
             _gate.Release();
         }
     }
+
+    private static string[] Lines(string output) => output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    private static int? GenerationOf(string file) => Generation().Match(file) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var g) ? g : null;
+
+    [GeneratedRegex("^generation: ([0-9]+)$", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    private static partial Regex Generation();
 
     private async Task FetchAsync(CancellationToken ct)
     {

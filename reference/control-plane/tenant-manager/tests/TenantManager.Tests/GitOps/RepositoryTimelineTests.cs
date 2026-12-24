@@ -217,7 +217,7 @@ public sealed class RepositoryTimelineTests : IClassFixture<SigningKeyFixture>, 
     public async Task AFirstPushThatFails_LeavesNoLostRepositoryBehind()
     {
         var registry = new InMemoryTenantRegistry();
-        await registry.RecordAsync(["of a push that never arrived"], CancellationToken.None);
+        await registry.RecordAsync("acme", "of a push that never arrived", CancellationToken.None);
         var one = new Instance(this, "a", registry);
 
         Assert.Null((await one.Rounds()).Blocked);
@@ -232,7 +232,7 @@ public sealed class RepositoryTimelineTests : IClassFixture<SigningKeyFixture>, 
         var one = new Instance(this, "a", new InMemoryTenantRegistry());
         await one.Onboard("acme");
         using var empty = new GitTestRepo(_keys);
-        await one.Registry.RecordCommitsAsync([RepositoryTimeline.EmptyAccepted], CancellationToken.None);
+        await one.Registry.AcceptHeadAsync(RepositoryTimeline.EmptyAccepted, CancellationToken.None);
         var after = new Instance(this, "b", one.Registry, options: empty.Options("b"));
 
         Assert.Null((await after.Rounds()).Blocked);
@@ -241,6 +241,157 @@ public sealed class RepositoryTimelineTests : IClassFixture<SigningKeyFixture>, 
 
         using var again = new GitTestRepo(_keys);
         Assert.NotNull((await new Instance(this, "c", one.Registry, options: again.Options("c")).Rounds()).Blocked);
+    }
+
+    /// <summary>
+    /// A person merges the head that this registry knows into a line with a newer commit of the service. The
+    /// known side does not answer for the other one.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMerge_DoesNotHideANewerCommitOfTheService_OnItsOtherSide(bool newerIsTheFirstParent)
+    {
+        var before = new Instance(this, "a", new InMemoryTenantRegistry());
+        await before.Onboard("acme");
+        await before.Onboard("globex");
+        var older = Backup(before.Registry);
+        _repo.InClone("Person", _keys.Fingerprint, (dir, git) =>
+        {
+            // From the first commit: the newer suspension, beside the head that the backup knows.
+            git(["checkout", "--quiet", "-b", "newer", "HEAD~1"]);
+            var file = Path.Combine(dir, "tenants", "acme.yaml");
+            System.IO.File.WriteAllText(file, System.IO.File.ReadAllText(file).Replace("\"active\"", "\"suspended\""));
+            git(["commit", "-a", "-m", "tenant(acme): suspend"]);
+            if (newerIsTheFirstParent)
+            {
+                git(["merge", "-m", "merge", "main"]);
+            }
+            else
+            {
+                git(["checkout", "--quiet", "main"]);
+                git(["merge", "-m", "merge", "newer"]);
+            }
+        });
+
+        var restored = new Instance(this, "b", older);
+
+        Assert.Contains("tenant(acme): suspend", (await restored.Rounds()).Blocked ?? "nothing");
+        Assert.Contains("suspended", File("acme"));
+    }
+
+    /// <summary>Only one of the two tables comes back older: the other one would still know the newest head.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APartOfAnOlderRegistry_IsNoRegistryToWriteFrom(bool tenants)
+    {
+        var one = new Instance(this, "a", new InMemoryTenantRegistry());
+        await one.Onboard("acme");
+        await one.Onboard("globex");
+        var backup = Backup(one.Registry);
+        await one.Suspend("acme");
+        one.Registry.RestorePart(backup, tenants);
+
+        var report = await new Instance(this, "b", one.Registry).Rounds();
+
+        Assert.Contains("only a part of the registry was restored", report.Blocked);
+        Assert.Contains("acme", report.Blocked);
+        Assert.DoesNotContain("globex", report.Blocked);
+        Assert.Contains("suspended", File("acme"));
+
+        await one.Registry.AcceptHeadAsync(_repo.Log()[^1][..40], CancellationToken.None); // a completed recovery
+        Assert.Null((await new Instance(this, "c", one.Registry).Rounds(1)).Blocked);
+    }
+
+    /// <summary>
+    /// The limit of the check, kept as a test so that nobody takes it for more: when the repository is as old as
+    /// the registry, or older, nothing in the two tells that something was decided since. Only the cluster knows.
+    /// </summary>
+    [Fact]
+    public async Task ARegistryAndARepositoryThatAreBothOlder_AreNotFoundOut()
+    {
+        var one = new Instance(this, "a", new InMemoryTenantRegistry());
+        await one.Onboard("acme");
+        var (backup, head) = (Backup(one.Registry), _repo.Log()[^1][..40]);
+        await one.Suspend("acme");
+        _repo.Git(_repo.Remote, "update-ref", "refs/heads/main", head);
+
+        Assert.Null((await new Instance(this, "b", backup).Rounds()).Blocked);
+        Assert.Contains("active", File("acme"));
+    }
+
+    private static Task<IReadOnlyList<CommitLine>> NoHistory(CancellationToken ct) => throw new InvalidOperationException("not asked for");
+
+    private sealed class Fixed(RepositoryHead? head) : ITenantRepository
+    {
+        public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => head is null ? throw new InvalidOperationException("Git does not answer") : Task.FromResult(head);
+
+        public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct) => NoHistory(ct);
+    }
+
+    /// <summary>What a comparison found does not outlive a round that failed, a head that nobody of the service signed, or a lock that was lost.</summary>
+    [Theory]
+    [InlineData("the read fails")]
+    [InlineData("the head is not signed")]
+    [InlineData("the comparison fails")]
+    [InlineData("the lock is lost and taken again")]
+    [InlineData("a command holds the lock")]
+    public async Task WhatWasFound_EndsWithTheFirstDoubt(string what)
+    {
+        var registry = new InMemoryTenantRegistry();
+        await registry.RecordAsync("acme", "abc", CancellationToken.None);
+        var timeline = new RepositoryTimeline(registry, new GitOpsOptions());
+        var gate = new WriterGate(registry, timeline, Microsoft.Extensions.Logging.Abstractions.NullLogger<WriterGate>.Instance);
+        Assert.True(await gate.MayWorkAsync("t", CancellationToken.None));
+        Assert.Null(await timeline.CheckAsync("abc", NoHistory, CancellationToken.None));
+        Assert.True(await gate.MayWorkAsync("t", CancellationToken.None)); // still the same lock
+        Assert.Null(timeline.WhyNot);
+
+        switch (what)
+        {
+            case "the read fails":
+                await Assert.ThrowsAsync<InvalidOperationException>(() => timeline.ReadHeadAsync(new Fixed(null), CancellationToken.None));
+                break;
+            case "the head is not signed":
+                Assert.NotNull(await timeline.ProveNowAsync(new Fixed(new RepositoryHead("abc", false, new Dictionary<string, string>())), CancellationToken.None));
+                break;
+            case "the comparison fails":
+                await Assert.ThrowsAsync<InvalidOperationException>(() => timeline.CheckAsync("unknown", NoHistory, CancellationToken.None));
+                break;
+            case "the lock is lost and taken again":
+                registry.Term++;
+                Assert.True(await gate.MayWorkAsync("t", CancellationToken.None));
+                break;
+            default:
+                await using (await registry.WithoutWritersAsync(CancellationToken.None))
+                {
+                    Assert.False(await gate.MayWorkAsync("t", CancellationToken.None));
+                }
+                break;
+        }
+
+        Assert.NotNull(timeline.WhyNot);
+        Assert.Null(await timeline.CheckAsync("abc", NoHistory, CancellationToken.None)); // and the next good one ends the doubt
+    }
+
+    /// <summary>A doubt that comes while a comparison is under way is not wiped out by its result.</summary>
+    [Fact]
+    public async Task ADoubtDuringAComparison_Stays()
+    {
+        var registry = new InMemoryTenantRegistry();
+        var timeline = new RepositoryTimeline(registry, new GitOpsOptions());
+
+        var found = await timeline.CheckAsync("a head by hand", _ =>
+        {
+            timeline.Doubt("the lock was lost");
+            return Task.FromResult<IReadOnlyList<CommitLine>>([]);
+        }, CancellationToken.None);
+
+        Assert.Equal("the lock was lost", found);
+        Assert.Equal("the lock was lost", timeline.WhyNot);
     }
 
     /// <summary>A commit by hand with the service's key, as in A8 of the control-plane proof: repaired as before.</summary>

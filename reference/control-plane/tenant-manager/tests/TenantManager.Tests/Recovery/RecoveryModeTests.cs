@@ -194,7 +194,7 @@ public sealed class RecoveryModeTests
         if (foundOlder)
         {
             await service.Services.GetRequiredService<RepositoryTimeline>().CheckAsync("abc",
-                _ => Task.FromResult<IReadOnlyList<CommitLine>>([new CommitLine("abc", "tenant-manager", "2026-12-24T10:00:00Z", "tenant(acme): suspend")]), CancellationToken.None);
+                _ => Task.FromResult<IReadOnlyList<CommitLine>>([new CommitLine("abc", [], "tenant-manager", "2026-12-24T10:00:00Z", "tenant(acme): suspend")]), CancellationToken.None);
         }
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await service.ClientAs("reader").GetAsync("/known-list")).StatusCode);
