@@ -41,7 +41,7 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             ? $"""
               INSERT INTO tenants ({PostgresTenantRegistry.Columns})
               VALUES (@id, @display_name, @env, @tier, @cluster, @state, @generation, @now, @phase, @applied, @purge, @held, @held_reason, @ring, @class,
-                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by)
+                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1)
               ON CONFLICT (id) DO NOTHING
               """
             : """

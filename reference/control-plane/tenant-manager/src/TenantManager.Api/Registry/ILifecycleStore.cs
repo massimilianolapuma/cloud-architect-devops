@@ -11,11 +11,11 @@ namespace TenantManager.Api.Registry;
 public interface ILifecycleStore
 {
     /// <summary>
-    /// Moves the tenant from the row as it was read (<paramref name="from"/>: same
-    /// generation, state and move phase) to <paramref name="toState"/> and
+    /// Moves the tenant from the row as it was read (<paramref name="from"/>: the same
+    /// <see cref="Tenant.Version"/>, so nobody wrote it since, whatever they changed) to <paramref name="toState"/> and
     /// <paramref name="toMovePhase"/>, with an event and, if named, an outbox entry, in one
-    /// transaction. False, and nothing written, when the row changed in between, or when somebody asked to
-    /// withdraw the tenant's purge: here a purge starts, so here that is looked at last.
+    /// transaction. False, and nothing written, when the row changed in between: the caller reads the
+    /// row again and decides again, and never repeats a decision made on the old one.
     /// </summary>
     Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
         string? commitSha, JsonObject? detail, CancellationToken ct);

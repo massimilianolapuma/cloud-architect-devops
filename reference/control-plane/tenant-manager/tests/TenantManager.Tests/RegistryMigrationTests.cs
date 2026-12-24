@@ -103,4 +103,32 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         var refused = await Assert.ThrowsAsync<PostgresException>(() => Run("UPDATE tenants SET env = NULL"));
         Assert.Equal(PostgresErrorCodes.NotNullViolation, refused.SqlState);
     }
+
+    /// <summary>The registry as it was before a recovery was built, with tenants in it: suspended, approved for a purge, deleted.</summary>
+    [Fact]
+    public async Task ARegistryFromBeforeTheHeldPurge_IsUpgraded_AndItsTenantsAreAsBefore()
+    {
+        var settings = new RegistryMigrationOptions { Env = "test", StandardCluster = "pool-a", PremiumCluster = "premium-{id}" };
+        await RegistrySchema.ApplyAsync(_db, settings, CancellationToken.None);
+        await Run("""
+            DROP TRIGGER tenants_version ON tenants;
+            ALTER TABLE tenants DROP COLUMN version, DROP COLUMN purge_withdrawal_by, DROP COLUMN purge_not_before,
+                DROP COLUMN purge_held_generation, DROP COLUMN purge_held_since, DROP COLUMN purge_held_reason;
+            UPDATE tenants SET state = 'suspended', purge_after = '2027-01-20T00:00:00Z', suspension_applied_at = now() WHERE id = 'acme';
+            UPDATE tenants SET state = 'deleted' WHERE id = 'globex'
+            """);
+
+        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+
+        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
+        var rows = await registry.ListAsync(CancellationToken.None);
+        Assert.Equal([("acme", "suspended", 1L), ("globex", "deleted", 1L)], rows.Select(r => (r.Id, r.State, r.Version)).ToArray());
+        Assert.Equal(new DateTimeOffset(2027, 1, 20, 0, 0, 0, TimeSpan.Zero), rows[0].PurgeAfter);
+        Assert.Null(rows[0].HeldPurge);
+        // The version works on an upgraded row.
+        Assert.True(await registry.HoldAsync(rows[0], "a window", CancellationToken.None));
+        Assert.False(await registry.HoldAsync(rows[0], "a window", CancellationToken.None));
+        Assert.Equal(2L, (await registry.GetAsync("acme", CancellationToken.None))!.Version);
+    }
 }

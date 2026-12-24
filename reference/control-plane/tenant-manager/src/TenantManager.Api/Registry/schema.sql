@@ -68,6 +68,24 @@ ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
     OR (purge_held_generation IS NOT NULL AND purge_held_generation = generation AND state = 'suspended' AND purge_after IS NULL
         AND purge_held_since IS NOT NULL AND purge_held_reason IS NOT NULL));
 
+-- Which write of the row this is. What the observer or a recovery decided on a row is written only while
+-- the row is still the one that was read. The trigger raises it at every update, whoever writes and
+-- whatever changes: updated_at cannot say it, as not every write moves it and two may have the same.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
+
+CREATE OR REPLACE FUNCTION tenants_next_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.version := OLD.version + 1;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS tenants_version ON tenants;
+CREATE TRIGGER tenants_version
+    BEFORE UPDATE ON tenants
+    FOR EACH ROW EXECUTE FUNCTION tenants_next_version();
+
 -- Append-only: who, what, when, request id, generation, commit SHA, outcome.
 CREATE TABLE IF NOT EXISTS tenant_events (
     id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

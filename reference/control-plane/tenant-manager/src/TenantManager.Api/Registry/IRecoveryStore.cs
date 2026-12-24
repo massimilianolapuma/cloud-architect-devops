@@ -34,7 +34,7 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
         {
             static string? At(DateTimeOffset? t) => t?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
             var t = Tenant;
-            return new JsonArray(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation, t.MovePhase,
+            return new JsonArray(t.Version, t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation, t.MovePhase,
                 At(t.UpdatedAt), At(t.SuspensionAppliedAt), At(t.PurgeAfter), At(t.HeldSince), t.HeldReason,
                 t.HeldPurge?.Generation, At(t.HeldPurge?.Since), t.HeldPurge?.Reason, At(t.PurgeNotBefore), t.PurgeWithdrawalBy,
                 Suspension.ToString(), string.Join(',', Waiting), LastEvent).ToJsonString();

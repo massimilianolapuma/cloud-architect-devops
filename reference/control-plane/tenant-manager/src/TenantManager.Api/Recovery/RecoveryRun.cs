@@ -78,6 +78,13 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             await StepAsync($"row {entry.Id}");
         }
         var files = now.Entries.Select(e => e.File).OfType<FileChange>().ToList();
+        // The files were decided on the rows as they were read: no file, if anything is not as the list left it.
+        var written = Comparison.Of(await ReadAsync(inputs, madeAt, ct), madeAt);
+        if (written.Entries.Any(e => e.Row is not null || e.Undecided is not null) || !written.Entries.Select(e => e.File).OfType<FileChange>().SequenceEqual(files))
+        {
+            var changed = written.Entries.Where(e => e.Row is not null || e.Undecided is not null || !files.Contains(e.File!) && e.File is not null).Select(e => e.Id);
+            throw new RecoveryRefusedException($"changed while the rows were written: {string.Join(", ", changed)}; no file was written: back to the comparison (step 11)");
+        }
         await new RecoveryWriter(gitOps).WriteAsync(sources.Head.Sha, files,
             $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", () => StepAsync("push"), ct);
         await StepAsync("pushed");

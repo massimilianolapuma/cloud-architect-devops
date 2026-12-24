@@ -58,6 +58,13 @@ public sealed record Tenant(
     public string? PurgeWithdrawalBy { get; init; }
 
     /// <summary>
+    /// Which write of the row this is: the registry raises it at every write, whoever writes. What was
+    /// decided on a row is written only while the version is still the one that was read. The hour of the
+    /// last change cannot say that: not every write moves it, and two may have the same.
+    /// </summary>
+    public long Version { get; init; }
+
+    /// <summary>
     /// The row after a change of state: what belongs to a suspension stays only while the tenant is
     /// suspended or being deleted, and a new state is not held until the observer says so. The
     /// PostgreSQL registry writes the same in SQL.

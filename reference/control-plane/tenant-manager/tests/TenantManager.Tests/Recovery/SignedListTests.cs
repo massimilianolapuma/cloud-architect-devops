@@ -184,6 +184,26 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
         Assert.Equal(head, _s.Repo.Log()[^1]);
     }
 
+    /// <summary>The files are decided on the rows. A row that changes after the last one was written, and before the push: no file is written.</summary>
+    [Fact]
+    public async Task ARowThatChangesBeforeTheFiles_StopsThePush()
+    {
+        var (_, list, signatures) = await _s.CompareAndSign();
+        var head = _s.Repo.Log()[^1];
+        _s.Step = async step =>
+        {
+            if (step == "row unlisted") // the last row
+            {
+                await _s.Registry.SuspendAsync("initech", new("operator-1", "r"), CancellationToken.None);
+            }
+        };
+
+        var refused = await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Apply(list, signatures));
+
+        Assert.Contains("initech", refused.Message);
+        Assert.Equal(head, _s.Repo.Log()[^1]);
+    }
+
     /// <summary>An old tenant-manager with a push on its way: the head moves between the last look and the push. No second try.</summary>
     [Fact]
     public async Task AHeadThatMovesUnderThePush_IsRefused_AndNotWrittenOver()

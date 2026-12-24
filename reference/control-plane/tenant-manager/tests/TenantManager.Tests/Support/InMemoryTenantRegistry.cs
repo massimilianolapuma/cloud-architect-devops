@@ -42,7 +42,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
                 TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring };
-            _tenants[tenant.Id] = row;
+            Put(row);
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard, null, tenant.EventDetail);
             return Task.FromResult(RegistryResult.Accepted(row));
         }
@@ -107,20 +107,27 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.ApprovePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
 
-    public Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
+    /// <summary>Test seam: runs once between the observer's read and its next transition.</summary>
+    public Func<Task>? BeforeNextTransition { get; set; }
+
+    public async Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
         string? commitSha, JsonObject? detail, CancellationToken ct)
     {
+        if (BeforeNextTransition is { } first)
+        {
+            BeforeNextTransition = null;
+            await first();
+        }
         lock (_gate)
         {
-            if (!_tenants.TryGetValue(from.Id, out var current) || current.Generation != from.Generation
-                || current.State != from.State || current.MovePhase != from.MovePhase || current.PurgeWithdrawalBy is not null)
+            if (!_tenants.TryGetValue(from.Id, out var current) || current.Version != from.Version)
             {
-                return Task.FromResult(false);
+                return false;
             }
             var updated = current.MoveTo(toState, toMovePhase, DateTimeOffset.UtcNow);
-            _tenants[from.Id] = updated;
+            Put(updated);
             Record(updated, eventKind, new Audit("tenant-manager", "observer"), outboxKind, commitSha, detail);
-            return Task.FromResult(true);
+            return true;
         }
     }
 
@@ -135,12 +142,11 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     {
         lock (_gate)
         {
-            if (_tenants.GetValueOrDefault(asRead.Id) is not { } current || current.State != asRead.State
-                || current.Generation != asRead.Generation || current.UpdatedAt != asRead.UpdatedAt)
+            if (_tenants.GetValueOrDefault(asRead.Id) is not { } current || current.Version != asRead.Version)
             {
                 return Task.FromResult(false);
             }
-            _tenants[asRead.Id] = change(current);
+            Put(change(current));
             AddEventLocked(asRead.Id, asRead.Generation, kind, "tenant-manager", null, detail);
             return Task.FromResult(true);
         }
@@ -192,7 +198,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 return Task.FromResult(false);
             }
             _closedOutbox.UnionWith(Waiting(change.Wanted.Id));
-            _tenants[change.Wanted.Id] = change.Wanted with { UpdatedAt = DateTimeOffset.UtcNow };
+            Put(change.Wanted with { UpdatedAt = DateTimeOffset.UtcNow });
             AddEventLocked(change.Wanted.Id, change.Wanted.Generation, change.EventKind, "tenant-manager", null, change.Detail);
             return Task.FromResult(true);
         }
@@ -228,7 +234,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     {
         lock (_gate)
         {
-            _tenants[tenant.Id] = tenant;
+            Put(tenant);
         }
     }
 
@@ -241,6 +247,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
+    /// <summary>Every write of a row goes through here and raises its version, as the trigger does in PostgreSQL.</summary>
+    private void Put(Tenant row) =>
+        _tenants[row.Id] = _tenants.TryGetValue(row.Id, out var before) ? row with { Version = before.Version + 1 } : row with { Version = 1 };
+
     private Task<RegistryResult> Apply(string id, Audit audit, Func<Tenant?, Decision> decide, Func<Tenant, Tenant> change)
     {
         lock (_gate)
@@ -252,7 +262,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
             var updated = TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
-            _tenants[id] = updated;
+            Put(updated);
             Record(updated, decision.EventKind!, audit, decision.OutboxKind, null, decision.Detail);
             return Task.FromResult(RegistryResult.Accepted(updated));
         }

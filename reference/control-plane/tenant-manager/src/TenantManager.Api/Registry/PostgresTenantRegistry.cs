@@ -14,7 +14,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 {
     private const string ServiceSubject = "tenant-manager";
     internal const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by";
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by, version";
 
     public async Task<RegistryResult> OnboardAsync(NewTenant tenant, Audit audit, CancellationToken ct)
     {
@@ -29,7 +29,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL, 1)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
@@ -230,15 +230,11 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             """
             UPDATE tenants SET state = @to, move_phase = @to_phase, updated_at = @now,
                    suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL
-             WHERE id = @id AND generation = @generation AND state = @state
-               AND move_phase IS NOT DISTINCT FROM @phase
-               AND purge_withdrawal_by IS NULL
+             WHERE id = @id AND version = @version
             """, connection, tx))
         {
             update.Parameters.AddWithValue("id", from.Id);
-            update.Parameters.AddWithValue("generation", from.Generation);
-            update.Parameters.AddWithValue("state", from.State);
-            update.Parameters.Add(new NpgsqlParameter<string?>("phase", from.MovePhase) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            update.Parameters.AddWithValue("version", from.Version);
             var next = from.MoveTo(toState, toMovePhase, clock.GetUtcNow());
             update.Parameters.Add(Time("applied", next.SuspensionAppliedAt));
             update.Parameters.Add(Time("purge", next.PurgeAfter));
@@ -273,8 +269,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         : ObserveAsync(asRead, "held_since = @now, held_reason = @reason", reason, EventKinds.Held, new JsonObject { ["reason"] = reason }, ct);
 
     /// <summary>
-    /// Writes what the observer saw, without a change of state, only on the row as it was read:
-    /// <c>updated_at</c> moves with every request, so it tells one suspension from the next.
+    /// Writes what the observer saw, without a change of state, only on the row as it was read.
     /// <paramref name="set"/> is one of the constants above.
     /// </summary>
     private async Task<bool> ObserveAsync(Tenant asRead, string set, string? reason, string eventKind, JsonObject? detail, CancellationToken ct)
@@ -282,12 +277,10 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         await using (var update = new NpgsqlCommand(
-            $"UPDATE tenants SET {set} WHERE id = @id AND generation = @generation AND state = @state AND updated_at = @read_at", connection, tx))
+            $"UPDATE tenants SET {set} WHERE id = @id AND version = @version", connection, tx))
         {
             update.Parameters.AddWithValue("id", asRead.Id);
-            update.Parameters.AddWithValue("generation", asRead.Generation);
-            update.Parameters.AddWithValue("state", asRead.State);
-            update.Parameters.AddWithValue("read_at", asRead.UpdatedAt);
+            update.Parameters.AddWithValue("version", asRead.Version);
             update.Parameters.AddWithValue("now", clock.GetUtcNow());
             if (reason is not null)
             {
@@ -389,5 +382,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         HeldPurge = r.IsDBNull(15) ? null : new HeldPurge(r.GetInt32(15), r.GetFieldValue<DateTimeOffset>(16), r.GetString(17)),
         PurgeNotBefore = r.IsDBNull(18) ? null : r.GetFieldValue<DateTimeOffset>(18),
         PurgeWithdrawalBy = r.IsDBNull(19) ? null : r.GetString(19),
+        Version = r.GetInt64(20),
     };
 }

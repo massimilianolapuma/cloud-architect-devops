@@ -551,15 +551,79 @@ public sealed class TenantObserverTests
         Assert.Equal(refused ? TenantStates.Deleting : TenantStates.Suspended, State());
     }
 
-    /// <summary>The withdrawal is asked for after the observer read the row and before it writes: the write itself refuses.</summary>
-    [Fact]
-    public async Task AWithdrawalAskedForUnderTheObserver_StopsTheStart()
+    public static TheoryData<string> ChangesUnderTheObserver =>
+        ["withdrawal asked for", "withdrawal asked for and approved", "withdrawal asked for and refused", "purge date", "resumed and suspended again", "held", "suspension applied"];
+
+    /// <summary>
+    /// The row changes after the observer read it and before it writes. Whatever changed, also when every
+    /// field that decides is as before, the start of the purge is refused; the next round reads again.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ChangesUnderTheObserver))]
+    public async Task ARowThatChangedSinceItWasRead_StartsNoPurge(string change)
     {
-        var read = Seed(TenantStates.Suspended) with { SuspensionAppliedAt = T0, PurgeAfter = T0 };
-        _registry.Seed(read with { PurgeWithdrawalBy = "carol" });
+        _registry.Seed(Seed(TenantStates.Suspended) with { HeldPurge = new HeldPurge(1, T0, "INC-1"), PurgeNotBefore = T0 });
+        _registry.AddEvent("acme", 1, EventKinds.PurgeHeld, "tenant-manager");
+        await _registry.ConfirmPurgeAsync("acme", 1, 30, Alice, CancellationToken.None);
+        await _registry.SuspensionAppliedAsync(Row(), [], CancellationToken.None);
+        var read = Row();
+        switch (change)
+        {
+            case "withdrawal asked for":
+                await _registry.RequestPurgeWithdrawalAsync("acme", 1, Carol, CancellationToken.None);
+                break;
+            case "withdrawal asked for and approved":
+                await _registry.RequestPurgeWithdrawalAsync("acme", 1, Carol, CancellationToken.None);
+                await _registry.ApprovePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None);
+                break;
+            case "withdrawal asked for and refused":
+                await _registry.RequestPurgeWithdrawalAsync("acme", 1, Carol, CancellationToken.None);
+                await _registry.RefusePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None);
+                break;
+            case "purge date":
+                _registry.Seed(read with { PurgeAfter = _now.AddDays(9) });
+                break;
+            case "resumed and suspended again":
+                _registry.Seed(read with { PurgeAfter = null, SuspensionAppliedAt = null });
+                break;
+            case "held":
+                _registry.Seed(read with { PurgeAfter = null, HeldPurge = new HeldPurge(1, _now, "INC-2") });
+                break;
+            default: // the same row written once more, the same hour included
+                _registry.Seed(read);
+                break;
+        }
+        var before = Row();
 
         Assert.False(await _registry.TransitionAsync(read, TenantStates.Deleting, null, EventKinds.PurgeStarted, OutboxKinds.Purge, null, null, CancellationToken.None));
-        Assert.Equal(TenantStates.Suspended, State());
+        Assert.False(await _registry.SuspensionAppliedAsync(read, [], CancellationToken.None));
+        Assert.False(await _registry.HoldAsync(read, "a window", CancellationToken.None));
+
+        Assert.Equal(before, Row());
+        Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.PurgeStarted);
+    }
+
+    /// <summary>A round whose write is refused decides again from a new read, not from the old one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterARefusedWrite_TheNextRoundDecidesAgain(bool withdrawn)
+    {
+        _registry.Seed(Seed(TenantStates.Suspended) with { SuspensionAppliedAt = T0, PurgeAfter = T0 });
+        _registry.AddEvent("acme", 1, EventKinds.PurgeConfirmed, "alice");
+        _registry.BeforeNextTransition = async () =>
+        {
+            await _registry.RequestPurgeWithdrawalAsync("acme", 1, Carol, CancellationToken.None);
+            _ = withdrawn
+                ? await _registry.ApprovePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None)
+                : await _registry.RefusePurgeWithdrawalAsync("acme", 1, Bob, CancellationToken.None);
+        };
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Suspended, State()); // refused: the row is not the one that was read
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(withdrawn ? TenantStates.Suspended : TenantStates.Deleting, State());
     }
 
     /// <summary>
