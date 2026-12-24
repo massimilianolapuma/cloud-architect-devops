@@ -300,7 +300,7 @@ All of this was seen in E1. One case is open: a MongoDB write that keeps trying 
 
 ### Where the logins come from
 
-The release file names the release before and the logins to keep, four at most. The tenant chart makes one login for each, with [CloudNativePG's `DatabaseRole`](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) on PostgreSQL. SQL Server and MongoDB have no operator here: the platform's provisioning Job has to be extended for them. *That is planned, not built.*
+The release file names the release before and the logins to keep, four at most. The tenant chart makes one login for each, with [CloudNativePG's `DatabaseRole`](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) on PostgreSQL. Its name, `tenant_<id>__r_1_6`, is one that no tenant can have: `tenant_<id>_1_6` would be the owner of a tenant called `<id>-1-6`, who then gets in. SQL Server and MongoDB have no operator here: the platform's provisioning Job has to be extended for them. *That is planned, not built.*
 
 ```yaml
 # The release file of ADR 0012 with two fields more, as the sample's writer prints them
@@ -356,7 +356,7 @@ A second mark, **long**, applies to any class: work whose duration depends on th
 | Use it when | The new behaviour is wrong | The new release is wrong | The *schema* does harm: a rule rejects valid writes, an index slows them | Data was destroyed or corrupted and cannot be rebuilt |
 | What is lost | Nothing | Nothing stored. What only the new release shows is hidden until it returns | Nothing | **Everything written after the chosen moment**, unless recovered by hand |
 | Not available when | The behaviour has no flag | The tenant already went back once from there; it would be two releases; the older build has a migration that this database lacks | The harm is a column or table: it stays, unused | The moment is older than the retention |
-| How long | Not measured. [No deployment needed](https://learn.microsoft.com/devops/operate/progressive-experimentation-feature-flags) | 55 s for one tenant, from the commit to healthy (K1, one local run) | A patch build; not measured | On Azure from [minutes](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) to ["several hours"](https://learn.microsoft.com/azure/azure-sql/database/recovery-using-backups?view=azuresql); **on SQL Managed Instance [usually less than 12 hours, but it can take longer](https://learn.microsoft.com/azure/azure-sql/managed-instance/automated-backups-overview?view=azuresql)**. No figure by size was found |
+| How long | Not measured. [No deployment needed](https://learn.microsoft.com/devops/operate/progressive-experimentation-feature-flags) | 50 s for one tenant, from the commit to healthy (K1, one local run) | A patch build; not measured | On Azure from [minutes](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) to ["several hours"](https://learn.microsoft.com/azure/azure-sql/database/recovery-using-backups?view=azuresql); **on SQL Managed Instance [usually less than 12 hours, but it can take longer](https://learn.microsoft.com/azure/azure-sql/managed-instance/automated-backups-overview?view=azuresql)**. No figure by size was found |
 | Who decides | The product's person on call | A named operator, by [the emergency path](/02-delivery/packaging-gitops.mdx#a-critical-fix); approved by the end of the next working day | The same, with the author of the migration | The tenant's named approver **and** the platform's release approver, before the act (c) |
 
 **Level 2 does not call the tool.** The earlier build's migrator runs on a newer schema and must do nothing. EF Core and migrate-mongo do nothing there by themselves; **Alembic stops with an error** (E7), and the old application would never start. So the migrator decides by itself, gives the rights and succeeds.
@@ -412,7 +412,7 @@ A second mark, **long**, applies to any class: work whose duration depends on th
 - **A wave is split into commits of at most 10 tenants** (proposed), because Argo CD cannot stop inside one commit.
 - **Every object of the product but the Job goes into the application's wave**, so that a refusal changes nothing of the running one. In K2 the Pod stayed, and came back on its own build after a restart.
 
-**A returned file does not arrive by itself.** After a refusal, Argo CD keeps trying the refused build again. That sync keeps the refused build's chart and reads the newest files, which now name another chart, so every retry fails, **even with `retry.refresh: true`**. Left alone, the Job of the returned file appeared about **16 minutes** after its commit; with that sync ended by hand the tenant was in order after **55 s** (K2, one observation each). So **end the sync of the refused build**, as `argocd app terminate-op` does. Who does it, and with which right, is open. The tenant works meanwhile, on the build that it had.
+**A returned file does not arrive by itself.** After a refusal, Argo CD keeps trying the refused build again. That sync keeps the refused build's chart and reads the newest files, which now name another chart, so every retry fails, **even with `retry.refresh: true`**. Left alone, the Job of the returned file appeared about **16 minutes** after its commit; with that sync ended by hand the tenant was in order after **71 s** (K2, one observation each). So **end the sync of the refused build**, as `argocd app terminate-op` does. Who does it, and with which right, is open. The tenant works meanwhile, on the build that it had.
 
 ### Limits
 
@@ -430,7 +430,7 @@ All proposed. Lock, statement and Job are each shorter than the next, so that th
 - **SQL Server needs three together**: `LOCK_TIMEOUT`; `XACT_ABORT ON`, because [a timeout does not roll back the open transaction](https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-3617-database-engine-error?view=sql-server-ver17); and a command timeout, because the .NET default is [30 s](https://learn.microsoft.com/sql/connect/ado-net/execute-command?view=sql-server-ver17).
 - **On Firestore with MongoDB compatibility the first two limits do not hold.** `maxTimeMS`, the only one that the migrator can set on MongoDB, ["is accepted by most commands but may be ignored"](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences). Only the deadline of the Job is left. It ends the migrator, not what the service is still doing, and [`killOp` does not exist there](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80) (inference).
 
-**What follows for a suspension.** ADR 0012 left it [without a bound](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait). With these limits it waits for the Job's deadline, one pause of up to 2 minutes, and the sync: **about 13 minutes, about 33 with a gate** (arithmetic, not measured). During a backfill it took 119 s (K3).
+**What follows for a suspension.** ADR 0012 left it [without a bound](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait). With these limits it waits for the Job's deadline, one pause of up to 2 minutes, and the sync: **about 13 minutes, about 33 with a gate** (arithmetic, not measured). During a backfill it took 88 to 119 s in three runs (K3).
 
 **After a refusal that figure does not hold.** Once the returned file is committed, every retry of the refused sync fails, and a suspension waits behind the same retries: up to about **16 minutes** from the return of the file, the time seen for that file in K2 (inference; no suspension was tried there). It is not an upper limit. So before suspending a tenant that was just refused, end the sync of the refused build. **If access has to be cut now, do not wait for a sync at all**: [a person does it by hand](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
 
@@ -554,7 +554,7 @@ Runnable piece: `reference/database-releases/`. One change of shape, a renamed a
 
 ```bash
 task db-releases:check              # offline: the rules, the class check, the charts, the release writer; seconds
-task ref:database-releases          # E0 to E7 on three engines, containers only; about 14 minutes
+task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
 task ref:database-releases -- postgres   # one engine only
 task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only; about 18 minutes
 task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
@@ -655,13 +655,13 @@ spec:
 Statements about products were read from their documentation on 2026-12-23. The totals of the matrix and the two changes of weight were computed again for this chapter on 2026-12-24.
 
 - **Exercised live locally** (one Apple silicon Mac; PostgreSQL 17, SQL Server 2022 Developer edition under Rosetta, MongoDB 8 with one member; EF Core 11.0.1, Alembic 1.20.1, migrate-mongo 14.0.7; Kubernetes 1.37.0 on minikube). Unless a line says otherwise, the results are in `reference/database-releases/RESULTS.md`:
-  - `task db-releases:check`, 2026-12-24: **exit 0, 78 tests passed**. The quick mode of the model finds nothing in 8 scenarios and finds the 15 faults planted in the rules. Four tests check offline which hosts may go without a verified certificate.
+  - `task db-releases:check`, 2026-12-24: **exit 0, 85 tests passed**. The quick mode of the model finds nothing in 8 scenarios and finds the 15 faults planted in the rules. Four tests check offline which hosts may go without a verified certificate, and seven that no two tenants share a name.
   - `task db-releases:model`, 2026-12-24, run again when this chapter was corrected: **exit 0**, 313.7 s by its own clock. All 11 scenarios ended "complete, nothing found", that is with no state left to visit. The smallest (`tx-new3`) has 5,549 states, the largest (`tx-life`) 6,302,385. Two bigger scenarios, which this task does not run, were not followed to their end with the rule `oneWayBack` off; the remark on that rule in `model/rules.md` is about them. The rules are then switched off one at a time; four of them can be off without a violation in the model: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone`. They are kept: for `listForward` the model is too weak to show the need, because it does not know what a missing migration breaks.
-  - `task ref:database-releases`, 2026-12-24: **exit 0, 130 cases passed**, in 13 min 40 s: PostgreSQL 60, with Alembic and with EF Core; SQL Server 35; MongoDB 35. Before them, 25 checks of the real drivers against a small TLS server.
+  - `task ref:database-releases`, 2026-12-24: **exit 0, 134 cases passed**, in 16 min 31 s: PostgreSQL 62, with Alembic and with EF Core; SQL Server 36; MongoDB 36. Before them, 25 checks of the real drivers against a small TLS server.
 
     | Id | What passed |
     |---|---|
-    | E0 | A server whose certificate comes from another authority is refused, on the three engines |
+    | E0 | A server whose certificate comes from another authority is refused, on the three engines. Tenants whose names begin alike do not reach each other |
     | E1 | The barrier on a shared SQL Server and MongoDB, behind an open transaction and a running statement, and at its limit |
     | E2 | An older release that was idle, frozen, in a statement, in a transaction or connected again stored nothing. With the sessions left alive one write got through |
     | E3 | Refused: a build that lacks a migration, a skipped release, R3 when R2 never started, R1 without the owner's mark. A withdrawn release, back and forward. A wrong migration ends with 10, and after a repair the next run completes |
@@ -670,13 +670,13 @@ Statements about products were read from their documentation on 2026-12-23. The 
     | E6 | No removal without a compared copy of the same run |
     | E7 | Killed at three points: the second run completed. A second migrator exits 12. The lock limit holds |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 10 PASS**, in 23 min 45 s. Every client checked the certificate of the server; another authority and a wrong name were refused.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused.
 
     | Id | What passed | Time, one local run each |
     |---|---|---|
-    | K1 | Forward, one release back, forward again, with an open session of an older release ended | 44 s, 55 s, 70 s |
-    | K2 | A refused build; the running Pod stayed; the returned file, with the old sync ended by hand; the next release accepted | 55 s |
-    | K3 | A suspension during a backfill, the resume, a purge that left no role, database or Secret | 119 s for the suspension |
+    | K1 | Forward, one release back, forward again, with an open session of an older release ended | 44 s, 50 s, 47 s |
+    | K2 | A refused build; the running Pod stayed; the returned file, with the old sync ended by hand; the next release accepted | 71 s |
+    | K3 | A suspension during a backfill, the resume, a purge that left no role, database or Secret | 88 s for the suspension |
 
   - Rules broken on purpose: 11 of 12 offline were noticed at once, and the check was extended for the twelfth. In the migrator 9 of 11 were noticed. **Not noticed**: calling a backfill complete without asking that the last pass found no difference. **No verdict**: a last pass that does not shut the older release out; that run did not end in 200 s.
 - **Limits of that proof:**

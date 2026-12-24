@@ -18,10 +18,10 @@ sync_clone tenants; tenant "$T" prod early active; push_as tenants tenant-manage
 expect 420 "${T} on the placeholder" "$T" on_placeholder "$T"
 [ "$(roles)" = "$TDB" ] || fail "K1: roles before the first release: $(roles)"
 commit_file advance 1.5.1; released
-[ "$(roles)" = "${TDB} ${TDB}_1_5" ] || fail "K1: roles: $(roles)"
+[ "$(roles)" = "${TDB} $(login_of 1.5)" ] || fail "K1: roles: $(roles)"
 [ "$(kc -n "$TNS" get deployment app -o json | jq -r '[.spec.template.spec.containers[0].env[].valueFrom.secretKeyRef.name // empty] | unique | join(" ")')" = db-1-5 ] || fail "K1: the workload has another Secret"
 pass "K1 DatabaseRole and External Secrets made the login of 1.5; the application runs with it, the migration Job with the owner's"
-open_sessions() { sql postgres "select count(*) filter (where s.ssl) || ' of ' || count(*) from pg_stat_ssl s join pg_stat_activity a using (pid) where a.usename = '${TDB}_1_5'"; }
+open_sessions() { sql postgres "select count(*) filter (where s.ssl) || ' of ' || count(*) from pg_stat_ssl s join pg_stat_activity a using (pid) where a.usename = '$(login_of 1.5)'"; }
 n="$(open_sessions)"; [ "${n% of *}" = "${n#* of }" ] && [ "${n% of *}" != 0 ] || fail "K1: sessions of 1.5 with TLS: ${n}"
 # The workload's own image, environment and login, in a Pod that only connects; what is changed is the CA
 # file (that of the other PostgreSQL server of this cluster) or the name of the server.
@@ -44,6 +44,22 @@ pass "K1 the application's sessions use TLS (${n}); the client connects with the
 # Stands for the provisioning Job of the real tenant chart, which writes the mark after the change of password.
 q "update release.state set owner_mark = true" >/dev/null
 
+step "K1 a second tenant, ${T2}: its id is the first one's with the number of a release"
+sync_clone tenants; tenant "$T2" prod early active; push_as tenants tenant-manager "tenant(${T2}): onboard"
+expect 420 "${T2} on the placeholder" "$T2" on_placeholder "$T2"
+on "$T2"; commit_file advance 1.5.1; released
+[ "$(roles)" = "${TDB} $(login_of 1.5)" ] || fail "K1: roles of ${T2}: $(roles)"
+neighbour() { # neighbour: the password of its login, the session of its application, the claims of its Role
+  printf '%s %s %s\n' "$(secret_field data "$(secret_of 1.5)" password | openssl dgst -sha256 -r | cut -c1-12)" "$(kc -n "$TNS" get pods -l app.kubernetes.io/name=app -o jsonpath='{.items[*].metadata.uid}')" "$(rights)"
+}
+second="$(neighbour)"
+on gp-dr
+[ "$(roles)" = "${TDB} $(login_of 1.5)" ] && [ "$(rights)" = "$(login_of 1.5)" ] || fail "K1: ${T} has changed: $(roles), rights $(rights)"
+may() { kc auth can-i get "secret/$2" -n data --as "system:serviceaccount:tenant-$1:tenant-secrets" 2>/dev/null || true; }
+on "$T2"; theirs="$(secret_of 1.5)"; on gp-dr; ours="$(secret_of 1.5)"
+[ "$(may gp-dr "$ours") $(may "$T2" "$theirs") $(may gp-dr "$theirs") $(may "$T2" "$ours") $(may gp-dr "tenant-${T2}-db") $(may gp-dr shared-ca)" = "yes yes no no no no" ] || fail "K1: a tenant may read a Secret of the other, or not its own"
+pass "K1 ${T} and ${T2} side by side: each has its own roles and rights, and may read its own Secrets and none of the other"
+
 step "K1, K3 to 1.6.1 with a backfill; a suspension while it runs"
 q "insert into app.item (id, label, code) select i, 'seed', i::text from generate_series(100000, 209999) i" >/dev/null
 [ "$(q "select count(*) from app.item where id >= 100000")" -ge 110000 ] || fail "the seed is missing"
@@ -54,7 +70,7 @@ at="$(q "select position from release.backfill")"; lifecycle "$T" suspended; rel
 expect 420 "${T} suspended" "$T" suspended "$T"
 record "K3 a suspension during a backfill was applied $(since) after its commit; position ${at} at the commit, $(q "select position from release.backfill") after, backfill $(backfill)"
 [ "$(backfill)" != complete ] || fail "K3: the backfill had ended before the suspension: seed more rows"
-[ "$(sql postgres "select count(*) from pg_roles where rolname like '${TDB}%' and rolcanlogin")" = 0 ] || fail "K3: a login is still on"
+[ "$(sql postgres "select count(*) from pg_roles where $(own_roles) and rolcanlogin")" = 0 ] || fail "K3: a login is still on"
 [ "$(kc -n "$TNS" get cronjob -o name | wc -l | tr -d ' ')" = 0 ] || fail "K3: the CronJob is still there"
 if rel "${STATE}/releases-prod" "${STATE}/digests" advance 1.7.1 2>"${STATE}/refusal"; then fail "K3: the writer advanced a suspended tenant"; fi
 note "the writer: $(cat "${STATE}/refusal")"
@@ -63,7 +79,7 @@ lifecycle "$T" active; rel lifecycle active
 expect 420 "${T} back on 1.6.1" "$T" on_build "$T" 1.6.1
 expect 600 "the backfill is complete" "$T" backfill_is "$T" complete
 [ "$(q "select count(*) from app.item where number is distinct from code::bigint")" = 0 ] || fail "K3: a value is missing"
-[ "$(rights)" = "${TDB}_1_6" ] || fail "K1: rights after the final pass: $(rights)"
+[ "$(rights)" = "$(login_of 1.6)" ] || fail "K1: rights after the final pass: $(rights)"
 pass "K3 after the resume the backfill went on and is complete; 1.5 is shut out"
 
 step "K2 a build that is refused"
@@ -82,7 +98,7 @@ kc -n "$TNS" delete pod -l app.kubernetes.io/name=app --wait=true >/dev/null
 again() { [ "$(running "$1")" = 1.6.2 ] && [ "$(pod)" != "$before" ]; }
 expect 120 "after a restart the Pod is of 1.6.2 again" "$T" again "$T"
 pass "K2 exit 11 at once, in one Pod; the running Pod stayed, and came back on 1.6.2 after a restart; list and pair as before"
-starts_of() { q "select count(*) from release.started where login = '${TDB}_1_6'"; }
+starts_of() { q "select count(*) from release.started where login = '$(login_of 1.6)'"; }
 sleep 5; starts="$(starts_of)"
 rel result 11 false; commit_file put-back; back_at=$PUSHED_AT
 wanted() { [ "$(app "$1" | jq -r '.spec.sources[1].targetRevision')" = "$(digest 1.6.2)" ]; }
@@ -104,21 +120,21 @@ record "K2 with the sync of the refused build ended by hand, the returned file l
 step "K1 to 1.7.1 with an open session of 1.5"
 kc -n "$TNS" get deployment app >/dev/null
 session() { # session <release>: a transaction that has written and stays open
-  secret_field data "${TNS}-$(echo "$1" | tr . -)-db" password | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD; export PGPASSWORD; psql -X -h 127.0.0.1 -U ${TDB}_$(echo "$1" | tr . _) -d ${TDB} -c \"set idle_in_transaction_session_timeout = 0; begin; $2 select pg_sleep(900)\" 2>&1" > "${STATE}/session-$1" || true
+  secret_field data "$(secret_of "$1")" password | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD; export PGPASSWORD; psql -X -h 127.0.0.1 -U $(login_of "$1") -d ${TDB} -c \"set idle_in_transaction_session_timeout = 0; begin; $2 select pg_sleep(900)\" 2>&1" > "${STATE}/session-$1" || true
 }
 session 1.5 "" & s5=$!
-sleep 3; [ "$(sql postgres "select count(*) from pg_stat_activity where usename = '${TDB}_1_5'")" = 1 ] || fail "K1: the session of 1.5 is not open: $(cat "${STATE}/session-1.5")"
+sleep 3; [ "$(sql postgres "select count(*) from pg_stat_activity where usename = '$(login_of 1.5)'")" = 1 ] || fail "K1: the session of 1.5 is not open: $(cat "${STATE}/session-1.5")"
 commit_file advance 1.7.1; released
 record "K1 a move forward, from the commit to a healthy tenant: $(since)"
 wait "$s5" || true; note "the session of 1.5: $(grep -m1 -iE 'terminat|closed' "${STATE}/session-1.5" || tail -1 "${STATE}/session-1.5")"
-[ "$(sql postgres "select count(*) from pg_stat_activity where usename = '${TDB}_1_5'")" = 0 ] || fail "K1: a session of 1.5 is alive"
-[ "$(rights)" = "${TDB}_1_6 ${TDB}_1_7" ] || fail "K1: rights: $(rights)"
-has "$(roles)" "${TDB}_1_5" || fail "K1: the login of 1.5 left before a healthy move forward"
+[ "$(sql postgres "select count(*) from pg_stat_activity where usename = '$(login_of 1.5)'")" = 0 ] || fail "K1: a session of 1.5 is alive"
+[ "$(rights)" = "$(login_of 1.6) $(login_of 1.7)" ] || fail "K1: rights: $(rights)"
+has "$(roles)" "$(login_of 1.5)" || fail "K1: the login of 1.5 left before a healthy move forward"
 note "starts of 1.6, the same before and after the returned file: ${starts}"
 pass "K1 on 1.7.1 the rights are of 1.7 and 1.6, the open session of 1.5 was ended"
 pass "K2 after the returned file the next release was accepted without a new start"
 commit_file clean-up
-without() { ! has "$(roles)" "${TDB}_1_5"; }
+without() { ! has "$(roles)" "$(login_of 1.5)"; }
 expect 300 "the login of 1.5 is gone from the server" "$T" without
 [ "$(running "$T")" = 1.7.1 ] || fail "K1: the application moved"
 [ "$(kc -n "$TNS" get job -o json | jq '[.items[] | select(.metadata.name | startswith("migrate-1.7.1"))] | length')" = 1 ] || fail "K1: taking a login out ran a migration again"
@@ -129,21 +145,24 @@ commit_file back 1.6.2; released; record "K1 one release back, from the commit t
 [ "$(q "select newest, previous from release.state")" = "1.7|1.6" ] || fail "K1: the pair moved on the way back"
 kc -n "$TNS" logs "job/$(job_name "$(run_id)")" | grep 'tool is not called' || fail "K1: the way back called the tool"
 commit_file advance 1.7.1; released; record "K1 forward again: $(since)"
-[ "$(rights)" = "${TDB}_1_6 ${TDB}_1_7" ] || fail "K1: rights: $(rights)"
+[ "$(rights)" = "$(login_of 1.6) $(login_of 1.7)" ] || fail "K1: rights: $(rights)"
 pass "K1 back to 1.6 and forward to 1.7.1, the same two releases with rights"
 
 step "K3 a purge"
 lifecycle "$T" purge
-no_database() { [ "$(sql postgres "select count(*) from pg_database where datname like '%${TDB}%'")" = 0 ]; }
+no_database() { [ "$(sql postgres "select count(*) from pg_database where datname ~ '(^|_)${TDB}\$'")" = 0 ]; }
 expect 420 "no database of ${T}" "$T" no_database
 [ "$(replicas "$T")" = 0 ] || fail "K3: the workload runs at purge"
 note "with the database gone, before the tenant's file goes: $(roles)"
 # As tenant-manager does at the end of a purge: with the file go the objects, and with them the roles.
 sync_clone tenants; rm "${STATE}/tenants/tenants/${T}.yaml"; push_as tenants tenant-manager "tenant(${T}): purged"
-objects() { kc -n data get databaserole,externalsecret,secret,passwords.generators.external-secrets.io -o name | grep "$TNS" || true; }
-nothing_left() { gone "$T" && [ -z "$(objects)" ] && [ "$(sql postgres "select count(*) from pg_roles where rolname like '${TDB}%'")" = 0 ]; }
+objects() { kc -n data get databaserole,externalsecret,secret,passwords.generators.external-secrets.io -o name | grep -E "/${TNS}(-db|--.*)?\$" || true; }
+nothing_left() { gone "$T" && [ -z "$(objects)" ] && [ "$(sql postgres "select count(*) from pg_roles where $(own_roles)")" = 0 ]; }
 until_ok 420 nothing_left || fail "K3: left: $(roles) $(objects)"
 note "gone $(since) after the tenant's file"
 pass "K3 the purge left no database, no login and no Secret of a login"
+on "$T2"
+[ "$(neighbour)" = "$second" ] && [ "$(running "$T2")" = 1.5.1 ] && [ "$(roles)" = "${TDB} $(login_of 1.5)" ] || fail "K3: ${T2} has changed: $(neighbour), roles $(roles)"
+pass "K3 after every move and the purge of the first tenant, ${T2} has the same Pod, password, roles and rights"
 FINISHED=yes
 echo; echo "K1 to K3 done in $((SECONDS - started)) s"

@@ -26,7 +26,7 @@ function push(change, { ref = 'main', envs = 'prod' } = {}) {
   return git(c, 'push', join(dir, 'r.git'), `HEAD:${ref.startsWith('refs/') ? ref : `refs/heads/${ref}`}`);
 }
 test('control: release files and waves.yaml are accepted', () => { push(); });
-for (const path of ['.argocd-source.yaml', '.argocd-source-tenant-acme.yaml', 'prod/.argocd-source.yaml', 'prod/releases/local/.argocd-source.yaml', 'prod/releases/local/Chart.yaml', 'prod/releases/acme.yaml', 'test/waves.yaml', 'README.md', '.gitattributes'])
+for (const path of ['prod/releases/local/acme--r-1-6.yaml', '.argocd-source.yaml', '.argocd-source-tenant-acme.yaml', 'prod/.argocd-source.yaml', 'prod/releases/local/.argocd-source.yaml', 'prod/releases/local/Chart.yaml', 'prod/releases/acme.yaml', 'test/waves.yaml', 'README.md', '.gitattributes'])
   test(`refuses ${path}`, () => assert.throws(() => push((put) => put(path, 'x')), /refused/));
 test('refuses a symbolic link and an executable file with a good name', () => {
   assert.throws(() => push((_, c) => symlinkSync('acme.yaml', join(c, 'prod/releases/local/beta.yaml'))), /refused/);

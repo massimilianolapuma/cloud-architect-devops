@@ -58,7 +58,8 @@ export const RELEASE_BUILD = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 export const SNAPSHOT_BUILD = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-snapshot\.(0|[1-9]\d*)$/;
 export const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
-const ID = /^[a-z][a-z0-9-]*[a-z0-9]$/;
+// As in tenant-manager: at most 30 characters and never `--`, which begins what the platform adds to an id.
+const ID = /^(?=.{2,30}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const RELEASE_PATH = /^([a-z]+)\/releases\/([a-z0-9-]+)\/([a-z][a-z0-9-]*[a-z0-9])\.yaml$/;
 export const WAVES_PATH = /^([a-z]+)\/waves\.yaml$/;
 export const numberOf = (build) => build.split('.').slice(0, 2).join('.');

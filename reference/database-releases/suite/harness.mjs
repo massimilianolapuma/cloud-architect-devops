@@ -21,7 +21,7 @@ export class Stack {
   }
   run(verb, more, args) { return this.start(verb, more, args).done; }
   owner() { return this.env.DR_DB; }
-  login(release) { return `${this.owner()}_${release.replace('.', '_')}`; }
+  login(release) { return `${this.owner()}__r_${release.replace('.', '_')}`; }
   migrate(build, more = {}, args = []) { return this.run('migrate', { DR_BUILD: build, DR_USER: this.owner(), ...more }, args); }
   backfill(more = {}) { return this.run('backfill', { DR_BUILD: '1.6.1', DR_USER: this.owner(), ...more }); }
   app(build, more = {}) { return new Lines(this.start('app', { DR_BUILD: build, DR_USER: this.login(build.split('.').slice(0, 2).join('.')), ...more })); }

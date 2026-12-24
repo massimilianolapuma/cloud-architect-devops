@@ -75,18 +75,22 @@ export function afterGroup(runs) {
 }
 
 // The file of ADR 0012 with two fields more, each of which may be missing.
+// The numbers become the names of logins, as the id does, so both are checked whole: a login is <id>--r-<release>,
+// which no id can be, because an id has no two hyphens in a row.
+const ID = /^(?!.*--)[a-z][a-z0-9-]{1,28}[a-z0-9]$/; const NUMBER = /^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/;
 const EXTRA = /^ {2}(previous|logins): (.*)\n/gm;
 export function renderFile(f) {
-  const { previous, logins, ...release } = f.release; checkExtra({ previous, logins });
+  const { previous, logins, ...release } = f.release; checkId(f.id); checkExtra({ previous, logins });
   const more = [previous === undefined ? '' : `  previous: ${JSON.stringify(previous)}\n`, logins === undefined ? '' : `  logins: ${JSON.stringify(logins)}\n`].join('');
   return renderRelease({ ...f, release }).replace(/^ {2}config:$/m, `${more}  config:`);
 }
 export function parseFile(path, text) {
   const extra = {}; const rest = text.replace(EXTRA, (_, k, v) => { extra[k] = JSON.parse(v); return ''; });
-  checkExtra(extra); const f = parseRelease(path, rest); Object.assign(f.release, extra); return f;
+  checkExtra(extra); const f = parseRelease(path, rest); checkId(f.id); Object.assign(f.release, extra); return f;
 }
+function checkId(id) { if (typeof id !== 'string' || !ID.test(id)) throw new Error(`id: ${JSON.stringify(id)} is not the id of a tenant`); }
 function checkExtra({ previous, logins }) {
-  const release = (r) => typeof r === 'string' && /^\d+\.\d+$/.test(r);
+  const release = (r) => typeof r === 'string' && NUMBER.test(r);
   if (previous !== undefined && previous !== null && !release(previous)) throw new Error('release.previous: not a release');
   if (logins !== undefined && (!Array.isArray(logins) || logins.length < 1 || logins.length > 4 || !logins.every(release) || new Set(logins).size !== logins.length)) throw new Error('release.logins: one to four releases');
 }

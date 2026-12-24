@@ -23,6 +23,12 @@ for (const [what, from, to, why] of [
   ['a key given twice', 'generation: 1\n', 'generation: 1\ngeneration: 2\n', /twice/],
   ['a snapshot outside dev', '"1.6.1"', '"1.6.0-snapshot.3"', /snapshot/],
 ]) test(`F1 refuses ${what}`, () => assert.throws(() => parseRelease(PATH, edit(from, to)), why));
+test('F1 an id has no two hyphens in a row and at most 30 characters, as tenant-manager has it', () => {
+  // `--` begins what the platform adds to an id, so an id with it could take another tenant's names.
+  const at = (id) => () => parseRelease(PATH.replace('acme.yaml', `${id}.yaml`), edit(/id: .*/.exec(renderRelease(good))[0], `id: "${id}"`));
+  assert.doesNotThrow(at('acme-1-6')); assert.doesNotThrow(at('a'.repeat(30)));
+  for (const id of ['acme--r-1-6', 'a'.repeat(31), 'acme-', '1acme']) assert.throws(at(id), /id/);
+});
 test('F1 refuses a path that differs from env or id', () => {
   for (const p of ['test/releases/local/acme.yaml', 'prod/releases/local/beta.yaml', 'prod/acme.yaml', 'prod/releases/local/acme.yml'])
     assert.throws(() => parseRelease(p, renderRelease(good)), /path/, p);

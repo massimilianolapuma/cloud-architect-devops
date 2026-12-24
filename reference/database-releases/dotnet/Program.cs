@@ -162,13 +162,14 @@ internal sealed class Admin
         var (o, b) = (Db.Q(Db.Owner), Db.Q($"backup_{Db.Name}"));
         if (Db.Pg)
         {
-            foreach (var r in Db.Column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, @p0 || '_')", Db.Owner).Append(Db.Owner)) { Db.Run(c, $"DROP ROLE IF EXISTS {Db.Q(r)}"); }
+            foreach (var r in Db.Own(Db.Column(c, "SELECT rolname::text FROM pg_roles")).Append(Db.Owner)) { Db.Run(c, $"DROP ROLE IF EXISTS {Db.Q(r)}"); }
             Db.Run(c, $"DROP ROLE IF EXISTS {b}; CREATE ROLE {b} LOGIN CREATEDB PASSWORD {Lit(Password)}; GRANT pg_read_all_data TO {b}; CREATE ROLE {o} LOGIN PASSWORD {Lit(Password)}");
             Db.Run(c, $"CREATE DATABASE {o} OWNER {o}");
             Db.Run(c, $"REVOKE CONNECT ON DATABASE {o} FROM PUBLIC; GRANT CONNECT ON DATABASE {o} TO {b}");
             return "ready";
         }
-        foreach (var r in Db.Column(c, "SELECT name FROM sys.server_principals WHERE type = 'S' AND (name = @p0 OR LEFT(name, LEN(@p0) + 1) = @p0 + '_')", Db.Owner))
+        var all = Db.Column(c, "SELECT name FROM sys.server_principals WHERE type = 'S'");
+        foreach (var r in Db.Own(all).Concat(all.Where(n => n == Db.Owner)))
         {
             foreach (var s in Db.Rows(c, "SELECT CAST(session_id AS int) FROM sys.dm_exec_sessions WHERE login_name = @p0", r)) { try { Db.Run(c, $"KILL {(int)s[0]!}"); } catch (DbException) { /* gone */ } }
             for (var i = 0; ; i++) { try { Db.Run(c, $"DROP LOGIN {Db.Q(r)}"); break; } catch (DbException) when (i < 50) { Thread.Sleep(100); } }
@@ -224,7 +225,7 @@ internal sealed class Admin
         return With(c => // no right comes back with it: the migrator has to give them
         {
             using var t = c.BeginTransaction();
-            Db.TakeRights(c, t, Db.RowsIn(c, t, Db.Pg ? "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, @p0 || '_')" : "SELECT name FROM sys.database_principals WHERE type = 'S' AND LEFT(name, LEN(@p0) + 1) = @p0 + '_'", Db.Owner).Select(r => (string)r[0]!));
+            Db.TakeRights(c, t, Db.Own(Db.RowsIn(c, t, Db.Pg ? "SELECT rolname::text FROM pg_roles" : "SELECT name FROM sys.database_principals WHERE type = 'S'").Select(r => (string)r[0]!)));
             t.Commit();
             return "restored";
         });
@@ -237,11 +238,11 @@ internal sealed class Admin
         var there = Db.Table(c, "app.item");
         JsonArray Arr(IEnumerable<string?> s) => new([.. s.Select(x => (JsonNode?)x)]);
         var b = Db.Rows(c, "SELECT status, position FROM release.backfill");
-        var names = Db.Pg ? Db.Column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, @p0 || '_')", Db.Owner) : Db.Logins(c);
+        var names = Db.Pg ? Db.Own(Db.Column(c, "SELECT rolname::text FROM pg_roles")) : Db.Logins(c);
         return new JsonObject
         {
             ["pair"] = Arr([f.Newest, f.Previous]), ["newestBuild"] = f.NewestBuild, ["isNew"] = f.New, ["last"] = f.Last, ["list"] = Arr(f.List.Order()), ["shut"] = Arr(f.Shut.Order()),
-            ["rights"] = Arr(there ? names.Where(n => Db.HasRights(c, n)).Select(Db.Release).Order() : []),
+            ["rights"] = Arr(there ? names.Where(n => Db.HasRights(c, n)).Select(n => Names.Release(Db.Owner, n)).Order() : []),
             ["backfill"] = b.Count == 0 ? null : (string?)b[0][0], ["position"] = b.Count == 0 ? null : (long?)b[0][1],
             ["columns"] = Arr(Columns(c)),
             ["indexes"] = Arr(!there ? [] : Db.Column(c, Db.Pg ? "SELECT c.relname || CASE WHEN i.indisvalid THEN '' ELSE ' INVALID' END FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'app.item'::regclass ORDER BY 1" : "SELECT name FROM sys.indexes WHERE object_id = OBJECT_ID('app.item') ORDER BY 1")),
@@ -269,6 +270,8 @@ internal sealed class Admin
         switch ((string)q["op"]!)
         {
             case "reset": return Reset();
+            case "names": return new JsonArray([.. With(c => Db.Own(Db.Column(c, Db.Pg ? "SELECT rolname::text FROM pg_roles" : "SELECT name FROM sys.server_principals WHERE type = 'S'")), System0).Order().Select(n => (JsonNode)n)]);
+            case "remove": Reset(); return With(c => { Drop(c, Db.Name); if (Db.Pg) { Db.Run(c, $"DROP ROLE {Db.Q($"backup_{Db.Name}")}"); } Db.Run(c, $"DROP {(Db.Pg ? "ROLE" : "LOGIN")} {Db.Q(Db.Owner)}"); return "gone"; }, System0);
             case "logins": return Logins(q);
             case "mark": return With(c => Db.Run(c, $"UPDATE release.state SET owner_mark = {(Db.Pg ? "true" : "1")}"));
             case "facts": return View();

@@ -6,7 +6,7 @@ RUN pip install --quiet --no-cache-dir --root-user-action=ignore "alembic==1.20.
 WORKDIR /app
 COPY builds.json migrations.json ./
 COPY contract/postgres.sql contract/
-COPY python/dbrel.py python/env.py python/tls.py python/
+COPY python/dbrel.py python/env.py python/tls.py python/names.py python/
 COPY python/versions python/versions
 ENV DR_ROOT=/app PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 ENTRYPOINT ["python", "/app/python/dbrel.py"]

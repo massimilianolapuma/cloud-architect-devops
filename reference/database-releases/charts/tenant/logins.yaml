@@ -1,20 +1,27 @@
+{{/* The names of a release's login: tenant-<id>--r-1-6 and tenant_<id>__r_1_6. An id may end in digits but has no
+     two hyphens in a row, so no other tenant has these names; tenant-<id>-1-6 would be those of the tenant <id>-1-6. */}}
+{{- define "t.loginName" -}}{{ include "t.ns" .root }}--r-{{ .release | replace "." "-" }}{{- end -}}
+{{- define "t.loginRole" -}}{{ include "t.role" .root }}__r_{{ .release | replace "." "_" }}{{- end -}}
 {{/* One login for each release that the release file names, four at most; without them this file renders nothing. */}}
 {{- define "t.logins" -}}
 {{- $l := dig "logins" list (.Values.release | default dict) -}}
+{{- if contains "--" .Values.id }}{{ fail "tenant: two hyphens in a row in the id" }}{{ end -}}
+{{- if gt (len .Values.id) 30 }}{{ fail "tenant: the id is longer than 30 characters" }}{{ end -}}
+{{- range $l }}{{ if not (regexMatch "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$" (toString .)) }}{{ fail (printf "tenant: %q in the release file is not a release number" (toString .)) }}{{ end }}{{ end -}}
 {{- if gt (len $l) 4 }}{{ fail "tenant: more than four logins in the release file" }}{{ end -}}
 {{- toJson $l -}}
 {{- end -}}
 {{- define "t.inRoles" -}}
 {{- with include "t.logins" . | fromJsonArray }}
   # The owner ends the sessions of these logins: it needs their membership, and no right on the server.
-  inRoles: [{{ range $i, $r := . }}{{ if $i }}, {{ end }}{{ include "t.role" $ }}_{{ $r | replace "." "_" }}{{ end }}]
+  inRoles: [{{ range $i, $r := . }}{{ if $i }}, {{ end }}{{ include "t.loginRole" (dict "root" $ "release" $r) }}{{ end }}]
 {{- end }}
 {{- end -}}
 {{- $db := .Values.platform.database -}}
 {{- $ns := include "t.ns" . -}}
 {{- range $r := include "t.logins" . | fromJsonArray }}
 {{- $slug := $r | replace "." "-" }}
-{{- $name := printf "%s-%s" $ns $slug }}
+{{- $name := include "t.loginName" (dict "root" $ "release" $r) }}
 ---
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: Password
@@ -47,7 +54,7 @@ spec:
       metadata:
         labels: {cnpg.io/reload: "true"}
       data:
-        username: {{ include "t.role" $ }}_{{ $r | replace "." "_" }}
+        username: {{ include "t.loginRole" (dict "root" $ "release" $r) }}
         password: "{{ `{{ .password }}` }}"
   dataFrom:
     - sourceRef:
@@ -66,7 +73,7 @@ metadata:
     {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
 spec:
   cluster: {name: {{ $db.cluster }}}
-  name: {{ include "t.role" $ }}_{{ $r | replace "." "_" }}
+  name: {{ include "t.loginRole" (dict "root" $ "release" $r) }}
   login: {{ ne $.Values.lifecycle "suspended" }}
   superuser: false
   createdb: false

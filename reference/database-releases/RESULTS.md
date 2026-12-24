@@ -14,9 +14,9 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 
 | Command | Result |
 |---|---|
-| `task db-releases:check` | 2026-12-24, exit 0 in 9.2 s: 78 tests, 31 of them of the model and 4 of the rule of the connection (L6); its quick mode finds nothing in 8 scenarios and finds the 15 seeded faults |
-| `task ref:database-releases` | 2026-12-24, exit 0 in 13 min 40 s, builds included: 25 checks of the drivers' TLS and 130 cases, on PostgreSQL 60 (30 for each stack), SQL Server 35, MongoDB 35. The client container on Linux got a name afterwards; `-- sqlserver` ran again, exit 0 in 237 s, 35 cases |
-| `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 23 min 45 s, 10 PASS (K1 to K3). A first run stopped at the new check of the connection: the check made its Pod in the wrong namespace |
+| `task db-releases:check` | 2026-12-24, exit 0 in 7.3 s: 85 tests, 31 of them of the model, 4 of the rule of the connection (L6) and 7 of the names (L7); its quick mode finds nothing in 8 scenarios and finds the 15 seeded faults |
+| `task ref:database-releases` | 2026-12-24, exit 0 in 16 min 31 s, builds included: 25 checks of the drivers' TLS and 134 cases, on PostgreSQL 62 (31 for each stack), SQL Server 36, MongoDB 36 |
+| `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 20 min 18 s, 12 PASS (K1 to K3), on a profile made new |
 | `task ref:database-releases-cluster-failures` | **Not run as a task.** Its one measure was taken by hand, see K2 |
 | `task db-releases:model` | exit 0 in 313.7 s on 2026-12-24: 11 scenarios, each 'complete, nothing found' (5,549 to 6,302,385 states). With one rule off at a time, four show no violation: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone` |
 
@@ -30,6 +30,12 @@ The engines keep their data in memory, one engine at a time. The programs are pr
 - *The drivers against a small server of the proof.* The password was given on loopback, and to the right CA. It was not given to an unknown CA, another CA, a certificate for another name, or a server without TLS under a name that is not loopback. The same checks on the code before this rule: 16 of 26 failed, most of them because the client went on to log in (two of the checks have changed since).
 - *The engines, with a certificate of a throwaway CA.* PostgreSQL (psycopg, Npgsql) and MongoDB: the right CA is accepted, another CA is refused; so is the same server as `localhost.` without a CA file. SQL Server: the same, but SqlClient takes no CA file, so the client with the CA ran on Linux (`dotnet/runtime:11.0`) with `SSL_CERT_FILE`; there a name that is not in the certificate was refused too.
 - A refused certificate exits as a failed connection: 12, and 1 with SQL Server. On the cluster a Job would try again.
+
+**E0 and L7, tenants whose names begin alike.** The login of a release is `tenant_<id>__r_1_6`, and `tenant-<id>--r-1-6` in Kubernetes; it was `tenant_<id>_1_6`, which is also the owner of the tenant `<id>-1-6`.
+
+- *Rendered charts, offline.* Eight tenants, among them `acme`, `acme-1-6`, `acme-1-7`, `acme-corp`, `acme-db-ca`: no object, role of the server or Secret opened by a Role is shared. With the old names 16 were: for `acme-1-6` and for `acme-1-7`, the Secret with the password, its generator, the ExternalSecret, the role in the server, its `DatabaseRole`, the Role, its binding and the right to read the Secret. With the longest id and release number every name fits in 63 characters.
+- *The engines, on every stack.* `tenant_acme` moved two releases, shut one out and was made again; `tenant_acme_corp` and `tenant_acme_1_6` kept rights and data, and an open session of each went on writing. The owner of `tenant_acme_1_6` is refused at the door of `tenant_acme`'s database.
+- *The same with the old names put back on purpose.* On SQL Server the owner of `tenant_acme_1_6` got into the database of `tenant_acme` and its migration tool ran there with exit 0. On PostgreSQL it got in and was stopped only at a table. MongoDB keeps the users of each database apart, so there the names did not meet; that run ended earlier, at a fault of the client that it uncovered and that is repaired.
 
 **E1, the barrier of a shared server** (the owner has no right on the server).
 
@@ -49,14 +55,15 @@ While the barrier waits, SQL Server also blocks whoever reads the pair.
 - *E4.* Every value was read by both neighbours over the four releases, with a way back, a deletion and a new status in between. The three broken variants fail as expected.
 - *E5.* Killed, resumed, met by a return to R0, with a frozen R0, with an inexact value, restored to its middle: no value missed. A backfill that only fills gaps leaves the older value.
 - *E6.* No removal without a compared copy of the same run; a copy that lacks a value is not recorded; a deleted copy is noticed; the values were read back from the copy after the removal.
-- *E7.* Killed after the rights, while it waited for a lock, and in a first run: the second run completed. On PostgreSQL the killed index build left an **invalid index**, which the second run replaced. A second migrator exits 12. With a limit of 1 s and two tries the migrator gave up after 3.4 to 4.3 s (MongoDB, with 5 s: 11.2 s), and the release before kept working. Alone, going back: EF Core and migrate-mongo do nothing, Alembic ends with an error.
+- *E7.* Killed after the rights, while it waited for a lock, and in a first run: the second run completed. On PostgreSQL the killed index build left an **invalid index**, which the second run replaced. A second migrator exits 12. With a limit of 1 s and two tries the migrator gave up after 3.5 to 3.7 s (MongoDB, with 5 s: 11.2 s), and the release before kept working. Alone, going back: EF Core and migrate-mongo do nothing, Alembic ends with an error.
 
 **K1 to K3**, PostgreSQL through Argo CD, times from the commit to a healthy tenant.
 
 - *The connection.* The Jobs and the application verify the server's certificate with the CA of CloudNativePG, which the charts deliver; the application's session was encrypted. The same Pod with the CA of the cluster's other PostgreSQL server was refused ("certificate verify failed"), and so was the right CA with the server's address instead of its name ("does not match host name").
-- *K1.* Forward to 1.7: 44 s; one release back: 55 s; forward again: 70 s (one run; 44 to 70 s in the runs of the day). An open session of 1.5 was ended ("terminating connection due to administrator command"). Taken out of the file, the login of 1.5 left the server with no new run of the migrator.
-- *K2.* Exit 11 at once and in one Pod; the running Pod stayed, and came back on its build after a restart. **The returned file is not applied while the sync of the refused build is being tried again**: that sync keeps the refused build's chart and reads the newest files, which name another chart, so all ten retries fail, with `retry.refresh: true`. Left alone, the Job of the returned file appeared about 16 minutes after the commit (one observation, by hand). With that sync ended by hand it took 55 s. The next release was then accepted without a new start.
-- *K3.* A suspension during a backfill was applied after 119 s (91 s in an earlier run of the day); the backfill stayed open, went on after the resume and completed. After the purge the four roles stayed until the tenant's file was removed; 31 s later no role, database or Secret was left.
+- *Two tenants side by side*, `gp-dr` and `gp-dr-1-5`. Each has its own roles and rights, and the Kubernetes API lets each read its own Secrets and none of the other's. After every move and the purge of the first, the second had the same Pod, password, roles and rights.
+- *K1.* Forward to 1.7: 44 s; one release back: 50 s; forward again: 47 s (one run; 44 to 70 s in the runs of the day). An open session of 1.5 was ended ("terminating connection due to administrator command"). Taken out of the file, the login of 1.5 left the server with no new run of the migrator.
+- *K2.* Exit 11 at once and in one Pod; the running Pod stayed, and came back on its build after a restart. **The returned file is not applied while the sync of the refused build is being tried again**: that sync keeps the refused build's chart and reads the newest files, which name another chart, so all ten retries fail, with `retry.refresh: true`. Left alone, the Job of the returned file appeared about 16 minutes after the commit (one observation, by hand). With that sync ended by hand it took 71 s (54 to 71 s in the runs of the day). The next release was then accepted without a new start.
+- *K3.* A suspension during a backfill was applied after 88 s (88 to 119 s in the runs of the day); the backfill stayed open, went on after the resume and completed. After the purge the four roles stayed until the tenant's file was removed; 32 s later no role, database or Secret was left.
 
 ## What this asks of the design
 

@@ -70,3 +70,9 @@ test('L5 the file: previous and logins are written and read back; both may be mi
   assert.equal(parseFile(path, renderFile(base)).release.logins, undefined);
   assert.throws(() => parseFile(path, renderFile({ ...base, release: { ...base.release, previous: '1.6', logins: ['1', '2', '3', '4', '5'] } })), /logins/);
 });
+test('L7 the file: an id with two hyphens in a row or over 30 characters, and a login that is not a release number, are refused', () => {
+  const file = (id, more = {}) => ({ env: 'prod', id, generation: 1, release: { number: '1.7', build: '1.7.0', commit: 'c'.repeat(40), chart: `sha256:${'a'.repeat(64)}`, attempt: 1, config: { commit: 'c'.repeat(40), values: {} }, previous: '1.6', logins: ['1.7', '1.6'], ...more } });
+  const good = renderFile(file('acme-1-6')); assert.ok(parseFile('prod/releases/local/acme-1-6.yaml', good));
+  for (const id of ['acme--r-1-6', 'a'.repeat(31)]) { assert.throws(() => renderFile(file(id)), /id/); assert.throws(() => parseFile(`prod/releases/local/${id}.yaml`, good.replaceAll('acme-1-6', id)), /id/); }
+  for (const bad of ['1.6\n', '01.6', '1.6-db', '12345.1', '1.6.1']) { assert.throws(() => renderFile(file('acme', { logins: ['1.7', bad] })), /logins/, bad); assert.throws(() => renderFile(file('acme', { previous: bad })), /previous/, bad); }
+});

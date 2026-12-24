@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Lines, sleep } from './harness.mjs';
+import { Lines, Stack, sleep } from './harness.mjs';
 
 const eq = assert.deepEqual;
 const error = (a, why = /./) => { assert.ok('error' in a, `expected an error, got ${JSON.stringify(a)}`); assert.match(a.error, why); };
@@ -58,6 +58,20 @@ export const cases = {
     eq(Object.keys(await reset(w, {}, linux('ca.crt'))), ['ok']);
     await refused('on Linux, another CA', {}, linux('other.crt'));
     await refused('on Linux, the right CA and a name that is not in the certificate', {}, linux('ca.crt', '127.0.0.2'));
+  },
+  'E0 tenants whose names begin alike: tenant_acme moves, shuts out and is made again; tenant_acme_corp and tenant_acme_1_6 notice nothing': async (w) => {
+    const of = (db) => { const env = { ...w.s.env, DR_DB: db }; const v = new World(new Stack(w.s.name, w.s.argv, env, { ...w.s, env }), () => {}); return v; };
+    const acme = of('tenant_acme'); const others = [of('tenant_acme_corp'), of('tenant_acme_1_6')]; const all = [acme, ...others];
+    try {
+      for (const v of all) { await v.do('reset'); await v.logins('1.5'); await v.go('1.5.1'); await v.apps[0].ok({ op: 'put', id: 1, label: v.s.owner(), code: '0001' }); }
+      const before = await Promise.all(others.map((v) => v.facts()));
+      const same = async (when) => { for (const [i, v] of others.entries()) { eq(await v.facts(), before[i], `${v.s.owner()} ${when}`); await v.apps[0].ok({ op: 'put', id: 2, label: when, code: '0002' }); } }; // on the session of the beginning
+      await acme.upTo('1.6.1', '1.7.1'); eq((await acme.facts()).rights, ['1.6', '1.7']); await same('after the moves');
+      const names = await acme.do('names'); eq(names, ['tenant_acme__r_1_5', 'tenant_acme__r_1_6', 'tenant_acme__r_1_7']); eq(await others[1].do('names'), ['tenant_acme_1_6__r_1_5']);
+      // The owner of tenant_acme_1_6 has the name that the login of 1.6 of tenant_acme once had.
+      const r = await w.s.run('tool-alone', { DR_BUILD: '1.7.1', DR_DB: 'tenant_acme', DR_USER: 'tenant_acme_1_6' }); assert.notEqual(r.code, 0); assert.match(r.out, /permission denied for database|4060|Authentication failed/, 'refused at the door, not later'); w.note(`tenant_acme_1_6 in the database of tenant_acme: ${r.out.split('\n')[0].slice(0, 140)}`);
+      await acme.stopApps(); await acme.do('reset'); await same('after a new start of tenant_acme'); eq(await acme.do('names'), []);
+    } finally { for (const v of all) { await v.stopApps(); await v.do('remove').catch(() => {}); await v.close(); } }
   },
   'E2 an old release is out in every state of its connection: idle, frozen, in a statement, in a transaction, reconnecting': async (w) => {
     await w.fresh(); const { '1.6.1': r1 } = await w.upTo('1.6.1', '1.7.1');

@@ -26,8 +26,9 @@ export function composeProduct(out, { version, commit, imageDigest, localImage =
   change(join(out, 'templates/build.yaml'), 'sync-wave: "10"', 'sync-wave: "11"');
   const values = join(out, 'values.yaml');
   change(values, 'migrationDeadlineSeconds: 900', `migrationDeadlineSeconds: ${b.removes ? 1800 : 600}\n  removes: ${Boolean(b.removes)}\n  backfill: ${Boolean(b.backfill)}\n  backfillSchedule: ${JSON.stringify(schedule ?? '*/5 * * * *')}\n  backfillBatchPause: ${batchPause}\n  localImage: ${JSON.stringify(localImage)}`);
-  const path = join(out, 'values.schema.json'); const s = JSON.parse(readFileSync(path, 'utf8')); const login = { type: 'string', pattern: '^\\d+\\.\\d+$' };
-  Object.assign(s.properties.release.properties, { previous: { anyOf: [login, { type: 'null' }] }, logins: { type: 'array', minItems: 1, maxItems: 4, uniqueItems: true, items: login } });
+  const path = join(out, 'values.schema.json'); const s = JSON.parse(readFileSync(path, 'utf8')); const login = { type: 'string', pattern: '^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$' };
+  Object.assign(s.properties.id, { maxLength: 30, not: { pattern: '--' } }); // as reference/charts/tenant has it
+  Object.assign(s.properties.release.properties, { number: login, previous: { anyOf: [login, { type: 'null' }] }, logins: { type: 'array', minItems: 1, maxItems: 4, uniqueItems: true, items: login } });
   Object.assign(s.properties.product.properties, { removes: { type: 'boolean' }, backfill: { type: 'boolean' }, backfillSchedule: { type: 'string' }, backfillBatchPause: { type: 'number' }, localImage: { type: 'string' } });
   writeFileSync(path, `${JSON.stringify(s, null, 2)}\n`); return out;
 }

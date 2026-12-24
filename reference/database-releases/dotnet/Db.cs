@@ -24,8 +24,9 @@ public static class Db
     public static readonly bool Pg = Env.Get("DR_ENGINE", "postgres") == "postgres";
     public static readonly string Name = Env.Get("DR_DB");
     public static string Owner => Name; // the owner of a tenant's database has the database's name
-    public static string Login(string release) => $"{Owner}_{release.Replace('.', '_')}";
-    public static string Release(string login) => login[(Owner.Length + 1)..].Replace('_', '.');
+    public static string Login(string release) => Names.Login(Owner, release);
+    /// <summary>Of these roles or users, the logins of this tenant's releases.</summary>
+    public static List<string> Own(IEnumerable<string> names) => [.. names.Where(n => Names.Release(Owner, n) is not null)];
     /// <summary>A server that several tenants share: the migrator may not end sessions there and raises a barrier.</summary>
     public static readonly bool Shared = Env.Get("DR_SHARED") == "1";
 
@@ -111,9 +112,9 @@ public static class Db
 
     public static string Q(string name) => Pg ? $"\"{name}\"" : $"[{name}]";
 
-    public static List<string> Logins(DbConnection c) => Pg
-        ? Column(c, "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname, @p0 || '_') AND pg_has_role(@p0, oid, 'USAGE')", Owner)
-        : Column(c, "SELECT name FROM sys.database_principals WHERE type = 'S' AND LEFT(name, LEN(@p0) + 1) = @p0 + '_'", Owner);
+    public static List<string> Logins(DbConnection c) => Own(Pg
+        ? Column(c, "SELECT rolname::text FROM pg_roles WHERE pg_has_role(@p0, oid, 'USAGE')", Owner)
+        : Column(c, "SELECT name FROM sys.database_principals WHERE type = 'S'"));
 
     private static List<string> Tables(DbConnection c, DbTransaction? t, string schema) =>
         [.. RowsIn(c, t, Pg ? "SELECT tablename::text FROM pg_tables WHERE schemaname = @p0" : "SELECT t.name FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = @p0", schema).Select(r => (string)r[0]!)];

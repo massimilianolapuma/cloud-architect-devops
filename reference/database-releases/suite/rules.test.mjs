@@ -1,5 +1,6 @@
-// L6 of `task db-releases:check`: when a client may skip the check of the server's certificate. The rule
-// alone, in the three languages, with no driver: what the drivers do with it is in tls-wire.mjs.
+// L6 and L7 of `task db-releases:check`, two rules that the three languages share, alone and with no driver.
+// L6: when a client may skip the check of the server's certificate; what the drivers do with it is in tls-wire.mjs.
+// L7: the name of a release's login, which no other tenant can have.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -17,10 +18,15 @@ const OTHERS = ['db.example.com', 'shared-rw.data.svc.cluster.local', '10.0.0.7'
   '127.0.0.1,db.example.com', 'db.example.com,127.0.0.1', '127.0.0.1@db.example.com', '127.0.0.1:5432', '::1.example.com', '[::1]', '::11', '::ffff:127.0.0.1', '', '\n127.0.0.1', '127.0.0.1\n'];
 const CA = '/ca/ca.crt';
 
-const PY = 'import json, sys; sys.path.insert(0, sys.argv[1]); import tls; print(json.dumps([tls.options(h, ca) for h, ca in json.load(sys.stdin)]))';
+const python = (code, q) => JSON.parse(execFileSync('python3', ['-B', '-c', `import json, sys; sys.path.insert(0, sys.argv[1])\n${code}`, at('../python')], { input: JSON.stringify(q), encoding: 'utf8' }));
+let built; // the .NET program, once for all the tests
+const dotnet = (rule, q) => {
+  built ??= execFileSync('dotnet', ['build', at('rules-dotnet/Rule.csproj'), '-v', 'quiet', '--nologo', '--artifacts-path', join(dir, 'build'), '-o', join(dir, 'out')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return JSON.parse(execFileSync('dotnet', [join(dir, 'out/Rule.dll'), rule], { input: JSON.stringify(q), encoding: 'utf8' }));
+};
 const languages = {
   python: {
-    ask: (q) => JSON.parse(execFileSync('python3', ['-B', '-c', PY, at('../python')], { input: JSON.stringify(q), encoding: 'utf8' })),
+    ask: (q) => python('import tls; print(json.dumps([tls.options(h, ca) for h, ca in json.load(sys.stdin)]))', q),
     system: { sslmode: 'verify-full', sslrootcert: 'system' }, own: { sslmode: 'verify-full', sslrootcert: CA }, open: { sslmode: 'prefer' },
   },
   typescript: {
@@ -28,10 +34,7 @@ const languages = {
     system: { tls: true, tlsAllowInvalidCertificates: false, tlsAllowInvalidHostnames: false }, own: { tls: true, tlsAllowInvalidCertificates: false, tlsAllowInvalidHostnames: false, tlsCAFile: CA }, open: { tls: false },
   },
   dotnet: {
-    ask: (q) => {
-      execFileSync('dotnet', ['build', at('tls-dotnet/Rule.csproj'), '-v', 'quiet', '--nologo', '--artifacts-path', join(dir, 'build'), '-o', join(dir, 'out')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      return JSON.parse(execFileSync('dotnet', [join(dir, 'out/Rule.dll')], { input: JSON.stringify(q), encoding: 'utf8' }));
-    },
+    ask: (q) => dotnet('tls', q),
     system: { verify: true, ca: null }, own: { verify: true, ca: CA }, open: { verify: false, ca: null },
   },
 };
@@ -55,3 +58,24 @@ test('L6 the copy on PostgreSQL gives the same rule to psql and to pg_dump', () 
     for (const l of asked(host, ca)) assert.ok(l.includes(` ${want}`), `${host}, CA file "${ca}": ${l}`);
   }
 });
+
+// The owners of tenants whose names begin alike. An id has no two hyphens in a row, so an owner has no "__".
+const OWNERS = ['tenant_acme', 'tenant_acme_corp', 'tenant_acme_1_6', 'tenant_acme_r_1_6', `tenant_${'a'.repeat(30)}`];
+const RELEASES = ['1.6', '0.1', '10.0', '9999.9999']; const NOT_RELEASES = ['', '1', '1.6.1', '1.6\n', ' 1.6', '01.6', '1.06', '1_6', '1.6-db', '12345.1', 'a.b', '\u0661.\u0666', '1.6__r_1.7', '-1.6'];
+const naming = {
+  python: { login: (q) => python('import names\ndef f(o, r):\n    try: return names.login(o, r)\n    except ValueError: return None\nprint(json.dumps([f(o, r) for o, r in json.load(sys.stdin)]))', q), release: (q) => python('import names; print(json.dumps([names.release_of(o, n) for o, n in json.load(sys.stdin)]))', q) },
+  typescript: { login: async (q) => { const n = await import('../typescript/names.ts'); return q.map(([o, r]) => { try { return n.login(o, r); } catch { return null; } }); }, release: async (q) => { const n = await import('../typescript/names.ts'); return q.map(([o, l]) => n.releaseOf(o, l)); } },
+  dotnet: { login: (q) => dotnet('login', q), release: (q) => dotnet('release', q) },
+};
+for (const [language, { login, release }] of Object.entries(naming)) {
+  test(`L7 ${language}: the login of a release is read back by its own tenant and by no other, and only a release number makes a name`, async () => {
+    const pairs = OWNERS.flatMap((o) => RELEASES.map((r) => [o, r])); const names = await login(pairs);
+    assert.deepEqual(names, pairs.map(([o, r]) => `${o}__r_${r.replace('.', '_')}`)); assert.ok(names.every((n) => n.length <= 63), 'the limit of PostgreSQL');
+    assert.equal(new Set([...names, ...OWNERS]).size, names.length + OWNERS.length);
+    assert.deepEqual(await login(NOT_RELEASES.map((r) => ['tenant_acme', r])), NOT_RELEASES.map(() => null));
+    assert.deepEqual(await login([['tenant_acme__r_1_6', '1.7'], ['tenant_', '1.6'], ['', '1.6'], ['tenant_acme\n', '1.6']]), [null, null, null, null], 'an owner that no tenant has');
+    const seen = OWNERS.flatMap((o) => [...names, ...OWNERS].map((n) => [o, n])); const own = new Map(names.map((n, i) => [n, pairs[i]]));
+    assert.deepEqual(await release(seen), seen.map(([o, n]) => (own.get(n)?.[0] === o ? own.get(n)[1] : null)));
+    const odd = ['tenant_acme_1_6', 'tenant_acme__r_1_6\n', 'tenant_acme__r_1_6_7', 'tenant_acme__r_1', 'tenant_acme__r_01_6', 'xtenant_acme__r_1_6', 'tenant_acme__r_1_6__r_1_7', 'TENANT_ACME__R_1_6']; assert.deepEqual(await release(odd.map((n) => ['tenant_acme', n])), odd.map(() => null));
+  });
+}

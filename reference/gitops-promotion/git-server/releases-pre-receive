@@ -9,7 +9,8 @@
 set -eu
 tab="$(printf '\t')"
 envs="$(git config cad.environments | tr ' ' '|')"
-id='[a-z][a-z0-9-]*[a-z0-9]'
+# Never two hyphens in a row: they begin what the platform adds to an id. The writer also checks the length.
+id='[a-z][a-z0-9]*(-[a-z0-9]+)*'
 while read -r _ new ref; do
   [ "$ref" = refs/heads/main ] || { echo "refused: branch main only, not: ${ref}" >&2; exit 1; }
   case "$new" in *[!0]*) ;; *) echo "refused: main is not deleted" >&2; exit 1 ;; esac
