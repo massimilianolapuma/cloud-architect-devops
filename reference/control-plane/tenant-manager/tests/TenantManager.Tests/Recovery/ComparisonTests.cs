@@ -381,15 +381,18 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     {
         _s.Tenant("acme", "ready/1", cluster: "active/1");
         _s.Push("acme", RecoveryScenario.File("acme", "active", 1, "premium", "standard-to-premium"));
+        _s.Tenant("globex", "ready/1", "active/1", cluster: "suspended/1"); // its change is clear, and waits with the list
         var (undecided, list, signatures) = await _s.CompareAndSign();
         Assert.NotNull(Of(undecided).Undecided);
         Assert.Null(Of(undecided).Row);
         Assert.Null(Of(undecided).File);
         Assert.Contains("acme", (await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Apply(list, signatures))).Message);
         Assert.Equal("ready/1 | active/1", _s.Now("acme"));
+        Assert.Equal("ready/1 | active/1", _s.Now("globex"));
 
         _s.Order("acme", 1, "settings", "file");
         await Recover();
+        Assert.Equal("suspended/1 | suspended/1", _s.Now("globex"));
 
         var row = _s.RowOf("acme")!;
         Assert.Equal((TenantStates.Migrating, "premium", "copy"), (row.State, row.Tier, row.MovePhase));
