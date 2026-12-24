@@ -1,4 +1,4 @@
-# The tenant's own fields (id, env, generation, tier, class, cluster, ring, lifecycle, move) come
+# The tenant's own fields (id, env, generation, tier, class, cluster, ring, lifecycle, move, databaseServer) come
 # only from its file tenants/<id>.yaml in the tenants repository, read by Argo CD as a
 # values file at the revision it verified (design D5). They have no defaults here: a
 # render without the tenant file fails on values.schema.json. `expectedId` and
@@ -47,6 +47,12 @@ platform:
     parameters:
       shared_buffers: 32MB
       max_connections: "30"
+  # Archive and backups of the premium tenant's server, off while `objectStore` is empty. The ObjectStore of
+  # the Barman Cloud plugin and its Secrets have to be in the tenant's namespace: no chart makes them yet.
+  backup:
+    objectStore: ""
+    storeNamespace: ""
+    storePort: 9000
   # API server endpoint of this cluster, for the egress of CloudNativePG instances
   # (Calico applies policy after the Service address is translated). Set per cluster.
   apiServer:

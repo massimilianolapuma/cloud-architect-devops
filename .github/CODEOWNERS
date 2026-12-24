@@ -115,3 +115,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/service-contracts-and-events.mdx @massilp
 /website/docs/exceptions/03-database-releases/service-contracts-and-events/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/service-contracts-and-events/ @massilp
+
+# Chapter 04-business-continuity/tenant-recovery: the chapter and its folder of exception records.
+/website/docs/04-business-continuity/tenant-recovery.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/tenant-recovery.mdx @massilp
+/website/docs/exceptions/04-business-continuity/tenant-recovery/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/tenant-recovery/ @massilp

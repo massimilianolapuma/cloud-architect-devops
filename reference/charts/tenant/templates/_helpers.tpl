@@ -12,12 +12,31 @@
 {{- if and (eq .Values.tier "premium") (not .Values.platform.apiServer.cidr) -}}
 {{- fail "platform.apiServer.cidr is required for a premium tenant" -}}
 {{- end -}}
+{{- with .Values.databaseServer -}}
+{{- $own := printf "tenant-%s" $.Values.id -}}
+{{- if not (or (eq . $own) (regexMatch (printf "^%s--[a-z0-9]{1,11}$" $own) .)) -}}
+{{- fail (printf "databaseServer %q is not a server of this tenant: %s, or %s--<up to 11 letters and digits>" . $own $own) -}}
+{{- end -}}
+{{- if or (ne $.Values.tier "premium") $.Values.move -}}
+{{- fail "databaseServer needs a premium tenant whose tier is not changing: a standard tenant is on the shared server" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.platform.backup.objectStore (not .Values.platform.backup.storeNamespace) -}}
+{{- fail "platform.backup.objectStore needs platform.backup.storeNamespace: the server could not reach its store" -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "tenant.ns" -}}tenant-{{ .Values.id }}{{- end -}}
 
 {{/* PostgreSQL database and role: tenant_<id>, hyphens to underscores (design D4). */}}
 {{- define "tenant.db" -}}tenant_{{ .Values.id | replace "-" "_" }}{{- end -}}
+
+{{/*
+The premium tenant's CloudNativePG cluster: tenant-<id>, or the one that a recovery made and the tenant
+file names in `databaseServer` (tenant-<id>--<incident>, reference/tenant-recovery).
+*/}}
+{{- define "tenant.server" -}}{{ .Values.databaseServer | default (printf "tenant-%s" .Values.id) }}{{- end -}}
+{{- define "tenant.recovered" -}}{{ if ne (include "tenant.server" .) (printf "tenant-%s" .Values.id) }}true{{ end }}{{- end -}}
 
 {{- define "tenant.purge" -}}{{ if eq .Values.lifecycle "purge" }}true{{ end }}{{- end -}}
 
@@ -54,7 +73,7 @@ argocd.argoproj.io/sync-options: Prune=false,Delete=false
 
 {{- define "tenant.dbHost" -}}
 {{- if eq .Values.tier "premium" -}}
-tenant-{{ .Values.id }}-rw.tenant-{{ .Values.id }}.svc.cluster.local.
+{{ include "tenant.server" . }}-rw.tenant-{{ .Values.id }}.svc.cluster.local.
 {{- else -}}
 {{ .Values.platform.sharedDatabase.host }}
 {{- end -}}
@@ -63,7 +82,7 @@ tenant-{{ .Values.id }}-rw.tenant-{{ .Values.id }}.svc.cluster.local.
 {{/* <namespace>/<name> of the Secret that holds the tenant role's credential. */}}
 {{- define "tenant.credentialSecret" -}}
 {{- if eq .Values.tier "premium" -}}
-tenant-{{ .Values.id }}/tenant-{{ .Values.id }}-app
+tenant-{{ .Values.id }}/{{ include "tenant.server" . }}-app
 {{- else -}}
 {{ .Values.platform.sharedDatabase.namespace }}/tenant-{{ .Values.id }}-db
 {{- end -}}
@@ -71,11 +90,13 @@ tenant-{{ .Values.id }}/tenant-{{ .Values.id }}-app
 
 
 {{/*
-Eight hex digits of the tenant file's state (generation, tier, lifecycle, move): the Jobs are
+Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, and the server when a
+recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 */}}
 {{- define "tenant.stateDigest" -}}
-{{- printf "%v/%s/%s/%s" .Values.generation .Values.tier .Values.lifecycle (.Values.move | default "none") | sha256sum | trunc 8 -}}
+{{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
+{{- printf "%v/%s/%s/%s%s" .Values.generation .Values.tier .Values.lifecycle (.Values.move | default "none") $server | sha256sum | trunc 8 -}}
 {{- end -}}
 
 {{/* What the provisioning Jobs were rendered from; tenant-manager compares them with the registry. */}}

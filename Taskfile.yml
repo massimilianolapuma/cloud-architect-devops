@@ -22,6 +22,7 @@ tasks:
       - task: pipelines:check
       - task: db-releases:check
       - task: service-contracts:check
+      - task: tenant-recovery:check
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -79,6 +80,11 @@ tasks:
     desc: Check the contract files of the sample offline (against the release before and the last six; envelope, names, rule of the connection; K1 to K3, K5, and K4 with oasdiff only when it is on the PATH); no network, no machine
     cmds:
       - node --test "reference/service-contracts/contracts/*.test.mjs" "reference/service-contracts/service/*.test.mjs"
+
+  tenant-recovery:check:
+    desc: Check the rules of a tenant's restore offline (the incident file, the moment, copy or switch, names, erasures; Node only); no network, no machine
+    cmds:
+      - node --test "reference/tenant-recovery/*.test.mjs"
 
   db-releases:model:
     desc: On request. Explore the rules of database releases in full mode (11 scenarios, every rule switched off in turn); 6 to 7 minutes
@@ -177,6 +183,7 @@ tasks:
       - task: ref:database-releases
       - task: ref:database-releases-cluster
       - task: ref:service-contracts
+      - task: ref:tenant-recovery
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -318,6 +325,24 @@ tasks:
     cmds:
       - task: machine:status
       - bash reference/service-contracts/check.sh {{.CLI_ARGS}}
+
+  ref:tenant-recovery:
+    desc: Prove the restore of one tenant on minikube cad, PostgreSQL only (locked backups, recovery beside, copy and switch, steps killed and taken over, an erased person stays erased; R1-R10); needs ref:gitops-bootstrap and 3 GB of free disk
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-recovery/down.sh
+      - bash reference/tenant-recovery/up.sh
+      - bash reference/tenant-recovery/check.sh
+      - bash reference/tenant-recovery/down.sh
+
+  ref:tenant-recovery-failures:
+    desc: On request, not in e2e. Prove on minikube cad a lost shared server rebuilt without its purged tenant, a second restore, a false backup and a clean bucket, an object that outlives its first copy (F1-F4)
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-recovery/down.sh
+      - bash reference/tenant-recovery/up.sh
+      - bash reference/tenant-recovery/failures.sh
+      - bash reference/tenant-recovery/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)

@@ -9,7 +9,7 @@
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: tenant-{{ .Values.id }}
+  name: {{ include "tenant.server" . }}
   namespace: {{ include "tenant.ns" . }}
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
@@ -24,6 +24,13 @@ spec:
   imageName: {{ $p.image }}
   enableSuperuserAccess: false
   bootstrap:
+    {{- if include "tenant.recovered" . }}
+    # This server exists already: a recovery made it, and Argo CD does not send the bootstrap of a live
+    # Cluster (ApplicationSet ignoreDifferences). If it does not exist, CloudNativePG refuses this one,
+    # because its source is not declared; an initdb would make an empty server under the tenant's name.
+    recovery:
+      source: only-a-recovery-makes-this-server
+    {{- else }}
     initdb:
       database: {{ $db }}
       owner: {{ $db }}
@@ -41,6 +48,7 @@ spec:
         source:
           externalCluster: source
       {{- end }}
+    {{- end }}
   {{- if $copy }}
   externalClusters:
     # The source, reached with the tenant's own credential as delivered to its namespace.
@@ -64,6 +72,14 @@ spec:
       {{- range $k, $v := $p.parameters }}
       {{ $k }}: {{ $v | quote }}
       {{- end }}
+  {{- if .Values.platform.backup.objectStore }}
+  plugins:
+    # The path in the store is the server's name, so a recovered server starts one of its own.
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ .Values.platform.backup.objectStore }}
+  {{- end }}
   inheritedMetadata:
     labels:
       {{- include "tenant.labels" . | nindent 6 }}

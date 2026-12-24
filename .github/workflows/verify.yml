@@ -112,6 +112,9 @@ jobs:
       - name: 'Gate: contracts and events (K1 to K3, K5)'
         run: task service-contracts:check
 
+      - name: 'Gate: rules of a tenant restore (Node only)'
+        run: task tenant-recovery:check
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

@@ -1,0 +1,73 @@
+# The tenants of the proof, with the platform's own tenant chart. The tenants repository has to be signed with
+# the piece's key, which stands for tenant-manager's.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: tenant-recovery, namespace: argocd, labels: {cad.piece: tenant-recovery}}
+spec:
+  sourceRepos:
+    - http://git.rec-platform.svc.cluster.local.:8080/git/platform.git
+    - http://git.rec-platform.svc.cluster.local.:8080/git/tenants.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "tenant-rec-*"}
+    - {server: https://kubernetes.default.svc, namespace: rec-data}
+    - {server: https://kubernetes.default.svc, namespace: provisioning}
+  clusterResourceWhitelist: [{group: "", kind: Namespace}]
+  namespaceResourceWhitelist:
+    - {group: "", kind: ResourceQuota}
+    - {group: "", kind: LimitRange}
+    - {group: "", kind: ServiceAccount}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: rbac.authorization.k8s.io, kind: Role}
+    - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+    - {group: external-secrets.io, kind: ExternalSecret}
+    - {group: external-secrets.io, kind: SecretStore}
+    - {group: generators.external-secrets.io, kind: Password}
+    - {group: postgresql.cnpg.io, kind: Cluster}
+    - {group: postgresql.cnpg.io, kind: Database}
+    - {group: postgresql.cnpg.io, kind: DatabaseRole}
+    - {group: batch, kind: Job}
+  sourceIntegrity:
+    git:
+      policies:
+        - repos: [{url: "http://git.rec-platform.svc.cluster.local.:8080/git/tenants.git"}]
+          gpg: {mode: strict, keys: [__KEY_ID__]}
+---
+# reference/gitops/applicationset.yaml without the product: the same chart, order of values, comparison and retry.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata: {name: rec-tenants, namespace: argocd, labels: {cad.piece: tenant-recovery}}
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: http://git.rec-platform.svc.cluster.local.:8080/git/tenants.git
+        revision: main
+        requeueAfterSeconds: 20
+        files: [{path: "tenants/*.yaml"}]
+  template:
+    metadata:
+      name: 'tenant-{{ .id }}'
+      labels: {tenant.cad/id: '{{ .id }}', cad.piece: tenant-recovery}
+      finalizers: [resources-finalizer.argocd.argoproj.io]
+    spec:
+      project: tenant-recovery
+      sources:
+        - repoURL: http://git.rec-platform.svc.cluster.local.:8080/git/platform.git
+          targetRevision: main
+          path: charts/tenant
+          helm:
+            releaseName: tenant
+            valueFiles: ['$tenants/tenants/{{ .id }}.yaml', values.yaml, values-cluster.yaml]
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedCluster, value: '{{ .cluster }}', forceString: true}
+        # The path makes Argo CD verify the revision; the pattern matches no file.
+        - {repoURL: "http://git.rec-platform.svc.cluster.local.:8080/git/tenants.git", targetRevision: main, ref: tenants, path: ., directory: {include: verify-only.none}}
+      destination: {name: '{{ .cluster }}', namespace: 'tenant-{{ .id }}'}
+      ignoreDifferences:
+        - {group: postgresql.cnpg.io, kind: Cluster, jsonPointers: [/spec/bootstrap, /spec/externalClusters]}
+      syncPolicy:
+        syncOptions: [RespectIgnoreDifferences=true]
+        automated: {prune: true, selfHeal: true}
+        retry: {limit: 10, refresh: true, backoff: {duration: 10s, factor: 2, maxDuration: 2m}}
