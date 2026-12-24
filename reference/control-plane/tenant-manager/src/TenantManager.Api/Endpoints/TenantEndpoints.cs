@@ -26,6 +26,9 @@ public sealed record PutRingRequest(string? Ring);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HeldPurgeRequest(int? Generation);
 
+/// <summary>Body of the confirmation of a head: the full SHA of the commit that the person looked at.</summary>
+public sealed record HeadConfirmationRequest(string? Head);
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RestoredTenant(string? Id, int? Generation);
 
@@ -107,6 +110,28 @@ public static partial class TenantEndpoints
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no reconciliation round yet"))
             .RequireAuthorization(AuthSetup.Read);
 
+        // The service writes only on a head that its registry recorded. Any other one, two people look at and name:
+        // a wrong answer lets an older registry write over every closing since its backup.
+        app.MapPost("/repository-head/confirmation", async (HeadConfirmationRequest body, HttpContext http, IServiceProvider services, CancellationToken ct) =>
+        {
+            if (services.GetService<IRepositoryHeads>() is not { } heads)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no tenants repository is configured");
+            }
+            var head = await services.GetRequiredService<ITenantRepository>().ReadHeadAsync(ct);
+            if (body.Head is null || body.Head != head.Sha || !head.SignedByService)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                    detail: $"the head is {head.Sha ?? "none"}, {(head.SignedByService ? "signed" : "not signed")} by the service key: name that one, in full, after looking at it, and only if it is signed");
+            }
+            if (await heads.WhyNotAsync(head.Sha, ct) is null)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "this head is recorded already: there is nothing to confirm");
+            }
+            var confirmed = await heads.ConfirmAsync(body.Head, AuditOf(http), ct);
+            return Results.Accepted(value: new { head = body.Head, confirmed, waitsFor = confirmed ? null : "another offboarder, who names the same head" });
+        }).RequireAuthorization(AuthSetup.Offboard);
+
         // What the last known list of the platform's archive is made of, every hour, by a Job outside the
         // platform (platform recovery): every tenant, the deleted ones too, and whether a purge of it waits.
         // It carries the hour of now, so it is made only from a registry that is known to be of now: from a
@@ -114,9 +139,7 @@ public static partial class TenantEndpoints
         var recovering = RecoveryOptions.From(app.ServiceProvider.GetRequiredService<IConfiguration>()).Enabled;
         app.MapGet("/known-list", async (IServiceProvider services, [FromServices] IRecoveryStore store, TimeProvider clock, CancellationToken ct) =>
         {
-            var timeline = services.GetService<RepositoryTimeline>(); // null where no tenants repository is configured
-            var why = recovering ? "the platform is being recovered: this registry may be older than the last list"
-                : timeline?.WhyNot;
+            var why = recovering ? "the platform is being recovered: this registry may be older than the last list" : await UnrecordedAsync(services, ct);
             return why is null
                 ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow()))
                 : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No list is made", detail: $"{why}. Keep the list that you have");
@@ -225,6 +248,23 @@ public static partial class TenantEndpoints
                 ? Results.Accepted(value: results.Select(r => TenantView.From(r.Tenant!, products)))
                 : Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: $"nothing was recorded. {string.Join("; ", refused)}");
         }).RequireAuthorization(AuthSetup.Offboard);
+    }
+
+    /// <summary>Why the registry may be older than the tenants repository, read now; null when its head is recorded, or none is configured.</summary>
+    private static async Task<string?> UnrecordedAsync(IServiceProvider services, CancellationToken ct)
+    {
+        if (services.GetService<IRepositoryHeads>() is not { } heads)
+        {
+            return null;
+        }
+        try
+        {
+            return await heads.WhyNotAsync((await services.GetRequiredService<ITenantRepository>().ReadHeadAsync(ct)).Sha, ct);
+        }
+        catch (InvalidOperationException)
+        {
+            return "the tenants repository cannot be read";
+        }
     }
 
     private static int GraceDays(IConfiguration config) => config.GetValue("Offboarding:GraceDays", 30);

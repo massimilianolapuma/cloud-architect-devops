@@ -560,6 +560,21 @@ expect_eq "$(kc -n tenant-acme get clusters.postgresql.cnpg.io tenant-acme -o na
 expect_eq "$(kc -n tenant-acme get pvc -o json | jq '[.items[] | select(.status.phase == "Bound")] | length')" 1 "acme's bound volume claims"
 expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row with its unchanged credential"
 expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row with its unchanged credential"
+# The service writes only on a head that its registry recorded, so it waits for two people. A9 shows the same
+# for a head that is not signed, which nobody can confirm.
+A8_HEAD="$(head_sha)"
+TR="$(date +%s)"
+while :; do
+  api GET /reconciliation "$T_READER"
+  [ "$CODE" = 200 ] && [[ "$(printf '%s' "$BODY" | jq -r '.blocked // ""')" == *"$A8_HEAD"*"is not the one that this registry recorded"* ]] && break
+  [ $(( $(date +%s) - TR )) -lt $(( RECONCILER_PERIOD + 60 )) ] || fail "A8: the reconciler does not report the head ${A8_HEAD}"
+  sleep 5
+done
+note "blocked: $(printf '%s' "$BODY" | jq -r .blocked | cut -c1-200)"
+expect_eq "$(head_sha)" "$A8_HEAD" "head before the confirmation: nothing written"
+confirm_head() { api POST /repository-head/confirmation "$1" "{\"head\":\"${A8_HEAD}\"}"; expect_eq "$CODE $(printf '%s' "$BODY" | jq -r .confirmed)" "202 $2" "A8: confirmation of the head"; }
+confirm_head "$T_OFF1" false; confirm_head "$T_OFF1" false; confirm_head "$T_OFF2" true
+T8="$(date +%s)"
 restored=""
 while :; do
   guard
@@ -572,14 +587,14 @@ T8R="$(date +%s)"
 note "restore commits: $(printf '%s\n' "$restored" | awk '{ print substr($1, 1, 10), $2, $NF }' | paste -sd ';' -)"
 printf '%s\n' "$restored" | awk -v f="$FPR" '!(($2 == "G" || $2 == "U") && toupper($3) == toupper(f)) { bad = 1 } END { exit bad }' \
   || fail "A8: a restore commit is not signed with the service key"
-measure "A8 push to both files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
+measure "A8 confirmation to both files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
 [ $(( T8R - T8 )) -le $(( 2 * RECONCILER_PERIOD + 10 )) ] || fail "A8: restore took $(( T8R - T8 )) s, more than two periods (+10 s for git)"
 for t in acme initech; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
 d=$(( $(date +%s) - T8R )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
 measure "A8 restore to both ready: ${d} s"
 expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row after the restore"
 expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row after the restore"
-pass "A8: with both Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; both files restored within two reconciler periods; both ready again"
+pass "A8: with both Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; nothing written before two offboarders had confirmed the head, then both files restored within two reconciler periods; both ready again"
 
 # ================================================================== A9
 step "A9 an unsigned commit adds tenants/intruder.yaml and sets lifecycle purge on initech"

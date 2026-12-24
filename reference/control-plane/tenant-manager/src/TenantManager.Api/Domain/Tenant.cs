@@ -221,11 +221,11 @@ public static class EventKinds
     /// <summary>The outbox worker pushed the commit for an entry; the event carries its SHA.</summary>
     public const string Committed = "committed";
 
-    /// <summary>A commit for the tenant was about to be pushed; the event carries its SHA, and so does the row.</summary>
-    public const string Pushing = "pushing";
+    /// <summary>A person named the head of the tenants repository that the service may go on from; the event is of no tenant.</summary>
+    public const string HeadConfirmationAsked = "head-confirmation-asked";
 
-    /// <summary>A completed recovery left the registry in agreement with this head of the tenants repository. Of no tenant.</summary>
-    public const string HeadAccepted = "head-accepted";
+    /// <summary>A second person named the same head: it is the recorded one.</summary>
+    public const string HeadConfirmed = "head-confirmed";
 
     /// <summary>The observer saw the suspension applied: synced at the suspended tenant file, and healthy.</summary>
     public const string SuspensionApplied = "suspension-applied";

@@ -297,11 +297,11 @@ public sealed class RemovalsTests(SigningKeyFixture keys) : IClassFixture<Signin
     }
 
     /// <summary>
-    /// A merge shows a deletion against each parent that still had the file. It was made by another commit, which
-    /// is listed itself; and the first parent need not have the file at all.
+    /// A merge that leaves out a file is listed with the file of each parent that had it, whichever it is, and is
+    /// no offboarding; the offboarding on the other side is listed for itself.
     /// </summary>
     [Fact]
-    public async Task AHistoryWithAMerge_IsRead_AndEachRemovalIsCountedOnce()
+    public async Task AMerge_IsListedForEachParentWhoseFileItLeavesOut()
     {
         _repo.PushFromOtherClone("tenants/acme.yaml", File(1), keys.Fingerprint);
         _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", keys.Fingerprint);
@@ -309,68 +309,10 @@ public sealed class RemovalsTests(SigningKeyFixture keys) : IClassFixture<Signin
         var reader = new GitTenantRepository(_repo.Options());
         var head = await reader.ReadHeadAsync(CancellationToken.None);
 
-        var removal = Assert.Single(await reader.RemovalsAsync(head.Sha!, CancellationToken.None));
-
-        Assert.Equal(("acme", true), (removal.TenantId, removal.Offboard));
-        Assert.Equal(1, TenantFile.Parse("tenants/acme.yaml", removal.File).Voice.Generation);
-    }
-
-    /// <summary>
-    /// The merge itself leaves a file out that one side had and no commit removed. The file is read from the side
-    /// that had it, whichever parent that is.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ARemovalThatOnlyAMergeMade_IsReported(bool theFirstParentHadIt)
-    {
-        _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", keys.Fingerprint);
-        _repo.InClone("T", keys.Fingerprint, (dir, git) =>
-        {
-            git(["branch", "side"]);
-            git(["checkout", "--quiet", theFirstParentHadIt ? "main" : "side"]);
-            System.IO.File.WriteAllText(Path.Combine(dir, "tenants", "acme.yaml"), File(1));
-            git(["add", "tenants/acme.yaml"]);
-            git(["commit", "-m", "tenant(acme): onboard"]);
-            git(["checkout", "--quiet", theFirstParentHadIt ? "side" : "main"]);
-            git(["commit", "--allow-empty", "-m", "other"]);
-            git(["checkout", "--quiet", "main"]);
-            git(["merge", "--no-ff", "--no-commit", "side"]);
-            git(["rm", "--quiet", "--force", "tenants/acme.yaml"]);
-            git(["commit", "-m", "merge side"]);
-        });
-        var reader = new GitTenantRepository(_repo.Options());
-        var head = await reader.ReadHeadAsync(CancellationToken.None);
-
-        var removal = Assert.Single(await reader.RemovalsAsync(head.Sha!, CancellationToken.None));
-
-        Assert.Equal(("acme", false, "merge side"), (removal.TenantId, removal.Offboard, removal.Subject));
-        Assert.Equal(1, TenantFile.Parse("tenants/acme.yaml", removal.File).Voice.Generation);
-    }
-
-    /// <summary>One side offboarded generation 1, the other had generation 2 already: the offboarding does not explain that the merge leaves that out too.</summary>
-    [Fact]
-    public async Task AnOffboardingOfAnEarlierGeneration_DoesNotExplainAMergeThatRemovesTheNext()
-    {
-        _repo.PushFromOtherClone("tenants/globex.yaml", "id: \"globex\"\n", keys.Fingerprint);
-        _repo.PushFromOtherClone("tenants/acme.yaml", File(1), keys.Fingerprint);
-        _repo.InClone("T", keys.Fingerprint, (dir, git) =>
-        {
-            git(["checkout", "--quiet", "-b", "side"]);
-            System.IO.File.WriteAllText(Path.Combine(dir, "tenants", "acme.yaml"), File(2));
-            git(["commit", "-a", "-m", "tenant(acme): onboard"]);
-            git(["checkout", "--quiet", "main"]);
-            git(["rm", "--quiet", "tenants/acme.yaml"]);
-            git(["commit", "-m", "tenant(acme): offboard"]);
-            git(["merge", "--no-ff", "--no-commit", "-s", "ours", "side"]);
-            git(["commit", "-m", "merge side"]);
-        });
-        var reader = new GitTenantRepository(_repo.Options());
-        var head = await reader.ReadHeadAsync(CancellationToken.None);
-
         var removals = await reader.RemovalsAsync(head.Sha!, CancellationToken.None);
 
-        Assert.Equal([(false, 2), (true, 1)], removals.Select(r => (r.Offboard, TenantFile.Parse("tenants/acme.yaml", r.File).Voice.Generation!)));
+        Assert.Equal([("merge side", false), ("tenant(acme): offboard", true)], removals.Select(r => (r.Subject, r.Offboard)));
+        Assert.All(removals, r => Assert.Equal(1, TenantFile.Parse("tenants/acme.yaml", r.File).Voice.Generation));
     }
 
     /// <summary>A copy without its whole history cannot say who was offboarded.</summary>

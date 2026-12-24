@@ -91,7 +91,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException($"changed while the rows were written: {string.Join(", ", changed)}; no file was written: back to the comparison (step 11)");
         }
         await new RecoveryWriter(gitOps).WriteAsync(sources.Head.Sha, files,
-            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", store.RecordCommitAsync, () => StepAsync("push"), ct);
+            $"Recovery {now.Incident}, list {digest}, signed by {string.Join(" and ", signedBy)}", () => StepAsync("push"), ct);
         await StepAsync("pushed");
 
         // Read back: the sources, compared again, leave nothing to write.
@@ -102,8 +102,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         {
             throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
         }
-        // Also where no file had to be written: a normal instance may go on from this head.
-        await store.AcceptHeadAsync(readBack.Head.Sha ?? RepositoryTimeline.EmptyAccepted, ct);
+        await store.AcceptHeadAsync(readBack.Head.Sha, ct);
         return new Applied(rows, files.Count, signedBy);
     }
 

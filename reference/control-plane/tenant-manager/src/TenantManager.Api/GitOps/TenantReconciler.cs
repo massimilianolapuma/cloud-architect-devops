@@ -24,7 +24,7 @@ public sealed class ReconcilerOptions
 /// outbox entry not yet processed is left to the worker. A file without a live registry
 /// row is reported for a person to decide; the reconciler never removes a file and never
 /// purges, so an empty or restored registry offboards no one. On a head that the service
-/// did not sign, or when the registry is older than the repository (<see cref="RepositoryTimeline"/>),
+/// did not sign, or that the registry did not record (<see cref="IRepositoryHeads"/>),
 /// it writes nothing and reports why.
 /// </summary>
 public sealed partial class TenantReconciler(
@@ -35,13 +35,13 @@ public sealed partial class TenantReconciler(
     ReconcilerOptions options,
     ReconciliationStatus status,
     ILogger<TenantReconciler> logger,
-    RepositoryTimeline? timeline = null)
+    IRepositoryHeads? heads = null)
 {
     private Dictionary<string, (string? Actual, int Rounds)> _seen = new(StringComparer.Ordinal);
 
     public async Task<ReconciliationReport> ReconcileOnceAsync(CancellationToken ct)
     {
-        var head = timeline is null ? await repository.ReadHeadAsync(ct) : await timeline.ReadHeadAsync(repository, ct);
+        var head = await repository.ReadHeadAsync(ct);
         var rows = await registry.ListAsync(ct);
         var pending = await store.TenantsWithPendingOutboxAsync(ct);
 
@@ -81,7 +81,7 @@ public sealed partial class TenantReconciler(
         {
             blocked = $"head {head.Sha} is not signed by the service key: nothing written";
         }
-        else if (timeline is not null && await timeline.CheckAsync(head.Sha, c => repository.HistoryAsync(head.Sha!, c), ct) is { } why)
+        else if (heads is not null && await heads.WhyNotAsync(head.Sha, ct) is { } why)
         {
             blocked = why;
         }
@@ -162,7 +162,7 @@ public sealed partial class TenantReconciler(
 }
 
 /// <summary>Runs the reconciler every <c>Reconciler:PeriodSeconds</c>.</summary>
-public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOptions options, ILogger<ReconcilerWorker> logger, WriterGate gate) : BackgroundService
+public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOptions options, ILogger<ReconcilerWorker> logger, IWriterLease lease) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -171,8 +171,9 @@ public sealed class ReconcilerWorker(TenantReconciler reconciler, ReconcilerOpti
         {
             try
             {
-                if (!await gate.MayWorkAsync("reconciler", stoppingToken))
+                if (!await lease.HeldAsync(stoppingToken))
                 {
+                    logger.LogWarning("reconciler: a recovery command holds the registry: nothing is done this round");
                     continue;
                 }
                 await reconciler.ReconcileOnceAsync(stoppingToken);

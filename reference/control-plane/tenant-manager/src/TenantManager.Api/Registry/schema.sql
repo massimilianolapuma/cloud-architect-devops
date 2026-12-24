@@ -91,18 +91,10 @@ ALTER TABLE tenants ADD CONSTRAINT tenants_data_gone CHECK (
 -- whatever changes: updated_at cannot say it, as not every write moves it and two may have the same.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 1;
 
--- The last commit made for the tenant, written before its push together with an event 'pushing'. The two
--- disagree as soon as a dump replaces only one of the tables, and then nothing is written
--- (GitOps/RepositoryTimeline.cs). A dump from before this column leaves it empty, which disagrees too.
-ALTER TABLE tenants ADD COLUMN IF NOT EXISTS pushed_sha text;
-
 CREATE OR REPLACE FUNCTION tenants_next_version() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    -- The name of the commit made from the row is not a change of it: the push holds the row at its version.
-    IF NEW.pushed_sha IS NOT DISTINCT FROM OLD.pushed_sha THEN
-        NEW.version := OLD.version + 1;
-    END IF;
+    NEW.version := OLD.version + 1;
     RETURN NEW;
 END;
 $$;
@@ -132,7 +124,17 @@ ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
 CREATE INDEX IF NOT EXISTS tenant_events_commit ON tenant_events (commit_sha) WHERE commit_sha IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS tenant_events_pushing ON tenant_events (tenant_id, id) WHERE kind = 'pushing';
+-- The head of the tenants repository that this registry recorded: the service writes on it and on no other
+-- (GitOps/RepositoryHeads.cs). `tables` holds the numbers that PostgreSQL gave to tenants and tenant_events: a
+-- dump restored over them makes new ones, and the row counts no more. No row, or an empty `tables`: not recorded.
+CREATE TABLE IF NOT EXISTS repository_head (
+    single        boolean PRIMARY KEY DEFAULT true CHECK (single),
+    tables        text    NOT NULL,
+    last_head     text,
+    pending_heads text[]  NOT NULL DEFAULT '{}',
+    asked_head    text,
+    asked_by      text
+);
 
 CREATE OR REPLACE FUNCTION tenant_events_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$

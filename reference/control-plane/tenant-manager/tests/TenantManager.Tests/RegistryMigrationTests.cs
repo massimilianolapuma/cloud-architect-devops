@@ -1,6 +1,5 @@
 using Npgsql;
 using TenantManager.Api.Domain;
-using TenantManager.Api.GitOps;
 using TenantManager.Api.Registry;
 using TenantManager.Tests.Support;
 
@@ -222,7 +221,6 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
     [InlineData("ALTER TABLE tenants DROP COLUMN data_gone")]
     [InlineData("DROP TRIGGER tenants_version ON tenants")]
     [InlineData("ALTER TABLE tenants DROP CONSTRAINT tenants_data_gone")]
-    [InlineData("ALTER TABLE tenants DROP COLUMN pushed_sha")]
     public async Task AnOlderDumpOverTheTables_IsUpgradedAgain(string older)
     {
         await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
@@ -234,93 +232,82 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         var row = (await registry.GetAsync("acme", CancellationToken.None))!;
         Assert.True(await registry.HoldAsync(row, "a window", CancellationToken.None));
         Assert.Equal(row.Version + 1, (await registry.GetAsync("acme", CancellationToken.None))!.Version);
-        await new PostgresCommitLog(_db).RecordAsync("acme", "abc", CancellationToken.None);
         var refused = await Assert.ThrowsAsync<PostgresException>(() => Run("UPDATE tenants SET data_gone = 'gone' WHERE id = 'acme'"));
         Assert.Equal(PostgresErrorCodes.CheckViolation, refused.SqlState);
     }
 
-    /// <summary>
-    /// The older registry is brought back whole or in part over one that has pushed since. Whatever stays of the
-    /// newer one, the check of a normal start finds it out: by the unknown head, or by the two halves that disagree.
-    /// </summary>
+    private Task<string?> WhyNot(string? head) => new PostgresRepositoryHeads(_db).WhyNotAsync(head, CancellationToken.None);
+
+    private Task<bool> Push(string? head, string commit) => new PostgresRepositoryHeads(_db).AboutToPushAsync(head, commit, CancellationToken.None);
+
+    /// <summary>The rule on the real table: the head it wrote on, what it was about to push on it, and nothing else.</summary>
+    [Fact]
+    public async Task TheRecordedHead_GoesOnWithEachCommit_AndNoOtherHeadPasses()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        Assert.Null(await WhyNot(null)); // both empty
+        Assert.NotNull(await WhyNot("x"));
+        Assert.False(await Push("x", "y"));
+
+        Assert.True(await Push(null, "a1")); // its push fails
+        Assert.True(await Push(null, "a2")); // another instance, on the same head
+        Assert.Null(await WhyNot(null));
+        Assert.Null(await WhyNot("a1"));
+        Assert.True(await Push("a2", "b"));
+        Assert.NotNull(await WhyNot("a1"));
+        Assert.NotNull(await WhyNot(null));
+        Assert.False(await Push("a1", "c")); // the slower of the two instances
+        Assert.Null(await WhyNot("a2"));
+        Assert.Null(await WhyNot("b"));
+        for (var i = 0; i < 150; i++)
+        {
+            Assert.True(await Push("b", $"never arrives {i}"));
+        }
+        Assert.Null(await WhyNot("never arrives 149"));
+        Assert.NotNull(await WhyNot("never arrives 1")); // it keeps a hundred
+    }
+
+    [Fact]
+    public async Task ARegistryWithoutTheRow_NeedsTwoPeople_WhoNameTheSameHead()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        var heads = new PostgresRepositoryHeads(_db);
+        await Run("INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, commit_sha, outcome) VALUES ('acme', 1, 'committed', 's', 'r', 'a', 'accepted')");
+        Assert.NotNull(await WhyNot("a")); // an upgrade
+        Assert.NotNull(await WhyNot(null)); // and a repository that was lost
+
+        Assert.False(await heads.ConfirmAsync("a", new Audit("ann", "r1"), CancellationToken.None));
+        Assert.False(await heads.ConfirmAsync("a", new Audit("ann", "r2"), CancellationToken.None));
+        Assert.False(await heads.ConfirmAsync("b", new Audit("ben", "r3"), CancellationToken.None));
+        Assert.NotNull(await WhyNot("a"));
+        Assert.False(await Push("a", "c"));
+        Assert.True(await heads.ConfirmAsync("b", new Audit("ann", "r4"), CancellationToken.None));
+
+        Assert.Null(await WhyNot("b"));
+        Assert.NotNull(await WhyNot("a"));
+        await using var last = _db.CreateCommand("SELECT kind || ' ' || subject || ' ' || request_id || ' ' || commit_sha FROM tenant_events ORDER BY id DESC LIMIT 1");
+        Assert.Equal("head-confirmed ann r4 b", await last.ExecuteScalarAsync());
+        await heads.AcceptAsync(null, CancellationToken.None); // a recovery that accepted an empty repository
+        Assert.Null(await WhyNot(null));
+        Assert.NotNull(await WhyNot("b"));
+    }
+
+    /// <summary>A dump over the tables, all of them or one, makes new tables: the row counts no more, whether it stayed or came along.</summary>
     [Theory]
-    [InlineData("tenants, events", "unknown")]
-    [InlineData("tenants", "acme")]
-    [InlineData("events", "acme")]
-    [InlineData("tenants from before the column", "acme")]
-    [InlineData("tenants from before the column, events", "globex")]
-    public async Task AnOlderDump_WholeOrInPart_DoesNotPassForTheNewestRegistry(string restored, string found)
+    [InlineData("tenants")]
+    [InlineData("tenant_events")]
+    [InlineData("tenants tenant_events repository_head")]
+    public async Task AfterADumpOverTheTables_TheRecordedHeadCountsNoMore(string tables)
     {
         await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
-        var log = new PostgresCommitLog(_db);
-        await log.RecordAsync("globex", "g1", CancellationToken.None);
-        await log.RecordAsync("acme", "a1", CancellationToken.None);
-        await Run("CREATE TABLE old_tenants AS TABLE tenants; CREATE TABLE old_events AS TABLE tenant_events");
-        await log.RecordAsync("acme", "a2", CancellationToken.None);
-        Assert.Empty(await log.DisagreeingAsync(CancellationToken.None));
+        await new PostgresRepositoryHeads(_db).AcceptAsync("a", CancellationToken.None);
+        Assert.Null(await WhyNot("a"));
 
-        if (restored.Contains("tenants"))
+        foreach (var table in tables.Split(' '))
         {
-            await Run("UPDATE tenants t SET pushed_sha = o.pushed_sha FROM old_tenants o WHERE o.id = t.id");
-        }
-        if (restored.Contains("column"))
-        {
-            await Run("ALTER TABLE tenants DROP COLUMN pushed_sha");
-        }
-        if (restored.Contains("events"))
-        {
-            await Run("ALTER TABLE tenant_events DISABLE TRIGGER USER; DELETE FROM tenant_events WHERE id NOT IN (SELECT id FROM old_events); ALTER TABLE tenant_events ENABLE TRIGGER USER");
-        }
-        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
-
-        var disagreeing = await log.DisagreeingAsync(CancellationToken.None);
-        if (found == "unknown")
-        {
-            Assert.Empty(disagreeing);
-            Assert.Empty(await log.KnownAsync(["a2"], CancellationToken.None));
-        }
-        else
-        {
-            Assert.Contains(found, disagreeing);
+            await Run($"CREATE TABLE of_the_dump AS TABLE {table}; DROP TABLE {table} CASCADE; ALTER TABLE of_the_dump RENAME TO {table}");
         }
 
-        await log.AcceptHeadAsync("a2", CancellationToken.None); // a completed recovery
-        Assert.Empty(await log.DisagreeingAsync(CancellationToken.None));
-        Assert.Equal(["a2"], await log.KnownAsync(["a2"], CancellationToken.None));
-    }
-
-    /// <summary>The newer events name a tenant that the older table of tenants does not have.</summary>
-    [Fact]
-    public async Task ATenantThatOnlyTheEventsKnow_Disagrees_UntilARecoveryIsComplete()
-    {
-        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
-        var log = new PostgresCommitLog(_db);
-        await Run("INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, commit_sha, outcome) VALUES ('newer', 1, 'pushing', 's', 'r', 'n1', 'done')");
-        Assert.Equal(["newer"], await log.DisagreeingAsync(CancellationToken.None));
-
-        await log.AcceptHeadAsync("n1", CancellationToken.None);
-
-        Assert.Empty(await log.DisagreeingAsync(CancellationToken.None));
-    }
-
-    /// <summary>An empty repository was lost if a commit had arrived there, and is right after somebody accepted it.</summary>
-    [Fact]
-    public async Task AnEmptyRepository_IsALossOnlyAfterACommitHadArrived()
-    {
-        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
-        var log = new PostgresCommitLog(_db);
-        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
-        Task<bool> Any() => log.KnowsAnyAsync(CancellationToken.None);
-
-        await log.AcceptHeadAsync(RepositoryTimeline.EmptyAccepted, CancellationToken.None);
-        Assert.False(await Any());
-        await log.RecordAsync("acme", "a1", CancellationToken.None);
-        Assert.False(await Any()); // about to be pushed, and perhaps never there
-        await registry.RecordEventAsync("acme", 1, EventKinds.Committed, "a1", null, CancellationToken.None);
-        Assert.True(await Any());
-        await log.AcceptHeadAsync(RepositoryTimeline.EmptyAccepted, CancellationToken.None);
-        Assert.False(await Any());
-        await log.AcceptHeadAsync("a1", CancellationToken.None);
-        Assert.True(await Any());
+        Assert.NotNull(await WhyNot("a"));
     }
 }

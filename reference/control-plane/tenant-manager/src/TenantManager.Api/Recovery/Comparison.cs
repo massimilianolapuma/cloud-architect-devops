@@ -162,14 +162,17 @@ public sealed class Comparison
         {
             voices.Add(known.Voice);
         }
-        if (file is null && sources.Removals.FirstOrDefault(r => r.TenantId == id) is { Offboard: false } gone)
+        var gone = file is not null ? null : sources.Removals.Where(r => r.TenantId == id && !r.Offboard)
+            .Select(r => (r.Commit, TenantFile.Parse($"tenants/{id}.yaml", r.File).Voice))
+            .OrderByDescending(r => r.Voice.Generation).ThenByDescending(r => r.Voice.Says).Cast<(string Commit, Voice Voice)?>().FirstOrDefault();
+        if (gone is { Voice: var last })
         {
-            // The removal says nothing; what the file said before it still closes.
-            var last = TenantFile.Parse($"tenants/{id}.yaml", gone.File).Voice;
-            notes.Add($"its file was removed by commit {gone.Commit}, which is not an offboarding; before that it said {Judgement.Text(last.Says)}/{last.Generation}");
-            if (last.Says > Closedness.Active)
+            // The removal says nothing; what the file said before it still closes. An active one of a later
+            // generation than the offboarded one was not offboarded: a person looks before it counts as deleted.
+            notes.Add($"its file was removed by commit {gone.Value.Commit}, which is not an offboarding; before that it said {Judgement.Text(last.Says)}/{last.Generation}");
+            if (last.Says > Closedness.Active || last.Generation > offboard?.Voice.Generation)
             {
-                voices.Add(last with { Source = Copies.Removed });
+                voices.Add(last with { Source = Copies.Removed, Says = last.Says > Closedness.Active ? last.Says : Closedness.Suspended });
             }
         }
         var place = OnClusters(id, sources.Clusters, said, incident.SettingsOrder(id));

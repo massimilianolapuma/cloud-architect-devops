@@ -607,6 +607,49 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Equal((true, null), (_s.RowOf("acme")!.HeldPurge is not null, _s.RowOf("acme")!.SuspensionAppliedAt));
     }
 
+    /// <summary>
+    /// Nobody merges in this repository but by hand. What a merge leaves out was not offboarded by it, not even
+    /// if it says so: the most closed that any side said of the newest generation counts, in either order.
+    /// </summary>
+    [Theory]
+    [InlineData("suspended", 1, "active", 1, "SUSPENDED/1")]
+    [InlineData("active", 1, "suspended", 1, "SUSPENDED/1")]
+    [InlineData("purge", 1, "suspended", 1, "HELD/1")]
+    [InlineData("suspended", 1, "purge", 1, "HELD/1")]
+    [InlineData("purge", 1, "active", 2, "SUSPENDED/2")] // the later one was not offboarded
+    [InlineData("active", 2, "purge", 1, "SUSPENDED/2")]
+    public async Task AMergeThatLeavesAFileOut_ClosesAsTheMostClosedSideDid(string first, int firstGeneration, string second, int secondGeneration, string verdict)
+    {
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1));
+        _s.Repo.InClone(people.Keys.Fingerprint, (dir, git) =>
+        {
+            void Says(string lifecycle, int generation)
+            {
+                // The older generation on its side was offboarded; the other one is only dropped by the merge.
+                System.IO.File.WriteAllText(Path.Combine(dir, "tenants", "acme.yaml"), RecoveryScenario.File("acme", lifecycle, generation));
+                git(["add", "tenants"]);
+                git(["commit", "--allow-empty", "-m", $"a side: {lifecycle} {generation}"]);
+                if (firstGeneration != secondGeneration && generation == 1)
+                {
+                    git(["rm", "--quiet", "tenants/acme.yaml"]);
+                    git(["commit", "-m", "tenant(acme): offboard"]);
+                }
+            }
+            git(["branch", "side"]);
+            Says(first, firstGeneration);
+            git(["checkout", "--quiet", "side"]);
+            Says(second, secondGeneration);
+            git(["checkout", "--quiet", "main"]);
+            git(["merge", "--no-ff", "--no-commit", "-s", "ours", "side"]);
+            git(["rm", "--quiet", "--ignore-unmatch", "--force", "tenants/acme.yaml"]);
+            git(["commit", "-m", "tenant(acme): offboard"]);
+        });
+
+        var acme = Of(await _s.Compare());
+
+        Assert.Equal(verdict, $"{acme.Verdict.Kind.ToString().ToUpperInvariant()}/{acme.Verdict.Generation}");
+    }
+
     /// <summary>The list names the keys that may sign it, and each row's event the keys that did.</summary>
     [Fact]
     public async Task TheList_NamesWhoMaySign_AndTheEventsTheKeysThatDid()

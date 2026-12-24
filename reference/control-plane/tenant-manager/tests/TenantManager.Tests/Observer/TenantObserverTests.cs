@@ -24,9 +24,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer(RepositoryTimeline? timeline = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+    private TenantObserver Observer(IRepositoryHeads? heads = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
-        new Clock(() => _now), NullLogger<TenantObserver>.Instance, timeline);
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads);
 
     private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
     {
@@ -403,7 +403,7 @@ public sealed class TenantObserverTests
         return t;
     }
 
-    private Task Round(RepositoryTimeline? timeline = null) => Observer(timeline).ObserveOnceAsync(CancellationToken.None);
+    private Task Round(IRepositoryHeads? heads = null) => Observer(heads).ObserveOnceAsync(CancellationToken.None);
 
     [Fact]
     public async Task Suspended_SyncedAtItsOwnFile_IsApplied()
@@ -706,39 +706,24 @@ public sealed class TenantObserverTests
     }
 
     /// <summary>
-    /// A row as old as its backup may still have a purge that is due and was withdrawn since. While the registry is
-    /// older than the repository, or was not compared with it yet, nothing is started and no row is changed.
+    /// A row as old as its backup may still have a purge that is due and was withdrawn since. While the head is not
+    /// one that the registry recorded, or cannot be read, it is not started.
     /// </summary>
     [Fact]
-    public async Task OnARegistryThatMayBeOlder_NoPurgeIsStarted()
+    public async Task APurgeThatIsDue_IsNotStarted_OnAHeadThatTheRegistryDidNotRecord()
     {
         SeedSuspended(updatedAt: DateTimeOffset.UtcNow.AddHours(-1), purgeAfter: DateTimeOffset.UtcNow.AddMinutes(-1), appliedAt: DateTimeOffset.UtcNow.AddMinutes(-30));
         var row = Row();
-        var timeline = new RepositoryTimeline(_registry, new GitOpsOptions());
+        _registry.Recorded = new RecordedHead("abc", ["def"]);
 
-        await Round(timeline); // not compared yet
+        await Round(_registry); // Git does not answer
+        Assert.Equal(row, Row());
+        _files.Head = new RepositoryHead("newer", true, new Dictionary<string, string>());
+        await Round(_registry);
         Assert.Equal(row, Row());
 
-        _files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
-        _files.History = [new CommitLine("abc", [], new GitOpsOptions().AuthorName, "2026-12-24T10:00:00Z", "tenant(acme): resume")];
-        await Round(timeline); // and found older
-        Assert.Equal(row, Row());
-        Assert.Contains("the registry is older", timeline.WhyNot);
-
-        await _registry.AcceptHeadAsync("abc", CancellationToken.None);
-        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
-        // The last round found it in order, and the purge is due: it looks again, and something has changed since.
-        _files.Head = new RepositoryHead("abc", false, new Dictionary<string, string>());
-        await Round(timeline);
-        Assert.Equal(row, Row());
-        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
-        _files.Head = null; // Git does not answer
-        await Round(timeline);
-        Assert.Equal(row, Row());
-
-        await timeline.CheckAsync("abc", _ => throw new InvalidOperationException(), CancellationToken.None);
-        _files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
-        await Round(timeline);
+        _files.Head = new RepositoryHead("def", true, new Dictionary<string, string>());
+        await Round(_registry);
         Assert.Equal(TenantStates.Deleting, Row().State);
     }
 
@@ -883,6 +868,23 @@ public sealed class TenantObserverTests
     }
 
     [Fact]
+    public async Task ASuspensionInAClosedWindow_StartsNoSync_OnAHeadThatTheRegistryDidNotRecord()
+    {
+        SeedSuspended();
+        _cluster.App = App("OutOfSync");
+        CloseTheWindow();
+        _registry.Recorded = new RecordedHead("abc", []);
+        _files.Head = new RepositoryHead("newer", true, new Dictionary<string, string>());
+
+        await Round(_registry);
+        Assert.Empty(_syncer.Started);
+
+        _files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
+        await Round(_registry);
+        Assert.Single(_syncer.Started);
+    }
+
+    [Fact]
     public async Task APurgeInAClosedWindow_StartsASync()
     {
         SeedOffboarding();
@@ -1010,13 +1012,9 @@ internal sealed class FakeFiles : ITenantRepository
 
     public RepositoryHead? Head { get; set; }
 
-    public IReadOnlyList<CommitLine> History { get; set; } = [];
-
     public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => Head is { } head ? Task.FromResult(head) : throw new InvalidOperationException("Git does not answer");
 
     public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.GetValueOrDefault(commit));
-
-    public Task<IReadOnlyList<CommitLine>> HistoryAsync(string head, CancellationToken ct) => Task.FromResult(History);
 }
 
 internal sealed class RecordingSyncer : IApplicationSyncer

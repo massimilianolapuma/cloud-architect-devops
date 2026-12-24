@@ -418,8 +418,8 @@ registry_restore "${WORK}/registry-1.sql"
 step "M3 the service is started in normal mode by mistake, on the older registry"
 OLDER_HEAD="$(head_sha)"; ROWS="$(rows)"
 service_up
-says_older() { grep -q "the registry is older than the tenants repository" <<<"$(kc -n control-plane logs deployment/tenant-manager --tail=-1)"; }
-wait_for 180 "the service to say that its registry is older" says_older || fail "M3: the service does not say that its registry is older"
+says_older() { grep -q "is not the one that this registry recorded" <<<"$(kc -n control-plane logs deployment/tenant-manager --tail=-1)"; }
+wait_for 180 "the service to refuse the head" says_older || fail "M3: the service does not say that it did not record this head"
 untouched() { [ "$(head_sha)" = "$OLDER_HEAD" ] && [ "$(rows)" = "$ROWS" ]; }
 stays 90 "M3: the service wrote from an older registry" untouched
 request 503 GET /known-list "$T_READER"

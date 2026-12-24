@@ -25,6 +25,8 @@ public sealed class RecoveryModeTests
 
         public InMemoryTenantRegistry Registry { get; } = new();
 
+        public Observer.FakeFiles Files { get; } = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseSetting("Auth:SigningKey", _tokens.KeyBase64);
@@ -56,8 +58,13 @@ public sealed class RecoveryModeTests
                 services.AddSingleton<ITenantRegistry>(Registry);
                 services.RemoveAll<IRecoveryStore>();
                 services.AddSingleton<IRecoveryStore>(Registry);
-                services.RemoveAll<ICommitLog>();
-                services.AddSingleton<ICommitLog>(Registry);
+                if (services.Any(s => s.ServiceType == typeof(IRepositoryHeads))) // none in the recovery mode
+                {
+                    services.RemoveAll<IRepositoryHeads>();
+                    services.AddSingleton<IRepositoryHeads>(Registry);
+                    services.RemoveAll<ITenantRepository>();
+                    services.AddSingleton<ITenantRepository>(Files);
+                }
             });
         }
 
@@ -65,10 +72,10 @@ public sealed class RecoveryModeTests
 
         public int Writers { get; private set; }
 
-        public HttpClient ClientAs(string? role)
+        public HttpClient ClientAs(string? role, string subject = "somebody")
         {
             var client = CreateClient();
-            client.DefaultRequestHeaders.Authorization = role is null ? null : new AuthenticationHeaderValue("Bearer", _tokens.For(role));
+            client.DefaultRequestHeaders.Authorization = role is null ? null : new AuthenticationHeaderValue("Bearer", _tokens.For(role, subject));
             return client;
         }
     }
@@ -112,6 +119,7 @@ public sealed class RecoveryModeTests
         { "POST", "/tenants/acme/held-purge/withdrawal/refusal", "offboarder" },
         { "POST", "/tenants/acme/data-restoration", "offboarder" },
         { "POST", "/data-restorations", "offboarder" },
+        { "POST", "/repository-head/confirmation", "offboarder" },
     };
 
     private static readonly Tenant Acme = new("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow) { Version = 1 };
@@ -170,7 +178,8 @@ public sealed class RecoveryModeTests
         using var service = new Service("false");
         service.Registry.Seed(Acme);
         Assert.Equal(HttpStatusCode.Unauthorized, (await service.ClientAs(null).GetAsync("/known-list")).StatusCode);
-        await service.Services.GetRequiredService<RepositoryTimeline>().CheckAsync(null, _ => throw new InvalidOperationException(), CancellationToken.None);
+        service.Files.Head = new RepositoryHead("abc", true, new Dictionary<string, string>());
+        service.Registry.Recorded = new RecordedHead("abc", []);
 
         var response = await service.ClientAs("reader").GetAsync("/known-list");
 
@@ -180,25 +189,53 @@ public sealed class RecoveryModeTests
 
     /// <summary>
     /// From an older registry the list would carry the hour of now, and an archive would take it for the newest:
-    /// none in the recovery mode, none before the registry was compared with the repository, none if it is older.
+    /// none in the recovery mode, none while the head is not a recorded one, none while it cannot be read.
     /// </summary>
     [Theory]
-    [InlineData("true", false)]
-    [InlineData("false", false)]
-    [InlineData("false", true)]
-    public async Task ARegistryThatMayBeOlder_GivesNoKnownList(string recovery, bool foundOlder)
+    [InlineData("true", "abc")]
+    [InlineData("false", null)]
+    [InlineData("false", "newer")]
+    public async Task ARegistryThatMayBeOlder_GivesNoKnownList(string recovery, string? head)
     {
         using var service = new Service(recovery);
         service.Registry.Seed(Acme);
-        service.CreateClient();
-        if (foundOlder)
-        {
-            await service.Services.GetRequiredService<RepositoryTimeline>().CheckAsync("abc",
-                _ => Task.FromResult<IReadOnlyList<CommitLine>>([new CommitLine("abc", [], "tenant-manager", "2026-12-24T10:00:00Z", "tenant(acme): suspend")]), CancellationToken.None);
-        }
+        service.Registry.Recorded = new RecordedHead("abc", []);
+        service.Files.Head = head is null ? null : new RepositoryHead(head, true, new Dictionary<string, string>());
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await service.ClientAs("reader").GetAsync("/known-list")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await service.ClientAs("reader").GetAsync("/tenants/acme")).StatusCode);
+    }
+
+    /// <summary>Two offboarders name the head that is there now, in full, and signed by the service; one person alone changes nothing.</summary>
+    [Fact]
+    public async Task AHeadIsConfirmedByTwoOffboarders_WhoNameTheOneThatIsThere()
+    {
+        using var service = new Service("false");
+        service.Registry.Recorded = new RecordedHead("abc", []);
+        service.Files.Head = new RepositoryHead("def", true, new Dictionary<string, string>());
+        async Task<HttpStatusCode> Name(string? head, string role = "offboarder", string subject = "ann")
+        {
+            var client = service.ClientAs(role, subject);
+            return (await client.PostAsJsonAsync("/repository-head/confirmation", new { head })).StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, await Name("def", "operator"));
+        Assert.Equal(HttpStatusCode.Conflict, await Name(null));
+        Assert.Equal(HttpStatusCode.Conflict, await Name("de"));
+        Assert.Empty(service.Registry.Events);
+        Assert.Equal(HttpStatusCode.Accepted, await Name("def"));
+        Assert.Equal(HttpStatusCode.Accepted, await Name("def"));
+        Assert.Equal("abc", service.Registry.Recorded.Last);
+        service.Files.Head = new RepositoryHead("moved", true, new Dictionary<string, string>());
+        Assert.Equal(HttpStatusCode.Conflict, await Name("def", subject: "ben"));
+        service.Files.Head = new RepositoryHead("def", false, new Dictionary<string, string>());
+        Assert.Equal(HttpStatusCode.Conflict, await Name("def", subject: "ben"));
+        service.Files.Head = new RepositoryHead("def", true, new Dictionary<string, string>());
+        Assert.Equal(HttpStatusCode.Accepted, await Name("def", subject: "ben"));
+
+        Assert.Equal("def", service.Registry.Recorded.Last);
+        Assert.Equal((EventKinds.HeadConfirmed, "ben", "def"), (service.Registry.Events[^1].Kind, service.Registry.Events[^1].Subject, service.Registry.Events[^1].CommitSha));
+        Assert.Equal(HttpStatusCode.Conflict, await Name("def")); // recorded already
     }
 
     [Theory]

@@ -13,12 +13,11 @@ namespace TenantManager.Api.GitOps;
 /// file does not depend on the rest of the tree, rebuilding the commit there is
 /// the rebase, without conflicts to resolve.
 /// <para>
-/// It writes only while the registry and the repository are of one history (<see cref="RepositoryTimeline"/>),
-/// looked at on every head it builds on, and before it says that a file is already as wanted: that answer would
-/// put a head into the registry that the registry does not come from.
+/// It writes only on a head that the registry recorded (<see cref="IRepositoryHeads"/>), and looks at that also
+/// before it says that a file is already as wanted.
 /// </para>
 /// </summary>
-public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges, RepositoryTimeline? timeline = null) : IGitOpsWriter
+public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificationLookup purges, IRepositoryHeads? heads = null) : IGitOpsWriter
 {
     private readonly GitRemote _remote = GitRemote.Of(options.Remote);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -223,19 +222,6 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// </summary>
     private async Task SyncAsync(CancellationToken ct)
     {
-        try
-        {
-            await SyncAndCheckAsync(ct);
-        }
-        catch (Exception ex) when (ex is not OtherTimelineException)
-        {
-            timeline?.Doubt("the writer could not read the tenants repository, or did not find the service's signature on its head");
-            throw;
-        }
-    }
-
-    private async Task SyncAndCheckAsync(CancellationToken ct)
-    {
         if (!Directory.Exists(Path.Combine(options.WorkDir, ".git")))
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(options.WorkDir))!;
@@ -257,11 +243,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             await GitOk(ct, "reset", "--quiet", "--hard", RemoteRef);
             await GitOk(ct, "clean", "--quiet", "-fdx");
             await VerifyHeadAsync(ct);
-            await CheckTimelineAsync(remoteHead.StdOut.Trim(), ct);
+            await CheckHeadAsync(remoteHead.StdOut.Trim(), ct);
         }
         else
         {
-            await CheckTimelineAsync(null, ct);
+            await CheckHeadAsync(null, ct);
             await GitOk(ct, "symbolic-ref", "HEAD", $"refs/heads/{options.Branch}");
             await Git(ct, "update-ref", "-d", $"refs/heads/{options.Branch}");
             await Git(ct, "rm", "-r", "--quiet", "--cached", "--ignore-unmatch", ".");
@@ -269,12 +255,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         }
     }
 
-    private async Task CheckTimelineAsync(string? head, CancellationToken ct)
+    private async Task CheckHeadAsync(string? head, CancellationToken ct)
     {
-        if (timeline is not null && await timeline.CheckAsync(head,
-                async c => CommitLine.Parse(await GitOk(c, "log", "--topo-order", CommitLine.Format, RemoteRef)), ct) is { } why)
+        if (heads is not null && await heads.WhyNotAsync(head, ct) is { } why)
         {
-            throw new OtherTimelineException(why);
+            throw new UnknownHeadException(why);
         }
     }
 
@@ -307,9 +292,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// </summary>
     private async Task<bool> PushAsync(string id, string sha, PushGuard? guard, CancellationToken ct)
     {
-        if (timeline is not null)
+        // Before it leaves: after a crash the registry has to know a commit that arrived.
+        var parent = await Git(ct, "rev-parse", "--verify", "-q", $"{sha}^");
+        if (heads is not null && !await heads.AboutToPushAsync(parent.ExitCode == 0 ? parent.StdOut.Trim() : null, sha, ct))
         {
-            await timeline.RecordAsync(id, sha, ct); // before it leaves: a crash after the push must not make it a stranger
+            throw new UnknownHeadException($"the recorded head moved while the commit for {id} was made: nothing written");
         }
         if (BeforePushForTests is not null)
         {

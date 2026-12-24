@@ -69,7 +69,7 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
         Assert.Equal(["row closed", "row held", "row opened", "row purged", "row reused", "row unlisted", "push", "pushed"], steps);
         // `reused` and `purged` need no commit: their files are as wanted already.
         Assert.Equal((6, 4), (applied.Rows, applied.Files));
-        Assert.Contains(_s.Repo.Log()[^1][..40], _s.Registry.Commits);
+        Assert.Equal(_s.Repo.Log()[^1][..40], _s.Registry.Recorded!.Last);
         Assert.Equal(["Rita", "Sara"], applied.SignedBy);
         Assert.Equal("[\"Rita\",\"Sara\"]", _s.Registry.Events.Last(e => e.TenantId == "held").Detail!["signedBy"]!.ToJsonString());
         Assert.All(_s.Repo.Git(_s.Repo.Remote, "log", "--format=%G?|%GF", "main").Split('\n'), l => Assert.Equal($"G|{_people.Keys.Fingerprint}", l));
@@ -266,13 +266,13 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
     {
         var (_, list, signatures) = await _s.CompareAndSign();
         var held = new List<bool>();
-        _s.Step = async _ => held.Add(await _s.Registry.TermAsync(CancellationToken.None) is not null);
+        _s.Step = async _ => held.Add(await _s.Registry.HeldAsync(CancellationToken.None));
 
         await _s.Apply(list, signatures);
 
         Assert.NotEmpty(held);
         Assert.DoesNotContain(true, held);
-        Assert.NotNull(await _s.Registry.TermAsync(CancellationToken.None));
+        Assert.True(await _s.Registry.HeldAsync(CancellationToken.None));
     }
 
     /// <summary>
@@ -290,6 +290,7 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
             _s.Step = step => step == "pushed" ? throw new Killed() : Task.CompletedTask;
             await Assert.ThrowsAsync<Killed>(() => _s.Apply(list, signatures));
             _s.Step = null;
+            Assert.NotNull(await _s.Registry.WhyNotAsync(_s.Repo.Log()[^1][..40], CancellationToken.None)); // until a run has read it all back
         }
         else
         {
@@ -297,8 +298,7 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
         }
         await _s.Recover(); // nothing is left to write
         var options = _s.Repo.Options("normal");
-        var timeline = new TenantManager.Api.GitOps.RepositoryTimeline(_s.Registry, options);
-        var writer = new TenantManager.Api.GitOps.GitCliWriter(options, new FakePurgeLookup(), timeline);
+        var writer = new TenantManager.Api.GitOps.GitCliWriter(options, new FakePurgeLookup(), _s.Registry);
         await _s.Registry.SuspendAsync("initech", new("operator-1", "r"), CancellationToken.None);
 
         await writer.WriteTenantAsync(TenantManager.Api.GitOps.OutboxProcessor.SpecOf(_s.RowOf("initech")!), CancellationToken.None);
@@ -313,14 +313,14 @@ public sealed class SignedListTests : IClassFixture<SignersFixture>, IDisposable
         await _s.Recover();
         _s.Tenant("late", "ready/1", "suspended/1", cluster: "suspended/1");
         var head = _s.Repo.Log()[^1][..40];
-        Assert.DoesNotContain(head, _s.Registry.Commits);
+        Assert.NotEqual(head, _s.Registry.Recorded!.Last);
         var (_, list, signatures) = await _s.CompareAndSign();
 
         var applied = await _s.Apply(list, signatures);
 
         Assert.Equal((1, 0), (applied.Rows, applied.Files));
         Assert.Equal(head, _s.Repo.Log()[^1][..40]);
-        Assert.Contains(head, _s.Registry.Commits);
+        Assert.Equal(head, _s.Registry.Recorded.Last);
     }
 
     [Fact]

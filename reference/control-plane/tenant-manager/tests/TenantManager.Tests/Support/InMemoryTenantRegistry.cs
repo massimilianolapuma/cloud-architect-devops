@@ -10,7 +10,7 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, ICommitLog, IWriterLease
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease
 {
     private int _processedOutbox;
     private readonly object _gate = new();
@@ -236,70 +236,36 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
-    /// <summary>The events "pushing" and "head-accepted", kept apart from the others; and what each row names.</summary>
-    private readonly List<(string Tenant, string Sha)> _pushes = [];
-    private readonly Dictionary<string, string> _pushed = new(StringComparer.Ordinal);
-    private readonly List<string> _accepted = [];
-    private int _eventsAtEmpty;
+    /// <summary>The one row of the table <c>repository_head</c>.</summary>
+    public RecordedHead? Recorded { get; set; }
 
-    public IReadOnlyCollection<string> Commits => [.. _pushes.Select(p => p.Sha), .. _accepted];
+    private (string Head, string By)? _asked;
 
-    public Task<IReadOnlyList<string>> DisagreeingAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(
-        _pushes.Select(p => p.Tenant).Concat(_pushed.Keys).Distinct()
-            .Where(id => _pushed.GetValueOrDefault(id) != _pushes.LastOrDefault(p => p.Tenant == id).Sha).Order(StringComparer.Ordinal).ToList());
+    public Task<string?> WhyNotAsync(string? head, CancellationToken ct) => Task.FromResult(RecordedHead.WhyNot(Recorded, Events.Any(e => e.CommitSha is not null), head));
 
-    public Task<IReadOnlySet<string>> KnownAsync(IReadOnlyList<string> shas, CancellationToken ct) =>
-        Task.FromResult<IReadOnlySet<string>>(shas.Intersect(Commits.Concat(Events.Select(e => e.CommitSha).OfType<string>())).ToHashSet());
-
-    public Task<bool> KnowsAnyAsync(CancellationToken ct) => Task.FromResult(Events.Skip(_eventsAtEmpty).Any(e => e.CommitSha is not null)
-        || _accepted.LastOrDefault() is { } head && head != RepositoryTimeline.EmptyAccepted);
-
-    public Task RecordAsync(string tenantId, string sha, CancellationToken ct)
+    public async Task<bool> AboutToPushAsync(string? head, string commit, CancellationToken ct)
     {
-        _pushes.Add((tenantId, sha));
-        _pushed[tenantId] = sha;
-        return Task.CompletedTask;
+        if (await WhyNotAsync(head, ct) is not null)
+        {
+            return false;
+        }
+        Recorded = new RecordedHead(head, Recorded is { } row && row.Last == head ? [.. row.Pending, commit] : [commit]);
+        return true;
     }
 
-    public Task RecordCommitAsync(string tenantId, string sha, CancellationToken ct) => RecordAsync(tenantId, sha, ct);
-
-    public Task AcceptHeadAsync(string sha, CancellationToken ct)
+    public Task<bool> ConfirmAsync(string head, Audit audit, CancellationToken ct)
     {
-        foreach (var id in _pushes.Select(p => p.Tenant).Distinct())
-        {
-            _pushed[id] = _pushes.Last(p => p.Tenant == id).Sha;
-        }
-        _accepted.Add(sha);
-        _eventsAtEmpty = sha == RepositoryTimeline.EmptyAccepted ? Events.Count : _eventsAtEmpty;
-        return Task.CompletedTask;
+        var confirmed = _asked is { } asked && asked.Head == head && asked.By != audit.Subject;
+        _asked = confirmed ? null : (head, audit.Subject);
+        Recorded = confirmed ? new RecordedHead(head, []) : Recorded;
+        AddEvent("-", 0, confirmed ? EventKinds.HeadConfirmed : EventKinds.HeadConfirmationAsked, audit.Subject, head);
+        return Task.FromResult(confirmed);
     }
 
-    /// <summary>Only the tenants, or only their events, come back from a backup.</summary>
-    public void RestorePart(InMemoryTenantRegistry backup, bool tenants)
+    public Task AcceptHeadAsync(string? head, CancellationToken ct)
     {
-        lock (_gate)
-        {
-            if (tenants)
-            {
-                _tenants.Clear();
-                _pushed.Clear();
-                foreach (var (id, row) in backup._tenants)
-                {
-                    _tenants[id] = row;
-                }
-                foreach (var (id, sha) in backup._pushed)
-                {
-                    _pushed[id] = sha;
-                }
-            }
-            else
-            {
-                _events.Clear();
-                _events.AddRange(backup._events);
-                _pushes.Clear();
-                _pushes.AddRange(backup._pushes);
-            }
-        }
+        Recorded = new RecordedHead(head, []);
+        return Task.CompletedTask;
     }
 
     /// <summary>An instance in normal mode runs on this registry.</summary>
@@ -307,10 +273,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
 
     public bool CommandRuns { get; private set; }
 
-    /// <summary>Raised by a test: the connection that held the lock was lost, and it was taken again.</summary>
-    public int Term { get; set; } = 1;
-
-    public Task<int?> TermAsync(CancellationToken ct) => Task.FromResult<int?>(CommandRuns ? null : Term);
+    public Task<bool> HeldAsync(CancellationToken ct) => Task.FromResult(!CommandRuns);
 
     public Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct)
     {
@@ -365,7 +328,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         }
     }
 
-    /// <summary>What a backup of now brings back: rows, events and the commits it knows; every outbox entry was done.</summary>
+    /// <summary>What a backup of now brings back: rows, events and the head it recorded; every outbox entry was done.</summary>
     public InMemoryTenantRegistry Copy()
     {
         var copy = new InMemoryTenantRegistry();
@@ -376,13 +339,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 copy._tenants[id] = row;
             }
             copy._events.AddRange(_events);
-            copy._pushes.AddRange(_pushes);
-            copy._accepted.AddRange(_accepted);
-            copy._eventsAtEmpty = _eventsAtEmpty;
-            foreach (var (id, sha) in _pushed)
-            {
-                copy._pushed[id] = sha;
-            }
+            copy.Recorded = Recorded;
         }
         return copy;
     }

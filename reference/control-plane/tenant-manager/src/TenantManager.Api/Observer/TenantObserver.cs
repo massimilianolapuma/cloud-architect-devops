@@ -109,9 +109,8 @@ public static class ObserverRules
 /// and removes the tenant file naming it; once the Application, the namespace and every
 /// volume claimed there are gone, <c>deleted</c> with the evidence record (D9).</item>
 /// </list>
-/// Nothing of this unless the last comparison showed that the registry is not older than the tenants repository
-/// (<see cref="RepositoryTimeline"/>), and a purge starts only on a comparison made for it: an old row may have
-/// one that was withdrawn since.
+/// It starts a purge or a sync only while the head of the tenants repository, read for it, is one that the
+/// registry recorded (<see cref="IRepositoryHeads"/>): an old row may have a purge that was withdrawn since.
 /// It also publishes the product of every tenant (<see cref="ProductStatus"/>). It writes the registry
 /// and, through the writer, the tenants repository; on the cluster only a <see cref="LimitedSync"/>.
 /// </summary>
@@ -126,7 +125,7 @@ public sealed class TenantObserver(
     ObserverOptions options,
     TimeProvider clock,
     ILogger<TenantObserver> logger,
-    RepositoryTimeline? timeline = null)
+    IRepositoryHeads? heads = null)
 {
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
@@ -137,12 +136,6 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
-        // In doubt it looks for itself, and does not wait for the reconciler, whose rounds are minutes apart.
-        if (timeline?.WhyNot is not null && await ProveNowAsync(timeline, ct) is { } whyNot)
-        {
-            logger.LogWarning("observer: nothing is observed: {Reason}", whyNot);
-            return;
-        }
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {
@@ -169,34 +162,23 @@ public sealed class TenantObserver(
         await ObserveProductsAsync(tenants, ct);
     }
 
-    private async Task<string?> ProveNowAsync(RepositoryTimeline timeline, CancellationToken ct)
+    private async Task<bool> MayStartAsync(string what, Tenant tenant, CancellationToken ct)
     {
-        try
+        if (heads is null || await heads.WhyNotAsync((await repository.ReadHeadAsync(ct)).Sha, ct) is not { } why)
         {
-            return await timeline.ProveNowAsync(repository, ct);
+            return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogError(ex, "observer: the registry could not be compared with the tenants repository");
-            return timeline.WhyNot ?? "the comparison failed";
-        }
+        logger.LogWarning("observer: the {What} of {Tenant} is not started: {Reason}", what, tenant.Id, why);
+        return false;
     }
 
     private async Task ObserveSuspensionAsync(Tenant tenant, CancellationToken ct)
     {
         if (tenant.SuspensionAppliedAt is { } applied)
         {
-            if (tenant is not { HeldPurge: null, PurgeWithdrawalBy: null, PurgeAfter: { } from } || clock.GetUtcNow() < from)
-            {
-                return;
-            }
-            // It cannot be taken back, so it does not rest on what the last round had found.
-            if (timeline is not null && await ProveNowAsync(timeline, ct) is { } older)
-            {
-                logger.LogWarning("observer: the purge of {Tenant} is due and not started: {Reason}", tenant.Id, older);
-                return;
-            }
-            if (await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
+            if (tenant is { HeldPurge: null, PurgeWithdrawalBy: null } && tenant.PurgeAfter is { } from && clock.GetUtcNow() >= from
+                && await MayStartAsync("purge", tenant, ct)
+                && await store.TransitionAsync(tenant, TenantStates.Deleting, tenant.MovePhase, EventKinds.PurgeStarted, OutboxKinds.Purge, null,
                     new JsonObject { ["suspensionAppliedAt"] = Text(applied), ["purgeAfter"] = Text(from) }, ct))
             {
                 logger.LogInformation("observer: {Tenant} suspension applied and grace period over: purge queued", tenant.Id);
@@ -254,7 +236,7 @@ public sealed class TenantObserver(
         {
             logger.LogInformation("observer: {Tenant} held: {Reason}", tenant.Id, window.Reason);
         }
-        if (window.Manual && LimitedSync.For(tenant, app!, file) is { } sync && await syncer.StartAsync(sync, ct))
+        if (window.Manual && LimitedSync.For(tenant, app!, file) is { } sync && await MayStartAsync("sync", tenant, ct) && await syncer.StartAsync(sync, ct))
         {
             await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.SyncStarted, null, new JsonObject
             {
@@ -458,7 +440,7 @@ public sealed class TenantObserver(
 }
 
 /// <summary>Runs the observer every <c>Observer:PollSeconds</c>.</summary>
-public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger, WriterGate gate) : BackgroundService
+public sealed class ObserverWorker(TenantObserver observer, ObserverOptions options, ILogger<ObserverWorker> logger, IWriterLease lease) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -467,8 +449,9 @@ public sealed class ObserverWorker(TenantObserver observer, ObserverOptions opti
         {
             try
             {
-                if (!await gate.MayWorkAsync("observer", stoppingToken))
+                if (!await lease.HeldAsync(stoppingToken))
                 {
+                    logger.LogWarning("observer: a recovery command holds the registry: nothing is done this round");
                     continue;
                 }
                 await observer.ObserveOnceAsync(stoppingToken);
