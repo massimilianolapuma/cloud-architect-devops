@@ -35,9 +35,8 @@ ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a c
 window past the 30 minutes (C1), the one sync that the service may start (C2), no purge
 before an applied suspension (C3), a statement that outlives its Pod and does not block
 the purge (C4), a tier change while the product keeps connecting (C5), another placement setting that moves nobody (C6). Run it after
-`ref:control-plane` or after `controlplane:up`. All six passed on 2026-12-24, over two runs and not
-in one (`RESULTS.md`): C1 to C3, up to the stop at C4, took 3150 s, and C4 to C6, which
-`check-failures.sh C4` runs alone, 1685 s. It
+`ref:control-plane` or after `controlplane:up`. All six passed in one run on 2026-12-24, in
+4412 s (`RESULTS.md`). `check-failures.sh C4` runs C4 to C6 alone, which took 1685 s. It
 offboards its own tenants (`cpf-*`) and puts back the two shared settings it changes. `lib.sh`
 holds what both scripts use.
 

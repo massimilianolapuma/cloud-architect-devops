@@ -2,6 +2,36 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-24: the service writes only on a head that its registry recorded
+
+Commit `50d017b`, nothing uncommitted, on a profile made new: `check.sh` **exit 0** in 2250 s, 20:26 to 21:03 local time, `All 16 control-plane assertions passed.`
+
+**A8 is not the same case any more.** Before, the service put the two lost files back by itself. Now the commit that removed them is a head that the registry did not record, although it is signed with the service's key: the service wrote nothing, said why, and restored the files only after two offboarders had confirmed the head. Data, credentials and volumes stayed, as before.
+
+| Measure (seconds, single observations) | Value |
+|---|---|
+| `202` to `ready`: acme, globex, initech, umbrella | 228, 197, 228, 197 |
+| A13, release commit to the digest in the API | 31 |
+| A14, suspension asked to applied, with a product | 76 |
+| A6, writes refused during the tier change, 27 MB | 128.6 |
+| A7, approval to `deleted`, premium | 204 |
+| A7b, approval to `deleted`, standard | 199 |
+| Generation 2 `ready`: globex, umbrella | 56, 41 |
+| A8, push to both Applications gone | 43 |
+| A8, second confirmation to both files restored | 146 |
+| A9, wait on the unsigned head | 456 |
+
+**The slow and failure cases, on the same commit and another profile made new:** `check-failures.sh` **exit 0** in 4412 s, 21:49 to 23:02 local time, `All 6 assertions of the slow and failure cases passed, from C1 on`. This is the first single run that covers all six.
+
+| Case | Seconds, single observations |
+|---|---|
+| C1, held behind the closed window; window open to `ready` | 2029; 41 |
+| C2, suspension asked to applied in a closed window; resume held | 67; 180 |
+| C3, no purge while the window was closed | 180 |
+| C4, approval to `deleted`, with a statement running | 143 |
+| C5, tier change with a connected product, `PUT` to `ready` | 229 |
+| C6, no file changed, three rounds of the reconciler | 450 |
+
 ## 2026-12-24: after the recovery mode was added
 
 Commit `65293e7`, on a profile made new: `check.sh` **exit 0** in 2252 s, 13:38 to 14:15 local time, `All 16 control-plane assertions passed.` The recovery itself has its own trial: `reference/platform-recovery/RESULTS.md`. The slow and failure cases (`task ref:control-plane-failures`) were not run again on this commit.
@@ -57,7 +87,7 @@ The offboardings take longer because a suspension now comes first. The other dif
 
 **Memory requests of the running Pods:** 1850 MiB after the bootstrap, 2106 after A2, 2442 after A6, 2618 at the end (phase 1: 2522 at the end). Planned peak 3418 MiB of 6144 (phase 1: 3194).
 
-**The slow and failure cases, `task ref:control-plane-failures`.** **All six passed, over two runs on 2026-12-24, each on a freshly made cluster. No single run covers all six.**
+**The slow and failure cases, `task ref:control-plane-failures`.** **All six passed, over two runs on 2026-12-24, each on a freshly made cluster. No single run of this commit covers all six; a later one does (first section).**
 
 | Run | Local time | Result |
 |---|---|---|
