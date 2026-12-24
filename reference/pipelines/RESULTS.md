@@ -8,7 +8,7 @@ the tools image.
 
 | Command | Result | Time |
 |---|---|---|
-| `task pipelines:check`, 03:39 | exit 0; 110 tests pass | 31 s |
+| `task pipelines:check`, 03:46 | exit 0; 115 tests pass | 31 s |
 | `task ref:pipelines`, about 02:00 | exit 0; 39 PASS, 2 RECORDED | 188 s, clean-up included |
 | `task ref:pipelines-failures`, about 02:00 | exit 0; 13 PASS, 8 RECORDED | 367 s, clean-up included |
 
@@ -24,6 +24,9 @@ queued and has no result yet.** The results of P0 to P11 and X1 to X4 below are 
 | The policies refuse an image mounted as a volume, signed or not | Nothing yet: a case of P1 is written |
 | The check on the wrappers reports every step that is not a call of a task or on a short list | C2, offline |
 | The same check reports what surrounds a step and is not on a list: shell, folder, variables, another repository or commit, where an artifact is unpacked, the image of a job | C2, offline |
+| On Cloud Build the id from the message reaches the shell as a variable and has to be an id; the record of the build is read after the files of the job before | C2, offline, with six hostile ids in a real shell; not on Cloud Build |
+| Sign refuses an SBOM, a scan or an attestation of another image, and runs the gate on the report again | A test, offline |
+| On a forge `cut` takes neither `--checks` nor `--today` | C7, offline |
 
 ## Offline: C1 to C8
 

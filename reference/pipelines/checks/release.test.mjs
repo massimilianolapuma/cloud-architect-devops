@@ -51,6 +51,14 @@ test('C7 a release: without --confirm it shows the number and writes nothing; wi
   assert.equal(git(r.remote, 'rev-parse', 'v1.7.0^{commit}'), r.fix);
   assert.equal(git(r.remote, 'cat-file', '-t', 'v1.7.0'), 'tag');
 });
+test('C7 on GitHub the results of the checks come from the forge and the date from the clock: neither can be given', () => {
+  const r = started();
+  const bin = join(root, 'bin-green'); mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho success\n'); chmodSync(join(bin, 'gh'), 0o755);
+  const onGitHub = (...args) => node(r, 'release.mjs', ['cut', '--release', '--commit', r.fix, ...args], { FORGE: 'github', PATH: `${bin}:${process.env.PATH}` });
+  ok(onGitHub(), /v1\.7\.0/);
+  for (const more of [green(r, r.fix), ['--today', '2020-01-01']]) { const p = onGitHub(...more); assert.equal(p.rc, 1, p.out); assert.match(p.out, /not on a forge/); }
+});
 test('C7 a breaking change raises the first number; a person may raise it, never lower it', () => {
   const r = started();
   const c = r.commit('feat(api)!: new addresses'); r.push('main');

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 1ff449a33bb356e193fec04509ee0a9119ed729d56fe554622618db1f389a0a1
+source_sha256: 5699c22f80463bfef2e97d2a805a9593036becd87d0206de6378d7180c96a55d
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -304,7 +304,7 @@ Decidono tre ragioni:
 - **Perché Sign è separato.** Build esegue codice di molti pacchetti esterni. Se quel job può firmare, ognuno di essi può firmare.
 - **Perché anche Check è separato.** Nel 2026 è stato [uno scanner a essere avvelenato](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23).
 - **Perché è Sign a impacchettare il chart** (c). Ha già bisogno del diritto di scrivere firme nel registry, quindi non ne guadagna nessuno; il packaging copia i template senza eseguirli (inferenza).
-- **Primo limite: il contenuto.** Una build manomessa può comunque consegnare un'immagine cattiva (inferenza). E su GitHub e Azure Pipelines Sign prende i digest così come Check li passa: da quanto si legge nel codice, un Check avvelenato potrebbe indicare un'altra immagine già presente nel registry.
+- **Primo limite: il contenuto.** Una build manomessa può comunque consegnare un'immagine cattiva (inferenza). E su GitHub e Azure Pipelines Sign prende i digest così come Check li passa: da quanto si legge nel codice, un Check avvelenato potrebbe indicare un'altra immagine già presente nel registry. Sign però rifiuta un SBOM o una scansione che indicano un'immagine diversa da quella che firma, e ripete il gate sul report.
 - **Secondo limite: gli script di Sign.** Ciò che resta fuori da Sign sono le dipendenze esterne. Sign fa il checkout del repository del prodotto ed esegue il suo `Taskfile.yml` e i suoi `ci/*.mjs` con l'identità che apre la chiave. **Chiunque ottenga che una modifica a quei file sia unita e taggata esegue codice accanto alla chiave.** Il controllo sui wrapper non lo vede: confronta i nomi dei task, non i comandi al loro interno.
   - **Deciso (c): la proprietà dei file.** Il team di piattaforma è owner obbligatorio di `Taskfile.yml`, `ci/` e dei wrapper nel repository di ogni prodotto, con [`CODEOWNERS`](/02-delivery/repo-strategy.mdx) o il suo equivalente. È un'impostazione di ogni repository, e non è stata provata su alcun forge.
   - **Più forte, non costruito**: mettere gli script di Sign nell'immagine degli strumenti della piattaforma, dove già devono stare le chiavi pubbliche, e far sì che Sign li esegua da lì.
@@ -666,10 +666,12 @@ Cinque comandi di un solo task, pensati per essere avviati a mano da un approvat
 | `close M.N` | Cancella il branch | La sua punta non ha un tag |
 
 ```bash
-task release -- cut --release --commit <full id> --checks checks.json --fix-list release-records/1.7.0.md
+task release -- cut --release --commit <full id> --fix-list release-records/1.7.0.md
 # it prints the number and writes nothing; the person confirms:
-task release -- cut --release --commit <full id> --checks checks.json --fix-list release-records/1.7.0.md --confirm 1.7.0
+task release -- cut --release --commit <full id> --fix-list release-records/1.7.0.md --confirm 1.7.0
 ```
+
+L'esito dei controlli si chiede al forge e la data è quella dell'orologio: lì nessuno dei due si può passare a mano.
 
 - **Non giudica mai la lista delle correzioni.** Chiede "la lista è stata firmata?", scrive nel tag il percorso che la persona fornisce, e non apre il file. Una lista non firmata, mancante o assente non ferma nulla.
 - **Che cosa resta a una persona**: se tagliare; il numero, confermato o aumentato; la lista delle correzioni e la sua firma; ogni conflitto; due revisioni di una copia; ogni approvazione; che chi taglia non sia chi ha firmato la lista.

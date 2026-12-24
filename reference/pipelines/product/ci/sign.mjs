@@ -3,7 +3,9 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OUT, chartRef, env, imageRef, main, readJson, run, writeJson } from './lib.mjs';
+import { readExceptions } from './exceptions.mjs';
+import { OUT, chartRef, env, imageRef, main, readJson, refuse, run, writeJson } from './lib.mjs';
+import { resultProblems } from './scan.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'sign-'));
 let config;
@@ -29,6 +31,11 @@ export function provenance({ repository, tag, commit }) {
 
 await main(import.meta.url, () => {
   const release = readJson(`${OUT}/release.json`);
+  const wrong = Object.entries(release.images).flatMap(([service, digest]) => {
+    const [sbom, scan, vuln] = ['sbom', 'scan', 'vuln'].map((k) => readJson(`${OUT}/${k}-${service}.json`));
+    return resultProblems(service, digest, { sbom, scan, vuln }, readExceptions());
+  });
+  if (wrong.length) refuse(`nothing is signed:\n  ${wrong.join('\n  ')}`);
   const file = `${OUT}/provenance.json`;
   writeJson(file, provenance(release));
   for (const [service, digest] of Object.entries(release.images)) {

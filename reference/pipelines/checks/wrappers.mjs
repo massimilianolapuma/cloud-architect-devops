@@ -37,10 +37,11 @@ const scriptTasks = (script) => script.trim().split('\n').map((l) => l.trim()).f
 // something else than a task: a step in a form that this file does not know is reported, never left out.
 const GITHUB_ACTIONS = new Set(['actions/checkout', 'actions/upload-artifact', 'actions/download-artifact', 'actions/create-github-app-token', 'azure/login', 'google-github-actions/auth']);
 const AZURE_TASKS = new Set(['PublishPipelineArtifact', 'DownloadPipelineArtifact']);
-const CLOUD_BUILD_STEPS = [ // the builder without its digest, the entrypoint, the arguments
+const CLOUD_BUILD_STEPS = [ // the builder without its digest, the entrypoint, the arguments, the environment
   /^gcr\.io\/cloud-builders\/docker \["load","--input","build\/[a-z-]+\.tar"\]$/,
   /^gcr\.io\/google\.com\/cloudsdktool\/google-cloud-cli \["gcloud","storage","cp","gs:\/\/shop-build-handover\/\$_TAG\/(build|check)\/\*","out\/"\]$/,
-  /^gcr\.io\/google\.com\/cloudsdktool\/google-cloud-cli bash \["-c","mkdir -p out && gcloud builds describe \\"\$_BUILD_ID\\" --format=json > out\/build-record\.json"\]$/,
+// The record of the build, by an id from the message: it reaches the shell as a variable, never as text.
+  `gcr.io/google.com/cloudsdktool/google-cloud-cli bash ${JSON.stringify(['-c', '[[ "$$RECORD_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$$ ]] || exit 1; mkdir -p out && gcloud builds describe "$$RECORD_ID" --format=json > out/build-record.json'])} ${JSON.stringify(['RECORD_ID=$_BUILD_ID'])}`,
 ];
 const only = (step, ...keys) => Object.keys(step).every((k) => keys.includes(k));
 const githubStep = (s) => {
@@ -55,10 +56,10 @@ const azureStep = (s) => {
   return AZURE_TASKS.has(task) ? [] : [null];
 };
 const cloudBuildStep = (s) => {
-  if (!only(s, 'name', 'entrypoint', 'args')) return [null];
-  if (s.entrypoint === 'task') return Array.isArray(s.args) ? scriptTasks(`task ${s.args.join(' ')}`) : [null];
-  const said = [String(s.name).replace(/@.*$/, ''), s.entrypoint, JSON.stringify(s.args)].filter(Boolean).join(' ');
-  return CLOUD_BUILD_STEPS.some((x) => x.test(said)) ? [] : [null];
+  if (!only(s, 'name', 'entrypoint', 'args', 'env')) return [null];
+  if (s.entrypoint === 'task') return Array.isArray(s.args) && s.env === undefined ? scriptTasks(`task ${s.args.join(' ')}`) : [null];
+  const said = [String(s.name).replace(/@.*$/, ''), s.entrypoint, JSON.stringify(s.args), s.env && JSON.stringify(s.env)].filter(Boolean).join(' ');
+  return CLOUD_BUILD_STEPS.some((x) => (typeof x === 'string' ? x === said : x.test(said))) ? [] : [null];
 };
 
 // What surrounds a call decides what it runs: a shell, a folder, a variable of the interpreter, the code
@@ -123,7 +124,10 @@ function azureSurroundings(text) {
 }
 function cloudBuildSurroundings(text) {
   const b = parse(text);
-  return [...others(b.options, 'logging', 'requestedVerifyOption', 'env').map((k) => `options.${k}`), ...variables(b.options?.env),
+  const steps = (b.steps ?? []).map((s) => JSON.stringify(s.args ?? ''));
+  const record = steps.findIndex((s) => s.includes('builds describe'));
+  const early = record >= 0 && steps.some((s, i) => i > record && s.includes('"storage","cp"'));
+  return [...(early ? ['a copy of files after the record of the build'] : []), ...others(b.options, 'logging', 'requestedVerifyOption', 'env').map((k) => `options.${k}`), ...variables(b.options?.env),
     ...(b.steps ?? []).filter((s) => s.entrypoint === 'task').flatMap((s) => toolsImage(s.name))];
 }
 

@@ -2,6 +2,10 @@
 // planted fault at a time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { azureSchema, cloudBuildSchema, load, problems } from './wrappers.mjs';
 import { PRODUCT } from './testkit.mjs';
 
@@ -85,6 +89,39 @@ for (const [what, file, from, to] of [
   ['the code of another repository on Azure Pipelines', AZ, 'checkout: self', 'checkout: other'],
   ['a variable that changes the interpreter, on Cloud Build', CB('sign'), '\n  env:\n', '\n  env:\n    - NODE_OPTIONS=--require=./x.cjs\n'],
 ]) test(`C2 refuses ${what}`, () => refused(edit(file, from, to), /changes what a task runs/));
+
+// Cloud Build puts a substitution into the text of a step before the shell reads it, and those of Check and
+// Sign come from a message. So no script may hold one: the value goes through the step's environment.
+test('C2 no script of Cloud Build holds a substitution', () => {
+  for (const job of ['build', 'check', 'sign']) {
+    const old = files[CB(job)].replace(/    env: \[RECORD_ID=\$_BUILD_ID\]\n/, '').replace(/      - .*builds describe.*\n/, `      - mkdir -p out && gcloud builds describe "$_BUILD_ID" --format=json > out/build-record.json\n`);
+    if (old !== files[CB(job)]) refused({ ...files, [CB(job)]: old }, /something else than a task|substitution/);
+  }
+  const at = '    env: [RECORD_ID=$_BUILD_ID]\n';
+  refused(edit(CB('sign'), at, '    env: [RECORD_ID=$_BUILD_ID, NODE_OPTIONS=x]\n'), /something else than a task/);
+  refused(edit(CB('sign'), '|| exit 1; ', '; '), /something else than a task/);
+});
+test('C2 the record of the build is read after the files of the job before, which could hold another one', () => {
+  for (const job of ['check', 'sign']) {
+    const text = files[CB(job)];
+    const steps = text.slice(text.indexOf('steps:\n') + 7).split(/(?=^  - name: )/m).filter((x) => x.startsWith('  - name: '));
+    refused({ ...files, [CB(job)]: text.replace(steps[0] + steps[1], steps[1] + steps[0]) }, /record of the build/);
+  }
+});
+// What the shell of that step does with a hostile id: `$$` is Cloud Build's way to write `$`.
+test('C2 the step that reads the build record accepts an id and nothing else', () => {
+  for (const job of ['check', 'sign']) {
+    const script = /- '(\[\[.*builds describe.*)'\n/.exec(files[CB(job)])[1].replaceAll('$$', '$');
+    const dir = mkdtempSync(join(tmpdir(), 'cb-'));
+    try {
+      writeFileSync(join(dir, 'gcloud'), '#!/bin/sh\necho "$3" > called\n', { mode: 0o755 });
+      const run = (id) => { rmSync(join(dir, 'called'), { force: true }); const { status } = spawnSync('bash', ['-c', script], { cwd: dir, env: { PATH: `${dir}:${process.env.PATH}`, RECORD_ID: id } }); return [status, existsSync(join(dir, 'called')) ? readFileSync(join(dir, 'called'), 'utf8').trim() : null, readdirSync(dir).includes('owned')]; };
+      const id = '0a1b2c3d-1111-2222-3333-444455556666';
+      assert.deepEqual(run(id), [0, id, false]);
+      for (const bad of ['"; touch owned; "', '$(touch owned)', `${id}; touch owned`, `${id}\ntouch owned`, '--help', '']) assert.deepEqual(run(bad), [1, null, false], bad);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
 
 test('C2 control: Build holds an identity of its own towards the registry', () => {
   for (const f of [GH, AZ, CB('build')]) assert.match(files[f], /build/i);

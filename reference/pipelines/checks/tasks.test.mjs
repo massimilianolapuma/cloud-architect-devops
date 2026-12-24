@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { join } from 'node:path';
 import { root, cleanup } from './testkit.mjs';
 import { checkExceptions } from '../product/ci/exceptions.mjs';
-import { blocking } from '../product/ci/scan.mjs';
+import { blocking, resultProblems } from '../product/ci/scan.mjs';
 import { checkBundle, writeIndex } from '../product/ci/evidence.mjs';
 import { checkHandover, fromCloudBuild } from '../product/ci/handover.mjs';
 
@@ -58,6 +58,21 @@ test('the gate stops on High and Critical with a fix, and only on those', () => 
 test('the gate refuses an exception that calls a Critical flaw High', () => {
   assert.deepEqual(blocking(report([], [flaw()]), exception), []);
   assert.match(blocking(report([], [flaw({ Severity: 'CRITICAL' })]), exception).join(), /says HIGH/);
+});
+
+// --- what Sign takes from Check --------------------------------------------------------------
+test('Sign takes the results of a scan only for the image that it signs, and only if the gate passes', () => {
+  process.env.REGISTRY = 'eu.example'; process.env.PROJECT = 'shop';
+  const a = `sha256:${'a'.repeat(64)}`; const b = `sha256:${'b'.repeat(64)}`;
+  const of = (digest, more = {}) => { const ref = `eu.example/shop/orders@${digest}`; const scan = { ArtifactName: ref, ...report([]), ...more }; return { sbom: { name: ref }, scan, vuln: { scanner: { result: scan } } }; };
+  const problems = (results, exceptions = '') => resultProblems('orders', a, results, exceptions).join('\n');
+  assert.equal(problems(of(a)), '');
+  assert.match(problems(of(b)), /SBOM[\s\S]*scan[\s\S]*attestation/);
+  assert.match(problems({ ...of(a), sbom: of(b).sbom }), /SBOM/);
+  assert.match(problems({ ...of(a), vuln: of(b).vuln }), /attestation/);
+  const bad = of(a, report([flaw()]));
+  assert.match(problems(bad), /CVE-1/);
+  assert.match(problems({ ...of(a), vuln: bad.vuln }), /attestation/, 'a report that was changed after the scan');
 });
 
 // --- hand-over ---------------------------------------------------------------------------------

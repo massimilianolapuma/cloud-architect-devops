@@ -11,7 +11,8 @@ const USAGE = `usage:
   release.mjs open <M.N>
   release.mjs copy <commit> --to <M.N> --name <name>
   release.mjs close <M.N>
-Without --confirm, cut shows the number and writes nothing.`;
+Without --confirm, cut shows the number and writes nothing. --checks and --today only with FORGE=none:
+on a forge the results of the checks are asked of it.`;
 
 // --- versions and history ----------------------------------------------------------------------
 const numbers = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
@@ -92,6 +93,8 @@ function patch(of, commit, late) {
 
 function cut(o) {
   if (Boolean(o.release) === Boolean(o['patch-of'])) refuse(USAGE);
+  // On a forge both come from the forge and from the clock. Given by hand they are for a repository without one.
+  if (process.env.FORGE !== 'none' && (o.checks || o.today)) refuse('--checks and --today are for a repository that is not on a forge');
   const commit = commitId(o.commit);
   checksAreGreen(o.checks, commit);
   const late = lateFlags(commit, o.today ?? new Date().toISOString().slice(0, 10));

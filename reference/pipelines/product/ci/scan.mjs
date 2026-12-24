@@ -1,6 +1,7 @@
 // Check: SBOM and scan of the images that were pushed, by digest. Runs none of the product's code.
 //   scan.mjs sbom | scan
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { FILE, readExceptions, statedSeverity } from './exceptions.mjs';
 import { OUT, imageRef, main, readJson, refuse, run, writeJson, yaml } from './lib.mjs';
 
@@ -18,6 +19,18 @@ export function blocking(report, exceptions) {
     }
   }
   return found;
+}
+
+// What Sign asks of the results that Check hands on, before it signs: they name this very image, the report
+// in the attestation is the one that was read, and the gate passes on it too.
+export function resultProblems(service, digest, { sbom, scan, vuln }, exceptions) {
+  const ref = imageRef(service, digest);
+  const attested = vuln?.scanner?.result;
+  const found = [];
+  if (sbom?.name !== ref) found.push(`the SBOM is of ${sbom?.name}`);
+  if (scan?.ArtifactName !== ref) found.push(`the scan is of ${scan?.ArtifactName}`);
+  if (attested?.ArtifactName !== ref || !isDeepStrictEqual(attested.Results ?? [], scan?.Results ?? [])) found.push('the attestation does not hold the report of this scan');
+  return [...found, ...blocking(scan ?? {}, exceptions)].map((f) => `${service}: ${f}`);
 }
 
 const trivy = (...args) => run('trivy', ['--quiet', ...args]);
