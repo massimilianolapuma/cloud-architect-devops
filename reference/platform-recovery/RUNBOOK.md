@@ -1,0 +1,31 @@
+# Runbook: the platform is gone
+
+Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuild.sh <incident> <step>`; its last line begins with `OK`, or it says `REFUSED` and why. A step that ended without `OK` can be run again; after two failures of one person, somebody else goes on. `./rebuild.sh <incident> show` prints the incident file and what each step took.
+
+**Loss, or attack? If nobody knows, attack.** Then an archive from before the first intrusion is taken (`2 <name of the archive>`), OpenBao starts new and empty, and the keys are replaced first ("Keys after a theft", ADR 0017). This piece covers the plain loss.
+
+| Step | Do | `OK` says |
+|---|---|---|
+| 1 | `1 <time of the loss> <minutes of data that may be lost>` | The incident is open, in the store |
+| 2 | `2`: envelope, then archive. If the newest one is refused, name the one before it | Signature good, the archive's hour |
+| 3 | **Not here.** Shut the old hub out: Git, store, secret store, the tenants' clusters | |
+| 4 | `4`: a new cluster and its images | A node ready, no tenant on it |
+| 5 | **Not here.** The cluster's identity at the provider | |
+| 6 | `6`: the repositories, from the bundles | The last commit and its hour; a test push refused |
+| 7 | `7`: operators and Argo CD, sync off, the ApplicationSet controller at zero | 0 tenants, 0 automatic syncs |
+| 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
+| 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong; a test change: 503 |
+| 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
+| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there`. Then `11 <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
+| | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
+| 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **Refused because something moved: back to 11** |
+| 13 | **Not here.** Keycloak cleaned, then opened | |
+| 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once | Every tenant Synced, and closed |
+| | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
+| 15 | `15`: backups into new folders, a new archive. Suspend and resume one tenant. Stop the clock | The new archive |
+
+**A clean registry is restored whole.** After any repair of it by hand, before the service starts: `DELETE FROM repository_head;`. Two offboarders then have to confirm the head.
+
+**Why step 9 starts the service, and not step 8**: its signing key is in OpenBao.
+
+**A stamp that lives** (not the case of this piece; the order is shown by `failures.sh`, F2): before it may reach the recovered OpenBao, stop its External Secrets, compare each living Secret, write the value that opens the database back, then start External Secrets again. Otherwise the old password is written over the good one, without an error.

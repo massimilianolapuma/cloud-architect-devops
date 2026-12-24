@@ -23,6 +23,7 @@ tasks:
       - task: db-releases:check
       - task: service-contracts:check
       - task: tenant-recovery:check
+      - task: platform-recovery:check
       - task: platform-recovery:model
       - task: services:test
       - task: charts:check
@@ -76,6 +77,11 @@ tasks:
     cmds:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick
+
+  platform-recovery:check:
+    desc: Check the rules of a rebuild offline (the incident file, the order of the steps, the moment, the checks of a copy of OpenBao, the store's client; Node only); no network, no machine
+    cmds:
+      - node --test "reference/platform-recovery/*.test.mjs"
 
   platform-recovery:model:
     desc: Check the rules of the platform recovery's comparison in their model (every order of events for one tenant, id used twice), and that the service's rule is the model's; about 10 seconds
@@ -190,6 +196,8 @@ tasks:
       - task: ref:database-releases-cluster
       - task: ref:service-contracts
       - task: ref:tenant-recovery
+      # Last: it deletes the profile and makes it again, twice.
+      - task: ref:platform-recovery
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -349,6 +357,28 @@ tasks:
       - bash reference/tenant-recovery/up.sh
       - bash reference/tenant-recovery/failures.sh
       - bash reference/tenant-recovery/down.sh
+
+  ref:platform-recovery:
+    desc: Prove that the platform comes back on minikube cad after its profile was deleted (a store outside it, a signed archive, one moment for registry and OpenBao, a torn copy, the signed list, tenants resumed one by one; P1-P3, T3); DELETES the profile cad and makes it again; needs 3 GB of free disk
+    cmds:
+      - task: machine:status
+      - bash reference/platform-recovery/down.sh
+      - task: testbed:down
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/platform-recovery/up.sh
+      - bash reference/platform-recovery/check.sh
+      - bash reference/platform-recovery/down.sh
+
+  ref:platform-recovery-failures:
+    desc: On request, not in e2e. Show on minikube cad what the order of the rebuild is for (the comparison left out, a living stamp let in too early, a stolen signing key; F1-F3); DELETES the profile cad and makes it again
+    cmds:
+      - task: machine:status
+      - bash reference/platform-recovery/down.sh
+      - task: testbed:down
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/platform-recovery/up.sh
+      - bash reference/platform-recovery/failures.sh
+      - bash reference/platform-recovery/down.sh
 
   testbed:down:
     desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
