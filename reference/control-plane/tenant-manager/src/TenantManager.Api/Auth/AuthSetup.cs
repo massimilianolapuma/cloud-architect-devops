@@ -57,12 +57,14 @@ public static class AuthSetup
                 }
                 options.Events = new JwtBearerEvents
                 {
-                    // Every event names who asked: a token without a subject is refused.
+                    // Every event names who asked, and some acts need two people, told apart by the subject
+                    // exactly as it is: a token without one, or with space around it, is refused.
                     OnTokenValidated = context =>
                     {
-                        if (string.IsNullOrEmpty(context.Principal?.FindFirst("sub")?.Value))
+                        var subject = context.Principal?.FindFirst("sub")?.Value;
+                        if (string.IsNullOrWhiteSpace(subject) || subject != subject.Trim())
                         {
-                            context.Fail("token has no subject");
+                            context.Fail("token has no usable subject");
                         }
                         return Task.CompletedTask;
                     },

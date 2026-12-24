@@ -260,12 +260,8 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
     private static string Text(DateTimeOffset at) => at.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture).Replace("+00:00", "Z", StringComparison.Ordinal);
 }
 
-/// <summary>
-/// One order in the incident file. <paramref name="From"/> belongs to <c>settings</c> only. <paramref name="Subject"/>
-/// is the author's in the platform's identity provider, the <c>sub</c> of their tokens: the file is written by
-/// hand, so it is what the author says, printed on the list for the two who sign.
-/// </summary>
-public sealed record IncidentOrder(string Tenant, int Generation, string Order, string By, DateTimeOffset At, string? From, string? Subject = null)
+/// <summary>One order in the incident file. <paramref name="From"/> belongs to <c>settings</c> only.</summary>
+public sealed record IncidentOrder(string Tenant, int Generation, string Order, string By, DateTimeOffset At, string? From)
 {
     public const string Suspend = "suspend";
     public const string Purge = "purge";
@@ -289,7 +285,7 @@ public sealed record IncidentOrder(string Tenant, int Generation, string Order, 
 /// </summary>
 public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> Orders, string Digest)
 {
-    private static readonly string[] Fields = ["tenant", "generation", "order", "by", "at", "from", "subject"];
+    private static readonly string[] Fields = ["tenant", "generation", "order", "by", "at", "from"];
     private static readonly string[] Sources = ["registry", "file", "list", "cluster"];
 
     public static IncidentFile Parse(string json)
@@ -314,7 +310,7 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
                 throw new RecoveryRefusedException($"{here}: settings, and only settings, names `from`: {string.Join(", ", Sources)}");
             }
             return new IncidentOrder(Read.TenantId(o, "tenant", here), Read.Generation(o, here), order, Read.Text(o, "by", here),
-                Read.Moment(Read.OptionalText(o, "at"), here), from, Read.Optional(o, "subject") is null ? null : Read.Text(o, "subject", here));
+                Read.Moment(Read.OptionalText(o, "at"), here), from);
         }).ToList();
         for (var i = 1; i < orders.Count; i++)
         {
@@ -349,7 +345,7 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
 
     public Opening? OpeningOf(string tenant) =>
         Orders.LastOrDefault(o => o.Tenant == tenant && o.OpensOrCloses) is { Order: IncidentOrder.Open } last
-            ? new Opening(last.Generation, last.By, last.Subject)
+            ? new Opening(last.Generation, last.By)
             : null;
 
     /// <summary>Who looked and found the data of this generation there; null when nobody said so.</summary>

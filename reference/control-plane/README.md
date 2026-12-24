@@ -113,12 +113,12 @@ What a tenant looks like:
 
     | Who | Does | May not |
     |---|---|---|
-    | The two who compare | Declare the cluster `lost`, make the list, ask, sign it | Sign alone |
+    | The two who compare | Declare the cluster `lost`, make the list, ask, sign it | Sign alone; open by name, in the incident file, a tenant whose restore is recorded |
     | Who restores (ADR 0016) | Brings back the data of each tenant and checks it | |
     | An offboarder | Records the restore, each tenant with its generation: `POST /data-restorations` | Resume those tenants, also with the role `operator`: `409` |
-    | An operator, another person | Resumes each tenant, one by one | Record a restore |
+    | An operator, another person | Resumes each tenant, one by one, with a token of their own: the only way to open it | Record a restore |
 
-    Persons are compared by the subject of their token, the same in every token and with every role; one person with two accounts is two subjects, which only the identity provider can prevent. The rule ends when the observer has seen the tenant `ready` again. An opening by name in the incident file follows it too: the order names its author's subject in `subject`, and without it does not count for a tenant whose restore was recorded. The file is written by hand, so that subject is what the author says: the list prints it for the two who sign.
+    Persons are compared by the subject of their token, exactly: it is the same in every token and with every role, and a token whose subject is empty or has space around it is refused. One person with two accounts is two subjects, which only the identity provider can prevent. The rule ends when the observer has seen the tenant `ready` again. Until then no opening by name in the incident file counts, whoever wrote it: the file is written by hand and cannot prove its author. The list says so, and who recorded the restore.
   - *The product after a new hub*: an Application made new over living objects has no sync of its own yet, so the API shows no `product` for that tenant, and does not report it as overdue, until its next sync.
   - *Data gone.* A purge may have dropped the database before it was held, and the first sync makes an empty one again. The row keeps the mark `gone`, or `unknown` when nobody can tell, from the registry, the last known list, or the cluster's `Database` object. A tenant with it is not resumed, nor opened by name. A person who looked answers an `unknown` with the order `data-there` in the incident file; only `data-restoration` answers a `gone`.
   - The rule is in `Recovery/Judgement.cs`. A test compares it with the design's model on every combination of voices.

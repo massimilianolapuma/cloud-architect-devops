@@ -398,8 +398,9 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("gone", DataLine(closed));
 
         await _s.Registry.RecordDataRestoreAsync("acme", 1, new("alice", "r"), CancellationToken.None);
-        _s.Order("acme", 1, "open", subject: "bruno");
-        Assert.Equal(VerdictKind.Open, Of(await Recover()).Verdict.Kind);
+        Assert.Equal(VerdictKind.Suspended, Of(await Recover()).Verdict.Kind); // the old order opens nothing after the restore
+        Assert.Null(_s.RowOf("acme")!.DataGone);
+        Assert.Equal(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", new("bruno", "r"), CancellationToken.None)).Kind);
     }
 
     /// <summary>
@@ -436,28 +437,26 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     }
 
     /// <summary>
-    /// The incident file is written by hand: its author is known only by the subject that the order names. An
-    /// opening of a tenant whose restore was recorded counts when that is another person's, and not when nobody can tell.
+    /// The incident file is written by hand, so nobody can tell who wrote an opening. After a recorded restore
+    /// none counts: only the resume of another person, who signs in, opens the tenant.
     /// </summary>
-    [Theory]
-    [InlineData("alice", false)]
-    [InlineData(null, false)]
-    [InlineData("bruno", true)]
-    public async Task AfterARestore_AnOpeningByName_NeedsAnotherPerson(string? subject, bool counts)
+    [Fact]
+    public async Task AfterARestore_NoOpeningByNameCounts_AndTheListSaysWhoRecordedIt()
     {
         _s.Tenant("acme", "suspended/1", "suspended/1", cluster: "suspended/1");
         _s.Registry.Seed(_s.RowOf("acme")! with { DataGone = TenantData.Gone });
         await _s.Registry.RecordDataRestoreAsync("acme", 1, Somebody, CancellationToken.None); // alice
-        _s.Order("acme", 1, "open", subject: subject);
+        _s.Order("acme", 1, "open"); // by Bruno, who says so
 
         var list = await Recover();
 
-        Assert.Equal(counts ? VerdictKind.Open : VerdictKind.Suspended, Of(list).Verdict.Kind);
-        var why = string.Join(" ", Of(list).Verdict.Reasons);
-        Assert.Contains(counts ? "Bruno (bruno)" : subject is null ? "does not name its subject" : "alice recorded the restore", why);
+        Assert.Equal(VerdictKind.Suspended, Of(list).Verdict.Kind);
+        Assert.Contains("the opening by Bruno does not count: alice recorded the restore", string.Join(" ", Of(list).Verdict.Reasons));
+        Assert.Equal(ResultKind.Conflict, (await Resume()).Kind); // alice
+        Assert.Equal(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", new("bruno", "r"), CancellationToken.None)).Kind);
     }
 
-    /// <summary>Without a restore an opening needs no subject, as before; and once the tenant was active the rule has ended.</summary>
+    /// <summary>Without a restore an opening counts as before; and once the tenant was active the rule has ended.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

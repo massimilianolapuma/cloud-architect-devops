@@ -501,4 +501,22 @@ public sealed class HeldPurgeContractTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, (await ResumeAs("bob")).StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, (await ResumeAs("carol")).StatusCode);
     }
+
+    /// <summary>A subject that is nearly another's would be another person: such a token is no token.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData(" alice")]
+    [InlineData("alice ")]
+    [InlineData("alice\t")]
+    [InlineData("alice\n")]
+    public async Task ATokenWhoseSubjectIsEmptyOrPadded_IsRefused(string subject)
+    {
+        SeedLost("acme");
+        await RestoredAll(new { tenants = new[] { new { id = "acme", generation = 1 } } }); // alice
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ResumeAs(subject)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.ClientAs("reader", subject).GetAsync("/tenants/acme")).StatusCode);
+        Assert.Equal(TenantStates.Suspended, Row().State);
+    }
 }
