@@ -175,6 +175,21 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Equal(days > 0 ? date.UtcDateTime.Date : DateTime.UtcNow.Date, _s.RowOf("acme")!.PurgeAfter!.Value.UtcDateTime.Date);
     }
 
+    /// <summary>Two copies with two dates: the later one, whichever copy has it.</summary>
+    [Theory]
+    [InlineData(5, 20)]
+    [InlineData(20, 5)]
+    public async Task TwoDatesForOnePurge_TheLaterCounts(int inTheRow, int onTheList)
+    {
+        var today = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
+        _s.Tenant("acme", "deleting/1", "purge/1", list: "deleting/1", cluster: "suspended/1", purgeAfter: today.AddDays(inTheRow));
+        _s.Known("acme", "purgeNotBefore", today.AddDays(onTheList).ToString("O"));
+
+        await Recover();
+
+        Assert.Equal(today.AddDays(20), _s.RowOf("acme")!.PurgeNotBefore);
+    }
+
     [Fact]
     public async Task AHeldPurge_WhoseDateNobodyKnows_SaysSo_AndHasAWholeGracePeriod_WhichALaterRunDoesNotMove()
     {
