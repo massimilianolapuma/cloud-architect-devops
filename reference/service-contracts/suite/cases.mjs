@@ -280,3 +280,26 @@ add('B7 an amount that is not a positive whole number is refused by the call, by
   }
   same((await o.place(1)).amount, 1, 'control');
 });
+const present = (order) => sql(A, 'select address, status, version from orders.orders where id = $1', [order]); const sent = (order) => count(A, 'orders.outbox', 'subject = $1', [order]);
+add('B7 nothing leaves shipped or cancelled: such a call gets 409 and changes nothing, and no checkout starts afterwards', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A); const taken = [];
+  for (const [end, others] of [['cancelled', ['packed', 'shipped']], ['shipped', ['packed', 'cancelled']]]) {
+    const { order } = await o.place(); await o.change(order, { status: end }); const before = [await present(order), await sent(order)];
+    for (const body of [...others.map((status) => ({ status })), { address: 'Via Po 9' }, { address: 'Via Po 9', status: others[0] }, { address: 'Via Po 9', status: end }]) await o.change(order, body).then(() => taken.push([end, body]), (e) => assert.match(e.message, /: 409/));
+    same(taken, []); same([await present(order), await sent(order)], before); same((await checkout(o, order)).status, end); await quiet(A); same([await sagas(order), await invoices(order)], [0, 0]);
+  }
+});
+add('B7 the ways that are open: placed, packed, shipped; packed, cancelled; a repeated call answers the same and sends nothing', async () => {
+  await fresh(); await start('billing', A); const o = await start('orders', A);
+  for (const way of [['packed', 'shipped'], ['packed', 'cancelled'], ['shipped'], ['cancelled']]) {
+    const { order } = await o.place();
+    for (const status of way) { const body = { address: `Via Po ${status}`, status }; const first = await o.change(order, body); const before = [await present(order), await sent(order)]; same(first.status, status);
+      same(await o.change(order, body), first); same(await o.change(order, { status }), first); same([await present(order), await sent(order)], before, `${status}, repeated`); }
+    await quiet(A); same(await copyOf(A, order), await orderOf(A, order));
+  }
+});
+add('B7 an order packed while its checkout is open is still cancelled by a refusal, once; a call to pack it again gets 409', async () => {
+  await fresh(); const o = await start('orders', A); const { order } = await o.place(60000); await checkout(o, order); await o.change(order, { status: 'packed' }); await start('billing', A); same(await finished(order), 'cancelled'); await quiet(A);
+  same((await orderOf(A, order)).status, 'cancelled'); same(await copyOf(A, order), await orderOf(A, order)); same(await moves(order), ['reserved', 'invoice refused', 'released']); await assert.rejects(o.change(order, { status: 'packed' }), /: 409/);
+  await checkout(o, order); await quiet(A); same([await sagas(order), await sent(order)], [1, 6], 'placed, packed, cancelled and three questions');
+});

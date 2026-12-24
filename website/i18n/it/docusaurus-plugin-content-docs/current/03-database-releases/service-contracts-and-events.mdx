@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c0321f6f731d4c585c0b9cce68d8bf5751599fc6aeb8b35b7c773f798b2f5975
+source_sha256: 9d62b602c459a07c82a23743208331eb52648c2faed260c87804ccd9632c7b00
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -335,7 +335,7 @@ Si pone cinque domande in una sola transazione. Solo dopo conferma il messaggio 
 5. **È più recente?** Se lo chiede solo un ricevente che tiene una copia.
 
 - *Anche un passo che fallisce cinque volte* porta a mettere da parte il messaggio (proposto; visto, B5). Una connessione persa non conta: non è colpa del messaggio.
-- *Una chiamata che modifica qualcosa* porta un request id. [Una seconda chiamata con lo stesso id](https://google.aip.dev/155) riceve lo stato attuale di ciò che ha creato la prima (visto, B2).
+- *Una chiamata che modifica qualcosa* porta un request id. [Una seconda chiamata con lo stesso id](https://google.aip.dev/155) riceve lo stato attuale di ciò che ha creato la prima (visto, B2). Nel campione lo fa solo l'inserimento di un ordine; una modifica ripetuta si riconosce dallo stato che chiede.
 - *Un effetto esterno*, per esempio un pagamento, riceve come chiave l'id del messaggio. Se l'altra parte non accetta una chiave, può avvenire due volte.
 
 ### Ordine, stato completo e versione
@@ -650,7 +650,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). I servizi sono processi sul Mac, il motore e il broker sono container con TLS. Salvo diversa indicazione in una riga, i risultati sono in `reference/service-contracts/RESULTS.md`:
   - `task service-contracts:check`, 2026-12-24: **exit 0, 27 test superati, 11 saltati**, in 4-5 s. Gli 11 sono K4 con oasdiff, che non è installato su questo Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 122,8 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **43 casi su 43**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 125,9 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **46 casi su 46**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
 
     | Id | Che cosa è stato superato |
     |---|---|

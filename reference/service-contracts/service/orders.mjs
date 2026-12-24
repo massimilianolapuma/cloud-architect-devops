@@ -8,7 +8,8 @@ import { tx } from './store.mjs';
 
 const NOW = '(extract(epoch from clock_timestamp()) * 1000)::bigint';
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
-const BUSY = Symbol('a checkout is open');
+const CONFLICT = Symbol('409');
+const NEXT = { placed: ['packed', 'shipped', 'cancelled'], packed: ['shipped', 'cancelled'] }; // nothing leaves shipped or cancelled
 const view = (r) => ({ order: r.id, address: r.address, status: r.status, amount: Number(r.amount) });
 
 export function orders({ db, build, due = 60000 }) {
@@ -46,10 +47,15 @@ export function orders({ db, build, due = 60000 }) {
     await c.query(`insert into orders.saga values ($1, 'checkout', 1, 'reserve-credit', 'open', now() + $2 * interval '1 millisecond', $3)`, [saga.id, due, id]);
     await ask(c, saga, 'reserve-credit'); return { row, events: [] };
   });
-  // While a checkout is open its answer decides whether the order is cancelled; a call that would decide too is refused.
+  // A change by a call, whole or not at all. What the order already is counts as no change, so a call can be repeated: no
+  // event, no new version. A shipped or cancelled order stays as it is, its address too. While a checkout is open its answer
+  // decides whether the order is cancelled; a call that would decide too is refused.
   const patch = (id, body) => change(async (c) => {
-    if (await locked(c, id) && ['cancelled', 'shipped'].includes(body.status) && await has(c, id, ['open'])) return { row: BUSY, events: [] };
-    return update(c, id, body);
+    const row = await locked(c, id); if (!row) return { row, events: [] };
+    const now = Object.fromEntries(['address', 'status'].filter((k) => body[k] !== undefined && body[k] !== row[k]).map((k) => [k, body[k]])); if (!Object.keys(now).length) return { row, events: [] };
+    const may = Object.hasOwn(NEXT, row.status) && (now.status === undefined || NEXT[row.status].includes(now.status));
+    if (!may || (['cancelled', 'shipped'].includes(now.status) && await has(c, id, ['open']))) return { row: CONFLICT, events: [] };
+    return update(c, id, now);
   });
   async function answered(c, { data: { saga, credit, invoice } }) {
     const { rows: [s] } = await c.query(`${LOAD} where s.id = $1 and s.state = 'open' for update of s`, [saga]); if (!s) return;
@@ -70,7 +76,7 @@ export function orders({ db, build, due = 60000 }) {
   // Who may call is not checked here: that is the token of ADR 0007.
   async function call(method, path, headers, body) {
     const text = (v) => typeof v === 'string' && v.length > 0; const m = new RegExp(`^/v1/orders(?:/(${UUID})(/checkout)?)?$`).exec(path); if (!m) return [404];
-    const answer = (row) => (row === BUSY ? [409] : row ? [200, view(row)] : [404]); const [, id, checkout] = m;
+    const answer = (row) => (row === CONFLICT ? [409] : row ? [200, view(row)] : [404]); const [, id, checkout] = m;
     if (method === 'POST' && !id) return new RegExp(`^${UUID}$`).test(headers['request-id'] ?? '') && text(body.address) && positive(body.amount) ? answer(await place(headers['request-id'], body)) : [400];
     if (method === 'GET' && id && !checkout) return answer((await db.query('select * from orders.orders where id = $1', [id])).rows[0]);
     if (method === 'POST' && checkout) return answer(await startCheckout(id));

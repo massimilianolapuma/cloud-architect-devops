@@ -9,9 +9,9 @@ Versions: Node 26.15.1 on the Mac, `pg` 8.23.1, `@nats-io/transport-node` and `@
 | Command | Result |
 |---|---|
 | `task service-contracts:check` | exit 0 in 4 to 5 s: 27 tests passed, **11 skipped**: K4 with oasdiff, which is not installed on this Mac |
-| `task ref:service-contracts` | exit 0 in 122.8 s, 14:44 to 14:46, from a clean state: K4 11 of 11, 20 checks of the connection, 43 of 43 cases (105.5 s) |
+| `task ref:service-contracts` | exit 0 in 125.9 s, 14:50 to 14:52, from a clean state: K4 11 of 11, 20 checks of the connection, 46 of 46 cases (108.8 s) |
 
-The first live run of the piece had 30 of 33 cases. The three failures were faults of the suite: its wait for "everything is read" could end too early, and two cases waited for a service that they had not started. The full run before the last one, at 14:35, had 42 of 43: the case with 150 refused rows counted the unsent rows before the relay had marked those of its turn. Its wait was corrected; the case then passed in the full run and three times alone.
+The first live run of the piece had 30 of 33 cases. The three failures were faults of the suite: its wait for "everything is read" could end too early, and two cases waited for a service that they had not started. A full run at 14:35 had 42 of 43: the case with 150 refused rows counted the unsent rows before the relay had marked those of its turn. Its wait was corrected; the case then passed in the two full runs after it and three times alone.
 
 ## What was seen
 
@@ -48,6 +48,8 @@ The first live run of the piece had 30 of 33 cases. The three failures were faul
 | B6 | acme's database put back: see below | A counter as version: a later change never reaches the copy, and nothing says so |
 | B7 | Accepted, refused at the first step, refused after it: compensated once, also when killed at each step. Past its due time after a suspension: it asks billing first, and ends done with one reservation | - |
 | B7 | Two calls at once, and calls after the end: one saga, one invoice, the present state as answer. Started for a placed and a packed order, not for a shipped or cancelled one. While it is open, a call to cancel or ship gets 409 | - |
+| B7 | A shipped or cancelled order: every other status, and another address, gets 409 and changes nothing, no version and no event; no checkout starts afterwards. The ways that are open work; the same call again gets the same answer and sends nothing | - |
+| B7 | An order packed while its checkout is open: a refusal still cancels it, with one event, and it cannot be packed again | - |
 | B7 | billing, asked by a second saga of an order that has an invoice, and by two sagas that had both reserved: one invoice, the second reservation given back. A repeated question changes nothing | - |
 | B7 | An amount of 0, below 0, with decimals, as text or too large: 400, no order. The same in a question to billing (0 and -5): `refused`, no row. The tables refuse 0 and -5 | - |
 
@@ -72,6 +74,7 @@ Each check failed first, on the code as it was.
 | Names with one sign between id and product | Tenant `acme` of a product `web-shop` and tenant `acme-web` of `shop` had the same database, login and credentials; tenant `cad` of a product `list` had the platform's login | Two signs; an id with two hyphens in a row, or over 30 characters, is refused |
 | `list.mjs --damaged` took any database | Another tenant's identifiers would be listed as acme's | Only a database beside the tenant's own |
 | A checkout that was done could start again | A second saga and a second invoice for one order; also for a shipped and a cancelled one. An order could be cancelled while its checkout was open | One for an order, held by the state, by billing and by two unique indexes |
+| A cancelled or shipped order could be set to `packed` | The call was taken, and a packed order may start a checkout | 409: nothing leaves shipped or cancelled |
 | Amounts of 0 and below were taken | Orders of 0, -1 and -4200 cents were made | Refused by the call, by billing and by the tables |
 | oasdiff got files that the check had refused | It follows references to files and addresses by default, and reads a `.oasdiff` file where it runs (both from its help) | It gets nothing after a refusal, no reference leads out, and it runs in an empty folder |
 | The check of the contracts | It let pass a call with the method `constructor` or `parameters`, a `$ref` to another file or site, and a symbolic link; aliases doubled its work with each level | Refused; read once |
@@ -92,7 +95,7 @@ Two changes made on purpose in the new relay were noticed: refused rows not plac
 
 ## Limits of this proof
 
-- An order whose checkout is done can still be cancelled or shipped by a call; the invoice is not undone. If billing never answers, an order with an open checkout cannot be cancelled by a call. The other changes of status are not checked: a cancelled order can be set to `packed`.
+- An order whose checkout is done can still be cancelled by a call; the invoice is not undone. If billing never answers, an order with an open checkout cannot be cancelled by a call. A change of an order carries no request id: a repetition that comes after another change can set an address back.
 - The event schemas do not state that an amount is positive: our script knows no `minimum`, and a reader that began to ask for it would set aside older messages. The sender's table holds the rule; the ledger and the copy of billing do not check it.
 - `minimum: 1` is in the one `openapi.yaml` of all releases, so no release of the sample is compared with one without it.
 - Order: a later event of an entity can leave before a refused one. Seen right for a copy with a version; a receiver that adds up must not depend on the order.

@@ -31,6 +31,7 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
     patch:
       operationId: changeOrder
+      description: From placed to packed, shipped or cancelled; from packed to shipped or cancelled. What the order already is counts as no change
       requestBody:
         required: true
         content:
@@ -45,7 +46,7 @@ paths:
           description: The order as it is now
           content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
         '409':
-          description: A checkout of the order is open, so it cannot be cancelled or shipped now
+          description: Nothing was changed. The order is shipped or cancelled, or a checkout of it is open and it cannot be cancelled or shipped now
   /v1/orders/{order}/checkout:
     parameters:
       - { name: order, in: path, required: true, schema: { type: string, format: uuid } }

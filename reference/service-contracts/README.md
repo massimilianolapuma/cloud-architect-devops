@@ -50,9 +50,11 @@ A refused row waits longer after each try, 1, 2, 4 … seconds up to a minute (`
 
 ## The checkout
 
-An order has one checkout, unless that one was cancelled, and one invoice.
+An order has one checkout and one invoice. A checkout that is refused cancels the order, and nothing leaves `cancelled`.
 
 - *It starts* for an order that is `placed` or `packed`. A packed order has not left, so a refusal can still cancel it; a shipped one cannot come back. Otherwise the call starts nothing and answers with the order as it is, so a caller has to read the status: 200 alone does not say that a checkout began.
+- *The status* goes from `placed` to `packed`, `shipped` or `cancelled`, and from `packed` to `shipped` or `cancelled`. Nothing leaves `shipped` or `cancelled`, and the address of such an order stays too, because the goods have left or nothing will be sent. Any other change gets 409, and a call with an address and a status is applied whole or not at all.
+- *A repeated call* with what the order already is gets 200 and the order, and sends no event. It carries no request id, so a late repetition, after another change, is a change like any other.
 - *While it is open*, a call that would cancel or ship the order gets 409, because the answer of the checkout decides that.
 - *billing* gives an order one invoice, whichever saga asks. A second saga of the same order is told of the invoice that exists, and gives back a reservation of its own.
 - *An amount* is a positive whole number of cents: the call answers 400, billing answers `refused`, and the tables refuse it too.

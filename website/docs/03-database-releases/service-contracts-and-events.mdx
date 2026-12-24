@@ -334,7 +334,7 @@ It asks five questions in one transaction. Only then does it acknowledge the mes
 5. **Is it newer?** Asked only by a receiver that keeps a copy.
 
 - *A step that fails five times* is set aside too (proposed; seen, B5). A lost connection does not count: it is not the message's fault.
-- *A call that changes something* carries a request id. [A second call with the same id](https://google.aip.dev/155) gets the present state of what the first one made (seen, B2).
+- *A call that changes something* carries a request id. [A second call with the same id](https://google.aip.dev/155) gets the present state of what the first one made (seen, B2). In the sample only placing an order does; a repeated change is recognised by the state it asks for.
 - *An effect outside*, a payment for example, gets the message's id as its key. If the other side takes no key, it can happen twice.
 
 ### Order, whole state and the version
@@ -649,7 +649,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
 
 - **Exercised live locally** (one Apple silicon Mac; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). The services are processes on the Mac, the engine and the broker containers with TLS. Unless a line says otherwise, the results are in `reference/service-contracts/RESULTS.md`:
   - `task service-contracts:check`, 2026-12-24: **exit 0, 27 tests passed, 11 skipped**, in 4 to 5 s. The 11 are K4 with oasdiff, which is not installed on this Mac.
-  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 122.8 s, from a clean state: K4 11 of 11, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **43 of 43 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
+  - `task ref:service-contracts`, 2026-12-24: **exit 0** in 125.9 s, from a clean state: K4 11 of 11, with oasdiff 1.46.0 in a container without network on the machine `cad`, 20 checks of the connection, **46 of 46 cases**. The first live run had 30 of 33; the three failures were faults of the suite, not of the services.
 
     | Id | What passed |
     |---|---|
