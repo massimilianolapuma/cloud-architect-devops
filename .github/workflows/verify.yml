@@ -123,6 +123,7 @@ jobs:
       - name: 'Gate: model of the comparison after a disaster'
         run: task platform-recovery:model
 
+      # Go, for the policy reference/gitops/fence, is on the runner image; it fetches the version of go.mod.
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

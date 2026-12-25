@@ -105,7 +105,7 @@ tasks:
       - node reference/database-releases/model/run.mjs full
 
   charts:check:
-    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the policy around a tenant's Application (needs Go), the ApplicationSets and the AppProject, sum of memory requests
     cmds:
       - bash reference/charts/check.sh
 

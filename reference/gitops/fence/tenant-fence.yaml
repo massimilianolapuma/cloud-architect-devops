@@ -1,0 +1,309 @@
+# The fence around a tenant's Application, at the API server (decision D1 of the provider migration).
+#
+# Two charts make one Application: the tenant chart, which is the platform's, and the product chart. The
+# AppProject `tenants` allows both what the first one needs, also in `data` and `provisioning`. The release
+# writer checks what a product chart renders, but once, and Argo CD renders it again at every later state. So
+# a chart that shows its other face later could render the provisioner's Job with another address for OpenBao
+# and get the token of an account that reaches every tenant, or a database role with superuser. This policy
+# looks at every object when Argo CD writes it.
+#
+# It looks at contents and not only at names, because it cannot tell which of the two charts an object is from:
+# both are in one Application, and if both render the same object the later one wins. So whatever has the name
+# of a platform object has to be what the tenant chart makes. fence.test.mjs renders that chart in every state
+# and fails when the policy would refuse it: a change of the chart changes this file too.
+#
+# Whose object it is: the annotation argocd.argoproj.io/tracking-id, `<Application>:<group>/<kind>:<ns>/<name>`.
+# Argo CD writes it over whatever a chart put there (README.md names the places in its source).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tenant-fence
+  namespace: argocd
+data:
+  # The platform's values, those of reference/charts/tenant/values.yaml and of this cluster.
+  provisionerImage: localhost/cad/tenant-provisioner:0.1.0
+  postgresImage: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+  sharedDatabaseHost: shared-rw.data.svc.cluster.local.
+  sharedCaSecret: shared-ca-cert
+  openbaoAddress: http://openbao.openbao.svc.cluster.local.:8200
+  # Extensions that the operator may make in a tenant's database, as superuser. Separated by commas.
+  extensions: ""
+  # Beginnings of Application names that pass, separated by commas: another proof on the same cluster sets its
+  # own while it runs. Empty in an installation.
+  proofs: ""
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-fence
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["*"]
+  matchConditions:
+    - name: from-argocd
+      expression: request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+    # A question about rights stores nothing.
+    - name: stores-something
+      expression: request.kind.group != 'authorization.k8s.io'
+    # What Argo CD writes for itself: never from a chart, which always gets a tracking id.
+    - name: not-its-own
+      expression: >-
+        !(object.metadata.?namespace.orValue('') == 'argocd'
+          && object.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('') == ''
+          && (request.kind.group + '/' + request.kind.kind) in ['argoproj.io/Application', 'argoproj.io/AppProject', '/Event', 'events.k8s.io/Event'])
+  variables:
+    - name: tracking
+      expression: object.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('').split(':')
+    - {name: application, expression: "variables.tracking[0]"}
+    - {name: kind, expression: "request.kind.group + '/' + request.kind.kind"}
+    - {name: ns, expression: "object.metadata.?namespace.orValue('')"}
+    - {name: name, expression: "object.metadata.?name.orValue('')"}
+    # An id has no two hyphens in a row: what the platform adds to it begins with two. The second
+    # Application of a tenant is its rehearsal (rehearsals.yaml).
+    - name: readable
+      expression: >-
+        size(variables.tracking) == 3 && variables.application != '' && variables.tracking[1] == variables.kind
+        && (variables.ns == '' || variables.tracking[2].startsWith(variables.ns + '/'))
+        && (!variables.application.startsWith('tenant-')
+          || variables.application.matches('^tenant-[a-z][a-z0-9]*(-[a-z0-9]+)*(--rehearsal)?$'))
+    # Applications that are no tenant's: the AppProject `tenants` has none.
+    - name: skipped
+      expression: >-
+        variables.readable && (!variables.application.startsWith('tenant-')
+          || params.data.?proofs.orValue('').split(',').exists(p, p != '' && variables.application.startsWith(p)))
+    - {name: rehearsal, expression: "variables.application.endsWith('--rehearsal')"}
+    - {name: tenant, expression: "variables.application.split('--')[0]"}
+    - {name: id, expression: "variables.tenant.startsWith('tenant-') ? variables.tenant.substring(7) : '?'"}
+    - {name: db, expression: "'tenant_' + variables.id.replace('-', '_')"}
+    # A premium tenant's server: tenant-<id>, or one that a recovery made.
+    - {name: server, expression: "variables.tenant + '(--[a-z0-9]{1,11})?'"}
+    - {name: here, expression: "!variables.skipped && variables.ns == variables.tenant"}
+    - {name: inData, expression: "!variables.skipped && variables.ns == 'data'"}
+    - {name: inJobs, expression: "!variables.skipped && variables.ns == 'provisioning'"}
+    - {name: isJob, expression: "variables.inJobs && variables.kind == 'batch/Job'"}
+    - {name: pod, expression: "variables.isJob ? object.spec.template.spec : {}"}
+    - {name: args, expression: "variables.isJob ? variables.pod.containers[0].?args.orValue([]) : []"}
+    # The arguments as one text, with a line break on both sides of each.
+    - {name: argText, expression: "'\\n' + variables.args.join('\\n') + '\\n'"}
+  validations:
+    - expression: variables.readable
+      message: "tenant-fence: no tracking id of an Application on this object, or one that does not fit it"
+    - expression: >-
+        variables.skipped || (variables.rehearsal ? variables.isJob && variables.name.matches('^move-' + variables.id + '--rehearsal-[0-9]+$')
+          : variables.ns == '' ? variables.kind == '/Namespace' && variables.name == variables.tenant
+          : variables.ns in [variables.tenant, 'data', 'provisioning'])
+      message: "tenant-fence: a tenant's Application writes in its own namespace, in data and in provisioning; its rehearsal writes one Job"
+    # Kinds and names. Names are whole: `tenant-acme` never stands for `tenant-acme-two`.
+    - expression: >-
+        !variables.here || variables.kind in ['/ConfigMap', '/Service', 'apps/Deployment', 'batch/Job', 'batch/CronJob',
+          'autoscaling/HorizontalPodAutoscaler', 'policy/PodDisruptionBudget', '/ServiceAccount']
+        || (variables.kind + ' ' + variables.name).matches('^(/ResourceQuota tenant-quota|/LimitRange tenant-defaults'
+          + '|networking.k8s.io/NetworkPolicy (default-deny|allow-(same-namespace|dns-egress|shared-database-egress|cnpg-operator|cnpg-apiserver-egress|provisioner|backup-store-egress))'
+          + '|rbac.authorization.k8s.io/Role(Binding)? (provision-' + variables.tenant + '|move-' + variables.tenant + '|ca-reader-' + variables.id + ')'
+          + '|external-secrets.io/SecretStore openbao|external-secrets.io/ExternalSecret db-credentials'
+          + '|postgresql.cnpg.io/Cluster ' + variables.server + ')$')
+      message: "tenant-fence: in the tenant's namespace the kinds of a product, and the platform's objects by their names"
+    - expression: >-
+        !variables.inData || (variables.kind + ' ' + variables.name).matches(
+          '^(rbac.authorization.k8s.io/Role(Binding)? provision-' + variables.tenant + '(--source)?'
+          + '|generators.external-secrets.io/Password ' + variables.tenant + '-db|external-secrets.io/ExternalSecret ' + variables.tenant + '-db'
+          + '|postgresql.cnpg.io/Database(Role)? ' + variables.tenant + ')$')
+      message: "tenant-fence: in data only the login, the database and the credential of this tenant"
+    - expression: >-
+        !variables.inJobs || (variables.kind + ' ' + variables.name).matches(
+          '^(/ServiceAccount (' + variables.tenant + '|ca-reader-' + variables.id + ')'
+          + '|external-secrets.io/SecretStore ca-reader-' + variables.id + '|external-secrets.io/ExternalSecret ca-' + variables.server
+          + '|batch/Job ((provision|freeze|end-sessions)-' + variables.id + '-[0-9a-f]{8}|move-' + variables.id
+          + '--(pair-[0-9]+|out-[0-9]+|(rehearsal-)?in-[0-9]+-[0-9a-f]{8}|rehearsal-[0-9]+)))$')
+      message: "tenant-fence: in provisioning only the Jobs and accounts of this tenant"
+
+    # --- the namespace, which decides what may run in it and who may reach the shared server ---
+    - expression: >-
+        variables.skipped || variables.kind != '/Namespace' || (
+          object.metadata.?labels[?'pod-security.kubernetes.io/enforce'].orValue('') == 'restricted'
+          && object.metadata.?labels[?'tenant.cad/id'].orValue('') == variables.id
+          && object.metadata.?labels.orValue({}).all(l, l in ['tenant.cad/id', 'tenant.cad/env', 'tenant.cad/tier', 'tenant.cad/lifecycle',
+            'tenant.cad/generation', 'app.kubernetes.io/part-of', 'app.kubernetes.io/instance', 'kubernetes.io/metadata.name',
+            'pod-security.kubernetes.io/enforce', 'pod-security.kubernetes.io/warn']))
+      message: "tenant-fence: the namespace has the labels of the tenant chart"
+    - expression: >-
+        !variables.here || variables.kind != 'networking.k8s.io/NetworkPolicy' || (
+          (variables.name != 'default-deny' || (size(object.spec.?ingress.orValue([])) == 0 && size(object.spec.?egress.orValue([])) == 0))
+          && object.spec.?egress.orValue([]).all(e, size(e.?to.orValue([])) > 0
+            && e.to.all(t, !has(t.ipBlock) || (variables.name == 'allow-cnpg-apiserver-egress' && t.ipBlock.cidr.endsWith('/32'))))
+          && object.spec.?ingress.orValue([]).all(i, size(i.?from.orValue([])) > 0 && i.from.all(f, !has(f.ipBlock))))
+      message: "tenant-fence: a network policy of the tenant chart opens no address and no direction to everybody"
+
+    # --- rights ---
+    - expression: >-
+        variables.skipped || variables.kind != 'rbac.authorization.k8s.io/Role' || (size(object.?rules.orValue([])) == 1
+          && object.rules[0].?apiGroups.orValue([]) == [''] && !has(object.rules[0].nonResourceURLs)
+          && (variables.name.startsWith('move-')
+            ? object.rules[0].resources == ['pods'] && object.rules[0].verbs == ['list'] && !has(object.rules[0].resourceNames)
+            : object.rules[0].resources == ['secrets'] && object.rules[0].verbs == ['get']
+              && size(object.rules[0].?resourceNames.orValue([])) == 1
+              && (variables.ns == 'data' ? object.rules[0].resourceNames[0] == variables.tenant + '-db'
+                : object.rules[0].resourceNames[0].matches('^' + variables.server + (variables.name.startsWith('ca-reader-') ? '-ca$' : '-app$')))))
+      message: "tenant-fence: a Role has the one rule of the tenant chart"
+    - expression: >-
+        variables.skipped || variables.kind != 'rbac.authorization.k8s.io/RoleBinding' || (
+          object.roleRef.kind == 'Role' && object.roleRef.name == variables.name
+          && object.?subjects.orValue([]).all(s, s.kind == 'ServiceAccount' && s.?namespace.orValue('') == 'provisioning'
+            && s.name in (variables.name.startsWith('move-') ? [variables.tenant]
+              : variables.name.startsWith('ca-reader-') ? [variables.name] : ['provisioner', variables.tenant])))
+      message: "tenant-fence: a RoleBinding is for the platform's accounts of this tenant"
+    - expression: >-
+        variables.skipped || variables.kind != '/ServiceAccount' || (variables.here && variables.name != 'tenant-secrets')
+        || (object.?automountServiceAccountToken.orValue(true) == false && size(object.?imagePullSecrets.orValue([])) == 0)
+      message: "tenant-fence: an account of the platform is as the tenant chart makes it"
+
+    # --- credentials ---
+    - expression: >-
+        !variables.here || variables.kind != 'external-secrets.io/SecretStore' || (
+          object.spec.provider.all(p, p == 'vault') && object.spec.provider.vault.server == params.data.openbaoAddress
+          && object.spec.provider.vault.?path.orValue('') == 'secret' && object.spec.provider.vault.auth.all(a, a == 'kubernetes')
+          && object.spec.provider.vault.auth.kubernetes.role == 'tenant-credential'
+          && !has(object.spec.provider.vault.auth.kubernetes.secretRef)
+          && object.spec.provider.vault.auth.kubernetes.?serviceAccountRef.?name.orValue('') == 'tenant-secrets'
+          && !has(object.spec.provider.vault.auth.kubernetes.serviceAccountRef.namespace))
+      message: "tenant-fence: the tenant's store is OpenBao, with the tenant's own account"
+    - expression: >-
+        !variables.here || variables.kind != 'external-secrets.io/ExternalSecret' || (
+          object.spec.?secretStoreRef.?name.orValue('') == 'openbao' && object.spec.secretStoreRef.?kind.orValue('SecretStore') == 'SecretStore'
+          && object.spec.?target.?name.orValue('') == 'db-credentials' && size(object.spec.?data.orValue([])) == 0
+          && object.spec.?dataFrom.orValue([]).all(d, !has(d.sourceRef) && !has(d.find) && d.?extract.?key.orValue('') == 'tenants/' + variables.tenant + '/db'))
+      message: "tenant-fence: the tenant gets its own credential"
+    - expression: >-
+        !variables.inData || variables.kind != 'external-secrets.io/ExternalSecret' || (
+          object.spec.?target.?name.orValue('') == variables.name && size(object.spec.?data.orValue([])) == 0 && !has(object.spec.secretStoreRef)
+          && object.spec.?dataFrom.orValue([]).all(d, !has(d.extract) && !has(d.find) && d.?sourceRef.?generatorRef.?kind.orValue('') == 'Password'
+            && d.sourceRef.generatorRef.name == variables.name))
+      message: "tenant-fence: the password in data comes from this tenant's own generator"
+    # A store that signs in elsewhere, or as somebody else, would hand out other tenants' secrets.
+    - expression: >-
+        !variables.inJobs || variables.kind != 'external-secrets.io/SecretStore' || (
+          object.spec.provider.all(p, p == 'kubernetes') && object.spec.provider.kubernetes.?remoteNamespace.orValue('') == variables.tenant
+          && object.spec.provider.kubernetes.?server.?url.orValue('') == 'https://kubernetes.default.svc'
+          && object.spec.provider.kubernetes.auth.all(a, a == 'serviceAccount')
+          && object.spec.provider.kubernetes.auth.serviceAccount.name == variables.name
+          && !has(object.spec.provider.kubernetes.auth.serviceAccount.namespace))
+      message: "tenant-fence: the store in provisioning reads this tenant's namespace, with its own reader"
+    - expression: >-
+        !variables.inJobs || variables.kind != 'external-secrets.io/ExternalSecret' || (
+          object.spec.?secretStoreRef.?name.orValue('') == 'ca-reader-' + variables.id && object.spec.secretStoreRef.?kind.orValue('SecretStore') == 'SecretStore'
+          && object.spec.?target.?name.orValue('') == variables.name && !has(object.spec.dataFrom)
+          && object.spec.?data.orValue([]).all(d, d.secretKey == 'ca.crt' && d.remoteRef.?property.orValue('') == 'ca.crt'
+            && d.remoteRef.key == variables.name.substring(3) + '-ca' && !has(d.sourceRef)))
+      message: "tenant-fence: only the certificate of the CA of this tenant's server is copied to provisioning"
+
+    # `templateFrom` and `manifest` would bring in, or make, something else.
+    - expression: >-
+        variables.skipped || variables.kind != 'external-secrets.io/ExternalSecret' || (
+          object.spec.?target.orValue({}).all(k, k in ['name', 'creationPolicy', 'deletionPolicy', 'immutable', 'template'])
+          && object.spec.?target.?template.orValue({}).all(k, k in ['type', 'metadata', 'data', 'engineVersion', 'mergePolicy']))
+      message: "tenant-fence: an ExternalSecret makes the plain Secret of the tenant chart"
+
+    # --- databases ---
+    # Lists of the fields that may be there: `template`, for one, would copy another tenant's database.
+    - expression: >-
+        variables.skipped || variables.kind != 'postgresql.cnpg.io/DatabaseRole' || (
+          object.spec.all(k, k in ['cluster', 'name', 'ensure', 'login', 'inherit', 'connectionLimit', 'passwordSecret', 'databaseRoleReclaimPolicy',
+            'superuser', 'createdb', 'createrole'])
+          && object.spec.name == variables.db && object.spec.?passwordSecret.?name.orValue('') == variables.tenant + '-db'
+          && !object.spec.?superuser.orValue(false) && !object.spec.?createrole.orValue(false) && !object.spec.?createdb.orValue(false))
+      message: "tenant-fence: the database role is this tenant's, without a right of the server and in no other role"
+    - expression: >-
+        variables.skipped || variables.kind != 'postgresql.cnpg.io/Database' || (
+          object.spec.all(k, k in ['cluster', 'name', 'owner', 'ensure', 'databaseReclaimPolicy', 'extensions'])
+          && object.spec.name == variables.db && object.spec.owner == variables.db
+          && object.spec.?extensions.orValue([]).all(e, e.name in params.data.?extensions.orValue('').split(',')))
+      message: "tenant-fence: the database is this tenant's, with extensions of the platform's list only"
+    # Not a list of the fields that are allowed: CloudNativePG adds many of its own before this is asked. A
+    # recovered server keeps the bootstrap that the recovery gave it, so that one is not looked at.
+    - expression: >-
+        variables.skipped || variables.kind != 'postgresql.cnpg.io/Cluster' || (
+          object.spec.?imageName.orValue('') == params.data.postgresImage && !object.spec.?enableSuperuserAccess.orValue(false)
+          && !has(object.spec.superuserSecret) && !has(object.spec.managed) && !has(object.spec.env) && !has(object.spec.envFrom)
+          && !has(object.spec.projectedVolumeTemplate) && !has(object.spec.serviceAccountTemplate) && !has(object.spec.imageCatalogRef)
+          && !has(object.spec.certificates) && !has(object.spec.backup) && !has(object.spec.replica)
+          && !has(object.spec.serviceAccountName) && !has(object.spec.podSelectorRefs) && !has(object.spec.ephemeralVolumeSource)
+          && (variables.name != variables.tenant || (
+            object.spec.bootstrap.all(b, b == 'initdb') && object.spec.bootstrap.initdb.database == variables.db
+            && object.spec.bootstrap.initdb.owner == variables.db && !has(object.spec.bootstrap.initdb.secret)
+            && !has(object.spec.bootstrap.initdb.postInitApplicationSQL) && !has(object.spec.bootstrap.initdb.postInitTemplateSQL)
+            && !has(object.spec.bootstrap.initdb.postInitSQLRefs) && !has(object.spec.bootstrap.initdb.postInitApplicationSQLRefs)
+            && !has(object.spec.bootstrap.initdb.postInitTemplateSQLRefs)
+            && object.spec.bootstrap.initdb.?postInitSQL.orValue([]).all(q, q in [
+              'REVOKE CONNECT ON DATABASE postgres FROM PUBLIC', 'REVOKE CONNECT ON DATABASE template1 FROM PUBLIC'])
+            && object.spec.?externalClusters.orValue([]).all(c, c.name == 'source' && c.?connectionParameters.orValue({}) == {
+              'host': string(params.data.sharedDatabaseHost), 'user': variables.db, 'dbname': variables.db, 'sslmode': 'require'}
+              && c.?password.?name.orValue('') == 'db-credentials'))))
+      message: "tenant-fence: the premium tenant's server is the one of the tenant chart"
+
+    # --- the Jobs in provisioning: the provisioner's program, as it is, for this tenant ---
+    # Lists of what may be there: an entry in hostAliases, for one, would send the account's token elsewhere.
+    - expression: >-
+        !variables.isJob || (size(variables.pod.containers) == 1
+          && variables.pod.all(k, k in ['containers', 'volumes', 'serviceAccountName', 'serviceAccount', 'automountServiceAccountToken',
+            'restartPolicy', 'securityContext', 'terminationGracePeriodSeconds', 'dnsPolicy', 'schedulerName'])
+          && variables.pod.?dnsPolicy.orValue('ClusterFirst') == 'ClusterFirst'
+          && variables.pod.containers.all(c, c.image == params.data.provisionerImage && c.all(k, k in ['name', 'image', 'imagePullPolicy',
+              'args', 'resources', 'securityContext', 'volumeMounts', 'terminationMessagePath', 'terminationMessagePolicy'])
+            && c.?volumeMounts.orValue([]).all(m, m.mountPath in ['/tmp', '/db-ca', '/source-db-ca']
+              && m.mountPath == '/' + m.name && !has(m.subPath)))
+          && object.metadata.?labels[?'tenant.cad/id'].orValue('') == variables.id)
+      message: "tenant-fence: a Job in provisioning has one container, the provisioner's, with nothing that the tenant chart does not set"
+    - expression: >-
+        !variables.isJob || variables.pod.?volumes.orValue([]).all(v, v.name == 'tmp' ? has(v.emptyDir)
+          : v.name in ['db-ca', 'source-db-ca'] && has(v.secret) && v.secret.?items.orValue([]).all(i, i.key == 'ca.crt') && has(v.secret.items)
+            && (v.secret.?secretName.orValue('') == params.data.sharedCaSecret
+              || (v.name == 'db-ca' && v.secret.?secretName.orValue('').matches('^ca-' + variables.server + '$'))))
+      message: "tenant-fence: a Job in provisioning mounts a scratch folder and the certificates of its database servers"
+    # The account and the role in OpenBao belong to the mode, and the mode to the name.
+    - expression: >-
+        !variables.isJob || (variables.name.startsWith('move-')
+          ? variables.pod.?serviceAccountName.orValue('') == variables.tenant && variables.argText.contains('\n--openbao-role\ntenant-move\n')
+            && variables.argText.contains('\n--mode\n' + (variables.name.contains('--pair-') ? 'pair' : variables.name.contains('--out-') ? 'out'
+              : variables.name.matches('--(rehearsal-)?in-') ? 'in' : 'rehearsal') + '\n')
+          : variables.pod.?serviceAccountName.orValue('') == 'provisioner'
+            && (variables.name.startsWith('provision-') ? variables.argText.matches('\n--mode\n(provision|deprovision|end-move)\n')
+                && variables.argText.contains('\n--openbao-role\nprovisioner\n')
+              : variables.argText.contains('\n--mode\n' + (variables.name.startsWith('freeze-') ? 'freeze' : 'end-sessions') + '\n')))
+      message: "tenant-fence: the account of a Job in provisioning is the one of its mode"
+    # Every argument has a value from here, and is there once: the program takes the last of two.
+    - expression: >-
+        !variables.isJob || (variables.args.all(a, !a.contains('\n')) && '--tenant' in variables.args
+          && size(variables.args) == 2 * size(variables.args.filter(a, a.startsWith('--')))
+          && variables.args.filter(a, a.startsWith('--')).all(f, variables.args.exists_one(a, a == f)
+            && variables.argText.matches('\n' + f + '\n(' + {
+              '--mode': '[a-z-]+', '--tier': 'standard|premium', '--tenant': variables.id, '--tenant-namespace': variables.tenant,
+              '--credential-secret': 'data/' + variables.tenant + '-db|' + variables.tenant + '/' + variables.server + '-app',
+              '--source-credential-secret': 'data/' + variables.tenant + '-db',
+              '--db-name': variables.db, '--db-ca-file': '/db-ca/ca[.]crt', '--source-db-ca-file': '/source-db-ca/ca[.]crt',
+              '--db-host': params.data.sharedDatabaseHost.replace('.', '[.]') + '|' + variables.server + '-rw[.]' + variables.tenant + '[.]svc[.]cluster[.]local[.]',
+              '--source-db-host': params.data.sharedDatabaseHost.replace('.', '[.]'),
+              '--openbao-address': params.data.openbaoAddress.replace('.', '[.]'), '--openbao-auth-mount': 'kubernetes',
+              '--openbao-role': 'provisioner|tenant-move', '--kv-mount': 'secret', '--transit-mount': 'transit',
+              '--move-phase': 'copy|retire', '--move-state': 'departing|arriving|refused|accepted',
+              '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
+              '--source-result': '[0-9a-f]{64}', '--transit-key': variables.tenant, '--move-entry': 'moves/' + variables.tenant,
+              '--move-key': variables.tenant + '--move-[0-9]+', '--move-public-key': '[A-Za-z0-9+/]+={0,2}',
+              '--encrypted-columns': '[a-z0-9_.,]+'
+            }[?f].orValue('[^\\s\\S]') + ')\n')))
+      message: "tenant-fence: an argument of a Job in provisioning is unknown, there twice, or names something that is not this tenant's or the platform's"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-fence
+spec:
+  policyName: tenant-fence
+  validationActions: [Deny]
+  # Without the ConfigMap everything is refused.
+  paramRef: {name: tenant-fence, namespace: argocd, parameterNotFoundAction: Deny}
