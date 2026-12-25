@@ -555,6 +555,17 @@ async function cases() {
     is([(await a.row(id)).state, (await b.row(id)).state], ['departed', 'ready'], 'with their own registries both go on');
   });
 
+  await test('O one hub alone, with a peer of which only fingerprint and public key are known', async () => {
+    const peer = { name: 'site-b', fingerprint: w.keys.of['site-b'], publicKey: w.keys.publicKey('site-b') };
+    const one = await World.up({ local: 'site-a', peer });
+    try {
+      is([Boolean(one.a), Boolean(one.b), one.keys.publicKey('site-a') === w.keys.publicKey('site-a')], [true, false, false], 'its hubs, and a key of its own');
+      is((await one.a.ask('GET', '/tenants')).status, 200, 'it answers');
+    } finally { await one.down(); }
+    const wrong = await World.up({ local: 'site-a', peer: { ...peer, publicKey: w.keys.publicKey('stranger') } }).then((x) => x.down(), (e) => e.message);
+    is(wrong, 'the public key given for site-b is not the one of its fingerprint', 'another key under that name');
+  });
+
   // It closes every tenant of the source, because its cluster is declared lost: only the list of ids comes after it.
   if (!places) console.log('SKIPPED C the comparison after a registry was put back: it needs PostgreSQL');
   else await test('C the comparison of ADR 0017 reads the records: what departed stays departed', async () => {
