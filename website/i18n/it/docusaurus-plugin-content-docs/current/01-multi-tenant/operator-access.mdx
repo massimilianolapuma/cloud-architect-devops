@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-09
-source_sha256: 8e8fc0aabc4e8b7a193e24085c565ece4cd1d31b3b38fe19a62dabab6c6577e1
+source_sha256: 6a725705e75243e200e1d2070561722d74a6308289ed6d62086fabb05b46cd3b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -516,6 +516,16 @@ I percorsi di emergenza sono nativi di ciascun target e sono gli stessi sotto og
 Durante un'interruzione di Entra, il sistema di autenticazione di backup di Microsoft copre solo gli utenti che [hanno usato la stessa app sullo stesso dispositivo negli ultimi tre giorni](https://learn.microsoft.com/entra/architecture/backup-authentication-system). Quando OpenBao o l'identity provider sono fermi, o nessun audit device di OpenBao può scrivere, L1 e L2 non esistono e ogni accesso è L3. L'accesso a un nodo è break-glass su ogni target (OA-D15).
 
 **OpenBao sul cloud: un'eccezione, proposta e DA CONFERMARE DA PARTE DELL'OWNER (Q6).** [ADR 0017](/adr/0017-recovery-of-the-platform.md) lascia che sul cloud OpenBao si apra da solo, con una chiave statica nel secret store del provider. Una persona che controlla il suo Pod o la sua identità potrebbe allora aprirne una copia da sola. Sei regole di questo capitolo potrebbero essere aggirate: OA-D4, le due parti di OA-D5 (la credenziale per un solo tenant che scade, la divisione), il quorum per un root token, OA-D25 e OA-D17. [Che cosa viene restituito, e i quattro controlli che vengono prima](/04-business-continuity/platform-recovery.mdx#una-sola-persona-e-il-secret-store-sul-cloud), nessuno dei quali è costruito. On-premises le regole valgono.
+
+**Durante uno spostamento verso un altro hub** ([ADR 0018](/adr/0018-moving-between-providers.md), proposto) nessuno fa dump o caricamenti da amministratore. [Chi può fare che cosa](/04-business-continuity/provider-migration.mdx#chi-può-fare-che-cosa-nel-cluster):
+
+| Diritto | Per chi, per quanto | Stato |
+|---|---|---|
+| Cifrare e decifrare con la chiave di un solo tenant, per un solo spostamento | Il Job, tramite un service account che esiste solo finché il file firmato dice che il tenant si sposta | Costruito. Altre 15 richieste rifiutate in container (`reference/provider-migration/RESULTS.md`), accessi reali sul cluster locale (`reference/gitops/bootstrap/RESULTS.md`) |
+| `exec` in un solo Pod, indicato per nome, che contiene solo i file dello spostamento | La persona che li porta, per un passo | Costruito; solo con sostituti |
+| Fare il purge della copia rimasta indietro; riportare un tenant sopra la sua vecchia copia; confermare una head sconosciuta del repository dei tenant | Due `offboarder` diversi, chiesti dal servizio | Costruito |
+| Chiudere un dubbio su un tenant; rifiutare per una destinazione perduta | Due nomi, che sono solo confrontati. Il rifiuto richiede anche la chiave di emergenza | Costruito |
+| **Firmare la partenza** | **Al servizio basta un operatore**; solo lo script chiede una persona diversa da chi ha detto di procedere ([l'elenco](/04-business-continuity/provider-migration.mdx#che-cosa-nessun-servizio-controlla)) | Una seconda persona chiesta dal servizio è decisa, prima che si sposti il primo tenant reale, e non costruita |
 
 **Il custode dei backup** ([ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md), ADR 0017) è un ruolo accanto al custode delle evidenze, e nessuno è ancora nominato:
 

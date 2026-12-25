@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 93a8d64507c4f153971e8ed94c8690f841065d7cd35a2e689cc70148a0869618
+source_sha256: 407ff8b8edfeb0186da04bd8ce0cf3255d53abd72d3707c8bf16f803afcddf53
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -613,7 +613,7 @@ Vanno in un unico file, `target.json`. Dopo di esso nessuno dovrebbe dover chied
 - **I tenant su SQL Server e MongoDB non possono spostarsi**: non hanno un Job che copi, carichi o confronti. Anche chi possa caricare lì è aperto, perché un restore è un diritto del server.
 - **Una seconda persona alla partenza, rilasci trattenuti, immagini e backup**: [nessun servizio li controlla](#che-cosa-nessun-servizio-controlla).
 - **Sforzo**: quali passi ha fatto uno script, quali richiedono una persona, quante righe differiscono tra due target. Questi numeri arrivano con la prova completa, e oggi non se ne conosce nessuno. Non si sa neppure se cinque persone riescano a gestirlo.
-- **Gli altri registri non dicono ancora ciò che questo chiede loro**, al 2026-12-25: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. L'elenco è nell'[ADR 0018](/adr/0018-moving-between-providers.md#ulteriori-informazioni).
+- **Gli altri registri dicono dal 2026-12-25 ciò che questo chiede loro**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. Due cose sono in essi decise e non costruite: il prodotto come Application propria (ADR 0012), e una seconda persona alla partenza (ADR 0008).
 
 **Aperte per l'owner.** A Q2 (OpenTofu, e un secondo cluster locale per la prova) ha risposto l'owner, e a Q7 (se si possano cambiare il servizio, i chart e chi scrive i rilasci) il coordinatore per suo conto, in entrambi i casi con un sì il 2026-12-24. Perciò i numeri hanno dei salti.
 

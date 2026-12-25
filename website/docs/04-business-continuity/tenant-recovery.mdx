@@ -525,6 +525,7 @@ Not legal advice.
 ## What is not solved
 
 - **Damage older than 30 days** has no copy to come back from.
+- **The 30 days do not reach back over a move to another provider.** They begin again with the first backup at the target, and no built way restores the source's backups there. The tenant is told before it agrees ([what a move does not give](/04-business-continuity/provider-migration.mdx#what-a-move-does-not-give)).
 - **An undeletable recovery to a moment on a managed database** is promised on neither cloud. On Azure an undeletable *weekly* copy can be [added](#when-to-deviate); whether to is open for the owner.
 - **Two gaps in the control plane.** It does not know `databaseServer`, and it has no state with the product stopped and the database awake. Today a suspension puts a premium server to sleep, while steps 1, 2, 10 and 11 have to read it.
 - **Restore times at real size** are not known for any engine or service.

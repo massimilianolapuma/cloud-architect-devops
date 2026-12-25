@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c3ba791730fad6cbcdce60717d96a5d3c1e1ccfa153247131f8cbfea26423b81
+source_sha256: 34b4c9a911d236a462541f7876fd3b79d4c1babea661ceb103ea3c82ea188fd5
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -526,6 +526,7 @@ Non è consulenza legale.
 ## Che cosa non è risolto
 
 - **Un danno più vecchio di 30 giorni** non ha una copia da cui tornare.
+- **I 30 giorni non arrivano a prima di uno spostamento verso un altro provider.** Ricominciano con il primo backup nella destinazione, e nessun modo costruito vi ripristina i backup dell'origine. Il tenant ne è informato prima di accettare ([che cosa uno spostamento non dà](/04-business-continuity/provider-migration.mdx#che-cosa-uno-spostamento-non-dà)).
 - **Un recupero a un istante non cancellabile su un database gestito** non è promesso su nessuno dei due cloud. Su Azure si può [aggiungere](#quando-derogare) una copia *settimanale* non cancellabile; se farlo è aperto per il responsabile.
 - **Due lacune nel control plane.** Non conosce `databaseServer`, e non ha uno stato con il prodotto fermo e il database sveglio. Oggi una sospensione mette a dormire un server premium, mentre i passi 1, 2, 10 e 11 devono leggerlo.
 - **I tempi di ripristino a dimensioni reali** non sono noti per nessun motore o servizio.

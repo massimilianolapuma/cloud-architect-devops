@@ -496,7 +496,7 @@ Rows decided elsewhere, by a gate, or not scored:
 
 - **Not in the common substrate**: 250, below the threshold, with K1 1 and K5 2. Its managed resources are per provider, so portability exists only in the Compositions the platform writes. The free providers are unsigned and have no SBOM, which weakens audit evidence for regulated tenants (inference); signed official providers need Upbound's UXP and a subscription. It is also a second control plane, the kind of multivendor control plane the Azure landing-zone principles say ["might introduce integration and feature support complexity"](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/landing-zone/design-principles) (inference: the principle does not name Crossplane).
 - **If the topic `01-multi-tenant/control-plane` chooses in-cluster provisioning**, it decides with its own matrix (P4); on this one Crossplane leads Azure Service Operator and Config Connector (250 against 210), with `crossplane-contrib` providers pinned and mirrored into the platform registry.
-- **Pipeline infrastructure as code** (Terraform, OpenTofu) is not scored: the research has nothing on either beyond the HashiCorp licence change and Upjet's [use of Terraform providers](https://github.com/crossplane/upjet). Research gap.
+- **Pipeline infrastructure as code** (Terraform, OpenTofu) is not scored: the research has nothing on either beyond the HashiCorp licence change and Upjet's [use of Terraform providers](https://github.com/crossplane/upjet). Research gap. Scored since in [ADR 0018](/adr/0018-moving-between-providers.md): OpenTofu.
 
 ### Regulated tenants
 
@@ -590,12 +590,12 @@ D definition, U UNVERIFIED. One line per cell with its source.
 
 One row per provider-specific dependency, including every overlay object, every G2 control and every native winner.
 
-| Dependency | Capability | Target | Why native (rule step) | Exit path | How the data moves | Support source | Last exit rehearsal | Re-score trigger |
-|---|---|---|---|---|---|---|---|---|
-| Managed PostgreSQL instance of a premium tenant | C9 | Azure | G2: customer-managed key per instance (set at creation, per ADR 0005) | Logical replication into CloudNativePG or another managed service | Logical replication or `pg_dump` | Microsoft | not yet rehearsed | Key available on CloudNativePG; tenant leaves premium |
-| GKE `GCPBackendPolicy` on the gateway | C5 | Google Cloud | Overlay object (P1) | Replace with the target implementation's policy | none | Google | not yet rehearsed | Gateway topic changes implementation |
+| Dependency | Capability | Target | Why native (rule step) | Exit path | How the data moves | Support source | Last exit rehearsal | Re-score trigger | Fixed at creation? | Ends on | Measured |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Managed PostgreSQL instance of a premium tenant | C9 | Azure | G2: customer-managed key per instance (set at creation, per ADR 0005) | Logical replication into CloudNativePG or another managed service | Logical replication or `pg_dump` | Microsoft | not yet rehearsed | Key available on CloudNativePG; tenant leaves premium | Yes, the key | Date of the key's last backup | to be estimated |
+| GKE `GCPBackendPolicy` on the gateway | C5 | Google Cloud | Overlay object (P1) | Replace with the target implementation's policy | none | Google | not yet rehearsed | Gateway topic changes implementation | No | none | to be estimated |
 
-The two rows are examples of the format, not entries of a real register.
+The two rows are examples of the format, not entries of a real register. The last three columns come from [ADR 0018](/adr/0018-moving-between-providers.md): what cannot be changed after creation, the date of the last lock, commitment or key, and what the last rehearsal measured.
 
 ### Version floor of the substrate
 

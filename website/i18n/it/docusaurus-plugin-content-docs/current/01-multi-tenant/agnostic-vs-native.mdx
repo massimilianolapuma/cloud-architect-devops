@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-11-20
-source_sha256: 644c26ee83b596132fc8849db9182112eefb5373645cdff2675b197cef9ceecc
+source_sha256: 2c26c0e7a105e8825c8c27e98a9f72e4dfc87820919c9c8a6d99e76738e609a3
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -497,7 +497,7 @@ Righe decise altrove, da un gate, o non valutate:
 
 - **Non nel substrato comune**: 250, sotto la soglia, con K1 1 e K5 2. Le sue managed resource sono per provider, quindi la portabilità esiste solo nelle Composition che la piattaforma scrive. I provider gratuiti non sono firmati e non hanno SBOM, il che indebolisce le evidenze di audit per i tenant regolamentati (inferenza); i provider ufficiali firmati richiedono UXP di Upbound e un abbonamento. È anche un secondo control plane, del tipo di control plane multivendor che i principi della landing zone di Azure dicono ["might introduce integration and feature support complexity"](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/landing-zone/design-principles) (inferenza: il principio non nomina Crossplane).
 - **Se il topic `01-multi-tenant/control-plane` sceglie il provisioning in-cluster**, decide con la propria matrice (P4); su questa Crossplane è in testa rispetto ad Azure Service Operator e Config Connector (250 contro 210), con provider `crossplane-contrib` fissati e replicati nel registry della piattaforma.
-- **Infrastructure as code di pipeline** (Terraform, OpenTofu) non è valutata: la ricerca non ha nulla su nessuno dei due oltre al cambio di licenza di HashiCorp e all'[uso di provider Terraform](https://github.com/crossplane/upjet) da parte di Upjet. Lacuna di ricerca.
+- **Infrastructure as code di pipeline** (Terraform, OpenTofu) non è valutata: la ricerca non ha nulla su nessuno dei due oltre al cambio di licenza di HashiCorp e all'[uso di provider Terraform](https://github.com/crossplane/upjet) da parte di Upjet. Lacuna di ricerca. Valutata in seguito nell'[ADR 0018](/adr/0018-moving-between-providers.md): OpenTofu.
 
 ### Tenant regolamentati
 
@@ -591,12 +591,12 @@ D definition, U UNVERIFIED. One line per cell with its source.
 
 Una riga per ogni dipendenza specifica di un provider, compresi ogni oggetto di overlay, ogni controllo G2 e ogni vincitore nativo.
 
-| Dipendenza | Capability | Target | Perché nativo (passo della regola) | Via d'uscita | Come si spostano i dati | Fonte di supporto | Ultima prova di uscita | Evento di ri-valutazione |
-|---|---|---|---|---|---|---|---|---|
-| Istanza PostgreSQL gestita di un tenant premium | C9 | Azure | G2: chiave gestita dal cliente per istanza (fissata alla creazione, secondo l'ADR 0005) | Replica logica verso CloudNativePG o un altro servizio gestito | Replica logica o `pg_dump` | Microsoft | non ancora provata | Chiave disponibile su CloudNativePG; il tenant lascia premium |
-| `GCPBackendPolicy` di GKE sul gateway | C5 | Google Cloud | Oggetto di overlay (P1) | Sostituire con la policy dell'implementazione del target | nessuno | Google | non ancora provata | Il topic sul gateway cambia implementazione |
+| Dipendenza | Capability | Target | Perché nativo (passo della regola) | Via d'uscita | Come si spostano i dati | Fonte di supporto | Ultima prova di uscita | Evento di ri-valutazione | Fissato alla creazione? | Finisce il | Misurato |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Istanza PostgreSQL gestita di un tenant premium | C9 | Azure | G2: chiave gestita dal cliente per istanza (fissata alla creazione, secondo l'ADR 0005) | Replica logica verso CloudNativePG o un altro servizio gestito | Replica logica o `pg_dump` | Microsoft | non ancora provata | Chiave disponibile su CloudNativePG; il tenant lascia premium | Sì, la chiave | Data dell'ultimo backup sotto la chiave | da stimare |
+| `GCPBackendPolicy` di GKE sul gateway | C5 | Google Cloud | Oggetto di overlay (P1) | Sostituire con la policy dell'implementazione del target | nessuno | Google | non ancora provata | Il topic sul gateway cambia implementazione | No | nessuna | da stimare |
 
-Le due righe sono esempi del formato, non voci di un registro reale.
+Le due righe sono esempi del formato, non voci di un registro reale. Le ultime tre colonne vengono dall'[ADR 0018](/adr/0018-moving-between-providers.md): che cosa non si può cambiare dopo la creazione, la data dell'ultimo blocco, impegno o chiave, e che cosa ha misurato l'ultima prova.
 
 ### Soglia minima di versioni del substrato
 

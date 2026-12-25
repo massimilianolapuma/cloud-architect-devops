@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 0172be72826d8731617c33efd81aaedc057e3e30e4a804562e57e988fd4ad624
+source_sha256: 54e538d20cd0da5099e2eb04fb902bb08bc657bbfcc9c37b2ceebc34f69e545f
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -424,7 +424,7 @@ Due persone: una agisce, una legge ad alta voce. Ogni passo è un comando la cui
 | 8 | **Nominare l'istante, poi recuperare registro e OpenBao a quell'unico istante** | L'ultima riga di ciascuno, e quanto prima della perdita. **Oltre il distacco accettato: rifiutato, finché qualcuno non lo accetta per nome** |
 | 9 | **Aprire OpenBao, solo per l'hub.** I quattro controlli; le versioni Transit; ogni vecchio token revocato; anche il root token. *Poi* `tenant-manager`, **in modalità di ripristino**: non scrive nulla e rifiuta le modifiche. Dopo un furto: un OpenBao nuovo e vuoto, **non costruito** | "N keys listed, N read, 0 wrong"; "0 old tokens, root token revoked, second listener gone"; una modifica di prova: 503 |
 | 10 | **DNS e certificati** della piattaforma; il registro delle immagini; on-premises l'object store prima di esso | Un chart o un'immagine scaricati per digest sono quelli |
-| 11 | **Chiedere a chi ha dato ordini dopo l'istante. Leggere i cluster vivi, confrontare, firmare** | Un elenco con ogni verdetto e il suo motivo, ogni purge trattenuto con la sua data, le vecchie chiavi; due firme |
+| 11 | **Chiedere a chi ha dato ordini dopo l'istante. Leggere i cluster vivi, confrontare, firmare.** Dire se un tenant è mai passato da o verso un altro hub (`--move-records`) | Un elenco con ogni verdetto e il suo motivo, ogni purge trattenuto con la sua data, le vecchie chiavi; due firme |
 | 12 | **Scrivere solo quell'elenco**, prima le righe, poi i file | "N files written, 0 differences". **Qualcosa si è mosso: si torna al passo 11** |
 | 13 | **Ripulire Keycloak, poi aprirlo** | Account chiusi e persone cancellate; una seconda esecuzione dice 0 e 0 |
 | 14 | **Collegare i tenant**, un cluster alla volta, prima uno senza produzione. *Uno stamp perso*: prima i suoi server. *Uno vivo*: il suo External Secrets fermato, i suoi Secret confrontati, solo dopo OpenBao. Modalità di ripristino spenta, una volta; sync acceso | Ogni tenant `Synced`, nessuna operazione fallita, nessun `ComparisonError`. I tenant di uno stamp perso sono **chiusi** |
@@ -553,7 +553,7 @@ Nessuno dei sopravvissuti conosce queste cose, salvo le persone interpellate al 
 4. Un tenant entrato dopo ogni copia: sconosciuto, oppure trovato sul suo cluster e sospeso.
 5. Un secondo uso di un nome che nessuno ha registrato: il nuovo tenant è trattato come quello vecchio, sottoposto a purge.
 
-**Tenant spostati tra hub**, quando tali spostamenti esisteranno: i loro record firmati sono letti per primi e battono ogni voce. Un tenant partito resta chiuso qui, uno arrivato è conosciuto, e ogni dubbio è chiuso. Un hub che era stato chiuso fuori torna ad agire solo attraverso questo ripristino, anche se il suo registro è intero. Né il modello né un'esecuzione coprono questo.
+**Tenant spostati tra hub** ([il capitolo sullo spostamento](/04-business-continuity/provider-migration.mdx)): i loro record firmati, tenuti nello store dei record dell'hub, sono letti per primi e battono ogni voce. Un tenant partito resta chiuso qui, e uno arrivato è conosciuto. **Un dubbio chiude quel solo tenant, mai l'hub.** Il passo 11 lo chiede sempre, con `--move-records`: `store` legge lo store dei record; `none:<nome>` è una persona che dice che questo hub non ha mai partecipato a uno spostamento; `store:<nome> and <nome>` sono due persone che dicono che uno store tornato da una copia più vecchia è di nuovo completo. Un hub che era stato chiuso fuori torna ad agire solo attraverso questo ripristino, anche se il suo registro è intero. Il modello di questo capitolo non lo copre, quello dell'ADR 0018 sì. I test del servizio l'hanno provato, e in container il confronto ha chiamato `DEPARTED` un tenant che era partito (`reference/provider-migration/RESULTS.md`). Nessuna esecuzione su un cluster lo copre.
 
 ## Perdita di una regione, di un provider, di un sito
 
@@ -637,6 +637,7 @@ Il benchmark di Microsoft suggerisce test di ripristino [ogni trimestre per i si
 | **L'hub non c'è più** | Si fermano le modifiche; il servizio di nessun tenant (inferenza) | Aprire l'incidente; controllare che i tenant rispondano; aprire le buste |
 | **Git non c'è più** | Un'ora di commit, se l'host non può restituirli | **Subito: sync spento, controller a zero**, scrittori fermati. Poi interrogare l'host |
 | **Il registro non c'è più, o è più vecchio di Git** | Minuti | Sync spento; `tenant-manager` fermato; recuperare all'ultimo istante; passi 11 e 12 |
+| **Un hub vivo il cui Git e il cui registro tornano da uno snapshot** | Le ultime ore di entrambi | **Se Git e il registro di un hub vivo tornano da uno snapshot, ferma la sync prima che Git sia ripristinato: Argo CD applica un file ripristinato che dice `active` qualunque cosa dica il servizio, e il tenant può essere al lavoro in un altro hub.** Poi la voce in `RUNBOOK.md`, "A hub that lives". Non provato nel suo insieme |
 | **OpenBao non c'è più, chiave o quote ci sono** | Minuti; i tenant funzionano con i Secret che hanno | Passi 8 e 9; poi [le password](#le-password-su-uno-stamp-vivo) |
 | **Ogni copia della chiave, o due quote su tre, è persa** | Quando OpenBao si ferma, **tutto**: [non può essere recuperato, nemmeno dai backup](https://openbao.org/docs/concepts/seal/). Per le quote è un'inferenza | Non riavviarlo. Spostare il suo contenuto in uno nuovo mentre quello vecchio risponde (UNVERIFIED) |
 | **Una chiave di firma è rubata** | La fiducia dal furto; **nessuna sospensione fino al sigillo** | Subito il suo id fuori dal progetto Argo CD e via la sua credenziale di push, poi [l'ordine qui sopra](#le-chiavi-dopo-un-furto) |

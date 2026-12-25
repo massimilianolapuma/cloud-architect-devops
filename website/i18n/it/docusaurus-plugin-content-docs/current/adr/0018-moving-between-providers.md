@@ -4,7 +4,7 @@ title: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e c
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 59bf0cc2487aa9291ee14400b10dbddecc30713e3b3211925ad8ada249112803
+source_sha256: 8eabecdc802ddbee731240ffabdbd2566520bb9f01592e8b4285efc5d1937846
 ---
 
 # ADR 0018: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e copia per tenant e un'unica interfaccia di infrastruttura
@@ -145,7 +145,7 @@ Opzione scelta: "Fermo e copia, un tenant alla volta, tra due hub vivi, con modu
 
 - Capitolo: [Spostarsi tra provider](/04-business-continuity/provider-migration.mdx).
 - Correlati: [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md), [ADR 0005](/adr/0005-tenant-data-isolation-model.md), [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0007](/adr/0007-tenant-identity-and-routing.md), [ADR 0008](/adr/0008-operator-access-to-tenant-data.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), [ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md), [ADR 0014](/adr/0014-schema-change-and-rollback.md); [ADR 0015](/adr/0015-service-contracts-and-events.md); [ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md) e [ADR 0017](/adr/0017-recovery-of-the-platform.md), tutti proposti.
-- **Modifiche che chiede ad altri registri**: gli stati e i record di uno spostamento nell'ADR 0006; OpenTofu, tre colonne del registro e TLS verso OpenBao nell'ADR 0003; il recinto ora e la separazione come passo successivo, e la build di un tenant che arriva, nell'ADR 0012; i diritti durante uno spostamento nell'ADR 0008; la finestra che non vale a cavallo di uno spostamento nell'ADR 0016; il diritto di un prodotto sulla chiave del suo tenant nell'ADR 0005; i record dopo un ripristino nell'ADR 0017; un solo scrittore per ogni zona nell'ADR 0007.
+- **Modifiche che chiede ad altri registri**, fatte il 2026-12-25: gli stati e i record di uno spostamento nell'ADR 0006; OpenTofu, tre colonne del registro e TLS verso OpenBao nell'ADR 0003; il recinto ora e la separazione come passo successivo, e la build di un tenant che arriva, nell'ADR 0012; i diritti durante uno spostamento nell'ADR 0008; la finestra che non vale a cavallo di uno spostamento nell'ADR 0016; il diritto di un prodotto sulla chiave del suo tenant nell'ADR 0005; i record dopo un ripristino nell'ADR 0017; un solo scrittore per ogni zona nell'ADR 0007.
 - Da rivedere quando:
   - una prova generale mostra un fermo che la maggior parte dei tenant di un livello non accetta;
   - cambia il gate di licenza dell'ADR 0003, o OpenTofu cambia maturità o licenza;

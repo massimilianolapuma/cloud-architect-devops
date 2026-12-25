@@ -423,7 +423,7 @@ Two people: one acts, one reads aloud. Each step is one command whose last line 
 | 8 | **Name the moment, then recover registry and OpenBao to that one moment** | The last row of each, and how long before the loss. **Over the accepted gap: refused, until somebody accepts it by name** |
 | 9 | **Open OpenBao, for the hub only.** The four checks; Transit versions; every old token revoked; the root token too. *Then* `tenant-manager`, **in recovery mode**: it writes nothing and refuses changes. After a theft: a new, empty OpenBao, **not built** | "N keys listed, N read, 0 wrong"; "0 old tokens, root token revoked, second listener gone"; a test change: 503 |
 | 10 | **DNS and certificates** of the platform; the registry; on premises the object store before it | A chart or image pulled by digest is that one |
-| 11 | **Ask those who gave orders since the moment. Read the living clusters, compare, sign** | A list with each verdict and its reason, each held purge with its date, the old keys; two signatures |
+| 11 | **Ask those who gave orders since the moment. Read the living clusters, compare, sign.** Say whether a tenant ever moved to or from another hub (`--move-records`) | A list with each verdict and its reason, each held purge with its date, the old keys; two signatures |
 | 12 | **Write only that list**, rows first, then files | "N files written, 0 differences". **Something moved: back to 11** |
 | 13 | **Clean Keycloak, then open it** | Accounts closed and persons erased; a second run says 0 and 0 |
 | 14 | **Connect the tenants**, one cluster at a time, one without production first. *A lost stamp*: its servers first. *A living one*: its External Secrets stopped, its Secrets compared, only then OpenBao. Recovery mode off, once; sync on | Every tenant `Synced`, no failed operation, no `ComparisonError`. Tenants of a lost stamp are **closed** |
@@ -552,7 +552,7 @@ Nobody who survives knows these, except the people asked at step 11. The model l
 4. A tenant onboarded after every copy: unknown, or found on its cluster and suspended.
 5. A second use of a name that nobody recorded: the new tenant is treated as the old, purged one.
 
-**Tenants that moved between hubs**, once such moves exist: their signed records are read first and beat every voice. A tenant that departed stays closed here, one that arrived is known, and every doubt is closed. A hub that was shut out acts again only through this recovery, even if its registry is whole. Neither the model nor a run covers this.
+**Tenants that moved between hubs** ([the chapter on moving](/04-business-continuity/provider-migration.mdx)): their signed records, kept in the hub's record store, are read first and beat every voice. A tenant that departed stays closed here, and one that arrived is known. **A doubt closes that one tenant, never the hub.** Step 11 always asks, with `--move-records`: `store` reads the record store; `none:<name>` is a person who says that this hub never took part in a move; `store:<name> and <name>` are two people who say that a store from an older copy is whole again. A hub that was shut out acts again only through this recovery, even if its registry is whole. The model of this chapter does not cover it, that of ADR 0018 does. The service's tests played it, and in containers the comparison called a tenant that had left `DEPARTED` (`reference/provider-migration/RESULTS.md`). No run on a cluster covers it.
 
 ## Loss of a region, a provider, a site
 
@@ -636,6 +636,7 @@ Microsoft's benchmark suggests recovery tests [every quarter for critical system
 | **The hub is gone** | Change stops; no tenant's service (inference) | Open the incident; check that tenants answer; open the envelopes |
 | **Git is gone** | An hour of commits, if the host cannot return them | **At once: sync off, controller at zero**, writers stopped. Then ask the host |
 | **The registry is gone, or older than Git** | Minutes | Sync off; `tenant-manager` stopped; recover to the latest moment; steps 11 and 12 |
+| **A living hub whose Git and registry come back from a snapshot** | The last hours of both | **If Git and the registry of a living hub come back from a snapshot, stop the sync before Git is restored: Argo CD applies a restored file that says `active` whatever the service says, and the tenant may be at work at another hub.** Then the entry in `RUNBOOK.md`, "A hub that lives". Not tried as a whole |
 | **OpenBao is gone, key or shares there** | Minutes; tenants run on the Secrets they have | Steps 8 and 9; then [the passwords](#passwords-on-a-stamp-that-lives) |
 | **Every copy of the key, or two of three shares, is gone** | Once OpenBao stops, **all of it**: it [cannot be recovered, even from backups](https://openbao.org/docs/concepts/seal/). For shares this is an inference | Do not restart it. Move its content to a new one while the old one answers (UNVERIFIED) |
 | **A signing key is stolen** | Trust since the theft; **no suspension until the seal** | At once its id out of the Argo CD project and its push credential away, then [the order above](#keys-after-a-theft) |

@@ -298,6 +298,11 @@ Three reasons decide it:
 
 **The writer works with a list of what is allowed**, so everything else is refused as well: only ConfigMap, CronJob, Deployment, HorizontalPodAutoscaler, Job, PodDisruptionBudget, Service and ServiceAccount pass. A StatefulSet, an Ingress, an HTTPRoute, a Secret or a Role does not. The sample's Argo CD project is narrower still: for the product it lists ConfigMap, Deployment and Job. Widen both lists together.
 
+**The writer is not the only guard.** It sees the chart when it writes the release file; Argo CD renders it again at every later state of the tenant, and both charts are applied with one account. So **a fence** stands at the API server (`reference/gitops/fence/`): two admission policies on what Argo CD makes, changes and deletes for a tenant. An object of a platform kind has to be, field by field, what the tenant chart makes. `FailOnSharedResource=true` makes a sync fail before it writes over an object of another Application (read in Argo CD's source, not seen in a run), and the policy on deletions spares the tenants' databases and whatever Argo CD did not make. On 2026-12-25 it took and refused objects on the local cluster, asked for as Argo CD's account (`reference/gitops/bootstrap/RESULTS.md`); a deletion by Argo CD was not exercised.
+
+- *It does not stop* a product that harms its own tenant, nor operators, administrators or whoever may change the platform's repository. It is tied to the fields that one version of CloudNativePG fills in.
+- *Decided as the next step, not built*: the product as an Application of its own, applied with an account of its own namespace ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)).
+
 ### Where the files live, and who writes them
 
 | Repository | Holds | Writer |
@@ -357,7 +362,7 @@ release:
 - **Hub.** Each `tenant-manager` has a tenants repository of its own, and a hub reads only that one.
 - **Cluster.** The field `cluster` of the tenant file names it, and the project (Argo CD's list of what an Application may use) allows only the hub's clusters. A tenant on a cluster outside the list was not deployed (G10).
 
-**A tenant that changes cluster is not designed**, and there is no way round by hand. **The cost: no upgrade to premium on a dedicated cluster, and no move between two shared clusters**, until ADR 0006 is completed.
+**A tenant that changes cluster inside one hub is not designed**, and there is no way round by hand. **The cost: no upgrade to premium on a dedicated cluster, and no move between two shared clusters of a hub.** A standard tenant can move [to another hub](/04-business-continuity/provider-migration.mdx), with the build that it has: built, not yet run on a cluster.
 
 ### First, last and lost files
 
@@ -627,7 +632,7 @@ The pipeline gives it clones of the repositories, a record of each build (`<buil
 - [ ] Take every workload, schedule and autoscaler to zero when the tenant is not active, in the first wave, and render no migration.
 - [ ] Make the migration a plain Job, with a deadline, a name per build and attempt, and no harm from a second run.
 - [ ] Close the schema, and refuse values that differ from the parameters.
-- [ ] Use only the kinds that the writer allows, and allow the same ones in the Argo CD project.
+- [ ] Use only the kinds that the writer allows, and allow the same ones in the Argo CD project. Install the fence, and run its check again after a new version of Kubernetes, CloudNativePG or the tenant chart.
 
 **Repositories and keys**
 

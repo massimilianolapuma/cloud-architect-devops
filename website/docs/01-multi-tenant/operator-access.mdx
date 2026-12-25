@@ -516,6 +516,16 @@ During an Entra outage, Microsoft's backup authentication system covers only use
 
 **OpenBao on cloud: an exception, proposed and TO BE CONFIRMED BY THE OWNER (Q6).** [ADR 0017](/adr/0017-recovery-of-the-platform.md) lets OpenBao open by itself on cloud, with a static key in the provider's secret store. One person who controls its Pod or its identity could then open a copy of it alone. Six rules of this chapter could be got round: OA-D4, both parts of OA-D5 (the expiring credential for one tenant, the split), the quorum for a root token, OA-D25 and OA-D17. [What is given back, and the four controls that come first](/04-business-continuity/platform-recovery.mdx#one-person-and-the-secret-store-on-cloud), none of them built. On premises the rules hold.
 
+**During a move to another hub** ([ADR 0018](/adr/0018-moving-between-providers.md), proposed) nobody dumps or loads as an administrator. [Who may do what](/04-business-continuity/provider-migration.mdx#who-may-do-what-in-the-cluster):
+
+| Right | For whom, how long | State |
+|---|---|---|
+| Encrypt and decrypt with one tenant's key, for one move | The Job, by a service account that exists only while the signed file says that the tenant moves | Built. 15 other requests refused in containers (`reference/provider-migration/RESULTS.md`), real sign-ins on the local cluster (`reference/gitops/bootstrap/RESULTS.md`) |
+| `exec` into one Pod, by name, which holds only the files of the move | The person who carries them, for one step | Built; with stand-ins only |
+| Purge the copy left behind; bring a tenant back over its old copy; confirm an unknown head of the tenants repository | Two different offboarders, asked for by the service | Built |
+| End a doubt about a tenant; refuse for a lost target | Two names, which are only compared. The refusal also needs the emergency key | Built |
+| **Sign the departure** | **One operator is enough for the service**; only the script asks for another person than the one who said go ([the list](/04-business-continuity/provider-migration.mdx#what-no-service-checks)) | A second person asked for by the service is decided, before the first real tenant moves, and not built |
+
 **The backup custodian** ([ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md), ADR 0017) is a role beside the evidence custodian, and nobody is named yet:
 
 | May | May not | Alone can |
