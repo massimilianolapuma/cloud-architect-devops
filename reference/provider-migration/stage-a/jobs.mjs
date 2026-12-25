@@ -10,7 +10,7 @@ const sha = (data) => createHash('sha256').update(data).digest('hex');
 
 export class Jobs {
   constructor(world, id, root, gone) {
-    Object.assign(this, { world, id, root, gone, made: new Set(), running: true });
+    Object.assign(this, { world, id, root, gone, made: new Set(), running: true, held: false, refuses: false });
     this.loop = this.run();
   }
 
@@ -18,7 +18,7 @@ export class Jobs {
 
   async run() {
     while (this.running) {
-      for (const hub of [this.world.a, this.world.b]) {
+      for (const hub of this.held ? [] : [this.world.a, this.world.b]) {
         const row = await hub.row(this.id).catch(() => null);
         if (row) await this.look(hub, row);
       }
@@ -54,7 +54,7 @@ export class Jobs {
       const file = join(dir, 'erasures-of-the-source.json');
       this.once(dir, () => existsSync(join(dir, 'result')), () => {
         const line = readFileSync(join(dir, 'result'), 'utf8');
-        const wrong = sha(line) !== signed ? 'the source\'s result is not the signed one' : ['lists', 'sealed', 'dump'].find((n) => !line.includes(`${n}-sha256=${sha(readFileSync(join(dir, n)))}`));
+        const wrong = this.refuses ? 'the lists are not equal' : sha(line) !== signed ? 'the source\'s result is not the signed one' : ['lists', 'sealed', 'dump'].find((n) => !line.includes(`${n}-sha256=${sha(readFileSync(join(dir, n)))}`));
         if (wrong) { hub.job(this.id, generation, 'in', number, { refused: wrong }, false); return; }
         if (stop) put(dir, 'erasures-of-the-source.json', JSON.stringify({ result: signed, salt: randomBytes(32).toString('hex'), list: this.gone.source }));
         hub.job(this.id, generation, 'in', number, { source: `sha256:${signed}`, lists: `sha256:${/lists-sha256=(\w+)/.exec(line)[1]}`, fieldsOpen: true, ...(stop ? { erasures: `sha256:${sha(readFileSync(file))}` } : {}) });

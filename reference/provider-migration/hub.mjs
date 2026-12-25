@@ -2,12 +2,13 @@
 //
 // The file of the hubs (MOVE_HUBS) names for each hub:
 //   api         the address of tenant-manager
-//   tokens      files of mode 600: reader, operator, and offboarder (two files, of two people)
 //   kubectl     the program and its first arguments, for example ["kubectl", "--context", "cad"]
 //   exec        the user of the cluster who gets the right to `exec` into one Pod, for the time of one step
 //   impersonate true: the calls of `exec` are made as that user, so that they have that right and no other
 //   erasures    { "get": [...], "put": [...] }: the programs that read and write this hub's list of erasures in its
 //               store. `{id}` in an argument is the tenant. The list goes through standard output and input only
+// No token is in it. MOVE_ME names the file of the one person who runs this step, of mode 600: { "site-a": "<file of
+// their token there>", "site-b": "..." }. What needs two people is two runs, each with the file of its own person.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -31,9 +32,27 @@ export async function secretFile(path) {
   return (await readFile(path, 'utf8')).trim();
 }
 
+// ---- what has to end when the script is told to end
+const running = new Set(); const rights = new Map(); let ending = false;
+
+/** For INT, TERM and HUP: ends the programs that run, then takes every right away that this process has made. */
+export async function endAll() {
+  ending = true;
+  const all = [...running];
+  all.forEach(({ child }) => child.kill('SIGTERM'));
+  await Promise.all(all.map(({ closed }) => closed)); // a right that is just being made is made, or is not, before it is taken away
+  const left = [];
+  for (const [name, hub] of rights) await hub.dropRight(name).catch((e) => left.push(e.message));
+  return left;
+}
+
 /** Runs a program without a shell. Input and output are streams; what it prints as an error is given back in short. */
-export async function run([program, ...args], { input, output } = {}) {
-  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+export async function run([program, ...args], { input, output, last = false } = {}) {
+  if (ending && !last) throw new NotYet('the script was told to end');
+  // A group of its own: Ctrl-C reaches this script only, which then ends its programs in the right order.
+  const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const entry = { child, closed: new Promise((r) => { child.once('close', r); child.once('error', r); }) };
+  if (!last) { running.add(entry); entry.closed.then(() => running.delete(entry)); }
   let errors = '';
   child.stderr.on('data', (d) => { if (errors.length < 4000) errors += d; });
   const ended = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
@@ -47,23 +66,23 @@ export async function run([program, ...args], { input, output } = {}) {
 }
 
 export class Hub {
-  constructor(name, settings, { fetch = globalThis.fetch, pause = 2 } = {}) {
+  constructor(name, settings, { fetch = globalThis.fetch, pause = 2, token } = {}) {
     if (!NAME.test(name)) throw new Usage(`${name} is not the name of a hub`);
-    for (const key of ['api', 'tokens', 'kubectl', 'exec', 'erasures']) if (!settings?.[key]) throw new Usage(`hub ${name}: ${key} is missing in the file of the hubs`);
-    Object.assign(this, { name, ...settings, fetch, pause, namespace: settings.namespace ?? 'provisioning' });
+    for (const key of ['api', 'kubectl', 'exec', 'erasures']) if (!settings?.[key]) throw new Usage(`hub ${name}: ${key} is missing in the file of the hubs`);
+    if (settings.tokens) throw new Usage(`hub ${name}: the file of the hubs holds no tokens. Each person has a file of their own (MOVE_ME)`);
+    Object.assign(this, { name, ...settings, token, fetch, pause, namespace: settings.namespace ?? 'provisioning' });
   }
 
   // ---- the API
 
   /** Gives the answer, or null for 404 of a question. A refusal keeps the words of the service. */
-  async call(method, path, { body, role = 'operator', person = 0, text = false } = {}) {
-    const files = [this.tokens[role]].flat();
-    if (!files[person]) throw new Usage(`hub ${this.name}: no token for ${role} ${person + 1}`);
+  async call(method, path, { body, text = false } = {}) {
+    if (typeof this.token !== 'string') throw new Usage(`MOVE_ME has no token for ${this.name}: one file, of the one person who runs this step`);
     let response;
     try {
       response = await this.fetch(new URL(path, this.api), {
         method, redirect: 'error', signal: AbortSignal.timeout(60_000),
-        headers: { authorization: `Bearer ${await secretFile(files[person])}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { authorization: `Bearer ${await secretFile(this.token)}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (e) {
@@ -79,9 +98,16 @@ export class Hub {
     throw response.status >= 500 ? new NotYet(line) : new Refused(line);
   }
 
-  tenant(id) { return this.call('GET', `/tenants/${id}`, { role: 'reader' }); }
+  /** Who runs this step, by the subject of their token. The service checked the signature: it answered a call with it. */
+  async subject() {
+    if ((await this.call('GET', '/tenants')) === null) throw new NotYet(`${this.name} has no list of tenants`);
+    try { const { sub } = JSON.parse(Buffer.from((await secretFile(this.token)).split('.')[1], 'base64url')); if (sub) return sub; } catch { /* said below */ }
+    throw new Usage(`the token for ${this.name} names nobody`);
+  }
+
+  tenant(id) { return this.call('GET', `/tenants/${id}`); }
   post(id, step, body = {}) { return this.call('POST', `/tenants/${id}/move/${step}`, { body }); }
-  record(id, generation, name) { return this.call('GET', `/move-records/${id}/${generation}/${name}`, { role: 'reader', text: true }); }
+  record(id, generation, name) { return this.call('GET', `/move-records/${id}/${generation}/${name}`, { text: true }); }
   receive(record) { return this.call('POST', '/move-records', { body: { record } }); }
 
   /**
@@ -91,7 +117,7 @@ export class Hub {
   async job(id, modes, { generation, number, seconds }) {
     const end = Date.now() + seconds * 1000;
     for (;;) {
-      const jobs = ((await this.call('GET', `/tenants/${id}/move/jobs`, { role: 'reader' })) ?? [])
+      const jobs = ((await this.call('GET', `/tenants/${id}/move/jobs`)) ?? [])
         .filter((j) => modes.includes(j.mode) && j.generation === generation && (number === undefined || j.number === undefined || j.number === null || j.number === number));
       const done = jobs.find((j) => j.succeeded);
       if (done) return done;
@@ -106,7 +132,8 @@ export class Hub {
 
   /**
    * The right to `exec` into one Pod, by its name, for one user, while `action` runs (ADR 0008, X4). It is taken away
-   * at the end, also of an action that failed; a killed script leaves it, and the next step of the move removes it.
+   * at the end, also of an action that failed and of a script that is told to end (endAll). `kill -9` leaves it: until
+   * the next step of the move (dropRights), and at the longest until the Pod goes, for this one user and this one Pod.
    */
   async withFolder(id, claim, { seconds = 300 } = {}, action) {
     const pod = `carry-${id}--${claim}`;
@@ -122,6 +149,7 @@ export class Hub {
     ];
     const waited = await run([...this.kubectl, '-n', this.namespace, 'wait', '--for=condition=Ready', `pod/${pod}`, `--timeout=${seconds}s`]);
     if (waited.code !== 0) throw new NotYet(`${this.name}: the Pod ${pod} is not there: ${firstLine(waited.errors)}`);
+    rights.set(meta.name, this);
     try {
       const made = await run([...this.kubectl, 'apply', '-f', '-'], { input: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: right }) });
       if (made.code !== 0) throw new NotYet(`${this.name}: the right for ${pod} cannot be made: ${firstLine(made.errors)}`);
@@ -132,8 +160,17 @@ export class Hub {
   }
 
   async dropRight(name) {
-    const gone = await run([...this.kubectl, '-n', this.namespace, 'delete', '--ignore-not-found', `rolebinding.rbac.authorization.k8s.io/${name}`, `role.rbac.authorization.k8s.io/${name}`]);
+    const gone = await run([...this.kubectl, '-n', this.namespace, 'delete', '--ignore-not-found', `rolebinding.rbac.authorization.k8s.io/${name}`, `role.rbac.authorization.k8s.io/${name}`], { last: true });
     if (gone.code !== 0) throw new NotYet(`${this.name}: THE RIGHT ${name} IS STILL THERE: ${firstLine(gone.errors)}`);
+    rights.delete(name);
+  }
+
+  /** What a killed step has left, by label. Gives the names of what was removed. */
+  async dropRights(id) {
+    if (!NAME.test(id)) throw new Usage(`${id} is not the id of a tenant`);
+    const gone = await run([...this.kubectl, '-n', this.namespace, 'delete', 'rolebindings.rbac.authorization.k8s.io,roles.rbac.authorization.k8s.io', '-l', `cad.piece=provider-migration,tenant.cad/id=${id}`, '-o', 'name']);
+    if (gone.code !== 0) throw new NotYet(`${this.name}: NOBODY KNOWS WHETHER A RIGHT TO \`exec\` IS LEFT: ${firstLine(gone.errors)}`);
+    return gone.text.split('\n').filter(Boolean);
   }
 
   // ---- the list of erasures in this hub's store

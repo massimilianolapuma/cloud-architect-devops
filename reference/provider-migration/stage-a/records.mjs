@@ -4,6 +4,7 @@
 //   ... --only P6,K                        some of the groups
 // Nobody needs the script of the move: each request goes straight to an API. Beside each refusal the right one passes,
 // so these are not services that refuse everything.
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,6 +83,48 @@ async function refuseAndReturn(from, to, id, g) {
 async function resume(at, id) { await ok(at.ask('DELETE', `/tenants/${id}/suspension`), 'resume'); await at.becomes(id, 'ready'); }
 /** The text of a record with one line changed, signed by whoever is named. */
 const forged = (record, change, by) => w.keys.sign(change(record.slice(0, record.indexOf('-----BEGIN PGP SIGNATURE'))), by);
+const MOVE_SH = fileURLToPath(new URL('../move.sh', import.meta.url));
+const files = (d) => (existsSync(d) ? readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)) : []);
+
+/**
+ * move.sh against the two services, with stand-ins for kubectl and the Jobs. The proof plays every person, each in runs
+ * of their own with a file of their own: anna and bert are operators, rita and sara offboarders.
+ */
+function moving(id) {
+  const { a, b } = w;
+  const dir = mkdtempSync(join(w.root, 'move-'));
+  const write = (name, text) => { const f = join(dir, name); writeFileSync(f, text, { mode: 0o600 }); return f; };
+  const erasure = (value) => ({ at: '2026-02-01T00:00:00Z', table: 'persons', column: 'id', value });
+  const kube = join(dir, 'kube');
+  const hubs = Object.fromEntries([a, b].map((h, i) => {
+    const list = write(`${h.name}.erasures`, JSON.stringify({ since: `2026-0${i + 1}-01T00:00:00Z`, lines: [erasure(i ? 'of the target' : '9001')] }));
+    return [h.name, { api: h.url, exec: 'anna', impersonate: true, kubectl: [process.execPath, fileURLToPath(new URL('kubectl.mjs', import.meta.url)), '--context', h.name], erasures: { get: ['cat', list], put: ['tee', list] } }];
+  }));
+  for (const [who, role] of [['anna', 'operator'], ['bert', 'operator'], ['rita', 'offboarder'], ['sara', 'offboarder']]) {
+    write(who, JSON.stringify(Object.fromEntries([a, b].map((h) => [h.name, write(`${who}.${h.name}`, w.jwt(role, who))]))));
+  }
+  process.env.KUBE_ROOT = kube;
+  const t = {
+    name: 'one', dir, write, said: [], me: (who) => join(dir, who), jobs: new Jobs(w, id, kube, {}),
+    env: { MOVE_HUBS: write('hubs.json', JSON.stringify(hubs)), MOVE_DIR: join(dir, 'moves'), MOVE_WAIT: '20', MOVE_PAUSE: '0.1' },
+    async step(code, who, ...argv) {
+      const lines = [];
+      const got = await main([t.name, ...argv], { env: { ...t.env, MOVE_ME: t.me(who) }, say: (l) => lines.push(l) });
+      t.said.push(...lines);
+      if (got !== code) throw new Wrong(`step ${argv[0]} by ${who} ended with ${got}, not ${code}: ${lines.at(-1)}`);
+      return lines.at(-1);
+    },
+    rights: () => ['site-a', 'site-b'].flatMap((h) => files(join(kube, h, 'rights'))),
+    nothingLeft() {
+      is(t.rights(), [], 'no right to `exec` is left');
+      is(files(kube).filter((f) => /erasures/.test(f)), [], 'no list of erasures is left in a folder');
+      is(files(t.env.MOVE_DIR).filter((f) => !/\/(move\.json|[a-z0-9-]+\.record)$/.test(f)), [], 'nothing but the move file and the signed records is left here');
+    },
+    async end() { await t.jobs.end(); delete process.env.KUBE_ROOT; },
+  };
+  return t;
+}
+
 /** The text of a `refused` without a departure, in the form of the service: its first line is that of any record. */
 const refusal = (record, { id, g, target = 'site-b', closed = 'no' }) =>
   `${record.split('\n')[0]}\nkind: refused\nsource: site-a\ntarget: ${target}\nenvironment: prod\ntenant: ${id}\ngeneration: ${g}\nclosed: ${closed}\ndeparture: none\n`;
@@ -142,60 +185,124 @@ async function cases() {
     is(of(a), of(b), 'both stores have the same records');
   });
 
-  await test('T the twelve steps of move.sh, a rehearsal, a way back, and both lists of erasures', async () => {
+  await test('T the twelve steps of move.sh by six people, a rehearsal, a way back, both lists of erasures, and the return', async () => {
     const id = 't-acme';
     await a.onboard(id);
-    const dir = mkdtempSync(join(w.root, 'move-'));
-    const file = (name, text) => { const f = join(dir, name); writeFileSync(f, text, { mode: 0o600 }); return f; };
-    const erasure = (value) => ({ at: '2026-02-01T00:00:00Z', table: 'persons', column: 'id', value });
-    const kube = join(dir, 'kube');
-    const hubs = Object.fromEntries([a, b].map((h, i) => {
-      const list = file(`${h.name}.erasures`, JSON.stringify({ since: `2026-0${i + 1}-01T00:00:00Z`, lines: i ? [erasure('of the target')] : [erasure('9001')] }));
-      return [h.name, {
-        api: h.url, exec: 'anna', impersonate: true, kubectl: [process.execPath, fileURLToPath(new URL('kubectl.mjs', import.meta.url)), '--context', h.name],
-        tokens: { reader: file(`${h.name}.reader`, w.jwt('reader', 'anna')), operator: file(`${h.name}.operator`, w.jwt('operator', 'anna')), offboarder: ['rita', 'sara'].map((p) => file(`${h.name}.${p}`, w.jwt('offboarder', p))) },
-        erasures: { get: ['cat', list], put: ['tee', list] },
-      }];
-    }));
-    process.env.KUBE_ROOT = kube;
-    const env = { MOVE_HUBS: file('hubs.json', JSON.stringify(hubs)), MOVE_DIR: join(dir, 'moves'), MOVE_WAIT: '20', MOVE_PAUSE: '0.1' };
-    const said = [];
-    const step = async (code, ...argv) => { const lines = []; const got = await main(['one', ...argv], { env, say: (l) => lines.push(l) }); said.push(...lines); if (got !== code) throw new Wrong(`step ${argv[0]} ended with ${got}, not ${code}: ${lines.at(-1)}`); return lines.at(-1); };
-    const jobs = new Jobs(w, id, kube, {});
+    const t = moving(id);
+    const { step } = t;
     try {
-      await step(2, '2');
+      await step(2, 'anna', '2');
       const open = ['1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD];
-      await step(2, ...open, '--and', 'Anna');
-      await step(0, ...open, '--and', 'Bert');
-      await step(0, '2'); await step(0, '2'); // a step can be run again
-      await step(0, '3');
+      await step(2, 'anna', ...open, '--and', 'Anna');
+      await step(0, 'anna', ...open, '--and', 'Bert');
+      await step(0, 'anna', '2'); await step(0, 'anna', '2'); // a step can be run again
+      await step(0, 'anna', '3');
       is((await a.row(id)).state, 'ready', 'the tenant after the rehearsal');
-      await step(2, '5', '--unsent', '0', '--seen-by', 'Leo');
-      await step(0, '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
-      await step(2, '5', '--unsent', '3', '--seen-by', 'Leo');
-      await step(0, '5', '--unsent', '0', '--seen-by', 'Leo'); await step(0, '5');
-      await step(0, 'back', '--by', 'Anna'); // called off, and stopped again
+      await step(2, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo');
+      await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
+      await step(2, 'anna', '5', '--unsent', '3', '--seen-by', 'Leo');
+      await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo'); await step(0, 'anna', '5');
+      await step(0, 'bert', 'back', '--by', 'Bert'); // called off, and stopped again
       await a.becomes(id, 'ready');
       await sleep(1100);
-      await step(0, '5', '--unsent', '0', '--seen-by', 'Leo');
-      await step(0, '6'); await step(0, '7'); await step(0, '7');
-      await step(2, '9');
-      await step(0, '8', '--go', '--by', 'Anna');
-      await step(0, '9');
+      await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo');
+      await step(0, 'anna', '6'); await step(0, 'anna', '7'); await step(0, 'anna', '7');
+      await step(2, 'anna', '9');
+      await step(0, 'bert', '8', '--go', '--by', 'Bert');
+      is((await step(1, 'bert', '9')).includes('another person'), true, 'the one who said go signs nothing');
+      await step(0, 'anna', '9');
       const ready = (async () => { while ((await b.row(id)).state !== 'provisioning') await sleep(50); await b.becomes(id, 'ready'); })();
-      await step(0, '10'); await ready;
-      await step(3, '11', '--url', `${b.url}/none`, '--changed-by', 'Zoe'); // it answers 401: no product is here to serve anybody
-      await step(0, '12', '--tried-by', 'Tina');
+      await step(0, 'anna', '10'); await ready;
+      await step(3, 'anna', '11', '--url', `${b.url}/none`, '--changed-by', 'Zoe'); // it answers 401: no product is here to serve anybody
+      await step(2, 'anna', '12', '--tried-by', 'Tina');
+      await step(2, 'rita', '12', '--ask'); // nobody has tried it
+      await step(3, 'anna', '12', '--taken', '--tried-by', 'Tina');
+      await step(1, 'anna', '12', '--ask'); // an operator is no offboarder
+      is((await step(3, 'rita', '12', '--ask')).includes('Another offboarder is missing'), true, 'who is missing');
+      await step(1, 'rita', '12', '--approve'); // the same person
+      await step(0, 'sara', '12', '--approve');
       is([(await a.row(id)).state, (await b.row(id)).state], ['departed', 'ready'], 'where the tenant is');
-      const [ours] = [JSON.parse(readFileSync(join(dir, 'site-b.erasures'), 'utf8'))];
+      const ours = JSON.parse(readFileSync(join(t.dir, 'site-b.erasures'), 'utf8'));
       is([ours.lines.map((l) => l.value).sort(), ours.since], [['9001', 'of the target'], '2026-02-01T00:00:00Z'], 'the list of the target');
-      const files = (d) => (existsSync(d) ? readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)) : []);
-      is(files(join(kube, 'site-a', 'rights')).concat(files(join(kube, 'site-b', 'rights'))), [], 'no right to `exec` is left');
-      is(files(kube).filter((f) => /erasures/.test(f)), [], 'no list of erasures is left in a folder');
-      const kept = files(env.MOVE_DIR);
-      is(kept.filter((f) => !/\/(move\.json|[a-z0-9-]+\.record)$/.test(f)), [], 'nothing but the move file and the signed records is left here');
-      is(kept.some((f) => readFileSync(f, 'utf8').includes('9001')) || said.some((l) => l.includes('9001')), false, 'no erased person in the move file or on the screen');
-    } finally { await jobs.end(); delete process.env.KUBE_ROOT; }
+      t.nothingLeft();
+      is(files(t.env.MOVE_DIR).some((f) => readFileSync(f, 'utf8').includes('9001')) || t.said.some((l) => l.includes('9001')), false, 'no erased person in the move file or on the screen');
+
+      // It comes back: two offboarders of the hub that still has the old copy agree, in two runs.
+      t.name = 'two';
+      await step(0, 'anna', '1', '--tenant', id, '--from', 'site-b', '--to', 'site-a', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
+      await step(1, 'anna', '2');
+      await step(1, 'anna', 'agree-return');
+      is((await step(3, 'rita', 'agree-return')).includes('Another offboarder'), true, 'who is missing for the return');
+      await step(1, 'rita', 'agree-return');
+      await step(0, 'sara', 'agree-return');
+    } finally { await t.end(); }
+  });
+
+  await test('X every way out leaves no files here and no right at a hub', async () => {
+    const id = 'x-acme';
+    await a.onboard(id);
+    const t = moving(id);
+    const { step } = t;
+    const local = () => files(t.env.MOVE_DIR).filter((f) => /\/(out|rehearsal)-\d+\//.test(f)).length;
+    const rights = () => t.rights().length;
+    const started = (...argv) => { const c = spawn('bash', [MOVE_SH, t.name, ...argv], { env: { ...process.env, ...t.env, MOVE_ME: t.me('anna') }, stdio: ['ignore', 'pipe', 'inherit'] }); c.text = ''; c.stdout.on('data', (d) => { c.text += d; }); c.over = new Promise((r) => { c.on('close', (code, signal) => r(signal ?? code)); }); return c; };
+    const until = async (what, look) => { for (let i = 0; !(await look()); i++) { if (i > 200) throw new Wrong(`not seen: ${what}`); await sleep(50); } };
+    try {
+      await step(0, 'anna', '1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
+      await step(0, 'anna', '2');
+      // Told to end, and killed, while it has a right and waits for the Job of a rehearsal.
+      const waiting = async () => { const c = started('3'); await until('the right', () => rights() === 2); return c; };
+      await a.post(id, 'rehearsal', { generation: (await b.row(id)).generation, encryptedColumns: COLUMNS });
+      const number = (await a.row(id)).move.rehearsal;
+      mkdirSync(t.jobs.folder(a, `rehearsal-${number}`), { recursive: true });
+      t.jobs.held = true; await sleep(300);
+      for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+        const c = await waiting(); c.kill(signal);
+        is([await c.over, rights(), c.text.includes('No right to `exec` is left')], [code, 0, true], `after ${signal}`);
+      }
+      const c = await waiting(); c.kill('SIGKILL');
+      is([await c.over, rights()], ['SIGKILL', 2], 'kill -9 leaves the right');
+      const left = join(t.env.MOVE_DIR, t.name, `rehearsal-${number}`);
+      mkdirSync(left, { recursive: true }); writeFileSync(join(left, 'dump'), 'x');
+      await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
+      is([rights(), local()], [0, 1], 'the next step takes the right away, and leaves the files of a rehearsal that is alive');
+      await step(0, 'bert', 'back', '--by', 'Bert');
+      is([rights(), local(), (await a.row(id)).move?.rehearsal ?? null], [0, 0, null], 'back after a killed rehearsal: rights, files, rehearsal');
+      t.jobs.held = false;
+
+      const stopped = async () => { await sleep(1100); await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00'); await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo'); await step(0, 'anna', '6'); is(local(), 4, 'the files between steps 6 and 7'); };
+      await stopped();
+      await step(0, 'bert', 'back', '--by', 'Bert');
+      is(local(), 0, 'back after step 6'); await a.becomes(id, 'ready');
+
+      await stopped();
+      is((await a.ask('DELETE', `/tenants/${id}/move/stop`)).status < 300, true, 'called off by somebody else'); await a.becomes(id, 'ready');
+      await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
+      is(local(), 0, 'the next step removes what an ended run has left');
+
+      await stopped();
+      t.jobs.refuses = true;
+      await step(1, 'anna', '7');
+      is([local(), rights()], [0, 0], 'a load that is refused');
+      await step(0, 'bert', 'back', '--by', 'Bert'); await a.becomes(id, 'ready');
+      t.jobs.refuses = false;
+
+      await stopped(); await step(0, 'anna', '7');
+      await step(0, 'bert', '8', '--go', '--by', 'Bert'); await step(0, 'anna', '9');
+      const again = join(t.env.MOVE_DIR, t.name, 'out-1'); mkdirSync(again); writeFileSync(join(again, 'dump'), 'x');
+      b.copyIsGone(id, (await b.row(id)).generation);
+      await step(0, 'bert', 'back', '--by', 'Bert');
+      is((await a.row(id)).state, 'suspended', 'back at the source after the refusal');
+      t.nothingLeft();
+      is(t.said.concat(c.text).some((l) => l.includes('9001')), false, 'no erased person on the screen');
+
+      // One person, one token: a list of them is not taken, and the file of the hubs holds none.
+      t.write('me', JSON.stringify({ 'site-a': [t.me('anna'), t.me('bert')], 'site-b': t.me('bert') }));
+      t.name = 'three'; const open = ['1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--and', 'Bert', '--accepts', '1', '--columns', 'none', '--looked', 'Leo', '--build', BUILD];
+      is(await main(['three', ...open], { env: { ...t.env, MOVE_ME: join(t.dir, 'me') }, say: () => {} }), 2, 'two tokens in one run');
+      const hubs = JSON.parse(readFileSync(t.env.MOVE_HUBS, 'utf8')); hubs['site-a'].tokens = { offboarder: ['x', 'y'] };
+      is(await main(['three', ...open], { env: { ...t.env, MOVE_HUBS: t.write('hubs-with-tokens', JSON.stringify(hubs)), MOVE_ME: t.me('anna') }, say: () => {} }), 2, 'tokens in the file of the hubs');
+    } finally { await t.end(); }
   });
 
   await test('P6 the target takes only the right departure', async () => {

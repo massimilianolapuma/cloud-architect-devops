@@ -3,16 +3,19 @@
 // Exit: 0 OK, 1 refused, 2 the call leaves something unsaid, 3 not yet: the same step again.
 //
 // It decides nothing that a service has to refuse. What it asks for itself is what no service can know: that a named
-// person looked, agreed or decided. Nothing here holds a password; tokens are read from files of mode 600.
+// person looked, agreed or decided. Nothing here holds a password. A run has the token of one person and no other:
+// what two people have to do is two runs.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hub, NotYet, Refused, Usage, covers, merge, parseList } from './hub.mjs';
+import { Hub, NotYet, Refused, Usage, covers, endAll, merge, parseList, secretFile } from './hub.mjs';
 
 export const STEPS = ['open', 'prepare', 'rehearse', 'agree', 'stop', 'copy', 'load', 'decide', 'depart', 'accept', 'open-traffic', 'close'];
+const OTHERS = ['back', 'agree-return'];
+const FLAGS = ['go', 'back', 'taken', 'ask', 'approve']; // options without a value
 const FROM_SOURCE = ['lists', 'sealed', 'dump']; // and `result`, always last
 
 /** What the services do not see (annex K). A person looks at each line before the move is opened. */
@@ -77,14 +80,16 @@ export function hashesOf(line) {
   return found;
 }
 
+const o_ = (o) => o.tenant && o.from && o.to; // the rest of step 1 is checked by the step itself
+
 export class Move {
-  constructor(state, hubs, { now = () => new Date(), wait = 3600, pause = 2, say = () => {}, fetch } = {}) {
-    Object.assign(this, { state, m: state.data, hubs, now, wait, pause, say, fetch });
+  constructor(state, hubs, { me = {}, now = () => new Date(), wait = 3600, pause = 2, say = () => {}, fetch } = {}) {
+    Object.assign(this, { state, m: state.data, hubs, me, now, wait, pause, say, fetch });
   }
 
   hub(name) {
     if (!Object.hasOwn(this.hubs, name)) throw new Usage(`${name} is not in the file of the hubs`);
-    return new Hub(name, this.hubs[name], { fetch: this.fetch, pause: this.pause });
+    return new Hub(name, this.hubs[name], { fetch: this.fetch, pause: this.pause, token: this.me[name] });
   }
 
   get source() { return this.hub(this.m.from); }
@@ -103,6 +108,45 @@ export class Move {
     const folder = join(this.state.folder, `${kind}-${number}`);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     return folder;
+  }
+
+  // ---- what a step or an ended run has left
+
+  /** Dumps, sealed files and lists on this computer. Without `but` all of them. */
+  async sweep(but = []) {
+    for (const name of (await readdir(this.state.folder)).filter((n) => /^(out|rehearsal)-[1-9][0-9]*$/.test(n) && !but.includes(n))) {
+      await rm(join(this.state.folder, name), { recursive: true, force: true });
+      this.say(`  removed the files of ${name} from this computer`);
+    }
+  }
+
+  /** At the start of every step, before anything waits. */
+  async tidy(name, o) {
+    const [tenant, ...hubs] = name === 'open' ? [o.tenant, o.from, o.to] : [this.m.tenant, this.m.from, this.m.to];
+    for (const hub of hubs.map((h) => this.hub(h))) {
+      try {
+        for (const right of await hub.dropRights(tenant)) this.say(`  ${hub.name}: removed ${right}, which a killed step had left`);
+      } catch (e) {
+        if (!(e instanceof NotYet) || ['rehearse', 'copy', 'load'].includes(name)) throw e;
+        this.say(`  ${e.message}`); // a hub that is lost must not hold up the way back
+      }
+    }
+    if (name === 'back' || o.back || this.m.ended) return this.sweep(); // nothing of a run is needed any more
+    const here = (await readdir(this.state.folder)).some((n) => /^(out|rehearsal)-/.test(n));
+    if (!here) return undefined;
+    const row = await this.source.tenant(tenant); // the service says which runs are alive, also when others ended one
+    return this.sweep([row?.move?.rehearsal && `rehearsal-${row.move.rehearsal}`, ['departing', 'departed'].includes(row?.state) && `out-${row.move.stop}`]);
+  }
+
+  /** The lists of erasures in the folder of a run at a hub, before the run ends. A Pod that is gone has none for us. */
+  async forget(hub, claim) {
+    try {
+      await hub.withFolder(this.m.tenant, claim, { seconds: 0 }, (pod) => pod.remove('erasures.json', 'erasures-of-the-source.json'));
+      this.say(`  ${hub.name}: no list of erasures is left in the folder of ${claim}`);
+    } catch (e) {
+      if (!(e instanceof NotYet)) throw e;
+      this.say(`  ${e.message}. Its volume goes with the run`);
+    }
   }
 
   // ---- the steps
@@ -129,17 +173,33 @@ export class Move {
     return `move of ${o.tenant} from ${o.from} to ${o.to}, ${tier}, ${state}, build ${build}; the longest stop that the tenant accepts: ${o.accepts}`;
   }
 
+  /** Asked once: by the time of a second try the source has seen the new generation too. */
+  async highest() {
+    if (this.m.sourceGeneration) return;
+    const { tenant, from } = this.m;
+    const highest = (await this.source.call('GET', `/tenants/${tenant}/move/highest-generation`))?.highestGeneration;
+    if (!highest) throw new Refused(`${from} has never had ${tenant}`);
+    this.m.sourceGeneration = highest;
+    await this.state.save();
+  }
+
+  /**
+   * Before step 2 of a tenant that comes back: what is left of it at the target is removed by its arrival, so two
+   * offboarders of the target agree. Two runs; the service tells the two apart.
+   */
+  async 'agree-return'() {
+    await this.highest();
+    const { tenant, from, sourceGeneration } = this.m;
+    const row = await this.target.post(tenant, 'arrival/agreement', { from, sourceGeneration });
+    if (!row.move?.returnAgreedBy) throw new NotYet(`${row.move?.returnAskedBy} has asked for the return of ${tenant}. Another offboarder of ${this.target.name} is missing: the same step, with their own MOVE_ME`);
+    return `${row.move.returnAskedBy} and ${row.move.returnAgreedBy} agree that ${tenant} comes back to ${this.target.name}`;
+  }
+
   /** 2, in two calls: the key pair, then `arrival`. */
   async prepare() {
     const { tenant, from, was, build, columns } = this.m;
     const { source, target } = this;
-    if (!this.m.sourceGeneration) {
-      // Once: by the time of a second try the source has seen the new generation too.
-      const highest = (await source.call('GET', `/tenants/${tenant}/move/highest-generation`, { role: 'reader' }))?.highestGeneration;
-      if (!highest) throw new Refused(`${from} has never had ${tenant}`);
-      this.m.sourceGeneration = highest;
-      await this.state.save();
-    }
+    await this.highest();
     const { displayName, env, tier, class: kind, ring } = was;
     // Once `arrival` is said the target waits for the tenant, and the first call has nothing to go on with.
     const there = await target.tenant(tenant);
@@ -246,7 +306,7 @@ export class Move {
   }
 
   async ended(mode, generation, number) {
-    const jobs = (await this.target.call('GET', `/tenants/${this.m.tenant}/move/jobs`, { role: 'reader' })) ?? [];
+    const jobs = (await this.target.call('GET', `/tenants/${this.m.tenant}/move/jobs`)) ?? [];
     return jobs.some((j) => j.mode === mode && j.generation === generation && (j.number ?? number) === number && j.succeeded);
   }
 
@@ -288,8 +348,9 @@ export class Move {
   async decide(o) {
     const by = person(o, 'by');
     if (!!o.go === !!o.back) throw new Usage('--go or --back');
-    this.m.decision = { go: !!o.go, by, at: this.now().toISOString() };
-    return o.back ? this.back(o) : `${by} says go, ${this.m.decision.at}`;
+    if (o.back) return this.back(o);
+    this.m.decision = { go: true, by, subject: await this.source.subject(), at: this.now().toISOString() };
+    return `${by} says go, ${this.m.decision.at}. Somebody else runs step 9`;
   }
 
   /** The way back, until the acceptance. A person resumes the tenant at the source afterwards. */
@@ -299,6 +360,11 @@ export class Move {
     const { source, target } = this;
     const row = await source.tenant(tenant);
     this.m.decision = { go: false, by, at: this.now().toISOString() };
+    // Before the runs end: afterwards nobody reaches their folders.
+    if (this.m.stop) {
+      if (row?.state === 'departing') await this.forget(source, `out-${this.m.stop}`);
+      await this.forget(target, `in-${this.m.stop}`);
+    }
     if (row?.state === 'departed') {
       await target.call('POST', `/tenants/${tenant}/move/refusal`);
       await this.record('refused', target, source);
@@ -306,16 +372,20 @@ export class Move {
       this.m.ended = { how: 'refused', by, at: this.now().toISOString() };
       return `${tenant} is back at ${from}, suspended: a person resumes it. Generation ${generation} is used up; another move prepares another`;
     }
-    if (row?.state === 'departing') await source.call('DELETE', `/tenants/${tenant}/move/stop`);
+    let what = 'there was no stop';
+    if (row?.move?.rehearsal) { await this.forget(source, `rehearsal-${row.move.rehearsal}`); await source.call('DELETE', `/tenants/${tenant}/move/rehearsal`); what = 'the rehearsal is ended'; }
+    if (row?.state === 'departing') { await source.call('DELETE', `/tenants/${tenant}/move/stop`); what = 'the stop is called off'; }
     delete this.m.stop;
     delete this.m.stoppedAt;
-    return `the stop is called off, ${tenant} stays at ${from}; the arrival at ${target.name} waits for another stop, or is refused there`;
+    return `${what}, ${tenant} stays at ${from}; the arrival at ${target.name} waits for another stop, or is refused there`;
   }
 
   /** 9. */
   async depart() {
     if (!this.m.decision?.go) throw new Usage('nobody has said go: step 8');
-    const { tenant, generation, to, was } = this.m;
+    const { tenant, generation, to, was, decision } = this.m;
+    // No service knows of the decision, so this is a check of the script: two tokens, in two runs.
+    if ((await this.source.subject()) === decision.subject) throw new Refused(`${decision.by} said go and cannot be the one who signs the departure too: another person runs step 9`);
     await this.source.post(tenant, 'departure', { to, generation });
     await this.record('departure', this.source, this.target);
     return `departed, generation ${was.generation} to ${generation}; \`departure\` is in both stores`;
@@ -333,7 +403,7 @@ export class Move {
         this.m.acceptedAt ??= this.now().toISOString();
         return `accepted at ${to}, generation ${generation}, ${row.state}; build ${row.product?.chart ?? build}`;
       }
-      const no = ((await target.call('GET', `/tenants/${tenant}/move/jobs`, { role: 'reader' })) ?? []).find((j) => j.mode === 'accepted' && j.generation === generation && j.refused);
+      const no = ((await target.call('GET', `/tenants/${tenant}/move/jobs`)) ?? []).find((j) => j.mode === 'accepted' && j.generation === generation && j.refused);
       if (no) throw new Refused(`${tenant} is ${to}'s and stays closed: the Job ${no.name} refused: ${no.refused}`);
       if (Date.now() >= end) throw new NotYet(`${tenant} is accepted at ${to}, and not ready after ${this.wait} s`);
       await sleep(this.pause);
@@ -352,34 +422,41 @@ export class Move {
     return `the first request was served on ${this.m.dns.firstRequest}; the stop lasted ${minutes} minutes, and the tenant accepts ${this.m.accepts}`;
   }
 
-  /** 12. The two offboarders ask with their own tokens; the service tells them apart. */
+  /**
+   * 12, in three runs of three people: an operator tells the source that the tenant was `taken`, one offboarder of the
+   * source asks for the purge of the copy, and another one approves it. The service tells the two apart.
+   */
   async close(o) {
-    const tried = person(o, 'tried-by');
+    if ([o.taken, o.ask, o.approve].filter(Boolean).length !== 1) throw new Usage('--taken --tried-by <name>, then --ask, then --approve: three runs, each with the token of the person who runs it');
     const { tenant, from } = this.m;
     const { source } = this;
-    await this.record('taken', this.target, source);
+    if (o.taken) {
+      this.m.triedBy = person(o, 'tried-by');
+      await this.record('taken', this.target, source);
+      throw new NotYet(`\`taken\` is at ${from}. Two offboarders of ${from} are missing: one runs step 12 with --ask, another with --approve`);
+    }
+    if (!this.m.triedBy) throw new Usage('nobody has tried it at the target: step 12 with --taken --tried-by <name>');
     const until = async () => (await source.tenant(tenant))?.move?.copyPurgeAfter;
     if (!(await until())) {
-      await this.unlessAsked(() => source.call('DELETE', `/tenants/${tenant}`, { role: 'offboarder', person: 0 }));
-      await this.unlessAsked(() => source.call('POST', `/tenants/${tenant}/offboarding/approval`, { role: 'offboarder', person: 1 }));
+      if (o.ask) {
+        await source.call('DELETE', `/tenants/${tenant}`);
+        throw new NotYet(`the purge of the copy at ${from} is asked for. Another offboarder is missing: step 12 with --approve and their own MOVE_ME`);
+      }
+      await source.call('POST', `/tenants/${tenant}/offboarding/approval`);
     }
     const day = await until();
-    if (!day) throw new NotYet(`${from} shows no date for the purge of the copy: two offboarders ask for it`);
-    this.m.ended = { how: 'closed', by: tried, at: this.now().toISOString() };
-    return `${tried} tried it; \`taken\` is at ${from}; the last day of the fallback period is ${day}`;
-  }
-
-  /** At a hub that the tenant left, the answer to an offboarding is 409 with a note, and the order is written down (ADR 0018). */
-  async unlessAsked(call) {
-    try { await call(); } catch (e) { if (!(e instanceof Refused) || !/ 409: /.test(e.message)) throw e; this.say(`  ${e.message}`); }
+    if (!day) throw new NotYet(`${from} shows no date for the purge of the copy`);
+    this.m.ended = { how: 'closed', by: this.m.triedBy, at: this.now().toISOString() };
+    return `${this.m.triedBy} tried it; \`taken\` is at ${from}; the last day of the fallback period is ${day}`;
   }
 
   /** Runs a step, and writes down what it said. A step that did not end well leaves what it knows in the file. */
   async step(name, options) {
     const label = STEPS.includes(name) ? String(STEPS.indexOf(name) + 1) : name;
+    if (this.m.tenant || (name === 'open' && o_(options))) await this.tidy(name, options);
     if (this.m.ended && name !== 'close') throw new Usage(`this move has ended: ${this.m.ended.how}, ${this.m.ended.at}`);
     if (!this.m.tenant && name !== 'open') throw new Usage('the move is not open: step 1');
-    if (!this.m.generation && !['open', 'prepare', 'agree'].includes(name)) throw new Usage('the target is not prepared: step 2');
+    if (!this.m.generation && !['open', 'prepare', 'agree', 'agree-return'].includes(name)) throw new Usage('the target is not prepared: step 2');
     const began = this.now();
     const wrote = async (result, text) => {
       const entry = { step: label, name, at: began.toISOString(), seconds: Math.round((this.now() - began) / 1000), result, text };
@@ -392,6 +469,8 @@ export class Move {
       await wrote('OK', text);
       return text;
     } catch (e) {
+      // Only a step that goes on later keeps its files here; the next one looks again whether that run is alive.
+      if (e instanceof NotYet) { for (const n of (await readdir(this.state.folder)).filter((x) => /^(out|rehearsal)-/.test(x))) this.say(`  the files of ${n} stay on this computer for the next try: ${join(this.state.folder, n)}`); } else if (!(e instanceof Usage)) await this.sweep();
       if (!(e instanceof Usage)) await wrote(e instanceof Refused ? 'REFUSED' : 'NOT YET', e instanceof Refused || e instanceof NotYet ? e.message : `the script failed: ${e.name}`);
       throw e;
     }
@@ -400,13 +479,13 @@ export class Move {
 
 export function parse(argv) {
   const [move, step, ...rest] = argv;
-  const name = STEPS[Number(step) - 1] ?? (STEPS.includes(step) || step === 'back' ? step : null);
-  if (!move || !name) throw new Usage(`move.sh <move> <step> [options]; steps: ${STEPS.map((s, i) => `${i + 1} ${s}`).join(', ')}, and back`);
+  const name = STEPS[Number(step) - 1] ?? (STEPS.includes(step) || OTHERS.includes(step) ? step : null);
+  if (!move || !name) throw new Usage(`move.sh <move> <step> [options]; steps: ${STEPS.map((s, i) => `${i + 1} ${s}`).join(', ')}, and ${OTHERS.join(', ')}`);
   const options = {};
   for (let i = 0; i < rest.length; i++) {
     const flag = /^--([a-z-]+)$/.exec(rest[i])?.[1];
     if (!flag || Object.hasOwn(options, flag)) throw new Usage(`${rest[i]} is not an option, or is there twice`);
-    options[flag] = ['go', 'back'].includes(flag) ? true : rest[++i] ?? true;
+    options[flag] = FLAGS.includes(flag) ? true : rest[++i] ?? true;
   }
   return { move, name, options };
 }
@@ -419,8 +498,10 @@ export async function main(argv, { env = process.env, say = console.log, ...rest
     if (!env.MOVE_HUBS) throw new Usage('MOVE_HUBS is not set: the file of the hubs');
     if ((await stat(env.MOVE_HUBS)).mode & 0o022) throw new Usage('others can write the file of the hubs');
     const hubs = JSON.parse(await readFile(env.MOVE_HUBS, 'utf8'));
+    if (!env.MOVE_ME) throw new Usage('MOVE_ME is not set: the file of the person who runs this step, with their token for each hub');
+    const me = JSON.parse(await secretFile(env.MOVE_ME));
     const state = await openMove(env.MOVE_DIR ?? join(tmpdir(), 'cad-move'), move, { fresh: name === 'open' });
-    const text = await locked(state.folder, () => new Move(state, hubs, { say, wait: Number(env.MOVE_WAIT ?? 3600), pause: Number(env.MOVE_PAUSE ?? 2), ...rest }).step(name, options));
+    const text = await locked(state.folder, () => new Move(state, hubs, { me, say, wait: Number(env.MOVE_WAIT ?? 3600), pause: Number(env.MOVE_PAUSE ?? 2), ...rest }).step(name, options));
     say(`OK ${label}: ${text}`);
     return 0;
   } catch (e) {
@@ -430,4 +511,17 @@ export async function main(argv, { env = process.env, say = console.log, ...rest
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let told = false;
+  for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
+    process.on(signal, async () => {
+      if (told) return; // a second Ctrl-C must not stop the taking away
+      told = true;
+      const left = await endAll();
+      console.log(`NOT YET ${process.argv[3] ?? ''}: ended by ${signal}. ${left.length ? left.join('; ') : 'No right to `exec` is left'}. Files of a run that is alive stay for the same step again; \`back\` removes them`);
+      process.exit(128 + number);
+    });
+  }
+  const code = await main(process.argv.slice(2), { say: (line) => { if (!told) console.log(line); } });
+  if (!told) process.exitCode = code; else await new Promise(() => {}); // the handler ends the process
+}

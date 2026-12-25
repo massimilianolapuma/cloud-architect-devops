@@ -4,7 +4,7 @@
 // with /move turned into the Pod's folder.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const die = (text) => { console.error(text); process.exit(1); };
@@ -12,7 +12,7 @@ const argv = process.argv.slice(2);
 const take = (flag) => { const i = argv.indexOf(flag); if (i < 0) return null; const [, v] = argv.splice(i, 2); return v; };
 const end = argv.indexOf('--');
 const command = end < 0 ? [] : argv.splice(end).slice(1);
-const context = take('--context'); const as = take('--as'); take('-n'); take('-c');
+const context = take('--context'); const as = take('--as'); take('-n'); take('-c'); const label = take('-l'); take('-o');
 const root = join(process.env.KUBE_ROOT ?? die('no KUBE_ROOT'), context ?? die('no --context'));
 const [pods, rights] = ['pods', 'rights'].map((d) => join(root, d));
 mkdirSync(rights, { recursive: true });
@@ -26,6 +26,11 @@ if (verb === 'wait') {
   for (const o of JSON.parse(readFileSync(0, 'utf8')).items) {
     if (!['Role', 'RoleBinding'].includes(o.kind)) die(`not expected: ${o.kind}`);
     writeFileSync(join(rights, `${o.kind}.${o.metadata.name}`), JSON.stringify(o));
+  }
+} else if (verb === 'delete' && label) {
+  for (const f of readdirSync(rights)) {
+    const o = JSON.parse(readFileSync(join(rights, f), 'utf8'));
+    if (label.split(',').every((l) => { const [k, v] = l.split('='); return o.metadata.labels[k] === v; })) { rmSync(join(rights, f)); console.log(f.replace('.', '/')); }
   }
 } else if (verb === 'delete') {
   for (const a of argv.filter((x) => x.includes('/'))) { const [kind, name] = a.split('/'); rmSync(join(rights, `${kind.startsWith('rolebinding') ? 'RoleBinding' : 'Role'}.${name}`), { force: true }); }
