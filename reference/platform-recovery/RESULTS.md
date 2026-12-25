@@ -11,7 +11,7 @@ The trial T2, the comparison with living tenants in four disasters, has its own 
 | Assertion | What was seen |
 |---|---|
 | P1a, P1b | Three tenants with rows of their own. After the moment that the rebuild comes back to, `pr-initech` was suspended (so the registry of that moment does not know it, and Git does) and `pr-acme` got a new password |
-| P1c | The archiver's credential could add an archive, not read, replace or remove one. Refused, with nothing unpacked: see "Archives that were refused" |
+| P1c | The archiver's credential could add an archive, not read or remove one. Under a name that was there the store refused a write that asked for a free name, and **took one that did not ask**, as a second version; the first version stays and is the one that a rebuild reads. Refused, with nothing unpacked: see "Archives that were refused" |
 | T3 | The profile was deleted. The store, a container outside it, answered with the same objects as before |
 | P2a | The newest file in the archive was false and was refused; a person named the right one, with a reason |
 | P2b | A new cluster, four repositories from the bundles with the head from before the loss, a test push refused, Argo CD with nothing to sync |
@@ -34,7 +34,7 @@ Time of each step in that run, for the order of size only:
 | 8, registry and OpenBao, second try | 114 | 15, backups again and a new archive | 451 |
 | 9, OpenBao read whole, the service in recovery mode | 45 | | |
 
-Most of step 15 is the restart of the three servers with the plugin's sidecar: each waited about three minutes for its open sessions.
+Most of step 15 is the restart of the servers with the plugin's sidecar, one after the other. The log gives the step's total only. When the same was done on the stage of that run, the base backup of `openbao-db` ended 210 s after the registry's, and that of `shared` 26 s after `openbao-db`'s: a server with open sessions waits for them, about three minutes, and one without does not.
 
 ### Archives that were refused
 
@@ -48,6 +48,22 @@ Each with an honest archive as the control, which opened.
 | Another archive in a second step 2 | The incident file holds the name and the SHA-256 of the first |
 | One byte changed; one signed by another key | No good signature by the key on paper |
 | With the start of an intrusion in step 1: an archive from after it, a moment after it, the tenants' data at a moment after it, and step 9 | From the time of the intruder; and a new, empty OpenBao is not built. The archive and the moment from before the intrusion were accepted |
+
+## Changed after these runs, not run on the cluster yet
+
+A review by reading found faults that the runs above had not met. The corrections have offline tests; **none of them has run on the cluster**, and neither have the cases that `check.sh`, `before.sh` and `archives.sh` have for them now.
+
+| Fault | Now |
+|---|---|
+| A step wrote back the incident file of its start: an order given meanwhile was lost after its `OK` | Each change is a new numbered object, written only if the number is free. A step ends on the file as it is then, and is refused if what it read has changed. One step runs at a time |
+| A tenant purged between the archive and the loss made a whole copy of OpenBao refused | The registry of the same moment says which keys are missing rightly |
+| A failed upload or a dump cut short could still give an archive's name | Every part is read whole, and the stored archive is read back |
+| A second try of step 15 passed over a server without a base backup | The completed backup decides |
+| Key folders of OpenBao that another profile needs could be deleted | A folder names its profile and cluster |
+| A database that no tenant has was not noticed before the first sync | Step 14 stops and names it |
+| The comparison of living Secrets passed when it had read nothing | Each read is checked, and the number compared is printed |
+| The opened envelopes stayed on the computer | They go at the end of step 15, at a refused step 2, and with `close` |
+| A step taken over on another computer left the store's old secret in the cluster | It is written again while the server is not healthy |
 
 ## What goes wrong when the order is left
 

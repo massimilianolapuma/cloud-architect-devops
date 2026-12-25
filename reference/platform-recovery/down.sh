@@ -15,7 +15,8 @@ fi
 store_down
 store_leaves_profile
 gpg_down
-for k in "$KEYS_ROOT"/openbao-*/keep; do [ ! -e "$k" ] || rm -f "$k"; done
+# Only the mark that up.sh of this stage set: another profile may need its own.
+if [ -s "${STATE}/keys-kept" ]; then rm -f "${KEYS_ROOT}/$(cat "${STATE}/keys-kept")/keep"; fi
 rm -rf "${STATE:?}"
 left="$(pm ps -a --filter "label=${STORE_LABEL}" --format '{{.Names}}')$(pm volume ls --filter "label=${STORE_LABEL}" --format '{{.Name}}')$(pm secret ls --format '{{.Name}}' | grep "^${STORE}" || true)"
 [ -z "$left" ] || fail "left behind: ${left}"

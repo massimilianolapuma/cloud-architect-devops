@@ -173,6 +173,17 @@ export const commands = {
     console.log('TAKEN BACK', name);
   },
 };
+/** The incident files, as incident.mjs uses them. `put` says false when the name is taken, and fails on anything else. */
+export const incidents = {
+  async list(prefix) { const keys = []; await pages('incidents', 'evidence', { 'list-type': '2', prefix }, (t) => keys.push(...elements(t, 'Contents').map((o) => o.Key))); return keys; },
+  async get(name) { return (await call('incidents', 'GET', `/evidence/${name}`)).text; },
+  async put(name, text) {
+    const a = await call('incidents', 'PUT', `/evidence/${name}`, { body: Buffer.from(text), headers: { 'if-none-match': '*' }, ok: false });
+    if (a.code < 300) return true;
+    if (a.code === 412 || a.code === 409) return false; // taken, or being taken by somebody else at this moment
+    throw new Error(`PUT ${name}: ${why(a)}`);
+  },
+};
 if (process.argv[1]?.endsWith('/s3.mjs')) {
   const [as, name, ...rest] = process.argv.slice(2);
   if (!commands[name]) fail('usage: s3.mjs <user> <command> [arguments]; see the head of this file');

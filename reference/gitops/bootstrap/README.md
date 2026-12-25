@@ -51,7 +51,9 @@ One setting for the life of an OpenBao, read when it is made: `CAD_BAO_SEAL`.
 | `static`, the default | A key of 32 bytes. It stands for a key mounted from the provider's secret store, which the proof does not have | `up.sh` hands the key to the Pod's memory; the Pod waits for it, then OpenBao opens by itself. Beside it there are three recovery shares, two of which allow a new root token |
 | `shares` | Three shares, two of which open it, as on premises | `up.sh` enters two |
 
-The key or the shares are in `~/.cad-platform-keys/openbao-<date>/` (`CAD_KEYS_DIR` changes it), readable by its owner only. The folder stands for what people hold in an installation: whoever has it and a backup of `openbao-db` has everything in OpenBao. It stays after `task testbed:down`, because a backup may need it; the next new OpenBao removes the folders of the profiles before it, except one that holds a file `keep`.
+The key or the shares are in `~/.cad-platform-keys/openbao-<date>/` (`CAD_KEYS_DIR` changes it), readable by its owner only. The folder stands for what people hold in an installation: whoever has it and a backup of `openbao-db` has everything in OpenBao. It stays after `task testbed:down`, because a backup may need it. Its file `owner` names the profile and the cluster (the id of the namespace `kube-system`). The next new OpenBao removes the folders of the same profile whose cluster is gone, and no other: not those of another profile, not one without `owner`, which a person removes, and not one that holds a file `keep`.
+
+`up.sh` sets the annotation `cad.bootstrap/configured` when it has revoked the first root token. Killed before that, it refuses to go on: that token may be alive, and nobody has it.
 
 A Pod that was deleted comes back with its data and waits to be opened: run `task controlplane:up`. A container that only restarted opens by itself with a static key.
 
@@ -130,9 +132,11 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 - **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
 
-All sixteen passed on 2026-12-24, in two runs: `RESULTS.md`.
+All nineteen passed on 2026-12-24 and 2026-12-25: `RESULTS.md`.
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
+
+**A living platform of an earlier bootstrap has no way over to this one.** `up.sh` stops when OpenBao names no folder of keys, or when nothing says that its configuration came to its end. The tenant chart has none either: its Jobs are named after the state of the tenant, not after the chart, and a Job's Pod template cannot change, so a new chart over living tenants makes their syncs fail. For the proof, a new profile; an installation needs a migration, which is not written.
 
 **What a release writer's key reaches.** Tenant and product share one project, so a product chart can name any object of the kinds above in any of its destinations, `provisioning` and `data` included, where a Job could run as the provisioner. What refuses such a chart is the release writer (`checkObjects` in `reference/gitops-promotion/writer/chart.mjs`: no namespace, no other kind), not Argo CD. Whoever holds a writer's key, its credential and a place in the registry is therefore inside the trust boundary of the hub, as ADR 0012 says.
 

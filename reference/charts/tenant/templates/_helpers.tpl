@@ -248,8 +248,10 @@ Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, 
 recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
-the provisioning Job again, which would find the password changed. A new stop is a new state. A Job cannot be changed, so a change of the
-Jobs' template needs a new word in here, or the sync of every tenant stops: `/ca` came with the CA.
+the provisioning Job again, which would find the password changed. A new stop is a new state.
+A change of this chart is not in it by itself. A Job's Pod template cannot change, so a chart that renders another
+one for the same state makes the sync of every living tenant fail: such a change needs a new word in here (`/ca`
+came with the CA). A living platform of an earlier bootstrap has no way over (reference/gitops/bootstrap/README.md).
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
