@@ -53,25 +53,27 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             for (var attempt = 0; ; attempt++)
             {
-                var onlyToClose = await SyncAsync(ct, mayClose: verb is null);
+                var (blocked, foreign) = await SyncAsync(spec.Id, ct, mayClose: verb is null && spec.Lifecycle != Lifecycle.Active);
                 var full = Path.Combine(options.WorkDir, path);
                 var old = File.Exists(full) ? await File.ReadAllTextAsync(full, ct) : null;
                 if (old == content)
                 {
                     return (await HeadAsync(ct), false);
                 }
-                if (onlyToClose is not null && !OnlyCloses(old, content))
+                // Whatever else waits for this tenant, a row that is closed closes the file that is there, and changes nothing more of it.
+                var written = blocked is null ? content : old is null ? null : Closed(old);
+                if (written is null || written == old)
                 {
-                    throw new UnknownHeadException(onlyToClose);
+                    throw new UnknownHeadException(blocked!);
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                await File.WriteAllTextAsync(full, content, new UTF8Encoding(false), ct);
+                await File.WriteAllTextAsync(full, written, new UTF8Encoding(false), ct);
                 await GitOk(ct, "add", "--", path);
-                var sha = await CommitAsync(verb is null ? Message(spec, old) : $"tenant({spec.Id}): {verb}", ct);
-                if (await PushAsync(spec.Id, sha, guard, ct))
+                var sha = await CommitAsync(verb is null ? Message(spec.Id, written, old) : $"tenant({spec.Id}): {verb}", ct);
+                if (await PushAsync(spec.Id, sha, foreign, guard, ct))
                 {
-                    return (sha, true);
+                    return written == content ? (sha, true) : throw new UnknownHeadException($"tenants/{spec.Id}.yaml is closed in {sha}, and the rest of what its row says waits: {blocked}");
                 }
                 if (attempt == 1)
                 {
@@ -103,7 +105,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             for (var attempt = 0; ; attempt++)
             {
-                await SyncAsync(ct);
+                await SyncAsync(id, ct);
                 var full = Path.Combine(options.WorkDir, path);
                 if (!File.Exists(full))
                 {
@@ -116,7 +118,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
                 await GitOk(ct, "rm", "--quiet", "--", path);
                 var sha = await CommitAsync($"tenant({id}): offboard", ct);
-                if (await PushAsync(id, sha, null, ct))
+                if (await PushAsync(id, sha, false, null, ct))
                 {
                     return sha;
                 }
@@ -248,9 +250,6 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs. A change
     /// outside these is <c>update</c>.
     /// </summary>
-    private static string Message(TenantSpec spec, string? old) => Message(spec.Id, Render(spec), old);
-
-    /// <summary>The same from the two contents; no new content is the removal.</summary>
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
@@ -285,8 +284,8 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// and refuses a head that is not signed with the service's key. An empty
     /// remote (no branch yet) is accepted: the first commit has no parent.
     /// </summary>
-    /// <returns>Why only a change that closes a tenant may be written; null when any may.</returns>
-    private async Task<string?> SyncAsync(CancellationToken ct, bool mayClose = false)
+    /// <returns>Why only what closes this tenant may be written, null when anything may; and whether the head is not one that this registry recorded.</returns>
+    private async Task<(string? Blocked, bool Foreign)> SyncAsync(string tenant, CancellationToken ct, bool mayClose = false)
     {
         if (!Directory.Exists(Path.Combine(options.WorkDir, ".git")))
         {
@@ -309,11 +308,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             await GitOk(ct, "reset", "--quiet", "--hard", RemoteRef);
             await GitOk(ct, "clean", "--quiet", "-fdx");
             await VerifyHeadAsync(ct);
-            return await CheckHeadAsync(remoteHead.StdOut.Trim(), mayClose, ct);
+            return await CheckHeadAsync(remoteHead.StdOut.Trim(), tenant, mayClose, ct);
         }
         else
         {
-            var why = await CheckHeadAsync(null, mayClose, ct);
+            var why = await CheckHeadAsync(null, tenant, mayClose, ct);
             await GitOk(ct, "symbolic-ref", "HEAD", $"refs/heads/{options.Branch}");
             await Git(ct, "update-ref", "-d", $"refs/heads/{options.Branch}");
             await Git(ct, "rm", "-r", "--quiet", "--cached", "--ignore-unmatch", ".");
@@ -322,30 +321,29 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         }
     }
 
-    private async Task<string?> CheckHeadAsync(string? head, bool mayClose, CancellationToken ct)
+    private async Task<(string? Blocked, bool Foreign)> CheckHeadAsync(string? head, string tenant, bool mayClose, CancellationToken ct)
     {
-        if (heads is null || await heads.WhyNotAsync(head, ct) is not { } why)
+        if (heads is null || await heads.WhyNotAsync(head, tenant, ct) is not { } why)
         {
-            return null;
+            return (null, false);
         }
-        return mayClose && await heads.WhyNotToCloseAsync(head, ct) is null ? why : throw new UnknownHeadException(why);
+        return mayClose ? (why, await heads.WhyForeignAsync(head, ct) is not null) : throw new UnknownHeadException(why);
     }
 
     /// <summary>
-    /// Whether the new file does nothing but close the tenant that the old one has: `suspended`, and what goes with an order to close
-    /// left out (a rehearsal, and what its Job needs). Never for a file that is not there, or one that is being purged.
+    /// The same file, `suspended`, without a rehearsal and what only its Job needs. It opens and deletes nothing, whatever the row says
+    /// besides. Null for a file that is being purged: that one is closed.
     /// </summary>
-    internal static bool OnlyCloses(string? old, string content)
+    internal static string? Closed(string file)
     {
-        static Dictionary<string, string> Lines(string file) => file.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l[..l.IndexOf(':')], l => l, StringComparer.Ordinal);
-        if (old is null)
+        var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        bool Has(string field) => lines.Any(l => l.StartsWith(field + ":", StringComparison.Ordinal));
+        if (lines.Contains("lifecycle: \"purge\"") || !Has("lifecycle"))
         {
-            return false;
+            return null;
         }
-        var (before, after) = (Lines(old), Lines(content));
-        return after["lifecycle"] == "lifecycle: \"suspended\"" && before["lifecycle"] is "lifecycle: \"active\"" or "lifecycle: \"suspended\""
-            && after.All(l => l.Key == "lifecycle" || before.GetValueOrDefault(l.Key) == l.Value)
-            && before.Keys.Except(after.Keys).All(k => k is "rehearsal" || (k is "arrival" or "encryptedColumns" && !before.ContainsKey("move")));
+        var ofARehearsal = Has("rehearsal") && !Has("move") ? new[] { "rehearsal", "arrival", "encryptedColumns" } : ["rehearsal"];
+        return string.Concat(lines.Where(l => !ofARehearsal.Any(f => l.StartsWith(f + ":", StringComparison.Ordinal))).Select(l => (l.StartsWith("lifecycle:", StringComparison.Ordinal) ? "lifecycle: \"suspended\"" : l) + "\n"));
     }
 
     private async Task VerifyHeadAsync(CancellationToken ct)
@@ -375,11 +373,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// One try. With a guard the push runs only while the row is the one that the file was made from, also at
     /// the try after a rejected one: a file that opens a tenant never lands after the commit that closed it.
     /// </summary>
-    private async Task<bool> PushAsync(string id, string sha, PushGuard? guard, CancellationToken ct)
+    private async Task<bool> PushAsync(string id, string sha, bool foreign, PushGuard? guard, CancellationToken ct)
     {
         // Before it leaves: after a crash the registry has to know a commit that arrived.
         var parent = await Git(ct, "rev-parse", "--verify", "-q", $"{sha}^");
-        if (heads is not null && !await heads.AboutToPushAsync(parent.ExitCode == 0 ? parent.StdOut.Trim() : null, sha, ct))
+        if (heads is not null && !foreign && !await heads.AboutToPushAsync(parent.ExitCode == 0 ? parent.StdOut.Trim() : null, sha, ct))
         {
             throw new UnknownHeadException($"the recorded head moved while the commit for {id} was made: nothing written");
         }

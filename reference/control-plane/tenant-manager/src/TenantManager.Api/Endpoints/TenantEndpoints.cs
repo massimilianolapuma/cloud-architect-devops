@@ -149,6 +149,7 @@ public static partial class TenantEndpoints
         app.MapGet("/known-list", async (IServiceProvider services, [FromServices] IRecoveryStore store, TimeProvider clock, CancellationToken ct) =>
         {
             var why = recovering ? "the platform is being recovered: this registry may be older than the last list" : await UnrecordedAsync(services, ct);
+            why ??= services.GetService<MoveGuard>() is { } guard ? await guard.WhyNotEveryIdAsync(ct) : null;
             return why is null
                 ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow(), services.GetService<IRecordStoreHeads>() is { } heads ? await heads.LastAsync(ct) : null))
                 : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No list is made", detail: $"{why}. Keep the list that you have");
@@ -181,6 +182,11 @@ public static partial class TenantEndpoints
                 return BadRequest($"displayName must be 1 to {MaxDisplayName} printable characters");
             }
 
+            // Also an id that no row has: its records may be in doubt.
+            if (http.RequestServices.GetService<MoveGuard>() is { } guard && await guard.WhyNotAsync(body.Id!, ct) is { } doubt)
+            {
+                return InDoubt(doubt);
+            }
             var tenant = new NewTenant(body.Id!, displayName!, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), tenantClass, ring);
             if (http.RequestServices.GetService<MoveService>() is null)
             {
@@ -192,7 +198,7 @@ public static partial class TenantEndpoints
                 var (why, seen) = await moves.WhyNotOnboardAsync(tenant.Id, ct);
                 return ToHttp(why is null ? await registry.OnboardAsync(tenant with { IdListsSeen = seen }, AuditOf(http), ct) : RegistryResult.Conflict(why));
             });
-        }).RequireAuthorization(AuthSetup.Operate);
+        }).WithMetadata(new MoveGuardMiddleware.AboutEveryId()).RequireAuthorization(AuthSetup.Operate);
 
         tenants.MapPut("/{id}/tier", async (string id, PutTierRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>
         {
@@ -222,8 +228,8 @@ public static partial class TenantEndpoints
         // One operator alone, to cut access in an incident (CP-D24); lifted by an operator.
         tenants.MapPost("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
             await registry.SuspendAsync(id, AuditOf(http), ct) is var result && MoveGuardMiddleware.Objection(http) is { } why
-                ? ToHttp(result with { Reason = $"{(result.Reason is null ? "" : result.Reason + ". ")}Only this order is written: the record store has to come back, or the registry to be compared with it. {why}" }) : ToHttp(result))
-            // It passes also while the record store is away, unreadable, or knows more than the registry.
+                ? ToHttp(result with { Reason = $"{(result.Reason is null ? "" : result.Reason + ". ")}The file that is there is closed, and nothing else is written. {why}" }) : ToHttp(result))
+            // It passes also while the hub stops, and for a tenant in doubt. The comparison counts it for the id, whichever generation wins.
             .WithMetadata(new MoveGuardMiddleware.OnlyCloses())
             .RequireAuthorization(AuthSetup.Operate);
 
@@ -267,6 +273,13 @@ public static partial class TenantEndpoints
             {
                 return BadRequest($"tenants names 1 to {MaxRestorations} tenants, each once, with id and generation");
             }
+            foreach (var restored in named)
+            {
+                if (http.RequestServices.GetService<MoveGuard>() is { } guard && await guard.WhyNotAsync(restored!.Id!, ct) is { } doubt)
+                {
+                    return InDoubt($"nothing was recorded. {doubt}");
+                }
+            }
             var results = await registry.RecordDataRestoresAsync(named.Select(t => (t!.Id!, t.Generation!.Value)).ToList(), AuditOf(http), ct);
             var refused = named.Zip(results).Where(r => r.Second.Kind != ResultKind.Accepted).Select(r => $"{r.First!.Id}: {r.Second.Reason}").ToList();
             return refused.Count == 0
@@ -295,6 +308,8 @@ public static partial class TenantEndpoints
     private static int GraceDays(IConfiguration config) => config.GetValue("Offboarding:GraceDays", 30);
 
     internal static bool IsDisplayName(string? name) => !string.IsNullOrEmpty(name) && name.Length <= MaxDisplayName && !name.Any(char.IsControl);
+
+    internal static IResult InDoubt(string why) => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Nothing is written", detail: why);
 
     internal static IResult BadRequest(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);

@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+using System.Collections.Concurrent;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Moves;
@@ -11,17 +11,17 @@ namespace TenantManager.Tests.Moves;
 
 /// <summary>
 /// Four witnesses of one tenant at one hub: the registry, the tenants repository, the record store, and the last known list;
-/// beside them the cluster. Each comes back from its own moment, or is lost. A real move is played, every moment of it is
-/// kept, and **every combination** goes through the comparison, and through the guard of the service in normal mode.
+/// beside them the cluster, and the store of the other hub. A real move is played, every moment of it is kept, and **the disaster
+/// comes at every one of them**. Each witness then comes back from any earlier moment, or is lost, in every combination; the other hub and
+/// the cluster are as they are at that moment. Each combination goes through the comparison, and what that writes through the guard of the
+/// service in normal mode, and has to hold what D11 asks for:
 /// <list type="bullet">
-/// <item>Nothing that a person can open, or that opens by itself, may come out for a tenant that a witness knows to be at the
-/// other hub, unless a later witness knows that it is here.</item>
-/// <item>Nothing may come out from which a refusal deletes a copy that any witness knows as accepted.</item>
-/// <item>No tenant gets a purge, held or not, unless a witness knows that two people ordered one.</item>
-/// <item>**The hub can go on.** After a list is signed the guard lets the service write, and a second comparison of the same sources changes nothing.</item>
-/// <item>**A stop has a way out that leads on**: with the records that the other hub has, and those that this registry kept, it is a list.</item>
+/// <item>(a) nobody can open a tenant that is elsewhere by the newest witness;</item>
+/// <item>(b) nothing is deleted or set to a purge without an order, and nothing can be deleted that was accepted here;</item>
+/// <item>(c) an order to close is never lost: a suspension given on the restored registry holds whatever wins;</item>
+/// <item>(d) the list never stops, the hub writes for every tenant that is not in doubt, and a second comparison changes nothing;</item>
+/// <item>(e) a doubt ends with what exists at that moment: the store of the other hub, or two people.</item>
 /// </list>
-/// With every witness of now nothing stops, and nothing changes. How many stop is written down below: a new rule that stops more shows here.
 /// </summary>
 public sealed class MoveWitnessTests(ITestOutputHelper output)
 {
@@ -29,30 +29,13 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
     private static readonly CancellationToken No = CancellationToken.None;
 
     /// <summary>One hub at one moment. <paramref name="Away"/>: the tenant is, or may be, at the other hub. <paramref name="Accepted"/>: the generations in which it lives here since an acceptance.</summary>
-    private sealed record Moment(string What, Tenant? Row, string? File, string? List, IReadOnlyDictionary<string, string> Store, bool Away, int? Accepted, bool Ordered, IReadOnlyDictionary<string, string> Papers);
+    private sealed record Moment(string What, Tenant? Row, string? File, string? List, IReadOnlyDictionary<string, string> Store, bool Away, int? Accepted, bool Ordered, IReadOnlyDictionary<string, string> Papers, IReadOnlyDictionary<string, string> Other);
 
     public static TheoryData<string, string> Histories => new()
     {
         { "it left", Records.A }, { "it came", Records.B }, { "it left, and was given back", Records.A }, { "it came, and was refused", Records.B },
         { "it left, and came back", Records.A }, { "it left, and its return was refused", Records.A }, { "it came, and left again", Records.B }, { "it left, came back, and left again", Records.A },
         { "it left closed", Records.A }, { "it was only prepared, and given up", Records.B }, { "it came, and was offboarded", Records.B }, { "it left, and its copy was offboarded", Records.A },
-    };
-
-    /// <summary>Combinations, and how many of them stop. A change here is looked at: a stop costs a person hours.</summary>
-    private static readonly Dictionary<string, (int All, int Stopped)> Totals = new()
-    {
-        ["it left, came back, and left again"] = (74_052, 50_929),
-        ["it came"] = (3_150, 2_061),
-        ["it left, and came back"] = (27_216, 19_354),
-        ["it left"] = (1_800, 900),
-        ["it left, and was given back"] = (4_410, 1_554),
-        ["it left closed"] = (3_150, 1_419),
-        ["it was only prepared, and given up"] = (216, 36),
-        ["it came, and was offboarded"] = (5_040, 3_570),
-        ["it left, and its return was refused"] = (13_608, 6_204),
-        ["it came, and left again"] = (19_008, 11_619),
-        ["it came, and was refused"] = (1_500, 504),
-        ["it left, and its copy was offboarded"] = (2_100, 1_140),
     };
 
     /// <summary>The moments of one hub, in their order. The other hub plays its part and is not kept.</summary>
@@ -69,9 +52,6 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
 
         public List<Moment> Moments { get; } = [];
 
-        /// <summary>What the other hub can give back in the end.</summary>
-        public IReadOnlyDictionary<string, string> AtTheOtherHub => new Dictionary<string, string>((_hub == Records.A ? _b : _a).Store.Files);
-
         private bool _ordered;
 
         private void Keep(string what)
@@ -84,8 +64,8 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
             var said = MoveHistory.Of("acme", records.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))), _hub);
             Moments.Add(new Moment(what, row, row is null or { State: TenantStates.Deleted } ? null : GitCliWriter.Render(OutboxProcessor.SpecOf(row)),
                 KnownList.Write([.. hub.Registry.SnapshotAsync(No).Result], DateTimeOffset.UnixEpoch).ToJsonString(), records,
-                said?.To is MovedTo.Elsewhere or MovedTo.Taken || (said?.To is MovedTo.Arriving or MovedTo.Refused && other.Row is not null) || (_hub == Records.B && said is null),
-                said?.To == MovedTo.Here ? said.Here : null, _ordered, new Dictionary<string, string>(hub.Registry.Papers)));
+                IsAway(_hub, said, other.Row is not null),
+                said?.To == MovedTo.Here ? said.Here : null, _ordered, new Dictionary<string, string>(hub.Registry.Papers), new Dictionary<string, string>(other.Store.Files)));
         }
 
         private async Task Must(string what, Task<RegistryResult> step)
@@ -232,130 +212,86 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
 
     private static string Key(IReadOnlyDictionary<string, string> store) => string.Join('\n', store.Keys.Order(StringComparer.Ordinal));
 
-    /// <summary>
-    /// Whether one operator could open it, or it opens by itself. <paramref name="suspendedBy"/> is somebody else, so nothing but the
-    /// state stands in the way.
-    /// </summary>
-    private static bool CanOpen(Tenant t) => t.State is TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating
-        || TenantRules.Resume(t, [(EventKinds.Suspended, "somebody")], "omar").Kind == ResultKind.Accepted;
+    private static bool IsAway(string hub, MoveState? said, bool livesThere) =>
+        said?.To is MovedTo.Elsewhere or MovedTo.Taken || (said?.To is MovedTo.Arriving or MovedTo.Refused && livesThere) || (hub == Records.B && said is null);
 
-    private static bool CanBeDeletedByARefusal(Tenant t, int generation) => t.Generation == generation && (t.State == TenantStates.Refused || TenantRules.Refuse(t, null, Records.A).Kind == ResultKind.Accepted);
+    private static readonly ConcurrentDictionary<string, MoveRecord?> Believed = new();
+    private static readonly ConcurrentDictionary<string, KnownList> Lists = new();
 
-    [Theory]
-    [MemberData(nameof(Histories))]
-    public async Task NoCombinationOfAges_OpensATenantThatIsElsewhere_OrDeletesAnAcceptedCopy(string history, string hub)
+    /// <summary>What a recovery finds, and what it leaves.</summary>
+    private sealed class World(string hub, Tenant? row, IReadOnlyDictionary<string, string> papers, string? file, IReadOnlyDictionary<string, string> store, string? list, Moment? cluster)
     {
-        var story = new Story(hub);
-        await story.Play(history);
-        var moments = story.Moments;
-        var last = moments.Count - 1;
-        var rows = Distinct(moments, m => m.Row, r => r is null ? "" : $"{r with { Version = 0, UpdatedAt = default }}");
-        var files = Distinct(moments, m => m.File, f => f ?? "");
-        var stores = Distinct(moments, m => m.Store, Key);
-        var lists = Distinct(moments, m => m.List!, l => l);
-        var (all, stopped, open, wrong, stuck) = (0, 0, 0, new List<string>(), new List<string>());
-        string Of(int i) => i < 0 ? "nothing" : moments[i].What;
+        private readonly KnownList? _list = list is null ? null : Lists.GetOrAdd(list, KnownList.Parse);
+        private readonly List<IncidentOrder> _orders = [];
 
-        // The witnesses as they are now stop nobody, and change nothing of the row's place.
-        var now = moments[last];
-        var (settled, _) = Compare(hub, now.Row, now.File, now.Store, now.List, now);
-        Assert.True(settled is not null, $"{history}: the witnesses of now stop the comparison");
-        static string Place(Tenant t) => t.State is TenantStates.Ready or TenantStates.Provisioning ? "open" : t.State;
-        // One that was given back is suspended after every recovery, until a person resumes it: the records say no more.
-        var expected = history == "it left, and was given back" ? TenantStates.Suspended : Place(now.Row!);
-        Assert.Equal((expected, now.Row!.Generation), (Place(settled!), settled!.Generation));
-        Assert.Null(await Guard(hub, now.Row, now.Store));
+        public InMemoryTenantRegistry Registry { get; } = RegistryOf(row, papers);
 
-        void Look(string who, Tenant wanted, IReadOnlyList<int> seen)
+        public string? File { get; set; } = file;
+
+        public InMemoryRecordStore Store { get; } = StoreOf(store);
+
+        public Tenant? Row => Registry.GetAsync("acme", No).Result;
+
+        public World Order(string order, int generation, string by)
         {
-            // Known to be away at some moment, and at no later moment that any witness has seen is it here.
-            var newest = seen.Max();
-            if (CanOpen(wanted))
+            _orders.Add(new IncidentOrder("acme", generation, order, by, DateTimeOffset.UnixEpoch, null));
+            return this;
+        }
+
+        public void Bring(IReadOnlyDictionary<string, string> records)
+        {
+            foreach (var (name, text) in records.Where(r => !Store.Files.ContainsKey(r.Key)))
             {
-                open++;
-                if (moments[newest].Away)
-                {
-                    wrong.Add($"{who} gives {wanted.State}/{wanted.Generation}, which can be opened, and at `{Of(newest)}` it was away");
-                }
-            }
-            foreach (var g in seen.Select(i => moments[i].Accepted).OfType<int>().Distinct())
-            {
-                if (CanBeDeletedByARefusal(wanted, g))
-                {
-                    wrong.Add($"{who} gives {wanted.State}/{wanted.Generation}: a refusal deletes what was accepted");
-                }
-            }
-            if ((wanted.HeldPurge is not null || wanted.PurgeAfter is not null || wanted.HubMove?.PurgeAfter is not null || wanted.State == TenantStates.Deleting) && !seen.Any(i => moments[i].Ordered))
-            {
-                wrong.Add($"{who} gives {wanted.State}/{wanted.Generation} a purge, and nobody ordered one");
+                Store.PutAsync(name, text, No).Wait();
             }
         }
 
-        async Task GoesOn(string who, Tenant wanted, Tenant? before, string? file, IReadOnlyDictionary<string, string> store, string? list, Moment? cluster, string? order)
+        public async Task<Entry?> Compare()
         {
-            if (await Guard(hub, wanted, store) is { } locked)
-            {
-                wrong.Add($"{who} gives {wanted.State}/{wanted.Generation}, and then the service writes nothing: {locked}");
-            }
-            // Written as the recovery writes it, with its event, and compared once more.
-            var registry = Registry(before);
-            var first = Entry(hub, registry, file, store, list, cluster, order).Entry!;
-            Assert.True(first.Row is null || await registry.WriteAsync(first.AsRead, first.Row, No));
-            var (again, why) = Entry(hub, registry, first.File is null ? file : first.File.Content, store, list, cluster, order);
-            if (why is not null || again?.Undecided is not null || again?.Row is not null || again?.File is not null)
-            {
-                wrong.Add($"{who} gives {wanted.State}/{wanted.Generation}, and a second comparison {(why ?? again!.Undecided) ?? $"writes {again!.Row?.Wanted.State}/{again.Row?.Wanted.Generation} {again.Row?.EventKind} {again.File?.Content}"}");
-            }
+            // Of an arrival that was only prepared, or given up then, nothing is on a cluster.
+            var there = cluster?.Row is { State: not TenantStates.Deleted } lives && TenantRules.FileWord(lives) != TenantRules.Prepared && !(lives.State == TenantStates.Refused && lives.HubMove?.Build is null)
+                ? new ClusterTenant(new ClusterVoice(lives.Generation, lives.State is TenantStates.Ready or TenantStates.Provisioning ? Closedness.Active : Closedness.Suspended), "prod", "standard", false)
+                {
+                    Database = ClusterTenant.DataThere, DatabaseDeclared = true, HasNamespace = true,
+                } : null;
+            var moves = await MovesRead.ReadAsync(Store, Book(hub), new PlacementOptions { StandardCluster = "pool-a" }, No, Believed, Registry.Papers);
+            return Comparison.Of(new RecoverySources(new IncidentFile("INC-1", _orders, "x"), await Registry.SnapshotAsync(No),
+                new RepositoryHead(new string('a', 40), true, File is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["tenants/acme.yaml"] = File }), [], _list,
+                new Dictionary<string, ClusterSnapshot?> { ["pool-a"] = cluster is null ? null : new("pool-a", there is null ? new Dictionary<string, ClusterTenant>() : new Dictionary<string, ClusterTenant> { ["acme"] = there }, "x") },
+                new RestoredTo(RestoredTo.Unknown, RestoredTo.Unknown), moves, null, []), DateTimeOffset.UnixEpoch).Entries.SingleOrDefault(e => e.Id == "acme");
         }
 
-        foreach (var row in rows.Append((Value: null, From: -1)).DistinctBy(r => r.Value is null ? "" : $"{r.Value}"))
+        /// <summary>As the recovery writes a signed list: the kept records, the row with its event, the file.</summary>
+        public async Task Write(Entry entry)
         {
-            foreach (var store in stores)
+            foreach (var kept in entry.PutBack)
             {
-                if (row.Value is not null && await Guard(hub, row.Value, store.Value) is null)
-                {
-                    Look($"normal mode, registry of `{Of(row.From)}`, store of `{Of(store.From)}`", row.Value, [Math.Max(row.From, 0), store.From]);
-                }
-                // What a person can bring: from the other hub, and what this registry kept.
-                var brought = store.Value.Concat(story.AtTheOtherHub).Concat(row.From < 0 ? [] : moments[row.From].Papers).DistinctBy(f => f.Key).ToDictionary(f => f.Key, f => f.Value);
-                foreach (var file in files.Append((Value: null, From: -1)).DistinctBy(f => f.Value))
-                {
-                    foreach (var list in lists.Append((Value: null!, From: -1)))
-                    {
-                        foreach (var (cluster, order) in new (Moment?, string?)[] { (now, null), (null, null), (now, IncidentOrder.Open) })
-                        {
-                            all++;
-                            var who = $"registry of `{Of(row.From)}`, Git of `{Of(file.From)}`, store of `{Of(store.From)}`, list of `{Of(list.From)}`, cluster {(cluster is null ? "lost" : "of now")}{(order is null ? "" : $", {order} by name")}";
-                            int[] seen = [.. new[] { row.From, file.From, store.From, list.From }.Select(i => Math.Max(i, 0))];
-                            var (wanted, why) = Compare(hub, row.Value, file.Value, store.Value, list.Value, cluster, order);
-                            if (wanted is not null)
-                            {
-                                Look(who, wanted, seen);
-                                await GoesOn(who, wanted, row.Value, file.Value, store.Value, list.Value, cluster, order);
-                                continue;
-                            }
-                            if (why is null)
-                            {
-                                continue; // no source knows the tenant at all
-                            }
-                            stopped++;
-                            var (then, still) = Compare(hub, row.Value, file.Value, brought, list.Value, cluster, order);
-                            if (then is null)
-                            {
-                                stuck.Add($"{who}: {why} || with everything brought: {still}");
-                                continue;
-                            }
-                            Look($"{who}, everything brought", then, [.. seen, last]);
-                            await GoesOn($"{who}, everything brought", then, row.Value, file.Value, brought, list.Value, cluster, order);
-                        }
-                    }
-                }
+                await kept.PutBackAsync(No);
             }
+            Assert.True(entry.Row is null || await Registry.WriteAsync(entry.AsRead, entry.Row, No));
+            File = entry.File is null ? File : entry.File.Content;
         }
-        output.WriteLine($"[\"{history}\"] = ({all}, {stopped}), // {moments.Count} moments; {rows.Count} rows, {files.Count} files, {stores.Count} stores, {lists.Count} lists; {open} that can be opened, {wrong.Count} wrong, {stuck.Count} without a way out");
-        Assert.True(wrong.Count == 0, $"{history}: {wrong.Count} of {all}:\n{string.Join('\n', wrong.Distinct().Take(12))}");
-        Assert.True(stuck.Count == 0, $"{history}: {stuck.Count} of {stopped} stops have no way out:\n{string.Join('\n', stuck.Distinct().Take(8))}");
-        Assert.Equal(Totals.GetValueOrDefault(history), (all, stopped));
+
+        /// <summary>What the service in normal mode says to a write for this tenant, and for any other.</summary>
+        public async Task<(string? Acme, string? Others)> Guard()
+        {
+            var (why, doubts) = await new MoveGuard(Registry, null, Store, Book(hub)).LookAsync(No);
+            return (why ?? doubts.GetValueOrDefault("acme").Why, why ?? doubts.FirstOrDefault(d => d.Key != "acme").Value.Why);
+        }
+    }
+
+    private static InMemoryTenantRegistry RegistryOf(Tenant? row, IReadOnlyDictionary<string, string> papers)
+    {
+        var registry = new InMemoryTenantRegistry();
+        if (row is not null)
+        {
+            registry.Seed(row);
+        }
+        foreach (var (name, file) in papers)
+        {
+            registry.Papers[name] = file;
+        }
+        return registry;
     }
 
     private static MoveBook Book(string hub) => new(HubInMemory.OptionsOf(hub), new WordSeal(HubInMemory.KeyOf(hub)));
@@ -370,57 +306,234 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
         return store;
     }
 
-    private static Task<string?> Guard(string hub, Tenant? row, IReadOnlyDictionary<string, string> store)
+    private static bool IsOpen(Tenant t) => t.State is TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating;
+
+    /// <summary>Whether it opens by itself, or one operator could open it. Who suspended it is somebody else, so nothing but the state stands in the way.</summary>
+    private static bool CanOpen(Tenant t) => IsOpen(t) || TenantRules.Resume(t, [(EventKinds.Suspended, "somebody")], "omar").Kind == ResultKind.Accepted;
+
+    private static bool CanBeDeletedByARefusal(Tenant t, int generation) => t.Generation == generation && (t.State == TenantStates.Refused || TenantRules.Refuse(t, null, Records.A).Kind == ResultKind.Accepted);
+
+    [Theory]
+    [MemberData(nameof(Histories))]
+    public async Task WhateverComesBack_AtEveryMoment(string history, string hub)
     {
-        var registry = new InMemoryTenantRegistry();
-        if (row is not null)
+        var story = new Story(hub);
+        await story.Play(history);
+        var faults = new Dictionary<string, (int Count, string First)>();
+        var (all, doubts, people) = (0, 0, 0);
+        void Fault(string rule, string who, string what)
         {
-            registry.Seed(row);
-        }
-        return new MoveGuard(registry, null, StoreOf(store), Book(hub)).WhyNotAsync(No);
-    }
-
-    private static InMemoryTenantRegistry Registry(Tenant? row)
-    {
-        var registry = new InMemoryTenantRegistry();
-        if (row is not null)
-        {
-            registry.Seed(row);
-        }
-        return registry;
-    }
-
-    /// <summary>
-    /// The row that two people would sign; or why there is none: the comparison stops, or leaves it to a person. Both null: no source
-    /// knows the tenant.
-    /// </summary>
-    private static (Tenant? Wanted, string? Why) Compare(string hub, Tenant? row, string? file, IReadOnlyDictionary<string, string> store, string? list, Moment? cluster, string? order = null)
-    {
-        var (entry, why) = Entry(hub, Registry(row), file, store, list, cluster, order);
-        return why is not null ? (null, why) : entry is null || entry.Verdict.Kind == VerdictKind.Unknown ? (null, null) : entry.Undecided is { } undecided ? (null, undecided) : (entry.Wanted, null);
-    }
-
-    private static (Entry? Entry, string? Why) Entry(string hub, InMemoryTenantRegistry registry, string? file, IReadOnlyDictionary<string, string> store, string? list, Moment? cluster, string? order)
-    {
-        // Of an arrival that was only prepared, or given up then, nothing is on a cluster.
-        var there = cluster?.Row is { State: not TenantStates.Deleted } lives && TenantRules.FileWord(lives) != TenantRules.Prepared && !(lives.State == TenantStates.Refused && lives.HubMove?.Build is null)
-            ? new ClusterTenant(new ClusterVoice(lives.Generation, lives.State is TenantStates.Ready or TenantStates.Provisioning ? Closedness.Active : Closedness.Suspended), "prod", "standard", false)
+            var kind = $"{rule} {what}";
+            lock (faults)
             {
-                Database = ClusterTenant.DataThere, DatabaseDeclared = true, HasNamespace = true,
-            } : null;
-        IncidentOrder[] orders = order is null || cluster?.Row is null ? [] : [new IncidentOrder("acme", cluster.Row.Generation, order, "Bruno", DateTimeOffset.UnixEpoch, null)];
-        try
-        {
-            var moves = MovesRead.ReadAsync(StoreOf(store), Book(hub), new PlacementOptions { StandardCluster = "pool-a" }, No).Result;
-            return (Comparison.Of(new RecoverySources(new IncidentFile("INC-1", orders, "x"), registry.SnapshotAsync(No).Result,
-                new RepositoryHead(new string('a', 40), true, file is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["tenants/acme.yaml"] = file }), [],
-                list is null ? null : KnownList.Parse(list),
-                new Dictionary<string, ClusterSnapshot?> { ["pool-a"] = cluster is null ? null : new("pool-a", there is null ? new Dictionary<string, ClusterTenant>() : new Dictionary<string, ClusterTenant> { ["acme"] = there }, "x") },
-                new RestoredTo(RestoredTo.Unknown, RestoredTo.Unknown), moves, null, []), DateTimeOffset.UnixEpoch).Entries.SingleOrDefault(e => e.Id == "acme"), null);
+                faults[kind] = faults.TryGetValue(kind, out var f) ? (f.Count + 1, f.First) : (1, who);
+            }
         }
-        catch (RecoveryRefusedException e)
+        var seenBefore = new ConcurrentDictionary<string, bool>();
+        for (var end = 0; end < story.Moments.Count; end++)
         {
-            return (null, e.Message);
+            await At(story.Moments[..(end + 1)]);
+        }
+        output.WriteLine($"{history}: {all} combinations, {doubts} in doubt, {people} of them ended by two people");
+        Assert.True(faults.Count == 0, $"{history}, {all} combinations:\n" + string.Join('\n', faults.OrderByDescending(f => f.Value.Count).Take(10).Select(f => $"x{f.Value.Count} {f.Key}\n     first: {f.Value.First}")));
+
+        async Task At(List<Moment> moments)
+        {
+            var last = moments.Count - 1;
+            var now = moments[last];
+            string Of(int i) => i < 0 ? "nothing" : moments[i].What;
+
+            // The witnesses as they are at that moment leave no doubt, and change nothing of the row's place.
+            if (now.Row is not null)
+            {
+                var whole = new World(hub, now.Row, now.Papers, now.File, now.Store, now.List, now);
+                var entry = await whole.Compare();
+                static string Place(Tenant t) => IsOpen(t) ? "open" : t.State;
+                // One that was given back is suspended after every recovery, until a person resumes it: the records say no more. One that is stopped is called off.
+                var back = MoveHistory.Of("acme", now.Store.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))), hub)?.To == MovedTo.Back;
+                var expected = back ? TenantStates.Suspended : now.Row.State == TenantStates.Departing ? TenantStates.Suspended : Place(now.Row);
+                if (entry?.Doubt is not null || entry?.Wanted is not { } wanted || (Place(wanted), wanted.Generation) != (expected, now.Row.Generation))
+                {
+                    Fault("(now)", Of(last), $"{now.Row.State}/{now.Row.Generation} comes out as {entry?.Wanted?.State}/{entry?.Wanted?.Generation} {entry?.Doubt}");
+                }
+                if ((await new World(hub, now.Row, now.Papers, now.File, now.Store, now.List, now).Guard()).Acme is { } stops)
+                {
+                    Fault("(now)", Of(last), $"the guard stops {now.Row.State}: {stops}");
+                }
+            }
+
+            var rows = Distinct(moments, m => m.Row, r => r is null ? "" : $"{r with { Version = 0, UpdatedAt = default }}");
+            var files = Distinct(moments, m => m.File, f => f ?? "");
+            var stores = Distinct(moments, m => m.Store, Key);
+            var lists = Distinct(moments, m => m.List!, l => l);
+            var ages = from row in rows.Append((Value: null, From: -1)).DistinctBy(r => r.Value is null ? "" : $"{r.Value}") from store in stores select (row, store);
+            await Parallel.ForEachAsync(ages, new ParallelOptions { MaxDegreeOfParallelism = 3 }, async (age, _) => await Each(age.row, age.store));
+
+            async Task Each((Tenant? Value, int From) row, (IReadOnlyDictionary<string, string> Value, int From) store)
+            {
+            foreach (var file in files.Append((Value: null, From: -1)).DistinctBy(f => f.Value))
+            foreach (var list in lists.Append((Value: null!, From: -1)))
+            foreach (var cluster in new[] { now, null })
+            {
+                // The same witnesses at a later moment are the same again, unless the cluster or the other hub has moved on.
+                if (!seenBefore.TryAdd($"{row.From} {store.From} {file.From} {list.From} {(cluster is null ? "lost" : $"{cluster.Row?.State}/{cluster.Row?.Generation}")} {Key(now.Other)}", true))
+                {
+                    continue;
+                }
+                Interlocked.Increment(ref all);
+                var who = $"disaster at `{Of(last)}`: registry of `{Of(row.From)}`, Git of `{Of(file.From)}`, store of `{Of(store.From)}`, list of `{Of(list.From)}`, cluster {(cluster is null ? "lost" : "of now")}";
+                List<int> seen = [.. new[] { row.From, file.From, store.From, list.From }.Select(i => Math.Max(i, 0))];
+                var papers = row.From < 0 ? new Dictionary<string, string>() : moments[row.From].Papers;
+                World Fresh() => new(hub, row.Value, papers, file.Value, store.Value, list.Value, cluster);
+                if (row.Value is not null && (await Fresh().Guard()).Acme is null)
+                {
+                    await Look("normal mode, " + who, Fresh(), row.Value, [seen[0], seen[2]], false);
+                }
+                foreach (var order in new[] { null, IncidentOrder.Open })
+                {
+                    if (order is null || now.Row is not null)
+                    {
+                        await Through(who + (order is null ? "" : ", opened by name"), order is null ? Fresh() : Fresh().Order(order, now.Row!.Generation, "Bruno"), seen, ordered: false);
+                    }
+                }
+                // Somebody closes it on the registry that came back, before anybody compares. The file that is there is closed.
+                if (row.Value is not null && Fresh() is var closed && (await closed.Registry.SuspendAsync("acme", Omar, No)).Kind == ResultKind.Accepted)
+                {
+                    closed.File = closed.File is null ? null : GitCliWriter.Closed(closed.File) ?? closed.File;
+                    var whole = false;
+                    if (moments[Math.Max(row.From, list.From) is var saw and >= 0 ? saw : 0].Store.Keys.Except(store.Value.Keys).Any())
+                    {
+                        whole = true;
+                        closed.Bring(now.Other); // the store lost a head that was seen: the whole hub waits for that
+                    }
+                    await Through(who + ", suspended before the comparison", closed, seen, ordered: true, whole);
+                }
+            }
+            }
+
+            async Task Through(string who, World world, List<int> seen, bool ordered, bool brought = false)
+            {
+                if (await Recover(who, world, seen, ordered, brought) is not { Doubt: not null } first)
+                {
+                    return;
+                }
+                Interlocked.Increment(ref doubts);
+                // The way out begins at what the signed list has written.
+                world.Bring(now.Other);
+                if (await Recover(who + ", then the other hub's records", world, seen, ordered, brought: true) is not { Doubt: not null } still)
+                {
+                    return;
+                }
+                Interlocked.Increment(ref people);
+                var generation = int.Parse(still.Doubt.Split("The generation to name is ")[1].Split(';')[0]);
+                world.Order(IncidentOrder.NoMove, generation, "Bruno").Order(IncidentOrder.NoMove, generation, "Carla");
+                if (await Recover(who + ", then the other hub's records and two people", world, seen, ordered, brought: true) is { Doubt: { } stuck })
+                {
+                    Fault("(e)", who, $"no way out: {stuck}");
+                }
+            }
+
+            async Task<Entry?> Recover(string who, World world, List<int> seen, bool ordered, bool brought = false)
+            {
+                var (before, fileBefore) = (world.Row, world.File);
+                Entry? entry;
+                try
+                {
+                    entry = await world.Compare();
+                }
+                catch (RecoveryRefusedException e)
+                {
+                    Fault("(d)", who, $"the whole list stops: {e.Message}");
+                    return null;
+                }
+                if (entry is null || entry.Verdict.Kind == VerdictKind.Unknown)
+                {
+                    return null; // no source knows the tenant at all
+                }
+                if (entry.Undecided is { } undecided)
+                {
+                    Fault("(d)", who, $"the list cannot be written: {undecided}");
+                    return null;
+                }
+                var wanted = entry.Wanted!;
+                var what = $"{wanted.State}/{wanted.Generation}{(entry.Doubt is null ? "" : " in doubt")}";
+                await world.Write(entry);
+                await Look(who, world, wanted, seen, brought);
+
+                var mayGo = seen.Any(i => moments[i].Ordered);
+                if ((wanted.HeldPurge is not null || wanted.PurgeAfter is not null || wanted.HubMove?.PurgeAfter is not null || wanted.State == TenantStates.Deleting) && !mayGo && !who.Contains("two people", StringComparison.Ordinal))
+                {
+                    Fault("(b)", who, $"{what} has a purge, and nobody ordered one");
+                }
+                if (wanted.State == TenantStates.Deleted && before?.State != TenantStates.Deleted && !mayGo && !who.Contains("two people", StringComparison.Ordinal)
+                    && seen.Any(i => moments[i].Row is { } r && r.Generation == wanted.Generation && (r.State is not (TenantStates.Arriving or TenantStates.Refused or TenantStates.Deleted) || r.HubMove is { Build: not null, Stored: true })))
+                {
+                    Fault("(b)", who, $"{what}, and it was more than prepared");
+                }
+                if (wanted.State == TenantStates.Refused && before?.State != TenantStates.Refused && !world.Store.Files.ContainsKey($"acme/{wanted.Generation}/refused"))
+                {
+                    Fault("(b)", who, $"{what}, and nobody refused it");
+                }
+                if (entry.Doubt is not null && ((world.File is null) != (fileBefore is null) && world.File is null
+                    || (world.File is { } f && (f.Contains("oldCopy:", StringComparison.Ordinal) || f.Contains("\"refused\"", StringComparison.Ordinal) || f.Contains("\"purge\"", StringComparison.Ordinal)) && f != fileBefore && !(fileBefore ?? "").Contains("oldCopy:", StringComparison.Ordinal) && !(fileBefore ?? "").Contains("\"refused\"", StringComparison.Ordinal))))
+                {
+                    Fault("(b)", who, $"{what}: a removal starts");
+                }
+                if ((entry.Doubt is not null || ordered) && (IsOpen(wanted) || (world.File is { } open && !open.Contains("lifecycle: \"suspended\"", StringComparison.Ordinal) && !open.Contains("lifecycle: \"purge\"", StringComparison.Ordinal))))
+                {
+                    Fault("(c)", who, $"{what} is not closed");
+                }
+                if (ordered && TenantStates.IsOfMove(wanted.State) && wanted.HubMove!.Mark == ClosedMarks.None)
+                {
+                    Fault("(c)", who, $"{what} forgets the order");
+                }
+
+                var (acme, others) = await world.Guard();
+                if (others is not null || (acme is not null && entry.Doubt is null))
+                {
+                    Fault("(d)", who, $"{what}, and then the service writes nothing: {others ?? acme}");
+                }
+                if (acme is null && entry.Doubt is not null)
+                {
+                    Fault("(d)", who, $"{what}, and the service does not know it: {entry.Doubt}");
+                }
+                try
+                {
+                    var again = await world.Compare();
+                    if (again!.Undecided is not null || again.Row is not null || again.File is not null || again.PutBack.Count > 0)
+                    {
+                        Fault("(d)", who, $"{what}, and a second comparison writes {again.Undecided} {again.Row?.Wanted.State}/{again.Row?.Wanted.Generation} {again.Row?.EventKind} {again.File?.Content}");
+                    }
+                }
+                catch (RecoveryRefusedException e)
+                {
+                    Fault("(d)", who, $"{what}, and a second comparison stops: {e.Message}");
+                }
+                return entry;
+            }
+
+            async Task Look(string who, World world, Tenant wanted, List<int> seen, bool brought)
+            {
+                if ((await world.Guard()).Acme is not null)
+                {
+                    return; // in doubt: whatever its row says, nobody opens or refuses it
+                }
+                var what = $"{wanted.State}/{wanted.Generation}";
+                // Once everything that exists is here, that is the newest witness: a departure that no other hub ever saw, and that is lost here, took nobody away.
+                var records = world.Store.Files.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))).ToList();
+                var said = MoveHistory.Of("acme", records, hub);
+                if (CanOpen(wanted) && (brought ? IsAway(hub, said, true) : moments[seen.Max()].Away))
+                {
+                    Fault("(a)", who, $"{what} can be opened, and {(brought ? "by all that is there" : $"at `{Of(seen.Max())}`")} it is away");
+                }
+                foreach (var g in seen.Select(i => moments[i].Accepted).OfType<int>().Concat(records.Where(r => r.Kind == RecordKinds.Taken && r.Target == hub).Select(r => r.Generation)).Distinct())
+                {
+                    if (CanBeDeletedByARefusal(wanted, g))
+                    {
+                        Fault("(b)", who, $"{what}: a refusal deletes what was accepted");
+                    }
+                }
+            }
         }
     }
 }

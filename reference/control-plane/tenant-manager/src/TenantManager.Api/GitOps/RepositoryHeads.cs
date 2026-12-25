@@ -13,8 +13,14 @@ public interface IRepositoryHeads
     /// <summary>Why nothing may be written, pushed or purged on this head, as just read; null when it is recorded.</summary>
     Task<string?> WhyNotAsync(string? head, CancellationToken ct);
 
-    /// <summary>The same for a change that only closes a tenant: only the head itself is a reason against it.</summary>
-    Task<string?> WhyNotToCloseAsync(string? head, CancellationToken ct) => WhyNotAsync(head, ct);
+    /// <summary>The same for one tenant: it may be in doubt while the others go on.</summary>
+    Task<string?> WhyNotAsync(string? head, string tenant, CancellationToken ct) => WhyNotAsync(head, ct);
+
+    /// <summary>
+    /// Why the head itself is not one that the registry recorded. What only closes is written on it all the same, and is not recorded:
+    /// the head stays a foreign one until a comparison or two people say what it is.
+    /// </summary>
+    Task<string?> WhyForeignAsync(string? head, CancellationToken ct) => WhyNotAsync(head, ct);
 
     /// <summary>
     /// Before the push of a commit made on this head: from now on that commit is recorded too, whether its push

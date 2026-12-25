@@ -134,13 +134,14 @@ public sealed class RepositoryHeadTests : IClassFixture<SigningKeyFixture>, IDis
         Assert.Contains(_log.Text, l => l.Contains(head) && l.Contains(recorded));
 
         // A request that the older registry takes is not written either, nor its entry closed; and an entry whose
-        // file is by chance as wanted is not closed on that head.
+        // file is by chance as wanted is not closed on that head. Only an order to close is written, on the file that is there.
         restored.Outbox.Add(new OutboxItem(8, "globex", 1, OutboxKinds.Onboard));
         await Assert.ThrowsAsync<UnknownHeadException>(restored.Work);
         await restored.Registry.SuspendAsync("globex", Olga, CancellationToken.None);
-        await Assert.ThrowsAsync<UnknownHeadException>(restored.Work);
-        Assert.Equal(head, Head);
-        Assert.Single(restored.Outbox.Pending);
+        await restored.Work();
+        Assert.Contains("suspended", File("globex"));
+        Assert.Contains("suspended", File("acme"));
+        Assert.Contains(Head, (await restored.Rounds()).Blocked); // and the head is still a foreign one
     }
 
     /// <summary>The process dies before its push: the head is still the one it was made on.</summary>
@@ -221,7 +222,9 @@ public sealed class RepositoryHeadTests : IClassFixture<SigningKeyFixture>, IDis
 
         one.Registry.Recorded = null;
         Assert.Contains(Head, (await one.Rounds()).Blocked);
-        await Assert.ThrowsAsync<UnknownHeadException>(() => one.Suspend("acme"));
+        await one.Suspend("acme"); // what only closes is written, and does not make the head a known one
+        Assert.Contains("suspended", File("acme"));
+        Assert.NotNull((await one.Rounds()).Blocked);
         Assert.NotNull((await new Instance(this, "b", new InMemoryTenantRegistry()).Rounds()).Blocked); // an empty registry
 
         using var empty = new GitTestRepo(_keys); // and a repository that was lost

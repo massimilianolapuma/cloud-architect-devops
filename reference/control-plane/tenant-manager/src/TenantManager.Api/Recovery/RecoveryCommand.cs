@@ -122,33 +122,9 @@ public static class RecoveryCommand
     private static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config) =>
         Records(store, new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome)), config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
 
-    /// <summary>The store as a comparison reads it: first it gets back what this hub signed and only its registry still has.</summary>
-    internal static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(IRecordStore store, MoveBook book, PlacementOptions placement)
-    {
-        return async (papers, ct) =>
-        {
-            await PutBackAsync(papers, store, book, ct);
-            return await MovesRead.ReadAsync(store, book, placement, ct);
-        };
-    }
-
-    /// <summary>
-    /// The records that this hub signed and its registry kept, if the store lacks them. Only with a good signature, under their own name,
-    /// and never beside the opposite answer: then two people had answered in its place, and the store decides.
-    /// </summary>
-    internal static async Task PutBackAsync(IReadOnlyDictionary<string, string> papers, IRecordStore store, MoveBook book, CancellationToken ct)
-    {
-        var there = (await store.ReadAllAsync(ct)).Files;
-        foreach (var (name, file) in papers.Where(p => !there.ContainsKey(p.Key) && !(RecordStoreRules.OppositeOf(p.Key) is { } other && there.ContainsKey(other))).OrderBy(p => p.Key, StringComparer.Ordinal))
-        {
-            var record = (await book.OpenAsync(file, ct)).Record;
-            if (record.Name != name || (record.Signer != book.Hub))
-            {
-                throw new MoveRefusedException($"the registry keeps {name}, and the file is {record.Name} of {record.Signer}");
-            }
-            await store.PutAsync(name, file, ct);
-        }
-    }
+    /// <summary>The store as a comparison reads it, with what this hub signed and only its registry still has beside it. Nothing is written.</summary>
+    internal static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(IRecordStore store, MoveBook book, PlacementOptions placement) =>
+        (papers, ct) => MovesRead.ReadAsync(store, book, placement, ct, papers: papers);
 
     private static async Task<int> CompareAsync(RecoveryRun run, RecoveryInputs inputs, string file, TextWriter output, CancellationToken ct)
     {

@@ -312,9 +312,14 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     /// Takes a record that a person brought from the other hub. It has to be one that this hub waits for: a name in
     /// the store is given once, and a record of another move would take the place of the right one.
     /// </summary>
-    public async Task<RegistryResult> ReceiveAsync(string file, Audit audit, CancellationToken ct)
+    /// <param name="whyNot">Asked for the tenant of the record, once that is believed: nothing changes for one that is in doubt.</param>
+    public async Task<RegistryResult> ReceiveAsync(string file, Audit audit, CancellationToken ct, Func<string, CancellationToken, Task<string?>>? whyNot = null)
     {
         var record = (await book.OpenAsync(file, ct)).Record;
+        if (whyNot is not null && await whyNot(record.Tenant, ct) is { } doubt)
+        {
+            return RegistryResult.Conflict(doubt);
+        }
         var row = await registry.GetAsync(record.Tenant, ct);
         var here = record.Target == Hub;
         if (NotThePeer(here ? record.Source : record.Target) is { } former && await store.ReadAsync(record.Name, ct) != file && !await AnswersAsync(record, ct))

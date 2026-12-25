@@ -160,30 +160,60 @@ public static class MoveHistory
     }
 }
 
+/// <summary>A signed file of this hub that its registry kept and its store lacks. <paramref name="PutBackAsync"/> writes it into the store; nobody calls that before two people have signed the list that names it.</summary>
+public sealed record KeptRecord(MoveRecord Record, Func<CancellationToken, Task> PutBackAsync);
+
 /// <summary>
-/// The whole store, believed or refused as one: every record signed by the key of the hub that may say it, under its
-/// own name. <paramref name="Digest"/> is of every file, so that a list of the comparison names what was read.
+/// The whole store: every record signed by the key of the hub that may say it, under its own name. A file of one tenant that
+/// cannot be believed is a doubt about that tenant (<see cref="Unbelieved"/>); anything else that cannot be read refuses the store.
+/// <paramref name="Digest"/> is of every file, so that a list of the comparison names what was read.
 /// </summary>
 public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, string Digest, PlacementOptions Placement)
 {
+    private readonly ILookup<string, MoveRecord> _byTenant = Records.ToLookup(r => r.Tenant, StringComparer.Ordinal);
+
     /// <summary>The head of the store that was read, and every one that it had before.</summary>
     public string? Head { get; init; }
 
     public IReadOnlySet<string> Heads { get; init; } = new HashSet<string>();
 
+    /// <summary>By tenant: which of its files cannot be believed, and why.</summary>
+    public IReadOnlyDictionary<string, string> Unbelieved { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>What the registry kept and the store lacks. Never one whose opposite answer is in the store: two people answered in the place of this hub, and that counts.</summary>
+    public IReadOnlyList<KeptRecord> Kept { get; init; } = [];
+
+    /// <summary>By tenant: a file that the registry kept, that the store lacks, and that cannot be believed. It counts for nothing.</summary>
+    public IReadOnlyDictionary<string, string> BadPapers { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Every tenant of which the store has something, or should have.</summary>
+    public IEnumerable<string> Tenants => _byTenant.Select(g => g.Key).Concat(Unbelieved.Keys).Concat(BadPapers.Keys).Concat(Kept.Select(k => k.Record.Tenant)).Distinct(StringComparer.Ordinal);
+
     /// <param name="believed">What was verified before, by name and digest: a signature that was good stays good, so only new files are looked at.</param>
-    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct, IDictionary<string, MoveRecord?>? believed = null)
+    /// <param name="papers">The files that the registry kept. They are only read.</param>
+    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct, IDictionary<string, MoveRecord?>? believed = null, IReadOnlyDictionary<string, string>? papers = null)
     {
         var all = await store.ReadAllAsync(ct);
         var records = new List<MoveRecord>();
         var lines = new List<string>();
+        var unbelieved = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, file) in all.Files.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
             var line = $"{name} {MoveText.Digest(file)}";
             lines.Add(line);
             if (believed is null || !believed.TryGetValue(line, out var record))
             {
-                record = await BelieveAsync(name, file, book, ct);
+                try
+                {
+                    record = await BelieveAsync(name, file, book, ct);
+                }
+                catch (MoveRefusedException e)
+                {
+                    var why = $"{name} in the store cannot be believed: {e.Message}";
+                    // A list is about every id, and a name without a tenant about nobody knows whom.
+                    unbelieved[TenantOf(name) ?? throw new RecordStoreException(why)] = why;
+                    continue;
+                }
                 believed?.TryAdd(line, record);
             }
             if (record is not null)
@@ -191,28 +221,59 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
                 records.Add(record);
             }
         }
-        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads };
+        var kept = new List<KeptRecord>();
+        var bad = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, file) in (papers ?? new Dictionary<string, string>()).OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            if (all.Files.ContainsKey(name) || (RecordStoreRules.OppositeOf(name) is { } other && all.Files.ContainsKey(other)))
+            {
+                continue;
+            }
+            try
+            {
+                var record = await BelieveAsync(name, file, book, ct);
+                kept.Add(record?.Signer == book.Hub ? new KeptRecord(record, c => store.PutAsync(name, file, c)) : throw new MoveRefusedException("it is not a record of this hub"));
+            }
+            catch (MoveRefusedException e)
+            {
+                bad[TenantOf(name) ?? throw new RecordStoreException($"the registry keeps {name}, which is no record")] = $"the registry keeps {name}, the store lacks it, and it cannot be believed: {e.Message}";
+            }
+        }
+        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads, Unbelieved = unbelieved, Kept = kept, BadPapers = bad };
     }
+
+    private static string? TenantOf(string name) => name.Split('/') is [var id, _, _] && TenantIds.IsValid(id) ? id : null;
 
     /// <summary>The record, or null for a list of ids.</summary>
     private static async Task<MoveRecord?> BelieveAsync(string name, string file, MoveBook book, CancellationToken ct)
     {
+        if (name.StartsWith(IdList.Folder + "/", StringComparison.Ordinal))
+        {
+            return (await book.OpenListAsync(file, ct)).List.Name == name ? null : throw new MoveRefusedException("it is another list");
+        }
+        var record = (await book.OpenAsync(file, ct)).Record;
+        return record.Name == name ? record : throw new MoveRefusedException("it is another record");
+    }
+
+    /// <summary>What the store has of one tenant, with these besides, as it will be once they are put back.</summary>
+    public MovesRead With(string tenant, IEnumerable<MoveRecord> more) => new(Hub, [.. Of(tenant), .. more], Digest, Placement) { Unbelieved = Unbelieved };
+
+    public IEnumerable<MoveRecord> Of(string tenant) => _byTenant[tenant];
+
+    /// <summary>Where the records leave the tenant; or why they do not say it: they contradict each other, or one of them cannot be believed.</summary>
+    public (MoveState? State, string? Contradiction) StateOf(string tenant)
+    {
+        if (Unbelieved.TryGetValue(tenant, out var why))
+        {
+            return (null, why);
+        }
         try
         {
-            if (name.StartsWith(IdList.Folder + "/", StringComparison.Ordinal))
-            {
-                return (await book.OpenListAsync(file, ct)).List.Name == name ? null : throw new MoveRefusedException("it is another list");
-            }
-            var record = (await book.OpenAsync(file, ct)).Record;
-            return record.Name == name ? record : throw new MoveRefusedException("it is another record");
+            return (MoveHistory.Of(tenant, Of(tenant), Hub), null);
         }
         catch (MoveRefusedException e)
         {
-            throw new RecordStoreException($"{name} in the store cannot be believed: {e.Message}");
+            return (null, e.Message);
         }
     }
-
-    public MoveState? Of(string tenant) => MoveHistory.Of(tenant, Records, Hub);
-
-    public bool Has(string tenant, int generation, string kind) => Records.Any(r => r.Tenant == tenant && r.Generation == generation && r.Kind == kind);
 }

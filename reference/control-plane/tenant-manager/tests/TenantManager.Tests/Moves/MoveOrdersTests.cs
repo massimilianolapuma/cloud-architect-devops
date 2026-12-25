@@ -90,7 +90,7 @@ public sealed class MoveOrdersTests
             // The guard of the service lets every row pass that no accident made older, also between a record and its row.
             foreach (var h in hubs.Values)
             {
-                var why = await new MoveGuard(h.Of.Registry, null, h.Of.Store, new MoveBook(HubInMemory.OptionsOf(h.Of.Name), new WordSeal(HubInMemory.KeyOf(h.Of.Name)))).WhyNotAsync(None);
+                var why = await new MoveGuard(h.Of.Registry, null, h.Of.Store, new MoveBook(HubInMemory.OptionsOf(h.Of.Name), new WordSeal(HubInMemory.KeyOf(h.Of.Name)))).WhyNotAsync("acme", None);
                 Assert.True(why is null, $"seed {seed}, step {step}: {why}. {Trail()}");
             }
             if (what is "restore" or "accept" or "return" or "depart")

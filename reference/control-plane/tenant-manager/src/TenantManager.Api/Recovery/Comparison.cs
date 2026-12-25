@@ -49,6 +49,12 @@ public sealed record Entry(
 {
     /// <summary>What the list says of the data of a purge that is held, or of a tenant that waits for a restore.</summary>
     public string? Data { get; init; }
+
+    /// <summary>Why nobody can tell where this tenant is. It is written as closed, nothing of it is deleted, and the list goes on.</summary>
+    public string? Doubt { get; init; }
+
+    /// <summary>The records that only the registry kept, and that the writing of this list puts back into the store.</summary>
+    public IReadOnlyList<KeptRecord> PutBack { get; init; } = [];
 }
 
 /// <summary>
@@ -68,7 +74,7 @@ public sealed class Comparison
     private Comparison(string incident, DateTimeOffset madeAt, IReadOnlyList<(string Name, string State)> sources, IReadOnlyList<Entry> entries, bool oneMoment, IReadOnlyList<string> signers)
     {
         (Incident, Sources, Entries) = (incident, sources, entries);
-        Text = Render(madeAt, oneMoment, signers);
+        _text = new Lazy<string>(() => Render(madeAt, oneMoment, signers));
     }
 
     public string Incident { get; }
@@ -77,8 +83,10 @@ public sealed class Comparison
 
     public IReadOnlyList<Entry> Entries { get; }
 
+    private readonly Lazy<string> _text;
+
     /// <summary>The list.</summary>
-    public string Text { get; }
+    public string Text => _text.Value;
 
     public static Comparison Of(RecoverySources sources, DateTimeOffset madeAt)
     {
@@ -96,14 +104,16 @@ public sealed class Comparison
             .ToDictionary(g => g.Key, g => g.MaxBy(f => f.Voice.Generation)!, StringComparer.Ordinal);
         var known = (sources.Known?.Tenants ?? []).ToDictionary(t => t.Id, StringComparer.Ordinal);
 
-        var moves = MovesOf(sources, rows, files, offboards, known);
+        RefuseUnread(sources, rows, files, known);
+        var moves = (sources.Moves?.Tenants ?? []).Concat(rows.Keys).Concat(files.Keys).Concat(offboards.Keys).Concat(known.Keys).Concat(sources.Clusters.Values.OfType<ClusterSnapshot>().SelectMany(c => c.Tenants.Keys))
+            .Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => StandingOf(id, sources, rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id)), StringComparer.Ordinal);
         var said = rows.Keys.Concat(files.Keys).Concat(offboards.Keys).Concat(known.Keys)
             .Concat(sources.Removals.Select(r => r.TenantId))
             .Concat(moves.Keys)
             .Concat(sources.Incident.Orders.Select(o => o.Tenant))
             .Concat(sources.Clusters.Values.OfType<ClusterSnapshot>().SelectMany(c => c.Tenants.Keys))
             .Distinct(StringComparer.Ordinal)
-            .ToDictionary(id => id, id => CopiesOf(rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id), moves.GetValueOrDefault(id), sources.Moves), StringComparer.Ordinal);
+            .ToDictionary(id => id, id => CopiesOf(rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id), moves.GetValueOrDefault(id)?.State, sources.Moves), StringComparer.Ordinal);
         var unread = said.OrderBy(t => t.Key, StringComparer.Ordinal)
             .SelectMany(t => t.Value.Select(s => s.Settings.Cluster).OfType<string>().Distinct(StringComparer.Ordinal)
                 .Where(c => !sources.Clusters.ContainsKey(c)).Select(c => $"{c} (of {t.Key})")).ToList();
@@ -113,93 +123,114 @@ public sealed class Comparison
         }
         var entries = said.OrderBy(t => t.Key, StringComparer.Ordinal)
             .Select(t => EntryOf(t.Key, sources, madeAt, rows.GetValueOrDefault(t.Key), files.GetValueOrDefault(t.Key),
-                offboards.GetValueOrDefault(t.Key), known.GetValueOrDefault(t.Key), t.Value, moves.GetValueOrDefault(t.Key)))
+                offboards.GetValueOrDefault(t.Key), known.GetValueOrDefault(t.Key), t.Value, moves.GetValueOrDefault(t.Key) ?? Standing.None))
             .ToList();
         return new Comparison(sources.Incident.Incident, madeAt, SourcesOf(sources), entries, oneMoment, sources.Signers);
     }
 
     /// <summary>
-    /// The last move of each tenant, from the hub's own store. A copy that knows of a move which the store does not have
-    /// shows that the store is not whole, or not this hub's: then nothing is compared, because the next tenant may be one
-    /// of which no copy knows it.
+    /// What the records say of one tenant, and what others know of records that are not there. <paramref name="Lacks"/>: those, whether or not
+    /// somebody settled it. <paramref name="Doubt"/>: why the records do not decide; null once they do, or once two people did.
+    /// <paramref name="Generation"/>: the highest that any source knows, which people name.
     /// </summary>
-    private static Dictionary<string, MoveState> MovesOf(RecoverySources sources, Dictionary<string, RegistryRow> rows, Dictionary<string, TenantFile> files, Dictionary<string, TenantFile> offboards, Dictionary<string, KnownTenant> known)
+    private sealed record Standing(MoveState? State, IReadOnlyList<Need> Lacks, string? Doubt, string? SettledBy, int Generation, IReadOnlyList<KeptRecord> PutBack, IReadOnlyList<string> Notes)
+    {
+        public static readonly Standing None = new(null, [], null, null, 0, [], []);
+
+        /// <summary>Two people say that nothing is missing: a tenant that was seen to live here since its arrival was accepted, and `taken` was handed to nobody.</summary>
+        public bool AcceptedAgain => SettledBy is not null && State is { To: MovedTo.Arriving, Departure: not null } arrival && Lacks.Contains(MoveWitness.LivedAs(arrival.Said.Tenant, arrival.Generation));
+
+        /// <summary>They say so of an arrival that no other hub knows: it never had anything of the tenant.</summary>
+        public int? GivenUp => SettledBy is not null && Lacks.Any(n => n.Seen == MoveWitness.Arriving) && Lacks.All(n => n.Seen != MoveWitness.Lived) ? Generation : null;
+    }
+
+    /// <summary>A person says that this hub has taken part in no move, and a copy says that it has. That is about the whole hub.</summary>
+    private static void RefuseUnread(RecoverySources sources, Dictionary<string, RegistryRow> rows, Dictionary<string, TenantFile> files, Dictionary<string, KnownTenant> known)
     {
         var witnesses = rows.Values.Where(r => r.Tenant.HubMove is not null || TenantStates.IsOfMove(r.Tenant.State)).Select(r => $"the row of {r.Tenant.Id}")
             .Concat(files.Values.Where(f => f.OfHubs is not null).Select(f => $"the file of {f.Id}"))
             .Concat(known.Values.Where(k => k.Departed == true || TenantStates.IsOfMove(k.State)).Select(k => $"the last known list, of {k.Id}")).Order(StringComparer.Ordinal).ToList();
-        if (sources.Moves is not { } moves)
+        if (sources.Moves is null && witnesses.Count > 0)
         {
-            return witnesses.Count == 0 ? []
-                : throw new RecoveryRefusedException($"{sources.NoMovesBy} says that this hub has taken part in no move, and {string.Join(", ", witnesses)} say that it has: its record store is read");
+            throw new RecoveryRefusedException($"{sources.NoMovesBy} says that this hub has taken part in no move, and {string.Join(", ", witnesses)} say that it has: its record store is read");
         }
-        // Whichever copy shows that a generation was arriving here, every other one that shows it alive was made after `taken`.
-        var arrivals = rows.Values.Where(r => r.Tenant.State is TenantStates.Arriving or TenantStates.Refused).Select(r => (r.Tenant.Id, r.Tenant.Generation))
-            .Concat(files.Values.Where(f => f.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared).Select(f => (f.Id, f.Voice.Generation)))
-            .Concat(known.Values.Where(k => k.State is TenantStates.Arriving or TenantStates.Refused).Select(k => (k.Id, k.Voice.Generation))).ToHashSet();
-        var alive = rows.Values.Where(r => r.Tenant.State is not (TenantStates.Arriving or TenantStates.Refused or TenantStates.Deleted)).Select(r => (r.Tenant.Id, r.Tenant.Generation, Copy: "the row"))
-            .Concat(files.Values.Where(f => f.OfHubs is not (TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared)).Select(f => (f.Id, f.Voice.Generation, Copy: "its file")))
-            .Concat(known.Values.Where(k => k.State is not (TenantStates.Arriving or TenantStates.Refused or TenantStates.Deleted)).Select(k => (k.Id, k.Voice.Generation, Copy: "the last known list")));
-        var missing = alive.Where(a => arrivals.Contains((a.Id, a.Generation))).Select(a => (a.Id, a.Copy, Why: MoveWitness.LivesWithoutTaken(a.Id, a.Generation, false, true, moves))).Where(m => m.Why is not null).Select(m => $"{m.Id}: {m.Copy}: {m.Why}")
-            .Concat(rows.Values.Select(r => (r.Tenant.Id, Why: MoveWitness.Lacks(r.Tenant, moves))).Where(m => m.Why is not null).Select(m => $"{m.Id}: {m.Why}"))
-            .Concat(files.Values.Select(f => (f.Id, Why: Missing(f, moves))).Where(m => m.Why is not null).Select(m => $"{m.Id}: {m.Why}"))
-            .Concat(known.Values.Select(k => (k.Id, Why: Missing(k, moves))).Where(m => m.Why is not null).Select(m => $"{m.Id}: the last known list says {m.Why}"))
-            .Concat(sources.Removals.Where(r => r.Offboard).Select(r => TenantFile.Parse($"tenants/{r.TenantId}.yaml", r.File))
-                .Select(f => (f.Id, Why: MoveWitness.LivesWithoutTaken(f.Id, f.Voice.Generation, false, f.CameHere, moves))).Where(m => m.Why is not null).Select(m => $"{m.Id}: its offboarding commit: {m.Why}"))
-            .Distinct(StringComparer.Ordinal).ToList();
-        if (missing.Count > 0)
+    }
+
+    private static Standing StandingOf(string id, RecoverySources sources, RegistryRow? row, TenantFile? file, TenantFile? offboard, KnownTenant? known)
+    {
+        if (sources.Moves is not { } store)
         {
-            throw new RecoveryRefusedException($"the record store of {moves.Hub} is not whole, or not this hub's. It lacks what others know: {string.Join("; ", missing)}. {MoveWitness.WayOut}");
+            return Standing.None;
         }
-        Dictionary<string, MoveState> states;
-        try
+        var kept = store.Kept.Where(k => k.Record.Tenant == id).ToList();
+        var moves = store.With(id, kept.Where(k => k.Record.Kind != RecordKinds.Taken).Select(k => k.Record));
+        var (state, _) = moves.StateOf(id);
+        var onClusters = sources.Clusters.Values.OfType<ClusterSnapshot>().Select(c => c.Tenants.GetValueOrDefault(id)).OfType<ClusterTenant>().Select(t => t.Voice.Generation).ToList();
+        int copies = new[] { row?.Tenant.Generation, file?.Voice.Generation, offboard?.Voice.Generation, known?.Voice.Generation }.Max() ?? 0;
+        var generation = Math.Max(Math.Max(copies, onClusters.Max() ?? 0), state?.Here ?? 0);
+
+        // Whichever copy shows that a generation was arriving here, every other one that shows it alive was made after `taken`. And after
+        // a departure the id lives here again only as an arrival.
+        var arriving = new[]
         {
-            states = moves.Records.Select(r => r.Tenant).Distinct(StringComparer.Ordinal).Select(id => (Id: id, State: moves.Of(id))).Where(m => m.State is not null)
-                .ToDictionary(m => m.Id, m => m.State!, StringComparer.Ordinal);
-        }
-        catch (MoveRefusedException e)
+            row?.Tenant is { State: TenantStates.Arriving or TenantStates.Refused } r ? r.Generation : 0,
+            file?.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared ? file.Voice.Generation : 0,
+            known?.State is TenantStates.Arriving or TenantStates.Refused ? known.Voice.Generation : 0,
+        };
+        var left = state?.To is MovedTo.Elsewhere or MovedTo.Taken ? state.Here : int.MaxValue;
+        bool CameAs(int g, bool deleted = false) => MoveWitness.Came(id, g, moves) || g > left || (!deleted && arriving.Contains(g));
+        // A file of the generation that a comparison closed in doubt says nothing new: what it said then is in that doubt, or the comparison wrote it.
+        var writtenInDoubt = row?.Tenant.HubMove?.Doubt is not null && file?.Voice.Generation == row.Tenant.Generation;
+        var alive = new[]
         {
-            throw new RecoveryRefusedException(e.Message);
-        }
-        // An id that left lives here again only as an arrival. A copy that knows a later life shows that its records are lost,
-        // and nobody can tell then where that life went.
-        foreach (var (id, state) in states.Where(s => s.Value.To is MovedTo.Elsewhere or MovedTo.Taken).OrderBy(s => s.Key, StringComparer.Ordinal))
+            row?.Tenant is { } t && MoveWitness.LivesHere(t) && CameAs(t.Generation, t.State == TenantStates.Deleted) ? t.Generation : 0,
+            file is not null && !writtenInDoubt && MoveWitness.LivesHere(file) && CameAs(file.Voice.Generation) ? file.Voice.Generation : 0,
+            offboard is not null && (offboard.CameHere || CameAs(offboard.Voice.Generation, deleted: true)) ? offboard.Voice.Generation : 0,
+            known is not null && MoveWitness.LivesHere(known) && CameAs(known.Voice.Generation, known.State == TenantStates.Deleted) ? known.Voice.Generation : 0,
+        }.Where(g => g > 0).Select(g => MoveWitness.LivedAs(id, g));
+        var needs = (row is null ? [] : MoveWitness.Of(row.Tenant)).Concat(file is null || writtenInDoubt ? [] : MoveWitness.Of(file)).Concat(known is null ? [] : MoveWitness.Of(known)).Concat(alive).ToList();
+        // On a cluster nothing is made of an arrival before its record is stored, and an arrival is never generation 1.
+        if (generation > 1 && moves.Of(id).All(m => m.Generation != generation || m.Target != moves.Hub) && (onClusters.Contains(generation) || (arriving.Contains(generation) && MadeOf(onClusters, generation, state))))
         {
-            var lives = new (string Copy, int? Generation)[]
+            if (arriving.Contains(generation) || copies < generation)
             {
-                ("registry", rows.GetValueOrDefault(id)?.Tenant is { State: not (TenantStates.Arriving or TenantStates.Refused) } t ? t.Generation : null),
-                ("file", files.GetValueOrDefault(id) is { OfHubs: not (TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared) } f ? f.Voice.Generation : null),
-                ("offboarding commit", offboards.GetValueOrDefault(id)?.Voice.Generation),
-                ("last known list", known.GetValueOrDefault(id) is { State: not (TenantStates.Arriving or TenantStates.Refused) } k ? k.Voice.Generation : null),
-                ("cluster", sources.Clusters.Values.OfType<ClusterSnapshot>().Select(c => c.Tenants.GetValueOrDefault(id)?.Voice.Generation).Max()),
-            };
-            if (lives.Where(l => l.Generation > state.Here && !moves.Has(id, l.Generation.Value, RecordKinds.Arrival)).Select(l => $"{l.Copy} {l.Generation}").ToList() is { Count: > 0 } later)
-            {
-                throw new RecoveryRefusedException($"the record store of {moves.Hub} is not whole: {id} departed from here as generation {state.Here}, a later one is known ({string.Join(", ", later)}), and no `arrival` of it is there. {MoveWitness.WayOut}");
+                needs.Add(new Need(MoveRecord.NameOf(id, generation, RecordKinds.Arrival), arriving.Contains(generation) ? MoveWitness.Arriving : MoveWitness.Found));
             }
         }
-        return states;
+
+        var asked = sources.Incident.AskedTheOtherHub(id, generation);
+        var settled = asked.Count > 1 ? string.Join(" and ", asked) : null;
+        var back = kept.Where(k => k.Record.Kind != RecordKinds.Taken || settled is not null).ToList();
+        moves = store.With(id, back.Select(k => k.Record));
+        (state, var contradiction) = moves.StateOf(id);
+        var lacks = needs.Distinct().Where(n => !MoveWitness.IsThere(n, moves)).ToList();
+        lacks.RemoveAll(n => lacks.Any(more => more.Record == n.Record && more.Seen.StartsWith(n.Seen + " ", StringComparison.Ordinal)));
+        var notes = new List<string>();
+        if (back.Count > 0)
+        {
+            notes.Add($"only the registry kept {string.Join(", ", back.Select(k => k.Record.Name))}: the writing of this list puts that back into the record store");
+        }
+        if (kept.Except(back).FirstOrDefault() is { } taken)
+        {
+            notes.Add($"only the registry kept {taken.Record.Name}. It is not put back before two people have asked the other hub whether a `refused` for it exists: there is none, order `{IncidentOrder.NoMove}` for generation {generation}; there is one, it is brought here");
+        }
+        var doubt = contradiction
+            ?? (settled is null ? string.Join("; ", lacks.Select(n => n.Text).Concat(store.BadPapers.TryGetValue(id, out var bad) ? [bad] : [])) is { Length: > 0 } open ? open : null
+                : state is { To: MovedTo.Arriving, Departure: null } arrival && lacks.Contains(MoveWitness.LivedAs(id, arrival.Generation)) ? $"{settled} say that the other hub has no more, and it lived here: then it departed there, and that `departure` is there"
+                : null);
+        if (settled is not null)
+        {
+            notes.Add($"{settled} say that they asked the other hub, and that it has no record of this tenant that is missing here. A `taken` that is signed or put back after this is brought there before anybody resumes the tenant: if that store takes it, no `refused` is there");
+        }
+        return new Standing(state, lacks, doubt is null ? null
+            : $"{doubt}. {MoveWitness.WayOut}. The generation to name is {generation}{(asked.Count == 1 ? $"; {asked[0]} said so, and a second person has to" : "")}", settled, generation, back, notes);
     }
 
     /// <summary>
-    /// What a tenant file says of a move is written after the record is stored: `departed` after the departure, `arriving` after
-    /// the arrival, a file without a word but with a chart after `taken`.
+    /// Whether something of that generation may be on a cluster: then an `arrival` was signed, and more than a key pair was made. What does not say its
+    /// generation is the old copy, if the records say that one was left here.
     /// </summary>
-    private static string? Missing(TenantFile f, MovesRead moves) => f.OfHubs switch
-    {
-        TenantStates.Departed when !MoveWitness.HasLeft(f.Id, moves, f.Voice.Generation) => "its file says `departed`, which is written after the `departure` is stored",
-        TenantStates.Arriving when !moves.Has(f.Id, f.Voice.Generation, RecordKinds.Arrival) => "its file says `arriving`, which is written after the `arrival` is stored",
-        TenantStates.Arriving when f.CopiedStop is { } stop && !moves.Records.Any(r => r.Tenant == f.Id && r.Generation == f.Voice.Generation && r.MadeIn == MadeIn.Stop(stop)) => $"its file names the files of stop {stop}, and their `copied` is not there",
-        TenantStates.Refused when f.CameHere && !moves.Has(f.Id, f.Voice.Generation, RecordKinds.Arrival) => "its file says `refused` with a chart, which only an arrival has whose `arrival` was stored",
-        _ when f.OldCopy && !f.CameHere && !MoveWitness.HasLeft(f.Id, moves) => "its file says that an old copy is here, and no `departure` of it is there",
-        _ when f.Arrival is { } arrival && !moves.Has(f.Id, arrival, RecordKinds.Arrival) => $"its file names the `arrival` for generation {arrival}",
-        _ => MoveWitness.LivesWithoutTaken(f.Id, f.Voice.Generation, f.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared, f.CameHere, moves) is { } lives ? $"its file: {lives}" : null,
-    };
-
-    private static string? Missing(KnownTenant k, MovesRead moves) =>
-        (k.Departed == true || k.State == TenantStates.Departed) && !MoveWitness.HasLeft(k.Id, moves, k.State is TenantStates.Departed || (k.State == TenantStates.Deleting && k.Departed == true) ? k.Voice.Generation : null) ? $"that it has departed, {k.State}/{k.Voice.Generation}"
-        : k.State == TenantStates.Departing && !moves.Records.Any(r => r.Tenant == k.Id && r.Kind == RecordKinds.Arrival && r.Source == moves.Hub) ? "that it was stopped for an `arrival`"
-        : MoveWitness.LivesWithoutTaken(k.Id, k.Voice.Generation, k.State is TenantStates.Arriving or TenantStates.Refused, false, moves) is { } lives ? $"{k.State}: {lives}" : null;
+    private static bool MadeOf(IEnumerable<int?> onClusters, int generation, MoveState? move) => onClusters.Any(g => g == generation || (g is null && move?.To is not (MovedTo.Elsewhere or MovedTo.Taken)));
 
     /// <summary>
     /// A state of a move that the row has and no record says yet, because the service was killed before it stored it:
@@ -216,20 +247,19 @@ public sealed class Comparison
     } ? row : null;
 
     /// <summary>The generation of an arrival that was only prepared, when the registry does not have it: Git or the last known list still shows it.</summary>
-    private static int? NeverMade(string id, RegistryRow? row, TenantFile? file, KnownTenant? known, MovesRead? moves, IReadOnlyDictionary<string, ClusterSnapshot?> clusters)
+    private static int? NeverMade(string id, RegistryRow? row, TenantFile? file, KnownTenant? known, MovesRead? moves, MoveState? move, IReadOnlyDictionary<string, ClusterSnapshot?> clusters)
     {
         var shown = new[]
         {
             file?.OfHubs is TenantRules.Prepared or TenantStates.Refused ? file.Voice.Generation : 0,
             known?.State is TenantStates.Arriving or TenantStates.Refused ? known.Voice.Generation : 0,
         }.Max();
-        // Something of that generation is on a cluster: then an `arrival` was signed, and more than a key pair was made.
-        var made = clusters.Values.OfType<ClusterSnapshot>().Any(c => c.Tenants.GetValueOrDefault(id) is { } there && (there.Voice.Generation is null || there.Voice.Generation == shown));
-        return !made && shown > (row?.Tenant.Generation ?? 0) && moves is not null && !moves.Records.Any(r => r.Tenant == id && r.Generation == shown) ? shown : null;
+        var made = MadeOf(clusters.Values.OfType<ClusterSnapshot>().Select(c => c.Tenants.GetValueOrDefault(id)).OfType<ClusterTenant>().Select(t => t.Voice.Generation), shown, move);
+        return !made && shown > (row?.Tenant.Generation ?? 0) && moves is not null && !moves.Of(id).Any(r => r.Generation == shown) ? shown : null;
     }
 
     /// <summary>Annex H of the platform recovery: what the records decide before the table does.</summary>
-    private static Verdict OfMoves(Verdict verdict, Tenant? unsaid, MoveState? move, IReadOnlySet<int> ended)
+    private static Verdict OfMoves(Verdict verdict, Tenant? unsaid, Standing standing)
     {
         Verdict Is(VerdictKind kind, int generation, string why) => new(kind, generation, [.. verdict.Reasons, why]);
         if (unsaid is not null)
@@ -237,22 +267,39 @@ public sealed class Comparison
             return Is(unsaid.State switch { TenantStates.Departed => VerdictKind.Departed, TenantStates.Refused => VerdictKind.Refused, _ => VerdictKind.Arriving }, unsaid.Generation,
                 $"the row is {unsaid.State} and its record is not stored yet: it stays so, closed, and the same call goes on");
         }
-        // The copies may still speak of a return that this hub refused: that is no later life. Another higher one stays, and closes.
-        var left = move is null || ended.Contains(verdict.Generation) ? move?.Here ?? 0 : Math.Max(verdict.Generation, move.Here);
+        var move = standing.State;
         var there = move is null ? "" : $"{move.Said.Name} in this hub's store";
         return move?.To switch
         {
             // A purge that ended here is known from the offboarding commit. The id has left all the same.
             MovedTo.Elsewhere or MovedTo.Taken when verdict.Kind == VerdictKind.Deleted => Is(VerdictKind.Deleted, verdict.Generation, $"{there}: the id has departed to {move.Hub}, and is never onboarded here as new"),
-            MovedTo.Taken => Is(VerdictKind.Departed, left, $"{there}, and `taken` of {move.Hub}: closed for ever, whatever a later generation says; its copy may be purged when two people ask for it"),
-            MovedTo.Elsewhere => Is(VerdictKind.Departed, left, $"{there}, and no answer: the tenant is or may be at {move.Hub}, and the copy here may be the only one"),
+            MovedTo.Taken => Is(VerdictKind.Departed, move.Here, $"{there}, and `taken` of {move.Hub}: closed for ever, whatever a later generation says; its copy may be purged when two people ask for it"),
+            MovedTo.Elsewhere => Is(VerdictKind.Departed, move.Here, $"{there}, and no answer: the tenant is or may be at {move.Hub}, and the copy here may be the only one"),
+            MovedTo.Arriving when standing.AcceptedAgain => Is(VerdictKind.Arriving, move.Generation, $"it was accepted here, and `taken` was handed to nobody: it stays closed, and the acceptance, called again, signs `taken` and goes on"),
             MovedTo.Arriving => Is(VerdictKind.Arriving, move.Generation, $"{there}: it was arriving from {move.Hub}, which may have it open. The move is taken up from the records, or ended with a refusal"),
-            MovedTo.Refused => Is(VerdictKind.Refused, move.Generation, $"{there}: that arrival has ended; its copy is deleted, and it is neither accepted nor opened"),
+            MovedTo.Refused => Is(VerdictKind.Refused, move.Generation, $"{there}: that arrival has ended; its copy is deleted, with everything that was written here if it was accepted, and it is neither accepted nor opened"),
             MovedTo.Back or MovedTo.Here when move.Closed != ClosedMarks.None && verdict.Kind is VerdictKind.Suspended or VerdictKind.Held && verdict.Generation == move.Here =>
                 Is(verdict.Kind, verdict.Generation, $"{(move.To == MovedTo.Back ? $"it came back from {move.Hub}" : $"it came from {move.Hub}")}, and {Marks(move)}"),
             MovedTo.Back when verdict.Kind == VerdictKind.Suspended && verdict.Generation == move.Here => Is(verdict.Kind, verdict.Generation, $"it came back from {move.Hub} with a refusal: suspended until a person resumes it"),
             _ => verdict,
         };
+    }
+
+    /// <summary>Nobody can tell where the tenant is: closed, and nothing of it is deleted, whatever a copy says.</summary>
+    private static Verdict InDoubt(Verdict verdict, bool nothingLeft) => verdict.Kind switch
+    {
+        VerdictKind.Open => verdict with { Kind = VerdictKind.Suspended, Reasons = [.. verdict.Reasons, "in doubt: closed until that ends, and then until a person resumes it"] },
+        VerdictKind.Deleted when !nothingLeft => verdict with { Kind = VerdictKind.Held, Reasons = [.. verdict.Reasons, "in doubt: nothing of it is deleted"] },
+        _ => verdict,
+    };
+
+    /// <summary>The row of a tenant in doubt keeps what it knew of its moves, and which records are missing.</summary>
+    private static HubMove? InDoubt(Tenant? row, int generation, IReadOnlyList<Need> lacks)
+    {
+        var known = row?.Generation != generation ? new HubMove { HasDeparted = row is { HubMove: { HasDeparted: true } left } && (row.State != TenantStates.Departed || left.Stored), LivedHere = row?.HubMove?.LivedHere ?? false, Unknown = row?.HubMove?.Unknown }
+            : TenantStates.IsOfMove(row.State) ? row.HubMove! with { Mark = ClosedMarks.Highest(row.HubMove.Mark, ClosedMarks.Suspended) } : row.HubMove?.Rest() ?? new HubMove();
+        var doubt = known with { Doubt = Need.Render(lacks) };
+        return doubt == new HubMove() ? null : doubt;
     }
 
     /// <summary>Which records carry an order to close, for the people who sign the list.</summary>
@@ -264,12 +311,13 @@ public sealed class Comparison
     /// What the row holds of moves after the recovery. Every tenant that is in one is marked closed, so that a later
     /// record carries that. Whether the id has departed comes from the records; a row of any generation adds to it, and never takes it away.
     /// </summary>
-    private static HubMove? HubMoveOf(Verdict verdict, Tenant? unsaid, MoveState? move, Tenant? row)
+    private static HubMove? HubMoveOf(Verdict verdict, Tenant? unsaid, Standing standing, Tenant? row)
     {
+        var move = standing.State;
         string Mark(string said) => ClosedMarks.Highest(ClosedMarks.Highest(ClosedMarks.Highest(row?.HubMove?.Mark ?? ClosedMarks.None, said), move?.Closed ?? ClosedMarks.None), ClosedMarks.Suspended);
         if (unsaid is not null)
         {
-            var waits = unsaid.HubMove! with { Mark = Mark(ClosedMarks.None) };
+            var waits = unsaid.HubMove! with { Mark = Mark(ClosedMarks.None), Doubt = null };
             // Nothing that was seen gone counts: the shared server and OpenBao may be from before it went. So it is removed, and seen
             // gone, again, before `refused` or `arrival` is signed. An `arrival` in the store says that a database was made for it.
             var made = move is { To: MovedTo.Arriving } && move.Generation == unsaid.Generation ? move.Build : null;
@@ -284,6 +332,11 @@ public sealed class Comparison
         // The numbers and the build of a generation belong to that one. That the id has departed does not.
         var sameLife = row?.Generation == verdict.Generation;
         var rest = (sameLife ? row!.HubMove?.Rest() : null) ?? new HubMove { HasDeparted = row?.HubMove?.HasDeparted ?? false };
+        if (standing.SettledBy is not null)
+        {
+            // What the row says of records that are not there is no more: two people named what is true.
+            rest = new HubMove { Stop = rest.Stop, Rehearsal = rest.Rehearsal, Accepting = rest.Accepting, LivedHere = rest.LivedHere, Unknown = rest.Unknown };
+        }
         rest = rest with { HasDeparted = move?.To is not (MovedTo.Here or MovedTo.Back) && (rest.HasDeparted || move?.HasDeparted == true) };
         // The number of the stop from which it came back: a row that lacks it is older than that.
         if (move?.To == MovedTo.Back && move.Here == verdict.Generation)
@@ -293,7 +346,7 @@ public sealed class Comparison
         // The build and the files with which it came stay in its file, for the first release here and for an acceptance that has not run.
         HubMove Came(HubMove m) => move?.To == MovedTo.Here && move.Here == verdict.Generation ? m with { Build = m.Build ?? move.Departure!.Build, Copied = move.Departure!.Result, CopiedStop = move.CopiedStop, Left = move.Left,
             // Whether the Job of its acceptance has succeeded, only a row of this life can say. If it has, another one touches nothing.
-            Accepting = !sameLife || TenantStates.IsOfMove(row!.State) || m.Accepting } : m;
+            Accepting = !sameLife || TenantStates.IsOfMove(row!.State) || row.HubMove?.Doubt is not null || m.Accepting } : m;
         switch (verdict.Kind)
         {
             case VerdictKind.Departed:
@@ -320,7 +373,17 @@ public sealed class Comparison
                     // It had departed from here, and is departed again if this arrival is refused. The date of the purge is not in the records.
                     arriving = arriving with { Before = new DepartedBefore(earlier.Here, earlier.Hub, earlier.Generation, earlier.Said.Render(), Math.Max(1, earlier.LastStop), Mark(earlier.Said.Closed), null) };
                 }
-                return arriving with { Paper = move.Said.Render(), Stored = true, Accepted = false, Mark = Mark(move.Departure?.Closed ?? ClosedMarks.None), HasDeparted = rest.HasDeparted };
+                if (standing.AcceptedAgain)
+                {
+                    var departure = move.Departure!;
+                    var closed = Mark(departure.Closed);
+                    return arriving with
+                    {
+                        Paper = new MoveRecord(RecordKinds.Taken, departure.Source, departure.Target, departure.Env, departure.Tenant, departure.Generation, closed) { Departure = departure.Digest }.Render(),
+                        Stored = false, Accepted = true, Mark = closed, HasDeparted = rest.HasDeparted, Copied = departure.Result, CopiedStop = move.CopiedStop, Left = departure.Left, RehearsalCopied = null, Doubt = null,
+                    };
+                }
+                return arriving with { Doubt = null, Paper = move.Said.Render(), Stored = true, Accepted = false, Mark = Mark(move.Departure?.Closed ?? ClosedMarks.None), HasDeparted = rest.HasDeparted };
             case VerdictKind.Suspended or VerdictKind.Held:
                 // Who resumes it sees that somebody ordered it closed, and how.
                 rest = rest with { Mark = ClosedMarks.Highest(row?.Generation == verdict.Generation ? row.HubMove?.Mark ?? ClosedMarks.None : ClosedMarks.None, move is { IsNotHere: false } && move.Here == verdict.Generation ? move.Closed : ClosedMarks.None) };
@@ -371,11 +434,12 @@ public sealed class Comparison
     }
 
     private static Entry EntryOf(string id, RecoverySources sources, DateTimeOffset madeAt, RegistryRow? row, TenantFile? file, TenantFile? offboard,
-        KnownTenant? known, List<Said> said, MoveState? move)
+        KnownTenant? known, List<Said> said, Standing standing)
     {
+        var move = standing.State;
+        var doubt = standing.Doubt;
         var incident = sources.Incident;
-        var notes = new List<string>();
-        var opening = incident.OpeningOf(id);
+        var notes = standing.Notes.ToList();
         var voices = new List<Voice>();
         if (row is not null)
         {
@@ -387,7 +451,7 @@ public sealed class Comparison
         }
         var unsaid = Unsaid(row?.Tenant, move);
         int? givenUp = null;
-        if (unsaid is null && NeverMade(id, row, file, known, sources.Moves, sources.Clusters) is { } never)
+        if (unsaid is null && doubt is null && (standing.GivenUp ?? NeverMade(id, row, file, known, sources.Moves, move, sources.Clusters)) is { } never)
         {
             givenUp = never;
             // Only a key pair was ever made for it. Taken for a suspended tenant, a resume would open an empty one.
@@ -435,6 +499,16 @@ public sealed class Comparison
             voices.Add(new Voice(Copies.Records, move.Here, move.Closed == ClosedMarks.Offboarding ? Closedness.Purge : Closedness.Suspended));
         }
         var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
+        if (generations.Count > 0 && (move ?? (object?)doubt) is not null)
+        {
+            // The lives of a tenant that moves are one tenant. An order that a restored registry took for an earlier one closes the one that counts.
+            incident = incident.ForTheId(id, generations.Max(), doubt is not null);
+            if (row is { Tenant: { } old } && old.Generation < generations.Max() && (old.State == TenantStates.Suspended || (old.HubMove?.Mark ?? ClosedMarks.None) != ClosedMarks.None))
+            {
+                voices.Add(new Voice("registry, an order for the id", generations.Max(), Closedness.Suspended));
+            }
+        }
+        var opening = incident.OpeningOf(id);
         var closings = incident.Closings(id, generations);
         // Who recorded the restore of a tenant does not open it. The incident file is written by hand and cannot
         // say who wrote an order, so after a restore none opens: only the resume of a person who signs in.
@@ -445,13 +519,22 @@ public sealed class Comparison
             opening = null;
         }
         string? opensNothing = null;
+        if (opening is not null && (doubt ?? standing.SettledBy) is not null)
+        {
+            opensNothing = $"the opening by {opening.By} does not count: it was in doubt where the tenant is, and only the resume of a person who signs in opens it";
+            opening = null;
+        }
         if (opening is not null && (unsaid is not null || (move is not null && (move.IsNotHere || (move.To == MovedTo.Back && opening.Generation == move.Here)))))
         {
             opensNothing = $"the opening by {opening.By} does not count: {(move?.To == MovedTo.Back ? "the tenant came back from another hub, and only the resume of a person who signs in opens it" : "the tenant may be open at another hub")}";
             opening = null;
         }
         var verdict = Judgement.Of(new TenantVoices([.. voices, .. closings], lost, onCluster, opening));
-        verdict = OfMoves(verdict, unsaid, move, sources.Moves?.Records.Where(r => r.Tenant == id && r.Kind == RecordKinds.Refused && r.Target == sources.Moves.Hub).Select(r => r.Generation).ToHashSet() ?? []);
+        verdict = doubt is null ? OfMoves(verdict, unsaid, standing) : InDoubt(verdict, nothingLeft: file is null && row?.Tenant.State is null or TenantStates.Deleted);
+        if (standing.SettledBy is not null && verdict.Kind == VerdictKind.Open)
+        {
+            verdict = verdict with { Kind = VerdictKind.Suspended, Reasons = [.. verdict.Reasons, $"it was in doubt where the tenant is, and {standing.SettledBy} settled it: closed until a person resumes it"] };
+        }
         if (opensNothing is not null)
         {
             verdict = verdict with { Reasons = [.. verdict.Reasons, opensNothing] };
@@ -475,7 +558,7 @@ public sealed class Comparison
             notes.Add($"its keys are not listed: if OpenBao is older than the registry they may be back, under the name tenant-{id}");
         }
 
-        Entry Unwritten(string? undecided) => new(id, verdict, copies, row, null, null, null, oldKeys, notes, undecided);
+        Entry Unwritten(string? undecided) => new(id, verdict, copies, row, null, null, null, oldKeys, notes, undecided) { Doubt = doubt };
         if (verdict.Kind == VerdictKind.Unknown)
         {
             return Unwritten(null);
@@ -487,27 +570,14 @@ public sealed class Comparison
                 + ": name the right generation in the incident file, with suspend, purge or open");
         }
         var settings = SettingsOf(verdict, said, incident.SettingsFrom(id, generation), notes, out var unsettled);
-        unsettled ??= place.Elsewhere;
-        // An arrival is never generation 1. A later one that no copy but the cluster has may be a refused or half arrival, and a
-        // person who resumes it would open what is alive at the other hub.
-        // Before `arrival` is stored nothing is made on a cluster but a key pair, whichever copy says so.
-        HashSet<string> arriving = [.. new[] { row?.Tenant is { State: TenantStates.Arriving or TenantStates.Refused } ? Copies.Registry : null, file?.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared ? Copies.File : null, known?.State is TenantStates.Arriving or TenantStates.Refused ? Copies.List : null }.OfType<string>()];
-        if (sources.Moves is { } read && generation > 1 && onCluster?.Generation == generation && verdict.Kind is VerdictKind.Open or VerdictKind.Suspended or VerdictKind.Held or VerdictKind.Arriving or VerdictKind.Refused && voices.Where(v => v.Generation == generation).All(v => arriving.Contains(v.Source))
-            && !read.Records.Any(r => r.Tenant == id && r.Generation == generation && r.Target == read.Hub))
+        if (doubt is not null && settings.Env is not null)
         {
-            if (voices.FirstOrDefault(v => v.Generation == generation) is { } coming)
-            {
-                // Its namespace is made after the `arrival` is stored. It may have been accepted since, and live here.
-                unsettled ??= $"the {coming.Source} says that generation {generation} was arriving, its cluster has it, and no record of it is here: it may live here since. Ask the other hub for {id}/{generation}/arrival and every later one, and bring them into this store";
-            }
-            else if (incident.KnowsOfNoMove(id, generation) is { } asked)
-            {
-                notes.Add($"only its cluster knows generation {generation}, and {asked} says that it came by no move");
-            }
-            else
-            {
-                unsettled ??= $"only its cluster knows generation {generation}, and nobody can tell whether it came from another hub. Ask there: if there is an `arrival` {id}/{generation}, bring it into this store; if not, a person says so by name, order `{IncidentOrder.NoMove}` in the incident file";
-            }
+            unsettled = null; // which copy has the right settings is asked once the doubt is over: a closing needs no answer
+        }
+        unsettled ??= place.Elsewhere;
+        if (verdict.Kind == VerdictKind.Arriving && !standing.AcceptedAgain && unsaid is null && onCluster?.Generation == generation)
+        {
+            notes.Add($"its cluster has generation {generation} already: look whether it was accepted here before anybody refuses this arrival");
         }
         if (unsettled is not null)
         {
@@ -530,7 +600,7 @@ public sealed class Comparison
         // A lost cluster took the databases with it, whatever the tenant's state. A restore that was recorded
         // after this incident marked the tenant answers this loss, and no other.
         // An arrival has no data of its own yet: it ends, and is prepared again.
-        var ofNoData = verdict.Kind is VerdictKind.Deleted or VerdictKind.Arriving or VerdictKind.Refused;
+        var ofNoData = verdict.Kind is VerdictKind.Deleted or VerdictKind.Arriving or VerdictKind.Refused || (doubt is not null && same?.Tenant.State is TenantStates.Arriving or TenantStates.Refused);
         var lostWith = place.OnNoLivingCluster && sources.Clusters[settings.Cluster!] is null && !ofNoData ? settings.Cluster : null;
         var answered = same?.Data.RestoredIn.Contains(incident.Incident) == true;
         var mark = MarkOf(id, generation, row, known, sources.Known?.MadeAt, incident);
@@ -560,8 +630,14 @@ public sealed class Comparison
             : t.SuspensionAppliedAt is null || (Stays(t) && onCluster is { Says: Closedness.Suspended } && onCluster.Generation == generation);
         var knewOfThePurge = voices.Concat(closings).Where(v => v.Generation == generation && v.Says >= Closedness.Purge).Select(Judgement.Text)
             .DefaultIfEmpty(Judgement.Text(new Voice(Copies.Cluster, generation, Closedness.Purge)));
-        var wanted = Wanted(id, displayName, verdict, settings, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", HubMoveOf(verdict, unsaid, move, row?.Tenant));
+        var wanted = Wanted(id, displayName, verdict, settings, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", doubt is null ? HubMoveOf(verdict, unsaid, standing, row?.Tenant) : InDoubt(row?.Tenant, generation, standing.Lacks));
         // The loss is recorded also where the row has the mark already: a restore is the answer to a recorded loss.
+        if (doubt is not null && same?.Tenant is { } closed && (TenantStates.IsOfMove(closed.State) || (closed.State, verdict.Kind) is (TenantStates.Suspended, VerdictKind.Suspended) or (TenantStates.Deleted, _)))
+        {
+            // It is closed as it is. What it says of its move stays: the next comparison reads it again.
+            var kept = closed with { HubMove = InDoubt(closed, generation, standing.Lacks), DataGone = data ?? closed.DataGone };
+            wanted = kept == closed ? closed : kept;
+        }
         var kind = EventOf(verdict, same, wanted)
             ?? (lostWith is not null && !answered && !same!.Data.MarkedIn.Contains(incident.Incident) ? EventKinds.DataLost : null)
             ?? (row!.Waiting.Count > 0 ? EventKinds.OutboxClosed : null);
@@ -583,10 +659,14 @@ public sealed class Comparison
             detail["oldKeysOfGeneration"] = keys;
         }
 
-        var content = verdict.Kind == VerdictKind.Deleted ? null : GitCliWriter.Render(OutboxProcessor.SpecOf(wanted));
+        // In doubt the file that is there is closed, and changes in nothing else. Where there is none, one is written only if it starts no removal.
+        var content = doubt is not null && before is not null ? GitCliWriter.Closed(before.Replace("lifecycle: \"purge\"\n", "lifecycle: \"suspended\"\n", StringComparison.Ordinal))
+            : verdict.Kind == VerdictKind.Deleted || (doubt is not null && (wanted.State is TenantStates.Refused or TenantStates.Deleted || wanted.HubMove is { OldCopy: true })) ? null
+            : GitCliWriter.Render(OutboxProcessor.SpecOf(wanted));
         return new Entry(id, verdict, copies, row, kind is null ? null : new RowChange(wanted, kind, detail),
             before == content ? null : new FileChange(id, before, content), wanted, oldKeys, notes, null)
         {
+            Doubt = doubt, PutBack = standing.PutBack,
             Data = verdict.Kind == VerdictKind.Held || data is not null ? DataText(data, evidence!) : null,
         };
     }
@@ -796,14 +876,14 @@ public sealed class Comparison
         return asWanted ? now : wanted;
     }
 
-    private static (bool, string, string?, string?, int?, bool) Lasting(HubMove? move) =>
-        (move?.HasDeparted ?? false, move?.Mark ?? ClosedMarks.None, move?.Build, move?.Copied, move?.CopiedStop, move?.Accepting ?? false);
+    private static (int, string?, bool, string, string?, string?, int?, bool) Lasting(HubMove? move) =>
+        (move?.Stop ?? 0, move?.Doubt, move?.HasDeparted ?? false, move?.Mark ?? ClosedMarks.None, move?.Build, move?.Copied, move?.CopiedStop, move?.Accepting ?? false);
 
     /// <summary>The event that goes with the row; null when the row, and who suspended it, are already as wanted.</summary>
     private static string? EventOf(Verdict verdict, RegistryRow? same, Tenant wanted)
     {
         // A held row refuses the ordinary resume by its mark; an ordinary suspension needs the event that lets it be lifted.
-        var liftable = verdict.Kind != VerdictKind.Suspended || same?.Suspension == SuspensionOrigin.Operator;
+        var liftable = verdict.Kind != VerdictKind.Suspended || same?.Suspension == SuspensionOrigin.Operator || same?.Tenant.State != TenantStates.Suspended;
         if (same is not null && ReferenceEquals(same.Tenant, wanted) && liftable)
         {
             return null;
@@ -894,6 +974,10 @@ public sealed class Comparison
         {
             Line($"CANNOT BE WRITTEN: a person decides first on {undecided}");
         }
+        if (Names(e => e.Doubt is not null) is { Length: > 0 } inDoubt)
+        {
+            Line($"IN DOUBT, written as closed, and closed until their records are here or two people settle it: {inDoubt}");
+        }
         if (!oneMoment)
         {
             Line("CONDITION: nobody said that the registry and OpenBao are of one moment (step 8). If OpenBao is older, keys of deleted tenants are back and are not counted here: see their notes.");
@@ -909,6 +993,10 @@ public sealed class Comparison
             if (e.Undecided is not null)
             {
                 Field("DECIDE", e.Undecided);
+            }
+            if (e.Doubt is not null)
+            {
+                Field("DOUBT", e.Doubt);
             }
             foreach (var reason in e.Verdict.Reasons)
             {

@@ -8,8 +8,8 @@ public sealed record OutboxItem(long Id, string TenantId, int Generation, string
 /// <summary>The outbox as the worker sees it.</summary>
 public interface IOutboxStore
 {
-    /// <summary>Entries not yet completed, oldest first.</summary>
-    Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct);
+    /// <summary>Entries not yet completed, oldest first, that come after this one.</summary>
+    Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct, long after = 0);
 
     /// <summary>Marks the entry processed and appends the commit SHA to the tenant's events, in one transaction; null: no file was to be written.</summary>
     Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct);
@@ -33,17 +33,23 @@ public sealed class OutboxProcessor(
     {
         var done = 0;
         UnknownHeadException? stopped = null;
-        foreach (var item in await outbox.PendingAsync(max, ct))
+        var waits = new HashSet<string>(StringComparer.Ordinal);
+        // To the last one, page by page: however many wait, none of them keeps an order that closes from being read.
+        for (var page = await outbox.PendingAsync(max, ct); page.Count > 0; page = page.Count < max ? [] : await outbox.PendingAsync(max, ct, page[^1].Id))
         {
-            try
+            foreach (var item in page.Where(i => !waits.Contains(i.TenantId)))
             {
-                await outbox.CompleteAsync(item, await WriteAsync(item, ct), ct);
-                done++;
-            }
-            catch (UnknownHeadException e)
-            {
-                // It waits. One behind it may be an order that only closes, and that passes.
-                stopped ??= e;
+                try
+                {
+                    await outbox.CompleteAsync(item, await WriteAsync(item, ct), ct);
+                    done++;
+                }
+                catch (UnknownHeadException e)
+                {
+                    // It waits, and with it every other one of this tenant: they all write the same file, of the same row.
+                    waits.Add(item.TenantId);
+                    stopped ??= e;
+                }
             }
         }
         return stopped is null ? done : throw stopped;

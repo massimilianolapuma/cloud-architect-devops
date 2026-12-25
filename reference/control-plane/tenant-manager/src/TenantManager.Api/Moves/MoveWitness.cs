@@ -3,58 +3,186 @@ using TenantManager.Api.Domain;
 namespace TenantManager.Api.Moves;
 
 /// <summary>
+/// A record that some witness knows of. <paramref name="Record"/> is its name; the generation is <c>*</c> where the witness does not
+/// know it. <paramref name="Seen"/>: what the witness saw, one of the words of <see cref="Seen"/>, with a value after it where it has one.
+/// </summary>
+public sealed record Need(string Record, string Seen)
+{
+    /// <summary>Several, as a row keeps them.</summary>
+    public static string? Render(IEnumerable<Need> needs) => needs.Distinct().Select(n => $"{n.Record} {n.Seen}").Order(StringComparer.Ordinal).ToList() is { Count: > 0 } all ? string.Join("; ", all) : null;
+
+    public static IEnumerable<Need> Parse(string? text) => (text ?? "").Split("; ", StringSplitOptions.RemoveEmptyEntries).Select(n => new Need(n[..n.IndexOf(' ')], n[(n.IndexOf(' ') + 1)..]));
+
+    public string Text => $"{Record} is not in the store, and {MoveWitness.Saw(Seen)}";
+}
+
+/// <summary>
 /// The records of a hub's own store as a witness beside the registry, the tenants repository and the last known list. Each
-/// of them can come back older than the others. Whatever one of them knows of a move and the store does not have shows
-/// that the store is not whole; a row that is behind the records shows that the registry is older. In both cases
-/// nobody can tell what else is missing, so nothing is compared further and nothing is written.
+/// of them can come back older than the others. What one of them knows of a move and the store does not have is a doubt about
+/// **that tenant**, and so is a row that is behind the records. A tenant in doubt is closed, and nothing of it is opened, changed or
+/// deleted, until the record is there or two people name what is true. Nobody else waits for it.
 /// </summary>
 public static class MoveWitness
 {
-    /// <summary>How a record that is lost here comes back. It never opens anything: it only says again what was signed.</summary>
-    public const string WayOut = "The other hub has every record that was handed over: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. A record that this hub signed itself and never handed over is kept in its registry too, and a recovery puts it back from there";
+    public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found";
 
-    /// <summary>What this row knows to be in the store, and the store does not have; null when it has everything.</summary>
-    public static string? Lacks(Tenant t, MovesRead moves)
+    /// <summary>How a doubt ends. No way opens anything: a record only says again what was signed.</summary>
+    public const string WayOut = "Ask the other hub: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. "
+        + "If the other hub does not have it, two people say so, each with the order `no-move` for this tenant and generation in the incident file. Then the comparison";
+
+    internal static string Saw(string seen) => seen.Split(' ')[0] switch
     {
-        if (LivesWithoutTaken(t.Id, t.Generation, TenantStates.IsOfMove(t.State) && t.State is TenantStates.Arriving or TenantStates.Refused, t.HubMove is { Build: not null } or { Copied: not null }, moves) is { } arrived)
+        Lived => "the tenant was seen to live here in that generation, which came from another hub",
+        Arriving => "that generation was seen arriving here",
+        Left => "it was seen that the id had left",
+        Stopped => "the tenant was seen stopped for it, or departing to it",
+        Said => "it was seen as stored",
+        Files => "its files were seen in use",
+        _ => "that generation is on a cluster: nobody can tell whether it came from another hub",
+    };
+
+    private static Need Of(string id, int? generation, string kind, string seen) => new(generation is { } g ? MoveRecord.NameOf(id, g, kind) : $"{id}/*/{kind}", seen);
+
+    /// <summary>What this row knows to be in the store.</summary>
+    public static IEnumerable<Need> Of(Tenant t)
+    {
+        foreach (var kept in Need.Parse(t.HubMove?.Doubt))
         {
-            return $"the row says {t.State}: {arrived}";
+            yield return kept;
         }
         if (t.HubMove is not { } move)
         {
-            return null;
+            yield break;
         }
-        if (move is { Copied: { } files, CopiedStop: { } stop } && !moves.Records.Any(r => r.Tenant == t.Id && r.Generation == t.Generation && r.Target == moves.Hub && r.MadeIn == MadeIn.Stop(stop) && r.Result == files))
+        if (move is { Copied: { } files, CopiedStop: { } stop })
         {
-            return $"the row names the files of stop {stop}, and their `copied` is not there";
+            yield return Of(t.Id, t.Generation, MadeIn.Stop(stop).Name, $"{Files} {files}");
         }
-        bool Has(int? generation, string kind) => generation is { } g && moves.Has(t.Id, g, kind);
-        return t.State switch
+        if (LivesHere(t) && move is { Build: not null } or { Copied: not null })
         {
-            TenantStates.Departing when !Has(move.ArrivalGeneration, RecordKinds.Arrival) => "the row says that it was stopped for a stored `arrival`",
-            TenantStates.Departed when !move.Stored && !Has(move.HubGeneration, RecordKinds.Arrival) => "the row says that it departs to a stored `arrival`",
-            TenantStates.Departed when move.Stored && !Has(move.HubGeneration, RecordKinds.Departure) => "the row says that its `departure` is stored",
-            TenantStates.Departed when move.Taken && !Has(move.HubGeneration, RecordKinds.Taken) => "the row says that `taken` is stored",
-            TenantStates.Arriving when (move.Stored || move.Accepted) && !Has(t.Generation, RecordKinds.Arrival) => "the row says that its `arrival` is stored",
-            TenantStates.Refused when move.Stored && !Has(t.Generation, RecordKinds.Refused) => "the row says that its `refused` is stored",
+            yield return LivedAs(t.Id, t.Generation);
+        }
+        switch (t.State)
+        {
+            case TenantStates.Departing:
+                yield return Of(t.Id, move.ArrivalGeneration, RecordKinds.Arrival, Stopped);
+                break;
+            case TenantStates.Departed:
+                yield return Of(t.Id, move.HubGeneration, move.Stored ? RecordKinds.Departure : RecordKinds.Arrival, move.Stored ? $"{Left} {t.Generation}" : Stopped);
+                if (move.Taken)
+                {
+                    yield return Of(t.Id, move.HubGeneration, RecordKinds.Taken, Said);
+                }
+                break;
+            case TenantStates.Arriving when move.Stored || move.Accepted:
+                yield return Of(t.Id, t.Generation, RecordKinds.Arrival, Arriving);
+                break;
+            case TenantStates.Refused when move.Stored:
+                yield return Of(t.Id, t.Generation, RecordKinds.Refused, Said);
+                break;
+        }
+        if (t.State != TenantStates.Departed && move.HasDeparted)
+        {
             // What is being deleted is the copy of that very life; the row of a later arrival only remembers an earlier one.
-            not TenantStates.Departed when move.HasDeparted && !HasLeft(t.Id, moves, t.State == TenantStates.Deleting ? t.Generation : null) => "the row says that the id has departed",
-            _ => null,
-        };
+            yield return Of(t.Id, null, RecordKinds.Departure, t.State == TenantStates.Deleting ? $"{Left} {t.Generation}" : Left);
+        }
     }
+
+    /// <summary>A row that a comparison closed in doubt says nothing itself of a life here: its doubt does.</summary>
+    public static bool LivesHere(Tenant t) => t.State is not (TenantStates.Arriving or TenantStates.Refused) && t.HubMove?.Doubt is null;
 
     /// <summary>
     /// A tenant that lives here in the generation of an arrival was accepted, and an acceptance opens nothing before `taken`
     /// is stored. Without it the tenant would be taken for an arrival, and a refusal would delete the only data.
     /// </summary>
-    /// <param name="arriving">The source says that this generation is arriving, or was refused: that is no life here.</param>
-    /// <param name="came">The source itself says that this generation came from another hub.</param>
-    public static string? LivesWithoutTaken(string id, int generation, bool arriving, bool came, MovesRead moves) =>
-        arriving || moves.Has(id, generation, RecordKinds.Taken) || !(came || moves.Records.Any(r => r.Tenant == id && r.Generation == generation && r.Target == moves.Hub && r.Kind == RecordKinds.Arrival)) ? null
-        : $"it lives here as generation {generation}, which came from another hub, and `taken` of this hub is not there";
+    public static Need LivedAs(string id, int generation) => Of(id, generation, RecordKinds.Taken, Lived);
 
-    public static bool HasLeft(string id, MovesRead moves, int? asGeneration = null) =>
-        moves.Records.Any(r => r.Tenant == id && r.Kind == RecordKinds.Departure && r.Source == moves.Hub && (asGeneration is null || r.Left == asGeneration));
+    /// <summary>What a tenant file says of a move is written after the record is stored.</summary>
+    public static IEnumerable<Need> Of(Recovery.TenantFile f)
+    {
+        var (id, g) = (f.Id, f.Voice.Generation);
+        if (f.OfHubs == TenantStates.Departed || (f.OldCopy && !f.CameHere))
+        {
+            yield return Of(id, null, RecordKinds.Departure, f.OfHubs == TenantStates.Departed ? $"{Left} {g}" : Left);
+        }
+        if (f.OfHubs == TenantStates.Arriving || (f.OfHubs == TenantStates.Refused && f.CameHere))
+        {
+            yield return Of(id, g, RecordKinds.Arrival, Arriving);
+        }
+        if (f.CopiedStop is { } stop)
+        {
+            yield return Of(id, g, MadeIn.Stop(stop).Name, Files);
+        }
+        if (f.Arrival is { } arrival)
+        {
+            yield return Of(id, arrival, RecordKinds.Arrival, Stopped);
+        }
+        if (LivesHere(f) && f.CameHere)
+        {
+            yield return LivedAs(id, g);
+        }
+    }
+
+    public static bool LivesHere(Recovery.TenantFile f) => f.OfHubs is not (TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared);
+
+    public static IEnumerable<Need> Of(Recovery.KnownTenant k)
+    {
+        foreach (var kept in Need.Parse(k.Doubt))
+        {
+            yield return kept;
+        }
+        // A list says `departed: false` of a departure that was not stored yet: it was made between the row and the store.
+        if (k.Departed == true || (k.State == TenantStates.Departed && k.Departed is null))
+        {
+            yield return Of(k.Id, null, RecordKinds.Departure, k.State == TenantStates.Departed || k.State == TenantStates.Deleting ? $"{Left} {k.Voice.Generation}" : Left);
+        }
+        if (k.State == TenantStates.Departing)
+        {
+            yield return Of(k.Id, null, RecordKinds.Arrival, Stopped);
+        }
+    }
+
+    public static bool LivesHere(Recovery.KnownTenant k) => k.State is not (TenantStates.Arriving or TenantStates.Refused) && k.Doubt is null;
+
+    public static bool IsThere(Need need, MovesRead moves)
+    {
+        var (parts, seen) = (need.Record.Split('/'), need.Seen.Split(' '));
+        return moves.Of(parts[0]).Any(r => (parts[1] == "*" || r.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) == parts[1])
+            // One move has one answer: where the opposite one is, this one never comes.
+            && ((r.MadeIn?.Name ?? r.Kind) == parts[2] || (parts[2] == RecordKinds.Taken && r.Kind == RecordKinds.Refused))
+            && (seen[0] switch
+            {
+                Left => r.Source == moves.Hub && (seen.Length == 1 || r.Left?.ToString(System.Globalization.CultureInfo.InvariantCulture) == seen[1]),
+                Stopped => r.Source == moves.Hub,
+                Files => seen.Length == 1 || r.Result == seen[1],
+                _ => true,
+            }));
+    }
+
+    /// <summary>Whether the store shows that this generation came from another hub.</summary>
+    public static bool Came(string id, int generation, MovesRead moves) => moves.Of(id).Any(r => r.Generation == generation && r.Target == moves.Hub && r.Kind == RecordKinds.Arrival);
+
+    /// <summary>
+    /// Why the service leaves this tenant alone, for the row as it is; null when row and records fit. <paramref name="behind"/>: the row is
+    /// older than the records, so the registry came back from an older copy.
+    /// </summary>
+    public static string? Doubt(string id, Tenant? row, MovesRead moves, out bool behind)
+    {
+        behind = false;
+        var needs = row is null ? [] : Of(row).Concat(LivesHere(row) && Came(id, row.Generation, moves) ? [LivedAs(id, row.Generation)] : []);
+        if (needs.Distinct().Where(n => !IsThere(n, moves)).Select(n => n.Text).ToList() is { Count: > 0 } lacks)
+        {
+            return string.Join("; ", lacks);
+        }
+        var (state, contradiction) = moves.StateOf(id);
+        if (contradiction is not null)
+        {
+            return contradiction;
+        }
+        var why = row?.HubMove?.Doubt is not null ? "its records are here now, and the comparison has not decided on them yet" : IsBehind(row, state);
+        behind = why is not null && row?.HubMove?.Doubt is null;
+        return why;
+    }
 
     /// <summary>
     /// Why this row is older than the records, or null. Between a record and its row the service can be killed: a row that

@@ -73,6 +73,11 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         }
 
         var digest = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(bytes))}";
+        // Stored first, and only then acted on: the kept records that the signed list names.
+        foreach (var kept in now.Entries.SelectMany(e => e.PutBack))
+        {
+            await kept.PutBackAsync(ct);
+        }
         var rows = 0;
         foreach (var entry in now.Entries)
         {

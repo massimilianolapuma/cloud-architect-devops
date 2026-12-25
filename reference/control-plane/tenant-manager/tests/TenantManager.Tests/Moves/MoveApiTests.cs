@@ -76,7 +76,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
     // ---- the tools of the tests
 
     /// <summary>One hub: the whole service, its registry, its store and what its cluster says.</summary>
-    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false, TimeProvider? clock = null) : WebApplicationFactory<Program>
+    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false, bool signedHead = true, TimeProvider? clock = null) : WebApplicationFactory<Program>
     {
         private readonly TestTokens _tokens = new();
 
@@ -126,7 +126,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
                 if (unknownHead)
                 {
                     services.AddSingleton<IRepositoryHeads>(Registry);
-                    services.AddSingleton<ITenantRepository>(new SomeHead());
+                    services.AddSingleton<ITenantRepository>(new SomeHead(signedHead));
                 }
             });
         }
@@ -163,9 +163,9 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         /// <summary>What the observer writes once the cluster is as the file says.</summary>
         public void Becomes(string state, string kind) => Assert.True(Registry.TransitionAsync(Row()!, state, null, kind, null, null, null, CancellationToken.None).Result);
 
-        private sealed class SomeHead : ITenantRepository
+        private sealed class SomeHead(bool signed) : ITenantRepository
         {
-            public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => Task.FromResult(new RepositoryHead(new string('f', 40), true, new Dictionary<string, string>()));
+            public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => Task.FromResult(new RepositoryHead(new string('f', 40), signed, new Dictionary<string, string>()));
 
             public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult<string?>(null);
         }
@@ -686,9 +686,11 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Says(HttpStatusCode.ServiceUnavailable, _b.Post("/tenants", new { id = "initech", displayName = "New", env = "prod", tier = "standard" }));
         _b.Store.FailReads = false;
         _b.Store.Files["acme/2/refused"] = _keys.Sign(Records.Refused(), _keys.Stranger); // it is there, and cannot be believed
-        Assert.Contains("cannot be believed", await Says(HttpStatusCode.ServiceUnavailable, _b.Post("/tenants/acme/move/acceptance")));
+        Assert.Contains("cannot be believed", await Says(HttpStatusCode.Conflict, _b.Post("/tenants/acme/move/acceptance")));
         _b.Store.Files["acme/2/refused"] = _keys.Sign(Records.Refused(generation: 3)); // good, and under another name
-        Assert.Contains("another record", await Says(HttpStatusCode.ServiceUnavailable, _b.Post("/tenants/acme/move/acceptance")));
+        Assert.Contains("another record", await Says(HttpStatusCode.Conflict, _b.Post("/tenants/acme/move/acceptance")));
+        _b.Registry.Seed(Ready() with { Id = "globex" });
+        await Ok(_b.As().PutAsJsonAsync("/tenants/globex/ring", new { ring = "early" })); // one tenant in doubt stops nobody else
         _b.Store.Files.Remove("acme/2/refused");
         _b.Cluster.Down = true;
         await Says(HttpStatusCode.ServiceUnavailable, _b.Post("/tenants/acme/move/acceptance"));
@@ -1067,10 +1069,11 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
 
     /// <summary>
     /// Registry and Git came back together, from before the departure: their heads agree, and the row says that the tenant works here.
-    /// The record store is outside of both. Every write stops, also an order to close; reading goes on.
+    /// The record store is outside of both. Nothing of this tenant is written but an order to close, and every other tenant goes on. What is said
+    /// about every id waits: the registry may have lost some, and the other hub would onboard them.
     /// </summary>
     [Fact]
-    public async Task ARegistryFromBeforeTheDeparture_WritesNothing()
+    public async Task ARegistryFromBeforeTheDeparture_WritesNothingOfThatTenant()
     {
         _a.Registry.Seed(Ready());
         await Move(_a, _b);
@@ -1079,10 +1082,16 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         foreach (var call in new Func<Task<HttpResponseMessage>>[]
         {
             () => _a.As().DeleteAsync("/tenants/acme/suspension"), () => _a.As("offboarder", "rita").DeleteAsync("/tenants/acme"),
-            () => _a.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }), () => Begin(_a), () => _a.Post("/id-lists", new { to = Records.B }), () => _a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }),
+            () => _a.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }), () => Begin(_a),
         })
         {
-            Assert.Contains("this registry is older than the record store of site-a", await Says(HttpStatusCode.ServiceUnavailable, call()));
+            Assert.Contains("this registry is older than the record store", await Says(HttpStatusCode.Conflict, call()));
+        }
+        _a.Registry.Seed(Ready() with { Id = "globex" });
+        await Ok(_a.As().PutAsJsonAsync("/tenants/globex/ring", new { ring = "early" }));
+        foreach (var call in new Func<Task<HttpResponseMessage>>[] { () => _a.Post("/id-lists", new { to = Records.B }), () => _a.Post("/tenants", new { id = "newco", displayName = "New", env = "prod", tier = "standard" }) })
+        {
+            Assert.Contains("this registry is older than the record store", await Says(HttpStatusCode.ServiceUnavailable, call()));
         }
         Assert.Equal(TenantStates.Ready, _a.Row()!.State);
         Assert.Equal(HttpStatusCode.OK, (await _a.As("reader").GetAsync("/tenants/acme")).StatusCode);
@@ -1092,17 +1101,19 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         var guard = _a.Services.GetRequiredService<MoveGuard>();
         var heads = new GuardedHeads(_a.Registry, guard);
         _a.Registry.Recorded = null;
-        Assert.Contains("older than the record store", await heads.WhyNotAsync(null, CancellationToken.None));
+        Assert.Contains("older than the record store", await heads.WhyNotAsync(null, "acme", CancellationToken.None));
+        Assert.Null(await heads.WhyNotAsync(null, "globex", CancellationToken.None));
+        Assert.Contains("older than the record store", await guard.WhyNotEveryIdAsync(CancellationToken.None)); // no last known list is made of it
         _a.Registry.Seed(now);
-        Assert.Null(await heads.WhyNotAsync(null, CancellationToken.None));
+        Assert.Null(await heads.WhyNotAsync(null, "acme", CancellationToken.None));
 
         // An order that only closes passes, whatever is wrong with store or registry, and the answer says what has to be done.
         _a.Registry.Seed(Ready());
         var closed = await Ok(_a.Post("/tenants/acme/suspension"));
-        Assert.Contains("Only this order is written: the record store has to come back", closed.GetProperty("note").GetString());
+        Assert.Contains("The file that is there is closed, and nothing else is written", closed.GetProperty("note").GetString());
         Assert.Equal(TenantStates.Suspended, _a.Row()!.State);
         Assert.Equal(OutboxKinds.Suspend, _a.Registry.Outbox[^1].Kind);
-        await Says(HttpStatusCode.ServiceUnavailable, _a.As(who: "rita").DeleteAsync("/tenants/acme/suspension")); // it opens nobody
+        await Says(HttpStatusCode.Conflict, _a.As(who: "rita").DeleteAsync("/tenants/acme/suspension")); // it opens nobody
 
         using var fresh = new Site(_keys, Records.A);
         fresh.Store.FailReads = true;
@@ -1118,11 +1129,21 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         Assert.False((await Ok(fresh.Post("/tenants/acme/suspension"))).TryGetProperty("note", out _));
     }
 
-    /// <summary>With a foreign head the file cannot be written: an order that is only in the registry would close nobody, and the answer says how a person does.</summary>
+    /// <summary>
+    /// On a head that the registry does not know an order to close passes. On the commit of somebody else the file cannot be written: an order that is
+    /// only in the registry would close nobody, and the answer says how a person does.
+    /// </summary>
     [Fact]
-    public async Task WithAForeignHeadToo_AnOrderToClose_SaysTheWayByHand()
+    public async Task OnTheHeadOfSomebodyElse_AnOrderToClose_SaysTheWayByHand()
     {
-        using var old = new Site(_keys, Records.A, unknownHead: true);
+        using (var known = new Site(_keys, Records.A, unknownHead: true))
+        {
+            known.Registry.Seed(Ready());
+            known.Registry.AddEvent("acme", 1, EventKinds.Committed, "tenant-manager", commitSha: "sha");
+            known.Store.FailReads = true;
+            await Ok(known.Post("/tenants/acme/suspension"));
+        }
+        using var old = new Site(_keys, Records.A, unknownHead: true, signedHead: false);
         old.Registry.Seed(Ready());
         old.Registry.AddEvent("acme", 1, EventKinds.Committed, "tenant-manager", commitSha: "sha");
         old.Store.FailReads = true;

@@ -138,6 +138,12 @@ public sealed record HubMove
     /// </summary>
     public bool LivedHere { get; init; }
 
+    /// <summary>
+    /// Written by a comparison: the records that a witness knew of and the store does not have (<c>Moves.Need</c>). The witness may be gone,
+    /// and this stays. While it is set the service does nothing with this tenant but close it. Only a comparison takes it away.
+    /// </summary>
+    public string? Doubt { get; init; }
+
     /// <summary>What a new life of a deleted id keeps; null for nothing.</summary>
     public static HubMove? AfterOnboarding(HubMove? deleted) => deleted is { Copied: not null } or { LivedHere: true } ? new HubMove { LivedHere = true, Unknown = deleted.Unknown }
         : deleted?.Unknown is null ? null : new HubMove { Unknown = deleted.Unknown };

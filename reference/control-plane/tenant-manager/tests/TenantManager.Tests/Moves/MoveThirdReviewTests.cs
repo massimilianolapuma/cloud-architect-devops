@@ -1,0 +1,241 @@
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
+using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
+using TenantManager.Tests.GitOps;
+using TenantManager.Tests.Recovery;
+using TenantManager.Tests.Support;
+
+namespace TenantManager.Tests.Moves;
+
+/// <summary>The findings of the third review of 2026-12-25, and D11: a doubt closes one tenant, never the hub.</summary>
+public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDisposable
+{
+    private readonly RecoveryScenario _s;
+    private readonly InMemoryRecordStore _store = new();
+    private string _hub = Records.A;
+    private static readonly Audit Omar = new("omar", "t"), Rita = new("rita", "t");
+    private static readonly CancellationToken No = CancellationToken.None;
+
+    public MoveThirdReviewTests(SignersFixture people)
+    {
+        _s = new RecoveryScenario(people)
+        {
+            NoMovesBy = null,
+            Records = (papers, ct) => RecoveryCommand.Records(_store, Book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" })(papers, ct),
+        };
+        _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+    }
+
+    private MoveBook Book => new(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub)));
+    public void Dispose() => _s.Dispose();
+    private static string Sign(MoveRecord r) => WordSeal.Sign(r.Render(), HubInMemory.KeyOf(r.Signer));
+    private void Store(params MoveRecord[] records) { foreach (var r in records) _store.Files[r.Name] = Sign(r); }
+    private Tenant Acme => _s.RowOf("acme")!;
+    private Task<string?> Guard(string id = "acme") => new MoveGuard(_s.Registry, null, _store, Book).WhyNotAsync(id, No);
+
+    /// <summary>Compared, signed and written; then nothing more is to be written, and the other tenant goes on.</summary>
+    private async Task<Entry> Recovered()
+    {
+        var list = await _s.Recover();
+        Assert.All((await _s.Compare()).Entries, e => Assert.True(e.Row is null && e.File is null && e.Undecided is null && e.PutBack.Count == 0, $"{e.Id}: {e.Row} {e.File} {e.Undecided}"));
+        Assert.Null(await Guard("globex"));
+        Assert.Equal(TenantStates.Ready, _s.RowOf("globex")!.State);
+        return list.Entries.Single(e => e.Id == "acme");
+    }
+
+    private static MoveRecord Emergency() => Records.Emergency();
+    private static string SignEmergency() => WordSeal.Sign(Emergency().Render(), HubInMemory.EmergencyKey);
+
+    private Tenant Accepted() => new("acme", "Tenant acme", "prod", "standard", "pool-a", TenantStates.Ready, 2, DateTimeOffset.UtcNow.AddHours(-1))
+    { HubMove = new HubMove { Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1 } };
+
+    // R1: the store lost `taken`, which the registry kept, and two people may have refused in the hub's place, by the README: into the target's store first.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task R1_AKeptTaken_IsNeverPutBackByItself(bool refusedMeanwhile)
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "ready/2", null, list: null, cluster: "active/2");
+        _s.Registry.Seed(Accepted());
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Accepted())));
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+        _s.Registry.Papers["acme/2/taken"] = Sign(Records.Taken());
+
+        var first = await Recovered();
+        Assert.Contains("acme/2/taken is not in the store", first.Doubt);
+        Assert.Contains(first.Notes, n => n.StartsWith("only the registry kept acme/2/taken. It is not put back before two people", StringComparison.Ordinal));
+        Assert.DoesNotContain("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(ResultKind.Conflict, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind);
+
+        if (refusedMeanwhile)
+        {
+            // It is found: the arrival ends, also for a row that was accepted.
+            _store.Files["acme/2/refused"] = SignEmergency();
+            var ended = await Recovered();
+            Assert.Equal((VerdictKind.Refused, null, TenantStates.Refused), (ended.Verdict.Kind, ended.Doubt, Acme.State));
+            Assert.Contains("with everything that was written here if it was accepted", string.Join(" ", ended.Verdict.Reasons));
+            Assert.DoesNotContain("acme/2/taken", _store.Files.Keys);
+            return;
+        }
+        _s.Order("acme", 2, "no-move");
+        _s.Order("acme", 2, "no-move", by: "Carla");
+        var settled = await Recovered();
+        Assert.Equal((null, TenantStates.Suspended), (settled.Doubt, Acme.State));
+        Assert.Contains("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind); // a person opens it
+    }
+
+    // R2: what a comparison alone writes into a store that only grows: nothing.
+    [Fact]
+    public async Task R2_CompareAlone_WritesNothing_AndTheListNamesWhatWasKept()
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        Store(Records.Arrival());
+        _s.Registry.Papers["acme/2/departure"] = Sign(Records.Departure());
+        _s.Registry.Papers["acme/2/copied-1"] = Sign(Records.Copied());
+
+        var list = await _s.Compare();
+
+        Assert.Contains("only the registry kept acme/2/copied-1, acme/2/departure: the writing of this list puts that back into the record store", list.Text);
+        Assert.Equal(["acme/2/arrival"], _store.Files.Keys);
+        Assert.Equal(TenantStates.Ready, Acme.State);
+        Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
+        Assert.Equal(3, _store.Files.Count);
+    }
+
+    // R3: a return that was only prepared, known to the list, and an old copy whose namespace is gone or says no generation.
+    [Theory]
+    [InlineData("departed/1")]
+    [InlineData(null)]
+    public async Task R3_AnOldCopyThatSaysNoGeneration_IsNoSignOfAnArrival(string? state)
+    {
+        Store(Records.Arrival(), Records.Copied(), Records.Departure(), Records.Taken());
+        var row = new Tenant("acme", "Tenant acme", "prod", "standard", "pool-a", TenantStates.Departed, 1, DateTimeOffset.UtcNow.AddHours(-1))
+        { HubMove = new HubMove { Stop = 1, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), Stored = true, Taken = true, HasDeparted = true } };
+        _s.Tenant("acme", state, null, list: "arriving/3", cluster: null);
+        _s.Database("acme", "present");
+        if (state is not null) _s.Registry.Seed(row);
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
+        _s.Known("acme", "departed", true);
+
+        var entry = await Recovered();
+
+        Assert.Equal((VerdictKind.Departed, 1, null), (entry.Verdict.Kind, entry.Verdict.Generation, entry.Doubt));
+        Assert.Null(await Guard());
+    }
+
+    // R4: `taken` signed, never carried; registry and store came back older, Git is newer. Nobody has the file any more.
+    [Fact]
+    public async Task R4_RegistryAndStoreOlder_GitNewer_ClosesThisOneTenant()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "arriving/2", null, list: null, cluster: "active/2");
+        _s.Registry.Seed(Accepted() with { State = TenantStates.Arriving, HubMove = new HubMove { Hub = Records.A, HubGeneration = 1, Build = Records.Build, Stored = true, Paper = Records.Arrival().Render(), EncryptedColumns = "", Copied = Records.Copied().Result, CopiedStop = 1, Left = 1 } });
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Accepted())));
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+
+        Assert.Contains("acme/2/taken is not in the store, and the tenant was seen to live here", (await Recovered()).Doubt);
+        Assert.Contains("lifecycle: \"suspended\"", _s.FileOf("acme"));
+
+        _s.Order("acme", 2, "no-move");
+        _s.Order("acme", 2, "no-move", by: "Carla");
+        Assert.Null((await Recovered()).Doubt);
+        Assert.Contains("only a second move", TenantRules.Refuse(Acme, null, Records.B).Reason);
+        Assert.Equal(ResultKind.Accepted, (await new HubInMemory(_hub, _s.Registry, _store).Moves.AcceptAsync("acme", Omar, No)).Kind);
+        Assert.Contains("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(TenantStates.Suspended, Acme.State);
+        Assert.Null(await Guard());
+    }
+
+    // R5: the ring was changed, its file waits; then a record is unreadable, and a person suspends.
+    [Fact]
+    public async Task R5_ASuspensionBehindAPendingChange_OfTheSameTenant_IsWritten()
+    {
+        using var keys = new SigningKeyFixture(); using var repo = new GitTestRepo(keys);
+        var registry = new InMemoryTenantRegistry(); var outbox = new FakeOutboxStore(); var store = new InMemoryRecordStore();
+        OutboxProcessor Out() => new(registry, outbox, new GitCliWriter(repo.Options(), new FakePurgeLookup(), new GuardedHeads(registry, new MoveGuard(registry, null, store, new MoveBook(HubInMemory.OptionsOf("site-a"), new WordSeal("x"))))));
+        registry.Seed(new Tenant("acme", "acme", "prod", "standard", "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        registry.Seed(new Tenant("globex", "globex", "prod", "standard", "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
+        outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Onboard));
+        await Out().ProcessPendingAsync(No);
+        registry.Seed((await registry.GetAsync("acme", No))! with { Ring = "early" });
+        outbox.Add(new OutboxItem(2, "acme", 1, OutboxKinds.ChangeRing));
+        store.Files["acme/2/arrival"] = "not a record";
+        Assert.Equal(ResultKind.Accepted, (await registry.SuspendAsync("acme", Omar, No)).Kind);
+        outbox.Add(new OutboxItem(3, "acme", 1, OutboxKinds.Suspend));
+        outbox.Add(new OutboxItem(4, "globex", 1, OutboxKinds.Onboard));
+
+        Assert.Contains("is closed in", (await Assert.ThrowsAsync<UnknownHeadException>(() => Out().ProcessPendingAsync(No))).Message);
+        Assert.Contains("ring: \"standard\"\nlifecycle: \"suspended\"", repo.FileAtHead("tenants/acme.yaml"));
+        Assert.NotNull(repo.FileAtHead("tenants/globex.yaml")); // the others go on
+        var commits = repo.Log().Length;
+        await Assert.ThrowsAsync<UnknownHeadException>(() => Out().ProcessPendingAsync(No));
+        Assert.Equal((commits, 2), (repo.Log().Length, outbox.Pending.Count)); // once, and the rest waits
+
+        store.Files.Clear();
+        await Out().ProcessPendingAsync(No);
+        Assert.Contains("ring: \"early\"\nlifecycle: \"suspended\"", repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Empty(outbox.Pending);
+    }
+
+    // R6: it left, the other hub gave it back; registry and Git are of before; the one order that passes is given.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task R6_GivenBack_TheRowLearnsTheStop(bool suspend)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        Store(Records.Arrival(), Records.Copied(), Records.Departure(), Records.Refused());
+        Assert.NotNull(await Guard());
+        if (suspend)
+        {
+            Assert.Equal(ResultKind.Accepted, (await _s.Registry.SuspendAsync("acme", Omar, No)).Kind);
+            _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Acme)));
+        }
+
+        Assert.Null((await Recovered()).Doubt);
+
+        Assert.Equal((TenantStates.Suspended, 1), (Acme.State, Acme.HubMove!.Stop));
+        Assert.Null(await Guard());
+    }
+
+    // R7: it left, came back, and lives here as generation 3. Registry and Git are of before; the store is of now. A person closes the row of generation 1.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)] // the same without the order: it stays open
+    public async Task R7_ASuspensionOfAnOlderLife_ClosesTheOneThatWins(bool known, bool suspend)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: known ? "ready/3" : "ready/1", cluster: "active/3");
+        var files = Records.Copied(1, generation: 3, source: Records.B, target: Records.A, left: 2);
+        var back = Records.Departure(3, Records.B, Records.A) with { Left = 2, Result = files.Result };
+        Store(Records.Arrival(), Records.Copied(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A), files, back, Records.Taken(3, Records.B, Records.A) with { Departure = back.Digest });
+        if (suspend)
+        {
+            Assert.Equal(ResultKind.Accepted, (await _s.Registry.SuspendAsync("acme", Omar, No)).Kind);
+            _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Acme)));
+        }
+
+        var entry = await Recovered();
+
+        Assert.Null(entry.Doubt);
+        Assert.Equal((suspend, 3), (Acme.State == TenantStates.Suspended, Acme.Generation));
+        Assert.Equal(suspend, entry.Copies.Concat(entry.Verdict.Reasons).Any(r => r.Contains("an order for the id suspended/3")));
+        Assert.Null(await Guard());
+    }
+
+    /// <summary>The same order in the incident file, for a generation that does not count any more.</summary>
+    [Fact]
+    public async Task AnOrderInTheIncidentFile_ForAnOlderLife_ClosesTheOneThatWins()
+    {
+        _s.Tenant("acme", "ready/1", "active/3", list: "ready/3", cluster: "active/3");
+        var back = Records.Departure(3, Records.B, Records.A) with { Left = 2 };
+        Store(Records.Arrival(), Records.Copied(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A), back, Records.Taken(3, Records.B, Records.A) with { Departure = back.Digest });
+        _s.Order("acme", 1, "suspend");
+
+        Assert.Equal((VerdictKind.Suspended, 3), ((await Recovered()).Verdict.Kind, Acme.Generation));
+    }
+}

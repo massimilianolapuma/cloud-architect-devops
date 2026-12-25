@@ -119,15 +119,15 @@ What a tenant looks like:
     - The API goes on accepting requests meanwhile. They wait in the outbox.
     - Normal instances hold a lock in the registry's database together; `recovery compare` and `apply` need it alone, and refuse while one runs. An instance on another copy of the database is not seen.
   - `dotnet TenantManager.Api.dll recovery compare` reads the registry, the tenants repository with its history, the last known list, what each living cluster has, and the incident file; it writes a list for people, with every verdict, its reason, the date of each held purge, the old keys, the number of objects that were read of each kind, and who may sign, with their fingerprints. `recovery apply` writes it: it needs detached GnuPG signatures over that file by two different people of `Recovery:Signers`, makes the list again, and goes on only if it is the same byte for byte. Rows first, each only if it is as it was read, with its event; then the files, in one push on the commit that the list names. Each row's event names the keys that signed. After any refusal, or a kill, the way on is a new comparison.
-  - *The records of the moves between hubs* are a source like the others, and **always asked for**: `--move-records store` reads the hub's own store with the settings `Moves:*`, `--move-records none:<name>` is a person who says that this hub has taken part in no move. The list that two people sign has that line. An empty registry cannot know it by itself, so nothing is guessed. Refused: a store that does not answer, a record that is not signed by a pinned key or stands under another name, `none` where the settings have a store or any row, file or known list shows a move, and a store that lacks what one of these knows to be stored.
+  - *The records of the moves between hubs* are a source like the others, and **always asked for**: `--move-records store` reads the hub's own store with the settings `Moves:*`, `--move-records none:<name>` is a person who says that this hub has taken part in no move. The list that two people sign has that line. An empty registry cannot know it by itself, so nothing is guessed. Refused, because it is about the whole hub: a store that does not answer, or that lacks a head which the registry or the last known list saw, until two people say that it is whole again, and `none` where the settings have a store or any row, file or known list shows a move. **What is about one tenant closes that tenant and never stops the list**: "A doubt closes one tenant", under "Moves between hubs".
   - The records decide before the table. A stored `departure` closes the id at this hub (`departed`), whatever generation the registry, Git, the list or the cluster have, and no opening by name counts; after a purge the row stays `deleted` with the mark that the id has left. With `refused` the tenant is suspended until a person resumes it. At a target: `arriving` and closed, `refused` with its copy still to be seen gone, or, after `taken`, as the table says. A `copied` changes nothing.
-  - **What is later is never read from the numbers of other hubs**: a move that was refused may have a higher one than the move after it. A tenant's lives at this hub are counted by this hub's own numbers. Within one life a departure without a `refused` means that the tenant left. A return counts only if the tenant came from where it had gone, by the generations that the records carry. Where the records do not show it, the comparison is refused.
+  - **What is later is never read from the numbers of other hubs**: a move that was refused may have a higher one than the move after it. A tenant's lives at this hub are counted by this hub's own numbers. Within one life a departure without a `refused` means that the tenant left. A return counts only if the tenant came from where it had gone, by the generations that the records carry. Where the records do not show it, that tenant is in doubt.
   - An order to close that `departure`, `taken` or `refused` carries comes back with the tenant: `suspended` stays a suspension, and an offboarding is a held purge, with its date if the row has it, else with a whole grace period from the confirmation. It comes back also if a person had lifted it since and no copy can show that. The list names the record.
   - The last known list says in `departed` which ids have left. It can only close. A list from before it said so is no "no", and the comparison says that to those who sign.
   - A living cluster is read with `reference/platform-recovery/read-cluster.sh <kube context>`, new for every `compare` and every `apply`. A file that does not say that all five kinds were asked for is refused, because a kind that is missing looks like a tenant that was purged.
   - What a restored row says was *seen applied* is as old as its backup. A suspension keeps it only where its file stays and the living cluster says it too; otherwise it is `asked` again. A `ready` tenant whose file has to be written goes back to `provisioning`.
   - The comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
-  - A closing by name in the incident file that does not fit (another generation than the one that wins, or one that nobody knows) blocks the list until a later order names the right one.
+  - A closing by name in the incident file that does not fit (another generation than the one that wins, or one that nobody knows) blocks the list until a later order names the right one. For a tenant that has moved or is in doubt, `suspend` counts for the id: it closes whichever generation wins.
   - *A lost cluster.* When a person declares a cluster `lost`, every tenant on it is marked `gone` and closed, an active one too: a cluster built new has empty databases under the same names. The list says it of each and gives the count. `POST /data-restorations` `{ tenants: [{ id, generation }] }` (`offboarder`) records up to 500 restores in one step, all or none; there is no "all". A recorded restore answers the loss of that incident, also in a second run; the same cluster lost in another incident marks its tenants again. Not exercised on a cluster.
   - *Who does what after a lost cluster:*
 
@@ -389,11 +389,19 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   after the move. That the target has such a number is no reason by itself. The number of a stop counts for one arrival only: after a bad one
   the target refuses the arrival and prepares another.
 - **The records are a third witness before every write.** Registry and Git can come back together from before a departure; then their heads agree.
-  So the service compares its rows with the record store at every call that writes, before every push, and in every round of the observer. A row that
-  is behind the records, a store that lacks what a row knows, or a store without the head that this registry saw last stops **every** write with
-  `503`. The way on is a recovery. **Only a suspension passes**, for every tenant: row, event and that one file in Git, and nothing else. It opens nobody, and it is
-  what a person needs on that day, also when a file that came back has opened a tenant that lives at the other hub. The answer says that the store has to come
-  back. A foreign head of the tenants repository stops it too, because then the file cannot be written; the answer says how to close by hand. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
+  So the service compares its rows with the record store at every call that writes, before every push, and in every round of the observer.
+- **A doubt closes one tenant, never the hub.** A row that is behind the records, a record that a row knows and the store lacks, records that contradict
+  each other, or a file in the store that cannot be believed: that tenant is *in doubt*. The API answers `409` for it, with the reason and the way out; no file of
+  it is written, no sync, purge, refusal or removal of an old copy is started. Every other tenant goes on. `GET /tenants/{id}` shows a doubt that a
+  comparison has written, in `move.doubt`.
+- **The whole hub stops** (`503`) only for what is about the whole: a head of the tenants repository that this registry did not record, a record store that was never
+  read and does not answer, one that lacks the head that this registry saw last, or a list of ids in it that cannot be believed. Then nobody knows whose record is
+  gone. Two people end it: they confirm the head, or say in a recovery that the store is whole. The three calls that are about **every** id, the list of ids for the other hub,
+  the last known list and a new tenant, wait also while any row is behind its records: that registry came back from an older copy, and the ids that it lost show nowhere.
+- **An order to close always passes**, `POST /tenants/{id}/suspension`, also for a tenant in doubt and while the hub stops. The file that is there is written with
+  `lifecycle: suspended` and without a rehearsal, whatever else waits for this tenant; the rest waits. It is written also on a head that the registry does not know, and does not make it
+  a known one. Not on a commit of somebody else (one without the service's signature): then the answer says how to close by hand. The comparison counts the order for the id, not for a generation.
+  A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
   seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
   that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
 - **Whether something was done is read from the thing itself, never from a trace of something else**: an event from the events, a mark from the row, a
@@ -402,16 +410,27 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   changes no row: event `refused-with-order`, an alert, and the answer says that the order is not in force here.
 - **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then
   `recovery add-record <file>...` here. Only the signature counts. A record that this hub signed
-  and never handed over is in no other hub: the registry keeps every signed file of its own (`move_papers`), and the comparison puts back what the store lacks. If the head
+  and never handed over is in no other hub: the registry keeps every signed file of its own (`move_papers`). A comparison writes none of them: its list names
+  what the store lacks, and the writing of the signed list puts it back. `taken` only once two people have asked the other hub whether a `refused` for it exists. If one does, it is
+  brought here, and the arrival ends, also for a row that was accepted: its copy is deleted with everything that was written here since. If the head
   of the store is not the one that others saw, two people say by name that it is whole again: `--move-records "store:<name> and <name>"`.
-- **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of twelve moves):
+- **What the comparison makes of the witnesses**, each older, lost or of now. `MoveWitnessTests.cs` plays twelve moves, lets the disaster come at every moment of each, and tries every
+  combination; *in doubt* means: on the list with `DOUBT`, written as closed, with nothing of it deleted, and the list goes on.
 
   | The tenant | Store has it | Store lacks it, and another witness knows it | Nobody knows it |
   |---|---|---|---|
-  | Left | `departed`, whatever the others say | Stopped: row, file `departed`, list `departed`, or a later life anywhere | The table of the platform recovery: nobody can tell |
-  | Came | It lives here; the table decides | Stopped: it lives in a generation that was arriving, or has a chart of another hub, without `taken`. **Never taken for an arrival, whose refusal deletes the data** | Only its cluster has the generation: a person asks the other hub, then `no-move` in the incident file, or the record is brought |
-  | Came back | The later record counts | Stopped, as for *Came* | As for *Came* |
-  | Was refused | `refused`, or `departed` again with its old purge date | A file `refused` with a chart, without the `arrival`: stopped | As for *Came* |
+  | Left | `departed`, whatever the others say | In doubt: row, file `departed`, list `departed`, or a later life anywhere | The table of the platform recovery: nobody can tell |
+  | Came | It lives here; the table decides | In doubt: it lives in a generation that was arriving, or has a chart of another hub, without `taken`. **Never taken for an arrival, whose refusal deletes the data** | In doubt, if its cluster has the generation |
+  | Came back | The later record counts | In doubt, as for *Came* | As for *Came* |
+  | Was refused | `refused`, or `departed` again with its old purge date | In doubt: a file `refused` with a chart, without the `arrival` | As for *Came* |
+
+- **How a doubt ends**, and nothing else ends it. *Its record comes back* from the other hub, or from this registry. *Or two people say that the other hub has none*: each asks there, and gives the
+  order `no-move` with their own name for the tenant and the generation that the list says. Then a tenant that was seen to live here is written as accepted and closed, and
+  `POST .../move/acceptance` signs `taken` again; an arrival that no other hub knows is given up, held if its cluster has something of it; a departure that no other hub knows did not happen. In every case a
+  person resumes the tenant afterwards. The row keeps the names of the missing records in between (`hub_move.Doubt`), and so does the last known list, because the witness itself may be gone by then.
+  *No way by name*: a file in the store that cannot be believed. The store is made again with the records of the other hub, and two people say that it is whole.
+- **Where this could lead to a tenant that is open at two hubs.** Two people say that no `refused` exists, and it does: this hub puts `taken` back, and the other one takes its tenant back. The stores then
+  refuse each other's answer. So **bring `taken` to the other hub before anybody resumes the tenant**: if that store takes it, no `refused` is there.
 
 - **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
   onboarded either, whatever the registry says.
