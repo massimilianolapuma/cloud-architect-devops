@@ -53,9 +53,10 @@ file and gives each tenant its own chart. Names are invented.
     task ref:gitops-promotion-failures   # on request: the slow cases of G5, mostly waiting for the retries of Argo CD
 
 The last two need the Podman machine `cad` and the bootstrap (`task ref:gitops-bootstrap`: Argo CD, the shared
-PostgreSQL, External Secrets, the Git server image). It removes what it creates; it changes three shared things
-and puts them back: keys in `argocd-gpg-keys-cm`, entries `gp-*` in `argocd-notifications-cm`, and objects
-`tenant-gp-*` in the namespace `data`. Test keys and clones are in `$TMPDIR/cad-gitops-promotion` until `down.sh`.
+PostgreSQL, External Secrets, the Git server image). It removes what it creates; it changes four shared things
+and puts them back: keys in `argocd-gpg-keys-cm`, entries `gp-*` in `argocd-notifications-cm`, objects
+`tenant-gp-*` in the namespace `data`, and `proofs` in `argocd/tenant-fence`, so that the fence around tenants'
+Applications lets this piece's own tenant chart through (`down.sh` closes it, also when it stops halfway). Test keys and clones are in `$TMPDIR/cad-gitops-promotion` until `down.sh`.
 
 To look at a stage, run `up.sh` and `check.sh` by hand and leave out `down.sh`.
 

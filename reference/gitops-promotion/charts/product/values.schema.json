@@ -16,6 +16,7 @@
     "arrivalChart": { "type": "string" },
     "copied": { "type": "object" },
     "accepting": { "type": "boolean" },
+    "oldCopy": { "type": "boolean" },
     "rehearsal": { "type": "object" },
     "encryptedColumns": { "type": "string" },
     "cluster": { "type": "string" },

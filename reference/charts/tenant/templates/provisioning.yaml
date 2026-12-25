@@ -1,11 +1,11 @@
-{{- if not (or (eq (include "tenant.moveState" .) "prepared") (include "tenant.onlyRehearsal" .)) }}
+{{- if not (or (and (eq (include "tenant.moveState" .) "prepared") (not (include "tenant.oldCopy" .))) (include "tenant.onlyRehearsal" .)) }}
 {{- $prov := .Values.platform.provisioning -}}
 {{- $bao := .Values.platform.openbao -}}
 {{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
 {{- $copy := include "tenant.copy" . -}}
 {{- $hasSource := include "tenant.hasSource" . -}}
 {{- $sourceSecret := printf "%s/tenant-%s-db" .Values.platform.sharedDatabase.namespace .Values.id -}}
-{{- if not (include "tenant.absent" .) }}
+{{- if or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .) }}
 # The provisioner may read one Secret: the tenant role's credential.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -107,9 +107,10 @@ spec:
 {{- end }}
 {{- $endMove := include "tenant.endMove" . -}}
 {{- $accepting := include "tenant.accepting" . -}}
-{{- $moveState := include "tenant.moveState" . -}}
+{{- $oldCopy := include "tenant.oldCopy" . -}}
+{{- $moveState := ternary "" (include "tenant.moveState" .) (not (empty $oldCopy)) -}}
 {{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
-{{- if or $endMove (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
+{{- if or $endMove $oldCopy (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
 ---
 # Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):
 # REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's
@@ -136,7 +137,7 @@ metadata:
     {{- include "tenant.jobLabels" . | nindent 4 }}
     app.kubernetes.io/component: provision
   annotations:
-    argocd.argoproj.io/sync-wave: {{ if or (include "tenant.purge" .) (include "tenant.retire" .) }}"5"{{ else if $copy }}"6"{{ else }}"4"{{ end }}
+    argocd.argoproj.io/sync-wave: {{ if or (include "tenant.removes" .) (include "tenant.retire" .) }}"5"{{ else if $copy }}"6"{{ else }}"4"{{ end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 900
@@ -160,7 +161,7 @@ spec:
           imagePullPolicy: Never
           args:
             - --mode
-            - {{ if include "tenant.purge" . }}deprovision{{ else if $endMove }}end-move{{ else }}provision{{ end }}
+            - {{ if include "tenant.removes" . }}deprovision{{ else if $endMove }}end-move{{ else }}provision{{ end }}
             - --tenant
             - {{ .Values.id | quote }}
             {{- if $endMove }}
@@ -215,6 +216,10 @@ spec:
             # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
             - --stop
             - {{ include "tenant.int" .Values.stop | quote }}
+            {{- end }}
+            {{- if $oldCopy }}
+            - --keep-key
+            - "true"
             {{- end }}
             {{- if not $endMove }}
             - --db-ca-file

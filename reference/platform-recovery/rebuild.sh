@@ -340,6 +340,9 @@ step_14() {
   note "shared server back, last row $(last_beat data shared): $(sql data shared postgres <<<"SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname LIKE 'tenant\\_%'")"
   strangers
   still
+  # The server that came back has a new CA.
+  part_shared_ca
+  still
   part_platform_repository
   PLACEHOLDER="$(cat "${AR}/placeholder")"
   # Recovery mode off, once, before the first sync.

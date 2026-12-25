@@ -10,7 +10,7 @@ Two people. One acts, one reads aloud and checks. Print this page.
 | | Command, after `restore.sh inc42` | Look for |
 |---|---|---|
 | **1** Open | `1 --by anna --tenant acme --question-file q.sql` | `is open`. In `q.sql`: one SQL expression, false on the damaged data, true on good data. Ask the custodian for the hold, by voice. If the damage goes on: a standard tenant can be suspended now, a premium one only after step 2, because its suspension puts its server to sleep and steps 1 and 2 read it (an early suspension was not run) |
-| **2** Choose the moment | `2 --by anna --moment 2026-12-24T14:30:00+01:00` | The moment in UTC, as given, and how long ago. Read it aloud. Then the same command with `--confirm <the UTC text>` |
+| **2** Choose the moment | `2 --by anna --moment 2026-12-24T14:30:00+01:00` | The moment in UTC, as given, and how long ago. Read it aloud. Then the same command with `--confirm <the UTC text>`. If it says `moves to another hub` or `accepting`: the move ends first; ask who runs it |
 | **3** Recover beside | `3 --by anna` | `1 of 1 ready`. If the recovery Pod says `no target backup found`, the key may be the wrong one |
 | **4** Check | `4 --by anna --owner <name>` | `no damage found, the question is true`. First let the product's owner look at the copy. If the question is false, run 2 again with another moment: it removes this copy |
 | **5** Clean | `5 --by anna` | `a second run says 0 and 0`. If it says that rows `are still there`, a trigger of the product keeps them: the product's owner erases them on the copy, then run it again |

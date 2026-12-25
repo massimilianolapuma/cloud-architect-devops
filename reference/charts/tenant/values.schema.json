@@ -18,6 +18,7 @@
     "ring": { "enum": ["internal", "early", "standard", "premium"] },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
     "move": { "enum": ["standard-to-premium", "standard-to-premium-retire", "departing", "departed", "prepared", "arriving", "refused"] },
+    "oldCopy": { "const": true },
     "stop": { "type": "integer", "minimum": 1 },
     "arrivalChart": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "arrival": {

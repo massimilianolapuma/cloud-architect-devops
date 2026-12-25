@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The one way the project creates or starts minikube profile cad (user decision OA-D27 of
-# the operator-access design). Called by reference/testbed/smoke.sh,
+# The one way the project creates or starts its minikube profile (user decision OA-D27 of
+# the operator-access design): cad, or cad-b for the proof of the provider migration (which-profile.sh). Called by reference/testbed/smoke.sh,
 # reference/isolation/up.sh and reference/gitops/bootstrap/up.sh, so whichever runs first
 # creates the profile with the API-server audit flags and the audit policy in place.
 #
@@ -13,17 +13,23 @@
 #                          setup error that asks for `task testbed:down`. A running profile
 #                          is never stopped or restarted here: it may have workloads.
 #
-# The policy file goes into the node of profile cad only (`minikube -p cad cp`), never under
-# ~/.minikube/files, which every profile shares. Every minikube call names profile cad and
+# Other values come from reference/infra through CAD_NODE_MEMORY, CAD_NODE_CPUS, CAD_POD_CIDR, CAD_SERVICE_CIDR
+# and CAD_STORAGE_ADDON. The last three become arguments only when they are not minikube's own defaults.
+#
+# The policy file goes into the node of this profile only (`minikube -p <profile> cp`), never under
+# ~/.minikube/files, which every profile shares. Every minikube call names the profile and
 # reaches machine cad through CONTAINER_CONNECTION=cad; the kube context found is restored.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MACHINE="cad"
-PROFILE="cad"
-CTX="cad"
-NODE_MEMORY="6g"
-NODE_CPUS="4"
+# shellcheck source=which-profile.sh
+. "${HERE}/which-profile.sh"
+NODE_MEMORY="${CAD_NODE_MEMORY:-6g}"
+NODE_CPUS="${CAD_NODE_CPUS:-4}"
+CLUSTER_FLAGS=()
+if [ "${CAD_POD_CIDR:-10.244.0.0/16}" != 10.244.0.0/16 ]; then CLUSTER_FLAGS+=("--extra-config=kubeadm.pod-network-cidr=${CAD_POD_CIDR}"); fi
+if [ "${CAD_SERVICE_CIDR:-10.96.0.0/12}" != 10.96.0.0/12 ]; then CLUSTER_FLAGS+=("--service-cluster-ip-range=${CAD_SERVICE_CIDR}"); fi
+if [ "${CAD_STORAGE_ADDON:-storage-provisioner}" != storage-provisioner ]; then CLUSTER_FLAGS+=("--addons=${CAD_STORAGE_ADDON}"); fi
 CNI="${CAD_CNI:-calico}"
 POLICY_SRC="${HERE}/audit-policy.yaml"
 POLICY_NODE="/etc/ssl/certs/cad-audit-policy.yaml"
@@ -49,11 +55,12 @@ trap restore_context EXIT
 mk() { minikube -p "$PROFILE" "$@"; }
 start() { # start [extra flags...]
   mk start --driver=podman --container-runtime=containerd --cni="$CNI" \
-    --memory="$NODE_MEMORY" --cpus="$NODE_CPUS" --wait=all --wait-timeout=10m "$@"
+    --memory="$NODE_MEMORY" --cpus="$NODE_CPUS" --wait=all --wait-timeout=10m \
+    ${CLUSTER_FLAGS[@]+"${CLUSTER_FLAGS[@]}"} "$@"
   restore_context
 }
 
-# Exit 0 when the API server of profile cad runs with both audit flags.
+# Exit 0 when the API server of the profile runs with both audit flags.
 audit_flags_on() {
   local cmd
   cmd="$(kubectl --context "$CTX" -n kube-system get pod "kube-apiserver-${PROFILE}" -o json 2>/dev/null \

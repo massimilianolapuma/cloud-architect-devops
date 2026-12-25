@@ -27,9 +27,10 @@ A new target is a module with the output `target`, a folder under `targets/`, an
 
 ## What does not work yet
 
-- **`site-b` cannot be applied.** `profile.sh` takes no arguments: name, memory, CPUs, addresses and storage are fixed in it. `cluster.sh` refuses every other value before anything starts, so that no apply makes `cad` under another name.
+- **`site-b` was never applied.** `apply.sh site-b` hands name, CPUs, memory, ranges and storage addon to `profile.sh`. It needs `CAD_MIGRATION_PROOF=yes`: `reference/testbed/which-profile.sh` accepts `cad`, and `cad-b` for the proof of the migration only. That minikube 1.39.0 takes the two ranges with Calico, and makes the addon's class the only default one, is not tried; `cluster.sh` reads both back and stops if not.
+- **A running profile is used as it is.** `cluster.sh` compares its ranges with those asked for, not its CPUs and memory.
 - **Nobody reads `target.json` yet.** The bootstrap and the proofs still name `cad` and `local` themselves.
-- `tofu destroy` forgets the cluster and does not delete it. `task testbed:down` does, for `cad`.
+- `tofu destroy` forgets the cluster and does not delete it. `task testbed:down` does, for the profile that is named.
 - Modules for Azure, Google Cloud and Rancher are not built.
 
 ## Check
@@ -42,7 +43,8 @@ A new target is a module with the output `target`, a folder under `targets/`, an
 | I2 | `tofu test` on the module with a mock: the four fields; facts of another cluster, a foreign profile, wrong or overlapping ranges are refused |
 | I3 | Both targets, applied with a stand-in script: same fields, other values; a second apply changes nothing |
 | I4 | `target.json` is refused with a field missing, wrong or unknown, and for another target |
-| I5 | `cluster.sh` with a false `profile.sh` and a false `kubectl`: what it refuses, what it reads |
+| I5 | `cluster.sh` with a false `profile.sh` and a false `kubectl`: the names it refuses, the values it hands over, the facts it refuses |
+| `../testbed/which-profile.test.mjs` | No script reaches another cluster than `cad` or `cad-b`; every `kubectl`, `helm` and `minikube` names it |
 
 A mocked provider does not keep OpenTofu 1.13.12 from running a `local-exec` provisioner. So the tests name a
 stand-in script, and false `minikube`, `podman` and `kubectl` come first on the PATH.

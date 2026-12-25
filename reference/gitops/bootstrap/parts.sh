@@ -39,14 +39,15 @@ part_operators() {
 
 # Namespaces, network policies, the StorageClass of tenant data.
 part_platform() {
-  step "platform namespaces, network policies, StorageClass tenant-data-retain"
+  local default_provisioner default_binding
+  step "platform namespaces, network policies, StorageClasses tenant-data-retain and move-files"
   kc apply -f "${BOOT}/manifests/namespaces.yaml"
   kc apply -f "${BOOT}/manifests/platform-policies.yaml"
-  default_provisioner="$(kc get storageclass -o json | jq -r '.items[]
-    | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .provisioner' | head -n1)"
+  read -r default_provisioner default_binding <<<"$(kc get storageclass -o json | jq -r '[.items[]
+    | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | "\(.provisioner) \(.volumeBindingMode)"][0] // ""')"
   [ -n "$default_provisioner" ] || setup_fail "no default StorageClass in profile ${PROFILE}"
-  echo "default StorageClass provisioner: ${default_provisioner}"
-  sed "s|__DEFAULT_PROVISIONER__|${default_provisioner}|" "${BOOT}/manifests/storageclass.yaml" | kc apply -f -
+  echo "default StorageClass: provisioner ${default_provisioner}, volumes bound ${default_binding}"
+  sed "s|__DEFAULT_PROVISIONER__|${default_provisioner}|; s|__DEFAULT_BINDING_MODE__|${default_binding}|" "${BOOT}/manifests/storageclass.yaml" | kc apply -f -
 }
 
 # part_database <name>...: the PostgreSQL clusters of manifests/postgres.yaml, made new and empty.
@@ -56,6 +57,26 @@ part_database() {
     step "PostgreSQL cluster ${name}, new"
     N="$name" yq 'select(.metadata.name == strenv(N))' "${BOOT}/manifests/postgres.yaml" | kc apply -f -
   done
+}
+
+# The certificate of the shared server's CA, without its key, in `provisioning`. After the operators and the server
+# are there, and again after the server was made anew: its CA is another one then, and every provisioning Job fails
+# until this has run or an hour has gone by.
+part_shared_ca() {
+  local ns name
+  step "the certificate of the shared server's CA, for the provisioning Jobs"
+  wait_for 600 "the CA of data/shared" secret_exists data shared-ca || setup_fail "CloudNativePG has made no Secret data/shared-ca"
+  shared_ca_is() { # shared_ca_is <namespace> <secret>
+    local ca; ca="$(secret_field data shared-ca 'ca\.crt')" && [ -n "$ca" ] && [ "$ca" = "$(secret_field "$1" "$2" 'ca\.crt')" ]
+  }
+  while read -r ns name; do
+    NS="$ns" yq 'select(.metadata.namespace == strenv(NS))' "${BOOT}/manifests/shared-ca.yaml" | kc apply -f -
+    kc -n "$ns" annotate externalsecret "$name" "force-sync=$(date +%s)" --overwrite >/dev/null
+    wait_for 180 "${ns}/${name}" shared_ca_is "$ns" "$name" || setup_fail "External Secrets does not bring ${ns}/${name}: $(kc -n "$ns" get externalsecret "$name" -o json | jq -r '[.status.conditions[]? | .message] | join("; ")')"
+  done <<'EOF_CA'
+data shared-ca-public
+provisioning shared-ca-cert
+EOF_CA
 }
 
 # Do tenant-manager's password at the Git server and in its remote agree? They are two Secrets, written one after the other.
@@ -310,6 +331,9 @@ part_openbao() {
   fi
 }
 
+bao_policy() { # bao_policy <name> [accessor of the Kubernetes sign-in]: from openbao/<name>.hcl
+  jq -n --rawfile p "${BOOT}/openbao/$1.hcl" --arg a "${2:-}" '{policy: ($p | gsub("__ACCESSOR__"; $a))}' | bao_root PUT "sys/policies/acl/$1"
+}
 kv_ready() { bao_root GET secret/config </dev/null; } # it refuses writes for a moment after it was mounted
 # What a new OpenBao holds, written with its first root token.
 bao_configure() {
@@ -320,16 +344,8 @@ bao_configure() {
   echo '{"kubernetes_host":"https://kubernetes.default.svc"}' | bao_root POST auth/kubernetes/config
   echo '{"type":"kv","options":{"version":"2"}}' | bao_root POST sys/mounts/secret
   echo '{"type":"transit"}' | bao_root POST sys/mounts/transit
-  # The provisioning Job: the credential and the Transit key of a tenant, and nothing that gives rights. It writes
-  # no policy and no role, because their names would limit nothing of what is in them. The parameters are the two
-  # that it sends: it cannot make a key exportable, nor import one.
-  jq -n --arg p 'path "secret/data/tenants/+/db" { capabilities = ["create", "read", "update"] }
-path "secret/metadata/tenants/+/db" { capabilities = ["read", "delete"] }
-path "transit/keys/tenant-*" {
-  capabilities = ["create", "read", "update", "delete"]
-  allowed_parameters = { "type" = ["aes256-gcm96"], "deletion_allowed" = [true] }
-}
-' '{policy: $p}' | bao_root PUT sys/policies/acl/provisioner
+  # The provisioning Job.
+  bao_policy provisioner
   echo '{"bound_service_account_names":["provisioner"],"bound_service_account_namespaces":["provisioning"],"token_policies":["provisioner"],"token_ttl":900}' \
     | bao_root POST auth/kubernetes/role/provisioner
   # Every tenant's SecretStore: one role, for the service account tenant-secrets in a namespace tenant-*, and one
@@ -339,6 +355,11 @@ path "transit/keys/tenant-*" {
     | bao_root PUT sys/policies/acl/tenant-credential
   echo '{"bound_service_account_names":["tenant-secrets"],"bound_service_account_namespaces":["tenant-*"],"token_policies":["tenant-credential"],"token_ttl":120,"token_max_ttl":120}' \
     | bao_root POST auth/kubernetes/role/tenant-credential
+  # The runs of a move: the same with the service account's name, in `provisioning`, where no product runs.
+  [ -n "$accessor" ] && [ "$accessor" != null ] || setup_fail "OpenBao names no accessor of the Kubernetes sign-in"
+  bao_policy tenant-move "$accessor"
+  echo '{"bound_service_account_names":["tenant-*"],"bound_service_account_namespaces":["provisioning"],"token_policies":["tenant-move"],"token_ttl":120,"token_max_ttl":120}' \
+    | bao_root POST auth/kubernetes/role/tenant-move
   wait_for 60 "the key-value engine" kv_ready || setup_fail "the key-value engine does not answer"
   # The service's signing key lives here and nowhere else in a lasting way: it comes back with OpenBao's backup.
   # External Secrets brings it to the service, with a role that reads this one entry.
@@ -359,9 +380,7 @@ path "transit/keys/tenant-*" {
   # engine's connection, its userpass mount and users (policies fixed here; passwords random
   # and not kept), one entity and alias per user, and the approvers' group. The role
   # operator-access-admin (policy oa-admin) keeps only what needs run-time values.
-  for p in oa-admin oa-req-oa-a oa-req-oa-b oa-approver; do
-    jq -n --rawfile p "${BOOT}/openbao/${p}.hcl" '{policy: $p}' | bao_root PUT "sys/policies/acl/${p}"
-  done
+  for p in oa-admin oa-req-oa-a oa-req-oa-b oa-approver; do bao_policy "$p"; done
   echo '{"type":"database","config":{"audit_non_hmac_response_keys":["username"]}}' | bao_root POST sys/mounts/oa-db
   echo '{"type":"kubernetes","config":{"audit_non_hmac_response_keys":["service_account_name","service_account_namespace"]}}' \
     | bao_root POST sys/mounts/oa-k8s
@@ -417,7 +436,18 @@ part_argocd() {
     "${gpg_values[@]}" "$@" --wait --timeout 10m
 }
 
-# The platform repository: the tenant chart and this cluster's values.
+# cluster_values <address> <port>: the values of this cluster for the tenant chart
+cluster_values() {
+  printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n  sharedDatabase:\n    caSecret: shared-ca-cert\n' \
+    "$PROFILE" "$1" "$2"
+}
+# part_fence <address> <port>: the policies around a tenant's Application, with this cluster's API server
+part_fence() {
+  sed "s|^  apiServerCidr: .*|  apiServerCidr: $1/32|; s|^  apiServerPort: .*|  apiServerPort: \"$2\"|" \
+    "${ROOT}/reference/gitops/fence/tenant-fence.yaml" | kc apply -f -
+}
+# The platform repository: the tenant chart and this cluster's values. The fence goes first: no Application may
+# render the chart without it.
 part_platform_repository() {
   local api_endpoint api_addr api_port repo PLATFORM_GIT_PW
   step "platform repository: the tenant chart and this cluster's values"
@@ -428,6 +458,8 @@ part_platform_repository() {
 ${api_endpoint}
 EOF_API
   echo "API server endpoint: ${api_addr}:${api_port}"
+  [ -n "$api_addr" ] && [ "$api_addr" != null ] && [ -n "$api_port" ] || setup_fail "the API server's endpoint cannot be read"
+  part_fence "$api_addr" "$api_port"
   pf_start gitops svc/git 8080
   GIT_URL="http://127.0.0.1:${PF_PORT}/git"
   repo="${WORK}/platform"
@@ -439,8 +471,7 @@ EOF_API
   mkdir -p "${repo}/charts/tenant"
   cp -R "${ROOT}/reference/charts/tenant/Chart.yaml" "${ROOT}/reference/charts/tenant/values.yaml" \
     "${ROOT}/reference/charts/tenant/values.schema.json" "${ROOT}/reference/charts/tenant/templates" "${repo}/charts/tenant/"
-  printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n' \
-    "$PROFILE" "$api_addr" "$api_port" > "${repo}/charts/tenant/values-cluster.yaml"
+  cluster_values "$api_addr" "$api_port" > "${repo}/charts/tenant/values-cluster.yaml"
   git_local add -A .
   if git_local diff --cached --quiet; then
     echo "platform repository unchanged"
@@ -517,10 +548,11 @@ part_project() {
     "${BOOT}/manifests/appproject.yaml" | kc apply -f -
 }
 
-# The two ApplicationSets.
+# The ApplicationSets: two for the tenants, one for the rehearsals of moves.
 part_applicationsets() {
-  step "ApplicationSets tenants-nonprod and tenants-prod"
+  step "ApplicationSets tenants-nonprod, tenants-prod and rehearsals"
   bash "${ROOT}/reference/gitops/applicationsets.sh" "$PLACEHOLDER" | kc apply -f -
+  kc apply -f "${ROOT}/reference/gitops/rehearsals.yaml"
 }
 
 # tenant-manager. Further Helm arguments may follow.

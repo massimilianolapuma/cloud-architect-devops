@@ -76,7 +76,7 @@ wait_for() { # wait_for <seconds> <description> <command...>
 # --- 1. cluster with an enforcing CNI ---
 assert "1. minikube profile ${PROFILE} (cni=${CNI}) through profile.sh, with the API-server audit flags"
 # One helper creates the profile for every script (OA-D27); CAD_CNI is passed through.
-CAD_CNI="$CNI" bash "${HERE}/profile.sh"
+CAD_PROFILE="$PROFILE" CAD_CNI="$CNI" bash "${HERE}/profile.sh"
 restore_context
 kc get nodes
 pass

@@ -2,7 +2,7 @@
 # Brings up the control plane of the proof on minikube profile cad (plan Task 10,
 # ADR 0006): CloudNativePG with the registry and the shared tenant cluster, OpenBao (not
 # in dev mode, on a PostgreSQL of its own) and External Secrets, the in-cluster Git server and chart registry, Argo CD with the
-# AppProject `tenants` (sourceIntegrity strict) and the two ApplicationSets, and tenant-manager.
+# AppProject `tenants` (sourceIntegrity strict), the fence and the three ApplicationSets, and tenant-manager.
 # Idempotent: what exists is kept; per-run secrets are generated only when absent.
 # CAD_BAO_SEAL=static|shares: how a new OpenBao is opened (parts.sh). CAD_KEYS_DIR: where its key material goes.
 # Versions: versions.sh. Assertions: check.sh. Remove everything: task testbed:down.
@@ -50,6 +50,7 @@ part_service_key
 part_key_ids
 part_git_and_registry
 part_argocd
+part_shared_ca
 part_platform_repository
 part_releases
 part_placeholder

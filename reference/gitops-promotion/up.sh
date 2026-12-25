@@ -25,6 +25,8 @@ asked="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "Runni
 note "requests now ${asked} MiB, the piece ${GP_REQUESTS_MIB} MiB at most, node container ${limit} MiB"
 [ $((asked + GP_REQUESTS_MIB)) -le "$limit" ] || setup_fail "the piece does not fit"
 
+fence_open "$FENCE"
+
 step "Git server, registry, receiver"
 mkdir -m 700 "$STATE" "$GNUPGHOME"
 mkdir -p "${STATE}/keys" "${STATE}/digests" "${STATE}/evidence"

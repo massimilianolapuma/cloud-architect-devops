@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# B20, for reference/gitops/bootstrap/check.sh: the fence at the cluster. Sourced there, after B19:
-#   . "${ROOT}/reference/gitops/fence/check-live.sh"
-# It uses kc, pf_start, fail, pass, step, expect_eq, wait_for and ROOT of that script. NOT RUN YET (2026-12-25).
+# B20 to B23 of reference/gitops/bootstrap/check.sh, which sources this file after B19: the fence at the cluster, and
+# what a move to another hub asks of the bootstrap. It uses kc, pf_start, fail, pass, step, expect_eq, wait_for,
+# setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. NOT RUN YET (2026-12-25).
 #
 # It asks as Argo CD's controller, with --dry-run=server, which runs admission and writes nothing. What only
 # the cluster can show: that the API server takes the policy, that the binding and its ConfigMap work, the
@@ -85,3 +85,59 @@ for kind in jobs.batch pods persistentvolumeclaims serviceaccounts roles.rbac.au
 done
 rm -rf "$fence_tmp"
 pass "the policy is in force; the tenant chart's objects pass, new and living (${living}); fourteen others and two deletions are refused by the fence itself"
+
+step "B21 the files of a move: a Pod with the label tenant.cad/network=none reaches nothing"
+expect_eq "$(kc -n provisioning get networkpolicy no-network -o json | jq -c '[.spec.podSelector.matchLabels, (.spec.policyTypes | sort), .spec.ingress, .spec.egress]')" '[{"tenant.cad/network":"none"},["Egress","Ingress"],null,null]' "the policy no-network"
+address() { kc -n "$1" get service "$2" -o jsonpath='{.spec.clusterIP}'; }
+bao_ip="$(address openbao openbao)"; db_ip="$(address data shared-rw)"; dns_ip="$(address kube-system kube-dns)"; api_ip="$(address default kubernetes)"
+for ip in "$bao_ip" "$db_ip" "$dns_ip" "$api_ip"; do case "$ip" in *[0-9].[0-9]*) ;; *) setup_fail "a Service has no address: '${ip}'" ;; esac; done
+api_node="$(kc -n argocd get configmap tenant-fence -o json | jq -r '(.data.apiServerCidr | rtrimstr("/32")) + " " + .data.apiServerPort')"
+b21_down() { kc -n provisioning delete pod b21-open b21-closed --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+trap 'b21_down; cleanup' EXIT
+b21_pod() { # b21_pod <name> <labels as JSON>: one line, what this Pod reached
+  jq -n --arg name "$1" --argjson labels "$2" --arg image "$GIT_SERVER_IMAGE" --arg bao "$bao_ip 8200" --arg db "$db_ip 5432" --arg dns "$dns_ip" --arg api "$api_ip 443" --arg node "$api_node" '{
+    apiVersion: "v1", kind: "Pod", metadata: {name: $name, namespace: "provisioning", labels: $labels},
+    spec: {restartPolicy: "Never", automountServiceAccountToken: false, securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: "RuntimeDefault"}},
+      containers: [{name: "ask", image: $image, imagePullPolicy: "IfNotPresent",
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
+        resources: {requests: {cpu: "10m", memory: "16Mi"}, limits: {cpu: "100m", memory: "32Mi"}},
+        command: ["sh", "-c", "sleep 3; t() { w=$1; shift; if timeout 5 \"$@\" </dev/null >/dev/null 2>&1; then printf \"%s=yes \" $w; else printf \"%s=no \" $w; fi; }; t openbao nc -z -w 3 \($bao); t database nc -z -w 3 \($db); t dns nslookup kubernetes.default.svc.cluster.local. \($dns); t api nc -z -w 3 \($api); t api-node nc -z -w 3 \($node)"]}]}}' \
+    | kc create -f - >/dev/null || fail "the Pod $1 was not made"
+  kc -n provisioning wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$1" --timeout=120s >/dev/null || setup_fail "the Pod $1 did not end"
+  kc -n provisioning logs "$1"
+}
+b21_down; kc -n provisioning wait --for=delete pod/b21-open pod/b21-closed --timeout=60s >/dev/null 2>&1 || true
+expect_eq "$(b21_pod b21-open '{}')" "openbao=yes database=yes dns=yes api=yes api-node=yes " "control: the same Pod without the label"
+expect_eq "$(b21_pod b21-closed '{"tenant.cad/network":"none"}')" "openbao=no database=no dns=no api=no api-node=no " "the Pod with the label"
+b21_down; trap cleanup EXIT
+pass "OpenBao, the shared server, DNS and the API server (by its Service and by its own address) are out of reach with the label, and within reach without it"
+
+step "B22 the CA of the shared server is in provisioning, without its key"
+expect_eq "$(kc -n provisioning get secret shared-ca-cert -o json | jq -c '.data | keys')" '["ca.crt"]' "keys of provisioning/shared-ca-cert"
+[ -n "$(secret_field data shared-ca 'ca\.crt')" ] || fail "data/shared-ca has no certificate"
+expect_eq "$(secret_field provisioning shared-ca-cert 'ca\.crt')" "$(secret_field data shared-ca 'ca\.crt')" "the certificate"
+b22_may() { kc auth can-i get "secret/$1" -n data --as "system:serviceaccount:provisioning:$2" 2>/dev/null || true; }
+expect_eq "$(b22_may shared-ca-public shared-ca-reader) $(b22_may shared-ca shared-ca-reader) $(b22_may shared-ca provisioner)" "yes no no" "who in provisioning reads the copy, and the Secret with the key"
+pass "the provisioning Jobs have the certificate that the shared server's CA has now; nobody in provisioning reads its key"
+
+step "B23 OpenBao: a run of a move has the right of its own tenant"
+b23_down() { kc -n provisioning delete serviceaccount tenant-bprobe tenant-bprobe-move --ignore-not-found >/dev/null 2>&1 || true; kc delete namespace tenant-bprobe --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+trap 'b23_down; cleanup' EXIT
+for a in tenant-bprobe tenant-bprobe-move; do kc -n provisioning create serviceaccount "$a" >/dev/null; done
+kc create namespace tenant-bprobe >/dev/null; kc -n tenant-bprobe create serviceaccount tenant-bprobe >/dev/null
+for me in tenant-bprobe tenant-bprobe-move; do
+  if [ "$me" = tenant-bprobe ]; then other=tenant-bprobe-move; else other=tenant-bprobe; fi
+  t="$(login provisioning "$me" tenant-move)"; [ -n "$t" ] && [ "$t" != null ] || fail "${me} cannot sign in"
+  for x in "transit/decrypt/@ update" "transit/encrypt/@ update" "transit/keys/@--move-1 create,read,update" "transit/decrypt/@--move-1 update" "secret/data/moves/@ read,update"; do
+    read -r path rights <<<"$x"
+    expect_eq "$(cap_of "$t" "${path/@/$me}")" "$rights" "${me} on ${path/@/$me}"
+    expect_eq "$(cap_of "$t" "${path/@/$other}")" "deny" "${me} on ${path/@/$other}"
+  done
+  for path in "transit/keys/${me}" "secret/metadata/moves/${me}" "secret/data/tenants/${me}/db" secret/data/platform/tenant-manager-gpg sys/policies/acl/tenant-move; do expect_eq "$(cap_of "$t" "$path")" "deny" "${me} on ${path}"; done
+done
+unset t
+expect_eq "$(refused_login provisioning tenant-bprobe tenant-move)" "200" "control: the sign-in of a run"
+expect_eq "$(refused_login tenant-bprobe tenant-bprobe tenant-move)" "403" "an account of that name in the tenant's own namespace"
+expect_eq "$(refused_login provisioning provisioner tenant-move) $(refused_login provisioning shared-ca-reader tenant-move)" "403 403" "the platform's own accounts"
+b23_down; trap cleanup EXIT
+pass "each of two tenants whose names begin alike has its own key, pair and entry, and nothing of the other's; no other account gets the role"

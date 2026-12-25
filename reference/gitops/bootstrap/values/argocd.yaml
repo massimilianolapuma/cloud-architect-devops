@@ -17,6 +17,9 @@ configs:
   params:
     server.insecure: true
   cm:
+    # Argo CD's default, pinned: the fence around a tenant's Application (reference/gitops/fence) knows an object's
+    # Application by this annotation, and refuses everything without it.
+    application.resourceTrackingMethod: annotation
     # A setting of the proof, like the ApplicationSet's requeueAfterSeconds: Argo CD looks
     # at the repositories of existing Applications every 30 s instead of every 120 s (plus
     # up to 60 s of jitter), so that each commit of a tier change or an offboarding is
