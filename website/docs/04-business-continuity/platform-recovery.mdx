@@ -1,0 +1,815 @@
+---
+doc_type: chapter
+title: 'Recovery of the platform'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-25
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import rebuildThePlatform from '@site/src/data/flows/rebuild-the-platform.json';
+
+# Recovery of the platform
+
+## Understand
+
+**The problem.** [The chapter before this one](/04-business-continuity/tenant-recovery.mdx) brings back the data of one customer, on a platform that works. This one is about the day when the platform itself is gone: the cluster that manages all the others, the place where the passwords are kept, the list of customers, a whole region of the cloud provider, or the trust in the people who administer it.
+
+**Why it matters.**
+
+- *The parts need each other.* The secret store needs a database, whose password could be in the secret store. The installer needs the code host, whose password is in the secret store. After a total loss, nothing can start first unless something was kept outside.
+- *A backup remembers yesterday.* A customer whose access was closed this morning is still open in last night's copy. Restoring it without care opens the door again.
+- *The keys of the whole platform are in one place.* Whoever may bring it back alone may also copy it alone.
+
+**The outcome.**
+
+- A lost cluster is **built again from its description in files, never repaired**. Only databases are restored.
+- **Two things are kept outside**: an encrypted archive, made every day, and two pairs of sealed envelopes. One pair and the archive are meant to be enough, and it takes two people to use them. So far a rebuild has also had the backups of the databases.
+- **No customer gets access back because of a restore.** What the copies say is compared, two people sign the result, and only that is written.
+- Customers should keep working while the management cluster is away: they do not call it to serve a request. Only changes stop.
+- **No recovery time is promised**: none has been measured at real size. What was shown is a rebuild on one laptop, with three small customers.
+
+### What needs what
+
+Fifteen steps follow from one question: what has to exist before the next part can start?
+
+![What each part of the platform needs first: envelopes, archive and backups kept outside, then cluster and Git, Argo CD, the databases, OpenBao, the signed comparison, and the tenants last](pathname:///diagrams/04-business-continuity/platform-dependencies.svg)
+
+### The rebuild, step by step
+
+The branches show the loss of the code host alone, and an attack.
+
+<FlowExplorer flow={rebuildThePlatform} />
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| **Tenant** | A customer, or a unit of a customer, with its own data. `acme` and `initech` are examples |
+| **Management cluster, hub** | The cluster that installs and changes everything else. Tenants run on other clusters |
+| **Stamp** | A cluster with its servers, on which tenants run. *Standard*: shared. *Premium*: one tenant's own |
+| **Git, repository** | Where the description of the platform is kept as files, with every change signed |
+| **Argo CD, sync** | The program that builds what the files in Git describe. One round of it is a sync |
+| **ApplicationSet** | The part of Argo CD that makes one entry for each tenant file, and deletes the entry when the file goes |
+| **OpenBao** | The secret store: passwords and keys. After each start it is *sealed* until somebody or something gives it its key |
+| **Static key, shares** | Two ways to open OpenBao: one key that a machine gives, or a key split between people, of whom two of three are enough |
+| **Root token** | The credential that may do everything in OpenBao. It exists only for minutes |
+| **External Secrets** | The program that copies a password from OpenBao to the place where a product reads it |
+| **Tenant registry, `tenant-manager`** | The list of tenants with their state, in a database, and the service that writes it to Git |
+| **Generation** | The number of times that a tenant's name has been used. A name used again gets the next number |
+| **Suspended, purge, held** | Closed but whole; the deletion of a tenant for good; a purge that waits for a person |
+| **Archive, envelopes** | The two things kept outside. See [below](#what-is-kept-outside) |
+| **Incident file** | One small file for each recovery, with what was decided and done |
+| **Seal commit** | A signed change in Git that says "what lies below this was reviewed". Not the seal of OpenBao |
+| **Break-glass** | Emergency access, recorded and reviewed afterwards |
+
+## Decide
+
+**Already fixed, and not weighed here**: which parts we run ourselves ([ADR 0003](/adr/0003-agnostic-or-native-per-capability.md)); the registry as the truth, written to Git by a service ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md)); one hub for each target, production apart ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); signatures and evidence ([ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md)); the backups of databases, their lock and the custodian ([ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md)). Those records are still proposed.
+
+**How it was settled.** On 2026-12-23 the decider approved the designs of this phase in advance, on condition that they follow best practice. Under that approval the coordinator chose PR-D3, D4, D5 and D8 below. The coordinator is the AI agent that runs the work of this repository for the decider, not a person of the organisation. The decider can overturn any line before the ADR is accepted, and **PR-D3 is still to be confirmed**: see [one person and the secret store](#one-person-and-the-secret-store-on-cloud).
+
+| Id | Decision |
+|---|---|
+| PR-D1 | A lost cluster is built again from Git, never repaired. Only databases are restored |
+| PR-D2 | Two things are kept outside: a daily archive, signed and encrypted, and two pairs of sealed envelopes |
+| PR-D3 | **To be confirmed by the owner.** On cloud OpenBao opens by itself, with a static key in the provider's secret store, in an account that the hub's operators do not administer. On premises two people of three open it. A Kubernetes Secret is refused for regulated tenants, on every target |
+| PR-D4 | Nothing is synced before the comparison is signed, and the old hub is shut out before it |
+| PR-D5 | The later generation wins; within it, the more closed state. A living cluster can only close |
+| PR-D6 | Backup and restore on prepared ground, for the hub and the standard stamps. More for a premium tenant whose contract pays for it |
+| PR-D7 | Backups lie in another region or site than the data. The sudden loss of a provider still loses the tenants' data that is only there |
+| PR-D8 | After a plain loss OpenBao comes back with the keys in it. After a theft it starts new and empty: **decided, not built**. Once open, a copy is read whole before anybody uses it |
+| PR-D9 | Twice a year people rebuild a hub from the backups, the archive and the envelopes alone |
+
+**Where a statement comes from.** A link is a source.
+
+- *Seen*, with a letter, means the runnable piece on one local cluster, on 2026-12-24 or 25 ([Verification status](#verification-status)): P1 to P3 and T3 are the rebuild, F1 to F3 the failures, T2 the comparison with living tenants.
+- *Trial* means [two earlier trials](#the-trials-before-the-piece), T1 of OpenBao and T4 of signing keys, on 2026-12-24.
+- *Model* means a program that tried the rules of the comparison in every order of events, for one tenant. It says nothing about a cluster.
+- "Inference" is this chapter's deduction, "proposed" a choice or a figure with no source, UNVERIFIED a statement that nobody has checked. **[account]** marks what only a cloud account can show.
+
+**Order of adoption.** First the names of the three people outside the operators, then the envelopes, the archive and its weekly check, then the first rebuild of a hub without production. *Never dropped*: the envelopes, the comparison, the recovery mode of `tenant-manager`.
+
+### Options
+
+**A second place**, for the day when a cluster or a region is lost.
+
+- **Backup and restore on prepared ground.** Nothing runs there until it is needed. Microsoft calls it [cold standby](https://learn.microsoft.com/en-us/azure/well-architected/design-guides/disaster-recovery): the cheapest, with [the longest recovery](https://learn.microsoft.com/azure/aks/reliability-multi-region-deployment-models).
+- **Pilot light.** The database is copied all the time and the network is ready, [with no computers running](https://learn.microsoft.com/azure/networking/design-guide/cross-region). It needs [a managed database that copies itself to another region](https://learn.microsoft.com/azure/postgresql/read-replica/concepts-read-replicas-geo), which our registry, OpenBao and standard tenants do not use.
+- **Warm standby.** [A small copy runs](https://learn.microsoft.com/en-us/azure/well-architected/design-guides/disaster-recovery) and grows when it is needed.
+- **Active-active.** Both places serve, with [everything twice and data copied both ways](https://learn.microsoft.com/azure/networking/design-guide/cross-region).
+
+**How OpenBao is opened.** Every server [starts sealed](https://openbao.org/docs/internals/architecture/).
+
+- **Shares**, three of five or two of three, [held by people](https://openbao.org/docs/commands/operator/init/). [Each server needs them at each start](https://openbao.org/docs/concepts/seal/).
+- **The provider's key service**: a key made there in one region, in several regions, or [made by us and imported](https://docs.cloud.google.com/kms/docs/importing-a-key). A key made there [cannot leave](https://docs.cloud.google.com/kms/docs/locations). Since OpenBao 2.7.0 this way needs [a plugin](https://openbao.org/docs/configuration/seal/), one more thing to install and to keep outside.
+- **A static key in a Kubernetes Secret**, beside OpenBao itself.
+- **A static key in the provider's secret store**, mounted by OpenBao's own identity, on [Azure](https://learn.microsoft.com/en-us/azure/aks/csi-secrets-store-identity-access) or [Google Cloud](https://docs.cloud.google.com/secret-manager/docs/secret-manager-managed-csi-component). OpenBao recommends a static key [only where such a source of trust exists](https://openbao.org/docs/configuration/seal/static/).
+- **A second OpenBao** that [opens the first](https://openbao.org/docs/configuration/seal/transit/), and has to be opened itself.
+
+**Where the second copy of the platform's data lies**: at another provider; on offline media at our site; at the same provider in a tenant or organisation of its own; at the same provider in another subscription or project.
+
+**How a cluster comes back**, compared in words.
+
+| Means | For | Against |
+|---|---|---|
+| **Rebuild from Git** (chosen) | Used every day, and clean. Argo CD is [largely stateless](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) | Brings back no data and no secrets |
+| Restore the etcd snapshot, the cluster's own memory | All Kubernetes objects at once | Holds [the state of Kubernetes](https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/), so not our databases; needs [the old server token](https://docs.rke2.io/datastore/backup_restore); brings back what an attacker left (inference) |
+| Velero | | Saves what Git already holds. See [Velero or not](/04-business-continuity/tenant-recovery.mdx#velero-or-not) |
+| Backup for GKE | Objects and disks, also [into another region or project](https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/concepts/backup-for-gke) | Only on GKE, and into a cluster that exists already. Not the cluster's settings; the rest is mostly in Git |
+
+### Weighted matrix
+
+The rules are those of [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): scores from 1 to 5, a total is the sum of weight x score, and a gap of 15 points or less is a tie. Weights and scores are the author's proposal.
+
+**A second place.** One set of scores, three sets of weights. Pilot light is scored as if we had a managed database, on cloud only.
+
+| Criterion | Weight: hub | Weight: standard stamp | Weight: premium tenant | Backup and restore | Pilot light | Warm standby | Active-active |
+|---|---|---|---|---|---|---|---|
+| Time to come back | 15 | 25 | 40 | 2 | 3 | 4 | 5 |
+| Little data lost | 10 | 15 | 15 | 3 | 4 | 4 | 5 |
+| Cost while nothing happens | 35 | 30 | 15 | 5 | 4 | 2 | 1 |
+| Little to run and keep equal | 30 | 20 | 20 | 4 | 3 | 2 | 1 |
+| Same on every target | 10 | 10 | 10 | 5 | 2 | 3 | 1 |
+| **Total, hub** | **100** | | | **405** | 335 | 260 | 200 |
+| **Total, standard stamp** | | **100** | | **375** | 335 | 290 | 260 |
+| **Total, premium tenant** | | | **100** | 330 | 320 | 320 | 320 |
+
+- *Hub*: 30+30+175+120+50 = **405**; 45+40+140+90+20 = 335; 60+40+70+60+30 = 260; 75+50+35+30+10 = 200.
+- *Standard stamp*: 50+45+150+80+50 = **375**; 75+60+120+60+20 = 335; 100+60+60+40+30 = 290; 125+75+30+20+10 = 260.
+- *Premium*: 80+45+75+80+50 = 330; 120+60+60+60+20 = 320; 160+60+30+40+30 = 320; 200+75+15+20+10 = 320. **A tie of all four: the score does not choose, the contract does.**
+- *Standard stamp with time at 50 and cost at 5*: 300, 310, 340, 360, so active-active wins. Our parts cannot do it, because a CloudNativePG topology has [one writer at a time](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/architecture.md). Warm standby would be taken.
+
+**How OpenBao is opened.**
+
+| Criterion | Weight | Shares, 3 of 5 | Shares, 2 of 3 | Provider's key, one region | Provider's key, several regions | Provider's key, imported | Static, Kubernetes Secret | Static, secret store | Second OpenBao |
+|---|---|---|---|---|---|---|---|---|---|
+| Region or site lost | 15 | 5 | 5 | 1 | 4 | 3 | 5 | 5 | 2 |
+| Provider lost, or key destroyed | 15 | 5 | 5 | 1 | 1 | 2 | 5 | 5 | 2 |
+| Nobody opens it alone | 25 | 5 | 4 | 3 | 3 | 3 | 1 | 2 | 3 |
+| Restarts without people | 20 | 1 | 1 | 5 | 5 | 5 | 5 | 5 | 4 |
+| Same on every target | 10 | 5 | 5 | 2 | 1 | 2 | 5 | 3 | 5 |
+| Little to run, people included | 15 | 2 | 3 | 4 | 4 | 3 | 4 | 3 | 1 |
+| **Total, cloud** | **100** | 375 | 365 | 285 | 320 | 315 | 385, **refused** | **375** | 280 |
+| **Total, premises** | **100** | 375 | **365** | none there | none there | none there | 385, **refused** | none there | 280 |
+
+- Sums, in the order of the columns: 75+75+125+20+50+30 = 375; 75+75+100+20+50+45 = 365; 15+15+75+100+20+60 = 285; 60+15+75+100+10+60 = 320; 45+30+75+100+20+45 = 315; 75+75+25+100+50+60 = 385; 75+75+50+100+30+45 = 375; 30+30+75+80+50+15 = 280.
+- *Refused, whatever the score*: with a Kubernetes Secret one person takes key and database from the same cluster and opens a copy alone, **and nobody would know**.
+- **The best are ties, and people settle them.** Five holders are too many for a team of five. Four cloud hubs of three servers each are 12 openings by hand at each round of node updates, or none; on premises 6, by two people.
+- *With restarts at 40* (weights 10, 10, 15, 40, 10, 15) the secret store has 405, the key in several regions 365, shares 295. *With "nobody opens it alone" at 40* (12, 13, 40, 10, 10, 15) five shares have 415, two of three 390, the secret store 330: **shares win on cloud too.**
+
+**The second copy of the platform's data.**
+
+| Criterion | Weight | Another provider | Offline media | Same provider, own tenant | Same provider, another subscription |
+|---|---|---|---|---|---|
+| Out of reach of a hostile top administrator | 35 | 5 | 5 | 4 | 2 |
+| Still there when the provider is lost | 25 | 5 | 5 | 1 | 1 |
+| Cost | 10 | 4 | 3 | 5 | 5 |
+| Work | 30 | 2 | 1 | 3 | 5 |
+| **Total** | **100** | **400** | 360 | 305 | 295 |
+
+- Sums: 175+125+40+60 = **400**; 175+125+30+30 = 360; 140+25+50+90 = 305; 70+25+50+150 = 295.
+- *If the loss of the provider does not count* (50, 0, 15, 35): 380, 330, 380, 350. The first and the third tie, so a tenant of its own is the fallback, with the loss of the provider declared.
+
+### Recommendation
+
+**Backup and restore for the hub and the standard stamps. OpenBao opened from the provider's secret store on cloud, and by two of three people on premises. The second copy at another provider.** Because:
+
+1. *Tenants should not stop with the hub*, so cost weighs more than time. For scale: a hub that waits, three nodes of a common size, is about 494 EUR a month; prepared ground costs none of that. Its largest item that we priced is one more region for the registry of images, about 46; storage, network and traffic come on top (computed from [Azure's list prices](https://prices.azure.com/api/retail/prices) for North Europe, read on 2026-12-24).
+2. *A restart of OpenBao should not wake two people*, where a store exists that others administer. On premises none was found.
+3. *What is kept outside has to survive the provider and its highest administrator.* Those two criteria weigh 60 of 100. Only another provider and offline media meet both in full, and another provider is less work. This rests on the weights: **we found no case of a whole provider being survived**. The nearest supports less. In 2024 Google's operators [deleted a customer's private cloud by mistake](https://cloud.google.com/blog/products/infrastructure/details-of-google-cloud-gcve-incident/), and the backups that helped to bring it back, in several days, were at the same provider and in the same region. That speaks for copies outside the affected service, which another subscription gives too.
+
+**For a premium tenant the contract chooses.** By default it is treated like a standard stamp; if hours are sold, pilot light on a managed database or, on premises, warm standby.
+
+### One person and the secret store, on cloud
+
+**This is the one decision that the owner still has to confirm (Q6).** Until then it is a proposal, and no regulated tenant enters on it.
+
+Whoever controls OpenBao's server or identity on cloud, by break-glass or by merging a change to the platform's repository, can take the key and a copy of the database, and open that copy at home. A log outside shows that the key was read. It does not show what was opened. Six rules of [ADR 0008](/adr/0008-operator-access-to-tenant-data.md) can then be got round by one person:
+
+| Rule of ADR 0008 | Given back by the log outside? |
+|---|---|
+| A second person approves (OA-D4) | **No** |
+| A credential for one tenant, that expires (OA-D5) | **No**: the copy reaches every tenant |
+| A new root token needs a quorum | **No**: a copy needs none |
+| One record for each access, and a notice to the tenant (OA-D25) | **In part**: the read, not which tenants. So a read without a start of OpenBao is told to **every** tenant of that hub |
+| Emergency credentials split between two, an alert at each use (OA-D5) | The alert yes, **the split no** |
+| No person knows the root credential of a database (OA-D17) | **No**. After an alert it is changed |
+
+**What stands against it today**: nothing that is built. *Decided*: no standing administrator, partly by procedure only (OA-D15), and a second reviewer of what automations deploy (OA-D17). *To be built, all four, before a regulated tenant enters*:
+
+1. The store lies in an account of its own. Only OpenBao's identity reads it, and the key is mounted, never copied to a Kubernetes Secret.
+2. Each read is logged outside. Such logs are off until somebody switches them on, on [Azure](https://learn.microsoft.com/en-us/azure/key-vault/general/logging) and on [Google Cloud](https://docs.cloud.google.com/logging/docs/audit).
+3. An alert at a read without a start, another server with the key, a shell in the namespace, access to a node.
+4. The platform's repository is signed and needs two reviewers. Today it is not signed.
+
+**If the owner says no**: two of three shares on cloud too. Both answers can be built, because how OpenBao opens is one setting for each hub (both ran in the bootstrap). On premises all the rules hold.
+
+### When to deviate
+
+| Condition | Then |
+|---|---|
+| The owner says no to Q6, or a customer asks that nobody can open OpenBao alone | Shares, two of three, on cloud too |
+| There is no second provider | A tenant or organisation of its own at the same provider, with the loss of the provider declared as not covered |
+| One site and no cloud | Offline media, weekly, so up to a week of the platform's data is lost |
+| A standard stamp is sold with a recovery in hours | Warm standby for that stamp |
+| A premium contract pays for hours | Pilot light on cloud, warm standby on premises |
+| A customer pays for service on two clouds at once | Not now: the decision is opened again |
+
+### Decision record
+
+See [ADR 0017](/adr/0017-recovery-of-the-platform.md) (proposed).
+
+## Recovery targets
+
+| | Data lost at most | Back within | Measured |
+|---|---|---|---|
+| Hub | Set by each installation (ADR 0006) | Set by each installation | **not yet** |
+| Standard stamp, its region lost | 15 minutes, the objective of ADR 0016 | 2 working days for the whole stamp (proposed) | **not yet** |
+| Premium tenant, by contract | With a replica on Azure, [typically 30 seconds to 5 minutes](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-business-continuity), not guaranteed | Hours | **[account]** |
+
+- *A second region may have no room.* [Quota does not guarantee capacity](https://learn.microsoft.com/azure/virtual-machines/capacity-reservation-overview); only a paid reservation does.
+- **No time in the runnable piece supports a target**: three small tenants, one node, images already there.
+
+## What the platform is made of
+
+| Part | How it comes back | Lost with a cluster or region |
+|---|---|---|
+| **Git host** | Bought; for one that we run, see [below](#a-git-host-that-we-run-ourselves). The repositories also as [bundles](https://git-scm.com/docs/git-bundle), single files from which each can be cloned | Issues, rules, approvals. GitHub gives a deleted repository back [for 90 days, without its team permissions](https://docs.github.com/en/enterprise-cloud@latest/repositories/creating-and-managing-repositories/restoring-a-deleted-repository); Azure DevOps a project [for 28](https://learn.microsoft.com/azure/devops/organizations/security/data-protection?view=azure-devops) |
+| **Clusters, Argo CD, CI, monitoring** | Rebuilt from code | History |
+| **OpenBao** | Its database restored, then its key or shares. New after a theft | Minutes; **without key or shares, everything** |
+| **Tenant registry** | Its database restored, then compared | Minutes, found again in Git and on the clusters |
+| **Keycloak**, the customers' sign-in | Its database restored, cleaned before it opens. An export [has limitations as a backup](https://www.keycloak.org/server/importExport) | Minutes, and sessions |
+| **State files** of the infrastructure code | An earlier version, or the archive | Work: imported by hand |
+| **Registry of images** | Bought on cloud, with a second copy. On premises restored: database, object store, then its Kubernetes objects, [never `helm install` before](https://documentation.suse.com/en-us/cloudnative/suse-private-registry/html/private-registry/backup-restore-velero.html) | What was not copied |
+| **Rancher**, on premises | Restored, [on a cluster of its own](https://documentation.suse.com/en-us/cloudnative/rancher-manager/v2.16/en/about-rancher/architecture/recommendations.html) | Nothing urgent: [its clusters work without it](https://ranchermanager.docs.rancher.com/faq/rancher-is-no-longer-needed) |
+| **DNS, certificates** | The zone from code; certificates issued again, within [the issuer's limits](https://letsencrypt.org/docs/rate-limits/) | Time. A deleted zone [cannot be undone](https://learn.microsoft.com/azure/dns/dns-protect-zones-recordsets) |
+| **Workforce sign-in**, usually Entra | Bought. It [cannot be restored elsewhere](https://learn.microsoft.com/entra/architecture/recoverability-tenant) | See [what happens if](#what-happens-if) |
+| **Evidence store** | Bought, or a second Ceph; locked | Nothing |
+
+**Do tenants really go on without the hub?** They do not call it at request time. When its store gives an error, External Secrets [returns before the code that deletes](https://raw.githubusercontent.com/external-secrets/external-secrets/v2.15.0/pkg/controllers/externalsecret/externalsecret_controller.go) (read in the code), and in the trial living Secrets kept their values while OpenBao was away. With the Git host stopped for 180 seconds Argo CD deleted no Application (seen, T2). A hub that is gone while tenants serve real users was not tried.
+
+### A Git host that we run ourselves
+
+A site without a network cannot reach a bought host. **That case is left open here**: no step of the runbook restores such a host, and nothing was tried. What is known:
+
+- *The rebuild does not have to wait for it.* Argo CD can read from a plain Git server filled from the bundles, as in step 6 (seen, P2b). A bundle has [no hooks and no settings of the repository](https://git-scm.com/docs/git-bundle), and nothing of users, rules and approvals. For those the host itself has to come back, after the databases and the secrets (inference).
+- *A standby does not replace a backup.* [GitLab Geo](https://docs.gitlab.com/administration/geo/), in its paid editions, copies damage too; GitHub says of its replica that it [does not replace backups elsewhere](https://docs.github.com/en/enterprise-server@3.21/admin/monitoring-and-managing-your-instance/configuring-high-availability/about-high-availability-configuration).
+- *A good backup can be useless*, for want of a second secret or of the right version:
+
+| Host | What to keep with the backup |
+|---|---|
+| GitLab | Its [secrets file, which the backup leaves out](https://docs.gitlab.com/administration/backup_restore/backup_gitlab/): without it encrypted values cannot be read. The installer of **exactly the same version and edition** |
+| GitHub Enterprise Server | An installer [at most two feature versions newer, never older](https://docs.github.com/en/enterprise-server@3.21/admin/backing-up-and-restoring-your-instance/restoring-from-a-backup). Its snapshots lie on [a volume of the instance](https://docs.github.com/en/enterprise-server@3.21/admin/backing-up-and-restoring-your-instance/about-the-backup-service-for-github-enterprise-server), so a copy elsewhere is needed (inference) |
+| Azure DevOps Server | All its databases [at one time stamp, and the encryption key of its reports apart](https://learn.microsoft.com/en-us/azure/devops/server/admin/backup/backup-db-architecture?view=azure-devops-server) |
+
+Such a site puts the secret and the version in its archive, and restores the host in its six-monthly exercise (proposed).
+
+## What is kept outside
+
+### The archive
+
+Every day a Job on the recovery cluster of [ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md), which the hub's operators do not administer, makes one signed and encrypted file **outside the provider**. Every hour it adds the smaller things that change quickly.
+
+| In it, every day | Why |
+|---|---|
+| Every repository, as a bundle | The description of the platform |
+| Dumps of the databases of OpenBao, registry and Keycloak, each from a server recovered from the newest backup | A second way back, [never used in a rebuild so far](#the-archive-alone), and a daily test of the first |
+| State files and their passphrase; the DNS zone; an administrator's certificate for each RKE2 cluster, **none for AKS** (below) | Needed before OpenBao is there |
+| Rancher's backup and [its encryption file](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/backup-restore-and-disaster-recovery/back-up-rancher), on premises | That backup does not contain the file |
+| Public keys, with the version of every Transit key; the versions of the programs to install | To check what comes back. Rancher is restored [at the same version](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/backup-restore-and-disaster-recovery/migrate-rancher-to-new-cluster) |
+| *Every hour*: the tenants and release repositories, and **the last known list** of tenants with generation, state, purge date and release, deleted ones included | What was closed since the backup |
+
+Beside it lie the images in use, with their signatures. **Never in it**: OpenBao's key or shares, and the emergency key.
+
+**The certificates have a price.** One lets an administrator in without the sign-in provider. On RKE2 it lasts [365 days](https://docs.rke2.io/security/certificates), so the archive needs a new one before that. It [cannot be revoked by itself](https://kubernetes.io/docs/concepts/security/hardening-guide/authentication-mechanisms/): if one is stolen, the cluster's certificate authority has to be replaced. A cluster made by Rancher has one only if [its own endpoint was enabled before](https://ranchermanager.docs.rancher.com/faq/rancher-is-no-longer-needed). **For AKS the archive holds none**, because it would be the certificate of a local account, which Microsoft calls [a non-auditable backdoor option](https://learn.microsoft.com/azure/aks/local-accounts), and we keep local accounts off. What that costs is question [Q5](#what-is-not-solved).
+
+**A signature says who made a file, not that it is the file its name claims, nor that it is the newest.** So the archive is bound to three things (seen, P1c and P2a):
+
+1. *Its name and hour* are inside the signature and have to be those of the file.
+2. *Its hour* may not be later than now, than the loss, or than the start of an intrusion. One older than the accepted gap needs a person who takes it by name, with a reason.
+3. *The incident*: name and checksum are written in the incident file, and each later step compares them.
+
+**Nothing from it is run before its signature is checked** with the public key on paper. It is the second copy; the first is the backup of ADR 0016. It lives as long as those backups and no longer, because the keys of purged tenants are in it.
+
+**What the store has to do.** The credential that adds archives must not read or remove them. It can add a second version under a name that exists; it cannot take the first away while the lock lasts, and **the first is the one that is read**. That a store at another provider refuses replacement as asked is UNVERIFIED.
+
+### The archive alone
+
+**After the sudden loss of a provider the archive and the envelopes are all that is left, and a rebuild from them alone has never been run.** In the recorded rebuild the databases came from the backups in the store. No step of the piece reads the dumps; one was used once, to make a torn copy of OpenBao. The archive of the piece is also smaller than the table: it has no dump of Keycloak, no state files, DNS zone, cluster certificates or Rancher backup, no images beside it, and nothing is added every hour.
+
+### The envelopes
+
+Two pairs, in different places. One pair is enough.
+
+| Envelope | Holds |
+|---|---|
+| **A** | A stick, encrypted: the key that opens the archive; OpenBao's cloud keys, **each with its id**, because the right key under another id does not open it (trial); the emergency key of ADR 0012; the script of the runbook. Share 1. The hardware keys of the [emergency accounts](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) for cloud, Git host and registrar |
+| **B** | The passphrase and the accounts' PINs, on paper. Share 2 in one pair, share 3 in the other |
+| Both | The printed runbook, telephone numbers, fingerprints of the public keys. Attackers [look for such documents too](https://learn.microsoft.com/security/ransomware/protect-against-ransomware-phase1) |
+
+| Person | Holds | Never also |
+|---|---|---|
+| Backup custodian | 1A with share 1. Administers backups and the archive's store | A B; the secret store; the recovery cluster |
+| One of the team | 1B with share 2 | An A |
+| Security or management | 2B with share 3. Administers the secret store | An A; the key of the safe |
+| Keeper of the safe, elsewhere | 2A, handed out on two signatures | A B; a share of their own |
+| Administrators of the recovery cluster | Backups in clear, the key that signs the archive | An envelope; the secret store |
+
+**Whoever has the archive and one pair has everything in OpenBao. That takes two people.** A backup of its database alone opens nothing, because OpenBao [encrypts before it writes](https://openbao.org/docs/internals/architecture/).
+
+**What was opened from the envelopes has to be destroyed** on the computer that opened it, at the end of the recovery and at each refusal. The piece [does not do it yet](#four-rules-that-the-piece-does-not-have-yet): until then a person does. Afterwards the envelopes are sealed again.
+
+**Can five people run this?** Yes, with **three named people outside the five**: the custodian, the person of security, the keeper of the safe. Without them nothing here protects from an operator.
+
+### Is a backup of a running OpenBao good?
+
+OpenBao [prefers backups made while it is stopped](https://openbao.org/docs/concepts/storage/). PostgreSQL promises that [a dump](https://www.postgresql.org/docs/17/app-pgdump.html) and [a recovery from the log](https://www.postgresql.org/docs/17/continuous-archiving.html) are consistent. In the trial, under writes that never stopped, two recoveries and 24 dumps had nothing missing and nothing half written. An extra backup is still made before every upgrade and key rotation.
+
+**A copy that is not whole opens without an error.** One torn on purpose became active and logged nothing (trial), and one did so again in the rebuild (seen, P2d). So "it opens" and "one password can be read" prove nothing. Four checks found it:
+
+1. every key that is listed can be read;
+2. every token can be looked up;
+3. each tenant has all its parts, or none;
+4. as many versions are stored as the descriptions name.
+
+They need OpenBao open and a right to read everything. So they run at every rebuild and every quarter, and not daily: the recovery cluster would hold backups, key and that right together. Daily it checks that the dump loads.
+
+### Transit keys
+
+A Transit key is one that OpenBao uses for others and never gives out: a tenant's encryption key, the service's signing key.
+
+- **After each rotation**, version and public key are put outside, and the log is seen in the store, *before* the new version is used. A version made after the backup is lost, with every field it encrypted (trial).
+- **After a recovery nobody rotates before the versions are compared.** The same number would mean another key (trial). A key that lags gets a new name (proposed).
+- **A key may be missing only for a tenant that the restored registry calls deleted.** Any other missing key stops step 9. The piece [does not ask the registry yet](#four-rules-that-the-piece-does-not-have-yet), so there every missing key stops it.
+
+## What must exist before what
+
+Each line names a part and what it needs. `*` on premises only, `+` on cloud only, `~` once tenants move between hubs, `^` only if a stamp is lost.
+
+```text
+accounts: envelopes
+archive-open: incident envelopes archive
+move-records~: archive-open
+state: archive-open
+old-hub-out: accounts archive-open incident
+cluster: accounts state image-copy
+identity: accounts cluster
+git: accounts archive-open old-hub-out
+argocd: cluster git image-copy archive-open
+operators: argocd
+databases: operators identity backups backup-key
+secret-store+: accounts state envelopes
+openbao: databases identity secret-store+ envelopes
+openbao-checked: openbao envelopes
+secrets: operators openbao-checked
+living-secrets: openbao-checked old-hub-out
+dns: accounts
+certificates: operators dns secrets
+object-store*: operators
+registry*: databases object-store* secrets certificates
+clusters-read: old-hub-out
+comparison: databases git old-hub-out incident clusters-read move-records~
+old-keys-out: comparison openbao-checked
+tenant-manager: comparison secrets
+release-writer: comparison secrets envelopes
+closures: databases comparison
+keycloak: closures secrets certificates
+lost-stamps^: tenant-manager backups backup-key
+tenants: tenant-manager release-writer keycloak registry* living-secrets old-keys-out lost-stamps^
+passwords: tenants
+ci: accounts release-writer registry*
+rancher*: cluster archive-open certificates
+monitoring: argocd secrets
+tried: passwords ci monitoring
+```
+
+Outside, needing nothing of ours: `incident`, `envelopes`, `archive`, `backups`, `backup-key`, `image-copy`. Saved as `needs.txt`, the list is checked by any computer:
+
+```bash
+tr -d '*+~^:' < needs.txt | awk '{ for (i = 2; i <= NF; i++) print $i, $1 }' | tsort
+```
+
+The incident file comes first, because the archive is judged against the loss, the gap and the intrusion written in it. It lies in the archive's store, so whoever opens it needs a credential for that store that is not in the envelopes (inference).
+
+`tsort` found no circle among the needs that we wrote. **It cannot find a need that nobody wrote: the exercise looks for those.**
+
+| A circle that was there | Where it is cut |
+|---|---|
+| OpenBao needs a database, whose password and backup key would be in OpenBao | The password [is made new](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/recovery.md); the key is the custodian's copy. **Nothing that OpenBao needs to start is in OpenBao** |
+| A new AKS cluster has [a new issuer of identities](https://learn.microsoft.com/azure/aks/identity-bindings-concepts), so it cannot read backups or the secret store | Step 5: a person with an emergency account. On GKE the grants [belong to the project](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity), and survive in it (inference) |
+| Argo CD needs a Git password from OpenBao, which Argo CD installs | A person makes a new one |
+| Argo CD's public keys come from the cluster that it checks | From the archive, with fingerprints on paper |
+| State files stored in what they describe | A store made apart, and the archive |
+| On premises the registry of images runs on a cluster that pulls from it | Images [placed on the nodes](https://docs.rke2.io/install/airgap) |
+| Shutting the old hub out of a cluster made by Rancher needs Rancher, which comes last | The cluster's own certificate, tried every quarter. **No hub is created by Rancher** |
+
+**One circle is left, and is not ours to cut**: on Azure nothing can be built while Entra is completely down.
+
+## The runbook
+
+Two people: one acts, one reads aloud. Each step is one command whose last line begins with `OK`. It reads the incident file, refuses a state that it does not expect, and can be run again by somebody else. **After two failures of one person, another goes on.** Steps 3, 5 and 13 are not in the runnable piece, and it does only a part of 10 and 15.
+
+| | Do | What you see when it went well |
+|---|---|---|
+| 1 | **Open the incident.** Loss, or attack? If nobody knows, attack | A number; the largest gap accepted; who was called; after an attack, the start of the intrusion |
+| 2 | **Open one pair of envelopes, then the archive** | "Signature good", its name and hour, the minutes before the loss |
+| 3 | **Shut the old hub out**: Git, store, secret store, the tenants' clusters, the address of its API | Each old credential tried and **refused**. What does not answer is closed from the other end |
+| 4 | **Build the place**: network and cluster, from code | Nodes ready, no tenant on it |
+| 5 | **Give it its identities**: the cluster's with the cloud, and CI's | A test reads one backup file |
+| 6 | **Git**: the host answers, or a server of ours is filled from the newest bundles. **Nobody may write** | The last commit, its hour, and a test push refused |
+| 7 | **Install Argo CD with sync off for everything**, and the ApplicationSet controller at zero | Images with the digests of the archive; **0 tenants, 0 automatic syncs** |
+| 8 | **Name the moment, then recover registry and OpenBao to that one moment** | The last row of each, and how long before the loss. **Over the accepted gap: refused, until somebody accepts it by name** |
+| 9 | **Open OpenBao, for the hub only.** The four checks; Transit versions; every old token revoked; the root token too. *Then* `tenant-manager`, **in recovery mode**: it writes nothing and refuses changes. After a theft: a new, empty OpenBao, **not built** | "N keys listed, N read, 0 wrong"; "0 old tokens, root token revoked, second listener gone"; a test change: 503 |
+| 10 | **DNS and certificates** of the platform; the registry; on premises the object store before it | A chart or image pulled by digest is that one |
+| 11 | **Ask those who gave orders since the moment. Read the living clusters, compare, sign** | A list with each verdict and its reason, each held purge with its date, the old keys; two signatures |
+| 12 | **Write only that list**, rows first, then files | "N files written, 0 differences". **Something moved: back to 11** |
+| 13 | **Clean Keycloak, then open it** | Accounts closed and persons erased; a second run says 0 and 0 |
+| 14 | **Connect the tenants**, one cluster at a time, one without production first. *A lost stamp*: its servers first. *A living one*: its External Secrets stopped, its Secrets compared, only then OpenBao. Recovery mode off, once; sync on | Every tenant `Synced`, no failed operation, no `ComparisonError`. Tenants of a lost stamp are **closed** |
+| | An offboarder looks at each restored database and records it. **Somebody else** resumes each tenant, one by one | `ready` |
+| 15 | **CI, alerts, Rancher; backups again; a new archive.** Suspend and resume one tenant. Stop the clock | A test alert by a path outside the provider; the time of each step |
+
+### Four rules that the piece does not have yet
+
+A review on 2026-12-25 asked for these rules. **They are decided. On that day neither the scripts nor `RUNBOOK.md` have them**, and the first one is the opposite of what the script does.
+
+| Rule | What the piece does today | Until it has the rule |
+|---|---|---|
+| **An order given while a step runs stops that step from ending**, for example a tenant that has to be closed at once. The comparison is then made again with the order in it | At its end the step writes back the copy of the incident file that it read at its start. **The order is lost, and nobody is told** | Close the tenant by hand at once. Write the order only when no step runs, then look for it with `show` |
+| **Before the first sync of a lost stamp the databases on its shared server are compared with the registry.** One that belongs to no living tenant needs a decision by name: it may be the data of a tenant that was purged | Step 14 prints the names of the databases and goes on to the sync | Compare the printed names with the signed list before anybody is resumed |
+| **What was opened from the envelopes is destroyed**, at the end and at each refusal | Step 15 deletes nothing. A bad signature leaves all that was opened; a refusal by the rules of step 2 leaves the key that opens the archive | Delete the folder `opened` by hand, after step 15 and after each refusal |
+| **A Transit key may be missing only for a tenant that the restored registry calls deleted** | Every missing key stops step 9, also that of a deleted tenant | Find out by hand whose key it is. The piece has no way past it |
+
+### Why the steps do what they do
+
+- **Step 1, attack or loss.** The start of an intrusion limits the archive, the moment of registry and OpenBao, and their last rows: nothing later is taken. **For the tenants' data it does not limit, it asks**: step 14 waits until a named person has chosen. An earlier moment has to be from before the intrusion. The other choice, `latest` with a reason, brings back what was written after it too. A date or number that cannot be read is refused, because it would let everything pass.
+- **Step 6, nobody writes.** An older copy of Git is still validly signed: a signature [does not show that a commit is the latest](https://ssl.engineering.nyu.edu/papers/torres_toto_usenixsec-2016.pdf).
+- **Step 7, the controller at zero.** Argo CD's `deny` window [stops syncs](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/sync_windows.md). It does not stop an ApplicationSet from deleting a tenant whose file is missing (inference).
+- **Step 8, one moment.** Registry and OpenBao describe the same tenants. The hour of a file in the store is not proof, so the last row that came back is read, and has to be within the gap.
+- **Step 9, the root token.** OpenBao 2.7.3 refused to make one, with 405, whatever the shares (trial); this is [its default](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/configuration/listener/tcp.mdx). So one server starts with a second listener that only it can reach, where two people give their shares. Afterwards the token is revoked, the listener taken out and the server restarted (seen, P2d, with the static key). A second listener outside an incident raises an alert.
+- **Step 9, the old tokens.** Every token valid at the moment of the backup is valid again (trial).
+- **Step 9, sign-in by name.** Set as `https://kubernetes.default.svc`, OpenBao's Kubernetes sign-in worked at once in a new cluster. Set by address it answered 403 until somebody set it again (trial).
+- **Step 9, the service last.** `tenant-manager` signs with a key that is in OpenBao, so it cannot start at step 8.
+- **Step 15, Rancher**: its backup operator, the restore, cert-manager, then Rancher, [under the same host name](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/backup-restore-and-disaster-recovery/migrate-rancher-to-new-cluster).
+
+### Passwords on a stamp that lives
+
+If only the hub was lost, tenants go on with the passwords that they have. Where a password changed after the backup, OpenBao comes back with the old one. **External Secrets then writes the old password over the good one, and reports success** (seen, F2a).
+
+So before such a stamp may reach the recovered OpenBao:
+
+1. stop its External Secrets;
+2. compare each living Secret with OpenBao;
+3. where they differ, the value that opens the database wins, and is written back to OpenBao. For any other secret a person decides;
+4. start External Secrets again, with a push, because its pause doubles after each failure (trial).
+
+In that order the good value stayed for the 150 seconds observed (seen, F2b).
+
+After a theft it is the other way round: **the stolen passwords go on working** until they are replaced. The password's Secret is deleted, [and a new one is made](https://raw.githubusercontent.com/external-secrets/external-secrets/v2.15.0/docs/api/externalsecret.md). Until the provisioning Job has run, new connections fail (inference). This part is not built.
+
+## The comparison
+
+A registry that is older than a suspension would write that tenant as active into Git, and Argo CD would open it. An older Git does the same without the registry. **So nobody asks which copy is older.** Five voices are heard, each with the generation it speaks of:
+
+1. the registry's row;
+2. the tenant file in Git, or the commit that removed it;
+3. the last known list, from the archive;
+4. the incident file, with the orders that people remember;
+5. the living cluster, where each namespace carries state and generation.
+
+**The rules:**
+
+1. **The highest generation wins.** The commit that removed a file speaks only for the generation it removed.
+2. **Within it, the more closed state**: deleted, purge, suspended, active.
+3. **A cluster can only close.** A generation that only a cluster knows is suspended until a person opens it by name. So is a tenant that should be active and is not there.
+4. **Nobody is marked `deleted` while its objects exist.**
+5. **Names in the incident file.** An opening beats a suspension, never a purge or lost data. The last name counts.
+
+| One generation: row below, file across | `active` | `suspended` | `purge` | Removed by a commit | No file |
+|---|---|---|---|---|---|
+| **Active** | Open | Suspended | Held | Deleted | Open |
+| **`suspended`** | Suspended | Suspended | Held | Deleted | Suspended |
+| **`deleting`, or held** | Held | Held | Held | Deleted | Held |
+| **`deleted`** | Deleted | Deleted | Deleted | Deleted | Deleted |
+| **No row** | Open | Suspended | Held | Deleted | As the list says |
+
+List, cluster and incident file only close further, except for an opening by name.
+
+**The price**: a tenant that was resumed shortly before the loss waits, closed, until a person opens it.
+
+### A purge that was under way
+
+**A purge does not go on by itself after a restore. It is held**: a mark in the registry's row, written *before* the file, which says `suspended`. The ordinary resume refuses such a tenant. There are two ways out:
+
+- *Confirmed*, for one tenant and one generation. It does not skip the time for second thoughts: the purge runs at the later of now and the date that the first approval fixed. If that date is unknown, the full period starts now.
+- *Withdrawn by two people.* An ordinary suspension is left. While a withdrawal is open, a confirmation is refused, and one already given stops.
+
+### Data that is gone
+
+Sync makes an **empty** database for a tenant whose database is missing, under the same name. Opened, it would look like a tenant that lost everything. So a tenant gets the mark "data gone", and is closed, if:
+
+- its cluster was declared lost, whatever its state, active ones included;
+- its living cluster does not have it, or shows its database dropped or no longer declared;
+- nobody can tell. A person who looked may clear *that* case by name, and no other.
+
+An offboarder brings the data back with [ADR 0016's order for a lost server](/04-business-continuity/tenant-recovery.mdx#if-the-whole-shared-server-is-gone) and records the restore, for a tenant and a generation, never "all". **The record opens nobody.** Only the resume in the service does, tenant by tenant, and it refuses the person who recorded the restore. A name in the incident file does not count here: it is written by hand and proves no author.
+
+*Two limits*: one person with two accounts is two people for the service; and a registry restored from before the record no longer knows who made it.
+
+### Signing and writing
+
+- **Two different people of a fixed list sign the exact bytes**, each with a key of their own. Their fingerprints are on the paper. The service's own key is refused.
+- **The list is made again from the sources, and written only if it is the same byte for byte.** Each row changes only if it is as it was read. The files go in one push, on the commit that the list names.
+- **What blocks the list** until a person answers: copies that disagree on tier, cluster, environment or class; a tier change under way; a closing for another generation than the one that would open.
+- **Living clusters are read from a file**, made where their credentials are, new for each comparison. A cluster that a copy names is read, or a person declares it lost.
+- **Old keys.** OpenBao's names for a tenant carry no generation. Keys of an earlier generation, or of a deleted tenant, are listed and deleted by name before anything is provisioned. Those of a held purge go with the purge.
+
+**An urgent suspension while the writers are stopped**: an operator closes the tenant by hand on its cluster, as break-glass, and writes tenant, generation, name and hour in the incident file, [when no step runs](#four-rules-that-the-piece-does-not-have-yet). Then step 11 again, even after the signatures.
+
+### The net under it
+
+`tenant-manager` writes only on a head of the repository that its own registry recorded. If somebody forgets the recovery mode after a restore, the service finds another head and writes nothing: for 330 seconds the suspended tenant stayed closed (seen, F1a).
+
+**It is a net, not a replacement.** Two people can confirm a head by hand. When they did that without comparing, **the closed tenant was opened** (seen, F1b).
+
+*After any repair of the registry by hand*, before the service starts, run `DELETE FROM repository_head;`, so that two people have to confirm the head. A registry restored whole does not need it.
+
+### When only the Git host is gone
+
+**At once, whatever the reason**: sync off, the ApplicationSet controller at zero, the service in recovery mode. Then ask the host. Then steps 6, 11 and 12 against the living registry. Sync never comes back without a comparison, not even if the old host returns: it may return older.
+
+### What no rule can repair
+
+Nobody who survives knows these, except the people asked at step 11. The model left them, and nothing else:
+
+1. A suspension that was accepted but not yet written or applied when the registry was lost: the tenant stays open.
+2. With the stamp lost too, a closure newer than every copy: the tenant is closed, but the person who resumes it may not know why it should stay so.
+3. An approved offboarding newer than the copies: closed at best, not held.
+4. A tenant onboarded after every copy: unknown, or found on its cluster and suspended.
+5. A second use of a name that nobody recorded: the new tenant is treated as the old, purged one.
+
+**Tenants that moved between hubs**, once such moves exist: their signed records are read first and beat every voice. A tenant that departed stays closed here, one that arrived is known, and every doubt is closed. A hub that was shut out acts again only through this recovery, even if its registry is whole. Neither the model nor a run covers this.
+
+## Loss of a region, a provider, a site
+
+![Where data, backups, archive and envelopes are, who administers each, and what is left when a region or a provider is lost](pathname:///diagrams/04-business-continuity/second-places.svg)
+
+| Lost | Still there | Then |
+|---|---|---|
+| **A region** | Backups in the other region, images, Git, the archive | Declare it, ask for capacity, run steps 1 to 12: **its tenants are closed**. Before the sync of step 14 each shared server is brought back; then restores are recorded and tenants resumed. The new cluster takes the old one's name in Argo CD |
+| **A site on premises** | The same, if the backups are at another site | The same. One cluster stretched over two sites stops with the site that holds [the majority of its etcd members](https://etcd.io/docs/v3.6/op-guide/recovery/) (inference) |
+| **A provider, announced** | Everything, for months | An exit: tenants moved one by one, with the copy of ADR 0016 |
+| **A provider, suddenly** | The archive, the images, Git if it is hosted elsewhere | **The platform should come back up to a day old**, a day of approvals gone: this way [has never been run](#the-archive-alone). **The tenants' data does not come back**, unless a copy lies outside |
+
+- **Backups are written directly to another region.** Copies made by the provider often need a *paired* region, and [Italy North has none](https://learn.microsoft.com/en-us/azure/reliability/regions-paired). Without a pair there is [no geo-redundant storage](https://learn.microsoft.com/azure/reliability/reliability-storage-blob) and [no copy of Key Vault](https://learn.microsoft.com/en-us/azure/reliability/reliability-key-vault).
+- **A second region does not help against a fault everywhere at once.** On 12 June 2025 a wrong policy [spread through all of Google Cloud](https://status.cloud.google.com/incidents/ow5i3PPK96RduMcb1SsW), and the first public report came about an hour late, because the status service was down too. So one alert path lies outside the provider.
+- **What the common parts give, and what not.** Images, files and PostgreSQL run the same on each target. Managed databases leave only by a logical copy (ADR 0016), and keys made in a provider's key service do not leave it.
+
+## After an attack
+
+### Is what comes back clean?
+
+**Nothing proves it.** Signatures and locks show who signed and [that nothing changed since](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/), not that it was good. From the date of the first intrusion:
+
+1. Build new. Never clean the old cluster, never restore its etcd.
+2. Take an archive, a moment and a commit from **before** that date. Two people read **every** later change in the platform's repository, the CI files and the state files, and sign the commit they start from.
+3. **A named person chooses the moment of the tenants' data, and says why.** The newest may hold what the intruder wrote; an earlier one loses the tenants' work since. No script can choose.
+4. **Start a new, empty OpenBao.** A new key on the old one is not enough: [values written before stay readable](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/internals/rotation.mdx) with the keys inside, and whoever copied it has those.
+
+**Point 4 is decided and not built: the script refuses step 9 when an intrusion is recorded.** What it will cost: every password, policy and sign-in made again. A tenant's own key [is not exportable by default](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/api/secret/transit.mdx), so the old OpenBao is opened in a closed place while each product encrypts its fields again. Nobody has tried it.
+
+### The highest administrator
+
+A lock stops the administrator of a store, not surely the one above.
+
+- On Azure a Global Administrator can [give himself every subscription](https://learn.microsoft.com/en-us/azure/role-based-access-control/elevate-access-global-admin).
+- On Google Cloud whoever removes the lien [can delete the project](https://docs.cloud.google.com/backup-disaster-recovery/docs/configuration/project-liens-multi-party-approval).
+- Whether locked copies survive either is UNVERIFIED.
+
+So **no platform operator is a Global Administrator or a super administrator**. Only the emergency accounts are, and this is checked every month. We rely on the archive elsewhere, under [other administrators](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-209.pdf), not on the lock.
+
+### Keys after a theft
+
+After a plain loss the signing keys come back with OpenBao and are replaced within a week (proposed), because NIST asks to [replace a recovered signing key as soon as possible](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-57pt1r5.pdf). After a theft the order is another:
+
+| Key | Trusted by | In this order |
+|---|---|---|
+| Service's (`tenant-manager`) | Argo CD, the tenants repository | See below |
+| Release writers' | Argo CD, the release repositories | New pair; a seal commit **with the emergency key**; `adopt`; the old key removed. If the old key was stolen, its id leaves the project first, as below (inference) |
+| Emergency | The same | New pair, in both pairs of envelopes |
+| Images | The clusters' admission policies | List the digests that run; check each against locked evidence from before the date; sign again with the new key; add the new public key to the policies; **only then** remove the old one, so that a restart finds a good signature (inference, not tried) |
+
+**The service's key in the wrong hands:**
+
+1. **At once, take the old key's id out of the Argo CD project.** That list is the lock, not the ring of public keys (trial). Until the id is out the key is trusted: a commit that the thief signs is valid, and can open a tenant (inference).
+2. With it, take away the push credential. Once the id is out Argo CD refuses the thief's commits, but each one blocks the repository.
+3. Two people read the history and **take the thief's changes back before the seal, which approves everything below it**.
+4. A seal commit by the new key, a use that [Argo CD documents](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/source-integrity-git-gpg.md).
+
+**After the old id had been taken out**, a commit by the stolen key opened nobody (seen, F3a). What such a commit does before that was not tried, and neither was the withdrawal of the push credential: in the run the thief still had a living one. **Until the seal nobody can be suspended either.** A tenant that has to be closed at once is closed by hand, as break-glass. After the seal, confirmed by two people, the waiting suspension was applied (seen, F3b).
+
+*A planned change* needs no gap: both keys trusted, then the seal, then the old key out. The tenants showed no error at any moment (trial).
+
+## Exercises
+
+Microsoft's benchmark suggests recovery tests [every quarter for critical systems and every six months for standard ones](https://learn.microsoft.com/security/benchmark/azure/mcsb-v2-backup-recovery). We count the hub as standard, because tenants run without it (proposed). None of these is scheduled yet:
+
+| When | What |
+|---|---|
+| **Every week, by itself** | The newest archive is there, not older than a day, with a good signature, and its Job has recovered the databases |
+| **Every quarter** | Emergency accounts tried, as Microsoft asks [at least every 90 days](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access). One pair of envelopes opened: the newest archive, its OpenBao in a closed place, the four checks; then sealed again. Who can open the safe. The clusters' certificates. Two experiments, below |
+| **Every six months** | **People rebuild a hub without production**, in an empty place, from backups, archive and envelopes alone |
+| **Once a year, one of the two** | In the second region, with a synthetic stamp, from the archive only; and with production's backups, in a closed place **with no credential of a living cluster** |
+
+**It has failed** if a step gave no `OK`, something was fetched from the old platform, a closed tenant was open **at any moment**, a person, key or need was missing, **or it did not take place**. A failure suspends the promise.
+
+**Experiments, two a quarter, outside production**: every server of OpenBao deleted; the Git host stopped; the registry of images stopped and a node gone; the sign-in provider blocked. Plain commands are enough for a small team (proposed). First [say what should happen](https://principlesofchaos.org/), then try to prove it wrong.
+
+## What happens if
+
+| Case | What is lost | The first things |
+|---|---|---|
+| **The hub is gone** | Change stops; no tenant's service (inference) | Open the incident; check that tenants answer; open the envelopes |
+| **Git is gone** | An hour of commits, if the host cannot return them | **At once: sync off, controller at zero**, writers stopped. Then ask the host |
+| **The registry is gone, or older than Git** | Minutes | Sync off; `tenant-manager` stopped; recover to the latest moment; steps 11 and 12 |
+| **OpenBao is gone, key or shares there** | Minutes; tenants run on the Secrets they have | Steps 8 and 9; then [the passwords](#passwords-on-a-stamp-that-lives) |
+| **Every copy of the key, or two of three shares, is gone** | Once OpenBao stops, **all of it**: it [cannot be recovered, even from backups](https://openbao.org/docs/concepts/seal/). For shares this is an inference | Do not restart it. Move its content to a new one while the old one answers (UNVERIFIED) |
+| **A signing key is stolen** | Trust since the theft; **no suspension until the seal** | At once its id out of the Argo CD project and its push credential away, then [the order above](#keys-after-a-theft) |
+| **The sign-in provider is down and an operator is needed** | Nobody new signs in: Entra's backup system [serves no new session](https://learn.microsoft.com/entra/identity/conditional-access/resilience-defaults) | If it cannot wait, the envelopes. *Google Cloud*: a super administrator signs in [without the external provider](https://docs.cloud.google.com/architecture/identity/single-sign-on). *RKE2*: the cluster's certificate. *AKS, if only its own sign-in fails*: [local accounts](https://learn.microsoft.com/azure/aks/entra-id-control-plane-authentication), switched on through Azure Resource Manager. **In a full outage of Entra no way in is shown**, because the archive holds no certificate for AKS (Q5) |
+| **All administrators' accounts are compromised** | Trust since the first day | [Other channels to talk](https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-contain-recover); locks lengthened; emergency accounts reset, then all others shut |
+
+**Two alerts that are easy to miss**: an OpenBao server that is `sealed`; and Argo CD's condition `ComparisonError`, during which it goes on showing `Synced` and `Healthy` (trial).
+
+## Rules that ask for this
+
+Technical support, not legal advice.
+
+| Rule | What it asks | Here |
+|---|---|---|
+| [DORA](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32022R2554), articles 11(6), 12(3), 12(4) | Yearly tests; restore on systems apart from the source; redundant capacity | The exercises; the recovery cluster of ADR 0016; capacity is not reserved |
+| DORA, article 28(8) | Exit plans, sufficiently tested, that count with the failure of the provider | **Our gap**: no copy of the tenants' data outside the provider is decided |
+| [Delegated Regulation 2024/1774](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32024R1774), article 26(2) | Scenarios with lost premises, missing staff, insider attacks | The yearly exercise, in part |
+| NIS2, [Regulation 2024/2690](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=OJ:L_202402690), annex 4.1.2 and 4.2.2 | An order of recovery; copies far enough from the main site | The runbook; backups in another region |
+
+## What is not solved
+
+- **After a theft**: the new, empty OpenBao, the tenants' own keys, the replaced passwords and image key are not built.
+- **The way back from the archive alone** has never been run, and no step of the piece reads the dumps in it.
+- **The time at real size** is not known for any step.
+- **The tenants' data after the sudden loss of a provider** does not come back.
+- **A locked copy after its subscription or project is deleted**: UNVERIFIED on both clouds.
+- **A new hub that takes over tenants while they serve** was not tried. The trial T2 kept tenants alive, on the same cluster.
+- **A list of closed accounts** for Keycloak does not exist. Until it does, each tenant confirms its users before step 13 opens the sign-in.
+- **In a full outage of Entra** nobody gets into AKS, as long as Q5 stays as proposed.
+- **A Git host that we run ourselves** is not covered: see [above](#a-git-host-that-we-run-ourselves).
+- **Other records have to follow.** ADR 0003 and 0007: where OpenBao and Keycloak run, and a backup after each Transit rotation. ADR 0008: the exception of Q6, the temporary listener for a root token, a break-glass row for the rebuild (24 hours, proposed). ADR 0012: that a seal by the service's own new key *does* work in a tenants repository, which it denies today. ADR 0013: a second copy of the images in use. ADR 0016: backups in another region, for the platform's databases too.
+
+**Open for the owner:**
+
+- **Q6. On cloud, may one person be able to open OpenBao, if it is recorded?** Taken as yes until confirmed. *Yes* means the four controls first; *no* means shares. See [above](#one-person-and-the-secret-store-on-cloud).
+- **Q2. Who are the custodian, the person of security and the keeper of the safe, and who signs the list?** Without the names OpenBao cannot be recovered.
+- *To be signed, as recommended*: two working days for a stamp whose region is lost (Q1); a copy of tenants' data outside the provider, at least for tenants under DORA (Q3); the places of the archive and of the second region (Q4).
+- **Q5. May nobody get into AKS during a full outage of Entra?** *Yes, as proposed*: the archive holds no certificate for AKS. *No*: local accounts stay on, and the archive holds the certificate of one for each AKS cluster. It should then open the cluster without Entra (inference). The price: its use is not tied to a person, and it is revoked only by [rotating the cluster's certificates](https://learn.microsoft.com/azure/aks/local-accounts).
+
+## Copy
+
+Runnable piece: `reference/platform-recovery/`. One local cluster is the whole platform: Argo CD, the tenant registry, OpenBao, the Git server and three tenants. **It is deleted**, and comes back from the backups of its databases in a store outside it, a signed archive and two envelopes. The databases come from the backups, not from the archive.
+
+```bash
+task platform-recovery:check         # offline: order of the steps, moment, gap, checks of a copy; seconds
+task platform-recovery:model         # offline: the rules of the comparison, every order of events; about 10 seconds
+task ref:platform-recovery           # P1 to P3 and T3; about 40 minutes
+task ref:platform-recovery-failures  # on request, F1 to F3: what goes wrong when the order is left; about 40 minutes
+```
+
+The first two need Node. **The other two delete the cluster profile `cad` and make it again.** They need the Podman machine `cad`, 3 GB of free disk, the .NET SDK, Node, Git, GnuPG, OpenSSL, `jq` and `yq`.
+
+| Take | Path in the piece |
+|---|---|
+| The runbook, to print | `RUNBOOK.md` |
+| The steps | `rebuild.sh` |
+| The rules, without a cluster: order, take-over, moment, gap, intrusion, whole or torn | `rebuild.mjs` |
+| The four checks of a copy of OpenBao, its Transit keys, the end of old tokens | `openbao-copy.mjs` |
+| The archive and the envelopes, made and opened | `archive.sh` |
+| What a living cluster has of its tenants | `read-cluster.sh` |
+| The comparison itself, `recovery compare` and `recovery apply` | `reference/control-plane/`, "After a disaster" in its `README.md` |
+| The rules of the comparison as a model | `model/` |
+| What stands for something else here, and what ties each file to its name | `README.md` |
+
+**The steps of a rebuild, in order.** The block shows the calls and does not run by itself: it is typed in the folder of the piece, on a stage that exists. `up.sh` makes the store and the envelopes, `before.sh` the tenants and the first archives, and then the profile is deleted. `task ref:platform-recovery` does all of it, and its last command, `down.sh`, **deletes the stage too**. Hours, tenants and `LIST` are examples; `REBUILD_BY` is the name of who acts:
+
+```bash
+export REBUILD_BY=ada
+./rebuild.sh INC-7 1 2026-12-25T02:50:00Z 15        # the loss, and the minutes that may be lost
+./rebuild.sh INC-7 2                                # envelope, then the newest archive
+./rebuild.sh INC-7 4
+./rebuild.sh INC-7 6
+./rebuild.sh INC-7 7
+./rebuild.sh INC-7 moment 2026-12-25T02:45:00Z      # one moment, for registry and OpenBao
+./rebuild.sh INC-7 8
+./rebuild.sh INC-7 9
+./rebuild.sh INC-7 10
+./rebuild.sh INC-7 order initech 1 suspend          # what a person remembers, by name
+./rebuild.sh INC-7 11 in-cluster=lost               # the list; two people sign it with gpg --armor --detach-sign
+./rebuild.sh INC-7 12 LIST LIST.rita.asc LIST.sara.asc
+./rebuild.sh INC-7 14                               # every tenant is still closed after it
+# for each tenant, on the API of tenant-manager: an offboarder who has looked at the database records its restore,
+#   POST /data-restorations  {"tenants":[{"id":"acme","generation":1}]}
+# and somebody else opens it:  DELETE /tenants/acme/suspension
+./rebuild.sh INC-7 15
+```
+
+`OK` at the start of the last line: done. `REFUSED`: the step says why, and stopped there. `./rebuild.sh INC-7 show` prints the incident file and the time of each step.
+
+**Change before use:**
+
+- **The scripts are wired to the proof**: its namespaces, its Git server, the kube context `cad`, one stamp on the hub's own cluster.
+- **One folder on one computer stands for four people and three places.** In an installation the envelopes, the archive's signing key and the backup keys are never together.
+- **The archive is made from the living servers**, and holds only [a part of what it should](#the-archive-alone). It should come from servers recovered from the newest backup, on the recovery cluster.
+- **No step reads the archive's dumps.** The way back without the backups is yours to write and to try.
+- **The lock of the store is one day.** In an installation it is as long as that of the backups.
+- **The incident file is not signed.** Whoever holds its credential can change it; every version stays in the store under the lock.
+- **Steps 3, 5 and 13 are yours to write**, and so is a rebuild after a theft.
+
+### Adoption checklist
+
+**Before anything else**
+
+- [ ] The owner answers Q6. If yes, build the four controls before a regulated tenant enters.
+- [ ] Name the custodian, the person of security, the keeper of the safe, and the people who may sign a list.
+- [ ] Check that no platform operator is a Global Administrator or a super administrator.
+
+**Prepare**
+
+- [ ] Put OpenBao on PostgreSQL, with one setting for how it opens, and its Kubernetes sign-in by name.
+- [ ] Give the platform's own databases the backups of ADR 0016, in another region or site.
+- [ ] Make the store of the archive under other administrators, and try to read, replace and remove with the credential that writes.
+- [ ] Make the daily archive and the hourly list, with the weekly check.
+- [ ] Fill and seal the two pairs of envelopes, and write down who holds what.
+- [ ] If you run the Git host yourselves, put its secrets file and its version in the archive, write its restore, and try it.
+- [ ] Place a copy of the images in use outside the provider.
+- [ ] Write what your parts need in `needs.txt`, and run `tsort`.
+- [ ] Set the alerts on a sealed OpenBao and on `ComparisonError`, with one path outside the provider.
+
+**Before anything is promised**
+
+- [ ] Rebuild a hub without production with two people, from backups, archive and envelopes alone. Write down each time, and each need that was missing.
+- [ ] Have the business sign the objective with that time beside it.
+
+**In operation**
+
+- [ ] After every rotation of a Transit key, put version and public key outside before the new version is used.
+- [ ] After any restore of the registry, start `tenant-manager` in recovery mode, and compare.
+- [ ] Open one pair of envelopes every quarter, and seal it again.
+- [ ] Rebuild a hub every six months. Treat an exercise that did not take place as failed.
+
+## Verification status
+
+Statements about products were read from their documentation on 2026-12-24. The totals of the three matrices and their changes of weight were computed again for this chapter on 2026-12-25.
+
+**State on 2026-12-25: the piece is being corrected after the runs below, and both `ref:` tasks have to run again.** A second review of that day found faults in it. The runs show what the piece did at the commits named, not what the corrected one will do. Four rules of this chapter are [not in the code yet](#four-rules-that-the-piece-does-not-have-yet).
+
+- **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
+  - `task platform-recovery:check`, 2026-12-25, commit `38298b4`: **exit 0, 46 tests passed**. Offline.
+  - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 tests passed**. Offline. The larger searches of 2026-12-24, with a name used up to three times, went through 14,959,400 states and all ended. Of 37 faults put into the rules on purpose 27 were found. **The other ten were not noticed**: by the notes of those runs they need a person who errs or an event that the model does not have, end in a limit that is already listed, or make no difference. So the model says nothing for or against those ten rules.
+  - `tsort` on the list of needs above, with the incident file first, 2026-12-25: exit 0, no circle.
+  - `task ref:platform-recovery`, 2026-12-25, commit `23b5230`: **exit 0**, from 02:43 to 03:22, of which the proof 1575 s.
+  - `task ref:platform-recovery-failures`, 2026-12-25, commit `f11c402`: **exit 0**, from 04:01 to 04:42, of which F1 to F3 1658 s.
+
+    | Id | What was seen |
+    |---|---|
+    | P1 | Three tenants with data; a suspension and a changed password later than the moment of the rebuild. The archiver's credential could add an archive, not read or remove one. Refused, each beside an honest archive that opened: a replayed old archive, dates later than the loss or than now, one older than the accepted gap, another archive in the same incident, one changed byte, another signer. With the start of an intrusion recorded: an archive and a moment from after it, a *named* moment for the tenants' data from after it, and step 9. The choice `latest` for that data is allowed, with a reason |
+    | T3 | The profile was deleted; the store outside it answered with the same objects |
+    | P2a, P2b | A false newest archive refused, the right one taken by name. A new cluster, four repositories, a test push refused, nothing to sync |
+    | P2c | Registry and OpenBao at one moment, from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`. Before that: a gap too large refused, a person with two failures refused, the step killed and ended by somebody else |
+    | P2d | A torn copy of OpenBao opened without an error and was refused by the checks. The whole one passed; old tokens and root token revoked, second listener gone |
+    | P2e | Exactly the expected list. Refused on a head that moved and with the signatures of another list; then written |
+    | P3 | Every tenant closed after the first sync; two opened, each after its restore was recorded and by somebody else. Rows and checksums as before the loss. The tenant suspended in Git only stayed closed. A suspension and a resume on the rebuilt platform, and backups into new folders |
+    | F1 | Without a comparison the service wrote nothing for 330 s. After two people confirmed the head without comparing, the closed tenant was opened |
+    | F2 | A living Secret went back to the old password with no error; in the order of step 14 the newer value was found, written back and left alone for 150 s |
+    | F3 | The stolen key's id was first replaced in the Argo CD project. After that a commit by the stolen key was refused and opened nobody, and it stopped every suspension; after the seal by the new key the waiting one was applied |
+
+  - `t2.sh`, 2026-12-24, **exit 0** twice, on a new profile each time: commit `65293e7`, 12 assertions in 2389 s, and `50d017b`, 15 assertions in 2679 s. Tenants stayed alive through four disasters: the registry older than Git, Git lost and back older, a suspension that only the cluster knew, purges under way. A watcher looked 846 and 953 times and saw no closed tenant open and no purged one return. It watched each tenant only from the moment when it was known to be closed: two were still open between their request and the first sync, and that time was not watched. It looked at whether a login was allowed and a product ran; it did not log in.
+  - The bootstrap, 2026-12-24 and 25, exit 0 with OpenBao opened by the static key and by two shares (`reference/gitops/bootstrap/RESULTS.md`).
+- **Limits of those runs:**
+  - **No time supports a recovery target.** Three small tenants, one node, images already on the machine.
+  - One person ran both sides. The envelopes were files in one folder, and the lock was one day.
+  - The archive was made from the living servers, without the parts named under [The archive alone](#the-archive-alone).
+  - Each case was seen once in each run that has it. The model holds one tenant, one disaster and people who neither lie nor err.
+- **Not exercised:**
+  - **Every cloud service**: the cluster's identity (step 5), a provider's secret store and its log, a store at a provider, a second region.
+  - **A rebuild after an intrusion**: the new, empty OpenBao is not built, so step 9 is refused; an earlier moment for the tenants' data was tried as a rule, not on a cluster.
+  - **A rebuild from the archive and the envelopes alone**, as after the sudden loss of a provider: the databases always came from the backups. An hourly archive.
+  - Step 3, the old hub shut out, and step 13, Keycloak.
+  - A second cluster; a rebuild while a stamp lives through all steps. F2 shows the order for its secrets only.
+  - OpenBao opened by shares *in a rebuild*; several servers of OpenBao; a change of its key.
+  - A commit by a stolen key **while its id is still trusted**; the withdrawal of its push credential.
+  - An image key replaced while a product runs.
+  - Premium tenants, moves between hubs, Rancher, RKE2, Ceph, a real Git host, bought or our own, DNS, real sizes.
+  - The exercises, the alerts, the daily Job on a recovery cluster.
+  - [The four rules](#four-rules-that-the-piece-does-not-have-yet) that are decided and not in the piece: an order that stops a running step, the databases compared with the registry, the destruction of what was opened, a Transit key missing for a deleted tenant. No run could show them.
+
+### The trials before the piece
+
+On the morning of 2026-12-24 two trials ran on the same local cluster, with scripts of their own: a copy of OpenBao 2.7.3 brought into a second Kubernetes API server (T1), and a new signing key for the service (T4). The statements marked "trial" rest on them alone. The scripts are in the working files of the topic, not in this repository. **So this is a record, not a proof that a reader can repeat.** In them the log archive was made with PostgreSQL's own tools, the second API server had no nodes, and of `tenant-manager` only its writer ran.

@@ -38,5 +38,7 @@
   "03-database-releases/reader-first.drawio": "0e5c7a1e064529f9dbb8681b30762d669c8678e9717148ff2a3b5a7744c6f670",
   "03-database-releases/rollback-levels.drawio": "b33eb8375f241e8addc99667295a351331d57b38d8747970d9ccfb44f3911741",
   "04-business-continuity/backup-accounts.drawio": "8012de831805dd76b8f333e4616c50006b74f7bdae58b0d9ea92cbd2eeb7daee",
+  "04-business-continuity/platform-dependencies.drawio": "395799e96eb2d15920d470694960cfe0268f7b8f8111c97c97d293d233994337",
+  "04-business-continuity/second-places.drawio": "4efa4abea6a9001382add580f77b2d2b47856433535bd22ff1b02a8a0be7d5da",
   "04-business-continuity/what-comes-back.drawio": "05e6b3b2a6e1ec0595781335fd9a8215d7c2ebf7506723896ce38be82dae0178"
 }
