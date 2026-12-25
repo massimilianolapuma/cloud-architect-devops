@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 
@@ -192,9 +193,9 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
     /// <summary>Every tenant of which the store has something, or should have.</summary>
     public IEnumerable<string> Tenants => _byTenant.Select(g => g.Key).Concat(Unbelieved.Keys).Concat(BadPapers.Select(b => b.Tenant)).Concat(Kept.Select(k => k.Record.Tenant)).Distinct(StringComparer.Ordinal);
 
-    /// <param name="believed">What was verified before, by name and digest: a signature that was good stays good, so only new files are looked at.</param>
+    /// <param name="believed">What was verified before, by name and digest: a signature that was good stays good, so only new files are looked at. Several readers may share it: the interface IDictionary would look and add in two steps.</param>
     /// <param name="papers">The files that the registry kept. They are only read.</param>
-    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct, IDictionary<string, MoveRecord?>? believed = null, IReadOnlyDictionary<string, string>? papers = null)
+    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct, ConcurrentDictionary<string, MoveRecord?>? believed = null, IReadOnlyDictionary<string, string>? papers = null)
     {
         var all = await store.ReadAllAsync(ct);
         var records = new List<MoveRecord>();
