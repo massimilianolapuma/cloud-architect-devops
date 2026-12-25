@@ -221,6 +221,9 @@ tasks:
       - task: ref:tenant-recovery
       - task: ref:provider-migration-records
       - task: ref:provider-migration-jobs
+      # Each deletes the profile and makes it again.
+      - task: ref:provider-migration-source
+      - task: ref:provider-migration-target
       # Last: it deletes the profile and makes it again, twice.
       - task: ref:platform-recovery
 
@@ -237,15 +240,19 @@ tasks:
       - bash reference/provider-migration/jobs.sh
 
   ref:provider-migration-source:
-    desc: C1 of a move between hubs, its source half (trial T2), on minikube cad with the real chart, Argo CD, fence and operator; the other hub is a service without a cluster. Needs an empty registry (testbed:down and controlplane:up first) and uses the profile up; not in e2e; not run yet
+    desc: C1 of a move between hubs, its source half (trial T2), on minikube cad with the real chart, Argo CD, fence and operator; the other hub is a service without a cluster. Deletes the profile and makes it again first, and leaves it used up; not run yet
     cmds:
       - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
       - bash reference/provider-migration/one-hub.sh
 
   ref:provider-migration-target:
-    desc: C2 of a move between hubs, minikube cad as the target (trials T2 and T3), with real files from a second PostgreSQL and OpenBao in containers. Needs an empty registry (testbed:down and controlplane:up first) and uses the profile up; not in e2e; not run yet
+    desc: C2 of a move between hubs, minikube cad as the target (trials T2 and T3), with real files from a second PostgreSQL and OpenBao in containers. Deletes the profile and makes it again first, and leaves it used up; not run yet
     cmds:
       - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
       - bash reference/provider-migration/one-hub-target.sh
 
   ref:isolation:

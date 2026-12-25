@@ -12,7 +12,7 @@
 #   mv-acme-move   a living tenant whose name begins the same: nothing of mv-acme may reach it
 #   mv-umbrella    never moves, runs and writes from the beginning to the end; its lost writes are counted (P5)
 #
-# Needs: task testbed:down and task controlplane:up from this branch (empty registry); .NET, Node, GnuPG. It uses the
+# The task runs testbed:down and controlplane:up first: the registry has to be empty. Needs .NET, Node, GnuPG. It uses the
 # profile up: once a tenant has left, tenant-manager does not start without the settings of moves and this store.
 case "$-" in *x*) echo "refused: a trace (bash -x) would print passwords and tokens" >&2; exit 2 ;; esac
 set -euo pipefail

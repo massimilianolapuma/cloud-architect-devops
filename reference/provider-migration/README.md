@@ -26,8 +26,8 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
-| `task ref:provider-migration-source` | Not measured yet: C1, the source half. The profile is used up afterwards | `task testbed:down`, `task controlplane:up`; .NET, Node, GnuPG |
-| `task ref:provider-migration-target` | Not measured yet: C2, the target half. The profile is used up afterwards | The same, and about 1.5 GB of disk above the floor |
+| `task ref:provider-migration-source` | Not measured yet: C1, the source half. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
+| `task ref:provider-migration-target` | Not measured yet: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |
 | `task services:test:db` | The registry on PostgreSQL | The machine `cad` |

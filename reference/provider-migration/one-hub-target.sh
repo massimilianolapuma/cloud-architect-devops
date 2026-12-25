@@ -11,7 +11,7 @@
 #   mvin-move      a living tenant whose name begins as that of mvin
 #   mv-umbrella    never moves, runs and writes from the beginning to the end; its lost writes are counted (P5)
 #
-# Needs: task testbed:down and task controlplane:up from this branch (empty registry); .NET, Node, GnuPG, OpenSSL; about
+# The task runs testbed:down and controlplane:up first: the registry has to be empty. Needs .NET, Node, GnuPG, OpenSSL; about
 # 1.5 GB of free disk above the floor. It uses the profile up: only the other hub onboards afterwards.
 case "$-" in *x*) echo "refused: a trace (bash -x) would print passwords and tokens" >&2; exit 2 ;; esac
 set -euo pipefail
