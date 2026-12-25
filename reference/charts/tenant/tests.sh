@@ -433,6 +433,28 @@ state refused-prepared
 expect "refused before it was more: only the Job that deletes the pair" "$(all_objects | sed -E 's/[0-9a-f]{8} $/DIGEST/')" "Job/provisioning/provision-acme-DIGEST"
 expect "it does not connect to a database" "$(pargs)" "--mode end-move --tenant acme --move-state refused --generation 5 ${BAO} --openbao-role provisioner --kv-mount secret --transit-mount transit"
 
+CASE="a return, the old copy still here"
+state departed-purge; purged() { yq 'select(.metadata.namespace == "data")' "$OUT" | yq 'del(.metadata.labels)' | grep -v '^---$'; }; before="$(purged)"
+end_sessions() { q 'select(.metadata.labels["app.kubernetes.io/component"] == "end-sessions") | .spec' ; }; ends="$(end_sessions)"
+purge_args="$(pargs)"; purge_wave="$(jwave "$PJOB")"
+for f in prepared-old-copy refused-old-copy; do
+  state "$f"
+  expect "${f}: the objects of the old copy and its two Jobs, nothing else" "$(all_objects | sed -E 's/-[0-9a-f]{8} /-DIGEST /g')" \
+    "Database/data/tenant-acme DatabaseRole/data/tenant-acme ExternalSecret/data/tenant-acme-db Job/provisioning/end-sessions-acme-DIGEST Job/provisioning/provision-acme-DIGEST Password/data/tenant-acme-db Role/data/provision-tenant-acme RoleBinding/data/provision-tenant-acme "
+  expect "${f}: they are what a purge makes of them" "$([ "$(purged)" = "$before" ] && [ "$(end_sessions)" = "$ends" ] && echo same || echo changed)" "same"
+  expect "${f}: the Job of a purge, which keeps the key" "$(pargs | sed 's/ --keep-key true//') $(jwave "$PJOB")" "${purge_args} ${purge_wave}"
+  expect "${f}: and says so" "$(pargs | grep -o -- '--keep-key true') $(pargs | grep -c -- '--move-state')" "--keep-key true 0"
+done
+old="$(q "${PJOB} | .metadata.name")"
+changed refused-old-copy '/^(oldCopy|stop):/d'
+expect "once it is gone, a refused return ends its move with another Job" "$(pargs | cut -d' ' -f1-2) $([ "$(q "${PJOB} | .metadata.name")" != "$old" ] && echo differs)" "--mode end-move differs"
+changed prepared-old-copy '/^oldCopy:/d'
+expect "once it is gone, the account and the Job that makes the pair" "$(all_objects)" "Job/provisioning/move-acme--pair-5 ServiceAccount/provisioning/tenant-acme "
+for f in departed arriving accepted refused called-off; do
+  state "$f"; was="$(cat "$OUT")"; { cat "${EXAMPLES}/${f}.yaml"; echo 'oldCopy: true'; } > "${TMP}/left.values"; from_file "${TMP}/left.values"
+  expect "${f}, with the field left in the file: ignored" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
+done
+
 CASE="departing"
 render acme standard active 3
 before="$(role_spec)"
@@ -581,7 +603,7 @@ expect "a stop with a rehearsal left in the file: the Job of the stop only" "$(m
 
 CASE="move names"
 objects_of() { sed "s/^id:.*/id: \"$2\"/" "${EXAMPLES}/$1.yaml" > "${TMP}/names.values"; from_file "${TMP}/names.values" "${@:3}"; objects; q '.spec.template.spec.containers[0].args[]' | grep -E '^(moves/|data/)?tenant[_-]' | grep -vx tenant-move | sort -u || true; } # tenant-move is OpenBao's role
-for f in departing copied rehearsal-target prepared rehearsal-source accepting; do
+for f in departing copied rehearsal-target prepared prepared-old-copy rehearsal-source accepting; do
   { objects_of "$f" acme; objects_of "$f" acme --set-string platform.part=rehearsal; } | sort -u > "${TMP}/names-acme"
   for word in move rehearsal pair out in out-2 in-5 move-5; do
     expect "${f}: no object, database, key or entry shared by acme and acme-${word}" \
@@ -600,13 +622,15 @@ not_moved() { # not_moved <description> <word of the message> <example> <change>
 }
 not_moved "departing without the number of the stop" 'needs `stop`' departing '/^stop/d'
 not_moved "departing without the target's record" 'needs `arrival`' departing '/^arrival/d'
+not_moved "an old copy without the number of its last stop" 'needs `stop`' prepared-old-copy '/^stop/d'
+not_moved "an old copy that is said not to be there" '/oldCopy' prepared-old-copy 's/^oldCopy.*/oldCopy: false/'
 not_moved "arriving without the chart that the tenant runs" 'needs `arrivalChart`' arriving '/^arrivalChart/d'
 not_moved "a tag instead of a digest" '/arrivalChart' arriving 's/^arrivalChart.*/arrivalChart: "1.6.1"/'
 for field in result generation stop; do
   not_moved "the source's result without its ${field}" "'${field}'" copied "/^copied/{s/\"${field}\": (\"[a-z0-9]*\"|[0-9]+)(, )?//;s/, \\}/}/;}"
 done
 not_moved "a column that is not schema.table.column" '/encryptedColumns' departing 's/^encryptedColumns.*/encryptedColumns: "orders; drop"/'
-for f in departing prepared arriving; do not_moved "a purge while ${f}" 'no purge while' "$f" 's/^lifecycle.*/lifecycle: "purge"/'; done
+for f in departing prepared prepared-old-copy arriving; do not_moved "a purge while ${f}" 'no purge while' "$f" 's/^lifecycle.*/lifecycle: "purge"/'; done
 not_moved "a premium tenant (not built)" 'only a standard tenant' departing 's/^tier.*/tier: "premium"/'
 
 CASE="CA of the database server"

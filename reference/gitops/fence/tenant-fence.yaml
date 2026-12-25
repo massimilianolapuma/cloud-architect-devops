@@ -427,7 +427,7 @@ spec:
               '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
               '--source-result': '[0-9a-f]{64}', '--source-stop': '[0-9]+', '--transit-key': variables.tenant, '--move-entry': 'moves/' + variables.tenant,
               '--move-key': variables.tenant + '--move-[0-9]+', '--move-public-key': '[A-Za-z0-9+/]+={0,2}',
-              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move'
+              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move', '--keep-key': 'true'
             }[?f].orValue('[^\\s\\S]') + ')\n')))
       reason: Forbidden
       message: "tenant-fence: an argument of a Job in provisioning is unknown, there twice, or names something that is not this tenant's or the platform's"

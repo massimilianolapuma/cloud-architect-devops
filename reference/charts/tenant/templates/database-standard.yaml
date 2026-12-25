@@ -1,8 +1,8 @@
-{{- if and (or (eq .Values.tier "standard") (include "tenant.hasSource" .)) (not (include "tenant.absent" .)) (not (include "tenant.onlyRehearsal" .)) }}
+{{- if and (or (eq .Values.tier "standard") (include "tenant.hasSource" .)) (or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .)) (not (include "tenant.onlyRehearsal" .)) }}
 {{- $data := .Values.platform.sharedDatabase.namespace -}}
 {{- $db := include "tenant.db" . -}}
 {{- $retire := and (include "tenant.retire" .) (eq .Values.lifecycle "active") -}}
-{{- $purge := or (include "tenant.purge" .) $retire -}}
+{{- $purge := or (include "tenant.removes" .) $retire -}}
 # Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
 # Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3). The same
 # objects are the source of a tier change to premium: kept as they are while the data is

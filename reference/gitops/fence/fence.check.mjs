@@ -246,6 +246,8 @@ test('W3 the folder of a move: no other claim, no other Pod, no other mount', ()
       ['another name', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, waits]]);
   }
   refuses(pick(tenant(examples.copied), 'Job', /--in-/), [['another tenant\'s folder', pod((p) => { p.volumes.find((v) => v.name === 'move').persistentVolumeClaim.claimName = 'move-globex--in-1'; }), vol], ['no wish for the node of `carry`', pod((p) => { delete p.affinity; }), vol]]);
+  // The old copy of a return: the Job of a purge, which keeps the key. The word has one value.
+  refuses(pick(tenant(examples['prepared-old-copy']), 'Job', /^provision-/), [['another word for the key', (o) => { const a = o.spec.template.spec.containers[0].args; a[a.indexOf('--keep-key') + 1] = 'false'; }, /an argument of a Job/]]);
   refuses(pick(tenant(examples.accepting), 'Job', /^provision-/), [['the folder to write into', pod((p, c) => { delete c.volumeMounts.find((m) => m.name === 'move').readOnly; delete p.volumes.find((v) => v.name === 'move').persistentVolumeClaim.readOnly; }), /mounts a scratch|one container/]]);
   const who = /account of a Job/;
   refuses(pick(tenant(examples.copied), 'Job', /--erasures-/), [['the account of the move', pod((p) => { p.serviceAccountName = 'tenant-acme'; }), who], ['a token', pod((p) => { p.automountServiceAccountToken = true; }), /one container/], ['a role in OpenBao', arg('--openbao-role', 'tenant-move'), who],

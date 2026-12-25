@@ -62,6 +62,9 @@ the product running. `rehearsal` never fails: where it does not belong it is ign
 {{- if and (eq $move "departing") (not $v.arrival) -}}
 {{- fail "`move: departing` needs `arrival`: generation and public key out of the target's signed record" -}}
 {{- end -}}
+{{- if and $v.oldCopy (eq $move "prepared") (not $v.stop) -}}
+{{- fail "`oldCopy` needs `stop`, the number of the last stop here: its entry in OpenBao goes with the old copy" -}}
+{{- end -}}
 {{- if and (eq $move "arriving") (not $v.arrivalChart) -}}
 {{- fail "`move: arriving` needs `arrivalChart`, the digest of the product chart that the tenant runs at the source" -}}
 {{- end -}}
@@ -110,9 +113,21 @@ in a Secret of the provisioning namespace, and a premium tenant's, which templat
 {{- define "tenant.caMount" -}}- {name: {{ . }}, mountPath: /{{ . }}, readOnly: true}{{- end -}}
 {{- define "tenant.caVolume" -}}- {name: {{ .name }}, secret: {secretName: {{ .secret }}, items: [{key: ca.crt, path: ca.crt}]}}{{- end -}}
 
+{{/*
+A return: the tenant left this hub earlier, and its old copy is still here. Until the service has seen that gone,
+and has taken `oldCopy` out of the file, this chart does for the database and the credential what a purge does, and
+nothing else: no pair, no account, no namespace. The Transit key stays (`--keep-key`), because the key of the id is
+the one that the pair is made beside. The same if the return is refused before the old copy is gone: without these
+objects Argo CD would prune them, and the database could stay behind with nobody to name it.
+  removes   the database and the credential go: a purge, or the old copy
+*/}}
+{{- define "tenant.oldCopy" -}}{{ if and .Values.oldCopy (include "tenant.absent" .) }}true{{ end }}{{- end -}}
+{{- define "tenant.removes" -}}{{ if or (include "tenant.purge" .) (include "tenant.oldCopy" .) }}true{{ end }}{{- end -}}
+
 {{/* The states in which the account of the move exists: departing, arriving (also only prepared), rehearsal. */}}
 {{- define "tenant.moveAccount" -}}
-{{- if or (has (include "tenant.moveState" .) (list "departing" "prepared" "arriving")) (include "tenant.rehearsalSource" .) }}true{{ end }}
+{{- if include "tenant.oldCopy" . }}
+{{- else if or (has (include "tenant.moveState" .) (list "departing" "prepared" "arriving")) (include "tenant.rehearsalSource" .) }}true{{ end }}
 {{- end -}}
 
 {{/*
@@ -167,7 +182,7 @@ change: the operator would set the old password again (CloudNativePG applies a r
 changes). `departed` and `refused` close it.
 */}}
 {{- define "tenant.login" -}}
-{{- if include "tenant.moveAccount" . }}true
+{{- if or (include "tenant.moveAccount" .) (include "tenant.oldCopy" .) }}true
 {{- else if include "tenant.moveState" . }}false
 {{- else }}{{ ne .Values.lifecycle "suspended" }}
 {{- end -}}
@@ -178,7 +193,7 @@ Provisioning Job without a login to the database: it deletes what a refused arri
 acceptance the ordinary provisioning Job does it, before the product's wave; for a tenant that was accepted
 while it was closed, at its first resume.
 */}}
-{{- define "tenant.endMove" -}}{{ if eq (include "tenant.moveState" .) "refused" }}true{{ end }}{{- end -}}
+{{- define "tenant.endMove" -}}{{ if and (eq (include "tenant.moveState" .) "refused") (not (include "tenant.oldCopy" .)) }}true{{ end }}{{- end -}}
 
 {{- define "tenant.ns" -}}tenant-{{ .Values.id }}{{- end -}}
 
@@ -220,7 +235,7 @@ marks (design D9): Argo CD neither prunes it nor deletes it with the Application
 */}}
 {{- define "tenant.protected" -}}
 argocd.argoproj.io/sync-wave: {{ .wave | quote }}
-{{- if and (ne .root.Values.lifecycle "purge") (not .drop) }}
+{{- if not (or (include "tenant.removes" .root) .drop) }}
 argocd.argoproj.io/sync-options: Prune=false,Delete=false
 {{- end }}
 {{- end -}}
@@ -260,6 +275,7 @@ came with the CA). A living platform of an earlier bootstrap has no way over (re
 {{- $accepted := and .Values.arrivalChart .Values.copied (not .Values.move) -}}
 {{- $step := printf "/ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
 {{- if include "tenant.accepting" . }}{{ $step = printf "%s/accepting" $step }}{{ end -}}
+{{- if include "tenant.oldCopy" . }}{{ $step = printf "%s/old-copy" $step }}{{ end -}}
 {{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
