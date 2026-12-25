@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main } from '../move.mjs';
 import { Jobs } from './jobs.mjs';
-import { BUILD, COLUMNS, ContainerStore, HubProcess, World, sh, sleep } from './world.mjs';
+import { BUILD, COLUMNS, ContainerStore, HERE, HubProcess, World, sh, sleep } from './world.mjs';
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null;
@@ -457,6 +457,37 @@ async function cases() {
     is((await onboard(b, 'i-acme')).status, 409, 'an id of the list');
     await b.onboard('i-new');
   });
+
+  // Last: it closes every tenant of the source, because its cluster is declared lost.
+  if (!places) { console.log('SKIPPED C the comparison after a registry was put back: it needs PostgreSQL'); return; }
+  await test('C the comparison of ADR 0017 reads the records: what departed stays departed', async () => {
+    const id = 'c-acme';
+    await a.onboard(id);
+    await a.kill(); a.registry.save('compare'); await a.start();
+    const { g } = await upToAcceptance(id);
+    await finish(a, b, id, g);
+    await a.kill(); a.registry.restore('compare');
+    const file = (name, text = '') => { const f = join(a.dir, name); if (text) writeFileSync(f, text, { mode: 0o600 }); return f; };
+    const repo = file('tenants.git'); sh('git', ['init', '--quiet', '--bare', '--initial-branch=main', repo]);
+    const recovery = {
+      GitOps__Remote: repo, GitOps__WorkDir: file('tenants-clone'), GitOps__SigningKey: w.keys.of['site-a'], GitOps__GnupgHome: w.keys.home['site-a'],
+      Recovery__Enabled: 'true', Recovery__Contact: 'on-call', Recovery__Signers__0__Name: 'Rita', Recovery__Signers__0__Fingerprint: w.keys.of.rita, Recovery__Signers__1__Name: 'Sara', Recovery__Signers__1__Fingerprint: w.keys.of.sara,
+    };
+    const list = file('list.txt');
+    const sources = ['--incident-file', file('incident.json', '{"incident":"stage-a","orders":[]}'), '--known-list', 'none', '--cluster', 'pool-a=lost', '--registry-at', 'unknown', '--openbao-at', 'unknown', '--move-records', 'store', '--accept-empty-repository'];
+    const command = (...more) => { const r = sh('dotnet', [join(HERE, 'Hub', 'bin', 'Debug', 'net11.0', 'Hub.dll'), 'recovery', ...more], { env: a.env(recovery), quiet: true }); if (r.status !== 0) throw new Wrong(`recovery ${more[0]}: ${r.stdout.trim().split('\n').slice(-3).join(' | ')} ${r.stderr.slice(0, 300)}`); return r.stdout; };
+    command('compare', ...sources, '--out', list);
+    is(/departed/.test(readFileSync(list, 'utf8').split('\n').find((l) => l.startsWith(`${id} `)) ?? ''), true, `the list says that ${id} has departed`);
+    const signatures = ['rita', 'sara'].flatMap((who) => {
+      const f = file(`${who}.asc`);
+      sh('gpg', ['--homedir', w.keys.home[who], '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '', '--armor', '--output', f, '--detach-sign', list]);
+      return ['--signature', f];
+    });
+    command('apply', ...sources, '--list', list, ...signatures);
+    await a.start();
+    is((await a.row(id)).state, 'departed', 'the row after the comparison');
+    is((await a.ask('DELETE', `/tenants/${id}/suspension`)).status, 409, 'nobody opens it by name');
+  });
 }
 
 const places = placesFile ? JSON.parse(readFileSync(placesFile, 'utf8'), (k, v) => (k === 'store' ? new ContainerStore(v) : v)) : undefined;
@@ -464,7 +495,6 @@ if (places) {
   for (const p of Object.values(places)) {
     const { save, restore } = p.registry;
     Object.assign(p.registry, { save: (as) => sh(save[0], [...save.slice(1), as]), restore: (as) => sh(restore[0], [...restore.slice(1), as]) });
-    p.store.handRemote = p.store.hand?.remote; p.store.handEnv = p.store.hand?.env;
   }
 }
 try {

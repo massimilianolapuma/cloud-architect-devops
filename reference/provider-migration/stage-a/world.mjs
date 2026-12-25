@@ -78,7 +78,7 @@ class LocalStore {
 
 /** The same in the container that records.sh started. Its flags are files there. */
 export class ContainerStore {
-  constructor({ podman, container, repo, remote }) { Object.assign(this, { podman, container, repo, remote }); }
+  constructor({ podman, container, repo, remote, hand }) { Object.assign(this, { podman, container, repo, remote, handRemote: hand.remote, handEnv: hand.env }); }
   run(...args) { return sh(this.podman[0], [...this.podman.slice(1), 'exec', this.container, ...args], { quiet: true }); }
   set(flag) { this.run('touch', `${this.repo}/${flag}`); }
   clear(flag) { this.run('rm', '-f', `${this.repo}/${flag}`); }
