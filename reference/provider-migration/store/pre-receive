@@ -1,0 +1,43 @@
+#!/bin/sh
+# pre-receive hook of a hub's record store: records are added, and nothing else ever happens to them.
+#
+# Branch main holds
+#   _store                          whose store it is; written by init.sh, never again
+#   _ids/<number>                   a signed list of ids
+#   <id>/<generation>/<kind>        a signed record of a move: arrival, departure, taken or refused
+# No tenant id has an underscore, so neither of the first two can be the folder of a tenant.
+#
+# Refused: a change, a deletion, a forced push, another reference, any other file, a second answer to one
+# move. `taken` and `refused` together would give one tenant to two hubs. The hook does not read a
+# signature: tenant-manager does, each time that it reads a record.
+set -eu
+LC_ALL=C; export LC_ALL
+refuse() { echo "refused: $*" >&2; exit 1; }
+is_zero() { case "$1" in *[!0]*) return 1 ;; *) return 0 ;; esac; }
+
+while read -r old new ref; do
+  [ "$ref" = refs/heads/main ] || refuse "the record store takes branch main only, not: ${ref}"
+  if is_zero "$new"; then refuse "main is never deleted"; fi
+  if is_zero "$old"; then refuse "the store has no first commit: make it with init.sh"; fi
+  git merge-base --is-ancestor "$old" "$new" || refuse "a forced push: records do not go away"
+
+  # Every commit, not only the last: what was in the store for one commit was never in it for a reader,
+  # but a record that is added and changed in one push is a mistake that somebody should see.
+  commits="$(git rev-list --reverse "${old}..${new}")" || refuse "the history cannot be read"
+  for commit in $commits; do
+    parents="$(git rev-list --parents -n 1 "$commit")" || refuse "commit ${commit} cannot be read"
+    # shellcheck disable=SC2086 # the words are hashes
+    set -- $parents
+    [ $# -eq 2 ] || refuse "a merge, or a commit without a parent"
+    changes="$(git -c core.quotePath=true diff-tree -r --no-commit-id --no-renames "$commit")" || refuse "commit ${commit} cannot be read"
+    # :000000 100644 <old> <new> A<tab><path>, and nothing else
+    other="$(printf '%s\n' "$changes" | grep -Ev '^:000000 100644 0+ [0-9a-f]+ A	(_ids/[1-9][0-9]{0,5}|[a-z][a-z0-9-]{1,28}[a-z0-9]/[1-9][0-9]{0,8}/(arrival|departure|taken|refused))$' | grep -v '^$' | head -n 1 || true)"
+    [ -z "$other" ] || refuse "records are only added, as <id>/<generation>/<kind> or _ids/<number>, not: ${other}"
+  done
+
+  files="$(git ls-tree -r --name-only "$new")" || refuse "the new content cannot be read"
+  twice="$(printf '%s\n' "$files" | grep -E '/(taken|refused)$' | sed 's,/[a-z]*$,,' | sort | uniq -d | head -n 1 || true)"
+  [ -z "$twice" ] || refuse "taken and refused for one move: ${twice}"
+  double="$(printf '%s\n' "$files" | grep -E '^[^/]*--' | head -n 1 || true)"
+  [ -z "$double" ] || refuse "no tenant id has two hyphens in a row: ${double}"
+done

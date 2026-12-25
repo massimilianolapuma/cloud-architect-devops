@@ -118,6 +118,12 @@ jobs:
       - name: 'Gate: model of the comparison after a disaster'
         run: task platform-recovery:model
 
+      - name: 'Gate: record store of a hub (its Git hook)'
+        run: task provider-migration:check
+
+      - name: 'Gate: model of a move between two hubs'
+        run: task provider-migration:model
+
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
 

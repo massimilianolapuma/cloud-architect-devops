@@ -25,6 +25,8 @@ tasks:
       - task: tenant-recovery:check
       - task: platform-recovery:check
       - task: platform-recovery:model
+      - task: provider-migration:check
+      - task: provider-migration:model
       - task: services:test
       - task: charts:check
       - task: content:lint
@@ -87,6 +89,16 @@ tasks:
     desc: Check the rules of the platform recovery's comparison in their model (every order of events for one tenant, id used twice), and that the service's rule is the model's; about 10 seconds
     cmds:
       - node --test "reference/platform-recovery/model/*.test.mjs"
+
+  provider-migration:check:
+    desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer; Node and Git only); no network, no machine
+    cmds:
+      - node --test "reference/provider-migration/store/*.test.mjs"
+
+  provider-migration:model:
+    desc: Check the rules of a move between two hubs in their model, in its smaller scenarios; about 25 seconds. The service's rules play its sequences in services:test
+    cmds:
+      - node --test "reference/provider-migration/model/*.test.mjs"
 
   service-contracts:check:
     desc: Check the contract files of the sample offline (against the release before and the last six; envelope, names, rule of the connection; K1 to K3, K5, and K4 with oasdiff only when it is on the PATH); no network, no machine
