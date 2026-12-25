@@ -43,6 +43,9 @@ const does = {
     await hub.becomes(id, 'ready');
   },
 
+  /** The Jobs of an acceptance and the first sync are only said: the tenant is at work there. */
+  ready: ({ id }) => hub.becomes(id, 'ready'),
+
   /** The product's chart that its Argo CD would show: a departure names it. */
   build: ({ digest }) => { hub.cluster.build = digest; hub.say(); },
 
@@ -78,6 +81,13 @@ UPDATE orders o SET card = c.card FROM c WHERE o.id = c.id;`, { id });
     is((await side.login('SELECT 1;', { id, quiet: true })).code !== 0, true, 'the login at the source is closed');
     hub.job(id, generation, 'out', number, { line });
     return { line };
+  },
+  /** What must not be found at the target later, in a file that only this user reads: it goes with the run. */
+  async traces({ id }) {
+    writeFileSync(join(folder, 'traces.json'), JSON.stringify({
+      url: hub.url, address: new URL(hub.url).host, fingerprint: w.keys.of['site-b'], password: side.passwords[id], root: side.root,
+      ca: readFileSync(join(process.env.SIDE_WORK, `${process.env.SIDE}-db-ca.crt`), 'utf8').split('\n')[1], field: await side.sql(`tenant_${id}`, 'SELECT card FROM orders WHERE id = 7'),
+    }), { mode: 0o600 });
   },
   async sql({ id, sql }) { return { out: await side.sql(`tenant_${id}`, sql) }; },
 };

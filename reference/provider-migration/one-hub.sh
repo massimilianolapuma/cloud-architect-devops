@@ -36,35 +36,6 @@ step "four tenants with a product and data; ${STAY} writes from now on"
 tenants_up "$ID" "$NEAR" "$BACK"
 shown M2 "four tenants with product and data" "service, chart, writer of releases, Argo CD, fence" "none"
 
-# ================================================================== the steps of a move that both tenants make
-arrive_there() { # ID is prepared at the other hub, `arrival` is in both stores; sets TO
-  request 200 GET "/tenants/${ID}/move/highest-generation" "$T_READER"; HIGHEST="$(jq .highestGeneration <<<"$BODY")"
-  b_api 202 POST "/tenants/${ID}/move/arrival" "$(jq -n --arg from "$A" --argjson g "$HIGHEST" --arg c "$CHART" '{from: $from, sourceGeneration: $g, build: $c, displayName: "Moves", env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: []}')"
-  TO="$(jq .generation <<<"$B_BODY")"
-  peer "{\"do\":\"pair\",\"id\":\"${ID}\",\"generation\":${TO}}"
-  b_api 202 POST "/tenants/${ID}/move/arrival/record" '{}'
-  carry_to_a "${TO}/arrival"
-}
-depart() { # with LINE, the result of the stop: from `copied` to `taken`. What the other hub says of its Jobs is only said
-  local HASH LISTS GONE
-  request 202 POST "/tenants/${ID}/move/copied" "$T_OPERATOR" "{\"to\":\"${B}\",\"generation\":${TO},\"stop\":${STOP}}"
-  carry_to_b "${TO}/copied-${STOP}"
-  HASH="sha256:$(printf '%s' "$LINE" | shasum -a 256 | cut -d' ' -f1)"; LISTS="sha256:$(grep -oE 'lists-sha256=[0-9a-f]{64}' <<<"$LINE" | cut -d= -f2)"; GONE="sha256:$(printf 'erasures' | shasum -a 256 | cut -d' ' -f1)"
-  peer "$(jq -nc --arg id "$ID" --argjson g "$TO" --argjson n "$STOP" --arg s "$HASH" --arg l "$LISTS" --arg e "$GONE" '{do: "job", id: $id, generation: $g, mode: "in", number: $n, result: {source: $s, lists: $l, fieldsOpen: true, erasures: $e}}')"
-  peer "$(jq -nc --arg id "$ID" --argjson g "$TO" --argjson n "$STOP" --arg s "$HASH" --arg e "$GONE" '{do: "job", id: $id, generation: $g, mode: "erasures", number: $n, result: {source: $s, erasures: $e, erasuresAdded: true}}')"
-  b_api 409 POST "/tenants/${ID}/move/acceptance" '{}' # no departure yet
-  request 202 POST "/tenants/${ID}/move/departure" "$T_OPERATOR" "{\"to\":\"${B}\",\"generation\":${TO}}"
-  request 409 DELETE "/tenants/${ID}/move/stop" "$T_OPERATOR"
-  request 409 DELETE "/tenants/${ID}/suspension" "$T_OPERATOR"
-  wait_for 600 "the file departed applied" applied departed || fail "departed: $(why_not "tenant-${ID}")"
-  expect_eq "$(role_login "$ID") $(app_pods "$ID")" "f 0" "login and Pods of a tenant that departed"
-  wait_for 120 "Jobs, folder and account of the move to go" no_runs || fail "left in provisioning: $(left_of_runs | tr '\n' ' ')"
-  wait_for 120 "the volumes with the files to go" no_volumes || fail "a volume with files of a move stays"
-  carry_to_b "${TO}/departure"
-  b_api 202 POST "/tenants/${ID}/move/acceptance" '{}'
-  carry_to_a "${TO}/taken"
-  expect_eq "$(field "$ID" '.move.taken')" true "the source knows that it was taken"
-}
 # ================================================================== the arrival
 step "the other hub prepares the arrival"
 arrive_there
@@ -106,14 +77,6 @@ wait_for 300 "the end of the rehearsal" gone argocd application "tenant-${ID}--r
 shown R2 "files made from the working tenant and signed; a rehearsal gives no right to depart or to accept (T4)" "the Job, the volume, the Pod carry, service"
 
 # ================================================================== the stop
-order_stop() {
-  request 202 POST "/tenants/${ID}/move/stop" "$T_OPERATOR" "{\"generation\":${TO},\"encryptedColumns\":[]}"; STOP="$(jq .move.stop <<<"$BODY")"; OUT="move-${ID}--out-${STOP}"
-  wait_for 600 "the product at zero" no_pods_of_product || fail "the product runs in a stop: $(why_not "tenant-${ID}")"
-  # The last wave: the entry of the stop and the account of the move are there before it.
-  wait_for 600 "the Job ${OUT}" out_there || fail "no Job out: $(why_not "tenant-${ID}")"
-}
-out_there() { kc -n provisioning get job "$OUT" >/dev/null 2>&1; }
-no_pods_of_product() { [ "$(app_pods "$ID")" = 0 ]; }
 # The operator puts a password back whenever it applies the role. So it is made to look, twice.
 operator_looks() {
   local d

@@ -10,7 +10,7 @@ The runnable pieces of ADR 0018 (proposed), as far as they are built. **No tenan
 | `stage-a/`, `records.sh` | **Stage A**: two real `tenant-manager` with a registry and a record store each, without a cluster. The Jobs and `kubectl` are stand-ins |
 | `jobs/`, `jobs.sh` | **K2 to K4**: the Jobs of a move with the provisioner's real image, two PostgreSQL, two OpenBao with the bootstrap's policies. The cluster is a stand-in |
 | `one-hub.sh`, `one-hub/` | **C1, the source half of trial T2**: a tenant is rehearsed, stopped, called off and leaves the real hub `cad`. The other hub is a real service without a cluster. Passed once, after two runs that failed: `RESULTS.md` |
-| `one-hub-target.sh` | **C2, the target half of T2 and T3**: a tenant arrives at `cad` with real files, another arrival is refused. **Not run yet** |
+| `one-hub-target.sh` | **C2, the target half of T2 and T3**: a tenant arrives at `cad` with real files, another arrival is refused. Passed once, after a run that failed: `RESULTS.md` |
 | `fit.sh` | Does a second hub fit on the machine? Measures, changes nothing, refuses |
 | `down.sh` | Removes the containers, volumes, networks and secrets of this piece, by label and name; with `--images` also its two images |
 | `model/` | The rules in a model that tries every order of events for one tenant, and the sequence that breaks the move when one rule is taken away. `model/RESULTS.md` has the figures |
@@ -27,7 +27,7 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
 | `task ref:provider-migration-source` | About 31 min: C1, the source half. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
-| `task ref:provider-migration-target` | Not measured yet: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
+| `task ref:provider-migration-target` | About 20 min: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |
 | `task services:test:db` | The registry on PostgreSQL | The machine `cad` |
@@ -62,10 +62,12 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 | A3 | The files of a rehearsal in the place of a stop are refused before anything is loaded (T3: 7) |
 | A4 | Loaded beside living tenants: rows, sequence and large object equal at both servers, 1,001 fields under the key of `cad`, still no product (T2, T3: 1) |
 | A5 | Accepted: the product starts only then; mark, pair, account, folder and volume are gone (T3: 6) |
+| A6 | A tenant that had left `cad` comes back and is accepted: its old copy goes first. What it brings was made new at the other side, because no Job there loaded what had left `cad` |
 | P5, T3.11 | As in the first half |
+| P9, as far as it goes with a stand-in | The other side is stopped and removed for good: service, record store, PostgreSQL, OpenBao. Then the database server and the product at `cad` start again: the tenant writes, its rows are the source's, all 1,001 fields open, and no address, key or credential of the source is in its file, namespace, Secrets, OpenBao or database. **The source was containers, not a cluster.** Its name and hashes stay in the signed records and in the registry, on purpose |
 
 **Shown on containers only** (K3, K4): a late `out` and a late `in` (T3: 5, 9), the server's log (8), kills at each step of the load.
-**Shown by neither**: a return that is accepted, `move.sh` with two persons on a cluster, a first backup at the target, TLS to OpenBao (X10).
+**Shown by neither**: `move.sh` with two persons on a cluster, a first backup at the target, TLS to OpenBao (X10).
 
 ## What the proofs do not show
 
