@@ -196,9 +196,14 @@ export class Move {
   }
 
   /** 2, in two calls: the key pair, then `arrival`. */
-  async prepare() {
+  async prepare(o) {
     const { tenant, from, was, build, columns } = this.m;
     const { source, target } = this;
+    if (this.m.images?.build !== build) { // before anything is made at the target
+      const asked = await target.hasImages(build);
+      if (!asked && !o['images-seen-by']) throw new Usage(`--images-seen-by <name>: who has seen the images of ${build} in the registry of ${target.name}, by digest? This script cannot ask there`);
+      this.m.images = { build, at: this.now().toISOString(), ...(asked ? { asked: target.name } : { seenBy: person(o, 'images-seen-by') }) };
+    }
     await this.highest();
     const { displayName, env, tier, class: kind, ring } = was;
     // Once `arrival` is said the target waits for the tenant, and the first call has nothing to go on with.
@@ -274,7 +279,7 @@ export class Move {
     need(o, 'at');
     if (Number.isNaN(Date.parse(o.at)) || !/(Z|[+-]\d\d:\d\d)$/.test(o.at)) throw new Usage('--at is a moment with its offset, 2027-03-01T21:00:00+01:00');
     this.m.agreed = { by: person(o, 'approver'), at: new Date(o.at).toISOString() };
-    return `${this.m.agreed.by} agreed to the stop of ${this.m.tenant} on ${this.m.agreed.at}; releases are held from now on`;
+    return `${this.m.agreed.by} agreed to the stop of ${this.m.tenant} on ${this.m.agreed.at}. A person has the tenant's releases held until step 5: no service does it, and step 5 looks at the build`;
   }
 
   /** 5. */
@@ -285,12 +290,16 @@ export class Move {
     if (row?.state === 'departing') {
       this.m.stop = row.move.stop; // a second try: the stop is there
     } else {
+      // The target accepts only the build that `arrival` names, and would say so after the stop.
+      const runs = row?.product?.chart;
+      if (runs && runs !== this.m.build) throw new NotYet(`${tenant} runs ${runs} at ${from}, and \`arrival\` names ${this.m.build}: a release changed it. Take that release back and run step 5 again, or refuse this arrival at ${this.m.to} (POST /tenants/${tenant}/move/refusal) and open another move`);
+      this.m.buildAtTheStop = runs ? { build: runs } : { nobodyKnows: `${from} shows no product` };
       if (o.unsent !== '0') throw new Usage('--unsent 0 --seen-by <name>: the relay has emptied the outbox of the product');
       this.m.unsent = { events: 0, by: person(o, 'seen-by') };
       this.m.stoppedAt = this.now().toISOString();
       this.m.stop = (await this.source.post(tenant, 'stop', { generation, encryptedColumns: columns })).move.stop;
     }
-    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}`;
+    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}${this.m.buildAtTheStop?.nobodyKnows ? `. NOT COMPARED: ${this.m.buildAtTheStop.nobodyKnows}, so nobody knows whether it still ran the build of \`arrival\`` : ''}`;
   }
 
   /** 6. */

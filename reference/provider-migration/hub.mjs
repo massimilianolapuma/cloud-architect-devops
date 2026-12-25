@@ -7,6 +7,8 @@
 //   impersonate true: the calls of `exec` are made as that user, so that they have that right and no other
 //   evidence    { "get": [...], "from": "..." }: the program that prints this hub's evidence record of a build, after it has
 //               checked the signature; `{build}` in an argument is the chart's digest. `from`: who brings a missing one
+//   images      optional, { "get": [...], "from": "..." }: the program that ends with 0 when this hub's registry has every
+//               image of the build `{build}`, asked by digest. Without it a person looks, and step 2 wants their name
 //   erasures    { "get": [...], "put": [...] }: the programs that read and write this hub's list of erasures in its
 //               store. `{id}` in an argument is the tenant. The list goes through standard output and input only
 // No token is in it. MOVE_ME names the file of the one person who runs this step, of mode 600: { "site-a": "<file of
@@ -202,6 +204,15 @@ export class Hub {
       .sort((x, y) => Date.parse(x.status.startedAt) - Date.parse(y.status.startedAt))[0];
     if (!good) throw new NotYet(`${this.name}: no completed base backup of ${namespace}/${server} was begun after the load, which ended at ${new Date(loaded).toISOString()}. Make one and wait for it, or --no-backup "<reason>" if this installation backs up otherwise`);
     return { name: `${namespace}/${good.metadata.name}`, server: `${namespace}/${server}`, begun: good.status.startedAt, ended: good.status.stoppedAt };
+  }
+
+  /** Null: nobody told this script how to ask. */
+  async hasImages(build) {
+    if (!this.images) return null;
+    if (!Array.isArray(this.images.get) || !this.images.from) throw new Usage(`hub ${this.name}: images needs get and from in the file of the hubs`);
+    const got = await run(this.images.get.map((a) => a.replaceAll('{build}', build)));
+    if (got.code !== 0) throw new NotYet(`${this.name}: the images of ${build} are not all in its registry, or it did not answer. ${this.images.from} brings them`);
+    return true;
   }
 
   /** The writer of releases reads this record. Without it the accepted tenant gets no product. */

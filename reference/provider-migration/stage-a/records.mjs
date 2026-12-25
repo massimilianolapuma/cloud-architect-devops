@@ -109,7 +109,13 @@ function moving(id) {
     env: { MOVE_HUBS: write('hubs.json', JSON.stringify(hubs)), MOVE_DIR: join(dir, 'moves'), MOVE_WAIT: '20', MOVE_PAUSE: '0.1' },
     async step(code, who, ...argv) {
       const lines = [];
-      const got = await main([t.name, ...argv], { env: { ...t.env, MOVE_ME: t.me(who) }, say: (l) => lines.push(l) });
+      // No product runs in stage A: what the source says of one comes from the test.
+      const asked = async (url, how) => {
+        const r = await fetch(url, how);
+        if (!t.runs || how.method !== 'GET' || String(url) !== new URL(`/tenants/${id}`, a.url).href || !r.ok) return r;
+        return new Response(JSON.stringify({ ...(await r.json()), product: { chart: t.runs } }), { status: 200 });
+      };
+      const got = await main([t.name, ...argv], { env: { ...t.env, MOVE_ME: t.me(who) }, say: (l) => lines.push(l), fetch: asked });
       t.said.push(...lines);
       if (got !== code) throw new Wrong(`step ${argv[0]} by ${who} ended with ${got}, not ${code}: ${lines.at(-1)}`);
       return lines.at(-1);
@@ -198,12 +204,17 @@ async function cases() {
       const open = ['1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD];
       await step(2, 'anna', ...open, '--and', 'Anna');
       await step(0, 'anna', ...open, '--and', 'Bert');
-      await step(0, 'anna', '2'); await step(0, 'anna', '2'); // a step can be run again
+      await step(2, 'anna', '2'); // who has seen the images?
+      is(await b.row(id), null, 'nothing is made at the target before that');
+      await step(0, 'anna', '2', '--images-seen-by', 'Leo'); await step(0, 'anna', '2'); // a step can be run again
       await step(0, 'anna', '3');
       is((await a.row(id)).state, 'ready', 'the tenant after the rehearsal');
       await step(2, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo');
       await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
       await step(2, 'anna', '5', '--unsent', '3', '--seen-by', 'Leo');
+      t.runs = `sha256:${'9'.repeat(64)}`;
+      is([(await step(3, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo')).includes('a release changed it'), (await a.row(id)).state], [true, 'ready'], 'another build than that of `arrival`: no stop');
+      t.runs = BUILD;
       await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo'); await step(0, 'anna', '5');
       await step(0, 'bert', 'back', '--by', 'Bert'); // called off, and stopped again
       await a.becomes(id, 'ready');
@@ -253,7 +264,7 @@ async function cases() {
       // It comes back: two offboarders of the hub that still has the old copy agree, in two runs.
       t.name = 'two';
       await step(0, 'anna', '1', '--tenant', id, '--from', 'site-b', '--to', 'site-a', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
-      await step(1, 'anna', '2');
+      await step(1, 'anna', '2', '--images-seen-by', 'Leo');
       await step(1, 'anna', 'agree-return');
       is((await step(3, 'rita', 'agree-return')).includes('Another offboarder'), true, 'who is missing for the return');
       await step(1, 'rita', 'agree-return');
@@ -272,7 +283,11 @@ async function cases() {
     const until = async (what, look) => { for (let i = 0; !(await look()); i++) { if (i > 200) throw new Wrong(`not seen: ${what}`); await sleep(50); } };
     try {
       await step(0, 'anna', '1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
-      await step(0, 'anna', '2');
+      const all = readFileSync(t.env.MOVE_HUBS, 'utf8'); const some = JSON.parse(all);
+      some['site-b'].images = { get: ['test', '{build}', '=', 'another'], from: 'the release team' }; t.write('hubs.json', JSON.stringify(some));
+      is([(await step(3, 'anna', '2')).includes('the release team brings them'), await b.row(id)], [true, null], 'an image is missing in the registry of the target');
+      some['site-b'].images.get[3] = BUILD; t.write('hubs.json', JSON.stringify(some));
+      await step(0, 'anna', '2'); t.write('hubs.json', all);
       // Told to end, and killed, while it has a right and waits for the Job of a rehearsal.
       const waiting = async () => { const c = started('3'); await until('the right', () => rights() === 2); return c; };
       await a.post(id, 'rehearsal', { generation: (await b.row(id)).generation, encryptedColumns: COLUMNS });
