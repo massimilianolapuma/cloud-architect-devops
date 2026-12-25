@@ -124,6 +124,40 @@ there is no `arrivalChart` in the file.
 {{- if or (eq $state "prepared") (and (eq $state "refused") (not .Values.arrivalChart)) }}true{{ end }}
 {{- end -}}
 
+{{/*
+The folder with the files of a move: one claim for each run, move-<id>--<run>-<number>, and beside it the Pod
+carry-<id>--<run>-<number>, through which the persons of the move read and write it. `accepting` keeps the
+claim, without that Pod, until the acceptance has been reported.
+*/}}
+{{- define "tenant.moveClaim" -}}
+{{- $from := include "tenant.incoming" . | default "{}" | fromJson -}}
+{{- if include "tenant.onlyRehearsal" . -}}
+{{- if include "tenant.rehearsalSource" . }}move-{{ .Values.id }}--rehearsal-{{ include "tenant.int" .Values.rehearsal.stop }}{{ end -}}
+{{- else if and (eq (include "tenant.moveState" .) "departing") .Values.stop .Values.arrival -}}
+move-{{ .Values.id }}--out-{{ include "tenant.int" .Values.stop }}
+{{- else if $from -}}
+move-{{ .Values.id }}--{{ if eq $from.kind "rehearsal" }}rehearsal-{{ end }}in-{{ include "tenant.int" $from.stop }}
+{{- else if include "tenant.accepting" . -}}
+move-{{ .Values.id }}--in-{{ include "tenant.int" .Values.copied.stop }}
+{{- end -}}
+{{- end -}}
+{{- define "tenant.accepting" -}}
+{{- if and .Values.accepting .Values.arrivalChart .Values.copied (not .Values.move) (ne .Values.lifecycle "purge") (not (include "tenant.onlyRehearsal" .)) }}true{{ end }}
+{{- end -}}
+{{- define "tenant.folderVolume" -}}- {name: move, persistentVolumeClaim: {claimName: {{ .claim }}{{ if .readOnly }}, readOnly: true{{ end }}}}{{- end -}}
+{{- define "tenant.folderMount" -}}- {name: move, mountPath: /move{{ if . }}, readOnly: true{{ end }}}{{- end -}}
+{{/* The claim may be of one node: be where `carry` is, while it is there. */}}
+{{- define "tenant.besideCarry" -}}
+affinity:
+  podAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {tenant.cad/claim: {{ . }}}
+{{- end -}}
+
 {{/* The product may run: its credential is delivered only then. */}}
 {{- define "tenant.open" -}}{{ if and (eq .Values.lifecycle "active") (not (include "tenant.moveState" .)) }}true{{ end }}{{- end -}}
 
@@ -223,6 +257,7 @@ Jobs' template needs a new word in here, or the sync of every tenant stops: `/ca
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
 {{- $accepted := and .Values.arrivalChart .Values.copied (not .Values.move) -}}
 {{- $step := printf "/ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
+{{- if include "tenant.accepting" . }}{{ $step = printf "%s/accepting" $step }}{{ end -}}
 {{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 

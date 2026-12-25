@@ -52,7 +52,7 @@ test('control: without the ring, which is how it was until 2026-12-23, productio
 });
 
 // The files of a move to another hub: one form, which tenant-manager writes byte for byte (tenants/README.md).
-const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'stop', 'arrival', 'arrivalChart', 'copied', 'rehearsal', 'encryptedColumns'];
+const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
 const written = (v) => (v !== null && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')}}` : JSON.stringify(v));
 const moves = readdirSync(new URL('./tenants/examples/', import.meta.url)).map((f) => [f.replace('.yaml', ''), text(new URL(`./tenants/examples/${f}`, import.meta.url))]);
 test('the examples of a move are in the written form: the fields in their order, a map on one line', () => {
@@ -71,5 +71,5 @@ test('the product chart runs the product in the states of a move in which it may
     const o = objects(renderChart(builds['1.6.1'].tgz, { tenantText: file, releaseText: renderRelease(release), expected: { expectedId: t.id, expectedEnv: t.env, expectedGeneration: String(t.generation), expectedChart: builds['1.6.1'].chart } }));
     return o.some((x) => x.kind === 'Job' || (x.kind === 'Deployment' && x.spec.replicas > 0));
   }).map(([name]) => name);
-  assert.deepEqual(on, ['accepted', 'called-off', 'rehearsal-source']);
+  assert.deepEqual(on, ['accepted', 'accepting', 'called-off', 'rehearsal-source']);
 });

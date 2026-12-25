@@ -106,6 +106,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- $endMove := include "tenant.endMove" . -}}
+{{- $accepting := include "tenant.accepting" . -}}
 {{- $moveState := include "tenant.moveState" . -}}
 {{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
 {{- if or $endMove (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
@@ -148,6 +149,9 @@ spec:
       serviceAccountName: {{ $prov.serviceAccount }}
       restartPolicy: Never
       securityContext:
+        {{- if $accepting }}
+        fsGroup: 1654
+        {{- end }}
         runAsNonRoot: true
         seccompProfile: {type: RuntimeDefault}
       containers:
@@ -195,14 +199,17 @@ spec:
             - {{ include "tenant.int" .Values.generation | quote }}
             {{- end }}
             {{- if and (eq $moveState "accepted") .Values.copied }}
-            # What was accepted: the mark on the database has to name it. The folder of the move, read-only,
-            # comes here with its volume (revision 3.5): --move-folder.
+            # What was accepted: the mark on the database has to name it.
             - --source-result
             - {{ .Values.copied.result | quote }}
             - --source-stop
             - {{ include "tenant.int" .Values.copied.stop | quote }}
             - --source-generation
             - {{ include "tenant.int" .Values.copied.generation | quote }}
+            {{- if $accepting }}
+            - --move-folder
+            - /move
+            {{- end }}
             {{- end }}
             {{- if and .Values.stop (not $endMove) }}
             # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
@@ -237,6 +244,9 @@ spec:
             {{- if $hasSource }}
             {{- include "tenant.caMount" "source-db-ca" | nindent 12 }}
             {{- end }}
+            {{- if $accepting }}
+            {{- include "tenant.folderMount" true | nindent 12 }}
+            {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
         {{- if not $endMove }}
@@ -244,6 +254,10 @@ spec:
         {{- end }}
         {{- if $hasSource }}
         {{- include "tenant.caVolume" (dict "name" "source-db-ca" "secret" .Values.platform.sharedDatabase.caSecret) | nindent 8 }}
+        {{- end }}
+        {{- if $accepting }}
+        {{- include "tenant.folderVolume" (dict "claim" (include "tenant.moveClaim" .) "readOnly" true) | nindent 8 }}
+      {{- include "tenant.besideCarry" (include "tenant.moveClaim" .) | nindent 6 }}
         {{- end }}
 {{- end }}
 {{- end }}

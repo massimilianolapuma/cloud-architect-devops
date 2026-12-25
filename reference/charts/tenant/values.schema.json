@@ -32,6 +32,7 @@
       "required": ["result", "generation", "stop"],
       "properties": { "result": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "generation": { "type": "integer", "minimum": 1 }, "stop": { "type": "integer", "minimum": 1 } }
     },
+    "accepting": { "const": true },
     "rehearsal": {
       "type": "object",
       "additionalProperties": false,
@@ -122,6 +123,11 @@
                   }
                 }
               }
+            },
+            "moveVolume": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "storageClass": { "type": "string", "minLength": 1 }, "size": { "type": "string" } }
             },
             "moveScratch": {
               "type": "string"

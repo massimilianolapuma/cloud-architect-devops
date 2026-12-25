@@ -32,7 +32,7 @@ const SOURCES = {
   Cluster: cnpg('clusters'), Database: cnpg('databases'), DatabaseRole: cnpg('databaseroles'),
   ExternalSecret: eso('external-secrets.io_externalsecrets'), SecretStore: eso('external-secrets.io_secretstores'), Password: eso('generators.external-secrets.io_passwords'),
   Namespace: own('namespace-v1'), ServiceAccount: own('serviceaccount-v1'), ResourceQuota: own('resourcequota-v1'), LimitRange: own('limitrange-v1'), Service: own('service-v1'),
-  NetworkPolicy: own('networkpolicy-networking-v1'), Role: own('role-rbac-v1'), RoleBinding: own('rolebinding-rbac-v1'), Job: own('job-batch-v1'),
+  NetworkPolicy: own('networkpolicy-networking-v1'), Role: own('role-rbac-v1'), RoleBinding: own('rolebinding-rbac-v1'), Job: own('job-batch-v1'), Pod: own('pod-v1'), PersistentVolumeClaim: own('persistentvolumeclaim-v1'),
 };
 const known = {};
 export function schemaOf(o) {

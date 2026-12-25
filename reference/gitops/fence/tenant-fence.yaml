@@ -35,6 +35,9 @@ data:
   backupObjectStore: none
   backupNamespace: none
   backupPort: "9000"
+  # The volumes with the files of a move (platform.provisioning.moveVolume of the chart).
+  moveStorageClass: move-files
+  moveVolumeSize: 4Gi
   # Beginnings of Application names that pass, separated by commas: another proof on the same cluster sets its
   # own while it runs. Empty in an installation.
   proofs: ""
@@ -112,7 +115,11 @@ spec:
     - {name: args, expression: "variables.isJob ? variables.pod.containers[0].?args.orValue([]) : []"}
     # What it mounts follows from its arguments.
     - name: mounts
-      expression: "['tmp'] + ('--db-ca-file' in variables.args ? ['db-ca'] : []) + ('--source-db-ca-file' in variables.args ? ['source-db-ca'] : [])"
+      expression: "['tmp'] + ('--db-ca-file' in variables.args ? ['db-ca'] : []) + ('--source-db-ca-file' in variables.args ? ['source-db-ca'] : []) + ('--move-folder' in variables.args ? ['move'] : [])"
+    # The run `erasures`, which reaches nothing but the folder.
+    - {name: alone, expression: "variables.isJob && variables.name.startsWith('move-') && variables.name.contains('--erasures-')"}
+    # The claims of this tenant's moves; the Pod beside each has the same name, but for its beginning.
+    - {name: runForm, expression: "variables.id + '--(out|in|rehearsal|rehearsal-in)-[0-9]+$'"}
     # The arguments as one text, with a line break on both sides of each.
     - {name: argText, expression: "'\\n' + variables.args.join('\\n') + '\\n'"}
   validations:
@@ -120,11 +127,11 @@ spec:
       reason: Forbidden
       message: "tenant-fence: no tracking id of an Application on this object, or one that does not fit it"
     - expression: >-
-        variables.skipped || (variables.rehearsal ? variables.isJob && variables.name.matches('^move-' + variables.id + '--rehearsal-[0-9]+$')
+        variables.skipped || (variables.rehearsal ? variables.inJobs && (variables.kind + ' ' + variables.name).matches('^((batch/Job|/PersistentVolumeClaim) move-|/Pod carry-)' + variables.id + '--rehearsal-[0-9]+$')
           : variables.ns == '' ? variables.kind == '/Namespace' && variables.name == variables.tenant
           : variables.ns in [variables.tenant, 'data', 'provisioning'])
       reason: Forbidden
-      message: "tenant-fence: a tenant's Application writes in its own namespace, in data and in provisioning; its rehearsal writes one Job"
+      message: "tenant-fence: a tenant's Application writes in its own namespace, in data and in provisioning; its rehearsal writes one Job, with its claim and its Pod"
     # The names, and what is in the objects, are for the rules below.
     - expression: >-
         variables.skipped || variables.product || variables.ns == ''
@@ -133,7 +140,8 @@ spec:
           'external-secrets.io/ExternalSecret', 'postgresql.cnpg.io/Cluster'])
         || (variables.inData && variables.kind in ['rbac.authorization.k8s.io/Role', 'rbac.authorization.k8s.io/RoleBinding',
           'generators.external-secrets.io/Password', 'external-secrets.io/ExternalSecret', 'postgresql.cnpg.io/Database', 'postgresql.cnpg.io/DatabaseRole'])
-        || (variables.inJobs && variables.kind in ['/ServiceAccount', 'external-secrets.io/SecretStore', 'external-secrets.io/ExternalSecret', 'batch/Job'])
+        || (variables.inJobs && variables.kind in ['/ServiceAccount', 'external-secrets.io/SecretStore', 'external-secrets.io/ExternalSecret', 'batch/Job',
+          '/PersistentVolumeClaim', '/Pod'])
       reason: Forbidden
       message: "tenant-fence: a kind that neither a product nor the tenant chart has there"
 
@@ -142,7 +150,8 @@ spec:
     - expression: >-
         variables.skipped || variables.product || (
           object.metadata.all(k, k in ['name', 'namespace', 'labels', 'annotations', 'uid', 'resourceVersion', 'generation', 'creationTimestamp',
-            'managedFields', 'selfLink'] || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
+            'managedFields', 'selfLink'] || (k == 'finalizers' && variables.kind == '/PersistentVolumeClaim' && object.metadata.finalizers == ['kubernetes.io/pvc-protection'])
+            || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
           && object.metadata.?annotations.orValue({}).all(k, k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave', 'kubectl.kubernetes.io/last-applied-configuration']
             || (k == 'argocd.argoproj.io/sync-options' && object.metadata.annotations[k] == 'Prune=false,Delete=false')
             || (k == 'cnpg.io/hibernation' && variables.kind == 'postgresql.cnpg.io/Cluster' && object.metadata.annotations[k] == 'on')
@@ -151,6 +160,7 @@ spec:
           && object.metadata.?labels[?'tenant.cad/id'].orValue('') == variables.id
           && object.metadata.?labels.orValue({}).all(k, k in ['tenant.cad/id', 'tenant.cad/tier', 'tenant.cad/env', 'tenant.cad/lifecycle', 'tenant.cad/generation',
               'tenant.cad/move', 'tenant.cad/stop', 'tenant.cad/mode', 'tenant.cad/rehearsal', 'app.kubernetes.io/part-of', 'app.kubernetes.io/component']
+            || (variables.kind == '/Pod' && k in ['app.kubernetes.io/name', 'tenant.cad/claim', 'tenant.cad/network'])
             || (variables.kind == '/Namespace' && ((k == 'kubernetes.io/metadata.name' && object.metadata.labels[k] == variables.name)
               || (k in ['pod-security.kubernetes.io/enforce', 'pod-security.kubernetes.io/warn'] && object.metadata.labels[k] == 'restricted')))
             || (request.operation == 'UPDATE' && variables.kind != '/Namespace' && object.metadata.labels[?k] == oldObject.metadata.?labels[?k])))
@@ -330,7 +340,7 @@ spec:
     # --- the Jobs in provisioning: the provisioner's program, as it is, for this tenant ---
     - expression: >-
         !variables.isJob || (variables.name.matches('^((provision|freeze|end-sessions)-' + variables.id + '-[0-9a-f]{8}|move-' + variables.id
-            + '--(pair-[0-9]+|out-[0-9]+|(rehearsal-)?in-[0-9]+-[0-9a-f]{8}|rehearsal-[0-9]+))$')
+            + '--(pair-[0-9]+|out-[0-9]+|erasures-[0-9]+|(rehearsal-)?in-[0-9]+-[0-9a-f]{8}|rehearsal-[0-9]+))$')
           && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
           && object.spec.all(k, k in ['backoffLimit', 'activeDeadlineSeconds', 'template', 'parallelism', 'completions', 'completionMode', 'suspend',
             'selector', 'podReplacementPolicy'])
@@ -342,42 +352,54 @@ spec:
           && object.spec.template.?metadata.orValue({}).all(k, k in ['labels', 'creationTimestamp'])
           && object.spec.template.?metadata.?labels.orValue({}).all(k, (k == 'tenant.cad/id' && object.spec.template.metadata.labels[k] == variables.id)
             || (k == 'app.kubernetes.io/name' && object.spec.template.metadata.labels[k] == 'tenant-provisioner')
-            || k in ['tenant.cad/tier', 'app.kubernetes.io/part-of', 'batch.kubernetes.io/controller-uid', 'batch.kubernetes.io/job-name', 'controller-uid', 'job-name']))
+            || (k == 'tenant.cad/network' && object.spec.template.metadata.labels[k] == 'none')
+            || k in ['tenant.cad/tier', 'app.kubernetes.io/part-of', 'batch.kubernetes.io/controller-uid', 'batch.kubernetes.io/job-name', 'controller-uid', 'job-name'])
+          && (!variables.alone || object.spec.template.?metadata.?labels[?'tenant.cad/network'].orValue('') == 'none'))
       reason: Forbidden
       message: "tenant-fence: a Job in provisioning has another name or shape than the tenant chart's"
     - expression: >-
         !variables.isJob || (size(variables.pod.containers) == 1
           && variables.pod.all(k, k in ['containers', 'volumes', 'serviceAccountName', 'serviceAccount', 'automountServiceAccountToken',
-            'restartPolicy', 'securityContext', 'terminationGracePeriodSeconds', 'dnsPolicy', 'schedulerName'])
+            'restartPolicy', 'securityContext', 'terminationGracePeriodSeconds', 'dnsPolicy', 'schedulerName', 'affinity'])
           && variables.pod.?dnsPolicy.orValue('ClusterFirst') == 'ClusterFirst' && variables.pod.?schedulerName.orValue('default-scheduler') == 'default-scheduler'
           && variables.pod.?restartPolicy.orValue('') == 'Never' && variables.pod.?terminationGracePeriodSeconds.orValue(30) == 30
-          && variables.pod.?automountServiceAccountToken.orValue(true) && variables.pod.?serviceAccount.orValue(variables.pod.?serviceAccountName.orValue('')) == variables.pod.?serviceAccountName.orValue('')
-          && variables.pod.?securityContext == optional.of(dyn({'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})}))
+          && variables.pod.?automountServiceAccountToken.orValue(true) == !variables.alone && variables.pod.?serviceAccount.orValue(variables.pod.?serviceAccountName.orValue('')) == variables.pod.?serviceAccountName.orValue('')
+          && variables.pod.?securityContext == optional.of('--move-folder' in variables.args
+            ? dyn({'fsGroup': dyn(1654), 'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})})
+            : dyn({'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})}))
           && variables.pod.containers.all(c, c.all(k, k in ['name', 'image', 'imagePullPolicy', 'args', 'resources', 'securityContext', 'volumeMounts',
               'terminationMessagePath', 'terminationMessagePolicy'])
-            && c.name in ['provision', 'move', 'freeze', 'end-sessions'] && c.image == params.data.provisionerImage && c.?imagePullPolicy.orValue('') == 'Never'
+            && c.name in ['provision', 'move', 'freeze', 'end-sessions', 'erasures'] && c.image == params.data.provisionerImage && c.?imagePullPolicy.orValue('') == 'Never'
             && c.?terminationMessagePath.orValue('/dev/termination-log') == '/dev/termination-log' && c.?terminationMessagePolicy.orValue('File') == 'File'
             && c.?resources.orValue(dyn({})) in [dyn({'requests': dyn({'cpu': '50m', 'memory': '96Mi'}), 'limits': dyn({'cpu': '500m', 'memory': '192Mi'})}),
               dyn({'requests': dyn({'cpu': '50m', 'memory': '256Mi'}), 'limits': dyn({'cpu': '1', 'memory': '1Gi'})})]
             && c.?securityContext == optional.of(dyn({'allowPrivilegeEscalation': dyn(false), 'readOnlyRootFilesystem': dyn(true), 'capabilities': dyn({'drop': ['ALL']})}))
-            && c.?volumeMounts.orValue([]).all(m, m.all(k, k in ['name', 'mountPath', 'readOnly', 'recursiveReadOnly']) && m.name in ['tmp', 'db-ca', 'source-db-ca']
-              && m.mountPath == '/' + m.name && m.?readOnly.orValue(false) == (m.name != 'tmp') && !has(m.recursiveReadOnly))))
+            && c.?volumeMounts.orValue([]).all(m, m.all(k, k in ['name', 'mountPath', 'readOnly', 'recursiveReadOnly']) && m.name in ['tmp', 'db-ca', 'source-db-ca', 'move']
+              && m.mountPath == '/' + m.name && m.?readOnly.orValue(false) == (m.name.endsWith('db-ca') || (m.name == 'move' && variables.name.startsWith('provision-'))) && !has(m.recursiveReadOnly))))
       reason: Forbidden
       message: "tenant-fence: a Job in provisioning has one container, the provisioner's, with nothing that the tenant chart does not set"
     - expression: >-
-        !variables.isJob || (variables.pod.?volumes.orValue([]).map(v, v.name) == variables.mounts
+        !variables.isJob || ((has(variables.pod.affinity) == ('--move-folder' in variables.args)) && variables.pod.?volumes.orValue([]).map(v, v.name) == variables.mounts
           && variables.pod.containers[0].?volumeMounts.orValue([]).map(m, m.name) == variables.mounts
           && variables.pod.volumes.all(v, v.name == 'tmp'
           ? v.all(k, k in ['name', 'emptyDir']) && v.?emptyDir.orValue({}).all(k, k == 'sizeLimit') && v.?emptyDir.?sizeLimit.orValue('') in ['16Mi', '4Gi']
+          : v.name == 'move' ? v.all(k, k in ['name', 'persistentVolumeClaim']) && v.persistentVolumeClaim.all(k, k in ['claimName', 'readOnly'])
+            && v.persistentVolumeClaim.claimName.matches('^move-' + variables.runForm)
+            && v.persistentVolumeClaim.?readOnly.orValue(false) == variables.name.startsWith('provision-')
+            && variables.pod.?affinity == optional.of(dyn({'podAffinity': dyn({'preferredDuringSchedulingIgnoredDuringExecution': dyn([dyn({'weight': dyn(100),
+              'podAffinityTerm': dyn({'topologyKey': dyn('kubernetes.io/hostname'), 'labelSelector': dyn({'matchLabels': dyn({'tenant.cad/claim': v.persistentVolumeClaim.claimName})})})})])})}))
           : v.name in ['db-ca', 'source-db-ca'] && v.all(k, k in ['name', 'secret']) && v.secret.all(k, k in ['secretName', 'items', 'defaultMode'])
             && v.secret.?defaultMode.orValue(420) == 420 && v.secret.?items == optional.of(dyn([dyn({'key': 'ca.crt', 'path': 'ca.crt'})]))
             && (v.secret.?secretName.orValue('') == params.data.sharedCaSecret
               || (v.name == 'db-ca' && v.secret.?secretName.orValue('').matches('^ca-' + variables.serverForm + '$')))))
       reason: Forbidden
-      message: "tenant-fence: a Job in provisioning mounts a scratch folder and the certificates of its database servers"
+      message: "tenant-fence: a Job in provisioning mounts a scratch folder, the certificates of its database servers and the folder of its own move"
     # The account and the role in OpenBao belong to the mode, and the mode to the name.
     - expression: >-
-        !variables.isJob || (variables.name.startsWith('move-')
+        !variables.isJob || (variables.alone
+          ? variables.pod.?serviceAccountName.orValue('default') == 'default' && !('--openbao-role' in variables.args) && !('--credential-secret' in variables.args)
+            && variables.argText.contains('\n--mode\nerasures\n')
+          : variables.name.startsWith('move-')
           ? variables.pod.?serviceAccountName.orValue('') == variables.tenant && variables.argText.contains('\n--openbao-role\ntenant-move\n')
             && variables.argText.contains('\n--mode\n' + (variables.name.contains('--pair-') ? 'pair' : variables.name.contains('--out-') ? 'out'
               : variables.name.matches('--(rehearsal-)?in-') ? 'in' : 'rehearsal') + '\n')
@@ -405,10 +427,49 @@ spec:
               '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
               '--source-result': '[0-9a-f]{64}', '--source-stop': '[0-9]+', '--transit-key': variables.tenant, '--move-entry': 'moves/' + variables.tenant,
               '--move-key': variables.tenant + '--move-[0-9]+', '--move-public-key': '[A-Za-z0-9+/]+={0,2}',
-              '--encrypted-columns': '[a-z0-9_.,]+'
+              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move'
             }[?f].orValue('[^\\s\\S]') + ')\n')))
       reason: Forbidden
       message: "tenant-fence: an argument of a Job in provisioning is unknown, there twice, or names something that is not this tenant's or the platform's"
+    # --- the folder of a move: one claim for each run, and the Pod beside it. No other claim or Pod. ---
+    - expression: >-
+        !variables.inJobs || variables.kind != '/PersistentVolumeClaim' || (variables.name.matches('^move-' + variables.runForm)
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
+          && object.spec.all(k, k in ['accessModes', 'storageClassName', 'resources', 'volumeMode']
+            || (k == 'volumeName' && request.operation == 'UPDATE' && object.spec[?k] == oldObject.spec[?k]))
+          && object.spec.?accessModes.orValue([]) == ['ReadWriteOnce'] && object.spec.?volumeMode.orValue('Filesystem') == 'Filesystem'
+          && object.spec.?storageClassName.orValue('') == params.data.moveStorageClass
+          && object.spec.?resources == optional.of(dyn({'requests': dyn({'storage': string(params.data.moveVolumeSize)})})))
+      reason: Forbidden
+      message: "tenant-fence: a volume claim in provisioning is not the one of a run of this tenant's move"
+    # What the API server fills in is there with its one value; a living Pod keeps the rest as it was.
+    - expression: >-
+        !variables.inJobs || variables.kind != '/Pod' || (variables.name.matches('^carry-' + variables.runForm)
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
+          && object.metadata.?labels[?'app.kubernetes.io/name'].orValue('') == 'tenant-carry' && object.metadata.?labels[?'tenant.cad/network'].orValue('') == 'none'
+          && object.metadata.?labels[?'tenant.cad/claim'].orValue('') == 'move-' + variables.name.substring(6)
+          && object.spec.all(k, k in ['containers', 'volumes', 'restartPolicy', 'terminationGracePeriodSeconds', 'automountServiceAccountToken', 'enableServiceLinks',
+              'securityContext', 'serviceAccountName', 'serviceAccount', 'dnsPolicy', 'schedulerName', 'priority', 'preemptionPolicy', 'tolerations']
+            || (request.operation == 'UPDATE' && object.spec[?k] == oldObject.spec[?k]))
+          && object.spec.?restartPolicy.orValue('Always') == 'Always' && object.spec.?terminationGracePeriodSeconds.orValue(0) == 5
+          && object.spec.?automountServiceAccountToken.orValue(true) == false && object.spec.?enableServiceLinks.orValue(true) == false
+          && object.spec.?serviceAccountName.orValue('default') == 'default' && object.spec.?serviceAccount.orValue('default') == 'default'
+          && object.spec.?dnsPolicy.orValue('ClusterFirst') == 'ClusterFirst' && object.spec.?schedulerName.orValue('default-scheduler') == 'default-scheduler'
+          && object.spec.?priority.orValue(0) == 0 && object.spec.?preemptionPolicy.orValue('PreemptLowerPriority') == 'PreemptLowerPriority'
+          && (!has(object.spec.tolerations) || object.spec.tolerations == ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'].map(k,
+            dyn({'key': dyn(k), 'operator': dyn('Exists'), 'effect': dyn('NoExecute'), 'tolerationSeconds': dyn(300)})))
+          && object.spec.?securityContext == optional.of(dyn({'fsGroup': dyn(1654), 'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})}))
+          && object.spec.?volumes == optional.of(dyn([dyn({'name': dyn('move'), 'persistentVolumeClaim': dyn({'claimName': 'move-' + variables.name.substring(6)})})]))
+          && size(object.spec.containers) == 1
+          && object.spec.containers.all(c, c.all(k, k in ['name', 'image', 'imagePullPolicy', 'args', 'resources', 'securityContext', 'volumeMounts',
+              'terminationMessagePath', 'terminationMessagePolicy'])
+            && c.name == 'carry' && c.image == params.data.provisionerImage && c.?imagePullPolicy.orValue('') == 'Never' && c.?args.orValue([]) == ['--mode', 'carry']
+            && c.?terminationMessagePath.orValue('/dev/termination-log') == '/dev/termination-log' && c.?terminationMessagePolicy.orValue('File') == 'File'
+            && c.?resources == optional.of(dyn({'requests': dyn({'cpu': '50m', 'memory': '96Mi'}), 'limits': dyn({'cpu': '500m', 'memory': '192Mi'})}))
+            && c.?securityContext == optional.of(dyn({'allowPrivilegeEscalation': dyn(false), 'readOnlyRootFilesystem': dyn(true), 'capabilities': dyn({'drop': ['ALL']})}))
+            && c.?volumeMounts == optional.of(dyn([dyn({'name': 'move', 'mountPath': '/move'})]))))
+      reason: Forbidden
+      message: "tenant-fence: a Pod in provisioning is not the one that waits beside the folder of this tenant's move"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

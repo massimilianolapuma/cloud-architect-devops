@@ -32,6 +32,9 @@ platform:
       limits: {cpu: "1", memory: 1Gi}
     # Room for the dump; at the target it is copied before it is used, so for two. Also a proposal.
     moveScratch: 4Gi
+    # The files of one run, for the Job and the Pod `carry`: the whole sealed dump. The class deletes the volume
+    # with the claim, because there are personal data in it; the bootstrap makes it.
+    moveVolume: {storageClass: move-files, size: 4Gi}
     resources:
       requests: {cpu: 50m, memory: 96Mi}
       limits: {cpu: 500m, memory: 192Mi}

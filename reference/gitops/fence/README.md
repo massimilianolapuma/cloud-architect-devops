@@ -26,7 +26,7 @@ in the tenant's namespace.
 **After a new version of CloudNativePG** `task charts:check` fails too, and names the command: `bash reference/gitops/fence/fill-cnpg.sh`, then `generate.mjs`. Read what changed before you commit it: each new field is one that the fence will admit on a premium tenant's server.
 
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
-out, one at a time (18,470 changes), and expects a refusal, but for a short list with the reason beside each.
+out, one at a time (26,604 changes), and expects a refusal, but for a short list with the reason beside each.
 
 ## When the fence refuses a sync in the night
 
@@ -73,10 +73,11 @@ A deletion does not say for which Application it is asked. Read in the same sour
 
 ## Limits
 
-- *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 31,000 of 10,000,000 for the policy, 30,000 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
+- *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 32,600 of 10,000,000 for the policy, 30,500 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
 - **The premium tenant's `Cluster` ties this policy to one version of CloudNativePG.** Its webhook fills in fields before admission. When a Cluster is made, all of it has to be equal to the chart's with exactly those fields (`cnpg-filled.json`, see above). When it is changed, these are only compared with the old object: `bootstrap`, `externalClusters`, `affinity`, `logLevel`, `monitoring`, `probes`, `replicationSlots`, the fields with a default in the CRD, everything under `postgresql` but the chart's own parameters, and `plugins` if they are not the chart's. **A new version of the operator that fills in one field more makes Argo CD's changes of premium servers fail** until the file is made again.
 - *A recovered server*: Argo CD can make only the inert form, which CloudNativePG refuses. The recovery makes the server itself, with another account.
 - *Extensions* of a database: none, because the chart declares none.
-- The volumes and the Pod that will carry the files of a move are not made by the tenant chart yet, and the policy refuses them until they are.
+- *The folder of a move*: in `provisioning` exactly two forms are admitted, the claim `move-<id>--<run>-<number>` of the platform's class and size, and the Pod `carry-<id>--<run>-<number>` beside it. A Job mounts only a claim of its own tenant, the provisioning Job read-only. Argo CD may delete claim, Pod and Jobs at the end of a run: they have its tracking id and no `Delete=false` (W5).
+- **What it does not stop**: a product chart that renders, for its **own** tenant, an object of an admitted form at the wrong moment; whatever a product does in its own namespace; the deletion of unmarked objects of its own tenant. Deletions of what Argo CD did not make, and of the tenants' data, it does stop.
 - **Applications of other proofs.** `tenant-gp-*` and `tenant-rec-*` have charts or servers of their own and would be refused. While such a proof runs it names its beginning in the ConfigMap: `kc -n argocd patch configmap tenant-fence --type merge -p '{"data":{"proofs":"tenant-gp-"}}'`, and empties it at the end. An Application whose name does not begin with `tenant-` passes; the AppProject `tenants` has none.
 - The later goal is the product as an Application of its own, in a project without `data` and `provisioning`. Most of this file would then go.

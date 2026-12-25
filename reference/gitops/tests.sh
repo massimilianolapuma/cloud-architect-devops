@@ -58,13 +58,16 @@ expect "one cluster-scoped kind" "$(p '.spec.clusterResourceWhitelist[].kind')" 
 # Every kind that the release writer lets into a product chart, and every kind of the tenant chart.
 allowed=" $(p '.spec.namespaceResourceWhitelist[].kind') Namespace "
 for kind in $(node --input-type=module -e "import { KINDS } from '${ROOT}/reference/gitops-promotion/writer/chart.mjs'; console.log([...KINDS].join(' '))") \
-  $(for e in standard premium premium-move; do helm template t "${ROOT}/reference/charts/tenant" -n t -f "${ROOT}/reference/charts/tenant/examples/${e}.yaml" \
-      -f "${ROOT}/reference/charts/tenant/testdata/cluster.yaml" --set-string "expectedId=$(yq -r .id "${ROOT}/reference/charts/tenant/examples/${e}.yaml"),expectedCluster=in-cluster" | yq -r .kind | grep -v '^---$'; done | sort -u); do
+  $(for e in "${ROOT}"/reference/charts/tenant/examples/*.yaml "${HERE}"/tenants/examples/*.yaml; do helm template t "${ROOT}/reference/charts/tenant" -n t -f "$e" \
+      -f "${ROOT}/reference/charts/tenant/testdata/cluster.yaml" --set-string "expectedId=$(yq -r .id "$e"),expectedCluster=in-cluster" | yq -r .kind | grep -v '^---$'; done | sort -u); do
   case "$allowed" in *" ${kind} "*) ;; *) expect "project allows ${kind}" "refused" "allowed" ;; esac
 done
-for kind in PersistentVolumeClaim StatefulSet Secret ClusterRole; do
+for kind in StatefulSet Secret ClusterRole; do
   case "$allowed" in *" ${kind} "*) expect "project refuses ${kind}" "allowed" "refused" ;; *) echo "  ok   project refuses ${kind}" ;; esac
 done
+
+# Two kinds that only the tenant chart may have, for the folder of a move.
+expect "the release writer lets no claim and no Pod into a product chart" "$(node --input-type=module -e "import { KINDS } from '${ROOT}/reference/gitops-promotion/writer/chart.mjs'; console.log(['PersistentVolumeClaim', 'Pod'].filter((k) => KINDS.has(k)).join(' '))")" ""
 
 # Both charts read the tenant file and both schemas are closed: a field that the product chart does not
 # know stops the whole Application of the tenant.

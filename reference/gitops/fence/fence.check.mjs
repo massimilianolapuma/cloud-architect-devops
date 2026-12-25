@@ -93,8 +93,27 @@ test('W1 the platform\'s values in the ConfigMap are those of the chart', () => 
   const [p, c] = ['values.yaml', 'testdata/cluster.yaml'].map((f) => JSON.parse(execFileSync('yq', ['-o=json', '.platform', `${CHART}/${f}`], { encoding: 'utf8' })));
   assert.deepEqual(PARAMS.data, {
     provisionerImage: p.provisioning.image, postgresImage: p.premium.image, sharedDatabaseHost: p.sharedDatabase.host, sharedCaSecret: c.sharedDatabase.caSecret,
-    openbaoAddress: p.openbao.address, apiServerCidr: c.apiServer.cidr, apiServerPort: String(p.apiServer.port), backupObjectStore: 'none', backupNamespace: 'none', backupPort: String(p.backup.storePort), proofs: '',
+    openbaoAddress: p.openbao.address, apiServerCidr: c.apiServer.cidr, apiServerPort: String(p.apiServer.port), backupObjectStore: 'none', backupNamespace: 'none', backupPort: String(p.backup.storePort), moveStorageClass: p.provisioning.moveVolume.storageClass, moveVolumeSize: p.provisioning.moveVolume.size, proofs: '',
   });
+});
+// What the API server and its built-in admission add to a Pod and to a claim, by the documentation of Kubernetes.
+function filled(x) {
+  if (x.kind === 'Job') return filledJob(x);
+  const o = structuredClone(x);
+  if (o.kind === 'PersistentVolumeClaim') { o.metadata.finalizers = ['kubernetes.io/pvc-protection']; o.spec.volumeMode = 'Filesystem'; }
+  if (o.kind === 'Pod') {
+    Object.assign(o.spec, { serviceAccountName: 'default', serviceAccount: 'default', dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', priority: 0, preemptionPolicy: 'PreemptLowerPriority',
+      tolerations: ['not-ready', 'unreachable'].map((k) => ({ key: `node.kubernetes.io/${k}`, operator: 'Exists', effect: 'NoExecute', tolerationSeconds: 300 })) });
+    Object.assign(o.spec.containers[0], { terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
+  }
+  return o;
+}
+const RUNS = { departing: 'out', copied: 'in', 'rehearsal-target': 'rehearsal-in' };
+test('W1 the claim, the Pod and the Jobs of each run, new and living, with what the API server adds', () => {
+  const objects = [...Object.keys(RUNS), 'accepting', 'arriving-suspended'].flatMap((f) => tenant(examples[f])).concat(tenant(examples['rehearsal-source'], { part: 'rehearsal' })).filter((o) => ['Job', 'Pod', 'PersistentVolumeClaim'].includes(o.kind)).map(filled);
+  const living = objects.map((o) => { const x = structuredClone(o); if (o.kind === 'Pod') x.spec.nodeName = 'n1'; if (o.kind === 'PersistentVolumeClaim') { x.spec.volumeName = 'pvc-1'; x.metadata.annotations['pv.kubernetes.io/bind-completed'] = 'yes'; } return x; });
+  assert.ok(objects.length > 15, `${objects.length}`);
+  for (const a of ask([...objects, ...living.map((o) => [o, o])])) assert.deepEqual(a.messages, [], a.what);
 });
 // By the documentation of Kubernetes; the controller's label is what the API server gives a new Job.
 function filledJob(x) {
@@ -143,8 +162,8 @@ test('W2 a product that names another namespace, or a kind that it may not have'
     ['a ClusterRole', (o) => { o.apiVersion = 'rbac.authorization.k8s.io/v1'; o.kind = 'ClusterRole'; delete o.metadata.namespace; track(o, 'tenant-acme'); }, /writes in its own namespace/],
   ]);
 });
-test('W2 the rehearsal\'s Application writes its Job and nothing else', () => {
-  const [job] = tenant(examples['rehearsal-source'], { part: 'rehearsal' });
+test('W2 the rehearsal\'s Application writes its Job, claim and Pod, and nothing else', () => {
+  const job = pick(tenant(examples['rehearsal-source'], { part: 'rehearsal' }), 'Job', /./);
   refuses(job, [['a mode of a stop', (o) => { const a = o.spec.template.spec.containers[0].args; a[a.indexOf('--mode') + 1] = 'out'; }, /account of a Job/]]);
   for (const o of tenant(examples['rehearsal-source'])) { track(o, 'tenant-acme--rehearsal'); assert.ok(ask([o])[0].messages.length, o.kind); }
 });
@@ -196,6 +215,29 @@ test('W3 the provisioner\'s Job: address, image, environment, containers, volume
     ['the provisioner\'s account', pod((p) => { p.serviceAccountName = 'provisioner'; }), /account of a Job/], ['the provisioner\'s role', arg('--openbao-role', 'provisioner'), /account of a Job/],
     ['another tenant\'s key', arg('--transit-key', 'tenant-globex'), what], ['another tenant\'s entry', arg('--move-entry', 'moves/tenant-globex'), what], ['another tenant\'s pair', arg('--move-key', 'tenant-acme-two--move-5'), what]]);
   refuses(pick(tenant(file({ lifecycle: 'purge' })), 'Job', /^end-sessions-/), [['another mode', arg('--mode', 'freeze'), /account of a Job/]]);
+});
+test('W3 the folder of a move: no other claim, no other Pod, no other mount', () => {
+  const claimed = /volume claim in provisioning/; const waits = /Pod in provisioning/; const vol = /mounts a scratch/;
+  for (const f of Object.keys(RUNS)) {
+    const objects = tenant(examples[f]);
+    refuses(pick(objects, 'PersistentVolumeClaim', /./), [
+      ['another tenant\'s name', (o) => { o.metadata.name = o.metadata.name.replace('acme', 'acme-two'); track(o, 'tenant-acme'); }, claimed], ['another run', (o) => { o.metadata.name = 'move-acme--files-1'; track(o, 'tenant-acme'); }, claimed],
+      ['another class, which keeps the volume', (o) => { o.spec.storageClassName = 'tenant-data-retain'; }, claimed], ['a larger one', (o) => { o.spec.resources.requests.storage = '4000Gi'; }, claimed],
+      ['a volume by name', (o) => { o.spec.volumeName = 'pvc-of-globex'; }, claimed], ['the data of another claim', (o) => { o.spec.dataSource = { kind: 'PersistentVolumeClaim', name: 'move-globex--in-1' }; }, claimed],
+      ['for many nodes', (o) => { o.spec.accessModes = ['ReadWriteMany']; }, claimed]]);
+    const spec = (change) => (o) => change(o.spec, o.spec.containers[0]);
+    refuses(pick(objects, 'Pod', /./), [
+      ['a token', spec((p) => { p.automountServiceAccountToken = true; }), waits], ['an account', spec((p) => { p.serviceAccountName = 'provisioner'; }), waits],
+      ['a second volume', spec((p) => p.volumes.push({ name: 'x', secret: { secretName: 'shared-ca-cert' } })), waits], ['another tenant\'s folder', spec((p) => { p.volumes[0].persistentVolumeClaim.claimName = 'move-globex--in-1'; }), waits],
+      ['another image', spec((_, c) => { c.image = 'evil.example/x'; }), waits], ['a command', spec((_, c) => { c.command = ['sh']; }), waits], ['another argument', spec((_, c) => { c.args = ['--mode', 'provision']; }), waits],
+      ['a second container', spec((p, c) => p.containers.push({ ...c, name: 'two' })), waits], ['a network', (o) => { delete o.metadata.labels['tenant.cad/network']; }, waits], ['the node\'s network', spec((p) => { p.hostNetwork = true; }), waits],
+      ['another name', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, waits]]);
+  }
+  refuses(pick(tenant(examples.copied), 'Job', /--in-/), [['another tenant\'s folder', pod((p) => { p.volumes.find((v) => v.name === 'move').persistentVolumeClaim.claimName = 'move-globex--in-1'; }), vol], ['no wish for the node of `carry`', pod((p) => { delete p.affinity; }), vol]]);
+  refuses(pick(tenant(examples.accepting), 'Job', /^provision-/), [['the folder to write into', pod((p, c) => { delete c.volumeMounts.find((m) => m.name === 'move').readOnly; delete p.volumes.find((v) => v.name === 'move').persistentVolumeClaim.readOnly; }), /mounts a scratch|one container/]]);
+  const who = /account of a Job/;
+  refuses(pick(tenant(examples.copied), 'Job', /--erasures-/), [['the account of the move', pod((p) => { p.serviceAccountName = 'tenant-acme'; }), who], ['a token', pod((p) => { p.automountServiceAccountToken = true; }), /one container/], ['a role in OpenBao', arg('--openbao-role', 'tenant-move'), who],
+    ['a network', (o) => { delete o.spec.template.metadata.labels['tenant.cad/network']; }, /another name or shape/]]);
 });
 test('W3 the database role and the database', () => {
   const role = /not one that the tenant chart makes/; const db = role;
@@ -309,6 +351,9 @@ test('W5 Argo CD deletes what it made, but nothing without its tracking id and n
   const [purged] = [pick(tenant(file({ lifecycle: 'purge' })), 'Database', 'tenant-acme')];
   const answers = ask([role, purged, database, namespace, { ...live('Cluster', 'data', 'shared'), apiVersion: 'postgresql.cnpg.io/v1' }, live('ServiceAccount', 'provisioning', 'provisioner')], { policy: 'tenant-fence-delete' });
   assert.deepEqual(answers.map((a) => a.messages.join()), ['', '', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: Argo CD deletes only what it made', 'tenant-fence: Argo CD deletes only what it made']);
+  // The end of a run: claim, Pod and Jobs go, and nothing here holds them.
+  const run = tenant(examples.copied).filter((o) => ['PersistentVolumeClaim', 'Pod', 'Job'].includes(o.kind));
+  assert.equal(run.length, 5); assert.deepEqual(ask(run, { policy: 'tenant-fence-delete' }).flatMap((a) => a.messages), []);
   assert.equal(ask([live('ServiceAccount', 'provisioning', 'provisioner')], { policy: 'tenant-fence-delete', user: 'admin' })[0].matched, false);
 });
 
@@ -333,6 +378,8 @@ const PASSES = [
   [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
+  [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
+  [/^PersistentVolumeClaim$/, /^\/metadata\/finalizers(\/| gone)$/, 'the API server sets it'],
   // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.
   [/^Job$/, /^\/spec\/template\/spec\/containers\/0\/args\/\d+$/, 'a number, a key or a column of this tenant\'s own move', (o, x) => o.spec.template.spec.containers[0].args.every((a, i, all) => a === x.spec.template.spec.containers[0].args[i] || ['--generation', '--stop', '--rehearsal', '--source-generation', '--source-stop', '--encrypted-columns', '--move-public-key'].includes(all[i - 1]))],
   [/^Service$/, /^\/metadata\/annotations\/zz$/, 'the same: no annotation of Argo CD or Helm'],
@@ -372,8 +419,8 @@ function* changes(schema, value, path = '') {
 test('W6 every field that the schemas know is refused on a platform object, but for the list', () => {
   const seen = new Map();
   for (const text of Object.values(states())) for (const o of tenant(text)) {
-    const what = o.kind === 'Job' ? `Job ${o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
-    if (!seen.has(what)) seen.set(what, o.kind === 'Job' ? filledJob(o) : made(o));
+    const what = o.kind === 'Job' ? `Job ${o.metadata.labels['tenant.cad/mode'] ?? o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
+    if (!seen.has(what)) seen.set(what, ['Job', 'Pod', 'PersistentVolumeClaim'].includes(o.kind) ? filled(o) : made(o));
   }
   seen.set('Service', applied([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', labels: { app: 'web' } }, spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], 'tenant-acme', 'tenant-acme')[0]);
   let count = 0; const unreadable = new Set(); const used = new Set(); const holes = [];

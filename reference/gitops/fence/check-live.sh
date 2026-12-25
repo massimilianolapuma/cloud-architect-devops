@@ -16,6 +16,8 @@ expect_eq "$(kc get validatingadmissionpolicy tenant-fence-delete -o json | jq -
 for set in tenants-nonprod tenants-prod rehearsals; do
   expect_eq "$(kc -n argocd get applicationset "$set" -o json | jq '.spec.template.spec.syncPolicy.syncOptions | index("FailOnSharedResource=true") != null')" "true" "FailOnSharedResource in ${set}"
 done
+class="$(kc -n argocd get configmap tenant-fence -o jsonpath='{.data.moveStorageClass}')"
+expect_eq "$(kc get storageclass "$class" -o jsonpath='{.reclaimPolicy}')" "Delete" "reclaim policy of ${class}: the files of a move go with their claim"
 expect_eq "$(kc -n argocd get configmap tenant-fence -o jsonpath='{.data.proofs}')" "" "Applications that pass without a look"
 
 fence_tmp="$(mktemp -d)"
@@ -74,7 +76,7 @@ done
 
 # What is there already, written by Argo CD, with everything that the API server and webhooks added.
 living=0
-for kind in jobs.batch serviceaccounts roles.rbac.authorization.k8s.io rolebindings.rbac.authorization.k8s.io databases.postgresql.cnpg.io databaseroles.postgresql.cnpg.io \
+for kind in jobs.batch pods persistentvolumeclaims serviceaccounts roles.rbac.authorization.k8s.io rolebindings.rbac.authorization.k8s.io databases.postgresql.cnpg.io databaseroles.postgresql.cnpg.io \
   clusters.postgresql.cnpg.io externalsecrets.external-secrets.io secretstores.external-secrets.io passwords.generators.external-secrets.io networkpolicies.networking.k8s.io namespaces; do
   while read -r object; do
     out="$(kc replace --as "$argo" --dry-run=server -f - <<<"$object" 2>&1)" || case "$out" in *tenant-fence:*) fail "the fence refuses a living object: ${out}" ;; *) echo "  not asked ($(head -c 160 <<<"$out"))" ;; esac

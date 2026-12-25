@@ -35,7 +35,7 @@ export function literal(v) {
 function forms() {
   const found = new Map();
   for (const text of Object.values(states(ID))) for (const backup of [undefined, STORE]) for (const x of tenant(text, { platform: { ...PLATFORM, ...(backup ? { backup } : {}) } })) {
-    if (x.kind === 'Job') continue; // its arguments are free in part: written by hand
+    if (['Job', 'Pod', 'PersistentVolumeClaim'].includes(x.kind)) continue; // numbers in their names and arguments: written by hand
     const o = made(x);
     const place = o.kind === 'Namespace' ? '' : o.metadata.namespace === `tenant-${ID}` ? 'here' : o.metadata.namespace;
     const name = literal(o.metadata.name);
