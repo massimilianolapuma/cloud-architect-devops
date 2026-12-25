@@ -1,7 +1,7 @@
 export const meta = {
   name: 'topic-build',
   description: 'Build an approved guideline topic: English chapter, diagrams and runnable piece, verify, adversarial review, one fix round, Italian translation, final verify',
-  whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }.',
+  whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }. Optional: built: { task, files } when the runnable piece exists and has run already.',
   phases: [
     { title: 'Plan', detail: 'read design.md: chapter path, ADR path, runnable piece' },
     { title: 'Build', detail: 'impl-builder first, then architect-author (chapter) and diagrammer in parallel' },
@@ -30,6 +30,7 @@ const a = args || {}
 const badArgs = []
 if (!nonEmpty(a.topic) || !TOPIC_RE.test(a.topic)) badArgs.push('topic must match <section>/<topic> (lowercase letters, digits, hyphens), e.g. "00-foundations/docs-as-code"')
 if (!nonEmpty(a.title)) badArgs.push('title must be a non-empty string')
+if (a.built !== undefined && !(a.built && nonEmpty(a.built.task) && Array.isArray(a.built.files) && a.built.files.length && a.built.files.every(nonEmpty))) badArgs.push('built must be { task, files } with the task that ran and the files of the piece')
 if (badArgs.length) throw new Error(`topic-build: invalid args: ${badArgs.join('; ')}`)
 
 const topic = a.topic
@@ -232,7 +233,11 @@ phase('Build')
 // The runnable piece comes first (user decision, 2026-12-22). When the three ran in parallel, the
 // chapter and the diagrams of tenant-releases and identity-routing said that nothing had been run
 // while the proof was passing. The result is handed over as facts; RESULTS.md is the record.
-const impl = runnable
+// A piece that was built and run before (args.built) is not built again: its proof can take hours and
+// can delete the profile. Its RESULTS.md is the record, as for a piece built here.
+const impl = runnable && a.built
+  ? { status: 'done', task: a.built.task, files: a.built.files, output: 'built and run before this workflow' }
+  : runnable
   ? await agent(
     `topic: ${topic}\n\n${NO_COMMIT}`,
     { agentType: 'impl-builder', model: 'opus', label: 'runnable piece', phase: 'Build', schema: IMPL_SCHEMA },

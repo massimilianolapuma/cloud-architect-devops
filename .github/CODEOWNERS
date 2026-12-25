@@ -121,3 +121,9 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/tenant-recovery.mdx @massilp
 /website/docs/exceptions/04-business-continuity/tenant-recovery/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/tenant-recovery/ @massilp
+
+# Chapter 04-business-continuity/platform-recovery: the chapter and its folder of exception records.
+/website/docs/04-business-continuity/platform-recovery.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/platform-recovery.mdx @massilp
+/website/docs/exceptions/04-business-continuity/platform-recovery/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/platform-recovery/ @massilp
