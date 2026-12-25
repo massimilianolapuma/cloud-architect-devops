@@ -90,6 +90,8 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
 
     public Task AcceptHeadAsync(string? head, CancellationToken ct) => new PostgresRepositoryHeads(dataSource).AcceptAsync(head, ct);
 
+    public Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct) => new PostgresMovePapers(dataSource).AllAsync(ct);
+
     public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => new PostgresRecordStoreHeads(dataSource).LastAsync(ct);
 
     public Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct) => new PostgresRecordStoreHeads(dataSource).AcceptAsync(head, ct);

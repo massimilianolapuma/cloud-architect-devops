@@ -1078,7 +1078,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         _a.Registry.Seed(Ready());
         foreach (var call in new Func<Task<HttpResponseMessage>>[]
         {
-            () => _a.Post("/tenants/acme/suspension"), () => _a.As().DeleteAsync("/tenants/acme/suspension"), () => _a.As("offboarder", "rita").DeleteAsync("/tenants/acme"),
+            () => _a.As().DeleteAsync("/tenants/acme/suspension"), () => _a.As("offboarder", "rita").DeleteAsync("/tenants/acme"),
             () => _a.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }), () => Begin(_a), () => _a.Post("/id-lists", new { to = Records.B }), () => _a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }),
         })
         {
@@ -1096,15 +1096,38 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         _a.Registry.Seed(now);
         Assert.Null(await heads.WhyNotAsync(null, CancellationToken.None));
 
-        // The store is away: what was read before still counts, and an order to close is not held up by it.
-        _a.Store.FailReads = true;
-        await Refused(_a.Post("/tenants/acme/suspension"));
+        // An order that only closes passes, whatever is wrong with store or registry, and the answer says what has to be done.
         _a.Registry.Seed(Ready());
-        await Says(HttpStatusCode.ServiceUnavailable, _a.Post("/tenants/acme/suspension"));
+        var closed = await Ok(_a.Post("/tenants/acme/suspension"));
+        Assert.Contains("Only this order is written: the record store has to come back", closed.GetProperty("note").GetString());
+        Assert.Equal(TenantStates.Suspended, _a.Row()!.State);
+        Assert.Equal(OutboxKinds.Suspend, _a.Registry.Outbox[^1].Kind);
+        await Says(HttpStatusCode.ServiceUnavailable, _a.As(who: "rita").DeleteAsync("/tenants/acme/suspension")); // it opens nobody
+
         using var fresh = new Site(_keys, Records.A);
         fresh.Store.FailReads = true;
         fresh.Registry.Seed(Ready());
-        Assert.Contains("does not answer", await Says(HttpStatusCode.ServiceUnavailable, fresh.Post("/tenants/acme/suspension")));
+        Assert.Contains("does not answer", await Says(HttpStatusCode.ServiceUnavailable, fresh.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" })));
+        Assert.Contains("does not answer", (await Ok(fresh.Post("/tenants/acme/suspension"))).GetProperty("note").GetString());
+
+        // Once read, the store may be away: what it said still counts.
+        fresh.Store.FailReads = false;
+        fresh.Registry.Seed(Ready());
+        await Ok(fresh.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }));
+        fresh.Store.FailReads = true;
+        Assert.False((await Ok(fresh.Post("/tenants/acme/suspension"))).TryGetProperty("note", out _));
+    }
+
+    /// <summary>With a foreign head the file cannot be written: an order that is only in the registry would close nobody, and the answer says how a person does.</summary>
+    [Fact]
+    public async Task WithAForeignHeadToo_AnOrderToClose_SaysTheWayByHand()
+    {
+        using var old = new Site(_keys, Records.A, unknownHead: true);
+        old.Registry.Seed(Ready());
+        old.Registry.AddEvent("acme", 1, EventKinds.Committed, "tenant-manager", commitSha: "sha");
+        old.Store.FailReads = true;
+        Assert.Contains("Close by hand, two people", await Says(HttpStatusCode.ServiceUnavailable, old.Post("/tenants/acme/suspension")));
+        Assert.Equal(TenantStates.Ready, old.Row()!.State);
     }
 
     /// <summary>Without the settings nobody asks a store. A registry that knows of a move, or of a store, says that there should be one.</summary>
@@ -1115,7 +1138,8 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         plain.Registry.Seed(Ready());
         await Ok(plain.Post("/tenants/acme/suspension")); // never in a move: not concerned
         plain.Registry.Seed(Ready() with { HubMove = new HubMove { Stop = 1 } });
-        Assert.Contains("no record store is configured", await Says(HttpStatusCode.ServiceUnavailable, plain.Post("/tenants/acme/suspension")));
+        Assert.Contains("no record store is configured", await Says(HttpStatusCode.ServiceUnavailable, plain.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" })));
+        Assert.Contains("no record store is configured", (await Ok(plain.Post("/tenants/acme/suspension"))).GetProperty("note").GetString());
     }
 
     // ---- who may, and a service without moves

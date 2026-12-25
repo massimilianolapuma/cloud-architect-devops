@@ -28,10 +28,10 @@ public static class RecoveryCommand
           --openbao-at  <moment>|living|unknown
                                             the moment that each was brought back to, with its offset; two known
                                             moments that differ are refused
-          --move-records store|store:<name>|none:<name>
+          --move-records store|"store:<name> and <name>"|none:<name>
                                             the signed records of the moves between hubs, from the store of the settings
-                                            (Moves:*); the person who says that a store that came back older has everything
-                                            again; or the one who says that this hub has taken part in no move
+                                            (Moves:*); the two people who say that a store that came back older has
+                                            everything again; or the one who says that this hub has taken part in no move
           --accept-empty-repository         a person says that an empty tenants repository is right
         """;
 
@@ -119,11 +119,35 @@ public static class RecoveryCommand
         }
     }
 
-    private static Func<CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config)
+    private static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config) =>
+        Records(store, new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome)), config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
+
+    /// <summary>The store as a comparison reads it: first it gets back what this hub signed and only its registry still has.</summary>
+    internal static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(IRecordStore store, MoveBook book, PlacementOptions placement)
     {
-        var book = new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome));
-        var placement = config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions();
-        return ct => MovesRead.ReadAsync(store, book, placement, ct);
+        return async (papers, ct) =>
+        {
+            await PutBackAsync(papers, store, book, ct);
+            return await MovesRead.ReadAsync(store, book, placement, ct);
+        };
+    }
+
+    /// <summary>
+    /// The records that this hub signed and its registry kept, if the store lacks them. Only with a good signature, under their own name,
+    /// and never beside the opposite answer: then two people had answered in its place, and the store decides.
+    /// </summary>
+    internal static async Task PutBackAsync(IReadOnlyDictionary<string, string> papers, IRecordStore store, MoveBook book, CancellationToken ct)
+    {
+        var there = (await store.ReadAllAsync(ct)).Files;
+        foreach (var (name, file) in papers.Where(p => !there.ContainsKey(p.Key) && !(RecordStoreRules.OppositeOf(p.Key) is { } other && there.ContainsKey(other))).OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            var record = (await book.OpenAsync(file, ct)).Record;
+            if (record.Name != name || (record.Signer != book.Hub))
+            {
+                throw new MoveRefusedException($"the registry keeps {name}, and the file is {record.Name} of {record.Signer}");
+            }
+            await store.PutAsync(name, file, ct);
+        }
     }
 
     private static async Task<int> CompareAsync(RecoveryRun run, RecoveryInputs inputs, string file, TextWriter output, CancellationToken ct)
@@ -186,7 +210,7 @@ public static class RecoveryCommand
                 "--known-list" => Once(ref known, value),
                 "--registry-at" => Once(ref registryAt, value),
                 "--openbao-at" => Once(ref openBaoAt, value),
-                "--move-records" => (value == "store" || (value.Split(':', 2) is ["none" or "store", var who] && !string.IsNullOrWhiteSpace(who) && who == Read.Printable(who))) && Once(ref moves, value),
+                "--move-records" => (value == "store" || (value.Split(':', 2) is ["none" or "store", var who] && !string.IsNullOrWhiteSpace(who) && who == Read.Printable(who) && (value[0] == 'n' || TwoNames(who).Length is 1 or 2))) && Once(ref moves, value),
                 "--out" => Once(ref file, value),
                 "--list" => Once(ref list, value),
                 "--signature" => Add(signatures, value),
@@ -202,8 +226,11 @@ public static class RecoveryCommand
         var compare = args[1] == "compare";
         return incident is null || known is null || registryAt is null || openBaoAt is null || moves is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
             ? null
-            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt), moves.StartsWith("none:", StringComparison.Ordinal) ? moves["none:".Length..].Trim() : null) { StoreBy = moves.StartsWith("store:", StringComparison.Ordinal) ? moves["store:".Length..].Trim() : null }, file, list, signatures);
+            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt), moves.StartsWith("none:", StringComparison.Ordinal) ? moves["none:".Length..].Trim() : null) { StoreBy = moves.StartsWith("store:", StringComparison.Ordinal) ? TwoNames(moves["store:".Length..]) : [] }, file, list, signatures);
     }
+
+    /// <summary>`Bea, Cleo` or `Bea and Cleo`; the second form passes the runbook's script as one person's name does.</summary>
+    private static string[] TwoNames(string said) => said.Split([",", " and "], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static bool Once(ref string? target, string value)
     {

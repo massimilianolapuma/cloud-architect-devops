@@ -30,6 +30,14 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             return RegistryResult.Conflict(closed);
         }
 
+        // What a life that came from another hub left behind goes on with the id. The row is locked until the end.
+        HubMove? before;
+        await using (var select = new NpgsqlCommand($"SELECT {Columns} FROM tenants WHERE id = @id FOR UPDATE", connection, tx))
+        {
+            select.Parameters.AddWithValue("id", tenant.Id);
+            before = (await ReadSingle(select, ct))?.HubMove;
+        }
+
         // A new id inserts generation 1. An id whose row is 'deleted' is onboarded
         // again with generation + 1. Any other existing row is a conflict: the
         // WHERE leaves it untouched and RETURNING gives no row. Two concurrent
@@ -52,7 +60,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
                    updated_at   = EXCLUDED.updated_at,
                    move_phase   = NULL,
                    suspension_applied_at = NULL, purge_after = NULL, held_since = NULL, held_reason = NULL, purge_not_before = NULL, purge_withdrawal_by = NULL,
-                   data_gone = NULL, hub_move = NULL
+                   data_gone = NULL, hub_move = @hub_move
              WHERE tenants.state = 'deleted' AND NOT COALESCE((tenants.hub_move->>'HasDeparted')::boolean, false)
             RETURNING {Columns}
             """, connection, tx);
@@ -64,6 +72,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         upsert.Parameters.AddWithValue("ring", tenant.Ring);
         upsert.Parameters.AddWithValue("class", tenant.Class);
         upsert.Parameters.AddWithValue("now", clock.GetUtcNow());
+        upsert.Parameters.Add(MoveOf(HubMove.AfterOnboarding(before)));
 
         var row = await ReadSingle(upsert, ct);
         if (row is null)
@@ -488,7 +497,9 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         command.Parameters.Add(new NpgsqlParameter<string?>("mark_reason", held?.Reason) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
     }
 
-    private static NpgsqlParameter MoveOf(Tenant tenant) => new NpgsqlParameter<string?>("hub_move", tenant.HubMove is null ? null : JsonSerializer.Serialize(tenant.HubMove))
+    private static NpgsqlParameter MoveOf(Tenant tenant) => MoveOf(tenant.HubMove);
+
+    private static NpgsqlParameter MoveOf(HubMove? move) => new NpgsqlParameter<string?>("hub_move", move is null ? null : JsonSerializer.Serialize(move))
         { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb };
 
     internal static NpgsqlParameter Text(string name, string? value) => new NpgsqlParameter<string?>(name, value) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text };

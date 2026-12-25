@@ -10,7 +10,7 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease, TenantManager.Api.Moves.IMovePapers
 {
     private int _processedOutbox;
     private readonly object _gate = new();
@@ -46,7 +46,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 generation = existing.Generation + 1;
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
-                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring };
+                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring, HubMove = HubMove.AfterOnboarding(existing?.HubMove) };
             Put(row);
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard, null, tenant.EventDetail);
             return Task.FromResult(RegistryResult.Accepted(row));
@@ -294,6 +294,16 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     }
 
     public string? RecordStoreHead { get; set; }
+
+    public Dictionary<string, string> Papers { get; } = [];
+
+    public Task KeepAsync(string name, string file, CancellationToken ct)
+    {
+        Papers.TryAdd(name, file);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct) => Task.FromResult<IReadOnlyDictionary<string, string>>(Papers);
 
     public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => Task.FromResult(RecordStoreHead);
 

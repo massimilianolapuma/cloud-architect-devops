@@ -32,12 +32,21 @@ public sealed class OutboxProcessor(
     public async Task<int> ProcessPendingAsync(CancellationToken ct, int max = 50)
     {
         var done = 0;
+        UnknownHeadException? stopped = null;
         foreach (var item in await outbox.PendingAsync(max, ct))
         {
-            await outbox.CompleteAsync(item, await WriteAsync(item, ct), ct);
-            done++;
+            try
+            {
+                await outbox.CompleteAsync(item, await WriteAsync(item, ct), ct);
+                done++;
+            }
+            catch (UnknownHeadException e)
+            {
+                // It waits. One behind it may be an order that only closes, and that passes.
+                stopped ??= e;
+            }
         }
-        return done;
+        return stopped is null ? done : throw stopped;
     }
 
     private async Task<string?> WriteAsync(OutboxItem item, CancellationToken ct)

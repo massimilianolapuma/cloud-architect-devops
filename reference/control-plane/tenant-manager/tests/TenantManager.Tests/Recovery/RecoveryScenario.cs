@@ -92,13 +92,13 @@ internal sealed class RecoveryScenario : IDisposable
     /// <summary>Who says that this hub has taken part in no move; null: its record store is read.</summary>
     public string? NoMovesBy { get; set; } = "Bruno";
 
-    /// <summary>Who says that a record store that came back older has everything again.</summary>
-    public string? StoreBy { get; set; }
+    /// <summary>The two who say that a record store that came back older has everything again.</summary>
+    public IReadOnlyList<string> StoreBy { get; set; } = [];
 
     public string? RecordStoreOfTheList { get; set; }
 
     /// <summary>Reads the record store; null when none is configured.</summary>
-    public Func<CancellationToken, Task<TenantManager.Api.Moves.MovesRead>>? Records { get; set; }
+    public Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<TenantManager.Api.Moves.MovesRead>>? Records { get; set; }
 
     public RestoredTo Restored { get; set; } = new("2026-12-24T02:55:00Z", "2026-12-24T02:55:00Z");
 

@@ -61,6 +61,22 @@ public sealed class RecoveryCommandTests : IClassFixture<SignersFixture>, IDispo
         Assert.Equal("suspended/1 | suspended/1", _s.Now("acme"));
     }
 
+    /// <summary>One name, or two; the form of the call is no refusal, what is missing is.</summary>
+    [Theory]
+    [InlineData("store:Bea", 1)]
+    [InlineData("store:Bea and Cleo", 1)]
+    [InlineData("store:Bea, Cleo", 1)]
+    [InlineData("store:", 2)]
+    [InlineData("store:Bea and Cleo and Dan", 2)]
+    public async Task WhoSaysThatAStoreIsWhole_IsOneNameOrTwo(string said, int code)
+    {
+        var sources = Sources();
+        sources[^1] = said;
+        var asked = await Run(["recovery", "compare", .. sources, "--out", List]);
+        Assert.Equal(code, asked.Code);
+        Assert.Equal(code == 1, asked.Out.Contains("no record store is configured"));
+    }
+
     [Fact]
     public async Task ARefusal_ExitsWith1_AndDoesNotSayOk()
     {

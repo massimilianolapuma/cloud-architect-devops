@@ -120,6 +120,9 @@ public interface IRecoveryStore
     /// <summary>The end of a recovery: this head, null for an empty repository, is the one that a normal instance goes on from.</summary>
     Task AcceptHeadAsync(string? head, CancellationToken ct);
 
+    /// <summary>The signed files of this hub's own records, by name.</summary>
+    Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct);
+
     /// <summary>The head of the record store of the moves that this registry saw last; null when it saw none.</summary>
     Task<string?> RecordStoreHeadAsync(CancellationToken ct);
 
