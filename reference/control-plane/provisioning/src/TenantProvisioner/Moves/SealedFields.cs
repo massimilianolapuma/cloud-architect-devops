@@ -397,7 +397,7 @@ public sealed class MovePair(OpenBaoClient bao, string mount, string name)
     {
         if (await bao.ReadAsync($"{mount}/keys/{name}", ct) is null)
         {
-            await bao.WriteAsync($"{mount}/keys/{name}", new { type = "rsa-4096", exportable = false }, ct);
+            await bao.WriteAsync($"{mount}/keys/{name}", new { type = "rsa-4096" }, ct); // not exportable by default, and the policy lets nothing else be said
         }
         return await PublicKeyAsync(ct);
     }

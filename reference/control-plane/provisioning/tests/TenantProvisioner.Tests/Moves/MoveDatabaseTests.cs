@@ -206,6 +206,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
     [InlineData("CREATE SEQUENCE s", true)]
     [InlineData("SELECT lo_create(1)", true)]
     [InlineData("CREATE EXTENSION hstore", false)]
+    [InlineData("CREATE TYPE pair AS (a int, b int)", true)]
     [InlineData("SELECT 1", false)]
     public async Task WhatCountsAsAnObject(string sql, bool counts)
     {
@@ -218,6 +219,20 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
     }
 
     /// <summary>The tenant's code can end the session with the lock: it has the same role.</summary>
+    /// <summary>dblink has a composite type, whose row in pg_class does not belong to the extension. Only the operator can make it.</summary>
+    [Fact]
+    public async Task AnUntrustedExtension_DoesNotCount_ButATableOfTheAdministratorDoes()
+    {
+        await using var held = await Arriving(B).LockAsync(_password, CancellationToken.None);
+        await held.EmptyAsync(CancellationToken.None);
+        var admin = new NpgsqlConnectionStringBuilder(_server) { Pooling = false, Database = B };
+
+        await RunAsync(admin, "CREATE EXTENSION dblink");
+        Assert.False((await held.StateAsync(CancellationToken.None)).HasObjects);
+        await RunAsync(admin, "CREATE TABLE of_the_administrator (a int PRIMARY KEY)");
+        Assert.True((await held.StateAsync(CancellationToken.None)).HasObjects);
+    }
+
     [Fact]
     public async Task ALostLock_IsNoticed()
     {
