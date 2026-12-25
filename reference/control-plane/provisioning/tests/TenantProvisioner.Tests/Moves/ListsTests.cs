@@ -291,7 +291,6 @@ public class ListsTests
 
         Assert.Contains("\npurpose\trehearsal\n", list.ToText(), StringComparison.Ordinal);
         Assert.Equal("a93dcba46db01faaba88b4013c99118ba1faa373935e6b72d13038ee3d2309fd", list.Hash);
-        Assert.Equal($"lists purpose=rehearsal tenant=acme generation=4 sha256={list.Hash}", list.ResultLine);
     }
 
     /// <summary>Sequences do not belong to a snapshot: 190 in the list, 230 in the copy (trial T4).</summary>
@@ -306,18 +305,51 @@ public class ListsTests
         Assert.False(ListComparison.Of(await ListAsync(Example(), Rehearsal), await ListAsync(target, Rehearsal)).Equal);
     }
 
-    [Fact]
-    public void OnlyTheListOfThisStop_ServesADeparture()
-    {
-        Assert.Equal(ListHash, TenantLists.HashForDeparture(ExampleText, "acme", 4, 7));
+    // ---- the source's result, whose hash is signed
 
-        Assert.Throws<MoveRefusedException>(() => TenantLists.HashForDeparture(ExampleText, "globex", 4, 7));
-        Assert.Throws<MoveRefusedException>(() => TenantLists.HashForDeparture(ExampleText, "acme", 5, 7));
-        Assert.Throws<MoveRefusedException>(() => TenantLists.HashForDeparture(ExampleText, "acme", 4, 8));
-        var rehearsal = Closed(ExampleText.Replace("purpose\tstop\t7", "purpose\trehearsal", StringComparison.Ordinal));
-        Assert.True(TenantLists.Parse(rehearsal).Header.IsRehearsal);
-        Assert.Contains("rehearsal", Assert.Throws<MoveRefusedException>(() => TenantLists.HashForDeparture(rehearsal, "acme", 4, 7)).Message, StringComparison.Ordinal);
+    private const string SealedHash = "9fbb5ce7ed68bb5c563c6860a4ed3a686b6ecfb730d05be7459d7ec68509dc86";
+    private const string Result = "move-result/1 purpose=stop:7 tenant=acme generation=4 lists-sha256=" + ListHash + " sealed-sha256=" + SealedHash;
+    private static string RehearsalResult => Result.Replace("stop:7", "rehearsal", StringComparison.Ordinal);
+
+    [Fact]
+    public void TheResult_IsOneLine_WithTheHashThatPythonMade()
+    {
+        var result = new SourceResult(Stop, ListHash, SealedHash);
+
+        Assert.Equal(Result, result.ToString());
+        Assert.Equal("f22e338fd0c9361c53de307bb9ec1e613cafb8d90688ba48b4122c3f61ec2ec7", result.Hash);
+        Assert.Equal(result, SourceResult.Parse(Result));
+        Assert.True(SourceResult.Parse(RehearsalResult).Header.IsRehearsal);
     }
+
+    [Fact]
+    public void OnlyTheResultOfThisStop_ServesADeparture()
+    {
+        Assert.Equal(new SourceResult(Stop, ListHash, SealedHash).Hash, SourceResult.HashForDeparture(Result, "acme", 4, 7));
+
+        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "globex", 4, 7));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "acme", 5, 7));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "acme", 4, 8));
+        Assert.Contains("rehearsal", Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(RehearsalResult, "acme", 4, 7)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AResult_IsTakenOnlyWithTheSignedHash()
+    {
+        var signed = new SourceResult(Stop, ListHash, SealedHash).Hash;
+        Assert.Equal(ListHash, SourceResult.Checked(Result, signed, Stop).ListsSha256);
+
+        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result.Replace(SealedHash, ListHash, StringComparison.Ordinal), signed, Stop));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result, signed, Stop with { Stop = 8 }));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked("", signed, Stop));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("move-result/1")]
+    [InlineData(Result + "\n")]
+    [InlineData(Result + " more")]
+    public void AResultThatCannotBeRead_IsRefused(string text) => Assert.Throws<MoveRefusedException>(() => SourceResult.Parse(text));
 
     // ---- batches
 

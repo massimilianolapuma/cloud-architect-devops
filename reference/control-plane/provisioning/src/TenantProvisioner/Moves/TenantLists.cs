@@ -38,7 +38,8 @@ public sealed record SequenceValue(string Name, long Last, bool Called);
 /// <summary>
 /// The lists of one side, in one text: the first list (tables, sequences, large objects, schema) and the second one
 /// (the encrypted columns). The text is canonical, so equal data in one stop give the same <see cref="Hash"/> at both
-/// sides, and that is what a departure record names. The last line counts and hashes the others: a cut list is unreadable.
+/// sides. The last line counts and hashes the others, so a cut list is unreadable. That is against accidents: anybody
+/// can write a list with a last line that fits. Who made it is shown by the signed <see cref="SourceResult"/> only.
 /// </summary>
 public sealed class TenantLists
 {
@@ -67,9 +68,6 @@ public sealed class TenantLists
 
     /// <summary>SHA-256 of the whole text, purpose included.</summary>
     public string Hash => Sha256(ToText());
-
-    /// <summary>One line without data, for the Job's log and for the message that Kubernetes keeps of an ended container.</summary>
-    public string ResultLine => $"lists {Header} sha256={Hash}";
 
     public string ToText()
     {
@@ -102,22 +100,6 @@ public sealed class TenantLists
         {
             throw new MoveRefusedException("the list cannot be read", e);
         }
-    }
-
-    /// <summary>
-    /// The hash for a departure record: only of a list made in this stop of this tenant. A rehearsal's list is refused
-    /// whatever is in it.
-    /// </summary>
-    public static string HashForDeparture(string text, string tenant, long generation, long stop)
-    {
-        var list = Parse(text);
-        if (list.Header.IsRehearsal)
-        {
-            throw new MoveRefusedException("a rehearsal's list never serves a departure");
-        }
-        return list.Header == new ListHeader(tenant, generation, stop)
-            ? list.Hash
-            : throw new MoveRefusedException($"the list is of another stop: {list.Header}");
     }
 
     private static TenantLists Read(string text)

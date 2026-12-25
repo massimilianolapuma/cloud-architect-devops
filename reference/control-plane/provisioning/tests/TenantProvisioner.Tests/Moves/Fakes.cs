@@ -94,14 +94,44 @@ internal sealed class FakeDatabase : IListSource, IFieldWriter
 
     public Task<string> SchemaAsync(CancellationToken ct) => Task.FromResult(Schema);
 
-    public Task WriteAsync(string table, string column, IReadOnlyList<StoredField> fields, CancellationToken ct)
+    /// <summary>How many batches reached the database, committed or not.</summary>
+    public int Writes { get; private set; }
+
+    public Task<IFieldWrite> BeginAsync(CancellationToken ct) => Task.FromResult<IFieldWrite>(new Transaction(this));
+
+    /// <summary>Works on a copy. As in the real one, a write that is not committed leaves nothing.</summary>
+    private sealed class Transaction(FakeDatabase database) : IFieldWrite
     {
-        var shape = Tables.Single(t => t.Shape.Name == table).Shape;
-        foreach (var field in fields)
+        private readonly FakeDatabase _copy = database.Copy();
+
+        public IReadOnlyList<TableShape> Tables => [.. database.Tables.Select(t => t.Shape)];
+
+        public Task<long> WriteAsync(TableShape table, ColumnShape column, IReadOnlyList<StoredField> fields, CancellationToken ct)
         {
-            Rows(table).Single(r => shape.Key.Select(k => r[Index(shape, k)]).SequenceEqual(field.Key))[Index(shape, column)] = field.Value;
+            database.Writes++;
+            long found = 0;
+            foreach (var field in fields)
+            {
+                foreach (var row in _copy.Rows(table.Name).Where(r => table.Key.Select(k => r[Index(table, k)]).SequenceEqual(field.Key)))
+                {
+                    row[Index(table, column.Name)] = field.Value;
+                    found++;
+                }
+            }
+            return Task.FromResult(found);
         }
-        return Task.CompletedTask;
+
+        public Task CommitAsync(CancellationToken ct)
+        {
+            foreach (var table in database.Tables)
+            {
+                table.Rows.Clear();
+                table.Rows.AddRange(_copy.Rows(table.Shape.Name));
+            }
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

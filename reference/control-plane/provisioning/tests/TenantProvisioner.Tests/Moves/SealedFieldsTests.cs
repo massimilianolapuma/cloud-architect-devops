@@ -42,22 +42,155 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     /// <summary>The Job at the source: its list, and the sealed file.</summary>
     private async Task<(TenantLists List, string File)> SealAsync(FakeDatabase database, ListHeader? header = null)
     {
-        var file = new StringWriter();
+        var file = new MemoryStream();
         using var writer = new SealedWriter(file, header ?? Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
         var list = await ListBuilder.BuildAsync(database, header ?? Stop, Declared,
             new FieldReading(_source.Fields(), "tenant-acme", writer.HashKey, writer.AddAsync), CancellationToken.None);
+        var sha256 = await writer.CompleteAsync(CancellationToken.None);
+        var text = Encoding.UTF8.GetString(file.ToArray());
+        Assert.Equal(Sha256(text), sha256);
+        return (list, text);
+    }
+
+    private static string Sha256(string file) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(file)));
+
+    /// <summary>A file with fields of the caller's choice. The public half is enough to make one.</summary>
+    private async Task<string> FileOfAsync(params ClearField[] fields)
+    {
+        var file = new MemoryStream();
+        using var writer = new SealedWriter(file, Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        foreach (var field in fields)
+        {
+            await writer.AddAsync(field, CancellationToken.None);
+        }
         await writer.CompleteAsync(CancellationToken.None);
-        return (list, file.ToString());
+        return Encoding.UTF8.GetString(file.ToArray());
+    }
+
+    /// <summary>Opens a file as if the source had signed exactly these bytes, unless a test names another hash.</summary>
+    private Task<SealedReader> OpenAsync(string file, ListHeader? header = null, MovePair? pair = null, string? signed = null) =>
+        SealedReader.OpenAsync(new MemoryStream(Encoding.UTF8.GetBytes(file)), signed ?? Sha256(file), header ?? Stop, pair ?? TargetPair(), CancellationToken.None);
+
+    private async Task WriteBackAsync(FakeDatabase copy, string file, ListHeader? header = null, string? signed = null, EncryptedColumn[]? declared = null, FieldsLine[]? listed = null)
+    {
+        using var reader = await OpenAsync(file, header, signed: signed);
+        await reader.WriteBackAsync(_target.Fields(), "tenant-acme", copy, declared ?? Declared,
+            listed ?? [new("public.orders", "secret", copy.Rows("public.orders").Count, new string('0', 64))], CancellationToken.None);
     }
 
     /// <summary>The Job at the target: fields encrypted again and written, then the same list from what stands in the database.</summary>
-    private async Task<TenantLists> ArriveAsync(FakeDatabase copy, string file, MovePair? pair = null, ListHeader? header = null, Action? beforeTheList = null)
+    private async Task<TenantLists> ArriveAsync(FakeDatabase copy, string file, ListHeader? header = null, Action? beforeTheList = null)
     {
-        using var reader = await SealedReader.OpenAsync(new StringReader(file), header ?? Stop, pair ?? TargetPair(), CancellationToken.None);
-        await reader.WriteBackAsync(_target.Fields(), "tenant-acme", copy, CancellationToken.None);
+        await WriteBackAsync(copy, file, header);
+        using var reader = await OpenAsync(file, header);
         beforeTheList?.Invoke();
         return await ListBuilder.BuildAsync(copy, header ?? Stop, Declared, new FieldReading(_target.Fields(), "tenant-acme", reader.HashKey), CancellationToken.None);
     }
+
+    /// <summary>Refused, the database as it was. The same call with the true file passes and writes.</summary>
+    private async Task AssertRefusedAsync(string bad, string? signed = null, bool openBaoAsked = true, int writes = 0)
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (_, good) = await SealAsync(database);
+        var copy = database.Copy();
+        TargetPair();
+        var opened = 0;
+        var open = _target.Pairs[Pair];
+        var pair = new MovePair(_target.Client(), "transit", Pair);
+        _target.Pairs[Pair] = wrapped => { opened++; return open(wrapped); };
+
+        await Assert.ThrowsAsync<MoveRefusedException>(async () =>
+        {
+            using var reader = await OpenAsync(bad, pair: pair, signed: signed);
+            await reader.WriteBackAsync(_target.Fields(), "tenant-acme", copy, Declared, [new("public.orders", "secret", 3, new string('0', 64))], CancellationToken.None);
+        });
+
+        Assert.Equal(openBaoAsked, opened > 0);
+        Assert.Equal(writes, copy.Writes);
+        Assert.Equal(database.Rows("public.orders").Select(r => r[3]), copy.Rows("public.orders").Select(r => r[3]));
+        await WriteBackAsync(copy, good, signed: Sha256(good));
+        Assert.NotEqual(database.Rows("public.orders")[0][3], copy.Rows("public.orders")[0][3]);
+    }
+
+    private static ClearField Field(string id, string value = "forged", string table = "public.orders", string column = "secret") =>
+        new(table, column, [id], Encoding.UTF8.GetBytes(value));
+
+    // ---- who made the file
+
+    /// <summary>The public half is no secret. A whole and fitting file of somebody else opens, and only the signed hash stops it.</summary>
+    [Fact]
+    public async Task AFileForgedWithThePublicHalf_IsRefusedBeforeOpenBaoIsAsked()
+    {
+        var forged = await FileOfAsync(Field("1"), Field("2"), Field("10"));
+        var (_, good) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
+
+        await AssertRefusedAsync(forged, signed: Sha256(good), openBaoAsked: false);
+
+        // The control: without the signed hash nothing in the file itself would give it away.
+        var copy = FakeDatabase.Example(_source, "tenant-acme").Copy();
+        await WriteBackAsync(copy, forged);
+        Assert.Equal(1, copy.Writes);
+    }
+
+    [Fact]
+    public async Task ATrueFileOfAnEarlierStop_IsRefused()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (_, earlier) = await SealAsync(database, Stop with { Stop = 6 });
+        var (_, good) = await SealAsync(database);
+
+        await AssertRefusedAsync(earlier, signed: Sha256(good), openBaoAsked: false);
+        await AssertRefusedAsync(earlier, openBaoAsked: false); // also if its own hash were signed: the head names stop 6
+    }
+
+    [Theory]
+    [InlineData("public.orders", "who")]
+    [InlineData("public.log", "what")]
+    [InlineData("public.orders; DROP TABLE public.orders", "secret")]
+    [InlineData("public.orders", "secret = 'x' --")]
+    public async Task AFieldOfAColumnThatIsNotDeclared_IsRefused(string table, string column) =>
+        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("10", table: table, column: column)));
+
+    [Fact]
+    public async Task AFieldTwice_IsRefused() => await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("2", "another")));
+
+    [Fact]
+    public async Task ADeclaredColumnThatIsMissingOrShort_IsRefused()
+    {
+        await AssertRefusedAsync(await FileOfAsync());
+        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2")));
+    }
+
+    [Fact]
+    public async Task AFieldWithoutAWholeKey_IsRefused() =>
+        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), new ClearField("public.orders", "secret", ["10", "11"], [1])));
+
+    /// <summary>Only the database can tell. The other rows of the same transaction go back.</summary>
+    [Fact]
+    public async Task ARowThatDoesNotExist_IsRefused_AndNothingStays() =>
+        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("99")), writes: 1);
+
+    [Fact]
+    public async Task ColumnsOfTheListThatAreNotTheDeclaredOnes_AreRefused()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (_, file) = await SealAsync(database);
+        var copy = database.Copy();
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => WriteBackAsync(copy, file, listed: []));
+        await Assert.ThrowsAsync<MoveRefusedException>(() => WriteBackAsync(copy, file, declared: []));
+        await Assert.ThrowsAsync<MoveRefusedException>(() => WriteBackAsync(copy, file, declared: [.. Declared, new("public.orders", "gone")]));
+
+        Assert.Equal(0, copy.Writes);
+        await WriteBackAsync(copy, file);
+        Assert.Equal(1, copy.Writes);
+    }
+
+    [Fact]
+    public void APairOfAnotherTenant_IsNotSealedFor() =>
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, "tenant-globex--move-5", pairs.Right.ExportSubjectPublicKeyInfoPem()));
+
+    // ---- the two sides
 
     [Fact]
     public async Task FieldsSealedAtTheSource_AreUnderTheTargetsKey_AndTheListsAreEqual()
@@ -118,7 +251,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
         var pair = TargetPair(pairs.Wrong);
         _target.Pairs[Pair] = _ => throw new InvalidOperationException("asked");
 
-        await Assert.ThrowsAsync<MoveRefusedException>(() => SealedReader.OpenAsync(new StringReader(file), Stop, pair, CancellationToken.None));
+        await Assert.ThrowsAsync<MoveRefusedException>(() => OpenAsync(file, pair: pair));
     }
 
     /// <summary>Even if the public half says that it is the right one, the private half decides.</summary>
@@ -128,7 +261,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
         var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
         var pair = TargetPair(pairs.Wrong, pairs.Right.ExportSubjectPublicKeyInfoPem());
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => SealedReader.OpenAsync(new StringReader(file), Stop, pair, CancellationToken.None));
+        await Assert.ThrowsAsync<HttpRequestException>(() => OpenAsync(file, pair: pair));
     }
 
     [Theory]
@@ -141,7 +274,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
         var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
 
         await Assert.ThrowsAsync<MoveRefusedException>(() =>
-            SealedReader.OpenAsync(new StringReader(file), new ListHeader(tenant, generation, stop), TargetPair(), CancellationToken.None));
+            OpenAsync(file, new ListHeader(tenant, generation, stop)));
     }
 
     public static TheoryData<string> Damage => new()
@@ -195,15 +328,20 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     [Fact]
     public async Task ATenantWithoutEncryptedFields_HasAFileToo()
     {
-        var file = new StringWriter();
-        using var writer = new SealedWriter(file, Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
-        await writer.CompleteAsync(CancellationToken.None);
+        await WriteBackAsync(new FakeDatabase(), await FileOfAsync(), declared: [], listed: []);
 
-        using var reader = await SealedReader.OpenAsync(new StringReader(file.ToString()), Stop, TargetPair(), CancellationToken.None);
-        await reader.WriteBackAsync(_target.Fields(), "tenant-acme", new FakeDatabase(), CancellationToken.None);
-
-        Assert.Equal(writer.HashKey, reader.HashKey);
         Assert.Empty(_target.Requests);
+    }
+
+    /// <summary>A declared column in a table without rows has no field in the file. That is not a missing column.</summary>
+    [Fact]
+    public async Task ADeclaredColumnWithoutRows_Passes()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        database.Rows("public.orders").Clear();
+        var (list, file) = await SealAsync(database);
+
+        Assert.True(ListComparison.Of(list, await ArriveAsync(database.Copy(), file)).Equal);
     }
 
     [Fact]
@@ -211,8 +349,8 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     {
         using var small = RSA.Create(2048);
 
-        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new StringWriter(), Stop, Pair, small.ExportSubjectPublicKeyInfoPem()));
-        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new StringWriter(), Stop, Pair, "no key"));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, small.ExportSubjectPublicKeyInfoPem()));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, "no key"));
     }
 
     // ---- the pair in the target's OpenBao

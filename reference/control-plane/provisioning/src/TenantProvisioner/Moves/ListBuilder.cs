@@ -45,10 +45,22 @@ public interface IListSource : IAsyncDisposable
     Task<string> SchemaAsync(CancellationToken ct);
 }
 
-/// <summary>Writes fields that were encrypted again into their rows.</summary>
+/// <summary>Where fields that were encrypted again are written.</summary>
 public interface IFieldWriter
 {
-    Task WriteAsync(string table, string column, IReadOnlyList<StoredField> fields, CancellationToken ct);
+    Task<IFieldWrite> BeginAsync(CancellationToken ct);
+}
+
+/// <summary>One transaction. Without <see cref="CommitAsync"/> nothing of it stays.</summary>
+public interface IFieldWrite : IAsyncDisposable
+{
+    /// <summary>The tables from the database's catalog. Only these objects may name what is written.</summary>
+    IReadOnlyList<TableShape> Tables { get; }
+
+    /// <returns>How many rows were found and changed.</returns>
+    Task<long> WriteAsync(TableShape table, ColumnShape column, IReadOnlyList<StoredField> fields, CancellationToken ct);
+
+    Task CommitAsync(CancellationToken ct);
 }
 
 /// <summary>
@@ -93,7 +105,7 @@ public static class ListBuilder
     /// Each column must exist once, hold text, and be in a table with a key that it is not part of: the target finds
     /// the row by that key.
     /// </summary>
-    private static void CheckDeclaration(IReadOnlyList<TableShape> shapes, IReadOnlyCollection<EncryptedColumn> declared)
+    internal static void CheckDeclaration(IReadOnlyList<TableShape> shapes, IReadOnlyCollection<EncryptedColumn> declared)
     {
         if (declared.Distinct().Count() != declared.Count)
         {
