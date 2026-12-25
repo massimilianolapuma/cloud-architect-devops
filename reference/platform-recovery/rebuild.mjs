@@ -119,12 +119,13 @@ export function reached(file, what, rows) {
   }));
 }
 /** What a person said of a tenant since the moment. It is in the next list, so the comparison is made again. */
-export function order(file, tenant, generation, said, by, at) {
+export function order(file, tenant, generation, said, by, at, from = '') {
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
   if (!/^[1-9]\d{0,8}$/.test(String(generation))) refuse(`'${generation}' is not a generation`);
   if (!['suspend', 'purge', 'open', 'settings', 'data-there'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings or data-there`);
+  if (said === 'settings' ? !['registry', 'file', 'list', 'cluster'].includes(from) : from !== '') refuse('settings, and only settings, says from where: registry, file, list or cluster');
   if (file.steps.some((s) => s.step >= 14)) refuse('step 14 has begun, the list is closed: give the order to the service');
-  return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at }], steps: file.steps.filter((s) => s.step < 11) };
+  return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at, ...(from ? { from } : {}) }], steps: file.steps.filter((s) => s.step < 11) };
 }
 const NAME = /^platform-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.tar\.gpg$/;
 const how = (file, name = '<name>') => `To take one by its name: rebuild.sh ${file.incident} archive ${name} <reason>, then step 2 again`;

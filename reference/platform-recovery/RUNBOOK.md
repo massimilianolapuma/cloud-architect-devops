@@ -16,7 +16,7 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
 | 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong; a test change: 503 |
 | 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
-| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there`. Then `11 <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
+| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there`, or `settings <registry\|file\|list\|cluster>`. Then `11 <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
 | 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **Refused because something moved: back to 11** |
 | 13 | **Not here.** Keycloak cleaned, then opened | |

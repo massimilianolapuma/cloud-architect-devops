@@ -5,7 +5,7 @@
 #   rebuild.sh <incident> moment <time>                                       the moment to come back to
 #   rebuild.sh <incident> data latest|<time> <reason>                         the same for the tenants' data; after an intrusion somebody has to
 #   rebuild.sh <incident> accept <minutes>                                    somebody accepts a larger gap, by name
-#   rebuild.sh <incident> order <tenant> <generation> <order>                 what a person said of a tenant
+#   rebuild.sh <incident> order <tenant> <generation> <order> [<from>]        what a person said of a tenant
 #   rebuild.sh <incident> <step> [arguments]                                  2 4 6 7 8 9 10 11 12 14 15
 #     2 [name of an archive]; without it the recorded one, or the newest
 #     11 <cluster>=lost|<file of read-cluster.sh>...     12 <list> <signature> <signature>
@@ -146,7 +146,8 @@ step_9() {
   [ "$(bao_status initialized)" = true ] || refuse "the database holds no OpenBao"
   bao_open "$K"
   root_token "$K"
-  stored="$(sql openbao openbao-db openbao <<<"SELECT count(*) FROM openbao_kv_store WHERE (path || key) ~ '/versions/'")"
+  # Below /logical/ only: /core/versions/ holds the releases of OpenBao that opened this database.
+  stored="$(sql openbao openbao-db openbao <<<"SELECT count(*) FROM openbao_kv_store WHERE (path || key) ~ '^/logical/.*/versions/'")"
   report="$(copy check "$stored" "${AR}/transit.json")"
   note "read: $(jq -c 'del(.tenantsWrong, .transit)' <<<"$report")"
   wrong="$(rules judge "$report")"
@@ -298,7 +299,7 @@ case "$STEP" in
   data) rules chooseData "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK the tenants' data comes back to: $1, by ${BY}: $2"; exit 0 ;;
   accept) rules acceptGap "$(file)" "$(j "${1:-}")" "$(j "$BY")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK a gap of $1 minutes, accepted by ${BY}"; exit 0 ;;
   order)
-    rules order "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"
+    rules order "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$(j "$BY")" "$(j "$(now)")" "$(j "${4:-}")" > "${WORK}/inc"
     save < "${WORK}/inc"; FINISHED=yes; echo "OK order $3 for $1/$2, by ${BY}: back to step 11"; exit 0 ;;
   show) f="$(file)"; jq . <<<"$f"; rules times "$f" | jq -r '.[] | "step \(.step): \(.seconds) s, \(.by): \(.said)"'; FINISHED=yes; exit 0 ;;
   *[!0-9]*) refuse "there is no step ${STEP}" ;;

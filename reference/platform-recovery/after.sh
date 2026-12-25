@@ -25,8 +25,10 @@ unset SIGNING_KEY
 
 step "P3 every tenant is closed until its restore is recorded and somebody else resumes it"
 for id in pr-acme pr-globex pr-initech; do
-  expect_eq "$(field "$id" '"\(.state) \(.suspension)"')" "suspended applied" "$id after the first sync"
-  closed "$id"
+  expect_eq "$(field "$id" .state)" suspended "$id after the first sync"
+  closed "$id" # already now; the service looks at the cluster in rounds, and says so a little later
+  confirmed() { [ "$(field "$id" .suspension)" = applied ]; }
+  wait_for 300 "the service's word for ${id}" confirmed || fail "${id}: the service does not confirm the suspension"
   api DELETE "/tenants/${id}/suspension" "$T_OPERATOR"; expect_eq "$CODE" 409 "resume of ${id} before its restore is recorded"
 done
 api POST /data-restorations "$T_OPERATOR" '{"tenants":[{"id":"pr-acme","generation":1}]}'; expect_eq "$CODE" 403 "an operator records a restore"
@@ -45,8 +47,8 @@ pass "P3a two tenants ready; none opened before its restore was recorded, nor fo
 step "P3 the data, the passwords, the closed tenant"
 for id in pr-acme pr-globex; do
   expect_eq "$(tenant_sql "$id" < "${PR}/sql/sums.sql")" "$(cat "${E}/${id}.sums")" "rows and checksum of ${id}"
-  same() { [ "$(secret_field "tenant-${id}" db-credentials password)" = "$(secret_field data "tenant-${id}-db" password)" ]; }
-  wait_for 300 "the credential of ${id}" same || fail "${id}: the product's credential is not the database's"
+  one_password() { [ "$(secret_field "tenant-${id}" db-credentials password)" = "$(secret_field data "tenant-${id}-db" password)" ]; }
+  wait_for 300 "the credential of ${id}" one_password || fail "${id}: the product's credential is not the database's"
   secret_field "tenant-${id}" db-credentials password > "${WORK}/pw"; echo >> "${WORK}/pw"
   opens "$id" "${WORK}/pw" || fail "${id}: the product's credential does not open its database"
   note "${id}: $(cat "${E}/${id}.sums"); the product's credential opens"

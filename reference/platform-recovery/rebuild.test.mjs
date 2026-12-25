@@ -193,6 +193,8 @@ test('an order goes into the next list: it takes the comparison back, and comes 
   const f = order(until(14), 'acme', '1', 'purge', 'Cleo', at);
   assert.deepEqual(f.orders, [{ tenant: 'acme', generation: 1, order: 'purge', by: 'Cleo', at }]); assert.equal(f.steps.at(-1).step, 10);
   for (const [t, g, o, by] of [['Acme!', 1, 'purge', 'C'], ['acme', 0, 'purge', 'C'], ['acme', 'x', 'purge', 'C'], ['acme', 1, 'delete', 'C'], ['acme', 1, 'purge', ' ']]) assert.throws(() => order(until(14), t, g, o, by, at));
+  assert.equal(order(until(11), 'acme', 1, 'settings', 'Cleo', at, 'file').orders[0].from, 'file');
+  assert.throws(() => order(until(11), 'acme', 1, 'settings', 'Cleo', at), /from where/); assert.throws(() => order(until(11), 'acme', 1, 'open', 'Cleo', at, 'file'), /from where/);
   assert.throws(() => order(begin(until(14), 14, 'Ada', at), 'acme', 1, 'purge', 'Cleo', at), /step 14 has begun/);
 });
 test('an archive without its hash is not recorded', () => { for (const sha256 of [undefined, '', 'abc']) assert.throws(() => archive(inc(), { ...A, sha256 }, 'Ada', now), /SHA-256/); });
