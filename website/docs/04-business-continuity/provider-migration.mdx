@@ -325,7 +325,7 @@ One form, five kinds, signed by each hub's `tenant-manager`. All name both hubs,
 
 **Orders to close.** Every state takes a suspension or an offboarding, and the records carry it. An order ends a rehearsal at once. Where the tenant is at the other hub the answer is `409`, with that hub's name. **The limit: after the departure is signed, an order given only at the source does not reach the target.** Give it at both.
 
-**A tenant in doubt.** List of tenants, Git and record store are compared before every write. If they disagree about a tenant, that tenant is closed, nothing of it is deleted, and every other goes on. The doubt ends when its record is brought from the other hub, or when two people say what is true. The whole hub stops only for what concerns all: a commit it does not know, or a record store that is missing or lacks what was there. **An order to close passes even then.**
+**A tenant in doubt.** List of tenants, Git and record store are compared before every write. If they disagree about a tenant, that tenant is closed, nothing of it is deleted, and every other goes on. The doubt ends when its record is brought from the other hub, or when two people say what is true. The whole hub stops only for what concerns all: a commit it does not know, or a record store that is missing or lacks what was there. **An order to close passes even then.** One case in between: a tenant whose row is older than its records shows that the list of tenants came back from an old copy, and others may be missing from it without a trace. Until that is settled the tenants that are there go on, but the hub takes no new one: its name could be in use at the other hub.
 
 ### Who may do what in the cluster
 
@@ -778,7 +778,7 @@ Statements about products were read from their documentation on 2026-12-24 and 2
 
     *A limit of the last line*: the database server has the same host name on both sides, so one left behind would not show by its name. The source's name and hashes stay in the signed records and in the registry on purpose.
 
-    **Before these runs each half had failed twice** and passed once. One of the four showed two faults that would have held up a real move, corrected since: the session of a killed Job kept its lock at the server while the tenant was stopped, and a tenant that came back never got its key pair. In that run somebody helped by hand, twice. The other three failed on faults of the scripts.
+    **Before these runs each half had failed twice** and passed once (leaving at `20c5d87`, entering at `97f0ae2`). One of the four showed two faults that would have held up a real move, corrected since: the session of a killed Job kept its lock at the server while the tenant was stopped, and a tenant that came back never got its key pair. In that run somebody helped by hand, twice. The other three failed on faults of the scripts.
 
   - `task services:test`: the service on two record stores with real signatures, and 381,956 combinations of old and lost sources (the record gives no hour or commit). `task services:test:db`, 2026-12-25, commit `2fe9732`: passed, 35 tests of the provisioner on PostgreSQL 17. Again on the same day at `dc4c171`, `20c5d87` and `edcf920`, each with exit 0; the last with 74 tests of the registry and 36 of the provisioner.
   - The full model, `node run.mjs rules` and `faults` in `reference/provider-migration/model/`, 2026-12-25: 29,737,418 states in 19 scenarios, every search ended, no violation. Of 56 rules taken away one at a time, the loss of 53 was noticed.
