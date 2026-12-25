@@ -1,4 +1,3 @@
-# A tenant file during a move to another hub, for charts:check. tenant-manager does not write one yet.
 id: "acme"
 env: "prod"
 generation: 3
@@ -6,8 +5,8 @@ tier: "standard"
 class: "customer"
 cluster: "in-cluster"
 ring: "standard"
-lifecycle: "active"
+lifecycle: "suspended"
 move: "departing"
-stop: 2
+stop: 123456789
 arrival: {"generation": 5, "publicKey": "TUlJQ0lqQU4="}
-encryptedColumns: "public.orders.card"
+encryptedColumns: "public.orders.card,public.orders.note"

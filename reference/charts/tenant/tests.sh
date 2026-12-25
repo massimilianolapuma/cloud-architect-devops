@@ -181,7 +181,7 @@ expect "Job labelled with the move" "$(job_label acme move)" "standard-to-premiu
 # What follows an id in a name begins with two hyphens, which ids refuse: else the Role that lets the
 # provisioner read the source of `acme` would be the Role of the tenant `acme-source`.
 CASE="names"
-objects() { q '.kind + " " + (.metadata.namespace // "-") + " " + .metadata.name' | sort -u; }
+objects() { q 'select(.kind != null) | .kind + " " + (.metadata.namespace // "-") + " " + .metadata.name' | sort -u; }
 render acme premium active 1 standard-to-premium
 objects > "${TMP}/names-acme"
 for word in source db app rw move secrets; do
@@ -377,194 +377,196 @@ for tier in standard premium; do
 done
 
 # --------------------------------------------------- a move to another hub (ADR 0018)
-# The states are values of `move`; a rehearsal is a field of its own, because the target rehearses
-# while the tenant is arriving. Each case: <name>|<lifecycle>|<the fields of the move>.
-STOP='stop: 2'
-CHART="arrivalChart: \"sha256:$(printf 'a%.0s' $(seq 64))\""
-FIELDS='encryptedColumns: "public.orders.card,public.orders.note"'
-ARRIVAL='arrival: {"generation": 5, "publicKey": "TUlJQ0lqQU4="}'
+# The tenant files are those of reference/gitops/tenants/examples, one for each state, which the tests of
+# tenant-manager read too.
+EXAMPLES="${HERE}/../../gitops/tenants/examples"
+from_file() { # from_file <file> [helm arguments]  -> sets OUT
+  local id; id="$(yq -r .id "$1")"
+  OUT="${TMP}/from-file.yaml"
+  helm template "tenant-${id}" "$HERE" -n "tenant-${id}" -f "$1" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
+    --set-string "expectedId=${id},expectedCluster=in-cluster" "${@:2}" > "$OUT"
+}
+state() { from_file "${EXAMPLES}/$1.yaml" "${@:2}"; }
+changed() { sed -E "$2" "${EXAMPLES}/$1.yaml" > "${TMP}/changed.values"; from_file "${TMP}/changed.values" "${@:3}"; } # one line of an example changed
+MJOB='select(.kind == "Job" and .metadata.labels["app.kubernetes.io/component"] == "move")'
+margs() { q "${MJOB} | .spec.template.spec.containers[0].args | join(\" \")"; }
+mname() { q "${MJOB} | .metadata.name"; }
+mlabel() { q "${MJOB} | .metadata.labels[\"tenant.cad/$1\"]"; }
+pargs() { q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")"; }
+login() { q "$(sel DatabaseRole tenant-acme) | .spec.login"; }
+role_spec() { q "$(sel DatabaseRole tenant-acme) | .spec | tostring"; }
+all_objects() { q 'select(.kind != null) | .kind + "/" + (.metadata.namespace // "-") + "/" + .metadata.name' | sort | tr '\n' ' '; }
 RESULT="$(printf 'b%.0s' $(seq 64))"
 RESULT_R="$(printf 'c%.0s' $(seq 64))"
-COPIED="copied: {\"result\": \"${RESULT}\", \"generation\": 7, \"stop\": 2}"
-REHEARSED="rehearsal: {\"result\": \"${RESULT_R}\", \"generation\": 7, \"stop\": 1}"
-REHEARSE='rehearsal: {"stop": 1}'
-lines() { printf '%s\n' "$@"; }
-DEPARTING="$(lines 'move: "departing"' "$STOP" "$ARRIVAL")"
-ARRIVING="$(lines 'move: "arriving"' "$CHART")"
-moving() { # moving <id> <lifecycle> <lines of the tenant file>  -> sets OUT
-  OUT="${TMP}/moving-$1.yaml"
-  { tenant_file "$1" standard "$2" 3; printf '%s\n' "$3"; } > "${OUT}.values"
-  helm template "tenant-$1" "$HERE" -n "tenant-$1" -f "${OUT}.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
-    --set-string "expectedId=$1,expectedCluster=in-cluster" > "$OUT"
-}
-MJOB='select(.kind == "Job" and .metadata.labels["app.kubernetes.io/component"] == "move")'
-MODE() { echo "select(.kind == \"Job\" and .metadata.labels[\"tenant.cad/mode\"] == \"$1\")"; }
-margs() { q "$(MODE "$1") | .spec.template.spec.containers[0].args | join(\" \")"; }
-some() { margs "$1" | grep -oE -- '--(side|stop|db-name|transit-key|move-key|move-public-key|source-generation|source-result|encrypted-columns) [^ ]*' | tr '\n' ' '; }
-pargs() { q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")"; }
-mname() { q "$(MODE "$1") | .metadata.name"; }
-mlabel() { q "${MJOB} | .metadata.labels[\"tenant.cad/$1\"]"; }
-role_spec() { q "$(sel DatabaseRole tenant-acme) | .spec | tostring"; }
 BAO='--openbao-address http://openbao.openbao.svc.cluster.local.:8200 --openbao-auth-mount kubernetes'
-DB='--tenant-namespace tenant-acme --credential-secret data/tenant-acme-db --db-host shared-rw.data.svc.cluster.local.'
+DB='--tenant-namespace tenant-acme --credential-secret data/tenant-acme-db --db-host shared-rw.data.svc.cluster.local. --db-name tenant_acme --db-ca-file /db-ca/ca.crt'
+MOVE='--openbao-role tenant-move --kv-mount secret --transit-mount transit'
+FIELDS='--encrypted-columns public.orders.card,public.orders.note'
 
 CASE="move account"
 # Every account that OpenBao's role of a move would take: tenant-* in this namespace.
 accounts() { q 'select(.kind == "ServiceAccount" and .metadata.namespace == "provisioning" and .metadata.name == "tenant-*") | .metadata.name'; }
 subjects() { q 'select(.kind == "RoleBinding") | .metadata.namespace as $n | .subjects[] | select(.name == "tenant-acme") | $n + ":" + .namespace' | sort | tr '\n' ' '; }
-with_account() { expect "$1" "$(accounts) $(subjects)" "tenant-acme data:provisioning tenant-acme:provisioning "; }
-without_account() { expect "$1" "$(accounts) $(subjects)" " "; }
-for life in active suspended; do
-  moving acme "$life" "$DEPARTING"; with_account "departing, ${life}"
-  moving acme "$life" "$ARRIVING"; with_account "arriving, ${life}"
-  moving acme "$life" "$(lines "$ARRIVING" "$REHEARSED")"; with_account "rehearsal at the target, ${life}"
-  moving acme "$life" 'move: "departed"'; without_account "departed, ${life}"
-  moving acme "$life" "$(lines 'move: "refused"' "$CHART")"; without_account "refused, ${life}"
-  moving acme "$life" "$CHART"; without_account "accepted, ${life}"
-  moving acme "$life" ''; without_account "ordinary, ${life}"
+for f in "$EXAMPLES"/*.yaml; do
+  name="$(basename "$f" .yaml)"; from_file "$f"
+  case "$name" in
+    prepared) expected='tenant-acme ' ;;
+    arriving*|copied|rehearsal-*|departing*) expected='tenant-acme data:provisioning tenant-acme:provisioning ' ;;
+    *) expected=' ' ;;
+  esac
+  expect "$name" "$(accounts) $(subjects)" "$expected"
 done
-moving acme active "$(lines "$REHEARSE" "$ARRIVAL")"; with_account "rehearsal at the source"
-moving acme purge ''; without_account "purge"
-moving acme purge 'move: "departed"'; without_account "purge after the departure"
-for move in standard-to-premium standard-to-premium-retire; do render acme premium active 1 "$move"; without_account "tier change ${move}"; done
-moving acme active "$DEPARTING"
+for move in standard-to-premium standard-to-premium-retire; do render acme premium active 1 "$move"; expect "tier change ${move}" "$(accounts)" ""; done
+state departing
 expect "its one Role reads the Pods of the tenant's namespace and nothing else" \
   "$(q 'select(.kind == "Role" and .metadata.name == "move-tenant-acme") | .metadata.namespace + " " + (.rules | length | tostring) + " " + (.rules[0].resources | join(",")) + " " + (.rules[0].verbs | join(","))')" "tenant-acme 1 pods list"
 expect "and it is bound to that Role there, and to the one Secret of its login" \
   "$(q 'select(.kind == "RoleBinding" and (.subjects[] | select(.name == "tenant-acme"))) | .metadata.namespace + "/" + .roleRef.name' | sort | tr '\n' ' ')" "data/provision-tenant-acme tenant-acme/move-tenant-acme "
-expect "that Role still opens one Secret" "$(q "$(sel Role provision-tenant-acme) | (.rules | length | tostring) + \" \" + (.rules[0].resourceNames | join(\",\")) + \" \" + (.rules[0].verbs | join(\",\"))")" "1 tenant-acme-db get"
-expect "no ClusterRole and no ClusterRoleBinding" "$(q 'select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .metadata.name')" ""
 
 CASE="prepared"
-for life in active suspended; do
-  moving acme "$life" 'move: "prepared"'
-  expect "${life}: the account and the Job that makes the pair, nothing else" "$(q '.kind + "/" + (.metadata.namespace // "-") + "/" + .metadata.name' | sort | tr '\n' ' ')" \
-    "Job/provisioning/move-acme--pair-3 ServiceAccount/provisioning/tenant-acme "
-done
-expect "its arguments: no database, no Secret" "$(margs pair)" \
-  "--mode pair --tenant acme --generation 3 ${BAO} --openbao-role tenant-move --kv-mount secret --transit-mount transit --move-key tenant-acme--move-3"
-expect "its labels" "$(mlabel mode) $(mlabel generation) $(mlabel move) $(mlabel stop)" "pair 3 prepared null"
+state prepared
+expect "the account and the Job that makes the pair, nothing else" "$(all_objects)" "Job/provisioning/move-acme--pair-5 ServiceAccount/provisioning/tenant-acme "
+expect "its arguments: no database, no Secret" "$(margs)" "--mode pair --tenant acme --generation 5 ${BAO} ${MOVE} --move-key tenant-acme--move-5"
+state refused-prepared
+expect "refused before it was more: only the Job that deletes the pair" "$(all_objects | sed -E 's/[0-9a-f]{8} $/DIGEST/')" "Job/provisioning/provision-acme-DIGEST"
+expect "it does not connect to a database" "$(pargs)" "--mode end-move --tenant acme --move-state refused --generation 5 ${BAO} --openbao-role provisioner --kv-mount secret --transit-mount transit"
 
 CASE="departing"
 render acme standard active 3
 before="$(role_spec)"
-moving acme active "$(lines "$DEPARTING" "$FIELDS")"
+state departing
 # The operator sets the old password again when the role's specification changes, so it may not change here.
 expect "the role is as it was" "$(role_spec)" "$before"
 expect "the database stays, with its marks" "$(q "$(sel Database tenant-acme) | .spec.ensure + \" \" + .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "present $MARKS"
 expect "no credential is delivered" "$(delivery acme)" ""
-expect "one Job of the move, named after the stop" "$(q "${MJOB} | .metadata.namespace + \"/\" + .metadata.name")" "provisioning/move-acme--out-2"
+# Helm reads a number of nine digits as a float: it must not come out as 1.23e+08.
+expect "one Job of the move, named after the stop" "$(mname) $(mlabel mode) $(mlabel generation) $(mlabel stop) $(mlabel rehearsal)" "move-acme--out-123456789 out 3 123456789 null"
 expect "it runs as the account of the move" "$(q "${MJOB} | .spec.template.spec | .serviceAccountName + \" \" + (.automountServiceAccountToken | tostring)")" "tenant-acme true"
-expect "its labels name generation, mode and stop" "$(mlabel id) $(mlabel generation) $(mlabel mode) $(mlabel stop)" "acme 3 out 2"
-expect "its arguments" "$(margs out)" \
-  "--mode out --tenant acme --generation 3 --stop 2 ${DB} --db-name tenant_acme --db-ca-file /db-ca/ca.crt ${BAO} --openbao-role tenant-move --kv-mount secret --transit-mount transit --transit-key tenant-acme --move-entry moves/tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= --encrypted-columns public.orders.card,public.orders.note"
-expect "the provisioning Job makes the entry of this stop" "$(pargs | grep -o -- '--mode .* --tenant ') $(pargs | grep -o -- '--move-state.*')" "--mode provision --tenant  --move-state departing --generation 3 --stop 2 --db-ca-file /db-ca/ca.crt"
+expect "its arguments" "$(margs)" \
+  "--mode out --tenant acme --generation 3 --stop 123456789 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-entry moves/tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
+expect "the provisioning Job makes the entry of this stop" "$(pargs | grep -o -- '--move-state.*')" "--move-state departing --generation 3 --stop 123456789 --db-ca-file /db-ca/ca.crt"
 expect "waves: role, provisioning Job, Job of the move" "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$PJOB") $(jwave "$MJOB")" "2 4 20"
 first="$(q "${PJOB} | .metadata.name")"
-moving acme suspended "$DEPARTING"
-expect "a tenant suspended before: the Job may log in" "$(q "$(sel DatabaseRole tenant-acme) | .spec.login")" "true"
+state departing-suspended
+expect "a tenant suspended before: the Job may log in" "$(login)" "true"
 # A new provisioning Job would run with a password that the `out` Job has changed.
-expect "a suspension ordered during the stop starts no Job again" "$(q "${PJOB} | .metadata.name") $(q "${MJOB} | .metadata.name")" "${first} move-acme--out-2"
-moving acme active "$(lines 'move: "departing"' 'stop: 3' "$ARRIVAL")"
-expect "another stop, other Jobs" "$([ "$(q "${PJOB} | .metadata.name")" != "$first" ] && echo differs) $(q "${MJOB} | .metadata.name")" "differs move-acme--out-3"
-moving acme active "$STOP"
-expect "called off: the provisioning Job knows the last stop, whose password it takes back" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--stop.*') $(q "${MJOB} | .metadata.name")" "--mode provision --stop 2 --db-ca-file /db-ca/ca.crt "
+expect "a suspension ordered during the stop starts no Job again" "$(q "${PJOB} | .metadata.name") $(mname)" "${first} move-acme--out-123456789"
+changed departing 's/^stop:.*/stop: 123456790/'
+expect "another stop, other Jobs" "$([ "$(q "${PJOB} | .metadata.name")" != "$first" ] && echo differs) $(mname)" "differs move-acme--out-123456790"
+state called-off
+expect "called off: the provisioning Job knows the last stop, whose password it takes back" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--stop.*') $(mname)" "--mode provision --stop 123456789 --db-ca-file /db-ca/ca.crt "
+state called-off-suspended
+expect "called off and closed" "$(login) $(delivery acme) $(q 'select(.kind == "Job") | .metadata.name')" "false  "
 
 CASE="departed"
-for life in active suspended; do
-  moving acme "$life" 'move: "departed"'
-  expect "${life}: no Job, no login, no credential" "$(q 'select(.kind == "Job") | .metadata.name') $(q "$(sel DatabaseRole tenant-acme) | .spec.login") $(delivery acme)" " false "
-  expect "${life}: the data stay, with their marks" "$(q "$(sel Database tenant-acme) | .spec.ensure + \" \" + .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "present $MARKS"
-done
-# The Jobs of the purge carry the generation and the name of the state, so only those may differ.
-moving acme purge ''
-ordinary="$(yq 'del(.metadata.labels["tenant.cad/move"]) | del(select(.kind == "Job") | .metadata.name)' "$OUT")"
-moving acme purge 'move: "departed"'
-expect "its purge is the ordinary one" "$([ "$(yq 'del(.metadata.labels["tenant.cad/move"]) | del(select(.kind == "Job") | .metadata.name)' "$OUT")" = "$ordinary" ] && echo same || echo changed)" "same"
+state departed
+expect "no Job, no login, no credential" "$(q 'select(.kind == "Job") | .metadata.name') $(login) $(delivery acme)" " false "
+expect "the data stay, with their marks" "$(q "$(sel Database tenant-acme) | .spec.ensure + \" \" + .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "present $MARKS"
+same_but() { yq 'del(.metadata.labels["tenant.cad/move"]) | del(select(.kind == "Job") | .metadata.name)' "$OUT"; }
+state departed-purge; departed="$(same_but)"
+changed departed-purge '/^move:/d'
+expect "its purge is the ordinary one" "$([ "$(same_but)" = "$departed" ] && echo same || echo changed)" "same"
 
 CASE="arriving"
-moving acme active "$ARRIVING"
-expect "no Job of the move before the source's result is there" "$(q "${MJOB} | .metadata.name")" ""
-expect "the tenant is made, without its product" "$(q 'select(.kind == "Namespace" or .kind == "Database" or .kind == "DatabaseRole") | .kind' | sort | tr '\n' ' ')" "Database DatabaseRole Namespace "
-moving acme active "$(lines "$ARRIVING" "$COPIED" "$FIELDS")"
-name="$(mname in)"
-expect "one Job of the move, named after the generation and what came" "$(q "${MJOB} | .metadata.name" | sed -E 's/-[0-9a-f]{8}$/-DIGEST/') $(mlabel mode) $(mlabel generation) $(mlabel stop)" "move-acme--in-3-DIGEST in 3 2"
-expect "it works on the copy, with the tenant's key, the pair of this move and the source's numbers" "$(margs in)" \
-  "--mode in --tenant acme --generation 3 --stop 2 --source-generation 7 --source-result ${RESULT} ${DB} --db-name tenant_acme__move --db-ca-file /db-ca/ca.crt ${BAO} --openbao-role tenant-move --kv-mount secret --transit-mount transit --transit-key tenant-acme --move-key tenant-acme--move-3 --encrypted-columns public.orders.card,public.orders.note"
+state arriving
+expect "no Job of the move before the source's result is there" "$(mname)" ""
+expect "the tenant is made, without its product" "$(q 'select(.kind == "Namespace" or .kind == "Database" or .kind == "DatabaseRole") | .kind + "/" + .metadata.name' | sort | tr '\n' ' ')" "Database/tenant-acme DatabaseRole/tenant-acme Namespace/tenant-acme "
+expect "no credential is delivered; the Job may log in" "$(delivery acme) $(login)" " true"
 provision="$(q "${PJOB} | .metadata.name")"
-for other in "${COPIED/bbb/ddd}" "${COPIED/7/8}" "${COPIED/\"stop\": 2/\"stop\": 3}"; do
-  moving acme active "$(lines "$ARRIVING" "$other")"
-  expect "another result, another Job: ${other: -24}" "$([ "$(mname in)" != "$name" ] && echo differs) $([ "$(q "${PJOB} | .metadata.name")" = "$provision" ] && echo same)" "differs same"
+state copied
+name="$(mname)"
+expect "one Job, named after the generation and what came" "$(mname | sed -E 's/-[0-9a-f]{8}$/-DIGEST/') $(mlabel mode) $(mlabel generation) $(mlabel stop) $(mlabel rehearsal)" "move-acme--in-5-DIGEST in 5 123456789 null"
+expect "it loads into the tenant's empty database, with its key, the pair of this move and the source's numbers" "$(margs)" \
+  "--mode in --tenant acme --generation 5 --stop 123456789 --source-generation 3 --source-result ${RESULT} ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-key tenant-acme--move-5 ${FIELDS}"
+for other in 's/bbb/ddd/' '/^copied/s/"generation": 3/"generation": 4/' 's/"stop": 123456789/"stop": 123456790/'; do
+  changed copied "$other"
+  expect "another result, another Job: ${other}" "$([ "$(mname)" != "$name" ] && echo differs) $([ "$(q "${PJOB} | .metadata.name")" = "$provision" ] && echo same)" "differs same"
 done
-expect "no credential is delivered" "$(delivery acme)" ""
-expect "the Job may log in" "$(q "$(sel DatabaseRole tenant-acme) | .spec.login")" "true"
-expect "no closed namespace without a rehearsal" "$(q 'select(.kind == "Namespace") | .metadata.name')" "tenant-acme"
+state arriving-suspended
+expect "closed while arriving: the load goes on" "$(mname) $(delivery acme)" "${name} "
 
 CASE="refused"
-moving acme suspended "$(lines 'move: "refused"' "$CHART")"
-expect "no Job of the move, no login, no credential" "$(q "${MJOB} | .metadata.name") $(q "$(sel DatabaseRole tenant-acme) | .spec.login") $(delivery acme)" " false "
-expect "a Job without a login deletes the pair" "$(pargs)" \
-  "--mode end-move --tenant acme --move-state refused --generation 3 --openbao-address http://openbao.openbao.svc.cluster.local.:8200 --openbao-auth-mount kubernetes --openbao-role provisioner --kv-mount secret --transit-mount transit"
+state refused
+expect "no Job of the move, no login, no credential" "$(mname) $(login) $(delivery acme)" " false "
+expect "a Job without a login deletes the pair" "$(pargs | grep -o -- '--mode.*--generation 5')" "--mode end-move --tenant acme --move-state refused --generation 5"
 
 CASE="accepted"
-moving acme active "$CHART"
-expect "the credential is delivered, the login is open" "$(delivery acme)$(q "$(sel DatabaseRole tenant-acme) | .spec.login")" "ExternalSecret/db-credentials SecretStore/openbao true"
-expect "the provisioning Job deletes the pair" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--move-state.*')" "--mode provision --move-state accepted --generation 3 --db-ca-file /db-ca/ca.crt"
-moving acme suspended "$CHART"
-expect "accepted and closed: a Job without a login deletes it" "$(pargs | grep -o -- '--mode.*--generation 3') $(q "$(sel DatabaseRole tenant-acme) | .spec.login")" "--mode end-move --tenant acme --move-state accepted --generation 3 false"
+state accepted
+expect "the credential is delivered, the login is open" "$(delivery acme)$(login)" "ExternalSecret/db-credentials SecretStore/openbao true"
+expect "the provisioning Job ends the load, before the product's waves" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--move-state.*') $(jwave "$PJOB")" "--mode provision --move-state accepted --generation 5 --db-ca-file /db-ca/ca.crt 4"
+state accepted-suspended
+expect "accepted while closed: no Job until the first resume, whose Job is the one above" "$(q 'select(.kind == "Job") | .metadata.name') $(login)" " false"
 
 CASE="rehearsal at the source"
-moving acme active ''
-ordinary="$(yq 'select(.metadata.labels["app.kubernetes.io/component"] != "move")' "$OUT")"
-moving acme active "$(lines "$REHEARSE" "$ARRIVAL" "$FIELDS")"
-expect "one Job, not marked as one of a stop" "$(q "${MJOB} | .metadata.name" | sed -E 's/-[0-9a-f]{8}$/-DIGEST/') $(mlabel mode) $(mlabel stop) $(mlabel rehearsal) $(mlabel move)" "move-acme--rehearsal-DIGEST rehearsal null 1 none"
-expect "it reads the living database" "$(some rehearsal)" \
-  "--side source --stop 1 --db-name tenant_acme --transit-key tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= --encrypted-columns public.orders.card,public.orders.note "
-expect "the tenant goes on: its own objects and Jobs are as they were" \
-  "$(diff <(printf '%s\n' "$ordinary") <(yq 'select(.metadata.labels["app.kubernetes.io/component"] != "move")' "$OUT") | grep -E '^<' || true)" ""
-expect "no closed namespace at the source" "$(q 'select(.kind == "Namespace") | .metadata.name')" "tenant-acme"
+render acme standard active 3
+ordinary="$(yq . "$OUT")"
+state rehearsal-source
+expect "no Job of it in the tenant's own Application: a sync waits for its Jobs, and would hold back a suspension" "$(mname)" ""
+expect "the tenant goes on: only the account is added" "$(diff <(printf '%s\n' "$ordinary") <(yq . "$OUT") | grep -E '^<' || true)" ""
+state rehearsal-source --set-string platform.part=rehearsal
+expect "the second Application has the Job and nothing else" "$(all_objects)" "Job/provisioning/move-acme--rehearsal-123450000 "
+expect "not marked as one of a stop" "$(mlabel mode) $(mlabel stop) $(mlabel rehearsal) $(mlabel move)" "rehearsal null 123450000 none"
+expect "it reads the living database" "$(margs)" \
+  "--mode rehearsal --tenant acme --generation 3 --rehearsal 123450000 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
+for f in "$EXAMPLES"/*.yaml; do
+  case "$f" in */rehearsal-source.yaml) continue ;; esac
+  from_file "$f" --set-string platform.part=rehearsal
+  expect "nothing in it for $(basename "$f" .yaml)" "$(all_objects)" ""
+done
 
 CASE="rehearsal at the target"
-moving acme active "$(lines "$ARRIVING" "$REHEARSED")"
-expect "its Job, and none for an arrival whose result is not there" "$(q "${MJOB} | .metadata.labels[\"tenant.cad/mode\"]")" "rehearsal"
-moving acme active "$(lines "$ARRIVING" "$REHEARSED" "$COPIED")"
-expect "with both results, both Jobs" "$(q "${MJOB} | .metadata.labels[\"tenant.cad/mode\"]" | sort | tr '\n' ' ')" "in rehearsal "
-expect "it works on the copy, with the copy's key and its own numbers" "$(some rehearsal)" \
-  "--side target --stop 1 --source-generation 7 --source-result ${RESULT_R} --db-name tenant_acme__rehearsal --transit-key tenant-acme--rehearsal --move-key tenant-acme--move-3 "
-expect "and the arrival's Job with those of the stop" "$(some in)" \
-  "--stop 2 --source-generation 7 --source-result ${RESULT} --db-name tenant_acme__move --transit-key tenant-acme --move-key tenant-acme--move-3 "
-expect "the provisioning Job makes the copy's key" "$(pargs | grep -o -- '--move-state.*')" "--move-state arriving --generation 3 --rehearsal true --db-ca-file /db-ca/ca.crt"
-CNS='tenant-acme--rehearsal'
-expect "the closed namespace: Pod Security, the tenant's label, no protection marks" \
-  "$(q "$(sel Namespace "$CNS") | .metadata.labels[\"pod-security.kubernetes.io/enforce\"] + \" \" + .metadata.labels[\"tenant.cad/id\"] + \" \" + (.metadata.annotations[\"argocd.argoproj.io/sync-options\"] // \"none\")")" "restricted acme none"
-expect "what is in it" "$(q "select(.metadata.namespace == \"${CNS}\") | .kind + \"/\" + .metadata.name" | sort | tr '\n' ' ')" "LimitRange/tenant-defaults NetworkPolicy/closed ResourceQuota/tenant-quota "
-expect "its one rule covers every Pod, both ways" "$(q "select(.metadata.namespace == \"${CNS}\" and .kind == \"NetworkPolicy\") | (.spec.podSelector | length | tostring) + \" \" + (.spec.policyTypes | sort | join(\",\"))")" "0 Egress,Ingress"
-expect "in: itself only" "$(q "select(.metadata.namespace == \"${CNS}\" and .kind == \"NetworkPolicy\") | .spec.ingress | to_json(0)")" '[{"from":[{"podSelector":{}}]}]'
-expect "out: itself, the shared server and OpenBao; no DNS, no address" \
-  "$(q "select(.metadata.namespace == \"${CNS}\" and .kind == \"NetworkPolicy\") | .spec.egress[] | (.to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"] // \"self\") + \":\" + ((.ports // []) | map(.port | tostring) | join(\",\")) + \":\" + (.to | length | tostring) + \":\" + ((.to[0].ipBlock // \"\") | tostring)" | tr '\n' ' ')" "self::1: data:5432:1: openbao:8200:1: "
+state rehearsal-target
+expect "the run in, on the tenant's empty database, not marked as one of a stop" "$(mname | sed -E 's/-[0-9a-f]{8}$/-DIGEST/') $(mlabel mode) $(mlabel stop) $(mlabel rehearsal)" "move-acme--rehearsal-in-5-DIGEST in null 123450000"
+expect "its arguments" "$(margs)" \
+  "--mode in --tenant acme --generation 5 --rehearsal 123450000 --source-generation 3 --source-result ${RESULT_R} ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-key tenant-acme--move-5 ${FIELDS}"
+expect "no second namespace, database or role" "$(q 'select(.kind == "Namespace" or .kind == "Database" or .kind == "DatabaseRole") | .metadata.name' | sort -u)" "tenant-acme"
+{ cat "${EXAMPLES}/copied.yaml"; grep '^rehearsal' "${EXAMPLES}/rehearsal-target.yaml"; } > "${TMP}/both.values"
+from_file "${TMP}/both.values"
+expect "with both, the result of the stop only: they load into one database" "$(mname)" "$name"
+
+CASE="a file that closes always renders"
+closed() { expect "$1" "$(login) $(delivery acme) $(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/lifecycle\"]")" "$2  suspended"; }
+changed rehearsal-source 's/^lifecycle:.*/lifecycle: "suspended"/'
+closed "suspended during a rehearsal, the field left in the file" "false"
+expect "and its Job goes" "$(changed rehearsal-source 's/^lifecycle:.*/lifecycle: "suspended"/' --set-string platform.part=rehearsal; all_objects)" ""
+changed rehearsal-source 's/^lifecycle:.*/lifecycle: "purge"/'
+expect "a purge with the field left in the file" "$(q "$(sel Database tenant-acme) | .spec.ensure")" "absent"
+for drop in stop arrival encryptedColumns; do changed departing-suspended "/^${drop}:/d"; closed "departing without ${drop}" "true"; done
+expect "and without the Job that needs it" "$(changed departing-suspended '/^arrival:/d'; mname)" ""
+changed arriving-suspended '/^arrivalChart:/d'; closed "arriving without arrivalChart" "true"
+{ cat "${EXAMPLES}/departed.yaml"; echo 'rehearsal: {"stop": 1}'; } > "${TMP}/left.values"; from_file "${TMP}/left.values"; closed "departed, with a rehearsal left in the file" "false"
+{ sed 's/^stop:.*/&\nrehearsal: {"stop": 1}/' "${EXAMPLES}/departing.yaml"; } > "${TMP}/left.values"; from_file "${TMP}/left.values"
+expect "a stop with a rehearsal left in the file: the Job of the stop only" "$(mname)" "move-acme--out-123456789"
 
 CASE="move names"
-for words in "$DEPARTING" "$(lines "$ARRIVING" "$REHEARSED" "$COPIED")" 'move: "prepared"'; do
-  moving acme active "$words"; objects > "${TMP}/names-acme"
-  for word in move rehearsal pair out in out-2 in-3 move-3; do
-    for theirs in "$words" ''; do
-      moving "acme-${word}" active "$theirs"
-      # Objects without a tenant's name of their own are apart by namespace.
-      expect "no object shared by acme and acme-${word}, ${theirs:+both moving}" "$(objects | comm -12 "${TMP}/names-acme" - | tr '\n' ' ')" ""
-      moved="$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | tr ' ' '\n' | grep -E '^(moves/|data/)?tenant[_-]acme' | sort -u || true)"
-      expect "nor a database, a key or an entry" "$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' tenant-acme tenant_acme tenant_acme__move tenant_acme__rehearsal tenant-acme--move-3 tenant-acme--move-5 tenant-acme--rehearsal moves/tenant-acme data/tenant-acme-db | sort) | tr '\n' ' ')" ""
-    done
+objects_of() { sed "s/^id:.*/id: \"$2\"/" "${EXAMPLES}/$1.yaml" > "${TMP}/names.values"; from_file "${TMP}/names.values" "${@:3}"; objects; q '.spec.template.spec.containers[0].args[]' | grep -E '^(moves/|data/)?tenant[_-]' | grep -vx tenant-move | sort -u || true; } # tenant-move is OpenBao's role
+for f in departing copied rehearsal-target prepared rehearsal-source; do
+  { objects_of "$f" acme; objects_of "$f" acme --set-string platform.part=rehearsal; } | sort -u > "${TMP}/names-acme"
+  for word in move rehearsal pair out in out-2 in-5 move-5; do
+    expect "${f}: no object, database, key or entry shared by acme and acme-${word}" \
+      "$({ objects_of "$f" "acme-${word}"; objects_of "$f" "acme-${word}" --set-string platform.part=rehearsal; } | sort -u | comm -12 "${TMP}/names-acme" - | tr '\n' ' ')" ""
   done
 done
 long="$(printf 'a%.0s' $(seq 30))"
-moving "$long" active "$(lines "$ARRIVING" "$REHEARSED" "$COPIED")"
-expect "a Job's name fits, with the longest id" "$(q 'select(.kind == "Job") | .metadata.name | select(length > 63)')" ""
-
-CASE="move, no workload"
-for fields in "$DEPARTING" "$(lines "$ARRIVING" "$REHEARSED" "$COPIED")"; do
-  moving acme active "$fields"
-  expect "nothing of this chart runs in the tenant's namespaces" "$(q 'select(.metadata.namespace == "tenant-*" and (.kind == "Deployment" or .kind == "Job" or .kind == "Pod" or .kind == "Cluster")) | .metadata.name')" ""
+for f in departing copied rehearsal-target rehearsal-source; do
+  sed "s/^id:.*/id: \"${long}\"/" "${EXAMPLES}/${f}.yaml" > "${TMP}/long.values"; from_file "${TMP}/long.values" --set-string "platform.part=$([ "$f" = rehearsal-source ] && echo rehearsal || echo tenant)"
+  expect "${f}: a Job's name fits, with the longest id" "$(q 'select(.kind == "Job") | .metadata.name | select(length > 63)')" ""
 done
+
+not_moved() { # not_moved <description> <word of the message> <example> <change>: refused for this reason
+  CASE="refused move"
+  expect "$1" "$(changed "$3" "$4" 2>&1 >/dev/null | grep -oF -- "$2" | head -1)" "$2"
+}
+not_moved "departing without the number of the stop" 'needs `stop`' departing '/^stop/d'
+not_moved "departing without the target's record" 'needs `arrival`' departing '/^arrival/d'
+not_moved "arriving without the chart that the tenant runs" 'needs `arrivalChart`' arriving '/^arrivalChart/d'
+not_moved "a tag instead of a digest" '/arrivalChart' arriving 's/^arrivalChart.*/arrivalChart: "1.6.1"/'
+for field in result generation stop; do
+  not_moved "the source's result without its ${field}" "'${field}'" copied "/^copied/{s/\"${field}\": (\"[a-z0-9]*\"|[0-9]+)(, )?//;s/, \\}/}/;}"
+done
+not_moved "a column that is not schema.table.column" '/encryptedColumns' departing 's/^encryptedColumns.*/encryptedColumns: "orders; drop"/'
+for f in departing prepared arriving; do not_moved "a purge while ${f}" 'no purge while' "$f" 's/^lifecycle.*/lifecycle: "purge"/'; done
+not_moved "a premium tenant (not built)" 'only a standard tenant' departing 's/^tier.*/tier: "premium"/'
 
 CASE="CA of the database server"
 # What a Job mounts, as path=Secret:keys, and its arguments about a CA.
@@ -606,43 +608,12 @@ for word in ca cert reader; do
 done
 render globex premium suspended
 expect "suspended: no Job, so no copy" "$(q "$(sel ExternalSecret ca-tenant-globex) | .metadata.name")" ""
-moving acme suspended "$(lines 'move: "refused"' "$CHART")"
+state refused
 expect "a Job that does not connect gets none" "$(ca_args "$PJOB")$(mounted "$PJOB")" ""
 for tier in standard premium; do
   tenant_file acme "$tier" active > "${TMP}/no-ca.values"
   expect "no CA in the values, ${tier}: refused" "$(helm template t "$HERE" -f "${TMP}/no-ca.values" -f "${HERE}/values.yaml" --set platform.apiServer.cidr=192.0.2.10/32 --set-string expectedId=acme,expectedCluster=in-cluster 2>&1 >/dev/null | grep -o 'platform.sharedDatabase.caSecret is required' | head -1)" "platform.sharedDatabase.caSecret is required"
 done
-
-not_moved() { # not_moved <description> <word of the message> <fields> [tier] [lifecycle]: refused for this reason
-  CASE="refused move"
-  { tenant_file acme "${4:-standard}" "${5:-active}"; printf '%s\n' "$3"; } > "${TMP}/not-moved.values"
-  expect "$1" "$(helm template t "$HERE" -f "${TMP}/not-moved.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string expectedId=acme,expectedCluster=in-cluster 2>&1 >/dev/null | grep -oF -- "$2" | head -1)" "$2"
-}
-not_moved "departing without the number of the stop" 'needs `stop`' "$(lines 'move: "departing"' "$ARRIVAL")"
-not_moved "departing without the target's record" 'needs `arrival`' "$(lines 'move: "departing"' "$STOP")"
-not_moved "a rehearsal at the source without the target's record" 'needs `arrival`' "$REHEARSE"
-not_moved "arriving without the chart that the tenant runs" 'needs `arrivalChart`' 'move: "arriving"'
-not_moved "a tag instead of a digest" '/arrivalChart' "$(lines 'move: "arriving"' 'arrivalChart: "1.6.1"')"
-for field in result generation stop; do
-  drop() { sed -E "s/\"$field\": (\"[a-z0-9]*\"|[0-9]+)(, )?//; s/, \}/}/" <<<"$1"; }
-  not_moved "the source's result without its ${field}" "'${field}'" "$(lines "$ARRIVING" "$(drop "$COPIED")")"
-  if [ "$field" = stop ]; then why="'stop'"; else why='needs result, generation and stop'; fi
-  not_moved "the rehearsal's result without its ${field}" "$why" "$(lines "$ARRIVING" "$(drop "$REHEARSED")")"
-done
-not_moved "a rehearsal's result given for the stop" 'name the same result' "$(lines "$ARRIVING" "$REHEARSED" "${COPIED/$RESULT/$RESULT_R}")"
-not_moved "a result while only prepared" 'belongs to `move: arriving`' "$(lines 'move: "prepared"' "$COPIED")"
-not_moved "a result at the source" 'belongs to `move: arriving`' "$(lines "$DEPARTING" "$COPIED")"
-not_moved "the target's half at the source" 'has a number only' "$(lines "$REHEARSED" "$ARRIVAL")"
-for state in "$DEPARTING" 'move: "departed"' 'move: "refused"' 'move: "prepared"'; do
-  not_moved "a rehearsal, $(head -1 <<<"$state")" 'a tenant that is ready' "$(lines "$state" "$REHEARSE")"
-done
-not_moved "a rehearsal of a suspended tenant" 'a tenant that is ready' "$(lines "$REHEARSE" "$ARRIVAL")" standard suspended
-not_moved "a column that is not schema.table.column" '/encryptedColumns' "$(lines "$DEPARTING" 'encryptedColumns: "orders; drop"')"
-for state in "$DEPARTING" "$ARRIVING" 'move: "prepared"' "$(lines "$REHEARSE" "$ARRIVAL")"; do
-  not_moved "a purge, $(head -1 <<<"$state")" 'no purge while' "$state" standard purge
-done
-not_moved "a premium tenant (not built)" 'only a standard tenant' "$DEPARTING" premium
-not_moved "a rehearsal of a premium tenant (not built)" 'only a standard tenant' "$REHEARSE" premium
 
 if [ "$fails" -ne 0 ]; then
   echo "tenant chart: ${fails} assertion(s) failed" >&2

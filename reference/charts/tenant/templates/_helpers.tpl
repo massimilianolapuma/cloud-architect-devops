@@ -41,43 +41,59 @@ rehearses while the tenant is arriving.
 {{- define "tenant.hubMove" -}}{{ if has .Values.move (list "departing" "departed" "prepared" "arriving" "refused") }}{{ .Values.move }}{{ end }}{{- end -}}
 {{- define "tenant.moveState" -}}{{ if ne .Values.lifecycle "purge" }}{{ include "tenant.hubMove" . }}{{ end }}{{- end -}}
 
-{{/* Before `arrival` is signed: nothing of the tenant exists here but the account of the move and its key pair. */}}
-{{- define "tenant.prepared" -}}{{ if eq (include "tenant.moveState" .) "prepared" }}true{{ end }}{{- end -}}
-
+{{/*
+What a move needs in the file. A file that closes a tenant always renders: with `lifecycle: suspended` a
+missing field leaves out the Job that needs it, and nothing fails, because a render that fails would leave
+the product running. `rehearsal` never fails: where it does not belong it is ignored.
+*/}}
 {{- define "tenant.checkHubMove" -}}
 {{- $move := include "tenant.hubMove" . -}}
 {{- $v := .Values -}}
-{{- if and (or $move $v.rehearsal) (ne $v.tier "standard") -}}
+{{- if and $move (ne $v.tier "standard") -}}
 {{- fail "only a standard tenant moves to another hub: the move of a premium tenant is not built" -}}
 {{- end -}}
-{{- if and (eq $v.lifecycle "purge") (or $v.rehearsal (has $move (list "departing" "prepared" "arriving"))) -}}
-{{- fail "no purge while the tenant is departing, prepared, arriving or rehearsed: the move ends first" -}}
+{{- if and (eq $v.lifecycle "purge") (has $move (list "departing" "prepared" "arriving")) -}}
+{{- fail "no purge while the tenant is departing, prepared or arriving: the move ends first" -}}
 {{- end -}}
+{{- if eq $v.lifecycle "active" -}}
 {{- if and (eq $move "departing") (not $v.stop) -}}
 {{- fail "`move: departing` needs `stop`, the number of this stop" -}}
+{{- end -}}
+{{- if and (eq $move "departing") (not $v.arrival) -}}
+{{- fail "`move: departing` needs `arrival`: generation and public key out of the target's signed record" -}}
 {{- end -}}
 {{- if and (eq $move "arriving") (not $v.arrivalChart) -}}
 {{- fail "`move: arriving` needs `arrivalChart`, the digest of the product chart that the tenant runs at the source" -}}
 {{- end -}}
-{{- if and $v.copied (ne $move "arriving") -}}
-{{- fail "`copied`, what the source's Job made in its stop, belongs to `move: arriving` and only to it" -}}
-{{- end -}}
-{{- if $v.rehearsal -}}
-{{- if eq $move "arriving" -}}
-{{- if not (and $v.rehearsal.result $v.rehearsal.generation) -}}
-{{- fail "`rehearsal` at the target needs result, generation and stop, as the source's Job gave them" -}}
-{{- end -}}
-{{- if eq $v.rehearsal.result (dig "result" "" ($v.copied | default dict)) -}}
-{{- fail "`rehearsal` and `copied` name the same result: a rehearsal never serves a departure" -}}
-{{- end -}}
-{{- else if or $v.move (ne $v.lifecycle "active") -}}
-{{- fail "a rehearsal is for a tenant that is ready, at the source, or arriving, at the target" -}}
-{{- else if or $v.rehearsal.result $v.rehearsal.generation -}}
-{{- fail "`rehearsal` at the source has a number only: its Job makes the result" -}}
 {{- end -}}
 {{- end -}}
-{{- if and (not $v.arrival) (or (eq $move "departing") (and $v.rehearsal (not $move))) -}}
-{{- fail "the source needs `arrival`: generation and public key out of the target's signed record" -}}
+
+{{/* A number of the file as text: Helm reads numbers as floats, and writes nine digits as 1.23e+08. */}}
+{{- define "tenant.int" -}}{{ int64 . }}{{- end -}}
+
+{{/*
+The two halves of a rehearsal.
+  source: a tenant that is active and in no move. Its Job is an Application of its own, `tenant-<id>--rehearsal`
+          (reference/gitops/rehearsals.yaml), because a sync waits for its Jobs and would hold back a suspension.
+  target: a tenant that is arriving. The run `in` loads into the empty database and empties it again.
+*/}}
+{{- define "tenant.rehearsalSource" -}}
+{{- if and .Values.rehearsal .Values.arrival (eq .Values.lifecycle "active") (not .Values.move) (eq .Values.tier "standard") }}true{{ end }}
+{{- end -}}
+{{- define "tenant.onlyRehearsal" -}}{{ if eq .Values.platform.part "rehearsal" }}true{{ end }}{{- end -}}
+
+{{/*
+What the source made and the target loads: a map with result, generation and stop, or nothing. `copied`, of
+a stop, goes before `rehearsal`: both load into the same database. Incomplete is the same as absent.
+*/}}
+{{- define "tenant.incoming" -}}
+{{- if and (eq (include "tenant.moveState" .) "arriving") .Values.arrivalChart -}}
+{{- $r := .Values.rehearsal | default dict -}}
+{{- if .Values.copied -}}
+{{- dict "kind" "stop" "result" .Values.copied.result "generation" .Values.copied.generation "stop" .Values.copied.stop | toJson -}}
+{{- else if and $r.result $r.generation -}}
+{{- dict "kind" "rehearsal" "result" $r.result "generation" $r.generation "stop" $r.stop | toJson -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -96,12 +112,17 @@ in a Secret of the provisioning namespace, and a premium tenant's, which templat
 
 {{/* The states in which the account of the move exists: departing, arriving (also only prepared), rehearsal. */}}
 {{- define "tenant.moveAccount" -}}
-{{- if or (has (include "tenant.moveState" .) (list "departing" "prepared" "arriving")) .Values.rehearsal }}true{{ end }}
+{{- if or (has (include "tenant.moveState" .) (list "departing" "prepared" "arriving")) (include "tenant.rehearsalSource" .) }}true{{ end }}
 {{- end -}}
 
-{{/* The rehearsal at the target: the copy, its key and its closed namespace are there. */}}
-{{- define "tenant.copyHere" -}}{{ if and .Values.rehearsal (eq (include "tenant.moveState" .) "arriving") }}true{{ end }}{{- end -}}
-{{- define "tenant.closedNs" -}}tenant-{{ .Values.id }}--rehearsal{{- end -}}
+{{/*
+Nothing of the tenant exists here: an arrival that is only prepared, or was refused before it was more. Then
+there is no `arrivalChart` in the file.
+*/}}
+{{- define "tenant.absent" -}}
+{{- $state := include "tenant.moveState" . -}}
+{{- if or (eq $state "prepared") (and (eq $state "refused") (not .Values.arrivalChart)) }}true{{ end }}
+{{- end -}}
 
 {{/* The product may run: its credential is delivered only then. */}}
 {{- define "tenant.open" -}}{{ if and (eq .Values.lifecycle "active") (not (include "tenant.moveState" .)) }}true{{ end }}{{- end -}}
@@ -119,12 +140,11 @@ changes). `departed` and `refused` close it.
 {{- end -}}
 
 {{/*
-Provisioning Job without a login to the database: it deletes what the move left in OpenBao, for a tenant
-that is refused, or accepted and closed. An open tenant's ordinary provisioning Job does it.
+Provisioning Job without a login to the database: it deletes what a refused arrival left in OpenBao. After an
+acceptance the ordinary provisioning Job does it, before the product's wave; for a tenant that was accepted
+while it was closed, at its first resume.
 */}}
-{{- define "tenant.endMove" -}}
-{{- if or (eq (include "tenant.moveState" .) "refused") (and .Values.arrivalChart (not .Values.move) (not .Values.rehearsal) (eq .Values.lifecycle "suspended")) }}true{{ end }}
-{{- end -}}
+{{- define "tenant.endMove" -}}{{ if eq (include "tenant.moveState" .) "refused" }}true{{ end }}{{- end -}}
 
 {{- define "tenant.ns" -}}tenant-{{ .Values.id }}{{- end -}}
 
@@ -194,25 +214,24 @@ Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, 
 recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
-the provisioning Job again, which would find the password changed. A new stop is a new state, and so are
-the beginning and the end of a rehearsal at the target. A Job cannot be changed, so a change of the
+the provisioning Job again, which would find the password changed. A new stop is a new state. A Job cannot be changed, so a change of the
 Jobs' template needs a new word in here, or the sync of every tenant stops: `/ca` came with the CA.
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
 {{- $moving := include "tenant.moveState" . -}}
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
-{{- $step := printf "/ca%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (not (empty .Values.stop))) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
-{{- printf "%v/%s/%s/%s%s%s" .Values.generation .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
+{{- $step := printf "/ca%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) -}}
+{{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
 {{/* What the provisioning Jobs were rendered from; tenant-manager compares them with the registry. */}}
 {{- define "tenant.jobLabels" -}}
-tenant.cad/generation: {{ .Values.generation | quote }}
+tenant.cad/generation: {{ include "tenant.int" .Values.generation | quote }}
 tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
 tenant.cad/move: {{ .Values.move | default "none" | quote }}
 {{- with .Values.stop }}
-tenant.cad/stop: {{ . | quote }}
+tenant.cad/stop: {{ include "tenant.int" . | quote }}
 {{- end }}
 {{- end -}}
 

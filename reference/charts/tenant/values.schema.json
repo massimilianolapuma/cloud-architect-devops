@@ -46,6 +46,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "part": { "enum": ["tenant", "rehearsal"] },
         "sharedDatabase": {
           "type": "object",
           "additionalProperties": false,

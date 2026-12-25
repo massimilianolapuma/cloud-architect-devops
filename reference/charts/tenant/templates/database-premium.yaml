@@ -1,4 +1,4 @@
-{{- if eq .Values.tier "premium" }}
+{{- if and (eq .Values.tier "premium") (not (include "tenant.onlyRehearsal" .)) }}
 {{- $db := include "tenant.db" . -}}
 {{- $p := .Values.platform.premium -}}
 {{- $copy := include "tenant.copy" . -}}

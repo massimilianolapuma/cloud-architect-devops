@@ -1,4 +1,4 @@
-{{- if and (eq .Values.tier "premium") (ne .Values.lifecycle "suspended") }}
+{{- if and (eq .Values.tier "premium") (ne .Values.lifecycle "suspended") (not (include "tenant.onlyRehearsal" .)) }}
 {{- $prov := .Values.platform.provisioning -}}
 {{- $server := include "tenant.server" . -}}
 {{- $reader := printf "ca-reader-%s" .Values.id -}}

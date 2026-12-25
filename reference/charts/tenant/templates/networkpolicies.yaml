@@ -1,4 +1,4 @@
-{{- if not (include "tenant.prepared" .) }}
+{{- if not (or (include "tenant.absent" .) (include "tenant.onlyRehearsal" .)) }}
 {{- $ns := include "tenant.ns" . -}}
 # Baseline of reference/isolation/networkpolicy.yaml: default-deny both ways, traffic
 # inside the namespace, DNS to CoreDNS. Namespaces are selected by

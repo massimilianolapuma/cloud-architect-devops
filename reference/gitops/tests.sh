@@ -73,6 +73,22 @@ expect "fields of a tenant file that the product chart refuses" "$(node --input-
   const known = fields('${ROOT}/reference/gitops-promotion/charts/product/values.schema.json');
   console.log(fields('${ROOT}/reference/charts/tenant/values.schema.json').filter((f) => !['platform', 'expectedCluster'].includes(f) && !known.includes(f)).join(' '))")" ""
 
+# The second Application of a tenant, its rehearsal at the source: the same project, tenant file, order of
+# values and verified source as the first one, and one parameter more.
+R="${HERE}/rehearsals.yaml"
+r() { yq -r "$1" "$R" | lines; }
+first() { yq -r "select(.metadata.name == \"tenants-prod\") | $1" "$SETS" | lines; }
+expect "rehearsal: the same project, never templated" "$(r '.spec.template.spec.project')" "$(first '.spec.template.spec.project')"
+expect "rehearsal: the platform's chart, with the same files" "$(r '.spec.template.spec.sources[0] | .repoURL + " " + .path + " " + (.helm.valueFiles | join(" "))')" \
+  "$(first '.spec.template.spec.sources[0] | .repoURL + " " + .path + " " + (.helm.valueFiles | join(" "))')"
+expect "rehearsal: one parameter more" "$(r '.spec.template.spec.sources[0].helm.parameters[] | .name + "=" + .value')" \
+  "$(first '.spec.template.spec.sources[0].helm.parameters[] | .name + "=" + .value') platform.part=rehearsal"
+expect "rehearsal: the tenants repository is verified in the same way" "$(r '.spec.template.spec.sources[1] | to_json(0)')" "$(first '.spec.template.spec.sources[2] | to_json(0)')"
+expect "rehearsal: two sources, no product" "$(r '.spec.template.spec.sources | length')" "2"
+expect "rehearsal: only for an active tenant in no move" "$(r '.spec.generators[0].selector.matchExpressions[] | .key + ":" + .operator + ":" + ((.values // []) | join(","))')" \
+  "rehearsal.stop:Exists: lifecycle:In:active move:DoesNotExist:"
+expect "rehearsal: a name that no id can have, and gone with its Job" "$(r '.spec.template.metadata | .name + " " + .finalizers[0]')" "tenant-{{ .id }}--rehearsal resources-finalizer.argocd.argoproj.io"
+
 # The placeholder of the ApplicationSet is a chart that renders nothing.
 expect "the placeholder chart renders nothing" "$(helm template p "${ROOT}/reference/gitops-promotion/charts/placeholder")" ""
 

@@ -1,10 +1,11 @@
-{{- if not (include "tenant.prepared" .) }}
+{{- if not (or (eq (include "tenant.moveState" .) "prepared") (include "tenant.onlyRehearsal" .)) }}
 {{- $prov := .Values.platform.provisioning -}}
 {{- $bao := .Values.platform.openbao -}}
 {{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
 {{- $copy := include "tenant.copy" . -}}
 {{- $hasSource := include "tenant.hasSource" . -}}
 {{- $sourceSecret := printf "%s/tenant-%s-db" .Values.platform.sharedDatabase.namespace .Values.id -}}
+{{- if not (include "tenant.absent" .) }}
 # The provisioner may read one Secret: the tenant role's credential.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -103,6 +104,7 @@ spec:
   activeDeadlineSeconds: 300
   {{- include "tenant.databaseJob" (dict "root" . "mode" "freeze") | nindent 2 }}
 {{- end }}
+{{- end }}
 {{- $endMove := include "tenant.endMove" . -}}
 {{- $moveState := include "tenant.moveState" . -}}
 {{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
@@ -161,7 +163,7 @@ spec:
             - --move-state
             - {{ $moveState }}
             - --generation
-            - {{ .Values.generation | quote }}
+            - {{ include "tenant.int" .Values.generation | quote }}
             {{- else }}
             - --tier
             - {{ .Values.tier | quote }}
@@ -185,21 +187,17 @@ spec:
             - --transit-mount
             - {{ $bao.transitMount }}
             {{- if and $moveState (not $endMove) }}
-            # Departing: it makes the entry of this stop, without a password. Arriving: the key of a rehearsal.
-            # Accepted: it deletes the pair of the move.
+            # Departing: it makes the entry of this stop, without a password. Accepted: under the lock of the load it
+            # deletes the pair, ends the other sessions of the role and removes the mark, before the product's wave.
             - --move-state
             - {{ $moveState }}
             - --generation
-            - {{ .Values.generation | quote }}
-            {{- if include "tenant.copyHere" . }}
-            - --rehearsal
-            - "true"
-            {{- end }}
+            - {{ include "tenant.int" .Values.generation | quote }}
             {{- end }}
             {{- if and .Values.stop (not $endMove) }}
             # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
             - --stop
-            - {{ .Values.stop | quote }}
+            - {{ include "tenant.int" .Values.stop | quote }}
             {{- end }}
             {{- if not $endMove }}
             - --db-ca-file

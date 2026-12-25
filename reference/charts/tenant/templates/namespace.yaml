@@ -1,5 +1,5 @@
 {{- include "tenant.check" . -}}
-{{- if not (include "tenant.prepared" .) }}
+{{- if not (or (include "tenant.absent" .) (include "tenant.onlyRehearsal" .)) }}
 # The namespace (wave -2) and its guardrails (wave 0; ADR 0004, design D6 step 1). The chart creates
 # the namespace itself, not CreateNamespace=true, and before the product's first wave: a tenant that
 # is not active has its workload at zero in wave -1 (reference/gitops-promotion/charts/product).
@@ -11,7 +11,7 @@ metadata:
     {{- include "tenant.labels" . | nindent 4 }}
     tenant.cad/env: {{ .Values.env | quote }}
     tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
-    tenant.cad/generation: {{ .Values.generation | quote }}
+    tenant.cad/generation: {{ include "tenant.int" .Values.generation | quote }}
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
   annotations:

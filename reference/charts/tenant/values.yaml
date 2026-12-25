@@ -8,6 +8,9 @@
 # `ring` is for the release writer: the chart accepts it and does not use it. Everything
 # under `platform` is set by the platform, never by a tenant file.
 platform:
+  # `tenant`: everything. `rehearsal`: only the Job of a rehearsal at the source, for the second Application
+  # (reference/gitops/rehearsals.yaml sets it as a parameter).
+  part: tenant
   # Shared CloudNativePG cluster of the standard tier (bootstrap, namespace data).
   sharedDatabase:
     namespace: data

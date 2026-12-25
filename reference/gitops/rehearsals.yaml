@@ -1,0 +1,65 @@
+# The rehearsal of a move at the source, as an Application of its own (provider migration, decision D2a).
+#
+# Argo CD waits for the Jobs of a sync, also in its last wave (v3.6.7, gitops-engine, sync_context.go: running
+# tasks). A rehearsal of hours in the tenant's own Application would hold back a suspension for as long. So it is
+# `tenant-<id>--rehearsal`, a name that no id can have, made from the same signed tenant file while that has the
+# field `rehearsal` for an active tenant that is in no move. Every order takes the field out: the Application
+# goes, and its finalizer deletes the Job. The tenant's own Application does not wait for that.
+#
+# The chart renders the Job only (`platform.part`). The project, the verified sources and the order of the values
+# files are those of applicationset.yaml; tests.sh compares them.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: rehearsals
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+        revision: main
+        requeueAfterSeconds: 30
+        files: [{path: "tenants/*.yaml"}]
+      # On the flat keys of the file.
+      selector:
+        matchExpressions:
+          - {key: rehearsal.stop, operator: Exists}
+          - {key: lifecycle, operator: In, values: [active]}
+          - {key: move, operator: DoesNotExist}
+  template:
+    metadata:
+      name: 'tenant-{{ .id }}--rehearsal'
+      labels:
+        tenant.cad/rehearsal-of: '{{ .id }}'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: tenants
+      sources:
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/platform.git
+          targetRevision: main
+          path: charts/tenant
+          helm:
+            releaseName: rehearsal
+            valueFiles:
+              - '$tenants/tenants/{{ .id }}.yaml'
+              - values.yaml
+              - values-cluster.yaml
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedCluster, value: '{{ .cluster }}', forceString: true}
+              - {name: platform.part, value: rehearsal, forceString: true}
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+          targetRevision: main
+          ref: tenants
+          path: .
+          directory: {include: verify-only.none}
+      destination:
+        name: '{{ .cluster }}'
+        namespace: provisioning
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true

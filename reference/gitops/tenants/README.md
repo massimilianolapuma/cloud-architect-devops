@@ -37,27 +37,30 @@ quoted.
 
 ### Fields of a move to another hub
 
-The charts and the release writer read them since 2026-12-25; **`tenant-manager` does not write them yet**. A
-standard tenant only. `reference/charts/tenant/testdata/move-*.yaml` are examples.
+The one written form, for the service that writes it, both charts and the release writer. Standard tenants only.
+The fields come after `lifecycle`, in the order of this table; the maps are JSON on one line, with a space after
+`:` and `,`. `examples/` has one file for each state. **Both test suites read those files**: the service's, that
+it writes them byte for byte, and the charts', that they render what the state asks for.
 
 | Field | Present | Meaning |
 |---|---|---|
 | `move: "departing"` | Source | The product is at zero; the Job of mode `out` runs. The database role is left exactly as it was |
 | `move: "departed"` | Source | No Job, no login; the data stay until the ordinary purge |
 | `move: "prepared"` | Target, before `arrival` is signed | Nothing of the tenant but the account `tenant-<id>` and the Job of mode `pair`, which makes the key pair |
-| `move: "arriving"` | Target | The tenant without its product. The Job of mode `in` runs once `copied` is there |
-| `move: "refused"` | Target | No product, no login |
-| `stop: 2` | With `departing`; **stays afterwards** | The number of the last stop. After a call-off the provisioning Job needs it to take the password of that stop back |
+| `move: "arriving"` | Target | The tenant without its product. The Job of mode `in` runs once `rehearsal` or `copied` is there |
+| `move: "refused"` | Target | No product, no login. **Without `arrivalChart` the arrival was only prepared**: then there is nothing but the Job that deletes the key pair |
+| `stop: 123456789` | With `departing`; **stays afterwards** | The number of the last stop, from the clock. After a call-off the provisioning Job needs it to take the password of that stop back |
 | `arrival: {"generation": 5, "publicKey": "<base64>"}` | Source: with `departing` and in a rehearsal | From the signed `arrival`: the generation that the tenant gets at the target, which names the key pair, and its public key (RSA 4096, in one line without the PEM frame) |
-| `arrivalChart: "sha256:..."` | With `arriving`; **stays after the acceptance**, for the life of this generation | The digest of the product chart that the tenant runs at the source. The first release file has it |
-| `copied: {"result": "<sha256>", "generation": 7, "stop": 2}` | Only with `arriving` | From the signed `copied`: the hash of the result line of the source's Job, the source's generation, the number of the stop |
-| `rehearsal: {"stop": 1}` | Source, tenant active and without a move | A rehearsal, with its number |
-| `rehearsal: {"result": ..., "generation": 7, "stop": 1}` | Target, with `arriving` | The other half: the same three values as `copied`, of the rehearsal. The chart takes neither in place of the other, and refuses the same result in both |
+| `arrivalChart: "sha256:..."` | With `arriving` and after it; **stays for the life of this generation** | The digest of the product chart that the tenant runs at the source. The first release file has it |
+| `copied: {"result": "<sha256>", "generation": 3, "stop": 123456789}` | Only with `arriving` | From the signed `copied` of a stop: the hash of the result line of the source's Job, the source's generation, the number of the stop |
+| `rehearsal: {"stop": 123450000}` | Source, tenant active and in no move | A rehearsal, with its number |
+| `rehearsal: {"result": ..., "generation": 3, "stop": ...}` | Target, with `arriving` | The other half, from the `copied` of the rehearsal: the same three values. If `copied` is there too, only `copied` counts |
 | `encryptedColumns: "schema.table.column,..."` | Both sides, if there are any | The columns encrypted with the tenant's key, as declared at step 1 |
 
-The maps are written as JSON on one line, which the reader of the release writer takes. With the mark *closed*,
-`lifecycle` is `suspended` in any of these states, but not in a rehearsal at the source. `purge` goes with
-`departed` and `refused`, not with the others.
+**A file that closes a tenant always renders.** Every order (suspension, offboarding, stop, refusal) takes
+`rehearsal` out in the same commit; if it were left there, the charts ignore it for a tenant that is not active.
+With `lifecycle: "suspended"` no field of a move is missed: the Job that needs it is left out. `purge` goes with
+`departed` and `refused`; with `departing`, `prepared` and `arriving` it is refused, because the move ends first.
 
 `reference/charts/tenant/examples/` holds four files exactly as the service writes them; a test keeps them so.
 

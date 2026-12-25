@@ -50,22 +50,24 @@ With a `move` and a `lifecycle` that is not `active`, no freeze is rendered; sus
 
 A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.
 
-**Move to another hub** (design of `04-business-continuity/provider-migration`; the fields are in `reference/gitops/tenants/README.md`; standard tenants only). Checked by rendering; no cluster has run it.
+**Move to another hub** (design of `04-business-continuity/provider-migration`; the fields are in `reference/gitops/tenants/README.md`, an example for each state beside it; standard tenants only). Checked by rendering; no cluster has run it.
 
 | State | Product and delivered credential | Login of the role | Account `tenant-<id>` in `provisioning` | Jobs |
 |---|---|---|---|---|
 | `departing` | off | open: the role is as it was, or the operator would set the old password again | yes | `provision` with the number of the stop; `move-<id>--out-<stop>` |
 | `departed` | off | closed | no | none |
 | `prepared` | no namespace, database, login or Secret at all | none | yes | `move-<id>--pair-<generation>` |
-| `arriving` | off | open, for the Job | yes | `provision`; once `copied` is there, `move-<id>--in-<generation>-<digest>` on `tenant_<id>__move` |
-| `refused` | off | closed | no | `provision` in mode `end-move`, without a login: it deletes the pair of the move |
-| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`; in mode `end-move` if the tenant is suspended |
-| `rehearsal`, source | unchanged | unchanged | yes | also `move-<id>--rehearsal-<digest>`, side `source` |
-| `rehearsal` with `arriving` | off | open | yes | also `move-<id>--rehearsal-<digest>`, side `target`, and the closed namespace `tenant-<id>--rehearsal` |
+| `arriving` | off | open, for the Job | yes | `provision`; with `copied`, `move-<id>--in-<generation>-<digest>`; with `rehearsal` alone, the same as `move-<id>--rehearsal-in-...` |
+| `refused` | off | closed | no | `provision` in mode `end-move`, without a login: it deletes the pair. Nothing else without `arrivalChart` |
+| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`, which ends the load before the product's waves; if the tenant is suspended, at its first resume |
+| `rehearsal`, source | unchanged | unchanged | yes | `move-<id>--rehearsal-<number>`, in a second Application |
 
+- *Where it loads*: into the empty `tenant_<id>` that the arriving tenant has, a rehearsal too. There is no second database, no key of a copy and no closed namespace, and the product does not run on a copy.
+- *The rehearsal at the source* is the Application `tenant-<id>--rehearsal` (`reference/gitops/rehearsals.yaml`), from this chart with `platform.part=rehearsal`: a sync waits for its Jobs, and would hold back a suspension.
+- *A file that closes a tenant always renders*: `rehearsal` is ignored where it does not belong, and a suspended tenant misses no field of a move.
 - *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move`, which the bootstrap does not have yet.
 - *The Jobs of a move* are in wave 20 and have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
-- *The closed namespace* reaches the shared server, OpenBao and itself, without DNS. The chart starts no product in it.
+- *What Argo CD may apply for a tenant* is fixed at the API server too: `reference/gitops/fence`. A change of this chart changes that policy.
 
 **The CA of the database servers.** Every Job that connects checks who its server is; otherwise an impostor could answer "this database does not exist" before the sign-in. `platform.sharedDatabase.caSecret` names a Secret in `provisioning` that holds `ca.crt` of the shared server and nothing else. It is required, and **the bootstrap makes neither the Secret nor the value yet**: until it does, and until the provisioner knows the two arguments, this chart renders for no tenant on a cluster.
 
@@ -97,7 +99,7 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 task charts:check
 ```
 
-For each chart and each example values file, and the tenant files of a move in `tenant/testdata/`, the task runs:
+For each chart and each example values file, and the tenant files of a move in `reference/gitops/tenants/examples/`, the task runs:
 
 1. `helm lint --strict`;
 2. `helm template`, then `kubeconform -strict` against Kubernetes 1.37.0 and the CRDs of the pinned CloudNativePG, External Secrets and Argo CD (JSON schemas made by `tools/crd-schemas.mjs`);
