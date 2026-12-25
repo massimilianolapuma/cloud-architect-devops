@@ -36,6 +36,7 @@ test('the API server over TLS: one Secret, the Pods, the review of a token, and 
   assert.equal((await ask('/api/v1/namespaces/tenant-acme/pods', { bearer: 'x' }))[0], 401);
   const review = async (asked) => (await ask('/apis/authentication.k8s.io/v1/tokenreviews', { body: { spec: { token: asked } } }))[1].status;
   assert.equal((await review(token)).user.username, 'system:serviceaccount:provisioning:tenant-acme');
+  assert.deepEqual((await review(token)).audiences, ['https://kubernetes.default.svc.cluster.local']); // OpenBao compares them
   assert.equal((await review('x')).authenticated, false);
   await assert.rejects(ask('/', { name: 'wrong-rw.data' }), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
   await assert.rejects(ask('/', { ca: 'a-db-ca.crt' }));

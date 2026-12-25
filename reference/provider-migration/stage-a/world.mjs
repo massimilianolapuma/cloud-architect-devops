@@ -31,7 +31,7 @@ const freePort = () => new Promise((resolve, reject) => {
 });
 
 /** Each hub has a GnuPG home of its own: its own secret key, and the public keys of the other and of the emergency. */
-class Keys {
+export class Keys {
   constructor(root) {
     this.root = root;
     this.home = {};
@@ -46,9 +46,15 @@ class Keys {
     this.of[name] = sh('gpg', ['--homedir', home, '--batch', '--with-colons', '--list-secret-keys']).stdout.split('\n').find((l) => l.startsWith('fpr:')).split(':')[9];
   }
 
-  trust(at, whose) {
-    const key = sh('gpg', ['--homedir', this.home[whose], '--batch', '--armor', '--export', this.of[whose]]).stdout;
-    sh('gpg', ['--homedir', this.home[at], '--batch', '--import'], { input: key });
+  publicKey(whose) { return sh('gpg', ['--homedir', this.home[whose], '--batch', '--armor', '--export', this.of[whose]]).stdout; }
+  trust(at, whose) { sh('gpg', ['--homedir', this.home[at], '--batch', '--import'], { input: this.publicKey(whose) }); }
+
+  /** The public key of a hub that is elsewhere. It has to be the one of the fingerprint that was given. */
+  given(at, { name, fingerprint, publicKey }) {
+    sh('gpg', ['--homedir', this.home[at], '--batch', '--import'], { input: publicKey });
+    const there = sh('gpg', ['--homedir', this.home[at], '--batch', '--with-colons', '--list-keys']).stdout.split('\n').filter((l) => l.startsWith('fpr:')).map((l) => l.split(':')[9]);
+    if (!/^[0-9A-F]{40}$/.test(fingerprint) || !there.includes(fingerprint)) throw new Error(`the public key given for ${name} is not the one of its fingerprint`);
+    this.of[name] = fingerprint;
   }
 
   /** The text, then one armored signature, as the service writes a record. */
@@ -87,8 +93,12 @@ export class ContainerStore {
 }
 
 export class World {
-  /** `places[hub]`: { registry: { env, save(name), restore(name) }, store } from the caller; files here if it is left out. */
-  static async up({ say = () => {}, places } = {}) {
+  /**
+   * `places[hub]`: { registry: { env, save(name), restore(name) }, store } from the caller; files here if it is left out.
+   * With `local` (site-a or site-b) and `peer` ({ name, fingerprint, publicKey }) only that hub is made, as `a` or `b`; the
+   * other one is elsewhere, and needs `keys.publicKey(local)`.
+   */
+  static async up({ say = () => {}, places, local, peer } = {}) {
     const w = new World();
     w.say = say;
     w.root = mkdtempSync(join(tmpdir(), 'pma-'));
@@ -96,12 +106,14 @@ export class World {
     w.keys = new Keys(w.root);
     w.token = { key: randomBytes(32), issuer: 'stage-a', audience: 'tenant-manager' };
     try {
-      for (const k of ['site-a', 'site-b', 'emergency', 'stranger', 'rita', 'sara']) w.keys.make(k);
-      for (const hub of ['site-a', 'site-b']) for (const other of ['site-a', 'site-b', 'emergency', 'rita', 'sara']) if (other !== hub) w.keys.trust(hub, other);
+      const hubs = ['site-a', 'site-b'].filter((h) => !local || h === local);
+      if (local && (hubs.length !== 1 || !peer || peer.name === local)) throw new Error('one local hub, site-a or site-b, needs a peer with another name');
+      for (const k of [...hubs, 'emergency', 'stranger', 'rita', 'sara']) w.keys.make(k);
+      if (local) w.keys.given(local, peer);
+      for (const hub of hubs) for (const other of [...hubs, 'emergency', 'rita', 'sara']) if (other !== hub) w.keys.trust(hub, other);
       sh('dotnet', ['build', join(HERE, 'Hub'), '-v', 'quiet', '-nologo']);
-      w.a = new HubProcess(w, 'site-a', 'site-b', places?.['site-a']);
-      w.b = new HubProcess(w, 'site-b', 'site-a', places?.['site-b']);
-      await Promise.all([w.a.start(), w.b.start()]);
+      for (const hub of hubs) w[hub.slice(-1)] = new HubProcess(w, hub, peer?.name ?? ['site-a', 'site-b'].find((h) => h !== hub), places?.[hub]);
+      await Promise.all(hubs.map((hub) => w[hub.slice(-1)].start()));
       return w;
     } catch (e) {
       await w.down();

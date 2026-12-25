@@ -4,165 +4,16 @@
 // Every Job is the program that the chart starts, with the chart's arguments. Secrets go through standard input, or
 // through Podman's own secrets; never in an argument.
 import { constants, createHash, publicEncrypt, randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { Side, Wrong, is, pm, sleep, until } from './side.mjs';
 
 const [work, ...rest] = process.argv.slice(2);
 const only = rest[0] === '--only' ? rest[1].split(',') : null;
-const env = process.env;
-const LABEL = env.LABEL; const PODMAN = ['podman', '--connection', env.PODMAN_CONNECTION];
-const sleep = (s) => new Promise((r) => { setTimeout(r, s * 1000); });
-class Wrong extends Error {}
-const is = (seen, want, what) => { if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Wrong(`${what}: ${JSON.stringify(seen)}, not ${JSON.stringify(want)}`); };
-
-/** Runs podman. `input` is a text or bytes; the environment can hold a value that an option names. */
-function pm(args, { input, env: more, quiet, bytes } = {}) {
-  return new Promise((resolve, reject) => {
-    const c = spawn(PODMAN[0], [...PODMAN.slice(1), ...args], { env: { ...env, ...more }, stdio: ['pipe', 'pipe', 'pipe'] });
-    const out = []; const err = [];
-    c.stdout.on('data', (d) => out.push(d)); c.stderr.on('data', (d) => err.push(d));
-    c.stdin.on('error', () => {}); c.stdin.end(input);
-    c.on('error', reject);
-    c.on('close', (code) => {
-      const r = { code, out: bytes ? Buffer.concat(out) : Buffer.concat(out).toString(), err: Buffer.concat(err).toString() };
-      if (code !== 0 && !quiet) reject(new Error(`podman ${args.slice(0, 3).join(' ')}: ${r.err.trim().split('\n').slice(-3).join(' | ')}`)); else resolve(r);
-    });
-  });
-}
-async function until(seconds, what, test) {
-  const end = Date.now() + seconds * 1000;
-  for (;;) { if (await test()) return; if (Date.now() > end) throw new Wrong(`not after ${seconds} s: ${what}`); await sleep(0.3); }
-}
-
 const KV = 'secret/data/moves/tenant-acme';
-const HOST = 'shared-rw.data.svc.cluster.local.';
 const OTHER_NAME = 'wrong-rw.data.svc.cluster.local.'; // the same server, under a name that its certificate has not
 const GONE = 'person-9001-who-was-erased';
 const PLAIN = Array.from({ length: 1001 }, (_, i) => `card ${i + 1} é`); // three requests: 400, 400 and 201 fields
-const BOOTSTRAP = new URL('../../gitops/bootstrap/openbao/', import.meta.url); // the policies of the platform, not copies
 
-/** One hub: its containers were started by jobs.sh. */
-class Side {
-  constructor(name) { Object.assign(this, { name, root: null, tokens: {}, passwords: {}, jobs: 0, logs: '' }); }
-  c(what) { return `cad-pm-${this.name}-${what}`; }
-
-  async ctl(o) { const r = await pm(['exec', '-i', this.c('api'), 'node', '/run/secrets/stand-in.mjs', 'ctl'], { input: JSON.stringify(o) }); return JSON.parse(r.out); }
-  bao(method, path, json, token = this.root) { return this.ctl({ do: 'ask', method, path, json, token }); } // on standard input: also the root token
-  async baoOk(method, path, json) { const r = await this.bao(method, path, json); if (r.status >= 300) throw new Error(`OpenBao ${this.name} ${method} ${path}: ${r.status} ${JSON.stringify(r.json?.errors)}`); return r.json; }
-
-  /** As the server's administrator, for looking. The name of the program tells these sessions apart in the server's log. */
-  async sql(db, sql) { const r = await pm(['exec', '-i', '-e', 'PGAPPNAME=cad-proof', this.c('db'), 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-qtA', '-U', 'postgres', '-d', db], { input: sql }); return r.out.trim(); }
-  /** As the tenant itself, over the network with its password. Never `SET ROLE` from an administrator's session: the
-   *  tenant's code could go back to that administrator. */
-  login(sql, { id = 'acme', password = this.passwords[id], quiet = false } = {}) {
-    const db = `tenant_${id}`;
-    return pm(['exec', '-i', '-e', 'PGPASSWORD', '-e', 'PGAPPNAME=cad-proof', this.c('db'), 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-qtA', '-h', 'shared-rw.data', '-U', db, '-d', db], { input: sql, env: { PGPASSWORD: password }, quiet });
-  }
-  async opens(password) { return (await this.login('SELECT 1;', { password, quiet: true })).code === 0; }
-
-  /** OpenBao with its storage in memory, not in dev mode: that would put the root token into its arguments. */
-  async open() {
-    await until(60, `OpenBao of ${this.name}`, async () => (await this.bao('GET', 'sys/init', undefined, null).catch(() => null))?.status === 200);
-    const { json } = await this.bao('PUT', 'sys/init', { secret_shares: 1, secret_threshold: 1 }, null);
-    this.root = json.root_token;
-    await this.bao('PUT', 'sys/unseal', { key: json.keys_base64[0] }, null);
-    await until(60, `OpenBao of ${this.name} open`, async () => (await this.bao('GET', 'sys/health', undefined, null)).status === 200);
-    await this.baoOk('POST', 'sys/mounts/secret', { type: 'kv', options: { version: '2' } });
-    await until(60, 'the key-value engine', async () => (await this.bao('POST', 'secret/data/ready', { data: { ready: 1 } })).status === 200);
-  }
-
-  async configure() {
-    const ca = readFileSync(join(work, `${this.name}-api-ca.crt`), 'utf8');
-    this.reviewer = (await this.ctl({ do: 'issue', ns: 'openbao', name: 'openbao' })).token;
-    await this.baoOk('POST', 'sys/auth/kubernetes', { type: 'kubernetes' });
-    await this.baoOk('POST', 'auth/kubernetes/config', { kubernetes_host: 'https://kubernetes.default.svc:8443', kubernetes_ca_cert: ca, token_reviewer_jwt: this.reviewer, disable_local_ca_jwt: true });
-    await this.baoOk('POST', 'sys/mounts/transit', { type: 'transit' });
-    const mounts = await this.baoOk('GET', 'sys/auth');
-    const accessor = (mounts.data ?? mounts)['kubernetes/'].accessor;
-    for (const name of ['tenant-move', 'provisioner']) await this.baoOk('PUT', `sys/policies/acl/${name}`, { policy: readFileSync(new URL(`${name}.hcl`, BOOTSTRAP), 'utf8').replaceAll('__ACCESSOR__', accessor) });
-    const role = (names, policy, ttl) => ({ bound_service_account_names: names, bound_service_account_namespaces: ['provisioning'], token_policies: [policy], token_ttl: ttl, token_max_ttl: ttl });
-    await this.baoOk('POST', 'auth/kubernetes/role/tenant-move', role(['tenant-*'], 'tenant-move', 120));
-    await this.baoOk('POST', 'auth/kubernetes/role/provisioner', role(['provisioner'], 'provisioner', 900));
-    for (const name of ['provisioner', 'tenant-acme', 'tenant-acme-move']) await this.account(name);
-  }
-
-  async account(name) {
-    this.tokens[name] = (await this.ctl({ do: 'issue', ns: 'provisioning', name })).token;
-    await pm(['secret', 'create', '--replace', '--label', LABEL, `cad-pm-${this.name}-sa-${name}`, '-'], { input: this.tokens[name] });
-  }
-
-  async signIn(account, role = 'tenant-move') { return this.bao('POST', 'auth/kubernetes/login', { role, jwt: this.tokens[account] }, null); }
-
-  /** Role, database and Secret, as the operator makes them for a standard tenant. */
-  async tenant(id) {
-    const db = `tenant_${id.replaceAll('-', '_')}`; const password = randomBytes(24).toString('hex');
-    await this.sql('postgres', `CREATE ROLE ${db} LOGIN PASSWORD '${password}' CONNECTION LIMIT 20;`);
-    await this.sql('postgres', `CREATE DATABASE ${db} OWNER ${db};`);
-    await this.sql('postgres', `REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC;`);
-    await this.ctl({ do: 'set', secrets: { [`data/tenant-${id}-db`]: { username: db, password } }, pods: { [`tenant-${id}`]: [] } });
-    this.passwords[id] = password;
-    return password;
-  }
-
-  // ---- the Jobs
-
-  /** The arguments that the chart renders (charts/tenant/templates/move.yaml and provisioning.yaml). */
-  args(mode, o) {
-    const id = o.id ?? 'acme';
-    const bao = ['--openbao-address', 'http://openbao.openbao.svc.cluster.local:8200', '--openbao-auth-mount', 'kubernetes', '--openbao-role', o.account === 'provisioner' ? 'provisioner' : 'tenant-move', '--kv-mount', 'secret', '--transit-mount', 'transit'];
-    const db = ['--tenant-namespace', `tenant-${id}`, '--credential-secret', `data/tenant-${id}-db`, '--db-host', o.host ?? HOST, '--db-name', `tenant_${id}`, '--db-ca-file', '/run/secrets/db-ca'];
-    const more = Object.entries(o.more).flatMap(([k, v]) => [`--${k}`, String(v)]);
-    const base = ['--mode', mode, '--tenant', id];
-    if (mode === 'erasures') return [...base, ...more, '--move-folder', '/move'];
-    if (mode === 'pair') return [...base, ...bao, ...more];
-    if (o.account === 'provisioner') return [...base, '--tier', 'standard', ...db, ...bao, ...more];
-    return [...base, ...db, ...bao, '--transit-key', `tenant-${id}`, '--move-folder', '/move', '--encrypted-columns', 'public.orders.card', ...more];
-  }
-
-  /** Starts a Job, without waiting. As in the chart: no root, nothing writable but /tmp and the folder of the run. */
-  async start(mode, o) {
-    const account = o.account ?? 'tenant-acme';
-    const name = this.c(`job-${++this.jobs}`);
-    const S = '/var/run/secrets/kubernetes.io/serviceaccount';
-    await pm(['run', '-d', '--name', name, '--label', LABEL, '--network', `cad-pm-${this.name}`, '--read-only', '--tmpfs', '/tmp:rw,size=512m,mode=1777', '--cap-drop', 'all', '--security-opt', 'no-new-privileges', '--memory', '1g',
-      '--secret', `cad-pm-${this.name}-sa-${account},target=${S}/token,uid=1654,mode=0400`, '--secret', `cad-pm-${this.name}-api-ca,target=${S}/ca.crt,uid=1654,mode=0400`,
-      '--secret', `cad-pm-${o.ca ?? this.name}-db-ca,target=db-ca,uid=1654,mode=0400`, '-e', 'KUBERNETES_SERVICE_HOST=kubernetes.default.svc', '-e', 'KUBERNETES_SERVICE_PORT=8443',
-      ...(o.folder ? ['-v', `${o.folder}:/move`] : []), env.JOB_IMAGE, ...this.args(mode, { ...o, account })]);
-    return name;
-  }
-
-  async end(name) {
-    const code = Number((await pm(['wait', name])).out.trim());
-    const { out, err } = await pm(['logs', name]);
-    const said = /result: (\{.*\})/.exec(out)?.[1];
-    this.logs += out + err;
-    return { code, out, err, said: said ? JSON.parse(said) : null, why: err.trim().split('\n').at(-1) };
-  }
-
-  async job(mode, o) { return this.end(await this.start(mode, o)); }
-  async good(mode, o) { const r = await this.job(mode, o); if (r.code !== 0) throw new Wrong(`Job ${mode} at ${this.name}: ${r.why}`); return r; }
-  async refused(mode, o, why) { const r = await this.job(mode, o); if (r.code === 0 || !r.why.includes(why)) throw new Wrong(`Job ${mode} at ${this.name}: ${r.code} ${r.why}, expected a refusal with "${why}"`); return r; }
-  async kill(name) { await pm(['kill', '--signal', 'KILL', name]); await this.end(name); await sleep(0.5); }
-  async runs(name) { return (await pm(['inspect', name, '--format', '{{.State.Running}}'])).out.trim() === 'true'; }
-  hold(method, path, when, skip) { return this.ctl({ do: 'hold', method, path, when, skip }); }
-  /** Waits until the held request is there, and fails if the Job ended before. */
-  async reaches(job) { await until(90, 'the held request', async () => { if ((await this.ctl({ do: 'held' })).held === 1) return true; if (!(await this.runs(job))) throw new Wrong(`the Job ended before: ${(await this.end(job)).why}`); return false; }); }
-  release() { return this.ctl({ do: 'release' }); }
-
-  // ---- the folder of a run, through the image's own program `carry`
-
-  async folder(run) {
-    const volume = this.c(run); const pod = this.c(`carry-${run}`);
-    await pm(['volume', 'create', '--label', LABEL, volume]);
-    await pm(['run', '-d', '--name', pod, '--label', LABEL, '--network', 'none', '--read-only', '--cap-drop', 'all', '-v', `${volume}:/move:U`, env.JOB_IMAGE, '--mode', 'carry']);
-    return { volume, pod };
-  }
-  async put(f, name, data) { await pm(['exec', '-i', f.pod, 'sh', '-c', 'cat > "$1.new" && mv "$1.new" "$1"', 'sh', `/move/${name}`], { input: data }); }
-  async get(f, name) { return (await pm(['exec', f.pod, 'cat', `/move/${name}`], { bytes: true })).out; }
-}
-
-const a = new Side('a'); const b = new Side('b');
+const a = new Side('a', work); const b = new Side('b', work);
 const FILES = ['lists', 'sealed', 'dump', 'result']; // the result last
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const erasures = (...values) => JSON.stringify({ since: '2026-01-01T00:00:00Z', lines: values.map((value) => ({ at: '2026-02-01T00:00:00Z', table: 'persons', column: 'id', value })) });
@@ -211,7 +62,7 @@ async function fill(side) {
     CREATE TEMP TABLE c (id bigint, card text);
 COPY c FROM stdin;
 ${cards.map((card, i) => `${i + 1}\t${card}`).join('\n')}
-\.
+\\.
 UPDATE orders o SET card = c.card FROM c WHERE o.id = c.id;
 CREATE TRIGGER touched BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();`);
 }
@@ -224,14 +75,14 @@ const PAIR = `tenant-acme--move-${TARGET}`;
 const REHEARSAL = 50; let stop = 100; // numbers of one counter, each above the last
 const S = {}; // what one case leaves for the next
 let passed = 0; const failed = [];
-/** The cases go on with what the one before left, so after a failure the ones that follow say little. */
+/** The cases go on with what the one before left, so the first failure ends the run. */
 async function test(group, name, body) {
   if (only && !only.includes(group) && group !== 'base') return;
   const began = Date.now();
   const time = () => `${((Date.now() - began) / 1000).toFixed(1)} s`;
   try { await body(); passed += 1; console.log(`PASS ${group}: ${name} (${time()})`); } catch (e) {
     failed.push(`${group}: ${name}`); console.log(`FAIL ${group}: ${name} (${time()}): ${e instanceof Wrong ? e.message : e.stack}`);
-    await Promise.all([a, b].map((s) => s.release().catch(() => {})));
+    throw new Error('stopped');
   }
 }
 const provision = (side, more) => side.good('provision', { account: 'provisioner', more });
@@ -355,6 +206,7 @@ async function cases() {
     await pods(['Running']); await a.refused('out', out(stop, f), 'still has 1 Pod'); await pods(['Succeeded']);
     const done = await a.good('out', out(stop, f));
     S.files = f; S.stop = stop; S.line = done.said.line;
+    S.older = /* now: the next out begins by removing them */ { line: S.line, stop: S.stop, all: Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)]))) };
     is([await a.opens(old), sha(await a.get(f, 'result'))], [false, sha(S.line)], 'the login is closed, the result is in the folder');
   });
 
@@ -381,7 +233,6 @@ async function cases() {
     await Promise.all([a.end(running), a.end(ending)]);
     await provision(a, { stop }); // as Kubernetes tries again: `out` ends every other session, that of the Job too
     is([await a.opens(old), (await a.bao('GET', KV)).status], [true, 404], 'the end has the last word');
-    S.older = { line: S.line, stop: S.stop, all: Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)]))) };
     stop += 1; await beginStop(stop);
     const f = await a.folder(`out-${stop}`); await a.put(f, 'erasures.json', erasures(GONE));
     S.files = f; S.stop = stop; S.line = (await a.good('out', out(stop, f))).said.line;
@@ -392,10 +243,11 @@ async function cases() {
     const all = Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)])));
     const before = await standing();
     const no = async (change, o, why) => { await carry(S.files, f, change); await b.refused('in', o, why); is(await standing(), before, `after "${why}"`); };
-    for (const [n, why] of [['lists', 'lists are not those'], ['sealed', 'sealed file is not the one'], ['dump', 'sealed dump is not the one']]) {
+    for (const [n, why] of [['lists', 'the list is not whole'], ['sealed', 'sealed file is not the one'], ['dump', 'sealed dump is not the one']]) {
       const bad = Buffer.from(all[n]); bad[Math.floor(bad.length / 2)] ^= 1;
       await no({ [n]: bad }, into({ stop: S.stop }, f, S.line), why);
     }
+    await no({ lists: S.older.all.lists }, into({ stop: S.stop }, f, S.line), 'lists are not those');
     // Whole and well made, with the public half that everybody may know, but not what was signed.
     await no(S.older.all, into({ stop: S.stop }, f, S.line), 'not the signed one');
     await no(S.older.all, into({ stop: S.stop }, f, S.older.line), 'another purpose');
@@ -425,7 +277,7 @@ async function cases() {
     is([r.said.source, r.said.fieldsOpen, r.said.lists], [`sha256:${sha(S.line)}`, true, `sha256:${/lists-sha256=(\w+)/.exec(S.line)[1]}`], 'what in says');
     is(await b.sql('postgres', RIGHTS), 'false 0', 'the rights of the tenant');
     is(await b.sql('tenant_acme', "SELECT count(*) FROM pg_extension WHERE extname = 'dblink'"), '1', 'the extension after two times DROP OWNED');
-    const seen = "SELECT count(*) || ' ' || md5(string_agg(id || ' ' || extract(epoch FROM changed), ',' ORDER BY id)) || ' ' || (SELECT tgenabled FROM pg_trigger WHERE tgname = 'touched') FROM orders";
+    const seen = "SELECT count(*) || ' ' || md5(string_agg(id || ' ' || extract(epoch FROM changed), ',' ORDER BY id)) || ' ' || (SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'touched') FROM orders";
     is(await b.sql('tenant_acme', seen), await a.sql('tenant_acme', seen), 'rows, times of change, and the trigger that is on again');
     is(await b.sql('tenant_globex', 'SELECT count(*) FROM marks'), '1000', 'the neighbour');
     const [here, there] = await Promise.all([b, a].map((s) => s.sql('tenant_acme', 'SELECT card FROM orders WHERE id = 1001')));
@@ -481,17 +333,19 @@ async function cases() {
     await b.refused('provision', good, 'public.log');
     await b.login("INSERT INTO log VALUES ('2026-01-01Z', 'x0');"); // the acceptance compares numbers of rows, not contents
     is(await standing(), before, 'after two refusals');
-    const kill = async (when) => {
-      await b.hold('DELETE', `/v1/transit/keys/${PAIR}`, when);
+    const kill = async (when, held) => {
+      const path = `/v1/transit/keys/${PAIR}`;
+      await b.hold('DELETE', path, when);
       const job = await b.start('provision', good);
-      await b.reaches(job); await b.kill(job); await b.release();
-      is(await mark(), S.mark, `killed ${when} the pair was deleted: still closed`);
+      await b.reaches(job, held); await b.kill(job); await b.release(path);
+      is([await mark(), (await b.bao('GET', `transit/keys/${PAIR}`)).status], [S.mark, when === 'before' ? 200 : 404], `killed ${when} the pair was deleted: still closed`);
     };
-    await kill('before');
+    await kill('before', 1);
     // A second in, which has opened the keys and holds the lock. Its session is ended, so the acceptance goes past it.
     await b.hold('POST', `/v1/transit/decrypt/${PAIR}`, 'after');
     const late = await b.start('in', into({ stop: S.stop }, S.in, S.line));
     await b.reaches(late); await endLock();
+    await kill('after', 2);
     await b.good('provision', good);
     is([await mark(), (await b.bao('GET', `transit/keys/${PAIR}`)).status], ['', 404], 'no mark, no pair');
     await b.login("INSERT INTO orders (id, who) VALUES (900001, 'after the move');"); // the product writes now
@@ -501,14 +355,14 @@ async function cases() {
     const written = async () => is(await b.sql('tenant_acme', "SELECT count(*) || ' ' || count(*) FILTER (WHERE who = 'after the move') FROM orders"), `${Number(before[1]) + 1} 1`, 'the rows, with the one that the product wrote');
     await written();
     await b.good('provision', accept(S.stop, S.line, null)); // in every later state again
-    // Killed after the pair went: made again here, because the pair of this move is gone. The mark is put back by hand.
+    // Somebody writes the mark again, when there is no pair any more.
     await b.sql('postgres', `COMMENT ON DATABASE tenant_acme IS '${S.mark}';`); // the tenant's role can do that itself
     await b.refused('in', into({ stop: S.stop }, S.in, S.line), 'does not exist');
     await written();
     await b.refused('provision', good, 'public.orders'); // one row more than was accepted: a person looks
     await b.login('DELETE FROM orders WHERE id = 900001;');
     await b.good('provision', good);
-    is(await mark(), '', 'a mark without a pair, as a Job leaves it that was killed between the two, is taken away');
+    is(await mark(), '', 'the accepted mark over the accepted rows is taken away again');
   });
 
   await test('log', 'only the tenant\'s own role worked in its database at the target', async () => {
@@ -519,7 +373,7 @@ async function cases() {
 
   await test('audit', 'the audit log names role, account and key of each use, and holds no value; nor do the Jobs\' logs', async () => {
     for (const s of [a, b]) {
-      const log = (await pm(['exec', '-u', '0', s.c('bao'), 'cat', '/tmp/audit.log'])).out;
+      const log = (await pm(['exec', s.c('bao'), 'cat', '/tmp/audit.log'])).out;
       const uses = log.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'response' && /^transit\/(en|de)crypt\/tenant-acme/.test(l.request?.path ?? '') && l.auth?.metadata?.service_account_name);
       is([uses.length > 0, uses.filter((l) => l.auth.metadata.role !== 'tenant-move' || l.auth.metadata.service_account_name !== 'tenant-acme' || !l.time)], [true, []], `the uses of the keys at ${s.name}`);
       const values = [...PLAIN.slice(0, 5).flatMap((p) => [p, Buffer.from(p).toString('base64')]), ...Object.values(a.passwords), ...Object.values(b.passwords), ...Object.values(s.tokens), s.root, GONE];
@@ -528,7 +382,7 @@ async function cases() {
   });
 }
 
-await cases();
+await cases().catch((e) => { if (e.message !== 'stopped') throw e; });
 console.log(`${passed} passed, ${failed.length} failed${failed.length ? `: ${failed.join('; ')}` : ''}`);
 console.log('Not shown here: the cluster (accounts, its rights, Argo CD, the operator), TLS to OpenBao (X10), a real product, real sizes.');
 process.exitCode = failed.length || !passed ? 1 : 0;

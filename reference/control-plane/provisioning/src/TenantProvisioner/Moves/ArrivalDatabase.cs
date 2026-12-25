@@ -137,7 +137,8 @@ public sealed class PostgresArrival(DbEndpoint server, string role, string db, T
     /// <summary>
     /// Whatever is owned by somebody other than the server's own administrator is in pg_shdepend, of every kind, large
     /// objects included; tables and functions of that administrator are looked for apart. Extensions and what belongs to
-    /// them do not count: the operator makes them before the load.
+    /// them do not count: the operator makes them before the load. Of a composite type (dblink has one) only the type
+    /// belongs to the extension and not its row in pg_class; an index stands with its table.
     /// </summary>
     internal const string StateSql = """
         SELECT EXISTS (
@@ -147,8 +148,9 @@ public sealed class PostgresArrival(DbEndpoint server, string role, string db, T
                     AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = s.classid AND e.objid = s.objid AND e.deptype = 'e'))
             OR EXISTS (
                  SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
-                    AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = 'pg_class'::regclass AND e.objid = c.oid AND e.deptype = 'e'))
+                  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind NOT IN ('i', 'I')
+                    AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.deptype = 'e'
+                                       AND (e.classid = 'pg_class'::regclass AND e.objid = c.oid OR e.classid = 'pg_type'::regclass AND e.objid = c.reltype)))
             OR EXISTS (
                  SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                   WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'

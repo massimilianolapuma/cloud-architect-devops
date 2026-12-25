@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# C2 of ADR 0018 (trials T2 and T3), the half in which the hub `cad` is the target: a tenant arrives with real files, and
+# another arrival is refused. The hub is the real one: chart, Argo CD, fence, CloudNativePG, OpenBao, tenant-manager.
+#
+# The other hub is the real tenant-manager on this computer (one-hub/peer.mjs) and one side of K2 to K4 in containers:
+# the provisioner's real image, a PostgreSQL and a second OpenBao. **Its cluster is a stand-in**: its Jobs run because this
+# script says so, not because a chart does.
+#
+#   mvin           arrives, is rehearsed, loaded and accepted, and works here
+#   mvno           arrives, has a database already, and is refused
+#   mvin-move      a living tenant whose name begins as that of mvin
+#   mv-umbrella    never moves, runs and writes from the beginning to the end; its lost writes are counted (P5)
+#
+# The task runs testbed:down and controlplane:up first: the registry has to be empty. Needs .NET, Node, GnuPG, OpenSSL; about
+# 1.5 GB of free disk above the floor. It uses the profile up: only the other hub onboards afterwards.
+case "$-" in *x*) echo "refused: a trace (bash -x) would print passwords and tokens" >&2; exit 2 ;; esac
+set -euo pipefail
+PM="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../control-plane/lib.sh
+. "${PM}/../control-plane/lib.sh"
+# shellcheck source=../gitops/bootstrap/parts.sh
+. "${BOOT}/parts.sh"
+STAND_IN="the cluster of the other hub; its service, its files, its PostgreSQL and its OpenBao are real"
+shown() { pass "$1: $2 [real: cad with $3; stand-in: ${4:-$STAND_IN}]"; }
+A=site-a B=site-b ID=mvin NO=mvno NEAR=mvin-move STAY=mv-umbrella
+PEER="${WORK}/peer"; mkdir -m 700 "$PEER"
+STARTED=$SECONDS
+# shellcheck source=one-hub/lib.sh
+. "${PM}/one-hub/lib.sh"
+
+# ------------------------------------------------------------------ an arrival at cad
+arrive() { # arrive: ID is prepared here, its pair is made, `arrival` is in both stores; sets TO and KEY
+  local from
+  b_api 200 GET "/tenants/${ID}/move/highest-generation"; from="$(jq .highestGeneration <<<"$B_BODY")"
+  request 202 POST "/tenants/${ID}/move/arrival" "$T_OPERATOR" "$(jq -n --arg from "$B" --argjson g "$from" --arg c "$CHART" --arg n "Test ${ID}" '{from: $from, sourceGeneration: $g, build: $c, displayName: $n, env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: ["public.orders.card"]}')"
+  TO="$(jq .generation <<<"$BODY")"
+  wait_for 600 "the Job that makes the pair" job_done "move-${ID}--pair-${TO}" || fail "no key pair: $(why_not "tenant-${ID}")"
+  expect_eq "$(kc get namespace "tenant-${ID}" -o name --ignore-not-found)$(kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io "tenant-${ID}" -o name --ignore-not-found 2>/dev/null)" "" "what is there of a tenant that is only prepared"
+  asked=0; until api POST "/tenants/${ID}/move/arrival/record" "$T_OPERATOR" '{}'; [ "$CODE" = 202 ]; do asked=$((asked + 1)); [ "$asked" -lt 30 ] || fail "\`arrival\` is not signed: ${CODE} $(jq -r .detail <<<"$BODY")"; sleep 5; done
+  carry_to_b "${TO}/arrival"
+  KEY="$(sed -n 's/^key: //p' <<<"$BODY")"; [ -n "$KEY" ] || setup_fail "the record \`arrival\` has no key"
+  wait_for 600 "the file arriving applied" applied arriving || fail "arriving: $(why_not "tenant-${ID}")"
+}
+db_of() { echo "tenant_$(tr - _ <<<"$1")"; }
+no_product_yet() { expect_eq "$(app_pods "$ID") $(kc -n "tenant-${ID}" get secret db-credentials -o name --ignore-not-found)" "0 " "${ID}, $1: Pods and a delivered credential"; }
+run_job() { # run_job <mode> <label rehearsal or stop> <number>: the name of the Job
+  kc -n provisioning get jobs -l "tenant.cad/id=${ID},tenant.cad/mode=$1,tenant.cad/$2=$3" -o json | jq -r '.items[0].metadata.name // empty'
+}
+there() { JOB="$(run_job "$@")"; [ -n "$JOB" ]; }
+bring() { # bring <run> <folder of files> [folder of the result]: the result last, as move.sh does
+  local f
+  wait_for 300 "the Pod $(carry_pod "$1")" kc -n provisioning wait --for=condition=Ready "pod/$(carry_pod "$1")" --timeout=5s || fail "no folder for $1: $(why_not "tenant-${ID}")"
+  for f in lists sealed dump; do in_folder "$1" sh -c 'cat > "$1.new" && mv "$1.new" "$1"' sh "/move/${f}" < "${2}/${f}"; done
+  in_folder "$1" sh -c 'cat > /move/result.new && mv /move/result.new /move/result' < "${3:-$2}/result"
+}
+logs_of() { kc -n provisioning logs -l "batch.kubernetes.io/job-name=$1" --tail=4 2>&1 | tr '\n' ' ' | cut -c1-600; }
+objects_in() { shared "$(db_of "$ID")" "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname = 'public') || ' ' || (SELECT count(*) FROM pg_largeobject_metadata)"; }
+mark_of_load() { shared postgres "SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = '$(db_of "$ID")'"; }
+# As both servers can say it, whatever their time zone and date style are.
+SAME="SELECT (SELECT count(*) || ' ' || md5(string_agg(id || who || body || amount || extract(epoch FROM at), ',' ORDER BY id)) FROM orders) || ' ' || (SELECT last_value || ' ' || is_called FROM invoice_no) || ' ' || md5(lo_get(4242))"
+# The archiver may read which keys there are, and no value.
+archiver() { # archiver <path>: the HTTP status
+  local t
+  kc -n control-plane create token platform-archiver --duration=10m > "${WORK}/sa.arch"
+  t="$(curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.arch" '{role: "platform-archiver", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r '.auth.client_token // empty')"
+  curl -sS -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$t") "${BAO}/v1/$1"
+}
+
+set_up containers
+
+step "two tenants at cad, then the right to onboard goes to the other hub"
+tenants_up "$NEAR"
+request 202 POST /id-lists "$T_OPERATOR" "{\"to\":\"${B}\"}"
+request 200 GET /id-lists/1 "$T_READER"; b_api 202 POST /id-lists/received "$(jq -n --arg r "$BODY" '{record: $r}')"
+api POST /tenants "$T_OPERATOR" "$(onboard_body mv-late standard test)"; expect_eq "$CODE" 409 "a new tenant at cad after its list of ids"
+peer "{\"do\":\"build\",\"digest\":\"${CHART}\"}"
+for id in "$ID" "$NO"; do peer "{\"do\":\"onboard\",\"id\":\"${id}\"}" 120; done
+peer "{\"do\":\"tenant\",\"id\":\"${ID}\"}" 600
+shown M4 "after the signed list of ids only the other hub onboards" "service and record store"
+
+# ================================================================== a refused arrival (D5d)
+step "an arrival that has a database already is refused"
+ID="$NO"; arrive
+expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = '$(db_of "$ID")'") $(archiver "transit/keys/tenant-${ID}--move-${TO}")" "1 200" "database and pair of an arrival"
+no_product_yet "arriving"
+SAID=""; end=$((SECONDS + 1200))
+until api POST "/tenants/${ID}/move/refusal" "$T_OPERATOR" '{}'; [ "$CODE" = 202 ]; do
+  expect_eq "$CODE" 409 "a refusal that is not at its end ($(jq -r '.detail // ""' <<<"$BODY"))"; SAID="$(jq -r .detail <<<"$BODY")"
+  [ "$SECONDS" -lt "$end" ] || fail "the refusal does not end: ${SAID}; $(why_not "tenant-${ID}")"; sleep 10
+done
+expect_eq "$(shared postgres "SELECT (SELECT count(*) FROM pg_database WHERE datname = '$(db_of "$ID")') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = '$(db_of "$ID")')")" "0 0" "database and role of the refused arrival"
+expect_eq "$(archiver "transit/keys/tenant-${ID}--move-${TO}") $(archiver "transit/keys/tenant-${ID}")" "404 200" "its pair, and its own key, which stays"
+wait_for 300 "account and Jobs to go" no_runs || fail "left in provisioning: $(left_of_runs | tr '\n' ' ')"
+fresh_clone; expect_eq "$(sed -n '/^move:/,$p' "${WORK}/tenants/tenants/${ID}.yaml")" 'move: "refused"' "the end of its tenant file"
+carry_to_b "${TO}/refused"
+shown D5 "database, credential and pair of a refused arrival are gone before \`refused\` is signed; the tenant's own key and an empty namespace stay" "service, chart, operator, Jobs, OpenBao"
+
+# ================================================================== the arrival
+step "an arrival, prepared beside others"
+ID=mvin; arrive
+no_product_yet "arriving"
+promote_test "$BUILD"; sleep 45; no_product_yet "after the writer of releases has run"
+expect_eq "$(objects_in)" "0 0" "objects in the new database"
+shown A1 "prepared: only an account and the Job that makes the pair; arriving: an empty database, no credential, and no product although releases were written (T2)" "service, chart, fence, writer of releases, Argo CD, operator"
+
+step "a rehearsal is loaded, compared and emptied"
+b_api 202 POST "/tenants/${ID}/move/rehearsal" "{\"generation\":${TO},\"encryptedColumns\":[\"public.orders.card\"]}"; RUN="$(jq .move.rehearsal <<<"$B_BODY")"
+FROM="$(b_api 200 GET "/tenants/${ID}" >/dev/null; jq .generation <<<"$B_BODY")"
+peer "$(jq -nc --arg id "$ID" --argjson f "$FROM" --argjson t "$TO" --argjson n "$RUN" --arg k "$KEY" '{do: "rehearse", id: $id, generation: $f, to: $t, number: $n, publicKey: $k, name: "rehearsal"}')" 900
+b_api 202 POST "/tenants/${ID}/move/copied" "{\"to\":\"${A}\",\"generation\":${TO},\"rehearsal\":${RUN}}"
+carry_to_a "${TO}/copied-rehearsal-${RUN}"
+bring "rehearsal-in-${RUN}" "${PEER}/rehearsal"
+wait_for 120 "the Job" there in rehearsal "$RUN" || there rehearsal-in rehearsal "$RUN" || fail "no Job for the rehearsal: $(why_not "tenant-${ID}")"
+wait_for 1800 "the Job ${JOB}" job_done "$JOB" || fail "the rehearsal: $(logs_of "$JOB")"
+expect_eq "$(objects_in)" "0 0" "objects after the rehearsal"
+case "$(mark_of_load)" in "loading:rehearsal:${RUN}:"*) ;; *) fail "the mark after a rehearsal: '$(mark_of_load)'" ;; esac
+request 409 POST "/tenants/${ID}/move/acceptance" "$T_OPERATOR" '{}'
+b_api 202 DELETE "/tenants/${ID}/move/rehearsal"
+no_product_yet "after the rehearsal"
+shown A2 "real files, sealed for the pair of cad: opened, loaded, every field under the key of cad, lists equal, and emptied again; it is not accepted (T3.1, T3.7)" "service, Job, volume, OpenBao, operator"
+
+# ================================================================== the stop
+step "the files of a stop; first others in their place"
+b_api 202 POST "/tenants/${ID}/move/stop" "{\"generation\":${TO},\"encryptedColumns\":[\"public.orders.card\"]}"; STOP="$(jq .move.stop <<<"$B_BODY")"
+peer "$(jq -nc --arg id "$ID" --argjson f "$FROM" --argjson t "$TO" --argjson n "$STOP" --arg k "$KEY" '{do: "out", id: $id, generation: $f, to: $t, number: $n, publicKey: $k, name: "out"}')" 900
+b_api 202 POST "/tenants/${ID}/move/copied" "{\"to\":\"${A}\",\"generation\":${TO},\"stop\":${STOP}}"
+carry_to_a "${TO}/copied-${STOP}"
+# The files of the rehearsal: well made, with the public half that everybody may know, and not what was signed.
+bring "in-${STOP}" "${PEER}/rehearsal" "${PEER}/out"
+wait_for 300 "the Job" there in stop "$STOP" || fail "no Job in: $(why_not "tenant-${ID}")"
+said_no() { grep -E 'is not the one|are not those|not the signed' <<<"$(logs_of "$JOB")" >/dev/null; }
+wait_for 900 "a refusal" said_no || fail "files that were not signed: $(logs_of "$JOB")"
+expect_eq "$(objects_in)" "0 0" "objects after files that were not signed"
+request 409 POST "/tenants/${ID}/move/acceptance" "$T_OPERATOR" '{}'
+in_folder "in-${STOP}" rm -f /move/result # before the Job is there again: it waits for this file
+kc -n provisioning delete job "$JOB" --wait=true >/dev/null # a person, as the runbook says; Argo CD makes it again
+shown A3 "files of a rehearsal in the place of a stop are refused by the Job before anything is loaded (T3.7)" "Job, service"
+
+step "the right files, loaded beside living tenants"
+wait_for 300 "the Job again" there in stop "$STOP" || fail "Argo CD does not make the Job again"
+bring "in-${STOP}" "${PEER}/out"
+wait_for 1800 "the Job ${JOB}" job_done "$JOB" || fail "the load: $(logs_of "$JOB")"
+peer "$(jq -nc --arg id "$ID" --arg q "$SAME" '{do: "sql", id: $id, sql: $q}')"
+expect_eq "$(shared "$(db_of "$ID")" "$SAME")" "$(jq -r .out <<<"$PEER_SAID")" "rows, sequence and large object at both sides"
+peer "$(jq -nc --arg id "$ID" '{do: "sql", id: $id, sql: "SELECT card FROM orders WHERE id = 7"}')"
+[ "$(shared "$(db_of "$ID")" "SELECT card FROM orders WHERE id = 7")" != "$(jq -r .out <<<"$PEER_SAID")" ] || fail "an encrypted field is still the source's"
+expect_eq "$(shared "$(db_of "$ID")" "SELECT count(*) || ' ' || count(DISTINCT card) FROM orders WHERE card LIKE 'vault:v1:%'")" "1001 1001" "encrypted fields"
+# The erasures of the source, joined to this hub's list by a person.
+in_folder "in-${STOP}" cat /move/erasures-of-the-source.json | jq -c '{since: .list.since, lines: (.list.lines + [{at: "2026-03-01T00:00:00Z", table: "persons", column: "id", value: "erased-at-the-target"}])}' \
+  | in_folder "in-${STOP}" sh -c 'cat > /move/erasures.json.new && mv /move/erasures.json.new /move/erasures.json'
+wait_for 300 "the run erasures" there erasures stop "$STOP" || fail "no Job erasures"
+wait_for 600 "the Job ${JOB}" job_done "$JOB" || fail "the erasures: $(logs_of "$JOB")"
+no_product_yet "loaded and not accepted"
+expect_eq "$(shared postgres "SELECT rolsuper::text || ' ' || rolcreaterole FROM pg_roles WHERE rolname = '$(db_of "$ID")'")" "false false" "the rights of the tenant's role"
+shown A4 "loaded beside others: rows, sequence, large object equal at both servers, which have other time zones; 1,001 fields under the key of cad; still no product (T2, T3.1)" "Jobs, volume, OpenBao, operator, chart"
+
+# ================================================================== the acceptance
+step "the departure and the acceptance"
+request 409 POST "/tenants/${ID}/move/acceptance" "$T_OPERATOR" '{}' # nobody has departed
+b_api 202 POST "/tenants/${ID}/move/departure" "{\"to\":\"${A}\",\"generation\":${TO}}"
+carry_to_a "${TO}/departure"
+no_product_yet "with a departure and without an acceptance"
+ACCEPTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+request 202 POST "/tenants/${ID}/move/acceptance" "$T_OPERATOR" '{}'
+carry_to_b "${TO}/taken"
+wait_field "$ID" .state ready 1200 "the tenant after the acceptance"
+promote_test "$BUILD"
+wait_field "$ID" .product.chart "$CHART" 900 "the product at the target"
+wait_for 300 "a Pod of the product" kc -n "tenant-${ID}" wait --for=condition=Available deployment/app --timeout=5s || fail "no product at the target: $(why_not "tenant-${ID}")"
+expect_eq "$(kc -n "tenant-${ID}" get pods -l app.kubernetes.io/name=app -o json | jq --arg t "$ACCEPTED" '[.items[] | select(.metadata.creationTimestamp < $t)] | length')" 0 "Pods from before the acceptance"
+expect_eq "$(mark_of_load) $(archiver "transit/keys/tenant-${ID}--move-${TO}")" " 404" "mark and pair after the acceptance"
+not_accepting() { fresh_clone; ! grep -q '^accepting' "${WORK}/tenants/tenants/${ID}.yaml"; }
+wait_for 300 "the end of accepting" not_accepting || fail "the file still says accepting"
+wait_for 600 "account, Jobs and folder to go" no_runs || fail "left in provisioning: $(left_of_runs | tr '\n' ' ')"
+wait_for 120 "the volumes with the files to go" no_volumes || fail "a volume with files of a move stays"
+as_tenant "$ID" <<<"INSERT INTO orders (id, who, body, amount, at) VALUES (900001, 'x', 'after the move', 1, now())"
+expect_eq "$(as_tenant "$ID" <<<"SELECT count(*) FROM orders") $(field "$ID" .generation)" "100001 ${TO}" "rows and generation of the tenant at work"
+b_api 409 DELETE "/tenants/${ID}/suspension"
+shown A5 "accepted: the product starts only then, with the data; mark, pair, account, folder and volume are gone (T3.6), and the source stays closed" "all of cad"
+
+others_are_well
+step "the audit log (T3.11)"
+audit_is_clean "$(cat "${WORK}/sa.arch")"
+
+echo
+echo "OK C2, cad as the target: ${N} cases in $((SECONDS - STARTED)) s."
+echo "NOT SHOWN: a chart, Argo CD and a fence at the source; a late out or in on a cluster, and what the server's log says"
+echo "  (T3.5, T3.8, T3.9: K3 and K4 show them on containers); move.sh with two persons; TLS to OpenBao (X10); two clusters."
+echo "The profile is used up: task testbed:down."

@@ -18,6 +18,7 @@ case "$*" in
   "exec cad du"*) echo "4101	/var" ;;
   "ps -a --filter label=cad.piece=provider-migration"*) [ -e "$FAKE/c" ] || printf 'cad-pm-a-db\\nsomebody-else\\n' ;;
   "secret ls"*) [ -e "$FAKE/s" ] || echo cad-pm-a-pg ;;
+  "images --filter label=cad.piece=provider-migration"*) printf 'localhost/cad-pm/record-store:proof 11aa\\n<none>:<none> 22bb\\nlocalhost/other:1 33cc\\n' ;;
   "rm -f -v cad-pm-a-db") touch "$FAKE/c" ;;
   "secret rm cad-pm-a-pg") touch "$FAKE/s" ;;
 esac
@@ -66,4 +67,5 @@ test('down.sh removes what has the label and our name, by name', (t) => {
   const r = run(t, 'down.sh');
   assert.deepEqual(r.calls.filter((c) => / (rm|rmi|prune) /.test(c)), ['--connection cad rm -f -v cad-pm-a-db', '--connection cad secret rm cad-pm-a-pg']);
   assert.deepEqual([r.code, r.lock], [0, null]);
+  assert.deepEqual(run(t, 'down.sh', ['--images']).calls.filter((c) => / rmi /.test(c)), ['--connection cad rmi localhost/cad-pm/record-store:proof', '--connection cad rmi 22bb']);
 });

@@ -70,6 +70,20 @@ recovery:
   enabled: false
   contact: ""
 
+# Moves of tenants between two hubs (reference/control-plane/README.md, "Moves between hubs"). Off without `hub`. Once a
+# tenant has moved, the service does not start without these settings. A hub of an earlier pair (`Moves:Former`) is
+# not in this chart yet.
+moves:
+  hub: ""
+  # The hub that onboards new customers until a list of ids is signed: the same value at both.
+  onboardsFirst: ""
+  peer: {name: "", fingerprint: ""}
+  emergencyKey: ""
+  # Keys peer.asc and emergency.asc: public keys. They count for records only.
+  keysConfigMap: ""
+  # Key remote: the URL of this hub's own record store, with its credential.
+  storeSecret: ""
+
 resources:
   requests: {cpu: 50m, memory: 128Mi}
   limits: {cpu: 500m, memory: 256Mi}
