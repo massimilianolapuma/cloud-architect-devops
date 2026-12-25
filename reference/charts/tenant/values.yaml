@@ -26,8 +26,12 @@ platform:
     image: localhost/cad/tenant-provisioner:0.1.0
     # How long a Job of a move to another hub may work: its lists grow with the data.
     moveDeadlineSeconds: 14400
-    # Room for the sealed fields and, in a rehearsal, for the dump.
-    moveScratch: 2Gi
+    # The Job holds the sealed fields in memory. A proposal, not measured: a tenant with more needs more.
+    moveResources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+    # Room for the dump; at the target it is copied before it is used, so for two. Also a proposal.
+    moveScratch: 4Gi
     resources:
       requests: {cpu: 50m, memory: 96Mi}
       limits: {cpu: 500m, memory: 192Mi}

@@ -482,6 +482,7 @@ for other in 's/bbb/ddd/' '/^copied/s/"generation": 3/"generation": 4/' 's/"stop
   changed copied "$other"
   expect "another result, another Job: ${other}" "$([ "$(mname)" != "$name" ] && echo differs) $([ "$(q "${PJOB} | .metadata.name")" = "$provision" ] && echo same)" "differs same"
 done
+expect "room and memory for the files of a move, in this Job only" "$(q "${MJOB} | .spec.template.spec | .containers[0].resources.limits.memory + \" \" + .volumes[0].emptyDir.sizeLimit") $(q "${PJOB} | .spec.template.spec | .containers[0].resources.limits.memory + \" \" + .volumes[0].emptyDir.sizeLimit")" "1Gi 4Gi 192Mi 16Mi"
 state arriving-suspended
 expect "closed while arriving: the load goes on" "$(mname) $(delivery acme)" "${name} "
 
@@ -493,7 +494,12 @@ expect "a Job without a login deletes the pair" "$(pargs | grep -o -- '--mode.*-
 CASE="accepted"
 state accepted
 expect "the credential is delivered, the login is open" "$(delivery acme)$(login)" "ExternalSecret/db-credentials SecretStore/openbao true"
-expect "the provisioning Job ends the load, before the product's waves" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--move-state.*') $(jwave "$PJOB")" "--mode provision --move-state accepted --generation 5 --db-ca-file /db-ca/ca.crt 4"
+expect "the provisioning Job ends the load, before the product's waves" "$(pargs | grep -o -- '--mode [a-z-]*') $(pargs | grep -o -- '--move-state.*') $(jwave "$PJOB")" "--mode provision --move-state accepted --generation 5 --source-result ${RESULT} --source-stop 123456789 --source-generation 3 --db-ca-file /db-ca/ca.crt 4"
+accepted="$(q "${PJOB} | .metadata.name")"
+changed accepted 's/bbb/ddd/'
+expect "another accepted result, another Job" "$([ "$(q "${PJOB} | .metadata.name")" != "$accepted" ] && echo differs)" "differs"
+changed accepted '/^copied/d'
+expect "without a result none of the three arguments" "$(pargs | grep -c -- '--source-' || true)" "0"
 state accepted-suspended
 expect "accepted while closed: no Job until the first resume, whose Job is the one above" "$(q 'select(.kind == "Job") | .metadata.name') $(login)" " false"
 

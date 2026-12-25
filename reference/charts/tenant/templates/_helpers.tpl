@@ -221,7 +221,8 @@ Jobs' template needs a new word in here, or the sync of every tenant stops: `/ca
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
 {{- $moving := include "tenant.moveState" . -}}
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
-{{- $step := printf "/ca%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) -}}
+{{- $accepted := and .Values.arrivalChart .Values.copied (not .Values.move) -}}
+{{- $step := printf "/ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
 {{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 

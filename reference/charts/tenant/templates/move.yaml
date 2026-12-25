@@ -185,7 +185,7 @@ spec:
             - {{ .Values.encryptedColumns | quote }}
             {{- end }}
           resources:
-            {{- toYaml $prov.resources | nindent 12 }}
+            {{- toYaml (ternary $prov.resources $prov.moveResources (eq $mode "pair")) | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -197,6 +197,7 @@ spec:
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: {{ $prov.moveScratch }}}}
+        # The folder with the files of the move comes here (revision 3.5), with --move-folder above.
         {{- if ne $mode "pair" }}
         {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" .)) | nindent 8 }}
         {{- end }}

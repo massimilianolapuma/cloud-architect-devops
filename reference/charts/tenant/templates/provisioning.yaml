@@ -194,6 +194,16 @@ spec:
             - --generation
             - {{ include "tenant.int" .Values.generation | quote }}
             {{- end }}
+            {{- if and (eq $moveState "accepted") .Values.copied }}
+            # What was accepted: the mark on the database has to name it. The folder of the move, read-only,
+            # comes here with its volume (revision 3.5): --move-folder.
+            - --source-result
+            - {{ .Values.copied.result | quote }}
+            - --source-stop
+            - {{ include "tenant.int" .Values.copied.stop | quote }}
+            - --source-generation
+            - {{ include "tenant.int" .Values.copied.generation | quote }}
+            {{- end }}
             {{- if and .Values.stop (not $endMove) }}
             # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
             - --stop

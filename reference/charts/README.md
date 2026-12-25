@@ -63,6 +63,8 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 | `rehearsal`, source | unchanged | unchanged | yes | `move-<id>--rehearsal-<number>`, in a second Application |
 
 - *Where it loads*: into the empty `tenant_<id>` that the arriving tenant has, a rehearsal too. There is no second database, no key of a copy and no closed namespace, and the product does not run on a copy.
+- *The acceptance*: the provisioning Job gets the accepted result, `--source-result`, `--source-stop` and `--source-generation`, from `copied`, which stays in the file. The folder with the files of the move (`--move-folder`) and its volume are not here yet.
+- *Memory and room* of a Job of a move are `platform.provisioning.moveResources` and `moveScratch`: proposals, not measured.
 - *The rehearsal at the source* is the Application `tenant-<id>--rehearsal` (`reference/gitops/rehearsals.yaml`), from this chart with `platform.part=rehearsal`: a sync waits for its Jobs, and would hold back a suspension.
 - *A file that closes a tenant always renders*: `rehearsal` is ignored where it does not belong, and a suspended tenant misses no field of a move.
 - *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move`, which the bootstrap does not have yet.
