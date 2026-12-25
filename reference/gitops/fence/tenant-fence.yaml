@@ -343,7 +343,8 @@ spec:
             + '--(pair-[0-9]+|out-[0-9]+|erasures-[0-9]+|(rehearsal-)?in-[0-9]+-[0-9a-f]{8}|rehearsal-[0-9]+))$')
           && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
           && object.spec.all(k, k in ['backoffLimit', 'activeDeadlineSeconds', 'template', 'parallelism', 'completions', 'completionMode', 'suspend',
-            'selector', 'podReplacementPolicy'])
+            'selector', 'podReplacementPolicy', 'manualSelector'])
+          && !object.spec.?manualSelector.orValue(false)
           && object.spec.?backoffLimit.orValue(6) == 3 && object.spec.?activeDeadlineSeconds.orValue(0) in [300, 600, 900, 14400]
           && object.spec.?parallelism.orValue(1) == 1 && object.spec.?completions.orValue(1) == 1 && object.spec.?completionMode.orValue('NonIndexed') == 'NonIndexed'
           && !object.spec.?suspend.orValue(false) && object.spec.?podReplacementPolicy.orValue('TerminatingOrFailed') == 'TerminatingOrFailed'
