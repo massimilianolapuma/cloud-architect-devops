@@ -221,7 +221,10 @@ public static partial class TenantEndpoints
 
         // One operator alone, to cut access in an incident (CP-D24); lifted by an operator.
         tenants.MapPost("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
-            ToHttp(await registry.SuspendAsync(id, AuditOf(http), ct)))
+            await registry.SuspendAsync(id, AuditOf(http), ct) is var result && MoveGuardMiddleware.Objection(http) is { } why
+                ? ToHttp(result with { Reason = $"{(result.Reason is null ? "" : result.Reason + ". ")}Only this order is written: the record store has to come back, or the registry to be compared with it. {why}" }) : ToHttp(result))
+            // It passes also while the record store is away, unreadable, or knows more than the registry.
+            .WithMetadata(new MoveGuardMiddleware.OnlyCloses())
             .RequireAuthorization(AuthSetup.Operate);
 
         tenants.MapDelete("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>

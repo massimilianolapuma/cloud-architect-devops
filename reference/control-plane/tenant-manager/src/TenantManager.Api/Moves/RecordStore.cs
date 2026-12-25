@@ -26,8 +26,8 @@ public interface IRecordStore
     /// <summary>What names the store as it is now: another one after every record that is added.</summary>
     Task<string> HeadAsync(CancellationToken ct);
 
-    /// <summary>Every head that it ever had, this one too.</summary>
-    Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct);
+    /// <summary>Everything at one head, in one look.</summary>
+    Task<RecordFiles> ReadAllAsync(CancellationToken ct);
 
     /// <summary>Every name, sorted.</summary>
     Task<IReadOnlyList<string>> ListAsync(CancellationToken ct);
@@ -39,6 +39,9 @@ public interface IRecordStore
     /// </summary>
     Task PutAsync(string name, string file, CancellationToken ct);
 }
+
+/// <summary>The store at one moment. <paramref name="Heads"/>: every head that it ever had, this one too.</summary>
+public sealed record RecordFiles(string Head, IReadOnlySet<string> Heads, IReadOnlyDictionary<string, string> Files);
 
 /// <summary>What every store refuses, whatever it is made of.</summary>
 public static class RecordStoreRules
@@ -90,10 +93,23 @@ public sealed class GitRecordStore(string hub, string remote, string workDir, IR
         return _head!;
     }, ct);
 
-    public Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct) => AloneAsync<IReadOnlySet<string>>(async () =>
+    public Task<RecordFiles> ReadAllAsync(CancellationToken ct) => AloneAsync(async () =>
     {
         await FetchAsync(ct);
-        return (await OkAsync(ct, "rev-list", Ref)).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var heads = (await OkAsync(ct, "rev-list", Ref)).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        // One checkout and the files on disk, in place of a question to git for each of them.
+        await OkAsync(ct, "checkout", "--quiet", "--force", "--detach", Ref);
+        await OkAsync(ct, "clean", "--quiet", "-fdx");
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in (await OkAsync(ct, "ls-tree", "-r", Ref)).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var (mode, name) = (line[..6], line[(line.IndexOf('\t') + 1)..]);
+            if (name != "_store")
+            {
+                files[name] = mode == "100644" ? await File.ReadAllTextAsync(Path.Combine(workDir, name), ct) : throw new RecordStoreException($"{name} in the store is no plain file");
+            }
+        }
+        return new RecordFiles(_head!, heads, files);
     }, ct);
 
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct) => AloneAsync<IReadOnlyList<string>>(async () =>
@@ -171,6 +187,8 @@ public sealed class GitRecordStore(string hub, string remote, string workDir, IR
                 throw Failed("clone", clone.StdErr, unreachable: true);
             }
         }
+        // Read before the store is: another instance may add a record and write the new head down in between.
+        var last = heads is null ? null : await heads.LastAsync(ct);
         await OkAsync(ct, "remote", "set-url", "origin", _remote.Url);
         if (await GitAsync(ct, "fetch", "--quiet", "--prune", "origin") is { ExitCode: not 0 } failed)
         {
@@ -183,7 +201,6 @@ public sealed class GitRecordStore(string hub, string remote, string workDir, IR
             throw new RecordStoreException($"the repository does not say that it is the record store of {hub}");
         }
         var now = (await OkAsync(ct, "rev-parse", Ref)).Trim();
-        var last = heads is null ? null : await heads.LastAsync(ct);
         foreach (var known in new[] { _head, last }.OfType<string>().Where(k => k != now).Distinct(StringComparer.Ordinal))
         {
             // 1: not behind it. Anything else: this store does not have that commit at all.

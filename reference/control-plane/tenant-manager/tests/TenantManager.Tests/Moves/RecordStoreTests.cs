@@ -181,7 +181,7 @@ public sealed class RecordStoreTests : IDisposable
             await store.PutAsync("acme/2/arrival", "one\n", None);
             await store.PutAsync("acme/2/departure", "two\n", None);
             Assert.Equal(await store.HeadAsync(None), heads.Last);
-            Assert.Equal(3, (await store.HeadsAsync(None)).Count);
+            Assert.Equal(3, (await store.ReadAllAsync(None)).Heads.Count);
         }
         using (var git = System.Diagnostics.Process.Start("git", ["-C", _remote, "update-ref", "refs/heads/main", "refs/heads/main~1"]))
         {

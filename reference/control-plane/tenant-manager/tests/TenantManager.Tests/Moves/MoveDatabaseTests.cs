@@ -267,4 +267,20 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await heads.AcceptAsync(null, None);
         Assert.Null(await heads.LastAsync(None));
     }
+
+    /// <summary>The signed files in the registry: the first one stays. And what a deleted life leaves behind for the next one of the same id.</summary>
+    [Fact]
+    public async Task Papers_AreKept_AndAnIdThatLivedHere_StaysThisHubs()
+    {
+        await _a.ReadyAsync();
+        var papers = new PostgresMovePapers(_a.Data);
+        await papers.KeepAsync("acme/2/taken", "one", None);
+        await papers.KeepAsync("acme/2/taken", "two", None);
+        Assert.Equal([new KeyValuePair<string, string>("acme/2/taken", "one")], await papers.AllAsync(None));
+
+        Assert.Equal(1, await _a.SqlAsync($"UPDATE tenants SET state = 'deleted', hub_move = '{System.Text.Json.JsonSerializer.Serialize(new HubMove { Copied = Records.Hash, CopiedStop = 1, Left = 1 })}'"));
+        var again = Ok(await _a.Registry.OnboardAsync(new NewTenant("acme", "Test", "prod", "standard", "pool-a", "customer", "standard"), Omar, None));
+        Assert.Equal((2, new HubMove { LivedHere = true }), (again.Generation, again.HubMove));
+        Assert.Null(Ok(await _a.Registry.OnboardAsync(new NewTenant("globex", "Test", "prod", "standard", "pool-a", "customer", "standard"), Omar, None)).HubMove);
+    }
 }

@@ -25,7 +25,12 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s = new RecoveryScenario(people)
         {
             NoMovesBy = null,
-            Records = ct => MovesRead.ReadAsync(_store, new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub))), new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct),
+            Records = async (papers, ct) =>
+            {
+                var book = new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub)));
+                await RecoveryCommand.PutBackAsync(papers, _store, book, ct);
+                return await MovesRead.ReadAsync(_store, book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct);
+            },
         };
         _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
     }
@@ -50,7 +55,7 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s.Push("acme", RecoveryScenario.File("acme", "suspended", 1, move: "departed"));
         if (arrivalInStore) Store(Records.Arrival());
         Comparison c;
-        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { _out.WriteLine("REFUSED " + e.Message); return; }
+        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { Assert.Contains("acme: its file says `departed`, which is written after the `departure` is stored", e.Message); return; }
         var entry = c.Entries.Single(e => e.Id == "acme");
         _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}\nnotes: {string.Join(" | ", entry.Notes)}");
         var resumed = await _s.Registry.ResumeAsync("acme", Omar, No);
@@ -69,7 +74,7 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(living)));
         Store(Records.Arrival(), Records.Copied(), Records.Departure());
         Comparison c;
-        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { _out.WriteLine("REFUSED " + e.Message); return; }
+        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { Assert.Contains("acme: the row says ready: it lives here as generation 2, which came from another hub, and `taken` of this hub is not there", e.Message); return; }
         var entry = c.Entries.Single(e => e.Id == "acme");
         _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}; copies {string.Join(" | ", entry.Copies)}; row {Acme.State}");
         var hub = new HubInMemory(_hub, _s.Registry, _store);

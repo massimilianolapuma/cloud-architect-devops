@@ -22,14 +22,18 @@ internal sealed class InMemoryRecordStore : IRecordStore
 
     private readonly HashSet<string> _heads = [];
 
+    /// <summary>Runs before the head is told: something happens after the caller has read the registry.</summary>
+    public Action? OnHead { get; set; }
+
     public Task<string> HeadAsync(CancellationToken ct)
     {
+        OnHead?.Invoke();
         var head = FailReads ? throw new RecordStoreException("the store does not answer", unreachable: true) : MoveText.Digest(string.Join('\n', Files.Select(f => f.Key + MoveText.Digest(f.Value))));
         _heads.Add(head);
         return Task.FromResult(head);
     }
 
-    public async Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct) => new HashSet<string>(_heads) { await HeadAsync(ct) };
+    public async Task<RecordFiles> ReadAllAsync(CancellationToken ct) => new(await HeadAsync(ct), new HashSet<string>(_heads), new Dictionary<string, string>(Files));
 
     /// <summary>Runs before each read of a name, to let something happen while a step looks around.</summary>
     public Action<string>? OnRead { get; set; }
@@ -154,7 +158,7 @@ internal sealed class HubInMemory
         Registry = registry ?? new();
         Store = store ?? new();
         var options = OptionsOf(name);
-        Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, clock ?? new FirstDay(), NullLogger<MoveService>.Instance, Cluster);
+        Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, clock ?? new FirstDay(), NullLogger<MoveService>.Instance, Cluster, Registry);
     }
 
     public string Name { get; }

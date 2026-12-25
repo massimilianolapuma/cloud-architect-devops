@@ -160,6 +160,13 @@ CREATE TABLE IF NOT EXISTS record_store_head (
     head   text    NOT NULL
 );
 
+-- The signed files of this hub's own records, once more (Moves/MovePapers.cs): one that was never handed over is in no
+-- other place when the store comes back older.
+CREATE TABLE IF NOT EXISTS move_papers (
+    name text PRIMARY KEY,
+    file text NOT NULL
+);
+
 -- The head of the tenants repository that this registry recorded: the service writes on it and on no other
 -- (GitOps/RepositoryHeads.cs). `tables` holds the numbers that PostgreSQL gave to tenants and tenant_events: a
 -- dump restored over them makes new ones, and the row counts no more. No row, or an empty `tables`: not recorded.

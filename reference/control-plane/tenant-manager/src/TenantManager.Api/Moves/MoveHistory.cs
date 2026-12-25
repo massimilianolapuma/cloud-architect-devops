@@ -171,30 +171,45 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
 
     public IReadOnlySet<string> Heads { get; init; } = new HashSet<string>();
 
-    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct)
+    /// <param name="believed">What was verified before, by name and digest: a signature that was good stays good, so only new files are looked at.</param>
+    public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct, IDictionary<string, MoveRecord?>? believed = null)
     {
+        var all = await store.ReadAllAsync(ct);
         var records = new List<MoveRecord>();
         var lines = new List<string>();
-        foreach (var name in await store.ListAsync(ct))
+        foreach (var (name, file) in all.Files.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
-            try
+            var line = $"{name} {MoveText.Digest(file)}";
+            lines.Add(line);
+            if (believed is null || !believed.TryGetValue(line, out var record))
             {
-                var file = await store.ReadAsync(name, ct) ?? throw new MoveRefusedException("it is gone");
-                lines.Add($"{name} {MoveText.Digest(file)}");
-                if (name.StartsWith(IdList.Folder + "/", StringComparison.Ordinal))
-                {
-                    _ = (await book.OpenListAsync(file, ct)).List.Name == name ? name : throw new MoveRefusedException("it is another list");
-                    continue;
-                }
-                var record = (await book.OpenAsync(file, ct)).Record;
-                records.Add(record.Name == name ? record : throw new MoveRefusedException("it is another record"));
+                record = await BelieveAsync(name, file, book, ct);
+                believed?.TryAdd(line, record);
             }
-            catch (MoveRefusedException e)
+            if (record is not null)
             {
-                throw new RecordStoreException($"{name} in the store cannot be believed: {e.Message}");
+                records.Add(record);
             }
         }
-        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = await store.HeadAsync(ct), Heads = await store.HeadsAsync(ct) };
+        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads };
+    }
+
+    /// <summary>The record, or null for a list of ids.</summary>
+    private static async Task<MoveRecord?> BelieveAsync(string name, string file, MoveBook book, CancellationToken ct)
+    {
+        try
+        {
+            if (name.StartsWith(IdList.Folder + "/", StringComparison.Ordinal))
+            {
+                return (await book.OpenListAsync(file, ct)).List.Name == name ? null : throw new MoveRefusedException("it is another list");
+            }
+            var record = (await book.OpenAsync(file, ct)).Record;
+            return record.Name == name ? record : throw new MoveRefusedException("it is another record");
+        }
+        catch (MoveRefusedException e)
+        {
+            throw new RecordStoreException($"{name} in the store cannot be believed: {e.Message}");
+        }
     }
 
     public MoveState? Of(string tenant) => MoveHistory.Of(tenant, Records, Hub);

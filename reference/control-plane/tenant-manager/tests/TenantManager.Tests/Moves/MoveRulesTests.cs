@@ -71,7 +71,9 @@ public sealed class MoveRulesTests
         Assert.Equal((4, ClosedMarks.Suspended), (read.Stop, read.Mark));
         Assert.Null(HubMove.WouldDrop(read, read with { Stop = 5 }));
         Assert.Contains("LaterField\":7", System.Text.Json.JsonSerializer.Serialize(read with { Stop = 5 }));
-        Assert.Contains("drop them: Before.Other, LaterField", HubMove.WouldDrop(read, read.Rest()));
+        Assert.Null(HubMove.WouldDrop(read with { Before = null }, (read with { Before = null }).Rest())); // an order to close is taken after a rollback too
+        Assert.Contains("drop them: Before.Other", HubMove.WouldDrop(read, read.Rest()));
+        Assert.Contains("drop them: Before.Other, LaterField", HubMove.WouldDrop(read, new HubMove()));
         Assert.Contains("Before.Other", HubMove.WouldDrop(read, read with { Before = null }));
         Assert.NotNull(HubMove.WouldDrop(read, null));
         Assert.Null(HubMove.WouldDrop(new HubMove { Stop = 1 }, null));

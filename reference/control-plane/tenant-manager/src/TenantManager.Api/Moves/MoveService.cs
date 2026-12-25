@@ -13,7 +13,7 @@ namespace TenantManager.Api.Moves;
 /// </para>
 /// </summary>
 public sealed class MoveService(ITenantRegistry registry, IRecordStore store, MoveBook book, MoveOptions options, TimeProvider clock,
-    ILogger<MoveService> logger, IMoveCluster? cluster = null)
+    ILogger<MoveService> logger, IMoveCluster? cluster = null, IMovePapers? papers = null)
 {
     private static readonly DateTimeOffset NumbersFrom = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -128,10 +128,16 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (await FindAsync(id, generation, madeIn.Name, ct) is { } there)
         {
             // The mark may have risen since. What was signed stays, and the departure carries the mark of its own moment.
-            return there.Record with { Closed = record.Closed } == record ? RegistryResult.Accepted(row!)
-                : RegistryResult.Conflict($"{record.Name} is in the store and names another result: files that are made again need a new {(madeIn.Rehearsal ? "rehearsal" : "stop")}");
+            if (there.Record with { Closed = record.Closed } != record)
+            {
+                return RegistryResult.Conflict($"{record.Name} is in the store and names another result: files that are made again need a new {(madeIn.Rehearsal ? "rehearsal" : "stop")}");
+            }
+            await KeepAsync(there, ct);
+            return RegistryResult.Accepted(row!);
         }
-        await store.PutAsync(record.Name, await book.SignAsync(record.Render(), ct), ct);
+        var signed = new SignedRecord(record, await book.SignAsync(record.Render(), ct));
+        await store.PutAsync(record.Name, signed.File, ct);
+        await KeepAsync(signed, ct);
         return RegistryResult.Accepted(row!);
     }
 
@@ -456,12 +462,15 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             {
                 return RegistryResult.Conflict($"the store has another {record.Name} than the row: the registry may be older than the store, and nothing is written (ADR 0017)");
             }
+            await KeepAsync(there, ct);
         }
         else
         {
             try
             {
-                await store.PutAsync(record.Name, await book.SignAsync(paper, ct), ct);
+                var signed = new SignedRecord(record, await book.SignAsync(paper, ct));
+                await store.PutAsync(record.Name, signed.File, ct);
+                await KeepAsync(signed, ct);
             }
             catch (MoveRefusedException) when (record.Kind == RecordKinds.Taken)
             {
@@ -475,6 +484,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
         return await registry.MoveAsync(id, audit, (t, _) => TenantRules.RecordStored(t, paper, clock.GetUtcNow()), ct);
     }
+
+    /// <summary>Once the store has it, before the row says so: a record of this hub that nobody else has is in the registry too.</summary>
+    private Task KeepAsync(SignedRecord record, CancellationToken ct) => papers is null ? Task.CompletedTask : papers.KeepAsync(record.Record.Name, record.File, ct);
 
     private Task<RegistryResult> EndAsync(string id, SignedRecord refusal, Audit audit, CancellationToken ct) =>
         registry.MoveAsync(id, audit, (t, _) => TenantRules.EndArrival(t, refusal.Record, Hub), ct);

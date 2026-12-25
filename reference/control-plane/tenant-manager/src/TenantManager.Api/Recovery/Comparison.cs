@@ -216,14 +216,16 @@ public sealed class Comparison
     } ? row : null;
 
     /// <summary>The generation of an arrival that was only prepared, when the registry does not have it: Git or the last known list still shows it.</summary>
-    private static int? NeverMade(string id, RegistryRow? row, TenantFile? file, KnownTenant? known, MovesRead? moves)
+    private static int? NeverMade(string id, RegistryRow? row, TenantFile? file, KnownTenant? known, MovesRead? moves, IReadOnlyDictionary<string, ClusterSnapshot?> clusters)
     {
         var shown = new[]
         {
             file?.OfHubs is TenantRules.Prepared or TenantStates.Refused ? file.Voice.Generation : 0,
             known?.State is TenantStates.Arriving or TenantStates.Refused ? known.Voice.Generation : 0,
         }.Max();
-        return shown > (row?.Tenant.Generation ?? 0) && moves is not null && !moves.Records.Any(r => r.Tenant == id && r.Generation == shown) ? shown : null;
+        // Something of that generation is on a cluster: then an `arrival` was signed, and more than a key pair was made.
+        var made = clusters.Values.OfType<ClusterSnapshot>().Any(c => c.Tenants.GetValueOrDefault(id) is { } there && (there.Voice.Generation is null || there.Voice.Generation == shown));
+        return !made && shown > (row?.Tenant.Generation ?? 0) && moves is not null && !moves.Records.Any(r => r.Tenant == id && r.Generation == shown) ? shown : null;
     }
 
     /// <summary>Annex H of the platform recovery: what the records decide before the table does.</summary>
@@ -374,8 +376,10 @@ public sealed class Comparison
             voices.Add(file.Voice);
         }
         var unsaid = Unsaid(row?.Tenant, move);
-        if (unsaid is null && NeverMade(id, row, file, known, sources.Moves) is { } never)
+        int? givenUp = null;
+        if (unsaid is null && NeverMade(id, row, file, known, sources.Moves, sources.Clusters) is { } never)
         {
+            givenUp = never;
             // Only a key pair was ever made for it. Taken for a suspended tenant, a resume would open an empty one.
             voices.RemoveAll(v => v.Source == Copies.File);
             if (move is null)
@@ -388,7 +392,7 @@ public sealed class Comparison
         {
             voices.Add(new Voice(Copies.Offboard, offboard.Voice.Generation, Closedness.Deleted));
         }
-        if (known is not null)
+        if (known is not null && known.Voice.Generation != givenUp)
         {
             voices.Add(known.Voice);
         }
@@ -476,10 +480,17 @@ public sealed class Comparison
         unsettled ??= place.Elsewhere;
         // An arrival is never generation 1. A later one that no copy but the cluster has may be a refused or half arrival, and a
         // person who resumes it would open what is alive at the other hub.
-        if (sources.Moves is { } read && generation > 1 && onCluster?.Generation == generation && verdict.Kind is VerdictKind.Open or VerdictKind.Suspended or VerdictKind.Held && voices.All(v => v.Generation != generation)
+        // Before `arrival` is stored nothing is made on a cluster but a key pair, whichever copy says so.
+        HashSet<string> arriving = [.. new[] { row?.Tenant is { State: TenantStates.Arriving or TenantStates.Refused } ? Copies.Registry : null, file?.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared ? Copies.File : null, known?.State is TenantStates.Arriving or TenantStates.Refused ? Copies.List : null }.OfType<string>()];
+        if (sources.Moves is { } read && generation > 1 && onCluster?.Generation == generation && verdict.Kind is VerdictKind.Open or VerdictKind.Suspended or VerdictKind.Held or VerdictKind.Arriving or VerdictKind.Refused && voices.Where(v => v.Generation == generation).All(v => arriving.Contains(v.Source))
             && !read.Records.Any(r => r.Tenant == id && r.Generation == generation && r.Target == read.Hub))
         {
-            if (incident.KnowsOfNoMove(id, generation) is { } asked)
+            if (voices.FirstOrDefault(v => v.Generation == generation) is { } coming)
+            {
+                // Its namespace is made after the `arrival` is stored. It may have been accepted since, and live here.
+                unsettled ??= $"the {coming.Source} says that generation {generation} was arriving, its cluster has it, and no record of it is here: it may live here since. Ask the other hub for {id}/{generation}/arrival and every later one, and bring them into this store";
+            }
+            else if (incident.KnowsOfNoMove(id, generation) is { } asked)
             {
                 notes.Add($"only its cluster knows generation {generation}, and {asked} says that it came by no move");
             }
@@ -823,7 +834,7 @@ public sealed class Comparison
         };
         list.AddRange(s.Clusters.OrderBy(c => c.Key, StringComparer.Ordinal)
             .Select(c => ($"cluster {c.Key}", c.Value is null ? "LOST, and a person said so" : $"{c.Value.Tenants.Count} tenants ({c.Value.Counts}), {c.Value.Digest}")));
-        list.Add((Copies.Records, s.Moves is null ? $"NONE, and {s.NoMovesBy} says that this hub has taken part in no move" : $"{s.Moves.Records.Count} of {s.Moves.Hub}, {s.Moves.Digest}{(s.StoreBy is null ? "" : $"; OLDER than others knew it, and {s.StoreBy} says that what it lacked was brought back")}"
+        list.Add((Copies.Records, s.Moves is null ? $"NONE, and {s.NoMovesBy} says that this hub has taken part in no move" : $"{s.Moves.Records.Count} of {s.Moves.Hub}, {s.Moves.Digest}{(s.StoreBy is null ? "" : $"; OLDER than others knew it, and {s.StoreBy} say that what it lacked was brought back")}"
             + (s.Known?.Tenants.Any(t => t.Departed is null) == true ? "; the last known list does not say which ids have left, which is not a no" : "")));
         list.Add(("restored to", s.Restored.Text));
         list.Add(("incident file", $"{s.Incident.Orders.Count} orders, {s.Incident.Digest}"));

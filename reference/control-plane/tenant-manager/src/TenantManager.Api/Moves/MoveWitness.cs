@@ -11,7 +11,7 @@ namespace TenantManager.Api.Moves;
 public static class MoveWitness
 {
     /// <summary>How a record that is lost here comes back. It never opens anything: it only says again what was signed.</summary>
-    public const string WayOut = "The other hub has every record that was handed over: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right";
+    public const string WayOut = "The other hub has every record that was handed over: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. A record that this hub signed itself and never handed over is kept in its registry too, and a recovery puts it back from there";
 
     /// <summary>What this row knows to be in the store, and the store does not have; null when it has everything.</summary>
     public static string? Lacks(Tenant t, MovesRead moves)
@@ -24,10 +24,15 @@ public static class MoveWitness
         {
             return null;
         }
+        if (move is { Copied: { } files, CopiedStop: { } stop } && !moves.Records.Any(r => r.Tenant == t.Id && r.Generation == t.Generation && r.Target == moves.Hub && r.MadeIn == MadeIn.Stop(stop) && r.Result == files))
+        {
+            return $"the row names the files of stop {stop}, and their `copied` is not there";
+        }
         bool Has(int? generation, string kind) => generation is { } g && moves.Has(t.Id, g, kind);
         return t.State switch
         {
             TenantStates.Departing when !Has(move.ArrivalGeneration, RecordKinds.Arrival) => "the row says that it was stopped for a stored `arrival`",
+            TenantStates.Departed when !move.Stored && !Has(move.HubGeneration, RecordKinds.Arrival) => "the row says that it departs to a stored `arrival`",
             TenantStates.Departed when move.Stored && !Has(move.HubGeneration, RecordKinds.Departure) => "the row says that its `departure` is stored",
             TenantStates.Departed when move.Taken && !Has(move.HubGeneration, RecordKinds.Taken) => "the row says that `taken` is stored",
             TenantStates.Arriving when (move.Stored || move.Accepted) && !Has(t.Generation, RecordKinds.Arrival) => "the row says that its `arrival` is stored",

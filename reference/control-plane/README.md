@@ -391,7 +391,9 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **The records are a third witness before every write.** Registry and Git can come back together from before a departure; then their heads agree.
   So the service compares its rows with the record store at every call that writes, before every push, and in every round of the observer. A row that
   is behind the records, a store that lacks what a row knows, or a store without the head that this registry saw last stops **every** write with
-  `503`, orders to close too. The way on is a recovery. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
+  `503`. The way on is a recovery. **Only a suspension passes**, for every tenant: row, event and that one file in Git, and nothing else. It opens nobody, and it is
+  what a person needs on that day, also when a file that came back has opened a tenant that lives at the other hub. The answer says that the store has to come
+  back. A foreign head of the tenants repository stops it too, because then the file cannot be written; the answer says how to close by hand. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
   seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
   that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
 - **Whether something was done is read from the thing itself, never from a trace of something else**: an event from the events, a mark from the row, a
@@ -399,8 +401,9 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **The order that a refusal carries** marks a source that is stopped for that very arrival. Any other refusal, an old one that is shown again too,
   changes no row: event `refused-with-order`, an alert, and the answer says that the order is not in force here.
 - **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then
-  `recovery add-record <file>...` here. Only the signature counts. If the head of the store is not the one that others saw, a person says by name
-  that it is whole again: `--move-records store:<name>`.
+  `recovery add-record <file>...` here. Only the signature counts. A record that this hub signed
+  and never handed over is in no other hub: the registry keeps every signed file of its own (`move_papers`), and the comparison puts back what the store lacks. If the head
+  of the store is not the one that others saw, two people say by name that it is whole again: `--move-records "store:<name> and <name>"`.
 - **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of ten moves):
 
   | The tenant | Store has it | Store lacks it, and another witness knows it | Nobody knows it |

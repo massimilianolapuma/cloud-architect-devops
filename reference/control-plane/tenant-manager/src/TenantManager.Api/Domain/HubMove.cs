@@ -133,6 +133,16 @@ public sealed record HubMove
     public bool HasDeparted { get; init; }
 
     /// <summary>
+    /// An earlier life of this id came from another hub, was accepted and was offboarded here: the id is this hub's now, although it is on
+    /// the other one's list. All that a new life keeps of it.
+    /// </summary>
+    public bool LivedHere { get; init; }
+
+    /// <summary>What a new life of a deleted id keeps; null for nothing.</summary>
+    public static HubMove? AfterOnboarding(HubMove? deleted) => deleted is { Copied: not null } or { LivedHere: true } ? new HubMove { LivedHere = true, Unknown = deleted.Unknown }
+        : deleted?.Unknown is null ? null : new HubMove { Unknown = deleted.Unknown };
+
+    /// <summary>
     /// Fields that this version does not know, written by a later one. Reading goes on without them. No write drops one
     /// (<see cref="WouldDrop"/>): after a return to an older version a closing could be lost that way.
     /// </summary>
@@ -150,7 +160,7 @@ public sealed record HubMove
     /// <summary>What is left when the tenant is in no state of a move.</summary>
     public HubMove? Rest()
     {
-        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, Copied = Copied, CopiedStop = CopiedStop, Left = Left, Accepting = Accepting, HasDeparted = HasDeparted };
+        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, Copied = Copied, CopiedStop = CopiedStop, Left = Left, Accepting = Accepting, HasDeparted = HasDeparted, LivedHere = LivedHere, Unknown = Unknown };
         return left == new HubMove() ? null : left;
     }
 }

@@ -108,6 +108,7 @@ builder.Services.AddSingleton<MoveGuard>();
 if (!string.IsNullOrEmpty(connectionString))
 {
     builder.Services.AddSingleton<IRecordStoreHeads, PostgresRecordStoreHeads>();
+    builder.Services.AddSingleton<IMovePapers, PostgresMovePapers>();
 }
 
 var app = builder.Build();

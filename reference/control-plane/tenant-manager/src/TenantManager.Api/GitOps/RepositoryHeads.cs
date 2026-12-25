@@ -13,6 +13,9 @@ public interface IRepositoryHeads
     /// <summary>Why nothing may be written, pushed or purged on this head, as just read; null when it is recorded.</summary>
     Task<string?> WhyNotAsync(string? head, CancellationToken ct);
 
+    /// <summary>The same for a change that only closes a tenant: only the head itself is a reason against it.</summary>
+    Task<string?> WhyNotToCloseAsync(string? head, CancellationToken ct) => WhyNotAsync(head, ct);
+
     /// <summary>
     /// Before the push of a commit made on this head: from now on that commit is recorded too, whether its push
     /// arrives or not. False: the head is not a recorded one, and nothing may be pushed.

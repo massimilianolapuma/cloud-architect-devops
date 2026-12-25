@@ -53,12 +53,16 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             for (var attempt = 0; ; attempt++)
             {
-                await SyncAsync(ct);
+                var onlyToClose = await SyncAsync(ct, mayClose: verb is null);
                 var full = Path.Combine(options.WorkDir, path);
                 var old = File.Exists(full) ? await File.ReadAllTextAsync(full, ct) : null;
                 if (old == content)
                 {
                     return (await HeadAsync(ct), false);
+                }
+                if (onlyToClose is not null && !OnlyCloses(old, content))
+                {
+                    throw new UnknownHeadException(onlyToClose);
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
@@ -281,7 +285,8 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// and refuses a head that is not signed with the service's key. An empty
     /// remote (no branch yet) is accepted: the first commit has no parent.
     /// </summary>
-    private async Task SyncAsync(CancellationToken ct)
+    /// <returns>Why only a change that closes a tenant may be written; null when any may.</returns>
+    private async Task<string?> SyncAsync(CancellationToken ct, bool mayClose = false)
     {
         if (!Directory.Exists(Path.Combine(options.WorkDir, ".git")))
         {
@@ -304,24 +309,43 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             await GitOk(ct, "reset", "--quiet", "--hard", RemoteRef);
             await GitOk(ct, "clean", "--quiet", "-fdx");
             await VerifyHeadAsync(ct);
-            await CheckHeadAsync(remoteHead.StdOut.Trim(), ct);
+            return await CheckHeadAsync(remoteHead.StdOut.Trim(), mayClose, ct);
         }
         else
         {
-            await CheckHeadAsync(null, ct);
+            var why = await CheckHeadAsync(null, mayClose, ct);
             await GitOk(ct, "symbolic-ref", "HEAD", $"refs/heads/{options.Branch}");
             await Git(ct, "update-ref", "-d", $"refs/heads/{options.Branch}");
             await Git(ct, "rm", "-r", "--quiet", "--cached", "--ignore-unmatch", ".");
             await GitOk(ct, "clean", "--quiet", "-fdx");
+            return why;
         }
     }
 
-    private async Task CheckHeadAsync(string? head, CancellationToken ct)
+    private async Task<string?> CheckHeadAsync(string? head, bool mayClose, CancellationToken ct)
     {
-        if (heads is not null && await heads.WhyNotAsync(head, ct) is { } why)
+        if (heads is null || await heads.WhyNotAsync(head, ct) is not { } why)
         {
-            throw new UnknownHeadException(why);
+            return null;
         }
+        return mayClose && await heads.WhyNotToCloseAsync(head, ct) is null ? why : throw new UnknownHeadException(why);
+    }
+
+    /// <summary>
+    /// Whether the new file does nothing but close the tenant that the old one has: `suspended`, and what goes with an order to close
+    /// left out (a rehearsal, and what its Job needs). Never for a file that is not there, or one that is being purged.
+    /// </summary>
+    internal static bool OnlyCloses(string? old, string content)
+    {
+        static Dictionary<string, string> Lines(string file) => file.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l[..l.IndexOf(':')], l => l, StringComparer.Ordinal);
+        if (old is null)
+        {
+            return false;
+        }
+        var (before, after) = (Lines(old), Lines(content));
+        return after["lifecycle"] == "lifecycle: \"suspended\"" && before["lifecycle"] is "lifecycle: \"active\"" or "lifecycle: \"suspended\""
+            && after.All(l => l.Key == "lifecycle" || before.GetValueOrDefault(l.Key) == l.Value)
+            && before.Keys.Except(after.Keys).All(k => k is "rehearsal" || (k is "arrival" or "encryptedColumns" && !before.ContainsKey("move")));
     }
 
     private async Task VerifyHeadAsync(CancellationToken ct)

@@ -89,7 +89,7 @@ public static partial class TenantRules
             Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove
             {
                 Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Mark = mark,
-                Build = t.HubMove?.Build, Copied = t.HubMove?.Copied, CopiedStop = t.HubMove?.CopiedStop, Left = t.HubMove?.Left,
+                LivedHere = t.HubMove?.LivedHere ?? false, Unknown = t.HubMove?.Unknown, Build = t.HubMove?.Build, Copied = t.HubMove?.Copied, CopiedStop = t.HubMove?.CopiedStop, Left = t.HubMove?.Left,
                 ArrivalGeneration = arrival!.Generation, ArrivalKey = arrival.Key, EncryptedColumns = encryptedColumns,
             } });
     }
@@ -290,7 +290,7 @@ public static partial class TenantRules
             {
                 HubMove = new HubMove
                 {
-                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Copied = move.Copied, CopiedStop = move.CopiedStop, Left = move.Left, Mark = move.Mark,
+                    LivedHere = move.LivedHere, Unknown = move.Unknown, Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Copied = move.Copied, CopiedStop = move.CopiedStop, Left = move.Left, Mark = move.Mark,
                     ArrivalGeneration = move.ArrivalGeneration, ArrivalKey = move.ArrivalKey, EncryptedColumns = move.EncryptedColumns, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
                 },
             });
@@ -883,7 +883,7 @@ public static partial class TenantRules
         }
         // A row that is only deleted does not say whose the id is: a preparation that was given up leaves one too. Its first list
         // does. One that came here with files, lived and was offboarded here is this hub's.
-        return existing is null or { State: TenantStates.Deleted, HubMove: null or { Copied: null } } && lists.FirstOrDefault(l => l.Ids.Contains(id, StringComparer.Ordinal)) is { } its && (existing is null || its.Source != hub)
+        return existing is null or { State: TenantStates.Deleted, HubMove: null or { Copied: null, LivedHere: false } } && lists.FirstOrDefault(l => l.Ids.Contains(id, StringComparer.Ordinal)) is { } its && (existing is null || its.Source != hub)
             ? $"this id is on the list of {its.Source}: it is not a new one"
             : null;
     }

@@ -23,7 +23,12 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         _s = new RecoveryScenario(people)
         {
             NoMovesBy = null,
-            Records = ct => MovesRead.ReadAsync(_store, new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub))), new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct),
+            Records = async (papers, ct) =>
+            {
+                var book = new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub)));
+                await RecoveryCommand.PutBackAsync(papers, _store, book, ct);
+                return await MovesRead.ReadAsync(_store, book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct);
+            },
         };
         _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
     }
@@ -642,9 +647,13 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         await Refused("saw a record store, at abc: it is read");
         _s.NoMovesBy = null;
 
-        _s.StoreBy = "Bruno";
-        Assert.Contains("OLDER than others knew it, and Bruno says", (await _s.Recover()).Text);
+        _s.StoreBy = ["Bruno", "bruno "];
+        await Refused("two people say so by name");
+        _s.StoreBy = ["Bruno", "Carla"];
+        Assert.Contains("OLDER than others knew it, and Bruno and Carla say", (await _s.Recover()).Text);
         Assert.NotEqual("abc", _s.Registry.RecordStoreHead); // a normal instance goes on from this store
+        _s.RecordStoreOfTheList = null;
+        Assert.DoesNotContain("OLDER", (await _s.Compare()).Text); // nothing is missing: the names say nothing
     }
 
     /// <summary>The way out: the signed file from the other hub. Only the right signature counts, and nothing opens.</summary>
