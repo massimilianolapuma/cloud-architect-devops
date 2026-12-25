@@ -6,18 +6,24 @@ writer checks the product chart when it writes a release file; Argo CD renders i
 tenant. So the check at the writer can be passed by a chart that shows something else later, and the AppProject lets
 a tenant's Application write in `data` and `provisioning`, where the credentials of all tenants are within reach.
 
-**It checks contents, not only names**: both charts are in one Application, so the tracking id does not say which one
-an object is from, and the later one wins if both render it. Whatever has the name of a platform object has to be
-what the tenant chart makes. In the tenant's own namespace a product may have its own kinds; the platform's kinds
-there only under the platform's names.
+**The principle: nothing is listed as forbidden.** Both charts are in one Application, so the tracking id does not say
+which one an object is from, and the later one wins if both render it. So an object of a platform kind, or with the
+name of a platform object, has to be what the tenant chart makes, field by field. A product may have eight kinds of its own
+in the tenant's namespace.
 
 | File | Holds |
 |---|---|
-| `tenant-fence.yaml` | The policy, its binding, and the ConfigMap `argocd/tenant-fence` with the platform's values |
-| `fence.check.mjs`, `eval/` | W1 to W4, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) on what the tenant chart renders in every state, and on the same objects with one thing changed |
+| `tenant-fence.yaml` | Two policies with their bindings, and the ConfigMap `argocd/tenant-fence` with the platform's values. `tenant-fence` looks at what is made or changed, `tenant-fence-delete` at what is deleted |
+| `generate.mjs` | Writes the middle part of the policy from the tenant chart, rendered in every state: for each object, the whole forms that it may have |
+| `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
+| `fence.check.mjs`, `eval/` | W0 to W6, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `check-live.sh` | The cases for the cluster, for `reference/gitops/bootstrap/check.sh`. **Not run yet** |
 
-**A change of the tenant chart that the fence would refuse fails `task charts:check`** (W1), not a sync on the cluster.
+**After a change of the tenant chart**: `node reference/gitops/fence/generate.mjs`. Without it `task charts:check` fails
+(W0, W1). The Job in `provisioning` is written by hand, because its arguments are partly free.
+
+**W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
+out, one at a time (18,470 changes), and expects a refusal, but for a short list with the reason beside each.
 
 ## Why the tracking id can be trusted
 
@@ -30,12 +36,23 @@ Read in the source of Argo CD v3.6.7, the version of `versions.sh`; not tried on
 - **It holds for the method `annotation`**, the default. With `label` there is no annotation and everything is refused. CRDs get none; the AppProject allows none.
 - Not covered: `argocd-server`, which acts for a signed-in person with another account; a destination in another cluster, where Argo CD has another name; impersonation, which is off.
 
+## Deletions
+
+A deletion does not say for which Application it is asked. Read in the same source:
+
+- `FailOnSharedResource=true` is set in the ApplicationSets, where no chart can take it away. The comparison looks at the living object of everything that is rendered, hooks included, and the sync fails before its first write if one has **another** Application's tracking id (`controller/state.go`, `controller/sync.go`).
+- **It says nothing of an object without a tracking id**, such as the shared database server `data/shared` or the account `provisioner`. With Replace and Force, and for every hook, whose delete policy is `BeforeHookCreation` when it names none, Argo CD deletes the living object first and is then refused the new one. So `tenant-fence-delete` lets it delete only what has a tracking id, and nothing that is marked `Delete=false`, which are the tenants' databases.
+- Sync options, hooks and owners on an object of a product are refused by the writer and by the policy. That is a second line: the deletion would come before.
+- Every refusal has the reason `Forbidden`. With the default, `Invalid`, `kubectl apply --force` deletes the object and makes it again.
+
+*What is left*: a chart can make Argo CD delete objects of its **own** tenant that are not marked. An object of another tenant could be deleted only if Argo CD's cache did not have it, or its tracking id, at the moment of the comparison.
+
 ## Limits
 
-- *Cost*, in the units of CEL, on the dearest object of the chart (the provisioning Job with the longest id): 29,753 of 10,000,000 for the policy, 27,198 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
-- *The premium tenant's `Cluster`* has a list of what may not be there, because CloudNativePG fills in fields of its own. A server that a recovery made keeps its bootstrap, which is not looked at.
-- *`ResourceQuota` and `LimitRange`* are checked by name only: a product chart can still give its own tenant another quota.
-- *Extensions* of a database come from the list `extensions` in the ConfigMap. It is empty.
+- *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 31,000 of 10,000,000 for the policy, 30,000 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
+- **The premium tenant's `Cluster` ties this policy to one version of CloudNativePG.** Its webhook fills in fields before admission. When a Cluster is made, all of it has to be equal to the chart's with exactly those fields (`cnpg-filled.json`, made with the operator's own code). When it is changed, these are only compared with the old object: `bootstrap`, `externalClusters`, `affinity`, `logLevel`, `monitoring`, `probes`, `replicationSlots`, the fields with a default in the CRD, everything under `postgresql` but the chart's own parameters, and `plugins` if they are not the chart's. **A new version of the operator that fills in one field more makes Argo CD's changes of premium servers fail** until the file is made again.
+- *A recovered server*: Argo CD can make only the inert form, which CloudNativePG refuses. The recovery makes the server itself, with another account.
+- *Extensions* of a database: none, because the chart declares none.
 - The volumes and the Pod that will carry the files of a move are not made by the tenant chart yet, and the policy refuses them until they are.
-- **Applications of other proofs.** `tenant-gp-*` and `tenant-rec-*` have charts of their own and would be refused. While such a proof runs it names its beginning in the ConfigMap: `kc -n argocd patch configmap tenant-fence --type merge -p '{"data":{"proofs":"tenant-gp-"}}'`, and empties it at the end. An Application whose name does not begin with `tenant-` passes; the AppProject `tenants` has none.
-- The later goal is the product as an Application of its own, in a project without `data` and `provisioning`.
+- **Applications of other proofs.** `tenant-gp-*` and `tenant-rec-*` have charts or servers of their own and would be refused. While such a proof runs it names its beginning in the ConfigMap: `kc -n argocd patch configmap tenant-fence --type merge -p '{"data":{"proofs":"tenant-gp-"}}'`, and empties it at the end. An Application whose name does not begin with `tenant-` passes; the AppProject `tenants` has none.
+- The later goal is the product as an Application of its own, in a project without `data` and `provisioning`. Most of this file would then go.

@@ -12,6 +12,10 @@ expect_eq "$(kc -n argocd get statefulset argocd-application-controller -o jsonp
 expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data["application.resourceTrackingMethod"] // "none"')" "annotation" "tracking method, pinned"
 expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data["application.sync.impersonation.enabled"] // "false"')" "false" "impersonation, under which the controller has other names"
 expect_eq "$(kc get validatingadmissionpolicy tenant-fence -o json | jq -c '.status.typeChecking.expressionWarnings // []')" "[]" "warnings of the policy"
+expect_eq "$(kc get validatingadmissionpolicy tenant-fence-delete -o json | jq -c '.status.typeChecking.expressionWarnings // []')" "[]" "warnings of the policy on deletions"
+for set in tenants-nonprod tenants-prod rehearsals; do
+  expect_eq "$(kc -n argocd get applicationset "$set" -o json | jq '.spec.template.spec.syncPolicy.syncOptions | index("FailOnSharedResource=true") != null')" "true" "FailOnSharedResource in ${set}"
+done
 expect_eq "$(kc -n argocd get configmap tenant-fence -o jsonpath='{.data.proofs}')" "" "Applications that pass without a look"
 
 fence_tmp="$(mktemp -d)"
@@ -54,10 +58,19 @@ refused_object "a Job with another address for a name" "$job" '.spec.template.sp
 refused_object "a Role that opens another Secret" "$role" '.rules[0].resourceNames = ["shared-ca"]'
 refused_object "a login that is superuser" "$login" '.spec.superuser = true'
 refused_object "a copy of another database" "$database" '.spec.template = "tenant_other"'
+refused_object "a server of all tenants by the name of a premium one" "$login" '{apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: "shared", namespace: "data", annotations: {"argocd.argoproj.io/tracking-id": "tenant-fenceprobe:postgresql.cnpg.io/Cluster:data/shared"}}, spec: {instances: 1, storage: {size: "1Gi"}}}'
+refused_object "a sync option" "$role" '.metadata.annotations["argocd.argoproj.io/sync-options"] = "Replace=true,Force=true"'
 refused_object "a database with an extension" "$database" '.spec.extensions = [{name: "dblink"}]'
 refused_object "an object of a tenant whose id begins the same" "$login" '.metadata.annotations["argocd.argoproj.io/tracking-id"] |= sub("^tenant-fenceprobe:"; "tenant-fence:")'
 refused_object "an object without a tracking id" "$job" 'del(.metadata.annotations)'
 refused_object "a Secret in kube-system" "$job" '{apiVersion: "v1", kind: "Secret", metadata: {name: "x", namespace: "kube-system", annotations: {"argocd.argoproj.io/tracking-id": "tenant-fenceprobe:/Secret:kube-system/x"}}}'
+
+# Deletions: nothing without a tracking id, nothing marked as data.
+for object in "clusters.postgresql.cnpg.io shared data" "serviceaccounts provisioner provisioning"; do
+  read -r kind name ns <<<"$object"
+  if out="$(kc -n "$ns" delete "$kind" "$name" --as "$argo" --dry-run=server 2>&1)"; then fail "Argo CD may delete ${object}"; fi
+  case "$out" in *tenant-fence:*) echo "  refused: the deletion of ${object}" ;; *) fail "the deletion of ${object} was refused for another reason: ${out}" ;; esac
+done
 
 # What is there already, written by Argo CD, with everything that the API server and webhooks added.
 living=0
@@ -69,4 +82,4 @@ for kind in jobs.batch serviceaccounts roles.rbac.authorization.k8s.io rolebindi
   done < <(kc get "$kind" -A -o json | jq -c '.items[] | select((.metadata.annotations["argocd.argoproj.io/tracking-id"] // "") | startswith("tenant-"))')
 done
 rm -rf "$fence_tmp"
-pass "the policy is in force; the tenant chart's objects pass, new and living (${living}); twelve others are refused by the fence itself"
+pass "the policy is in force; the tenant chart's objects pass, new and living (${living}); fourteen others and two deletions are refused by the fence itself"

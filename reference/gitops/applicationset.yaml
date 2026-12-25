@@ -123,6 +123,10 @@ spec:
       syncPolicy:
         syncOptions:
           - RespectIgnoreDifferences=true
+          # A sync that renders an object with another Application's tracking id fails before it writes or
+          # deletes anything, hooks included. No chart can take it away here. Objects without a tracking id are
+          # for the policy tenant-fence-delete (fence/).
+          - FailOnSharedResource=true
         automated:
           prune: true
           selfHeal: true

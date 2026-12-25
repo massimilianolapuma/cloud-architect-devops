@@ -60,6 +60,7 @@ spec:
         name: '{{ .cluster }}'
         namespace: provisioning
       syncPolicy:
+        syncOptions: [FailOnSharedResource=true]
         automated:
           prune: true
           selfHeal: true

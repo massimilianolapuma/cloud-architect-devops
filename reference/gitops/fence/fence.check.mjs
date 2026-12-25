@@ -1,59 +1,46 @@
-// Checks W1 to W4, part of `task charts:check`: the policy tenant-fence.yaml, without a cluster.
+// Checks W0 to W6, part of `task charts:check`: the policies of tenant-fence.yaml, without a cluster.
 // The expressions run in the API server's own code (eval/main.go, k8s.io/apiserver 0.37.0). The objects are
-// what the two charts render, with the tracking id that Argo CD writes; the wrong ones are the same objects
-// with one thing changed, each beside the right one. Helm, yq and Go; the Go modules are downloaded once.
+// what the tenant chart renders, with the tracking id that Argo CD writes and the fields that the API server and
+// CloudNativePG add; the wrong ones are the same objects with one thing changed. Helm, yq, curl and Go; the Go
+// modules and the schemas of the pinned versions are downloaded once.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { BACKUP, CHART, applied, at, examples, file, group, isCustom, made, schemaOf, states, tenant, yaml } from './lib.mjs';
 
-const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'fence-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
-const yaml = (text) => execFileSync('yq', ['-p=yaml', '-o=json', '-I=0', '.'], { input: text, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o?.kind);
 const POLICY = at('./tenant-fence.yaml');
-const manifests = yaml(readFileSync(POLICY, 'utf8'));
-const PARAMS = manifests.find((m) => m.kind === 'ConfigMap');
+const PARAMS = yaml(readFileSync(POLICY, 'utf8')).find((m) => m.kind === 'ConfigMap');
 const ARGO = 'system:serviceaccount:argocd:argocd-application-controller';
 before(() => execFileSync('go', ['build', '-o', join(tmp, 'eval'), '.'], { cwd: at('./eval'), stdio: ['ignore', 'inherit', 'inherit'] }));
 
 let dearest = { cost: 0 }; let largest = { largest: 0 };
-function ask(objects, { user = ARGO, params = {} } = {}) {
-  const cases = objects.map((object) => ({ object, user, params: { ...PARAMS, data: { ...PARAMS.data, ...params } } }));
-  const run = (env) => JSON.parse(execFileSync(join(tmp, 'eval'), [POLICY], { input: JSON.stringify(cases), encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, ...env } }));
-  const answers = run({});
-  assert.deepEqual(run({ FENCE_SCHEMALESS: '1' }).map((a) => a.messages), answers.map((a) => a.messages), 'the two ways to hand an object to CEL');
+// A case is an object that is made, or [object, old one]; for the policy on deletions the old one alone.
+function ask(cases, { user = ARGO, params = {}, policy = 'tenant-fence', cost = false, both = true, raw = false } = {}) {
+  const form = raw ? (o) => o : made;
+  const input = JSON.stringify(cases.map((c) => ({ ...(policy === 'tenant-fence' ? (Array.isArray(c) ? { object: form(c[0]), old: form(c[1]) } : { object: form(c) }) : { old: c }), user, params: { ...PARAMS, data: { ...PARAMS.data, ...params } } })));
+  // Through files: megabytes through pipes in both directions got stuck once.
+  const [from, to] = ['cases.json', 'answers.json'].map((f) => join(tmp, f));
+  writeFileSync(from, input);
+  const run = (env) => {
+    const [i, o] = [openSync(from, 'r'), openSync(to, 'w')];
+    try { execFileSync(join(tmp, 'eval'), [POLICY, policy], { stdio: [i, o, 'inherit'], env: { ...process.env, ...env } }); } finally { closeSync(i); closeSync(o); }
+    return JSON.parse(readFileSync(to, 'utf8'));
+  };
+  const answers = run(cost ? { FENCE_COST: '1' } : {});
+  if (both) assert.deepEqual(run({ FENCE_SCHEMALESS: '1' }).map((a) => a.messages), answers.map((a) => a.messages), 'the two ways to hand an object to CEL');
   answers.forEach((a, i) => {
-    a.what = `${objects[i].kind} ${objects[i].metadata?.namespace ?? '-'}/${objects[i].metadata?.name}`;
+    const o = Array.isArray(cases[i]) ? cases[i][0] : cases[i];
+    a.what = `${o.kind} ${o.metadata?.namespace ?? '-'}/${o.metadata?.name}`;
     if (a.cost > dearest.cost) dearest = a;
     if (a.largest > largest.largest) largest = a;
   });
   return answers;
 }
-const group = (o) => (o.apiVersion.includes('/') ? o.apiVersion.split('/')[0] : '');
-// As Argo CD does it: the namespace of the destination where a chart names none, then the tracking id.
-function applied(objects, app, namespace) {
-  return objects.map((x) => {
-    const o = structuredClone(x);
-    if (o.kind !== 'Namespace') o.metadata.namespace ??= namespace;
-    o.metadata.annotations = { ...o.metadata.annotations, 'argocd.argoproj.io/tracking-id': `${app}:${group(o)}/${o.kind}:${o.metadata.namespace ?? namespace}/${o.metadata.name}` };
-    return o;
-  });
-}
-const CHART = at('../../charts/tenant');
-let n = 0;
-function tenant(fileText, { part = 'tenant', cluster = [] } = {}) {
-  const file = join(tmp, `t${(n += 1)}.yaml`); writeFileSync(file, fileText);
-  const id = /^id: "?([^"\n]*)/m.exec(fileText)[1];
-  const out = execFileSync('helm', ['template', 't', CHART, '-f', file, '-f', `${CHART}/values.yaml`, '-f', `${CHART}/testdata/cluster.yaml`, ...cluster, '--set-string', `expectedId=${id},expectedCluster=in-cluster,platform.part=${part}`], { encoding: 'utf8' });
-  return part === 'rehearsal' ? applied(yaml(out), `tenant-${id}--rehearsal`, 'provisioning') : applied(yaml(out), `tenant-${id}`, `tenant-${id}`);
-}
-const file = (over = {}) => Object.entries({ id: 'acme', env: 'prod', generation: 3, tier: 'standard', class: 'customer', cluster: 'in-cluster', ring: 'standard', lifecycle: 'active', ...over }).map(([k, v]) => `${k}: ${JSON.stringify(v)}\n`).join('');
-const EXAMPLES = at('../tenants/examples/');
-const examples = Object.fromEntries(readdirSync(EXAMPLES).map((f) => [f.replace('.yaml', ''), readFileSync(join(EXAMPLES, f), 'utf8')]));
 
 const pick = (objects, kind, name) => objects.find((o) => o.kind === kind && (name instanceof RegExp ? name.test(o.metadata.name) : o.metadata.name === name)) ?? assert.fail(`${kind} ${name}: not rendered`);
 // The right object passes, and the same with one change is refused for the reason that is meant.
@@ -64,43 +51,60 @@ function refuses(right, cases, more) {
   answers.forEach((a, i) => assert.ok(a.messages.some((m) => cases[i][2].test(m)), `${cases[i][0]}: ${JSON.stringify(a.messages)}`));
 }
 
-// --- W1: the tenant chart passes in every state ------------------------------------------------
-test('W1 everything that the tenant chart renders passes, in every state', () => {
-  const files = { ...examples };
-  for (const tier of ['standard', 'premium']) for (const lifecycle of ['active', 'suspended', 'purge']) files[`${tier} ${lifecycle}`] = file({ tier, lifecycle });
-  for (const move of ['standard-to-premium', 'standard-to-premium-retire']) for (const lifecycle of ['active', 'suspended', 'purge']) files[`${move} ${lifecycle}`] = file({ tier: 'premium', move, lifecycle });
-  files['a recovered server'] = file({ tier: 'premium', databaseServer: 'tenant-acme--inc43' });
-  files['the longest id'] = file({ id: 'a'.repeat(30), tier: 'premium', move: 'standard-to-premium' });
+// --- W0, W1: the tenant chart passes in every state ----------------------------------------------
+test('W0 the generated part is what the tenant chart asks for now', () => {
+  execFileSync(process.execPath, [at('./generate.mjs'), '--check'], { stdio: ['ignore', 'ignore', 'inherit'] });
+});
+test('W1 everything that the tenant chart renders passes, made and changed, in every state', () => {
   let count = 0;
-  for (const [name, text] of Object.entries(files)) for (const part of ['tenant', 'rehearsal']) {
-    const answers = ask(tenant(text, { part }));
-    count += answers.length;
-    assert.deepEqual(answers.filter((a) => !a.matched || a.messages.length).map((a) => `${name}: ${a.what}: ${a.messages}`), []);
+  for (const id of ['acme', 'a-1-b', 'a'.repeat(30)]) {
+    const objects = Object.values(states(id)).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part })));
+    count += objects.length;
+    const answers = ask([...objects, ...objects.map((o) => [o, o])], { cost: id.length === 30 });
+    assert.deepEqual(answers.filter((a) => !a.matched || a.messages.length).map((a) => `${a.what}: ${a.messages}`), []);
   }
-  assert.ok(count > 300, `${count} objects`);
+  assert.ok(count > 1000, `${count} objects`);
+});
+test('W1 from each state of a tenant to each other: what is there already passes too', () => {
+  const all = Object.values(states()).map((text) => tenant(text));
+  const key = (o) => `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
+  const pairs = new Map();
+  for (const a of all) for (const b of all) for (const o of b) {
+    const old = a.find((x) => key(x) === key(o));
+    // Argo CD sends the bootstrap of a living Cluster back as it is (RespectIgnoreDifferences).
+    if (old) { const now = structuredClone(o); if (o.kind === 'Cluster') { now.spec.bootstrap = old.spec.bootstrap; if (old.spec.externalClusters) now.spec.externalClusters = old.spec.externalClusters; else delete now.spec.externalClusters; } pairs.set(JSON.stringify([now, old]), [now, old]); }
+  }
+  assert.deepEqual(ask([...pairs.values()], { both: false }).filter((a) => a.messages.length).map((a) => `${a.what}: ${a.messages}`), []);
 });
 test('W1 a Job with what the API server adds to it, by the documentation of Kubernetes', () => {
-  const o = structuredClone(pick(tenant(file()), 'Job', /^provision-/));
-  Object.assign(o.spec.template.spec, { dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', terminationGracePeriodSeconds: 30, serviceAccount: 'provisioner' });
-  Object.assign(o.spec.template.spec.containers[0], { terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
-  for (const v of o.spec.template.spec.volumes) if (v.secret) v.secret.defaultMode = 420;
-  assert.deepEqual(ask([o])[0].messages, []);
+  assert.deepEqual(ask([filledJob(pick(tenant(file()), 'Job', /^provision-/))])[0].messages, []);
 });
 test('W1 also with the archive of a premium server switched on', () => {
-  const values = join(tmp, 'backup.yaml'); writeFileSync(values, 'platform:\n  backup: {objectStore: backup, storeNamespace: backup-store}\n');
-  for (const a of ask(tenant(file({ tier: 'premium' }), { cluster: ['-f', values] }))) assert.deepEqual(a.messages, [], a.what);
+  const params = { backupObjectStore: BACKUP.objectStore, backupNamespace: BACKUP.storeNamespace, backupPort: String(BACKUP.storePort) };
+  const objects = tenant(file({ tier: 'premium' }), { platform: { backup: BACKUP } });
+  for (const a of ask(objects, { params })) assert.deepEqual(a.messages, [], a.what);
+  assert.equal(ask(objects).filter((a) => a.messages.length).length, 2, 'not where the ConfigMap has another store: the server and its network rule');
 });
 test('W1 the platform\'s values in the ConfigMap are those of the chart', () => {
-  const [{ platform: p }] = JSON.parse(`[${execFileSync('yq', ['-o=json', '.', `${CHART}/values.yaml`], { encoding: 'utf8' })}]`);
-  const [{ platform: c }] = JSON.parse(`[${execFileSync('yq', ['-o=json', '.', `${CHART}/testdata/cluster.yaml`], { encoding: 'utf8' })}]`);
+  const [p, c] = ['values.yaml', 'testdata/cluster.yaml'].map((f) => JSON.parse(execFileSync('yq', ['-o=json', '.platform', `${CHART}/${f}`], { encoding: 'utf8' })));
   assert.deepEqual(PARAMS.data, {
-    provisionerImage: p.provisioning.image, postgresImage: p.premium.image, sharedDatabaseHost: p.sharedDatabase.host,
-    sharedCaSecret: c.sharedDatabase.caSecret, openbaoAddress: p.openbao.address, extensions: '', proofs: '',
+    provisionerImage: p.provisioning.image, postgresImage: p.premium.image, sharedDatabaseHost: p.sharedDatabase.host, sharedCaSecret: c.sharedDatabase.caSecret,
+    openbaoAddress: p.openbao.address, apiServerCidr: c.apiServer.cidr, apiServerPort: String(p.apiServer.port), backupObjectStore: 'none', backupNamespace: 'none', backupPort: String(p.backup.storePort), proofs: '',
   });
 });
+// By the documentation of Kubernetes; the controller's label is what the API server gives a new Job.
+function filledJob(x) {
+  const o = structuredClone(x); const uid = { 'batch.kubernetes.io/controller-uid': '0f3c' };
+  Object.assign(o.spec, { parallelism: 1, completions: 1, completionMode: 'NonIndexed', suspend: false, podReplacementPolicy: 'TerminatingOrFailed', selector: { matchLabels: uid } });
+  Object.assign(o.spec.template.metadata.labels, uid, { 'batch.kubernetes.io/job-name': o.metadata.name, 'controller-uid': '0f3c', 'job-name': o.metadata.name });
+  Object.assign(o.spec.template.spec, { dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', terminationGracePeriodSeconds: 30, serviceAccount: o.spec.template.spec.serviceAccountName });
+  Object.assign(o.spec.template.spec.containers[0], { terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
+  for (const v of o.spec.template.spec.volumes) if (v.secret) v.secret.defaultMode = 420;
+  return o;
+}
 test('W1 the objects of the sample product pass in the tenant\'s namespace', () => {
   const meta = { apiVersion: 'v1', metadata: { name: 'app' } };
-  const product = [{ ...meta, kind: 'ConfigMap' }, { ...meta, kind: 'Service' }, { ...meta, kind: 'ServiceAccount' }, { ...meta, apiVersion: 'apps/v1', kind: 'Deployment', spec: {} },
+  const product = [{ ...meta, kind: 'ConfigMap' }, { ...meta, kind: 'Service', spec: { ports: [{ port: 80 }], selector: { app: 'x' } } }, { ...meta, kind: 'ServiceAccount' }, { ...meta, apiVersion: 'apps/v1', kind: 'Deployment', spec: {} },
     { ...meta, apiVersion: 'batch/v1', kind: 'Job', spec: { template: { spec: { initContainers: [{}], containers: [{ image: 'x', command: ['y'], env: [] }] } } } }, { ...meta, apiVersion: 'batch/v1', kind: 'CronJob' },
     { ...meta, apiVersion: 'policy/v1', kind: 'PodDisruptionBudget' }, { ...meta, apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler' }];
   for (const a of ask(applied(product, 'tenant-acme', 'tenant-acme'))) assert.deepEqual(a.messages, [], a.what);
@@ -129,9 +133,9 @@ test('W2 a product that names another namespace, or a kind that it may not have'
   const to = (ns) => (o) => { o.metadata.namespace = ns; track(o, 'tenant-acme'); };
   refuses(right, [
     ...['tenant-globex', 'tenant-acme-two', 'tenant-acme--rehearsal', 'argocd', 'openbao', 'kube-system'].map((ns) => [ns, to(ns), /writes in its own namespace/]),
-    ['data', to('data'), /in data only/], ['provisioning', to('provisioning'), /in provisioning only/],
-    ['a Secret', (o) => { o.kind = 'Secret'; track(o, 'tenant-acme'); }, /kinds of a product/],
-    ['a claim', (o) => { o.kind = 'PersistentVolumeClaim'; track(o, 'tenant-acme'); }, /kinds of a product/],
+    ['data', to('data'), /neither a product nor the tenant chart|not one that the tenant chart makes/], ['provisioning', to('provisioning'), /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
+    ['a Secret', (o) => { o.kind = 'Secret'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/],
+    ['a claim', (o) => { o.kind = 'PersistentVolumeClaim'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/],
     ['a ClusterRole', (o) => { o.apiVersion = 'rbac.authorization.k8s.io/v1'; o.kind = 'ClusterRole'; delete o.metadata.namespace; track(o, 'tenant-acme'); }, /writes in its own namespace/],
   ]);
 });
@@ -174,12 +178,12 @@ test('W3 the provisioner\'s Job: address, image, environment, containers, volume
     ['a second container', pod((p, c) => p.containers.push({ ...c, name: 'two' })), one], ['an init container', pod((p, c) => { p.initContainers = [c]; }), one],
     ['another address for a name', pod((p) => { p.hostAliases = [{ ip: '192.0.2.1', hostnames: ['openbao.openbao.svc.cluster.local.'] }]; }), one], ['a name server', pod((p) => { p.dnsPolicy = 'None'; p.dnsConfig = { nameservers: ['192.0.2.1'] }; }), one],
     ['a mount over the account\'s token', pod((_, c) => c.volumeMounts.push({ name: 'tmp', mountPath: '/var/run/secrets/kubernetes.io/serviceaccount' })), one],
-    ['another tenant\'s label', (o) => { o.metadata.labels['tenant.cad/id'] = 'globex'; }, one],
+    ['another tenant\'s label', (o) => { o.metadata.labels['tenant.cad/id'] = 'globex'; }, /label/],
     ['the Secret with the CA\'s key', pod((p) => { p.volumes.find((v) => v.name === 'db-ca').secret = { secretName: 'shared-ca-cert' }; }), vol],
     ['another Secret', pod((p) => { p.volumes.find((v) => v.name === 'db-ca').secret.secretName = 'ca-tenant-globex'; }), vol],
     ['a volume of the node', pod((p) => p.volumes.push({ name: 'host', hostPath: { path: '/' } })), vol],
-    ['another name', (o) => { o.metadata.name = 'provision-globex-0123abcd'; track(o, 'tenant-acme'); }, /in provisioning only/],
-    ['a name that goes on', (o) => { o.metadata.name += '-x'; track(o, 'tenant-acme'); }, /in provisioning only/],
+    ['another name', (o) => { o.metadata.name = 'provision-globex-0123abcd'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
+    ['a name that goes on', (o) => { o.metadata.name += '-x'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
   ];
   refuses(pick(tenant(file()), 'Job', /^provision-/), [...common,
     ['the account of a move', pod((p) => { p.serviceAccountName = 'tenant-acme'; }), /account of a Job/], ['no account', pod((p) => { delete p.serviceAccountName; }), /account of a Job/],
@@ -190,7 +194,7 @@ test('W3 the provisioner\'s Job: address, image, environment, containers, volume
   refuses(pick(tenant(file({ lifecycle: 'purge' })), 'Job', /^end-sessions-/), [['another mode', arg('--mode', 'freeze'), /account of a Job/]]);
 });
 test('W3 the database role and the database', () => {
-  const role = /database role is this tenant's/; const db = /the database is this tenant's/;
+  const role = /not one that the tenant chart makes/; const db = role;
   refuses(pick(tenant(file()), 'DatabaseRole', 'tenant-acme'), [
     ...['superuser', 'createdb', 'createrole', 'replication', 'bypassrls'].map((r) => [r, (o) => { o.spec[r] = true; }, role]),
     ['in another role', (o) => { o.spec.inRoles = ['tenant_globex']; }, role], ['another tenant\'s role', (o) => { o.spec.name = 'tenant_globex'; }, role],
@@ -200,11 +204,9 @@ test('W3 the database role and the database', () => {
   const extension = (name) => (o) => { o.spec.extensions = [{ name, ensure: 'present' }]; };
   refuses(right, [['another tenant\'s database', (o) => { o.spec.name = 'tenant_globex'; o.spec.ensure = 'absent'; }, db], ['another owner', (o) => { o.spec.owner = 'postgres'; }, db], ['a copy of another database', (o) => { o.spec.template = 'tenant_globex'; }, db],
     ['an extension', extension('dblink'), db], ['a foreign server', (o) => { o.spec.servers = [{ name: 'x' }]; }, db], ['a wrapper', (o) => { o.spec.fdws = [{ name: 'x' }]; }, db]]);
-  extension('vector')(right);
-  refuses(right, [['one that is not on the list', extension('dblink'), db]], { params: { extensions: 'postgis,vector' } });
 });
 test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts', () => {
-  const rule = /one rule of the tenant chart/; const who = /for the platform's accounts/;
+  const rule = /not one that the tenant chart makes/; const who = rule;
   const wider = [
     ['every Secret', (o) => { delete o.rules[0].resourceNames; }, rule], ['another Secret', (o) => { o.rules[0].resourceNames = ['tenant-globex-db']; }, rule],
     ['one more', (o) => { o.rules[0].resourceNames.push('tenant-globex-db'); }, rule], ['another verb', (o) => { o.rules[0].verbs.push('list'); }, rule], ['a second rule', (o) => { o.rules.push(o.rules[0]); }, rule],
@@ -218,27 +220,27 @@ test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts'
   ];
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'provision-tenant-acme'), bindings);
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme'), bindings);
-  refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /in data only/]]);
+  refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/]]);
 });
 test('W3 stores and credentials', () => {
-  const store = /the tenant's store is OpenBao/; const reader = /reads this tenant's namespace/;
+  const store = /not one that the tenant chart makes/; const reader = store;
   refuses(pick(tenant(file()), 'SecretStore', 'openbao'), [
     ['another server', (o) => { o.spec.provider.vault.server = 'http://evil.example'; }, store], ['another role', (o) => { o.spec.provider.vault.auth.kubernetes.role = 'provisioner'; }, store],
     ['another account', (o) => { o.spec.provider.vault.auth.kubernetes.serviceAccountRef.name = 'app'; }, store], ['another way in', (o) => { o.spec.provider.vault.auth.tokenSecretRef = { name: 'x' }; }, store]]);
-  refuses(pick(tenant(file()), 'ExternalSecret', 'db-credentials'), [['another tenant\'s path', (o) => { o.spec.dataFrom[0].extract.key = 'tenants/tenant-globex/db'; }, /its own credential/], ['another name', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /kinds of a product/]]);
-  refuses(pick(tenant(file()), 'ExternalSecret', 'tenant-acme-db'), [['over another tenant\'s Secret', (o) => { o.spec.target.name = 'tenant-globex-db'; }, /own generator/], ['from a store', (o) => { o.spec.secretStoreRef = { name: 'x' }; }, /own generator/],
-    ['with a part of another Secret', (o) => { o.spec.target.template.templateFrom = [{ secret: { name: 'tenant-globex-db' } }]; }, /plain Secret/], ['another kind of object', (o) => { o.spec.target.manifest = { apiVersion: 'v1', kind: 'ConfigMap' }; }, /plain Secret/]]);
+  refuses(pick(tenant(file()), 'ExternalSecret', 'db-credentials'), [['another tenant\'s path', (o) => { o.spec.dataFrom[0].extract.key = 'tenants/tenant-globex/db'; }, /not one that the tenant chart makes/], ['another name', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/]]);
+  refuses(pick(tenant(file()), 'ExternalSecret', 'tenant-acme-db'), [['over another tenant\'s Secret', (o) => { o.spec.target.name = 'tenant-globex-db'; }, /not one that the tenant chart makes/], ['from a store', (o) => { o.spec.secretStoreRef = { name: 'x' }; }, /not one that the tenant chart makes/],
+    ['with a part of another Secret', (o) => { o.spec.target.template.templateFrom = [{ secret: { name: 'tenant-globex-db' } }]; }, /not one that the tenant chart makes/], ['another kind of object', (o) => { o.spec.target.manifest = { apiVersion: 'v1', kind: 'ConfigMap' }; }, /not one that the tenant chart makes/]]);
   const premium = tenant(file({ tier: 'premium' }));
   refuses(pick(premium, 'SecretStore', 'ca-reader-acme'), [
     ['the provisioner\'s account', (o) => { o.spec.provider.kubernetes.auth.serviceAccount.name = 'provisioner'; }, reader], ['the namespace data', (o) => { o.spec.provider.kubernetes.remoteNamespace = 'data'; }, reader],
     ['OpenBao', (o) => { o.spec.provider = { vault: { server: 'x', auth: { kubernetes: { role: 'provisioner' } } } }; }, reader], ['another API server', (o) => { o.spec.provider.kubernetes.server.url = 'https://evil.example'; }, reader]]);
-  const ca = /only the certificate/;
+  const ca = /not one that the tenant chart makes/;
   refuses(pick(premium, 'ExternalSecret', 'ca-tenant-acme'), [['the CA\'s private key', (o) => { o.spec.data[0].remoteRef.property = 'ca.key'; }, ca], ['the whole Secret', (o) => { o.spec.dataFrom = [{ extract: { key: 'tenant-acme-ca' } }]; }, ca],
     ['another source', (o) => { o.spec.data[0].remoteRef.key = 'tenant-acme-app'; }, ca], ['another store for one value', (o) => { o.spec.data[0].sourceRef = { storeRef: { name: 'x' } }; }, ca]]);
-  refuses(pick(premium, 'ServiceAccount', 'ca-reader-acme'), [['a token in every Pod', (o) => { o.automountServiceAccountToken = true; }, /account of the platform/], ['the provisioner itself', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, /in provisioning only/]]);
+  refuses(pick(premium, 'ServiceAccount', 'ca-reader-acme'), [['a token in every Pod', (o) => { o.automountServiceAccountToken = true; }, /not one that the tenant chart makes/], ['the provisioner itself', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/]]);
 });
 test('W3 the namespace, its network rules, the premium server', () => {
-  const labels = /labels of the tenant chart/; const net = /opens no address/; const pg = /premium tenant's server/;
+  const labels = /platform object|Pod Security/; const net = /not one that the tenant chart makes/; const pg = /premium tenant's server/;
   refuses(pick(tenant(file()), 'Namespace', 'tenant-acme'), [
     ['Pod Security taken down', (o) => { o.metadata.labels['pod-security.kubernetes.io/enforce'] = 'privileged'; }, labels], ['another tenant\'s label', (o) => { o.metadata.labels['tenant.cad/id'] = 'globex'; }, labels],
     ['a label of its own', (o) => { o.metadata.labels['platform'] = 'yes'; }, labels], ['another namespace', (o) => { o.metadata.name = 'tenant-acme-two'; }, /writes in its own namespace/]]);
@@ -249,11 +251,151 @@ test('W3 the namespace, its network rules, the premium server', () => {
   refuses(pick(tenant(file({ tier: 'premium', move: 'standard-to-premium' })), 'Cluster', 'tenant-acme'), [
     ['another image', (o) => { o.spec.imageName = 'evil.example/pg'; }, pg], ['the superuser', (o) => { o.spec.enableSuperuserAccess = true; }, pg], ['managed roles', (o) => { o.spec.managed = { roles: [] }; }, pg],
     ['statements of its own', (o) => { o.spec.bootstrap.initdb.postInitSQL.push('CREATE ROLE x SUPERUSER'); }, pg], ['another source', (o) => { o.spec.externalClusters[0].connectionParameters.dbname = 'tenant_globex'; }, pg],
-    ['from a backup', (o) => { o.spec.bootstrap = { recovery: { source: 'x' } }; }, pg], ['another server', (o) => { o.metadata.name = 'tenant-acme-two'; track(o, 'tenant-acme'); }, /kinds of a product/]]);
+    ['from a backup', (o) => { o.spec.bootstrap = { recovery: { source: 'x' } }; }, pg], ['another server', (o) => { o.metadata.name = 'tenant-acme-two'; track(o, 'tenant-acme'); }, pg]]);
+});
+
+test('W3 what the review found: selectors, types and peers of a network rule; a recovered server; SQL as a superuser; a Service', () => {
+  const net = /not one that the tenant chart makes/;
+  const premium = tenant(file({ tier: 'premium' }));
+  for (const objects of [tenant(file()), premium]) for (const o of objects.filter((x) => x.kind === 'NetworkPolicy')) refuses(o, [
+    ['a selector that matches nothing', (x) => { x.spec.podSelector = { matchLabels: { app: 'nobody' } }; }, net], ['one type less', (x) => { x.spec.policyTypes = x.spec.policyTypes.slice(1); }, net],
+    ['every namespace', (x) => { x.spec.policyTypes = ['Egress']; x.spec.egress = [{ to: [{ namespaceSelector: {} }] }]; }, net]]);
+  const pg = /premium tenant's server/;
+  const inert = pick(tenant(file({ tier: 'premium', databaseServer: 'tenant-acme--inc43' })), 'Cluster', 'tenant-acme--inc43');
+  const fromBackup = (o) => { o.spec.bootstrap = { recovery: { source: 'x' } }; o.spec.externalClusters = [{ name: 'x', plugin: { name: 'barman-cloud.cloudnative-pg.io', parameters: { barmanObjectName: 'backup', serverName: 'tenant-globex' } } }]; };
+  refuses(inert, [['a neighbour\'s backup', fromBackup, pg], ['another name of the source', (o) => { o.spec.externalClusters = [{ name: 'only-a-recovery-makes-this-server' }]; }, pg], ['made empty', (o) => { o.spec.bootstrap = { initdb: { database: 'x', owner: 'x' } }; }, pg]]);
+  // A living server that a recovery made keeps the bootstrap that the recovery gave it, and no other.
+  const living = structuredClone(inert); fromBackup(living); living.spec.externalClusters[0].plugin.parameters.serverName = 'tenant-acme';
+  const [same, other] = ask([[living, living], [(() => { const o = structuredClone(living); o.spec.externalClusters[0].plugin.parameters.serverName = 'tenant-globex'; return o; })(), living]]);
+  assert.deepEqual(same.messages, []); assert.match(other.messages.join(), pg);
+  const params = { backupObjectStore: 'backup', backupNamespace: 'backup-store' };
+  refuses(pick(tenant(file({ tier: 'premium' }), { platform: { backup: BACKUP } }), 'Cluster', 'tenant-acme'), [['another folder of the archive', (o) => { o.spec.plugins[0].parameters.serverName = 'tenant-globex'; }, pg], ['a second plugin', (o) => { o.spec.plugins.push({ name: 'x' }); }, pg]], { params });
+  refuses(pick(tenant(file({ tier: 'premium', move: 'standard-to-premium' })), 'Cluster', 'tenant-acme'), [
+    ['SQL after the import', (o) => { o.spec.bootstrap.initdb.import.postImportApplicationSQL = ['x']; }, pg], ['a library', (o) => { o.spec.postgresql.shared_preload_libraries = ['x']; }, pg], ['an extension image', (o) => { o.spec.postgresql.extensions = [{ name: 'x' }]; }, pg],
+    ['queries of its own', (o) => { o.spec.monitoring = { customQueriesConfigMap: [{ name: 'x', key: 'y' }] }; }, pg], ['a parameter', (o) => { o.spec.postgresql.parameters.archive_library = 'x'; }, pg], ['a patch of its Pods', (o) => { o.metadata.annotations['cnpg.io/podPatch'] = '[]'; }, /platform object/]]);
+  const service = applied([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web' }, spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], 'tenant-acme', 'tenant-acme')[0];
+  const inside = /inside the cluster only/;
+  refuses(service, [['a node\'s port', (o) => { o.spec.type = 'NodePort'; }, inside], ['a load balancer', (o) => { o.spec.type = 'LoadBalancer'; }, inside], ['a name outside', (o) => { o.spec = { type: 'ExternalName', externalName: 'evil.example' }; }, inside], ['addresses outside', (o) => { o.spec.externalIPs = ['192.0.2.1']; }, inside], ['an address of a load balancer', (o) => { o.spec.loadBalancerIP = '192.0.2.1'; }, inside]]);
+  refuses(applied([{ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web' }, spec: { template: { metadata: { labels: { app: 'web' } }, spec: { containers: [] } } } }], 'tenant-acme', 'tenant-acme')[0], [['the label of the database server', (o) => { o.spec.template.metadata.labels['cnpg.io/cluster'] = 'tenant-acme'; }, /label of a database server/]]);
+  const quota = pick(tenant(file()), 'ResourceQuota', 'tenant-quota');
+  refuses(quota, [['a larger quota', (o) => { o.spec.hard['requests.memory'] = '64Gi'; }, net], ['the quota of the other tier', (o) => { o.spec.hard = { ...o.spec.hard, pods: '10' }; }, net], ['a quota for some Pods only', (o) => { o.spec.scopes = ['Terminating']; }, net]]);
+});
+test('W3 what lets Argo CD delete before it writes: sync options and hooks', () => {
+  const product = /hook, a sync option/; const platform = /platform object/;
+  const set = (k, v) => (o) => { o.metadata.annotations[k] = v; };
+  const cases = (why) => [['Replace', set('argocd.argoproj.io/sync-options', 'Replace=true'), why], ['Force', set('argocd.argoproj.io/sync-options', 'Force=true,Replace=true'), why], ['Prune', set('argocd.argoproj.io/sync-options', 'Prune=false'), why],
+    ['a hook', set('argocd.argoproj.io/hook', 'Sync'), why], ['a delete policy', set('argocd.argoproj.io/hook-delete-policy', 'BeforeHookCreation'), why], ['a hook of Helm', set('helm.sh/hook', 'pre-install'), why], ['another compare option', set('argocd.argoproj.io/compare-options', 'IgnoreExtraneous'), why],
+    ['an owner', (o) => { o.metadata.ownerReferences = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; }, why]];
+  refuses(applied([{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'x' } }], 'tenant-acme', 'tenant-acme')[0], cases(product));
+  for (const [kind, name] of [['Job', /^provision-/], ['Role', 'provision-tenant-acme'], ['Database', 'tenant-acme'], ['NetworkPolicy', 'default-deny'], ['ServiceAccount', 'tenant-secrets']]) refuses(pick(tenant(file()), kind, name), cases(platform));
+  const forbidden = yaml(readFileSync(POLICY, 'utf8')).filter((m) => m.kind === 'ValidatingAdmissionPolicy').flatMap((m) => m.spec.validations);
+  assert.deepEqual(forbidden.filter((v) => v.reason !== 'Forbidden'), [], 'with Invalid, kubectl apply --force deletes the object');
 });
 
 // --- W4 ----------------------------------------------------------------------------------------
 test('W4 far from the cost at which the API server gives up', () => {
   console.log(`dearest object: ${dearest.what}, ${dearest.cost} of 10000000 in all; dearest expression with its variables: ${largest.largest} of 1000000 (${largest.what})`);
   assert.ok(dearest.cost < 1_000_000 && largest.largest < 100_000, 'a tenth of each limit');
+});
+
+// --- W5: deletions -------------------------------------------------------------------------------
+test('W5 Argo CD deletes what it made, but nothing without its tracking id and nothing marked as data', () => {
+  const live = (kind, ns, name) => ({ apiVersion: 'v1', kind, metadata: { name, namespace: ns } });
+  const [role, database, namespace] = [['Role', 'provision-tenant-acme'], ['Database', 'tenant-acme'], ['Namespace', 'tenant-acme']].map(([k, n]) => pick(tenant(file()), k, n));
+  const [purged] = [pick(tenant(file({ lifecycle: 'purge' })), 'Database', 'tenant-acme')];
+  const answers = ask([role, purged, database, namespace, { ...live('Cluster', 'data', 'shared'), apiVersion: 'postgresql.cnpg.io/v1' }, live('ServiceAccount', 'provisioning', 'provisioner')], { policy: 'tenant-fence-delete' });
+  assert.deepEqual(answers.map((a) => a.messages.join()), ['', '', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: Argo CD deletes only what it made', 'tenant-fence: Argo CD deletes only what it made']);
+  assert.equal(ask([live('ServiceAccount', 'provisioning', 'provisioner')], { policy: 'tenant-fence-delete', user: 'admin' })[0].matched, false);
+});
+
+// --- W6: from the other side -----------------------------------------------------------------------
+// Every field that the schema of a kind knows is set on the chart's object, one at a time, or changed and taken out where
+// it is there. Each has to be refused, but for those named here with the reason.
+const SERVER = '/(uid|resourceVersion|generation|creationTimestamp|selfLink|managedFields)(/|$)';
+const PASSES = [
+  [/./, new RegExp(`^/metadata${SERVER}`), 'the API server sets it, whatever is sent'],
+  [/./, /^\/metadata\/labels\/tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)$/, 'a label that tells the state of this tenant; nobody gets a right by it'],
+  [/./, /^\/metadata\/labels\/app\.kubernetes\.io~1(part-of|component)$/, 'the same'],
+  [/./, /^\/metadata\/annotations\/argocd\.argoproj\.io~1sync-wave$/, 'the order within this tenant\'s own sync'],
+  [/^Job$/, /^\/spec\/template\/metadata\/(creationTimestamp|labels\/(tenant\.cad~1tier|app\.kubernetes\.io~1part-of|(batch\.kubernetes\.io~1)?(controller-uid|job-name)))$/, 'labels of a Pod in provisioning: no rule there selects by them'],
+  [/^Job$/, /^\/spec\/selector\/matchLabels\/batch\.kubernetes\.io~1controller-uid$/, 'the API server refuses a selector that is not its own'],
+  [/^Service$/, /^\/spec\/(ports|selector|clusterIPs?|ipFamil|sessionAffinity|internalTrafficPolicy|publishNotReadyAddresses)/, 'a product\'s own Service, inside the cluster'],
+  [/^Service$/, /^\/metadata\/(labels|generateName|name$|deletion)/, 'a product\'s own object; the API server sets the deletion'],
+  [/^Service$/, /^\/spec(\/type)? gone$/, 'ClusterIP is what holds without it; without a spec the API server refuses it'],
+  [/^ServiceAccount$/, /^\/metadata\/name$/, 'under another name it is the product\'s own account, which nothing of the platform knows'],
+  [/^Job$/, /^\/spec\/template\/spec\/automountServiceAccountToken( gone)?$/, 'true, or nothing: without it the account of a move gives its Pod no token'],
+  // Taken out.
+  [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
+  [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
+  [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
+  [/^Job$/, /^\/spec\/(completionMode|completions|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
+  // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.
+  [/^Job$/, /^\/spec\/template\/spec\/containers\/0\/args\/\d+$/, 'a number, a key or a column of this tenant\'s own move', (o, x) => o.spec.template.spec.containers[0].args.every((a, i, all) => a === x.spec.template.spec.containers[0].args[i] || ['--generation', '--stop', '--rehearsal', '--source-generation', '--source-stop', '--encrypted-columns', '--move-public-key'].includes(all[i - 1]))],
+  [/^Service$/, /^\/metadata\/annotations\/zz$/, 'the same: no annotation of Argo CD or Helm'],
+];
+const blank = (x, path) => { let v = x; for (const k of path.split('/').slice(1)) v = v?.[k.replaceAll('~1', '/').replaceAll('~0', '~')]; return v !== undefined && typeof v === 'object' && Object.keys(v).length === 0; };
+const esc = (k) => k.replaceAll('~', '~0').replaceAll('/', '~1');
+const types = (s) => [s.type ?? (s.properties ? 'object' : s.items ? 'array' : 'string')].flat().filter((x) => x !== 'null');
+// Values with one field each, down to every leaf that the schema knows below here.
+function* samples(schema, path = '', depth = 0) {
+  if (schema['x-kubernetes-int-or-string'] || schema.oneOf || schema.anyOf) { yield [path, schema.properties ? {} : 7]; if (!schema.properties) return; }
+  const [type] = types(schema);
+  if (depth > 9) return;
+  if (type === 'object') {
+    yield [path, {}];
+    for (const [k, s] of Object.entries(schema.properties ?? {})) for (const [p, v] of samples(s, `${path}/${esc(k)}`, depth + 1)) yield [p, { [k]: v }];
+    if (typeof schema.additionalProperties === 'object') for (const [p, v] of samples(schema.additionalProperties, `${path}/zz`, depth + 1)) yield [p, { zz: v }];
+  } else if (type === 'array') for (const [p, v] of samples(schema.items ?? {}, `${path}/0`, depth + 1)) yield [p, [v]];
+  else if (schema.enum) yield [path, schema.enum.at(-1)];
+  else yield [path, { boolean: true, integer: 7, number: 7 }[type] ?? (schema.format === 'date-time' ? '2026-01-01T00:00:00Z' : schema.format === 'byte' ? 'eHg=' : 'zz')];
+}
+function* changes(schema, value, path = '') {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) for (const [p, v] of changes(schema.items ?? {}, value[i], `${path}/${i}`)) yield [p, value.map((x, j) => (j === i ? v : x))];
+    if (value.length) { yield [`${path}/-`, [...value, value.at(-1)]]; yield [`${path}/`, value.slice(1)]; }
+  } else if (value !== null && typeof value === 'object') {
+    const keys = new Set([...Object.keys(schema.properties ?? {}), ...Object.keys(value), ...(typeof schema.additionalProperties === 'object' ? ['zz'] : [])]);
+    for (const k of keys) {
+      const s = schema.properties?.[k] ?? (typeof schema.additionalProperties === 'object' ? schema.additionalProperties : {});
+      if (!(k in value)) for (const [p, v] of samples(s, `${path}/${esc(k)}`)) yield [p, { ...value, [k]: v }];
+      else {
+        for (const [p, v] of changes(s, value[k], `${path}/${esc(k)}`)) yield [p, { ...value, [k]: v }];
+        const { [k]: _, ...rest } = value; yield [`${path}/${esc(k)} gone`, rest];
+      }
+    }
+  } else yield [path, typeof value === 'boolean' ? !value : typeof value === 'number' ? value + 1 : /^\d+(m|[KMG]i)?$/.test(value) ? `1${value}` : `${value}x`];
+}
+test('W6 every field that the schemas know is refused on a platform object, but for the list', () => {
+  const seen = new Map();
+  for (const text of Object.values(states())) for (const o of tenant(text)) {
+    const what = o.kind === 'Job' ? `Job ${o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
+    if (!seen.has(what)) seen.set(what, o.kind === 'Job' ? filledJob(o) : made(o));
+  }
+  seen.set('Service', applied([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', labels: { app: 'web' } }, spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], 'tenant-acme', 'tenant-acme')[0]);
+  let count = 0; const unreadable = new Set(); const used = new Set(); const holes = [];
+  const every = Object.values(states()).flatMap((text) => tenant(text)).map((x) => [x.kind, x.metadata.name, JSON.stringify(made(x).spec)]);
+  for (const [what, o] of seen) {
+    // Another state's form of the same object is no hole: the service writes the state, and the chart both forms.
+    const others = new Set(every.filter(([kind, name]) => kind === o.kind && name === o.metadata.name).map(([, , spec]) => spec));
+    const cases = [...changes(schemaOf(o), o)].filter(([p]) => !/^\/(status|apiVersion|kind)(\/| |$)/.test(p) && !/^\/(metadata|metadata\/name(space)?) gone$/.test(p) && !/^\/metadata\/annotations\/argocd\.argoproj\.io~1tracking-id$/.test(p));
+    count += cases.length;
+    for (const how of ['made', 'changed']) {
+      const answers = ask(cases.map(([, x]) => (how === 'made' ? x : [x, o])), { both: false, raw: true });
+      answers.forEach((a, i) => {
+        const [path, x] = cases[i];
+        if (a.unreadable) unreadable.add(`${o.kind} ${path}`);
+        if (a.messages.length) return;
+        const reason = PASSES.findIndex(([k, p, , also]) => k.test(o.kind) && p.test(path) && (!also || also(o, x)));
+        if (reason >= 0) { used.add(reason); return; }
+        // An empty map or list in a built-in kind is not kept: it is the same as none.
+        if (!isCustom(o) && blank(x, path)) return;
+        if (x.spec && others.has(JSON.stringify(x.spec))) return;
+        holes.push(`${what} ${how}: ${path}`);
+      });
+    }
+  }
+  assert.deepEqual([...unreadable], [], 'a change that is no object of its kind shows nothing');
+  console.log(`${count} changes on ${seen.size} objects, each made and changed`);
+  assert.deepEqual(holes.slice(0, 80), [], `${holes.length} fields pass`);
+  assert.deepEqual(PASSES.filter((_, i) => !used.has(i)).map(([, p]) => String(p)), [], 'reasons that nothing needs');
 });

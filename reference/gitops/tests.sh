@@ -30,6 +30,7 @@ expect "joined on env, id and generation" "$(s '.spec.generators[0].merge.mergeK
 expect "the project is fixed" "$(s '.spec.template.spec.project')" "tenants tenants"
 expect "the destination is the cluster of the tenant file" "$(s '.spec.template.spec.destination | .name + "/" + .namespace')" \
   "{{ .cluster }}/tenant-{{ .id }} {{ .cluster }}/tenant-{{ .id }}"
+expect "a sync stops at an object of another Application" "$(s '.spec.template.spec.syncPolicy.syncOptions | join(",")')" "RespectIgnoreDifferences=true,FailOnSharedResource=true RespectIgnoreDifferences=true,FailOnSharedResource=true"
 expect "a retry takes the newest commit" "$(s '.spec.template.spec.syncPolicy.retry.refresh')" "true true"
 expect "what the template takes from the generator" "$(yq -o=json '.spec.template' "$SETS" | grep -o '{{[^}]*}}' | sort -u | tr '\n' ' ')" \
   "{{ .cluster }} {{ .env }} {{ .generation }} {{ .id }} {{ dig \\\"release\\\" \\\"chart\\\" \\\"${PLACEHOLDER}\\\" . }} "
@@ -84,6 +85,7 @@ expect "rehearsal: the platform's chart, with the same files" "$(r '.spec.templa
 expect "rehearsal: one parameter more" "$(r '.spec.template.spec.sources[0].helm.parameters[] | .name + "=" + .value')" \
   "$(first '.spec.template.spec.sources[0].helm.parameters[] | .name + "=" + .value') platform.part=rehearsal"
 expect "rehearsal: the tenants repository is verified in the same way" "$(r '.spec.template.spec.sources[1] | to_json(0)')" "$(first '.spec.template.spec.sources[2] | to_json(0)')"
+expect "rehearsal: a sync stops at an object of another Application" "$(r '.spec.template.spec.syncPolicy.syncOptions | join(",")')" "FailOnSharedResource=true"
 expect "rehearsal: two sources, no product" "$(r '.spec.template.spec.sources | length')" "2"
 expect "rehearsal: only for an active tenant in no move" "$(r '.spec.generators[0].selector.matchExpressions[] | .key + ":" + .operator + ":" + ((.values // []) | join(","))')" \
   "rehearsal.stop:Exists: lifecycle:In:active move:DoesNotExist:"

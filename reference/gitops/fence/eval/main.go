@@ -3,13 +3,13 @@
 // conditions, variables and messages. Not covered: the API server's own choice of requests by
 // matchConstraints, the binding, the defaults that a CRD or a webhook adds, and what Argo CD really sends.
 //
-//	fence-eval <policy.yaml> < cases.json     cases: [{object, user, params}]
+//	fence-eval <policy.yaml> <name> < cases.json     cases: [{object, old, user, params}]
 package main
 
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/json"
 	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/admission/plugin/cel"
@@ -34,15 +35,17 @@ import (
 
 type testCase struct {
 	Object map[string]any `json:"object"`
+	Old    map[string]any `json:"old"` // with it an UPDATE; alone a DELETE
 	User   string         `json:"user"`
 	Params map[string]any `json:"params"`
 }
 
 type answer struct {
-	Matched  bool     `json:"matched"`
-	Messages []string `json:"messages"` // why it is refused; empty: admitted
-	Cost     int64    `json:"cost"`     // of the validations with their variables, in CEL's units
-	Largest  int64    `json:"largest"`  // the dearest single validation
+	Matched    bool     `json:"matched"`
+	Messages   []string `json:"messages"`   // why it is refused; empty: admitted
+	Unreadable bool     `json:"unreadable"` // not an object of its kind
+	Cost       int64    `json:"cost"`       // of the validations with their variables, in CEL's units
+	Largest    int64    `json:"largest"`    // the dearest single validation
 }
 
 func must(err error) {
@@ -52,7 +55,7 @@ func must(err error) {
 	}
 }
 
-func readPolicy(path string) *admissionv1.ValidatingAdmissionPolicy {
+func readPolicy(path, name string) *admissionv1.ValidatingAdmissionPolicy {
 	f, err := os.Open(path)
 	must(err)
 	defer f.Close()
@@ -60,11 +63,11 @@ func readPolicy(path string) *admissionv1.ValidatingAdmissionPolicy {
 	for {
 		doc, err := r.Read()
 		if errors.Is(err, io.EOF) {
-			must(errors.New("no ValidatingAdmissionPolicy in the file"))
+			must(errors.New("no such ValidatingAdmissionPolicy in the file"))
 		}
 		must(err)
 		var p admissionv1.ValidatingAdmissionPolicy
-		if yaml.Unmarshal(doc, &p) == nil && p.Kind == "ValidatingAdmissionPolicy" {
+		if yaml.Unmarshal(doc, &p) == nil && p.Kind == "ValidatingAdmissionPolicy" && p.Name == name {
 			must(yaml.UnmarshalStrict(doc, &p))
 			return &p
 		}
@@ -72,11 +75,11 @@ func readPolicy(path string) *admissionv1.ValidatingAdmissionPolicy {
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		must(errors.New("usage: fence-eval <policy.yaml> < cases.json"))
+	if len(os.Args) != 3 {
+		must(errors.New("usage: fence-eval <policy.yaml> <name> < cases.json"))
 	}
 	// As the API server does it: plugin/policy/validating/plugin.go, compilePolicy.
-	p := readPolicy(os.Args[1])
+	p := readPolicy(os.Args[1], os.Args[2])
 	c, err := cel.NewCompositedCompiler(environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion()))
 	must(err)
 	opts := cel.OptionalVariableDeclarations{HasParams: p.Spec.ParamKind != nil, HasAuthorizer: true}
@@ -104,34 +107,55 @@ func main() {
 	}
 
 	var cases []testCase
-	must(json.NewDecoder(os.Stdin).Decode(&cases))
+	in, err := io.ReadAll(os.Stdin)
+	must(err)
+	must(json.Unmarshal(in, &cases)) // whole numbers as int64, as the API server has them
 	ctx := context.Background()
 	// The API server has a kind of its own as a typed object, with its defaults, and a CRD's as a map.
-	typed := func(o *unstructured.Unstructured) runtime.Object {
+	typed := func(o *unstructured.Unstructured) (runtime.Object, error) {
 		t, err := scheme.Scheme.New(o.GroupVersionKind())
 		if err != nil {
-			return o
+			return o, nil
 		}
-		must(runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, t))
-		scheme.Scheme.Default(t)
-		return t
+		return t, runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, t)
 	}
 	answers := []answer{}
 	for _, t := range cases {
-		o := &unstructured.Unstructured{Object: t.Object}
-		gvk := o.GroupVersionKind()
+		one := &unstructured.Unstructured{Object: t.Object}
+		op := admission.Create
+		if t.Object == nil {
+			one, op = &unstructured.Unstructured{Object: t.Old}, admission.Delete
+		} else if t.Old != nil {
+			op = admission.Update
+		}
+		gvk := one.GroupVersionKind()
 		gvr, _ := meta.UnsafeGuessKindToResource(gvk)
-		ns := o.GetNamespace()
+		ns := one.GetNamespace()
 		if gvk.Kind == "Namespace" { // as the API server has it for a Namespace
-			ns = o.GetName()
+			ns = one.GetName()
+		}
+		var now, old runtime.Object
+		var unreadable, err error
+		if t.Object != nil {
+			now, unreadable = typed(&unstructured.Unstructured{Object: t.Object})
+		}
+		if t.Old != nil {
+			old, err = typed(&unstructured.Unstructured{Object: t.Old})
+			must(err)
+		}
+		if unreadable != nil { // the API server refuses it before it asks any policy
+			answers = append(answers, answer{Matched: true, Unreadable: true, Messages: []string{unreadable.Error()}})
+			continue
 		}
 		attr := &admission.VersionedAttributes{
-			Attributes:      admission.NewAttributesRecord(typed(o), nil, gvk, ns, o.GetName(), gvr, "", admission.Create, nil, false, &user.DefaultInfo{Name: t.User}),
-			VersionedKind:   gvk,
-			VersionedObject: admission.NewLazyObject(typed(o)),
+			Attributes:         admission.NewAttributesRecord(now, old, gvk, ns, one.GetName(), gvr, "", op, nil, false, &user.DefaultInfo{Name: t.User}),
+			VersionedKind:      gvk,
+			VersionedObject:    admission.NewLazyObject(now),
+			VersionedOldObject: admission.NewLazyObject(old),
 		}
 		// Two ways to hand a typed object to CEL are in 0.37: the policy has to give one answer in both.
 		attr.VersionedObject.UseSchemalessTypeRef = os.Getenv("FENCE_SCHEMALESS") != ""
+		attr.VersionedOldObject.UseSchemalessTypeRef = attr.VersionedObject.UseSchemalessTypeRef
 		params := &unstructured.Unstructured{Object: t.Params}
 		a := answer{Matched: matcher.Match(ctx, attr, params, nil).Matches, Messages: []string{}}
 		for _, d := range validator.Validate(ctx, gvr, attr, params, nil, celconfig.RuntimeCELCostBudget, nil).Decisions {
@@ -139,7 +163,7 @@ func main() {
 				a.Messages = append(a.Messages, d.Message)
 			}
 		}
-		if a.Matched {
+		if a.Matched && os.Getenv("FENCE_COST") != "" {
 			request := cel.CreateAdmissionRequest(attr, metav1.GroupVersionResource(gvr), metav1.GroupVersionKind(gvk))
 			in := cel.OptionalVariableBindings{VersionedParams: params}
 			_, left, err := validations.ForInput(ctx, attr, request, in, nil, celconfig.RuntimeCELCostBudget)
@@ -153,5 +177,5 @@ func main() {
 		}
 		answers = append(answers, a)
 	}
-	must(json.NewEncoder(os.Stdout).Encode(answers))
+	must(stdjson.NewEncoder(os.Stdout).Encode(answers))
 }
