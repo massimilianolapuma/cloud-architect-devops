@@ -17,6 +17,9 @@ internal sealed class FakeDatabase : IListSource, IFieldWriter
     public List<SequenceValue> Sequences { get; } = [];
     public SortedDictionary<uint, byte[]> LargeObjects { get; } = [];
     public string Schema { get; set; } = "";
+    public List<string> Settings { get; } = [];
+    public string Tool { get; set; } = "17.12";
+    public string Snapshot => "0003-1";
     public int ChunkBytes { get; set; } = 7; // small, so that a value is cut in the middle
 
     /// <summary>The database of the fixed examples. Its hashes were made with Python, not with the code under test.</summary>
@@ -34,6 +37,7 @@ internal sealed class FakeDatabase : IListSource, IFieldWriter
                 [["2026-01-01 00:00:00+00", "same"], ["2026-01-01 00:00:00+00", "same"]]),
         },
         Sequences = { new("public.invoice_no", 4711, true) },
+        Settings = { "database: timezone=Europe/Rome" },
         LargeObjects = { [16401] = [.. Enumerable.Repeat((byte)0xab, 300000)], [16402] = [] },
         Schema = "--\n-- PostgreSQL database dump\n--\n\n\\restrict tenantlists\n\nSET statement_timeout = 0;\nCREATE TABLE public.orders (id bigint);\n\\unrestrict tenantlists\n",
     };
@@ -44,6 +48,7 @@ internal sealed class FakeDatabase : IListSource, IFieldWriter
         var copy = new FakeDatabase { Schema = Schema };
         copy.Tables.AddRange(Tables.Select(t => new Table(t.Shape, [.. t.Rows.Select(r => (string?[])r.Clone())])));
         copy.Sequences.AddRange(Sequences);
+        copy.Settings.AddRange(Settings);
         foreach (var (id, data) in LargeObjects)
         {
             copy.LargeObjects[id] = (byte[])data.Clone();
@@ -91,6 +96,8 @@ internal sealed class FakeDatabase : IListSource, IFieldWriter
             yield return data.AsMemory(i, Math.Min(65536, data.Length - i));
         }
     }
+
+    public Task<IReadOnlyList<string>> SettingsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(Settings);
 
     public Task<string> SchemaAsync(CancellationToken ct) => Task.FromResult(Schema);
 
@@ -152,6 +159,9 @@ internal sealed class FakeTransit : HttpMessageHandler
     public Dictionary<string, JsonObject> Keys { get; } = [];
     public Dictionary<string, Func<byte[], byte[]>> Pairs { get; } = [];
 
+    public HashSet<string> Deletable { get; } = [];
+    private static readonly System.Security.Cryptography.RSA SomeKey = System.Security.Cryptography.RSA.Create(2048);
+
     /// <summary>Whose OpenBao it is: both sides have a key of the same name, and they are two keys.</summary>
     public string Site { get; init; } = "";
 
@@ -171,22 +181,38 @@ internal sealed class FakeTransit : HttpMessageHandler
     {
         var path = request.RequestUri!.AbsolutePath["/v1/transit/".Length..];
         var name = path.Split('/')[1];
+        if (request.Method == HttpMethod.Delete)
+        {
+            Assert.True(Deletable.Remove(name));
+            Keys.Remove(name);
+            Pairs.Remove(name);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
         if (request.Method == HttpMethod.Get)
         {
             return Keys.TryGetValue(name, out var key) ? Json(new { data = key }) : new HttpResponseMessage(HttpStatusCode.NotFound);
         }
         var body = (await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken))!;
+        if (path.EndsWith("/config", StringComparison.Ordinal))
+        {
+            Deletable.Add(name);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
         if (path.StartsWith("keys/", StringComparison.Ordinal))
         {
             Keys[name] = new JsonObject
             {
                 ["type"] = body["type"]!.GetValue<string>(), ["exportable"] = false, ["latest_version"] = 1,
-                ["keys"] = new JsonObject { ["1"] = new JsonObject { ["public_key"] = "PEM of " + name } },
+                ["keys"] = new JsonObject { ["1"] = new JsonObject { ["public_key"] = SomeKey.ExportSubjectPublicKeyInfoPem() } },
             };
             return new HttpResponseMessage(HttpStatusCode.NoContent);
         }
         if (body["ciphertext"] is { } single)
         {
+            if (!Pairs.ContainsKey(name))
+            {
+                return Json(new { errors = new[] { "encryption key not found" } }, HttpStatusCode.BadRequest);
+            }
             try
             {
                 return Json(new { data = new { plaintext = Convert.ToBase64String(Pairs[name](Convert.FromBase64String(single.GetValue<string>()["vault:v1:".Length..]))) } });

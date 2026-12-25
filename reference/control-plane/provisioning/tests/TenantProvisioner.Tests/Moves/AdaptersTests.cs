@@ -108,7 +108,7 @@ public class AdaptersTests
         Environment.SetEnvironmentVariable("PGHOSTADDR", "192.0.2.1"); // of the Job's own surroundings: it would lead elsewhere
         try
         {
-            var start = PgDump.Schema(server, tenant, "tenant_acme", "0003-1");
+            var start = PgTools.Schema(server, tenant, "tenant_acme", "0003-1");
 
             Assert.Equal(["--host=shared-rw.data", "--port=5432", "--username=tenant_acme", "--dbname=tenant_acme", "--no-password", "--no-owner", "--no-acl",
                 "--snapshot=0003-1", "--schema-only", "--restrict-key=tenantlists"], start.ArgumentList);
@@ -122,8 +122,105 @@ public class AdaptersTests
         {
             Environment.SetEnvironmentVariable("PGHOSTADDR", null);
         }
-        var data = PgDump.Data(server, tenant, "d", "s", "/dump/d");
-        Assert.Contains("--format=custom", data.ArgumentList);
-        Assert.DoesNotContain(data.ArgumentList, a => a.Contains("hidden", StringComparison.Ordinal));
+        Assert.Equal(["--host=shared-rw.data", "--port=5432", "--username=tenant_acme", "--dbname=d", "--no-password", "--format=custom", "--exclude-extension=*", "--snapshot=s"],
+            PgTools.Dump(server, tenant, "d", "s").ArgumentList);
+        var restore = PgTools.Restore(server, tenant, "d");
+        Assert.Equal("pg_restore", restore.FileName);
+        Assert.Equal(["--host=shared-rw.data", "--port=5432", "--username=tenant_acme", "--dbname=d", "--no-password", "--no-owner", "--no-acl", "--single-transaction", "--exit-on-error"],
+            restore.ArgumentList);
+        Assert.Equal("verify-full", restore.Environment["PGSSLMODE"]);
+    }
+
+    [Theory]
+    [InlineData("pg_dump (PostgreSQL) 17.12", "17.12")]
+    [InlineData("pg_restore (PostgreSQL) 17.13 (Debian 17.13-1.pgdg13+1)\n", "17.13")]
+    [InlineData("pg_dump (PostgreSQL) 17.5", null)]
+    [InlineData("pg_dump (PostgreSQL) 18.4", null)]
+    [InlineData("", null)]
+    public void OnlyTheVersionsThatWereTried_AreTaken(string text, string? version) => Assert.Equal(version, PgTools.VersionIn(text));
+
+    private static System.Diagnostics.ProcessStartInfo Sh(string script) => new("/bin/sh") { UseShellExecute = false, ArgumentList = { "-c", script } };
+
+    [Fact]
+    public async Task AProgram_GetsItsInput_AndGivesItsOutput()
+    {
+        using var output = new MemoryStream();
+        var input = new byte[3_000_000];
+
+        await PgTools.RunAsync(Sh("cat"), (to, ct) => to.WriteAsync(input, ct).AsTask(), (from, ct) => from.CopyToAsync(output, ct), CancellationToken.None);
+
+        Assert.Equal(input.Length, output.Length);
+        Assert.Equal("a\n", await PgTools.TextAsync(Sh("echo a"), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// Half a dump, because the sealed file turned out to be cut: the program must not see an ordinary end of its input,
+    /// after which it would commit.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheInputFails_TheProgramIsKilled_BeforeItCanFinish()
+    {
+        var done = Path.Combine(Path.GetTempPath(), $"done-{Guid.NewGuid():N}");
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => PgTools.RunAsync(Sh($"cat > /dev/null; touch {done}"), async (to, ct) =>
+        {
+            await to.WriteAsync(new byte[100], ct);
+            throw new MoveRefusedException("cut");
+        }, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        await Task.Delay(200);
+        Assert.False(File.Exists(done));
+    }
+
+    [Fact]
+    public async Task WhenTheOutputCannotBeTaken_OrTheProgramFails_ItSaysSo_WithoutTheTenantsRows()
+    {
+        await Assert.ThrowsAsync<IOException>(() => PgTools.RunAsync(Sh("while :; do echo xxxxxxxxxxxxxxxx; done"), null,
+            (_, _) => throw new IOException("disk"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        var e = await Assert.ThrowsAsync<PostconditionException>(() => PgTools.RunAsync(Sh("echo 'ERROR: duplicate key' >&2; echo 'DETAIL: Key (id)=(9001)' >&2; exit 1"),
+            (to, ct) => to.WriteAsync(new byte[1_000_000], ct).AsTask(), null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Contains("ended with 1: ERROR: duplicate key", e.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("9001", e.Message, StringComparison.Ordinal);
+    }
+
+    // ---- the sealed dump
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(1024 * 1024)] // exactly one piece
+    [InlineData(1024 * 1024 + 1)]
+    [InlineData(3 * 1024 * 1024)]
+    public async Task ASealedDump_OpensAsItWas(int size)
+    {
+        var (clear, key) = (System.Security.Cryptography.RandomNumberGenerator.GetBytes(size), System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        using var file = new MemoryStream();
+        using var opened = new MemoryStream();
+
+        var sha256 = await SealedStream.SealAsync(new MemoryStream(clear), file, key, CancellationToken.None);
+        await SealedStream.OpenAsync(new MemoryStream(file.ToArray()), opened, key, CancellationToken.None);
+
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file.ToArray())), sha256);
+        Assert.True(clear.AsSpan().SequenceEqual(opened.ToArray()));
+    }
+
+    [Fact]
+    public async Task ASealedDump_ThatWasCutOrChanged_IsRefused()
+    {
+        const int Piece = 4 + 1024 * 1024 + 16;
+        var key = new byte[32];
+        using var file = new MemoryStream();
+        await SealedStream.SealAsync(new MemoryStream(new byte[2 * 1024 * 1024 + 5]), file, key, CancellationToken.None);
+        var good = file.ToArray();
+        byte[] changed = [.. good];
+        changed[100] ^= 1;
+
+        foreach (var bad in new byte[][] { [], good[..3], good[..^1], good[..Piece], good[..(2 * Piece)], good[Piece..], [.. good[Piece..(2 * Piece)], .. good[..Piece], .. good[(2 * Piece)..]], [.. good, .. good[(2 * Piece)..]], changed })
+        {
+            await Assert.ThrowsAsync<MoveRefusedException>(() => SealedStream.OpenAsync(new MemoryStream(bad), Stream.Null, key, CancellationToken.None));
+        }
+        await Assert.ThrowsAsync<MoveRefusedException>(() => SealedStream.OpenAsync(new MemoryStream(good), Stream.Null, [.. key[1..], 1], CancellationToken.None));
+        await SealedStream.OpenAsync(new MemoryStream(good), Stream.Null, key, CancellationToken.None);
     }
 }

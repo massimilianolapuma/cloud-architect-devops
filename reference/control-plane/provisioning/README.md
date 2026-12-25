@@ -85,21 +85,58 @@ Inside the cluster OpenBao has no TLS. **So nothing shows who sent an answer, an
 
 The network policies of the cluster are what stands against it, not this program. A proof that a key is gone needs TLS to OpenBao, or a look at OpenBao itself. The API server of Kubernetes is asked over TLS with the cluster's CA, and the code takes no "absent" from its errors: any error stops the Job.
 
-## The library for a move between two hubs (`src/TenantProvisioner/Moves`)
+## The Jobs of a move between two hubs (`src/TenantProvisioner/Moves`)
 
-Piece N7 of the provider migration. **It is a library: no mode of the Job calls it yet**, and it ran on fakes only, never on a PostgreSQL, an OpenBao or a cluster.
+The arguments are those of the tenant chart, and the fence at the API server accepts the same (`tests/TenantProvisioner.Tests/testdata/chart-jobs.txt` holds every Job that the chart renders for its example files; `render-jobs.sh` writes it again). **None of this has run on a PostgreSQL, an OpenBao, a cluster or with a real `pg_dump`**: only on stand-ins.
 
-| Part | What it does |
+| Mode | Side | Does | Says (termination message, one line of JSON) |
+|---|---|---|---|
+| `pair` | Target | Makes the key pair `tenant-<id>--move-<generation>` | `publicKey`: base64 of its SubjectPublicKeyInfo |
+| `out` (`--stop`) | Source | Closes the login; 0 Pods, 0 sessions; lists, sealed fields and sealed dump from one snapshot; looks again | `line` |
+| `rehearsal` (`--rehearsal`) | Source | The same files, while the tenant works. Touches neither password nor sessions | `line`, with `purpose=rehearsal` |
+| `in` (`--stop` or `--rehearsal`) | Target | Below | `source`, `lists`, `fieldsOpen`, `erasuresAdded` |
+| `end-move` (`--move-state refused`) | Target | Deletes the key pair and reads until it is absent | |
+| `provision --move-state departing` | Source | The ordinary work, then the entry of this stop. If the stop is under way, only that is said | |
+| `provision --move-state accepted` | Target | Closes the load (below), then the ordinary work, before the product's wave | |
+| `provision` or `deprovision` with `--stop` | Source | After a call-off: takes the password of that stop back first. At a purge: deletes its entry, after the database was seen gone | |
+
+**`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. Only a database without user objects, or with the mark `loading` (a comment on the database), goes on: it is marked, emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now; a stop hands the source's erasures over and waits until this hub's list has them.
+
+**The acceptance**, under the same lock: the pair is deleted, every other session of the role ended, the mark taken away. If neither pair nor mark is there, it was done before, and nothing is touched: the Job runs again in every later state, when the product is alive.
+
+| File in `--move-folder` | Holds |
 |---|---|
-| `ListBuilder`, `ListSql`, `TenantLists` | The lists of one side in one text: rows and SHA-256 of each table's ordered export, sequences, large objects by content, the schema, and a keyed hash (HMAC-SHA-256) of each encrypted column. Refuses an encrypted column that nobody declared |
-| `ListComparison` | Names every difference. Lists of two purposes, and a list that is empty, cut or changed, are refused |
-| `SourceResult` | One line with the hashes of lists and sealed file. **The source's service has to sign its hash, and the target's service has to check that signature: this program does neither** |
-| `SealedWriter`, `SealedReader`, `MovePair` | The encrypted fields, sealed for the target's key pair. Anybody with the public half can make such a file, so it is opened only with the hash of the signed result; the fields are written in one transaction, only into declared columns, and the number of rows is checked |
-| `TransitFields` | At most 400 fields in one request to OpenBao |
-| `StopPassword` | The one login of the tenant: closed at a stop, set back by every later Job |
-| `OutJob`, `InJob`, `RehearsalJob` | The three modes, behind interfaces. A rehearsal's result carries a mark and serves no departure |
+| `lists` | Tables, encrypted columns, sequences, large objects, settings, schema, the version of `pg_dump`. **Every hash of data is keyed**, with the key in the sealed file. In clear: names, numbers of rows, values of sequences |
+| `sealed` | The keys, for the target's pair; the erasures; the encrypted fields |
+| `dump` | `pg_dump --format=custom`, sealed in pieces |
+| `result` | The result line, written last. Whoever carries the files puts it there last too, whole, by a rename |
+| `erasures.json` | This hub's own list of erasures (the form of `reference/tenant-recovery`), put there from its store **before the Job, at both hubs**. A tenant without erasures has a list without lines; no file is an error |
+| `erasures-of-the-source.json` | Written by `in`, for this hub's list to take up |
 
-Not checked here, and to be guaranteed by the caller: that the public half given to `OutJob` is the one of the signed `arrival`, that `FromSource.SignedHash` comes out of a record whose signature was checked, and the dump itself.
+**Not checked by this program**, and to be guaranteed by who calls it: that `--source-result` comes out of a signed `copied`, that `--move-public-key` is the one of a signed `arrival` (the plaintexts are sealed for whoever has its other half), and that `erasures.json` is what the store has.
+
+**Limits.** `--move-folder` is not in the chart yet, and the fence would refuse it: without it `out`, `in` and `rehearsal` stop before they touch anything. The sealed file is held in memory. Settings made with `ALTER DATABASE` or `ALTER ROLE` are compared and not carried: a person sets them at the target, and a rehearsal shows that they are missing. Rights are not carried. An encrypted value inside JSON or a longer text is not noticed.
+
+### What the tenant's own code can do
+
+The tenant's role owns its database, and Job and product use the same role. Its code runs in the load (constraints, defaults, casts, triggers) and, at the source, until the stop.
+
+| It can | At | What stands against it |
+|---|---|---|
+| Set the comment `loading` on its living database | Any time | After the acceptance the key pair is gone, and `in` opens the sealed file before it empties anything. The provisioning Job of a later state would end the tenant's own sessions and take the mark away: harm to itself only |
+| Take the mark away in the load | `in` | `in` sets it again after the last code of the tenant has run. The acceptance also looks for the pair, not only for the mark |
+| End the session with the lock (`pg_terminate_backend`) | `in`, `out`, acceptance | `in` asks that session after the load and at the end; a session that was ended answers with an error. `out` uses it for its last look. The acceptance ends every other session first, and then asks |
+| Take the lock itself | Any time | The Jobs wait, and fail at their limit: it can hold up its own move. A person ends that session |
+| Put functions or operators with the server's names before them (`ALTER DATABASE ... SET search_path`) | Every mode, also today's | Every session of the Job begins with `search_path=pg_catalog`; the lists set it to nothing |
+| Set timeouts, or read-only, on its database or role | Every mode | The sessions of a move, and of `end-sessions`, set them aside when they start. The other modes can fail by it, and then say so |
+| Give a type of its own a cast to text, which the lists call | Lists | The transaction is read-only. It can spoil an order or fail: the lists are then not equal, or there are none. **It can also end sessions**: see the lock |
+| Hide rows with a policy, also from the owner | Lists, dump | `row_security = off` makes that an error |
+| Write into its data while a trigger runs | `in`, step 7 | The triggers are off |
+| A rule on UPDATE that leads the fields elsewhere | `in`, step 7 | The number of rows is compared, then the fields are read back and the lists compared |
+| Leave a session behind that writes later | After the load | The acceptance ends every other session of the role, after the pair is gone. A session cannot be opened by SQL without `dblink` or the like, which is an untrusted extension |
+| Event triggers | | Only a superuser makes them; the tenant's role is none |
+| Change its own password (`ALTER ROLE`) | Any time | `out` closes the old password and looks again at the end. **A password that nobody knows locks the tenant and the Jobs out**: a Job then fails and deletes nothing, and a person lets the operator set it again |
+| Change data in the load so that the target differs | `in` | The lists are made afterwards. What its code changes at both sides in the same way is the tenant's own doing |
 
 ## Tests
 

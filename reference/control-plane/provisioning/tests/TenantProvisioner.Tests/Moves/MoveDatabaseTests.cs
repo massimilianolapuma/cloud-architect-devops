@@ -85,7 +85,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
 
     private async Task<TenantLists> ListAsync(string db, EncryptedColumn[]? declared = null)
     {
-        var data = new PostgresData(_endpoint, _role, db, "", (_, _, _) => Task.FromResult("\\restrict tenantlists\n\nSET x\n"));
+        var data = new PostgresData(_endpoint, _role, db, "17.12", (_, _, _) => Task.FromResult("\\restrict tenantlists\n\nSET x\n"));
         await using var source = await data.OpenAsync(_password, CancellationToken.None);
         return await ListBuilder.BuildAsync(source, Stop, declared ?? Declared, new FieldReading(_transit.Fields(), "tenant-acme", new byte[32]), CancellationToken.None);
     }
@@ -95,8 +95,9 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
     {
         var (a, b) = (await ListAsync(A), await ListAsync(B));
 
-        Assert.Empty(ListComparison.Of(a, b).Differences);
-        Assert.Equal(1, a.LargeObjects);
+        // The two databases have other settings on purpose, and that is all that is found.
+        Assert.StartsWith("settings", Assert.Single(ListComparison.Of(a, b).Differences), StringComparison.Ordinal);
+        Assert.Equal(1, a.LargeObjects.Count);
         Assert.Equal(new SequenceValue("public.invoice_no", 4711, false), Assert.Single(a.Sequences));
     }
 
@@ -111,7 +112,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
     {
         await TenantAsync(B, sql);
 
-        Assert.Single(ListComparison.Of(await ListAsync(A), await ListAsync(B)).Differences);
+        Assert.Single(ListComparison.Of(await ListAsync(A), await ListAsync(B)).Differences, d => !d.StartsWith("settings", StringComparison.Ordinal));
     }
 
     /// <summary>A policy that hides rows from their own owner: without row_security = off both lists would lack them.</summary>
@@ -174,5 +175,87 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await using var session = await new PostgresLogin(_endpoint, _role, A).OpenAsync(_password, CancellationToken.None);
 
         Assert.Equal(1, await session!.OtherSessionsAsync(CancellationToken.None));
+    }
+
+    // ---- the arriving database
+
+    private PostgresArrival Arriving(string db) => new(_endpoint, _role, db, TimeSpan.FromSeconds(10));
+
+    [Fact]
+    public async Task TheStateAndTheMark_AreSeen_AndTheDatabaseIsEmptied()
+    {
+        await using var held = await Arriving(B).LockAsync(_password, CancellationToken.None);
+        Assert.Equal(new ArrivalState(HasObjects: true, Loading: false), await held.StateAsync(CancellationToken.None));
+
+        await held.MarkAsync(loading: true, CancellationToken.None);
+        await held.EmptyAsync(CancellationToken.None);
+
+        Assert.Equal(new ArrivalState(HasObjects: false, Loading: true), await held.StateAsync(CancellationToken.None));
+        await held.CheckHeldAsync(CancellationToken.None);
+        await held.MarkAsync(loading: false, CancellationToken.None);
+        Assert.Equal(new ArrivalState(HasObjects: false, Loading: false), await held.StateAsync(CancellationToken.None));
+    }
+
+    /// <summary>One thing of each kind that is no table. A trusted extension, which the operator makes, does not count.</summary>
+    [Theory]
+    [InlineData("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", true)]
+    [InlineData("CREATE SCHEMA s", true)]
+    [InlineData("CREATE TYPE t AS ENUM ('a')", true)]
+    [InlineData("CREATE SEQUENCE s", true)]
+    [InlineData("SELECT lo_create(1)", true)]
+    [InlineData("CREATE EXTENSION hstore", false)]
+    [InlineData("SELECT 1", false)]
+    public async Task WhatCountsAsAnObject(string sql, bool counts)
+    {
+        await using var held = await Arriving(B).LockAsync(_password, CancellationToken.None);
+        await held.EmptyAsync(CancellationToken.None);
+
+        await TenantAsync(B, sql);
+
+        Assert.Equal(counts, (await held.StateAsync(CancellationToken.None)).HasObjects);
+    }
+
+    /// <summary>The tenant's code can end the session with the lock: it has the same role.</summary>
+    [Fact]
+    public async Task ALostLock_IsNoticed()
+    {
+        await using var held = await Arriving(A).LockAsync(_password, CancellationToken.None);
+        await TenantAsync(A, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => held.CheckHeldAsync(CancellationToken.None));
+    }
+
+    /// <summary>A tenant that puts functions of its own before the server's gets no word in the Job's sessions.</summary>
+    [Fact]
+    public async Task FunctionsWithTheNamesOfTheServers_AreNotCalled()
+    {
+        await TenantAsync(A, "CREATE FUNCTION pg_try_advisory_lock(bigint) RETURNS boolean LANGUAGE sql AS 'SELECT false'");
+        await TenantAsync(A, "CREATE FUNCTION shobj_description(oid, name) RETURNS text LANGUAGE sql AS $$SELECT 'loading'$$");
+        await TenantAsync(A, $"ALTER DATABASE {A} SET search_path = public, pg_catalog");
+
+        await using var held = await Arriving(A).LockAsync(_password, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False((await held.StateAsync(CancellationToken.None)).Loading);
+    }
+
+    /// <summary>A trigger on UPDATE does not run when the fields are written, and is as it was afterwards.</summary>
+    [Fact]
+    public async Task TriggersAreQuiet_WhileTheFieldsAreWritten()
+    {
+        await TenantAsync(A, """
+            CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.body := 'touched'; RETURN NEW; END$$;
+            CREATE TRIGGER always BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();
+            ALTER TABLE orders ENABLE ALWAYS TRIGGER always;
+            CREATE TRIGGER off BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();
+            ALTER TABLE orders DISABLE TRIGGER off;
+            """);
+        var before = await ListAsync(A);
+
+        await SealAsync(A);
+
+        Assert.Empty(ListComparison.Of(before, await ListAsync(A)).Differences);
+        await using var c = await Provisioner.OpenAsync(_endpoint, _role, _password, A, CancellationToken.None);
+        await using var command = new NpgsqlCommand("SELECT string_agg(tgname || tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal", c);
+        Assert.Equal("alwaysA,offD", await command.ExecuteScalarAsync());
     }
 }

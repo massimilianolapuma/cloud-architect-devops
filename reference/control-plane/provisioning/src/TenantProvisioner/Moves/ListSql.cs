@@ -40,6 +40,21 @@ public static class ListSql
          WHERE c.relkind = 'S' AND c.relpersistence <> 't' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
         """;
 
+    /// <summary>What was set for this database, for this role, or for the role in this database. Not what holds for the whole server.</summary>
+    public const string DatabaseSettings = """
+        SELECT CASE WHEN s.setdatabase = 0 THEN 'role: ' WHEN s.setrole = 0 THEN 'database: ' ELSE 'role in database: ' END || c.setting
+          FROM pg_db_role_setting s, unnest(s.setconfig) AS c(setting)
+         WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+           AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) AND (s.setdatabase, s.setrole) <> (0, 0)
+         ORDER BY 1 COLLATE "C"
+        """;
+
+    /// <summary>The tenant's triggers of a table that are not switched off, and the words that give each its state back.</summary>
+    public const string Triggers = """
+        SELECT quote_ident(tgname), CASE tgenabled WHEN 'R' THEN 'ENABLE REPLICA' WHEN 'A' THEN 'ENABLE ALWAYS' ELSE 'ENABLE' END
+          FROM pg_trigger WHERE tgrelid = $1::regclass AND NOT tgisinternal AND tgenabled <> 'D' ORDER BY tgname
+        """;
+
     /// <summary>The numbers are kept by a dump. The table with the content is for superusers only, so <c>lo_get</c> reads it.</summary>
     public const string LargeObjects = "SELECT oid FROM pg_largeobject_metadata ORDER BY oid";
 

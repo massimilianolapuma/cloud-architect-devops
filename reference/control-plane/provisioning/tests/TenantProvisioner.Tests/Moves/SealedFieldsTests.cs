@@ -10,6 +10,9 @@ public sealed class KeyPairs : IDisposable
     public RSA Right { get; } = RSA.Create(4096);
     public RSA Wrong { get; } = RSA.Create(4096);
 
+    /// <summary>As the records and the tenant file have it.</summary>
+    public static string Text(RSA key) => Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+
     public void Dispose()
     {
         Right.Dispose();
@@ -24,17 +27,18 @@ public sealed class KeyPairs : IDisposable
 public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
 {
     private const string Pair = "tenant-acme--move-5";
+    private static readonly byte[] Gone = [.. "{}"u8]; // not looked at here
     private static readonly EncryptedColumn[] Declared = [new("public.orders", "secret")];
     private static readonly ListHeader Stop = new("acme", 4, 7);
     private readonly FakeTransit _source = new() { Site = "source" };
     private readonly FakeTransit _target = new() { Site = "target" };
 
     /// <summary>The target's OpenBao, with the private half of a pair. It opens as OpenBao does: OAEP with SHA-256.</summary>
-    private MovePair TargetPair(RSA? key = null, string? publicPem = null)
+    private MovePair TargetPair(RSA? key = null, RSA? publicOf = null)
     {
         key ??= pairs.Right;
         _target.Keys[Pair] = new() { ["type"] = "rsa-4096", ["exportable"] = false, ["latest_version"] = 1,
-            ["keys"] = new System.Text.Json.Nodes.JsonObject { ["1"] = new System.Text.Json.Nodes.JsonObject { ["public_key"] = publicPem ?? key.ExportSubjectPublicKeyInfoPem() } } };
+            ["keys"] = new System.Text.Json.Nodes.JsonObject { ["1"] = new System.Text.Json.Nodes.JsonObject { ["public_key"] = (publicOf ?? key).ExportSubjectPublicKeyInfoPem() } } };
         _target.Pairs[Pair] = wrapped => key.Decrypt(wrapped, RSAEncryptionPadding.OaepSHA256);
         return new MovePair(_target.Client(), "transit", Pair);
     }
@@ -43,7 +47,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     private async Task<(TenantLists List, string File)> SealAsync(FakeDatabase database, ListHeader? header = null)
     {
         var file = new MemoryStream();
-        using var writer = new SealedWriter(file, header ?? Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        using var writer = new SealedWriter(file, header ?? Stop, Pair, KeyPairs.Text(pairs.Right), Gone);
         var list = await ListBuilder.BuildAsync(database, header ?? Stop, Declared,
             new FieldReading(_source.Fields(), "tenant-acme", writer.HashKey, writer.AddAsync), CancellationToken.None);
         var sha256 = await writer.CompleteAsync(CancellationToken.None);
@@ -58,7 +62,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     private async Task<string> FileOfAsync(params ClearField[] fields)
     {
         var file = new MemoryStream();
-        using var writer = new SealedWriter(file, Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        using var writer = new SealedWriter(file, Stop, Pair, KeyPairs.Text(pairs.Right), Gone);
         foreach (var field in fields)
         {
             await writer.AddAsync(field, CancellationToken.None);
@@ -188,7 +192,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
 
     [Fact]
     public void APairOfAnotherTenant_IsNotSealedFor() =>
-        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, "tenant-globex--move-5", pairs.Right.ExportSubjectPublicKeyInfoPem()));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, "tenant-globex--move-5", KeyPairs.Text(pairs.Right), Gone));
 
     // ---- the two sides
 
@@ -259,7 +263,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     public async Task TheWrongPrivateHalf_DoesNotOpenTheFile()
     {
         var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
-        var pair = TargetPair(pairs.Wrong, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        var pair = TargetPair(pairs.Wrong, pairs.Right);
 
         await Assert.ThrowsAsync<HttpRequestException>(() => OpenAsync(file, pair: pair));
     }
@@ -280,7 +284,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     public static TheoryData<string> Damage => new()
     {
         "nothing", "the last batch gone", "a batch gone", "two batches exchanged", "a batch twice", "one character", "the head of another stop", "a line more",
-        "no base64", "a short batch",
+        "no base64", "a short batch", "the erasures gone", "the erasures as fields",
     };
 
     [Theory]
@@ -292,20 +296,22 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
         database.Rows("public.orders").AddRange(Enumerable.Range(1, 1001).Select(i => new string?[] { $"{i}", "w", "n", _source.Seal("tenant-acme", $"{i}") }));
         var (_, file) = await SealAsync(database);
         var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
-        Assert.Equal(4, lines.Count); // the head and three batches
+        Assert.Equal(5, lines.Count); // the head, the erasures and three batches
         var header = Stop;
         switch (damage)
         {
             case "nothing": lines.Clear(); break;
-            case "the last batch gone": lines.RemoveAt(3); break;
-            case "a batch gone": lines.RemoveAt(1); break;
-            case "two batches exchanged": (lines[1], lines[2]) = (lines[2], lines[1]); break;
-            case "a batch twice": lines.Insert(2, lines[1]); break;
+            case "the last batch gone": lines.RemoveAt(4); break;
+            case "a batch gone": lines.RemoveAt(2); break;
+            case "two batches exchanged": (lines[2], lines[3]) = (lines[3], lines[2]); break;
+            case "a batch twice": lines.Insert(3, lines[2]); break;
             case "one character": lines[2] = lines[2][..50] + (lines[2][50] == 'A' ? 'B' : 'A') + lines[2][51..]; break;
             case "the head of another stop": lines[0] = lines[0].Replace("\"stop\":7", "\"stop\":8", StringComparison.Ordinal); header = Stop with { Stop = 8 }; break;
-            case "a line more": lines.Add(lines[3]); break;
+            case "a line more": lines.Add(lines[4]); break;
             case "no base64": lines[2] = "last ???"; break;
-            case "a short batch": lines[1] = "more AAAA"; break;
+            case "a short batch": lines[2] = "more AAAA"; break;
+            case "the erasures gone": lines.RemoveAt(1); break;
+            case "the erasures as fields": lines[1] = "more" + lines[1][4..]; break;
             default: throw new ArgumentException(damage);
         }
 
@@ -349,8 +355,8 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     {
         using var small = RSA.Create(2048);
 
-        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, small.ExportSubjectPublicKeyInfoPem()));
-        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, "no key"));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, KeyPairs.Text(small), Gone));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new MemoryStream(), Stop, Pair, "no key", Gone));
     }
 
     // ---- the pair in the target's OpenBao

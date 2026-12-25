@@ -1,7 +1,9 @@
 using TenantProvisioner;
+using TenantProvisioner.Moves;
 
 // The provisioning Job of the tenant chart (plan Task 10), its freeze Job (tier change,
-// design D10), its Job that ends sessions before a purge (ADR 0012), and the probe of reference/control-plane/check.sh. Exit 0 only when every
+// design D10), its Job that ends sessions before a purge (ADR 0012), the Jobs of a move to another hub
+// (Moves/), and the probe of reference/control-plane/check.sh. Exit 0 only when every
 // postcondition holds; the report names what changed and what was verified, never a
 // password or a token.
 if (args.Length > 0 && args[0] == "probe")
@@ -19,11 +21,17 @@ if (args.Length > 0 && args[0] == "probe")
 
 try
 {
-    using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+    var mode = Array.IndexOf(args, "--mode") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : "";
+    using var cts = new CancellationTokenSource(ModeLimits.Of(mode));
     var ct = cts.Token;
     Report report;
-    var mode = Array.IndexOf(args, "--mode") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : "";
-    if (mode is "freeze" or "end-sessions")
+    if (MoveOptions.Knows(mode))
+    {
+        var move = MoveOptions.Parse(args);
+        Console.WriteLine($"tenant-provisioner: {move}");
+        report = await MoveProgram.RunAsync(move, ct);
+    }
+    else if (mode is "freeze" or "end-sessions")
     {
         var job = DatabaseJobOptions.Parse(args);
         Console.WriteLine($"tenant-provisioner: {job}");
@@ -56,9 +64,12 @@ try
             first = await Provisioner.VerifyCopyAsync(options.SourceDatabase!, sourceCredential!, options.Target.DbName,
                 connect, credential, options.Target.DbName, ct, TimeSpan.FromMinutes(5));
         }
-        report = options.Mode == JobMode.Provision
-            ? await provisioner.ProvisionAsync(options.Target, credential, connect, ct)
-            : await provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
+        Task<Report> OrdinaryAsync() => options.Mode == JobMode.Provision
+            ? provisioner.ProvisionAsync(options.Target, credential, connect, ct)
+            : provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
+        report = options.MoveState is null && options.Stop is null
+            ? await OrdinaryAsync()
+            : await MoveProgram.ProvisionAsync(options, bao, credential, OrdinaryAsync, ct);
         report.Verified.InsertRange(0, first.Verified);
         if (options.SourceMustBeGone)
         {

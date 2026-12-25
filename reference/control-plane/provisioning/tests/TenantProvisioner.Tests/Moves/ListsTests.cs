@@ -9,20 +9,22 @@ namespace TenantProvisioner.Tests.Moves;
 /// </summary>
 public class ListsTests
 {
-    private const string OrdersHash = "cfeb3d4641713711f8b829bc24038d452c84f459f35597bd95ff571500e3f205";
-    private const string ListHash = "78e8ba07fec81d73a52eed9c3396a00a38dd3fe25736775179683df09d4c479d";
+    private const string OrdersHash = "6f7b2ed2c63b2a0bf2bb6b320afc72a6d6d463aa058ec98b374963d081cb7355";
+    private const string ListHash = "2b9f4ef5e9c95de1ac242c01866a9a8c2822a62952010bfd152a90a90e17efb9";
     private const string ExampleText =
-        "tenant-lists\t1\n" +
+        "tenant-lists\t2\n" +
         "tenant\tacme\n" +
         "generation\t4\n" +
         "purpose\tstop\t7\n" +
-        "table\tpublic.log\trows=2\tsha256=3436491c4ba4e73d957760b0dc1bee957e15517ecfc4676621f83060c0530c0c\tleft-out=\n" +
-        "table\tpublic.orders\trows=3\tsha256=" + OrdersHash + "\tleft-out=secret\n" +
-        "fields\tpublic.orders\tsecret\trows=3\thmac-sha256=fb081816699c3f186095d1b5c04c81df4ab3a48573611b74597935f83746edcf\n" +
+        "pg_dump\t17.12\n" +
+        "table\tpublic.log\trows=2\thmac-sha256=a92899ca18e30846f3b1a31106d1dca8a07697ebe942abbdaedf9d38bf510353\tleft-out=\n" +
+        "table\tpublic.orders\trows=3\thmac-sha256=" + OrdersHash + "\tleft-out=secret\n" +
+        "fields\tpublic.orders\tsecret\trows=3\thmac-sha256=c7e06e9fb022a1980b89e401b61d237441a42d5c01ebbb7cfaca7464e7bb3669\n" +
         "sequence\tpublic.invoice_no\tlast=4711\tcalled=true\n" +
-        "large-objects\tcount=2\tsha256=e5274df104721a3cf198673674afa573fc385a0698c59a973e75d88bd6be1a2d\n" +
-        "schema\tsha256=9fbb5ce7ed68bb5c563c6860a4ed3a686b6ecfb730d05be7459d7ec68509dc86\n" +
-        "end\tlines=10\tsha256=a19fbeef12d8b468ddceb4d24c3bd44ff394b6c6902f45ab645d8e1aa5cc6d1c\n";
+        "large-objects\tcount=2\thmac-sha256=44116cdd0eaa0bc89157ae4078c155ef1ff49a2f86c9ba2214a2d45c4f696781\n" +
+        "settings\tcount=1\thmac-sha256=2741500aed79c90b6cedca787d856710e237ccdf75ea2978b5ac60c5193f0285\n" +
+        "schema\thmac-sha256=464bc5f380502a50b1035e58c0f3dfcee946082d5335f33e277252e34742da36\n" +
+        "end\tlines=12\tsha256=660b39bd5c659d74ef31dc66c515df4389ec79690ae5e95233d97c689a74bf24\n";
 
     private static readonly EncryptedColumn[] Declared = [new("public.orders", "secret")];
     private static readonly ListHeader Stop = new("acme", 4, 7);
@@ -72,6 +74,8 @@ public class ListsTests
         { "the schema", "schema" },
         { "a table gone", "table public.log" },
         { "a table more", "table public.more" },
+        { "a setting gone", "settings" },
+        { "another pg_dump", "pg_dump" },
     };
 
     [Theory]
@@ -98,6 +102,8 @@ public class ListsTests
             case "the schema": target.Schema += "CREATE INDEX i ON public.orders (who);\n"; break;
             case "a table gone": target.Tables.RemoveAt(1); break;
             case "a table more": target.Tables.Add(new(new TableShape("public.more", [new("a", "text", true)], []), [])); break;
+            case "a setting gone": target.Settings.Clear(); break;
+            case "another pg_dump": target.Tool = "17.13"; break;
             default: throw new ArgumentException(change);
         }
 
@@ -116,16 +122,26 @@ public class ListsTests
 
         var text = (await ListAsync(database)).ToText();
 
-        Assert.Contains("sha256=4d91cbad950c870d0652b6e69edb371c6388ebb3004afac3a5ab71410a005e53\tleft-out=secret", text, StringComparison.Ordinal);
-        Assert.Contains("hmac-sha256=e532e54531a449d198114001d8daaeb4ac7896ca6c2685d1cf270c9d79b335eb", text, StringComparison.Ordinal);
+        Assert.Contains("hmac-sha256=6aadcfcb8d227b700eb8d9a7e7bbf83420edf32c786fe077adf5a8121ed4860c\tleft-out=secret", text, StringComparison.Ordinal);
+        Assert.Contains("hmac-sha256=5bfdcbcc335477040a2a8fe8d56ab8a53afaf39b8bc77b8dfb8d52955b4a2dd9", text, StringComparison.Ordinal);
     }
 
+    /// <summary>A plain hash of a small table tells its content to whoever can guess it.</summary>
     [Fact]
-    public async Task TheHashOfTheFields_IsKeyed()
+    public async Task EveryHash_IsKeyed_AndSaysWhatItIsOf()
     {
         var other = await ListBuilder.BuildAsync(Example(), Stop, Declared, new FieldReading(_transit.Fields(), "tenant-acme", new byte[32]), CancellationToken.None);
 
-        Assert.NotEqual((await ListAsync(Example())).Fields[0].Hmac, other.Fields[0].Hmac);
+        var list = await ListAsync(Example());
+        Assert.Empty(Hashes(list).Intersect(Hashes(other)));
+        Assert.Equal(6, Hashes(list).Distinct().Count());
+
+        var twins = Example(); // two tables with the same rows do not show that they are equal
+        twins.Tables.Add(new(new TableShape("public.log2", twins.Tables[1].Shape.Columns, []), twins.Rows("public.log")));
+        Assert.Equal(7, Hashes(await ListAsync(twins)).Distinct().Count());
+
+        static IEnumerable<string> Hashes(TenantLists l) =>
+            [.. l.Tables.Select(t => t.Hmac), .. l.Fields.Select(f => f.Hmac), l.LargeObjects.Hmac, l.Settings.Hmac, l.SchemaHmac];
     }
 
     /// <summary>Two servers of different minor versions say so in the head of a dump. That is no difference of the schema.</summary>
@@ -234,19 +250,21 @@ public class ListsTests
         { "nothing", "" },
         { "a line feed", "\n" },
         { "another text", "all equal\n" },
-        { "another version", ExampleText.Replace("tenant-lists\t1", "tenant-lists\t2", StringComparison.Ordinal) },
+        { "another version", ExampleText.Replace("tenant-lists\t2", "tenant-lists\t1", StringComparison.Ordinal) },
         { "cut before the end", ExampleText[..ExampleText.IndexOf("end\t", StringComparison.Ordinal)] },
         { "cut in the last line", ExampleText[..^10] },
         { "the last line feed gone", ExampleText[..^1] },
         { "a table's line gone", Without("table\tpublic.log") },
         { "a sequence's line gone", Without("sequence") },
-        { "one character", ExampleText.Replace("rows=3\tsha256=c", "rows=3\tsha256=d", StringComparison.Ordinal) },
+        { "one character", ExampleText.Replace("rows=3\thmac-sha256=6", "rows=3\thmac-sha256=1", StringComparison.Ordinal) },
         { "Windows line ends", ExampleText.Replace("\n", "\r\n", StringComparison.Ordinal) },
         { "something after the end", ExampleText + "table\n" },
         { "a table twice", Closed(ExampleText.Replace("table\tpublic.orders", "table\tpublic.log", StringComparison.Ordinal)) },
         { "no table at all", Closed(string.Concat(ExampleText.Split('\n').Where(l => !l.StartsWith("table", StringComparison.Ordinal) && !l.StartsWith("fields", StringComparison.Ordinal)).Select(l => l + "\n"))) },
         { "no schema", Closed(Without("schema")) },
         { "no large objects", Closed(Without("large-objects")) },
+        { "no settings", Closed(Without("settings")) },
+        { "no version", Closed(Without("pg_dump")) },
         { "a column left out and not hashed", Closed(Without("fields")) },
         { "a hash that is none", Closed(ExampleText.Replace(OrdersHash, "same", StringComparison.Ordinal)) },
         { "fewer than no rows", Closed(ExampleText.Replace("rows=2", "rows=-2", StringComparison.Ordinal)) },
@@ -290,7 +308,7 @@ public class ListsTests
         var list = await ListAsync(Example(), Rehearsal);
 
         Assert.Contains("\npurpose\trehearsal\n", list.ToText(), StringComparison.Ordinal);
-        Assert.Equal("a93dcba46db01faaba88b4013c99118ba1faa373935e6b72d13038ee3d2309fd", list.Hash);
+        Assert.Equal("4fdeda2b05bd887b7f1a723625f3f3f5e24d3ed0ae9be8a4dd0a096e667cfcb0", list.Hash);
     }
 
     /// <summary>Sequences do not belong to a snapshot: 190 in the list, 230 in the copy (trial T4).</summary>
@@ -305,51 +323,62 @@ public class ListsTests
         Assert.False(ListComparison.Of(await ListAsync(Example(), Rehearsal), await ListAsync(target, Rehearsal)).Equal);
     }
 
+    /// <summary>A word of SQL as a name: the tenant file writes it plainly, the server with quotes.</summary>
+    [Fact]
+    public async Task ADeclaredName_IsFoundInTheCatalog_AlsoIfTheServerQuotesIt()
+    {
+        var database = Example();
+        var table = database.Tables[0];
+        database.Tables[0] = new(new TableShape("public.\"order\"", [.. table.Shape.Columns.Select(c => c.Name == "secret" ? c with { Name = "\"check\"" } : c)], ["id"]), table.Rows);
+
+        var list = await ListAsync(database, declared: [new("public.order", "check")]);
+
+        Assert.Equal(("public.\"order\"", "\"check\""), (list.Fields[0].Table, list.Fields[0].Column));
+        database.Tables[0] = new(table.Shape with { Name = "public.\"a.b\"" }, table.Rows); // other quotes mean something
+        await Assert.ThrowsAsync<MoveRefusedException>(() => ListAsync(database, declared: [new("public.a.b", "secret")]));
+    }
+
     // ---- the source's result, whose hash is signed
 
-    private const string SealedHash = "9fbb5ce7ed68bb5c563c6860a4ed3a686b6ecfb730d05be7459d7ec68509dc86";
-    private const string Result = "move-result/1 purpose=stop:7 tenant=acme generation=4 lists-sha256=" + ListHash + " sealed-sha256=" + SealedHash;
-    private static string RehearsalResult => Result.Replace("stop:7", "rehearsal", StringComparison.Ordinal);
+    private static readonly string Dump = new('d', 64);
+    private static readonly string SealedFile = new('5', 64);
+    private static readonly string Gone = new('e', 64);
+    private static readonly string Result =
+        $"move-result/1 purpose=stop:7 tenant=acme generation=4 dump-sha256={Dump} erasures-sha256={Gone} lists-sha256={ListHash} sealed-sha256={SealedFile}";
 
+    /// <summary>The service reads this very form (Moves/ResultLine.cs of tenant-manager).</summary>
     [Fact]
     public void TheResult_IsOneLine_WithTheHashThatPythonMade()
     {
-        var result = new SourceResult(Stop, ListHash, SealedHash);
+        var result = new SourceResult(Stop, ListHash, Dump, SealedFile, Gone);
 
         Assert.Equal(Result, result.ToString());
-        Assert.Equal("f22e338fd0c9361c53de307bb9ec1e613cafb8d90688ba48b4122c3f61ec2ec7", result.Hash);
+        Assert.Equal("c1e45901728eee9fed891f217533d79b70981aea72650ec729152b6cdc64c3c8", result.Hash);
         Assert.Equal(result, SourceResult.Parse(Result));
-        Assert.True(SourceResult.Parse(RehearsalResult).Header.IsRehearsal);
-    }
-
-    [Fact]
-    public void OnlyTheResultOfThisStop_ServesADeparture()
-    {
-        Assert.Equal(new SourceResult(Stop, ListHash, SealedHash).Hash, SourceResult.HashForDeparture(Result, "acme", 4, 7));
-
-        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "globex", 4, 7));
-        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "acme", 5, 7));
-        Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(Result, "acme", 4, 8));
-        Assert.Contains("rehearsal", Assert.Throws<MoveRefusedException>(() => SourceResult.HashForDeparture(RehearsalResult, "acme", 4, 7)).Message, StringComparison.Ordinal);
+        Assert.True(SourceResult.Parse(Result.Replace("stop:7", "rehearsal", StringComparison.Ordinal)).Header.IsRehearsal);
+        Assert.Matches("^move-result/1 purpose=(rehearsal|stop:([0-9]+)) tenant=([a-z0-9-]+) generation=([0-9]+)( ([a-z]+)-sha256=([0-9a-f]{64}))+\\z", result.ToString());
     }
 
     [Fact]
     public void AResult_IsTakenOnlyWithTheSignedHash()
     {
-        var signed = new SourceResult(Stop, ListHash, SealedHash).Hash;
+        var signed = SourceResult.Parse(Result).Hash;
         Assert.Equal(ListHash, SourceResult.Checked(Result, signed, Stop).ListsSha256);
 
-        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result.Replace(SealedHash, ListHash, StringComparison.Ordinal), signed, Stop));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result.Replace(SealedFile, Dump, StringComparison.Ordinal), signed, Stop));
         Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result, signed, Stop with { Stop = 8 }));
+        Assert.Throws<MoveRefusedException>(() => SourceResult.Checked(Result, signed, Rehearsal));
         Assert.Throws<MoveRefusedException>(() => SourceResult.Checked("", signed, Stop));
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("move-result/1")]
-    [InlineData(Result + "\n")]
-    [InlineData(Result + " more")]
-    public void AResultThatCannotBeRead_IsRefused(string text) => Assert.Throws<MoveRefusedException>(() => SourceResult.Parse(text));
+    [Fact]
+    public void AResultThatCannotBeRead_IsRefused()
+    {
+        foreach (var text in new[] { "", "move-result/1", Result + "\n", Result + " more", Result.Replace($" dump-sha256={Dump}", "", StringComparison.Ordinal), Result.Replace("generation=4", "generation=99999999999999999999", StringComparison.Ordinal) })
+        {
+            Assert.Throws<MoveRefusedException>(() => SourceResult.Parse(text));
+        }
+    }
 
     // ---- batches
 

@@ -23,8 +23,8 @@ public sealed record ListHeader(string Tenant, long Generation, long? Stop)
         $"purpose={(Stop is { } s ? $"stop:{s}" : "rehearsal")} tenant={Tenant} generation={Generation}");
 }
 
-/// <summary>A table: its rows and the SHA-256 of its ordered export. <paramref name="LeftOut"/> names the encrypted columns.</summary>
-public sealed record TableLine(string Name, long Rows, string Sha256, string LeftOut);
+/// <summary>A table: its rows and the keyed hash of its ordered export. <paramref name="LeftOut"/> names the encrypted columns.</summary>
+public sealed record TableLine(string Name, long Rows, string Hmac, string LeftOut);
 
 /// <summary>An encrypted column: the keyed hash (HMAC-SHA-256) of its plaintexts, each with the key of its row.</summary>
 public sealed record FieldsLine(string Table, string Column, long Rows, string Hmac);
@@ -35,26 +35,31 @@ public sealed record FieldsLine(string Table, string Column, long Rows, string H
 /// </summary>
 public sealed record SequenceValue(string Name, long Last, bool Called);
 
+/// <summary>How many there are, and one keyed hash of them all.</summary>
+public sealed record KeyedCount(long Count, string Hmac);
+
 /// <summary>
 /// The lists of one side, in one text: the first list (tables, sequences, large objects, schema) and the second one
-/// (the encrypted columns). The text is canonical, so equal data in one stop give the same <see cref="Hash"/> at both
+/// (the encrypted columns). Every hash of data is keyed (HMAC-SHA-256), and the key is only in the sealed file: a plain
+/// hash of a small table would tell its content to whoever can guess it. The text is canonical, so equal data in one stop give the same <see cref="Hash"/> at both
 /// sides. The last line counts and hashes the others, so a cut list is unreadable. That is against accidents: anybody
 /// can write a list with a last line that fits. Who made it is shown by the signed <see cref="SourceResult"/> only.
 /// </summary>
 public sealed class TenantLists
 {
-    private const string First = "tenant-lists\t1";
+    private const string First = "tenant-lists\t2";
 
-    public TenantLists(ListHeader header, IEnumerable<TableLine> tables, IEnumerable<FieldsLine> fields, IEnumerable<SequenceValue> sequences,
-        long largeObjects, string largeObjectsSha256, string schemaSha256)
+    public TenantLists(ListHeader header, string tool, IEnumerable<TableLine> tables, IEnumerable<FieldsLine> fields, IEnumerable<SequenceValue> sequences,
+        KeyedCount largeObjects, KeyedCount settings, string schemaHmac)
     {
         Header = header;
         Tables = [.. tables.OrderBy(t => t.Name, StringComparer.Ordinal)];
         Fields = [.. fields.OrderBy(f => f.Table, StringComparer.Ordinal).ThenBy(f => f.Column, StringComparer.Ordinal)];
         Sequences = [.. sequences.OrderBy(s => s.Name, StringComparer.Ordinal)];
         LargeObjects = largeObjects;
-        LargeObjectsSha256 = largeObjectsSha256;
-        SchemaSha256 = schemaSha256;
+        Settings = settings;
+        SchemaHmac = schemaHmac;
+        Tool = tool;
         Validate();
     }
 
@@ -62,9 +67,15 @@ public sealed class TenantLists
     public IReadOnlyList<TableLine> Tables { get; }
     public IReadOnlyList<FieldsLine> Fields { get; }
     public IReadOnlyList<SequenceValue> Sequences { get; }
-    public long LargeObjects { get; }
-    public string LargeObjectsSha256 { get; }
-    public string SchemaSha256 { get; }
+    public KeyedCount LargeObjects { get; }
+
+    /// <summary>What ALTER DATABASE and ALTER ROLE have set. A dump does not carry it.</summary>
+    public KeyedCount Settings { get; }
+
+    public string SchemaHmac { get; }
+
+    /// <summary>The version of pg_dump that wrote the schema and the dump. The target takes no other.</summary>
+    public string Tool { get; }
 
     /// <summary>SHA-256 of the whole text, purpose included.</summary>
     public string Hash => Sha256(ToText());
@@ -77,12 +88,14 @@ public sealed class TenantLists
             $"tenant\t{Escape(Header.Tenant)}",
             Line($"generation\t{Header.Generation}"),
             Header.Stop is { } stop ? Line($"purpose\tstop\t{stop}") : "purpose\trehearsal",
+            $"pg_dump\t{Escape(Tool)}",
         };
-        lines.AddRange(Tables.Select(t => Line($"table\t{Escape(t.Name)}\trows={t.Rows}\tsha256={t.Sha256}\tleft-out={Escape(t.LeftOut)}")));
+        lines.AddRange(Tables.Select(t => Line($"table\t{Escape(t.Name)}\trows={t.Rows}\thmac-sha256={t.Hmac}\tleft-out={Escape(t.LeftOut)}")));
         lines.AddRange(Fields.Select(f => Line($"fields\t{Escape(f.Table)}\t{Escape(f.Column)}\trows={f.Rows}\thmac-sha256={f.Hmac}")));
         lines.AddRange(Sequences.Select(s => Line($"sequence\t{Escape(s.Name)}\tlast={s.Last}\tcalled={(s.Called ? "true" : "false")}")));
-        lines.Add(Line($"large-objects\tcount={LargeObjects}\tsha256={LargeObjectsSha256}"));
-        lines.Add($"schema\tsha256={SchemaSha256}");
+        lines.Add(Line($"large-objects\tcount={LargeObjects.Count}\thmac-sha256={LargeObjects.Hmac}"));
+        lines.Add(Line($"settings\tcount={Settings.Count}\thmac-sha256={Settings.Hmac}"));
+        lines.Add($"schema\thmac-sha256={SchemaHmac}");
         var body = string.Concat(lines.Select(l => l + "\n"));
         return body + Line($"end\tlines={lines.Count}\tsha256={Sha256(body)}\n");
     }
@@ -105,7 +118,7 @@ public sealed class TenantLists
     private static TenantLists Read(string text)
     {
         var lines = text.Split('\n').Select(l => l.Split('\t')).ToList();
-        if (text.Length == 0 || lines[0] is not ["tenant-lists", "1"])
+        if (text.Length == 0 || lines[0] is not ["tenant-lists", "2"])
         {
             throw new MoveRefusedException("the list is empty or of an unknown form");
         }
@@ -115,13 +128,14 @@ public sealed class TenantLists
             ["purpose", "rehearsal"] => null,
             _ => throw new FormatException("purpose"),
         });
-        var body = lines[4..];
-        var large = body.Single(l => l[0] == "large-objects");
-        return new TenantLists(header,
-            body.Where(l => l[0] == "table").Select(l => new TableLine(Unescape(l[1]), Number(After(l[2], "rows=")), After(l[3], "sha256="), Unescape(After(l[4], "left-out=")))),
+        var body = lines[5..];
+        return new TenantLists(header, lines[4] is ["pg_dump", var tool] ? Unescape(tool) : throw new FormatException("pg_dump"),
+            body.Where(l => l[0] == "table").Select(l => new TableLine(Unescape(l[1]), Number(After(l[2], "rows=")), After(l[3], "hmac-sha256="), Unescape(After(l[4], "left-out=")))),
             body.Where(l => l[0] == "fields").Select(l => new FieldsLine(Unescape(l[1]), Unescape(l[2]), Number(After(l[3], "rows=")), After(l[4], "hmac-sha256="))),
             body.Where(l => l[0] == "sequence").Select(l => new SequenceValue(Unescape(l[1]), Number(After(l[2], "last=")), After(l[3], "called=") == "true")),
-            Number(After(large[1], "count=")), After(large[2], "sha256="), After(body.Single(l => l[0] == "schema")[1], "sha256="));
+            Counted("large-objects"), Counted("settings"), After(body.Single(l => l[0] == "schema")[1], "hmac-sha256="));
+
+        KeyedCount Counted(string word) => body.Single(l => l[0] == word) is var l ? new KeyedCount(Number(After(l[1], "count=")), After(l[2], "hmac-sha256=")) : throw new FormatException(word);
     }
 
     private void Validate()
@@ -129,9 +143,9 @@ public sealed class TenantLists
         Require(Tables.Count > 0, "a list without a table compares nothing");
         Require(Tables.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count() == Tables.Count, "a table is in the list twice");
         Require(Sequences.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() == Sequences.Count, "a sequence is in the list twice");
-        Require(Tables.Select(t => t.Sha256).Concat(Fields.Select(f => f.Hmac)).Append(LargeObjectsSha256).Append(SchemaSha256)
+        Require(Tables.Select(t => t.Hmac).Concat(Fields.Select(f => f.Hmac)).Append(LargeObjects.Hmac).Append(Settings.Hmac).Append(SchemaHmac)
             .All(h => h.Length == 64 && h.All(char.IsAsciiHexDigitLower)), "a hash in the list is none");
-        Require(LargeObjects >= 0 && Tables.All(t => t.Rows >= 0), "a number in the list is below zero");
+        Require(LargeObjects.Count >= 0 && Settings.Count >= 0 && Tables.All(t => t.Rows >= 0), "a number in the list is below zero");
         foreach (var table in Tables)
         {
             var hashed = Fields.Where(f => f.Table == table.Name).ToList();
@@ -191,11 +205,13 @@ public sealed record ListComparison(IReadOnlyList<string> Differences)
         var rehearsal = source.Header.IsRehearsal;
         Compare(source.Sequences.Select(Seen), target.Sequences.Select(Seen), s => $"sequence {s.Name}");
         SequenceValue Seen(SequenceValue s) => rehearsal ? new SequenceValue(s.Name, 0, false) : s;
-        if ((source.LargeObjects, source.LargeObjectsSha256) != (target.LargeObjects, target.LargeObjectsSha256))
+        Counted("large objects", source.LargeObjects, target.LargeObjects);
+        Counted("settings of database and role", source.Settings, target.Settings);
+        if (source.Tool != target.Tool)
         {
-            differences.Add($"large objects: {source.LargeObjects} at the source, {target.LargeObjects} at the target, content not equal");
+            differences.Add($"pg_dump: {source.Tool} at the source, {target.Tool} at the target");
         }
-        if (source.SchemaSha256 != target.SchemaSha256)
+        if (source.SchemaHmac != target.SchemaHmac)
         {
             differences.Add("schema: not equal");
         }
@@ -205,6 +221,14 @@ public sealed record ListComparison(IReadOnlyList<string> Differences)
             differences.Add("the lists have different hashes");
         }
         return new ListComparison(differences);
+
+        void Counted(string what, KeyedCount left, KeyedCount right)
+        {
+            if (left != right)
+            {
+                differences.Add($"{what}: {left.Count} at the source, {right.Count} at the target, content not equal");
+            }
+        }
 
         void Compare<T>(IEnumerable<T> atSource, IEnumerable<T> atTarget, Func<T, string> name) where T : notnull
         {

@@ -308,14 +308,14 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         return report;
     }
 
-    private static async Task<NpgsqlConnection> OpenWhenReadyAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
+    internal static async Task<NpgsqlConnection> OpenWhenReadyAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct, string? options = null)
     {
         var end = DateTime.UtcNow + wait;
         while (true)
         {
             try
             {
-                return await OpenAsync(connect, credential.Username, credential.Password, db, ct);
+                return await OpenAsync(connect, credential.Username, credential.Password, db, ct, options);
             }
             catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))
             {
@@ -345,7 +345,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     /// (28P01, 28000), or a connection that could not be made. Anything else fails at once.
     /// This decides only to try again until the time is up. It is evidence of nothing.
     /// </summary>
-    private static bool NotYet(Exception e) => e switch
+    internal static bool NotYet(Exception e) => e switch
     {
         PostgresException p => p.SqlState is PostgresErrorCodes.InvalidCatalogName
             or PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification,
@@ -353,11 +353,17 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         _ => false,
     };
 
+    /// <summary>
+    /// First of the options of every session. A tenant may set the search path of its own database, and a function or an
+    /// operator of its own with the name of one of the server's would then answer the Job's questions in its place.
+    /// </summary>
+    private const string OwnNames = "-c search_path=pg_catalog";
+
     public static async Task<NpgsqlConnection> OpenAsync(DbEndpoint connect, string user, string password, string db, CancellationToken ct, string? options = null)
     {
         var csb = DbTls.Builder(connect, new DbCredential(user, password), db);
         csb.Timeout = 10;
-        csb.Options = options;
+        csb.Options = options is null ? OwnNames : $"{OwnNames} {options}";
         var c = new NpgsqlConnection(csb.ConnectionString);
         try
         {

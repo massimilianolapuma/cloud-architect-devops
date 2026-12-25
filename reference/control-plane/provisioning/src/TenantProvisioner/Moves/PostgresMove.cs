@@ -4,11 +4,16 @@ using NpgsqlTypes;
 
 namespace TenantProvisioner.Moves;
 
-/// <summary>Sessions of a move: writable although a database was frozen, and without the timeouts it may set.</summary>
+/// <summary>Sessions of a move: writable although a database was frozen, and without the timeouts it may set. The names that
+/// they use are the server's own: <see cref="Provisioner.OpenAsync"/> fixes the search path of every session.</summary>
 internal static class MoveSession
 {
-    private const string Options =
+    public const string Options =
         "-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0";
+
+    /// <summary>PostgreSQL lets a role end its own sessions. It is asked only: the number is of those that were there.</summary>
+    public const string EndOthers =
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()";
 
     public static Task<NpgsqlConnection> OpenAsync(DbEndpoint server, DbCredential credential, string db, CancellationToken ct) =>
         Provisioner.OpenAsync(server, credential.Username, credential.Password, db, ct, Options);
@@ -55,39 +60,49 @@ internal static class MoveSession
 }
 
 /// <summary>The tenant's login on its server. PostgreSQL lets a role change its own password and end its own sessions.</summary>
-public sealed class PostgresLogin(DbEndpoint server, string role, string db) : ITenantLogin
+public sealed class PostgresLogin(DbEndpoint server, string role, string db, TimeSpan wait = default) : ITenantLogin
 {
     /// <summary>The number of the lock, one for each database. Any number that no product uses.</summary>
     private const long Lock = 0x7465_6e61_6e74_6d76;
 
     public async Task<ILoginSession?> OpenAsync(string password, CancellationToken ct)
     {
-        try
+        var end = DateTime.UtcNow + wait;
+        while (true)
         {
-            return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct));
+            try
+            {
+                return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct));
+            }
+            catch (PostgresException e) when (DbTls.Says(server, e, PostgresErrorCodes.InvalidPassword))
+            {
+                return null;
+            }
+            catch (Exception e) when (DateTime.UtcNow < end && Provisioner.NotYet(e)) // a resumed role that may not log in yet
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
         }
-        catch (PostgresException e) when (DbTls.Says(server, e, PostgresErrorCodes.InvalidPassword))
+    }
+
+    /// <summary>The one lock of a move in this database: a stop, its end, a load and the acceptance all take it.</summary>
+    internal static async Task TakeLockAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        while (!await MoveSession.ScalarAsync<bool>(c, $"SELECT pg_try_advisory_lock({Lock})", ct))
         {
-            return null;
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
         }
     }
 
     private sealed class Session(NpgsqlConnection c) : ILoginSession
     {
-        public async Task LockAsync(CancellationToken ct)
-        {
-            while (!await MoveSession.ScalarAsync<bool>(c, $"SELECT pg_try_advisory_lock({Lock})", ct))
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1), ct);
-            }
-        }
+        public Task LockAsync(CancellationToken ct) => TakeLockAsync(c, ct);
 
         /// <summary>A verifier has no character that a string literal could end with, and ALTER ROLE takes no parameters.</summary>
         public Task SetPasswordAsync(string password, CancellationToken ct) =>
             MoveSession.ExecuteAsync(c, $"ALTER ROLE CURRENT_USER PASSWORD '{ScramVerifier.Of(password)}'", ct);
 
-        public Task<long> EndOwnSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c,
-            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()", ct);
+        public Task<long> EndOwnSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c, MoveSession.EndOthers, ct);
 
         /// <summary>Sessions of other roles show no backend_type to this one, so a process of the server is told by its missing role.</summary>
         public Task<long> OtherSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c,
@@ -97,26 +112,14 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db) : I
     }
 }
 
-/// <summary>A tenant's database for lists and for the dump of a rehearsal. <paramref name="schema"/> is pg_dump, or a stand-in in tests.</summary>
-public sealed class PostgresData(DbEndpoint server, string role, string db, string dumpFile, Func<DbCredential, string, CancellationToken, Task<string>>? schema = null) : ITenantData
+/// <summary>A tenant's database for lists and dumps. <paramref name="schema"/> is pg_dump, or a stand-in in tests.</summary>
+public sealed class PostgresData(DbEndpoint server, string role, string db, string tool, Func<DbCredential, string, CancellationToken, Task<string>>? schema = null) : ITenantData
 {
-    public async Task<IListSource> OpenAsync(string password, CancellationToken ct) => await OpenSourceAsync(password, ct);
+    public async Task<IListSource> OpenAsync(string password, CancellationToken ct) => await PostgresSource.OpenAsync(server, new DbCredential(role, password), db, tool,
+        schema ?? ((credential, snapshot, token) => PgTools.TextAsync(PgTools.Schema(server, credential, db, snapshot), token)), ct);
 
-    public async Task<string> DumpAsync(string password, Func<IListSource, Task> beside, CancellationToken ct)
-    {
-        await using var source = await OpenSourceAsync(password, ct);
-        // One after the other: the transaction of the source keeps the snapshot for both.
-        await PgDump.RunAsync(PgDump.Data(server, new DbCredential(role, password), db, source.Snapshot, dumpFile), ct);
-        await beside(source);
-        return dumpFile;
-    }
-
-    private Task<PostgresSource> OpenSourceAsync(string password, CancellationToken ct)
-    {
-        var credential = new DbCredential(role, password);
-        return PostgresSource.OpenAsync(server, credential, db,
-            schema ?? ((c, snapshot, token) => PgDump.RunAsync(PgDump.Schema(server, c, db, snapshot), token)), ct);
-    }
+    public Task DumpAsync(string password, string snapshot, Func<Stream, CancellationToken, Task> to, CancellationToken ct) =>
+        PgTools.RunAsync(PgTools.Dump(server, new DbCredential(role, password), db, snapshot), null, to, ct);
 }
 
 /// <summary>Reads a database at one moment, in one read-only transaction whose snapshot pg_dump shares.</summary>
@@ -126,11 +129,13 @@ public sealed class PostgresSource : IListSource
     private readonly NpgsqlConnection _c;
     private readonly Func<CancellationToken, Task<string>> _schema;
 
-    private PostgresSource(NpgsqlConnection c, string snapshot, Func<CancellationToken, Task<string>> schema) => (_c, Snapshot, _schema) = (c, snapshot, schema);
+    private PostgresSource(NpgsqlConnection c, string snapshot, string tool, Func<CancellationToken, Task<string>> schema) => (_c, Snapshot, Tool, _schema) = (c, snapshot, tool, schema);
 
     public string Snapshot { get; }
 
-    public static async Task<PostgresSource> OpenAsync(DbEndpoint server, DbCredential credential, string db,
+    public string Tool { get; }
+
+    public static async Task<PostgresSource> OpenAsync(DbEndpoint server, DbCredential credential, string db, string tool,
         Func<DbCredential, string, CancellationToken, Task<string>> schema, CancellationToken ct)
     {
         var c = await MoveSession.OpenAsync(server, credential, db, ct);
@@ -139,7 +144,7 @@ public sealed class PostgresSource : IListSource
             await MoveSession.ExecuteAsync(c, ListSql.Settings, ct);
             await MoveSession.ExecuteAsync(c, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", ct);
             var snapshot = await MoveSession.ScalarAsync<string>(c, "SELECT pg_export_snapshot()", ct);
-            return new PostgresSource(c, snapshot, token => schema(credential, snapshot, token));
+            return new PostgresSource(c, snapshot, tool, token => schema(credential, snapshot, token));
         }
         catch
         {
@@ -198,6 +203,8 @@ public sealed class PostgresSource : IListSource
         }
     }
 
+    public async Task<IReadOnlyList<string>> SettingsAsync(CancellationToken ct) => await ListAsync(ListSql.DatabaseSettings, r => r.GetString(0), ct);
+
     public Task<string> SchemaAsync(CancellationToken ct) => _schema(ct);
 
     public ValueTask DisposeAsync() => _c.DisposeAsync();
@@ -236,10 +243,14 @@ public sealed class PostgresFields(DbEndpoint server, DbCredential credential, s
 
     private sealed class Write(NpgsqlConnection c, IReadOnlyList<TableShape> tables) : IFieldWrite
     {
+        private readonly List<string> _switchOn = [];
+        private readonly HashSet<string> _quiet = [];
+
         public IReadOnlyList<TableShape> Tables => tables;
 
         public async Task<long> WriteAsync(TableShape table, ColumnShape column, IReadOnlyList<StoredField> fields, CancellationToken ct)
         {
+            await SwitchOffTriggersAsync(table, ct);
             await using var command = MoveSession.Command(c, ListSql.Update(table, column.Name));
             for (var part = 0; part < table.Key.Count; part++)
             {
@@ -249,7 +260,41 @@ public sealed class PostgresFields(DbEndpoint server, DbCredential credential, s
             return await command.ExecuteNonQueryAsync(ct);
         }
 
-        public Task CommitAsync(CancellationToken ct) => MoveSession.ExecuteAsync(c, "COMMIT", ct);
+        public async Task CommitAsync(CancellationToken ct)
+        {
+            foreach (var sql in _switchOn)
+            {
+                await MoveSession.ExecuteAsync(c, sql, ct);
+            }
+            await MoveSession.ExecuteAsync(c, "COMMIT", ct);
+        }
+
+        /// <summary>
+        /// A trigger on UPDATE would change what was loaded, a time of change for one, and it is code of the tenant.
+        /// Each that is on is switched off, and gets its state back in the same transaction.
+        /// </summary>
+        private async Task SwitchOffTriggersAsync(TableShape table, CancellationToken ct)
+        {
+            if (!_quiet.Add(table.Name))
+            {
+                return;
+            }
+            var off = new List<string>();
+            await using (var command = MoveSession.Command(c, ListSql.Triggers))
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = table.Name, NpgsqlDbType = NpgsqlDbType.Text });
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    off.Add($"ALTER TABLE ONLY {table.Name} DISABLE TRIGGER {reader.GetString(0)}");
+                    _switchOn.Add($"ALTER TABLE ONLY {table.Name} {reader.GetString(1)} TRIGGER {reader.GetString(0)}");
+                }
+            }
+            foreach (var sql in off)
+            {
+                await MoveSession.ExecuteAsync(c, sql, ct);
+            }
+        }
 
         /// <summary>The end of the session rolls back what was not committed.</summary>
         public ValueTask DisposeAsync() => c.DisposeAsync();

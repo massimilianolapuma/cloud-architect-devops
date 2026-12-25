@@ -18,6 +18,19 @@ public enum MovePhase
     Retire,
 }
 
+/// <summary>The state of a move to another hub in which the provisioning Job runs.</summary>
+public enum MoveState
+{
+    /// <summary>At the source: a stop begins, and its entry is made.</summary>
+    Departing,
+
+    /// <summary>At the target: the empty database is made ready for the load.</summary>
+    Arriving,
+
+    /// <summary>At the target, after the acceptance and for the life of this generation: the load is closed for good.</summary>
+    Accepted,
+}
+
 /// <summary>Where the source of a tier change is: its credential Secret and its host.</summary>
 public sealed record SourceRef(string SecretNamespace, string SecretName, string Host);
 
@@ -34,7 +47,10 @@ public sealed record JobOptions(
     string DbCaFile,
     MovePhase? Move = null,
     SourceRef? Source = null,
-    string? SourceDbCaFile = null)
+    string? SourceDbCaFile = null,
+    MoveState? MoveState = null,
+    long? Generation = null,
+    long? Stop = null)
 {
     /// <summary>The tenant's server, with its CA.</summary>
     public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
@@ -53,7 +69,7 @@ public sealed record JobOptions(
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
         "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
-        "--db-ca-file", "--source-db-ca-file",
+        "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -84,6 +100,25 @@ public sealed record JobOptions(
             var s = SecretRef(Get("--source-credential-secret"), "--source-credential-secret");
             source = new SourceRef(s[0], s[1], Get("--source-db-host"));
         }
+        MoveState? state = values.ContainsKey("--move-state")
+            ? Get("--move-state") switch
+            {
+                "departing" => TenantProvisioner.MoveState.Departing,
+                "arriving" => TenantProvisioner.MoveState.Arriving,
+                "accepted" => TenantProvisioner.MoveState.Accepted,
+                var s => throw new ArgumentException($"--mode {Get("--mode")} knows no move state {s}"),
+            }
+            : null;
+        long? generation = values.ContainsKey("--generation") ? Number("--generation", Get("--generation")) : null;
+        long? stop = values.ContainsKey("--stop") ? Number("--stop", Get("--stop")) : null;
+        if (state is null != generation is null || (state == TenantProvisioner.MoveState.Departing && stop is null))
+        {
+            throw new ArgumentException("--move-state and --generation belong together, and departing needs --stop");
+        }
+        if (state is not null && (mode != JobMode.Provision || move is not null))
+        {
+            throw new ArgumentException("--move-state is for --mode provision, without a tier change");
+        }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
@@ -91,8 +126,15 @@ public sealed record JobOptions(
             mode, target, secret[0], secret[1],
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
             new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
-            Get("--db-ca-file"), move, source, move is null ? null : Get("--source-db-ca-file"));
+            Get("--db-ca-file"), move, source, move is null ? null : Get("--source-db-ca-file"),
+            state, generation, stop);
     }
+
+    /// <summary>A generation or the number of a stop: from 1 up, written in one way only.</summary>
+    internal static long Number(string flag, string text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 && n.ToString(CultureInfo.InvariantCulture) == text
+            ? n
+            : throw new ArgumentException($"{flag} {text} is not a number from 1 up");
 
     internal static Dictionary<string, string> Read(IReadOnlyList<string> args, IReadOnlyCollection<string> flags)
     {
@@ -103,7 +145,10 @@ public sealed record JobOptions(
             {
                 throw new ArgumentException($"unknown or incomplete argument {args[i]}");
             }
-            values[args[i]] = args[i + 1];
+            if (!values.TryAdd(args[i], args[i + 1]))
+            {
+                throw new ArgumentException($"argument {args[i]} is there twice");
+            }
         }
         return values;
     }
@@ -120,7 +165,8 @@ public sealed record JobOptions(
 
     public override string ToString() =>
         string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}")
-        + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "");
+        + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "")
+        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "");
 }
 
 /// <summary>

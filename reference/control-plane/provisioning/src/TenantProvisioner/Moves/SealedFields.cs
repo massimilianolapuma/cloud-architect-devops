@@ -8,7 +8,7 @@ namespace TenantProvisioner.Moves;
 
 /// <summary>
 /// The first line of a sealed file. <paramref name="PublicKey"/> is the SHA-256 of the public half that it was sealed
-/// for; <paramref name="Keys"/> holds the data key and the hash key, encrypted to that half.
+/// for; <paramref name="Keys"/> holds the three keys of the Job, encrypted to that half.
 /// </summary>
 internal sealed record SealedHead(
     [property: JsonPropertyName("sealed-fields")] int Version,
@@ -20,7 +20,8 @@ internal sealed record SealedHead(
     [property: JsonPropertyName("keys")] string Keys);
 
 /// <summary>
-/// The form of the file: a head, then one line for each batch, "more" or, for the end, "last". A batch is encrypted
+/// The form of the file: a head; the list of erasures, "gone"; then one line for each batch of fields, "more" or, for
+/// the end, "last". What follows the word is encrypted
 /// with AES-256-GCM. Its number is the nonce, which is safe because each file has a data key of its own; the hash of
 /// the head, the number and the word are authenticated with it, so nobody without the data key can change, move, repeat
 /// or leave out a line. <b>This does not show who made the file</b>: the public half is no secret, and whoever has it
@@ -31,6 +32,7 @@ internal static class SealedForm
 {
     public const int KeyBytes = 32;
     public const int TagBytes = 16;
+    private static readonly string[] Words = ["more", "last", "gone"];
 
     public static byte[] Nonce(int number)
     {
@@ -39,27 +41,31 @@ internal static class SealedForm
         return nonce;
     }
 
-    public static byte[] Authenticated(string head, int number, bool last)
+    public static byte[] Authenticated(string head, int number, string word)
     {
         var data = new byte[SHA256.HashSizeInBytes + 5];
         SHA256.HashData(Encoding.UTF8.GetBytes(head), data);
         BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(SHA256.HashSizeInBytes), number);
-        data[^1] = last ? (byte)1 : (byte)0;
+        data[^1] = (byte)Array.IndexOf(Words, word);
         return data;
     }
 
-    /// <summary>Reads a public half and says which one it is. Only RSA of 4096 bits, the one kind that a move makes.</summary>
-    public static (RSA Key, string Sha256) PublicKey(string pem)
+    /// <summary>
+    /// Reads a public half and says which one it is. Only RSA of 4096 bits, the one kind that a move makes. It is
+    /// written as the records and the tenant file have it: the base64 of its SubjectPublicKeyInfo, in one line.
+    /// </summary>
+    public static (RSA Key, string Sha256) PublicKey(string base64)
     {
         var key = RSA.Create();
         try
         {
-            key.ImportFromPem(pem);
-            return key.KeySize == 4096
-                ? (key, Convert.ToHexStringLower(SHA256.HashData(key.ExportSubjectPublicKeyInfo())))
-                : throw new MoveRefusedException($"the public key of the move has {key.KeySize} bits, not 4096");
+            var bytes = Convert.FromBase64String(base64);
+            key.ImportSubjectPublicKeyInfo(bytes, out var read);
+            return read == bytes.Length && key.KeySize == 4096 && Convert.ToBase64String(bytes) == base64
+                ? (key, Convert.ToHexStringLower(SHA256.HashData(bytes)))
+                : throw new MoveRefusedException("the public key of the move is not RSA with 4096 bits, in one line of base64");
         }
-        catch (Exception e) when (e is ArgumentException or CryptographicException)
+        catch (Exception e) when (e is FormatException or ArgumentException or CryptographicException)
         {
             key.Dispose();
             throw new MoveRefusedException("the public key of the move cannot be read", e);
@@ -73,7 +79,7 @@ internal static class SealedForm
 }
 
 /// <summary>
-/// Seals the fields of one Job at the source for the target's key pair. Hash key and data key are random, live in this
+/// Seals the fields of one Job at the source, and the erasures, for the target's key pair. The keys are random, live in this
 /// object, and leave it only encrypted to the public half. <b>The public half has to come from the signed
 /// <c>arrival</c></b>: this class cannot tell whose it is, and seals the plaintexts for whoever has the other half.
 /// </summary>
@@ -85,35 +91,40 @@ public sealed class SealedWriter : IDisposable
     private readonly string _head;
     private readonly List<ClearField> _batch = [];
     private int _number;
+    private readonly byte[] _erasures;
     private bool _complete;
 
-    public SealedWriter(Stream file, ListHeader header, string pair, string publicKeyPem)
+    public SealedWriter(Stream file, ListHeader header, string pair, string publicKey, byte[] erasures)
     {
         if (!pair.StartsWith(MoveNames.Key(header.Tenant) + "--move-", StringComparison.Ordinal))
         {
             throw new MoveRefusedException($"key pair {pair} is not one of tenant {header.Tenant}");
         }
         _file = file;
-        var (key, sha256) = SealedForm.PublicKey(publicKeyPem);
+        _erasures = erasures;
+        var (key, sha256) = SealedForm.PublicKey(publicKey);
         using (key)
         {
-            byte[] keys = [.. _dataKey, .. HashKey];
+            byte[] keys = [.. _dataKey, .. HashKey, .. DumpKey];
             // OAEP with SHA-256: what the transit engine should open by default (UNVERIFIED, see MovePair).
             var wrapped = Convert.ToBase64String(key.Encrypt(keys, RSAEncryptionPadding.OaepSHA256));
             CryptographicOperations.ZeroMemory(keys);
-            _head = JsonSerializer.Serialize(new SealedHead(1, header.Tenant, header.Generation, header.Stop, pair, sha256, wrapped));
+            _head = JsonSerializer.Serialize(new SealedHead(2, header.Tenant, header.Generation, header.Stop, pair, sha256, wrapped));
         }
     }
 
     /// <summary>For the second list of this Job. The Job at the target finds it in the file.</summary>
     public byte[] HashKey { get; } = RandomNumberGenerator.GetBytes(SealedForm.KeyBytes);
 
+    /// <summary>For the dump, which is a file of its own because of its size (<see cref="SealedStream"/>).</summary>
+    public byte[] DumpKey { get; } = RandomNumberGenerator.GetBytes(SealedForm.KeyBytes);
+
     public async Task AddAsync(ClearField field, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_complete, this);
         if (_batch.Count == TransitFields.MostInOneRequest)
         {
-            await WriteAsync(last: false, ct);
+            await WriteBatchAsync("more", ct);
         }
         _batch.Add(field);
     }
@@ -123,7 +134,7 @@ public sealed class SealedWriter : IDisposable
     public async Task<string> CompleteAsync(CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_complete, this);
-        await WriteAsync(last: true, ct);
+        await WriteBatchAsync("last", ct);
         _complete = true;
         await _file.FlushAsync(ct);
         return Convert.ToHexStringLower(_sha256.GetHashAndReset());
@@ -134,6 +145,7 @@ public sealed class SealedWriter : IDisposable
         _complete = true;
         CryptographicOperations.ZeroMemory(_dataKey);
         CryptographicOperations.ZeroMemory(HashKey);
+        CryptographicOperations.ZeroMemory(DumpKey);
         _sha256.Dispose();
     }
 
@@ -144,21 +156,27 @@ public sealed class SealedWriter : IDisposable
         await _file.WriteAsync(bytes, ct);
     }
 
-    private async Task WriteAsync(bool last, CancellationToken ct)
+    private async Task WriteBatchAsync(string word, CancellationToken ct)
     {
         if (_number == 0)
         {
             await PutAsync($"{_head}\n", ct);
+            await WriteLineAsync("gone", _erasures, ct);
         }
         var clear = JsonSerializer.SerializeToUtf8Bytes(_batch);
+        await WriteLineAsync(word, clear, ct);
+        CryptographicOperations.ZeroMemory(clear);
+        _batch.Clear();
+    }
+
+    private async Task WriteLineAsync(string word, byte[] clear, CancellationToken ct)
+    {
         var line = new byte[clear.Length + SealedForm.TagBytes];
         using (var aes = new AesGcm(_dataKey, SealedForm.TagBytes))
         {
-            aes.Encrypt(SealedForm.Nonce(_number), clear, line.AsSpan(0, clear.Length), line.AsSpan(clear.Length), SealedForm.Authenticated(_head, _number, last));
+            aes.Encrypt(SealedForm.Nonce(_number), clear, line.AsSpan(0, clear.Length), line.AsSpan(clear.Length), SealedForm.Authenticated(_head, _number, word));
         }
-        CryptographicOperations.ZeroMemory(clear);
-        await PutAsync($"{(last ? "last" : "more")} {Convert.ToBase64String(line)}\n", ct);
-        _batch.Clear();
+        await PutAsync($"{word} {Convert.ToBase64String(line)}\n", ct);
         _number++;
     }
 }
@@ -177,11 +195,18 @@ public sealed class SealedReader : IDisposable
     {
         _lines = lines;
         _dataKey = keys[..SealedForm.KeyBytes];
-        HashKey = keys[SealedForm.KeyBytes..];
+        HashKey = keys[SealedForm.KeyBytes..(2 * SealedForm.KeyBytes)];
+        DumpKey = keys[(2 * SealedForm.KeyBytes)..];
         CryptographicOperations.ZeroMemory(keys);
+        Erasures = lines.Length > 1 ? Open(lines[1], 0, "gone") : throw new MoveRefusedException("the sealed file was cut");
     }
 
     public byte[] HashKey { get; }
+
+    public byte[] DumpKey { get; }
+
+    /// <summary>The source's list of the people who were erased, as it was.</summary>
+    public byte[] Erasures { get; }
 
     /// <summary>
     /// Reads the file once, whole, into memory, and works on those bytes only: what is checked is what is used. Refuses,
@@ -211,7 +236,7 @@ public sealed class SealedReader : IDisposable
         {
             throw new MoveRefusedException("the head of the sealed file cannot be read", e);
         }
-        if (head.Version != 1 || new ListHeader(head.Tenant, head.Generation, head.Stop) != expected)
+        if (head.Version != 2 || new ListHeader(head.Tenant, head.Generation, head.Stop) != expected)
         {
             throw new MoveRefusedException($"the sealed file is not for {expected}");
         }
@@ -222,7 +247,7 @@ public sealed class SealedReader : IDisposable
             throw new MoveRefusedException($"the sealed file is for another key pair than {pair.Name}");
         }
         var keys = await pair.OpenAsync(wrapped, ct);
-        return keys.Length == 2 * SealedForm.KeyBytes ? new SealedReader(lines, keys) : throw new MoveRefusedException("the sealed file holds other keys than two of 32 bytes");
+        return keys.Length == 3 * SealedForm.KeyBytes ? new SealedReader(lines, keys) : throw new MoveRefusedException("the sealed file holds other keys than three of 32 bytes");
     }
 
     /// <summary>
@@ -236,6 +261,7 @@ public sealed class SealedReader : IDisposable
         IReadOnlyCollection<EncryptedColumn> declared, IReadOnlyCollection<FieldsLine> listed, CancellationToken ct)
     {
         await using var write = await database.BeginAsync(ct);
+        declared = ListBuilder.InCatalog(write.Tables, declared);
         ListBuilder.CheckDeclaration(write.Tables, declared);
         // From here on tables and columns are objects of the database's own catalog.
         var known = declared.ToDictionary(d => d, d => write.Tables.Single(t => t.Name == d.Table));
@@ -266,6 +292,7 @@ public sealed class SealedReader : IDisposable
     {
         CryptographicOperations.ZeroMemory(_dataKey);
         CryptographicOperations.ZeroMemory(HashKey);
+        CryptographicOperations.ZeroMemory(DumpKey);
     }
 
     /// <summary>Goes through the whole file: only declared columns, each with as many fields as its list has rows, no field twice.</summary>
@@ -303,7 +330,7 @@ public sealed class SealedReader : IDisposable
 
     private IEnumerable<List<ClearField>> Batches()
     {
-        for (var number = 0; ; number++)
+        for (var number = 1; ; number++) // number 0 is the list of erasures
         {
             // The text ends with a line feed, so the last element is empty.
             if (number + 1 >= _lines.Length - 1)
@@ -316,7 +343,7 @@ public sealed class SealedReader : IDisposable
             {
                 throw new MoveRefusedException("the sealed file goes on after its last batch");
             }
-            yield return Open(line, number, last);
+            yield return Fields(Open(line, number, last ? "last" : "more"), number);
             if (last)
             {
                 yield break;
@@ -324,23 +351,35 @@ public sealed class SealedReader : IDisposable
         }
     }
 
-    private List<ClearField> Open(string line, int number, bool last)
+    private static List<ClearField> Fields(byte[] clear, int number)
     {
         try
         {
-            var data = Convert.FromBase64String(last || line.StartsWith("more ", StringComparison.Ordinal) ? line[5..] : throw new FormatException("line"));
-            var clear = new byte[Math.Max(0, data.Length - SealedForm.TagBytes)];
-            using (var aes = new AesGcm(_dataKey, SealedForm.TagBytes))
-            {
-                aes.Decrypt(SealedForm.Nonce(number), data.AsSpan(0, clear.Length), data.AsSpan(clear.Length), clear, SealedForm.Authenticated(_lines[0], number, last));
-            }
-            var fields = JsonSerializer.Deserialize<List<ClearField>>(clear)!;
-            CryptographicOperations.ZeroMemory(clear);
-            return fields;
+            return JsonSerializer.Deserialize<List<ClearField>>(clear) ?? throw new JsonException();
         }
-        catch (Exception e) when (e is FormatException or ArgumentException or CryptographicException or JsonException)
+        catch (JsonException e)
         {
-            throw new MoveRefusedException($"batch {number + 1} of the sealed file is not whole, not in its place, or was changed", e);
+            throw new MoveRefusedException($"batch {number} of the sealed file cannot be read", e);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+        }
+    }
+
+    private byte[] Open(string line, int number, string word)
+    {
+        try
+        {
+            var data = Convert.FromBase64String(line.StartsWith(word + " ", StringComparison.Ordinal) ? line[5..] : throw new FormatException("line"));
+            var clear = new byte[Math.Max(0, data.Length - SealedForm.TagBytes)];
+            using var aes = new AesGcm(_dataKey, SealedForm.TagBytes);
+            aes.Decrypt(SealedForm.Nonce(number), data.AsSpan(0, clear.Length), data.AsSpan(clear.Length), clear, SealedForm.Authenticated(_lines[0], number, word));
+            return clear;
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or CryptographicException)
+        {
+            throw new MoveRefusedException($"line {number + 2} of the sealed file is not whole, not in its place, or was changed", e);
         }
     }
 }
@@ -353,7 +392,7 @@ public sealed class MovePair(OpenBaoClient bao, string mount, string name)
 {
     public string Name => name;
 
-    /// <summary>Makes the pair if it is not there, and gives its public half, for the signed <c>arrival</c>.</summary>
+    /// <summary>Makes the pair if it is not there, and gives its public half (base64 of its SubjectPublicKeyInfo), for the signed <c>arrival</c>.</summary>
     public async Task<string> EnsureAsync(CancellationToken ct)
     {
         if (await bao.ReadAsync($"{mount}/keys/{name}", ct) is null)
@@ -368,9 +407,37 @@ public sealed class MovePair(OpenBaoClient bao, string mount, string name)
         var answer = await bao.ReadAsync($"{mount}/keys/{name}", ct) ?? throw new MoveRefusedException($"key pair {name} does not exist");
         var data = answer.GetProperty("data");
         // A key that was turned has a second version, and the signed arrival names the first.
-        return data.GetProperty("type").GetString() == "rsa-4096" && !data.GetProperty("exportable").GetBoolean() && data.GetProperty("latest_version").GetInt32() == 1
-            ? data.GetProperty("keys").GetProperty("1").GetProperty("public_key").GetString()!
-            : throw new MoveRefusedException($"key pair {name} is not a pair of a move: rsa-4096, not exportable, one version");
+        if (data.GetProperty("type").GetString() != "rsa-4096" || data.GetProperty("exportable").GetBoolean() || data.GetProperty("latest_version").GetInt32() != 1)
+        {
+            throw new MoveRefusedException($"key pair {name} is not a pair of a move: rsa-4096, not exportable, one version");
+        }
+        using var key = RSA.Create();
+        try
+        {
+            key.ImportFromPem(data.GetProperty("keys").GetProperty("1").GetProperty("public_key").GetString()!);
+        }
+        catch (ArgumentException e)
+        {
+            throw new MoveRefusedException($"the public half of {name} cannot be read", e);
+        }
+        return Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+    }
+
+    /// <summary>Whether the pair is there. It is gone from the acceptance on, and then no load can begin.</summary>
+    public async Task<bool> ExistsAsync(CancellationToken ct) => await bao.ReadAsync($"{mount}/keys/{name}", ct) is not null;
+
+    /// <summary>Deletes the pair and reads until OpenBao says that it is absent. The provisioning Job's right, not the move's.</summary>
+    public async Task DeleteAsync(CancellationToken ct)
+    {
+        if (await ExistsAsync(ct))
+        {
+            await bao.WriteAsync($"{mount}/keys/{name}/config", new { deletion_allowed = true }, ct);
+            await bao.DeleteAsync($"{mount}/keys/{name}", ct);
+        }
+        if (await ExistsAsync(ct))
+        {
+            throw new PostconditionException($"key pair {name} still exists");
+        }
     }
 
     internal async Task<byte[]> OpenAsync(byte[] wrapped, CancellationToken ct)
