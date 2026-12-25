@@ -37,6 +37,12 @@ subjects:
   - kind: ServiceAccount
     name: {{ $prov.serviceAccount }}
     namespace: {{ $prov.namespace }}
+{{- if include "tenant.moveAccount" . }}
+  # The Job of a move connects with the tenant's own login (templates/move.yaml).
+  - kind: ServiceAccount
+    name: tenant-{{ .Values.id }}
+    namespace: {{ $prov.namespace }}
+{{- end }}
 {{- if $hasSource }}
 ---
 # During a tier change the provisioner also reads the source's credential: to freeze the
@@ -96,7 +102,10 @@ spec:
   activeDeadlineSeconds: 300
   {{- include "tenant.databaseJob" (dict "root" . "mode" "freeze") | nindent 2 }}
 {{- end }}
-{{- if ne .Values.lifecycle "suspended" }}
+{{- $endMove := include "tenant.endMove" . -}}
+{{- $moveState := include "tenant.moveState" . -}}
+{{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
+{{- if or $endMove (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
 ---
 # Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):
 # REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's
@@ -144,9 +153,15 @@ spec:
           imagePullPolicy: Never
           args:
             - --mode
-            - {{ if include "tenant.purge" . }}deprovision{{ else }}provision{{ end }}
+            - {{ if include "tenant.purge" . }}deprovision{{ else if $endMove }}end-move{{ else }}provision{{ end }}
             - --tenant
             - {{ .Values.id | quote }}
+            {{- if $endMove }}
+            - --move-state
+            - {{ $moveState }}
+            - --generation
+            - {{ .Values.generation | quote }}
+            {{- else }}
             - --tier
             - {{ .Values.tier | quote }}
             - --credential-secret
@@ -157,6 +172,7 @@ spec:
             - {{ include "tenant.db" . }}
             - --tenant-namespace
             - {{ include "tenant.ns" . }}
+            {{- end }}
             - --openbao-address
             - {{ $bao.address }}
             - --openbao-auth-mount
@@ -167,6 +183,22 @@ spec:
             - {{ $bao.kvMount }}
             - --transit-mount
             - {{ $bao.transitMount }}
+            {{- if and $moveState (not $endMove) }}
+            # Departing: it makes the entry of this stop, without a password. Arriving: the key of a rehearsal.
+            # Accepted: it deletes the pair of the move.
+            - --move-state
+            - {{ $moveState }}
+            - --generation
+            - {{ .Values.generation | quote }}
+            {{- with .Values.stop }}
+            - --stop
+            - {{ . | quote }}
+            {{- end }}
+            {{- if include "tenant.copyHere" . }}
+            - --rehearsal
+            - "true"
+            {{- end }}
+            {{- end }}
             {{- if $hasSource }}
             - --move-phase
             - {{ if $copy }}copy{{ else }}retire{{ end }}

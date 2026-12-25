@@ -136,6 +136,10 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [list]
+  # The Job of a move to another hub leaves its result in its Pod (the container's termination message).
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -1,0 +1,251 @@
+{{- if include "tenant.moveAccount" . }}
+{{- $prov := .Values.platform.provisioning -}}
+{{- $bao := .Values.platform.openbao -}}
+{{- $state := include "tenant.moveState" . -}}
+{{- $account := printf "tenant-%s" .Values.id -}}
+{{- $pair := printf "%s--move-%v" $account .Values.generation -}}
+{{- $db := include "tenant.db" . -}}
+# Move of the tenant to another hub (design of provider-migration): the identity of its Job, and the Job.
+#
+# The account exists only while the signed tenant file says departing, arriving or rehearsal. OpenBao's role
+# `tenant-move` fills the name that signed in into the paths of its policy, so whoever can make this
+# account, or take its token, can use the tenant's key. Its name is `tenant-<id>` and nothing after it:
+# `tenant-acme-move` is the account of the tenant `acme-move`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+---
+# The Job sees that no Pod of the tenant is left. The one Secret that it reads, the tenant's login, is in
+# the Role of the provisioner (templates/provisioning.yaml), to which this account is bound too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: move-tenant-{{ .Values.id }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: move-tenant-{{ .Values.id }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: move-tenant-{{ .Values.id }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $prov.namespace }}
+{{- /* One Job with three modes. Two can be there at once: the arrival and its rehearsal. */}}
+{{- $modes := list }}
+{{- if eq $state "departing" }}{{ $modes = append $modes "out" }}{{ end }}
+{{- if eq $state "arriving" }}{{ $modes = append $modes "in" }}{{ end }}
+{{- if .Values.rehearsal }}{{ $modes = append $modes "rehearsal" }}{{ end }}
+{{- range $mode := $modes }}
+{{- $side := ternary "target" "source" (eq $state "arriving") }}
+---
+# Mode {{ $mode }}. The last wave, after the provisioning Job. The names are fixed, so a Job that has to run again is
+# deleted and Argo CD makes it again. The pod template names nothing that a suspension changes.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- if eq $mode "out" }}
+  name: move-{{ $.Values.id }}--out-{{ $.Values.stop }}
+  {{- else if eq $mode "in" }}
+  name: move-{{ $.Values.id }}--in-{{ $.Values.generation }}
+  {{- else }}
+  name: move-{{ $.Values.id }}--rehearsal
+  {{- end }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+    {{- include "tenant.jobLabels" $ | nindent 4 }}
+    tenant.cad/mode: {{ $mode }}
+    app.kubernetes.io/component: move
+  annotations:
+    argocd.argoproj.io/sync-wave: "20"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $prov.moveDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" $ | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+    spec:
+      serviceAccountName: {{ $account }}
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: move
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - {{ $mode }}
+            - --tenant
+            - {{ $.Values.id | quote }}
+            - --generation
+            - {{ $.Values.generation | quote }}
+            {{- if eq $mode "out" }}
+            - --stop
+            - {{ $.Values.stop | quote }}
+            {{- else if eq $mode "rehearsal" }}
+            - --side
+            - {{ $side }}
+            {{- end }}
+            - --tenant-namespace
+            - {{ include "tenant.ns" $ }}
+            - --credential-secret
+            - {{ include "tenant.credentialSecret" $ }}
+            - --db-host
+            - {{ include "tenant.dbHost" $ }}
+            - --db-name
+            - {{ $db }}{{ if eq $mode "in" }}__move{{ else if and (eq $mode "rehearsal") (eq $side "target") }}__rehearsal{{ end }}
+            - --openbao-address
+            - {{ $bao.address }}
+            - --openbao-auth-mount
+            - {{ $bao.authMount }}
+            - --openbao-role
+            - {{ $bao.moveRole }}
+            - --kv-mount
+            - {{ $bao.kvMount }}
+            - --transit-mount
+            - {{ $bao.transitMount }}
+            - --transit-key
+            - {{ $account }}{{ if and (eq $mode "rehearsal") (eq $side "target") }}--rehearsal{{ end }}
+            {{- if eq $mode "out" }}
+            - --move-entry
+            - moves/{{ $account }}
+            {{- end }}
+            {{- if eq $side "target" }}
+            - --move-key
+            - {{ $pair }}
+            {{- else if $.Values.moveKey }}
+            - --target-key
+            - {{ $.Values.moveKey | quote }}
+            {{- end }}
+            {{- with $.Values.encryptedColumns }}
+            - --encrypted-columns
+            - {{ . | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml $prov.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+{{- end }}
+{{- end }}
+{{- if include "tenant.copyHere" . }}
+---
+# The closed namespace, where the product runs on the copy. No protection marks: it goes with the rehearsal.
+# The label tenant.cad/id lets the shared server's own rule admit it. The rule on OpenBao's side
+# (`openbao-clients` of the bootstrap) does not admit it yet.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "tenant.closedNs" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    tenant.cad/env: {{ .Values.env | quote }}
+    tenant.cad/generation: {{ .Values.generation | quote }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tenant-quota
+  namespace: {{ include "tenant.closedNs" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  hard:
+    {{- $q := index .Values.platform.quota .Values.tier }}
+    requests.cpu: {{ $q.cpu | quote }}
+    requests.memory: {{ $q.memory | quote }}
+    pods: {{ $q.pods | quote }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tenant-defaults
+  namespace: {{ include "tenant.closedNs" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: {{ .Values.platform.defaultRequest.cpu | quote }}
+        memory: {{ .Values.platform.defaultRequest.memory | quote }}
+---
+# Out: the shared server, OpenBao, and the namespace itself, for an empty broker. No DNS, which was a way
+# out (trial T4): the product gets fixed addresses in `hostAliases`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: closed
+  namespace: {{ include "tenant.closedNs" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.platform.sharedDatabase.namespace }}
+          podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ .Values.platform.sharedDatabase.cluster }}
+      ports:
+        - {protocol: TCP, port: 5432}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.platform.openbao.namespace }}
+      ports:
+        - {protocol: TCP, port: 8200}
+{{- end }}

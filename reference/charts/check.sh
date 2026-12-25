@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # task charts:check (plan Task 10, PC18). Offline apart from downloads of pinned
 # schemas; needs no cluster and no Podman machine, so it runs in verify and CI.
-#   1. helm lint --strict on each chart with each example values file;
+#   1. helm lint --strict on each chart with each example values file, and the tenant files of a move;
 #   2. helm template, then kubeconform -strict against Kubernetes 1.37.0 and the
 #      CRDs of the pinned CloudNativePG, External Secrets and Argo CD versions;
 #   3. the behaviour assertions of each chart (tests.sh);
@@ -53,7 +53,8 @@ mkdir -p "${TMP}/cache"
 summary=()
 for chart in tenant tenant-manager; do
   dir="${HERE}/${chart}"
-  for example in "${dir}"/examples/*.yaml; do
+  for example in "${dir}"/examples/*.yaml "${dir}"/testdata/move-*.yaml; do
+    [ -e "$example" ] || continue
     name="${chart}/$(basename "$example" .yaml)"
     echo "==> ${name}"
     args=()

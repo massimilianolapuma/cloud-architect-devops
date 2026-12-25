@@ -32,7 +32,28 @@ quoted.
 | `cluster` | DNS label | The shared cluster or the tenant's own, by its name in Argo CD: the destination of the Application. Chosen from the service's `Placement` settings when the tenant is created, then kept in the registry |
 | `ring` | `internal`, `early`, `standard`, `premium` | The release ring (ADR 0009). The release writer reads it; the charts accept it and do not use it. Rules: `reference/control-plane/README.md` |
 | `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart ends the role's sessions, removes the protection marks and declares the database absent; never before a suspension has been applied |
+| `move` | `departing`, `departed`, `arriving`, `refused` | The state of a move to another hub: the next section |
 | `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
+
+### Fields of a move to another hub
+
+The charts and the release writer read them since 2026-12-25; **`tenant-manager` does not write them yet**. A
+standard tenant only. `reference/charts/tenant/testdata/move-*.yaml` are examples.
+
+| Field | Present | Meaning |
+|---|---|---|
+| `move: "departing"` | Source | The product is at zero; the Job of mode `out` runs. The database role is left exactly as it was |
+| `move: "departed"` | Source | No Job, no login; the data stay until the ordinary purge |
+| `move: "arriving"` | Target | No product; the Job of mode `in` runs |
+| `move: "refused"` | Target | No product, no login |
+| `stop: 2` | With `departing`, and only then | The number of this stop; it is in the name and the labels of the Job |
+| `arrivalChart: "sha256:..."` | With `arriving`; **stays after the acceptance**, for the life of this generation | The digest of the product chart that the tenant runs at the source. The first release file has it |
+| `rehearsal: true` | Alone at the source, with `arriving` at the target | A rehearsal. A field of its own, because the target rehearses while the tenant is arriving |
+| `moveKey: "<base64>"` | At the source, if columns are encrypted | The public key of the move, from the signed `arrival`: one line, no PEM frame |
+| `encryptedColumns: "schema.table.column,..."` | Both sides, if there are any | The columns encrypted with the tenant's key, as declared at step 1 |
+
+With the mark *closed*, `lifecycle` is `suspended` in any of these states. `purge` goes with `departed` and
+`refused`, not with the others.
 
 `reference/charts/tenant/examples/` holds four files exactly as the service writes them; a test keeps them so.
 

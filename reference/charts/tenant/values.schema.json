@@ -17,7 +17,12 @@
     "cluster": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
     "ring": { "enum": ["internal", "early", "standard", "premium"] },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
-    "move": { "enum": ["standard-to-premium", "standard-to-premium-retire"] },
+    "move": { "enum": ["standard-to-premium", "standard-to-premium-retire", "departing", "departed", "arriving", "refused"] },
+    "stop": { "type": "integer", "minimum": 1 },
+    "arrivalChart": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "rehearsal": { "const": true },
+    "moveKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]+={0,2}$" },
+    "encryptedColumns": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*){2}(,[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*){2})*$" },
     "databaseServer": { "type": "string", "pattern": "^tenant-[a-z][a-z0-9-]{1,28}[a-z0-9](--[a-z0-9]{1,11})?$" },
     "expectedId": { "type": "string" },
     "expectedCluster": { "type": "string" },
@@ -52,6 +57,9 @@
             },
             "image": {
               "type": "string"
+            },
+            "moveDeadlineSeconds": {
+              "type": "integer"
             },
             "resources": {
               "type": "object",
@@ -120,6 +128,9 @@
               "type": "string"
             },
             "credentialRole": {
+              "type": "string"
+            },
+            "moveRole": {
               "type": "string"
             }
           }

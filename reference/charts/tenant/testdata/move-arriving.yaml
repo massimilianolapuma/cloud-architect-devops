@@ -1,0 +1,13 @@
+# A tenant file during a move to another hub, for charts:check. tenant-manager does not write one yet.
+id: "acme"
+env: "prod"
+generation: 3
+tier: "standard"
+class: "customer"
+cluster: "in-cluster"
+ring: "standard"
+lifecycle: "active"
+move: "arriving"
+arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+rehearsal: true
+encryptedColumns: "public.orders.card"

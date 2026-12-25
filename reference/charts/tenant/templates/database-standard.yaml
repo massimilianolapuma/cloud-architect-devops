@@ -74,7 +74,7 @@ spec:
   cluster:
     name: {{ .Values.platform.sharedDatabase.cluster }}
   name: {{ $db }}
-  login: {{ ne .Values.lifecycle "suspended" }}
+  login: {{ include "tenant.login" . }}
   superuser: false
   createdb: false
   createrole: false

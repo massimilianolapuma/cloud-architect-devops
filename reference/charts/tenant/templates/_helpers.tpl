@@ -6,9 +6,10 @@
 {{- if ne .Values.cluster .Values.expectedCluster -}}
 {{- fail (printf "tenant file cluster %q is not the destination of this Application (%q)" .Values.cluster .Values.expectedCluster) -}}
 {{- end -}}
-{{- if and .Values.move (ne .Values.tier "premium") -}}
+{{- if and .Values.move (ne .Values.tier "premium") (not (include "tenant.hubMove" .)) -}}
 {{- fail (printf "move %q needs tier premium: only the move from standard to premium is built" .Values.move) -}}
 {{- end -}}
+{{- include "tenant.checkHubMove" . -}}
 {{- if and (eq .Values.tier "premium") (not .Values.platform.apiServer.cidr) -}}
 {{- fail "platform.apiServer.cidr is required for a premium tenant" -}}
 {{- end -}}
@@ -24,6 +25,71 @@
 {{- if and .Values.platform.backup.objectStore (not .Values.platform.backup.storeNamespace) -}}
 {{- fail "platform.backup.objectStore needs platform.backup.storeNamespace: the server could not reach its store" -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Move of the tenant to another hub (design of provider-migration). `move` has the state: departing and
+departed at the hub that it leaves, arriving and refused at the other one; after the acceptance there is
+no state, and `arrivalChart` stays. `rehearsal` is a field of its own, because the target rehearses while
+the tenant is arriving.
+  hubMove   the state in the file, also at a purge
+  moveState the same, empty at a purge: a purge is always the ordinary one
+*/}}
+{{- define "tenant.hubMove" -}}{{ if has .Values.move (list "departing" "departed" "arriving" "refused") }}{{ .Values.move }}{{ end }}{{- end -}}
+{{- define "tenant.moveState" -}}{{ if ne .Values.lifecycle "purge" }}{{ include "tenant.hubMove" . }}{{ end }}{{- end -}}
+
+{{- define "tenant.checkHubMove" -}}
+{{- $move := include "tenant.hubMove" . -}}
+{{- if and (or $move .Values.rehearsal) (ne .Values.tier "standard") -}}
+{{- fail "only a standard tenant moves to another hub: the move of a premium tenant is not built" -}}
+{{- end -}}
+{{- if and (eq .Values.lifecycle "purge") (or .Values.rehearsal (has $move (list "departing" "arriving"))) -}}
+{{- fail "no purge while the tenant is departing, arriving or rehearsed: the move ends first" -}}
+{{- end -}}
+{{- if ne (eq $move "departing") (not (empty .Values.stop)) -}}
+{{- fail "`stop`, the number of this stop, belongs to `move: departing` and only to it" -}}
+{{- end -}}
+{{- if and (eq $move "arriving") (not .Values.arrivalChart) -}}
+{{- fail "`move: arriving` needs `arrivalChart`, the digest of the product chart that the tenant runs at the source" -}}
+{{- end -}}
+{{- if and .Values.rehearsal $move (ne $move "arriving") -}}
+{{- fail (printf "no rehearsal while the tenant is %s" $move) -}}
+{{- end -}}
+{{- if and .Values.encryptedColumns (not .Values.moveKey) (or (eq $move "departing") (and .Values.rehearsal (not $move))) -}}
+{{- fail "`encryptedColumns` at the source needs `moveKey`, the target's public key" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The three states in which the account of the move exists: departing, arriving, rehearsal. */}}
+{{- define "tenant.moveAccount" -}}
+{{- if or (has (include "tenant.moveState" .) (list "departing" "arriving")) .Values.rehearsal }}true{{ end }}
+{{- end -}}
+
+{{/* The rehearsal at the target: the copy, its key and its closed namespace are there. */}}
+{{- define "tenant.copyHere" -}}{{ if and .Values.rehearsal (eq (include "tenant.moveState" .) "arriving") }}true{{ end }}{{- end -}}
+{{- define "tenant.closedNs" -}}tenant-{{ .Values.id }}--rehearsal{{- end -}}
+
+{{/* The product may run: its credential is delivered only then. */}}
+{{- define "tenant.open" -}}{{ if and (eq .Values.lifecycle "active") (not (include "tenant.moveState" .)) }}true{{ end }}{{- end -}}
+
+{{/*
+The tenant has one login, which the Jobs use too. From `active` to `departing` nothing of the role may
+change: the operator would set the old password again (CloudNativePG applies a role when its specification
+changes). `departed` and `refused` close it.
+*/}}
+{{- define "tenant.login" -}}
+{{- if include "tenant.moveAccount" . }}true
+{{- else if include "tenant.moveState" . }}false
+{{- else }}{{ ne .Values.lifecycle "suspended" }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Provisioning Job without a login to the database: it deletes what the move left in OpenBao, for a tenant
+that is refused, or accepted and closed. An open tenant's ordinary provisioning Job does it.
+*/}}
+{{- define "tenant.endMove" -}}
+{{- if or (eq (include "tenant.moveState" .) "refused") (and .Values.arrivalChart (not .Values.move) (not .Values.rehearsal) (eq .Values.lifecycle "suspended")) }}true{{ end }}
 {{- end -}}
 
 {{- define "tenant.ns" -}}tenant-{{ .Values.id }}{{- end -}}
@@ -93,10 +159,16 @@ tenant-{{ .Values.id }}/{{ include "tenant.server" . }}-app
 Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, and the server when a
 recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
+During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
+the provisioning Job again, which would find the password changed. A new stop is a new state, and so are
+the beginning and the end of a rehearsal at the target.
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
-{{- printf "%v/%s/%s/%s%s" .Values.generation .Values.tier .Values.lifecycle (.Values.move | default "none") $server | sha256sum | trunc 8 -}}
+{{- $moving := include "tenant.moveState" . -}}
+{{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
+{{- $step := printf "%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (eq $moving "departing")) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
+{{- printf "%v/%s/%s/%s%s%s" .Values.generation .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
 {{/* What the provisioning Jobs were rendered from; tenant-manager compares them with the registry. */}}
@@ -104,6 +176,9 @@ named after it, so each new state gets a new Job and the Job of the old state is
 tenant.cad/generation: {{ .Values.generation | quote }}
 tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
 tenant.cad/move: {{ .Values.move | default "none" | quote }}
+{{- with .Values.stop }}
+tenant.cad/stop: {{ . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/*

@@ -1,4 +1,5 @@
 {{- include "product.check" . -}}
+{{- if not (include "product.absent" .) }}
 # The name of this object is written at packaging: it exists in the templates of one build only.
 apiVersion: v1
 kind: ConfigMap
@@ -12,3 +13,4 @@ data:
   build: "__VERSION__"
   commit: "__COMMIT__"
   message: {{ .Values.release.config.values.message | default "" | quote }}
+{{- end }}

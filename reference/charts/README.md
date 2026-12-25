@@ -5,7 +5,7 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 | Chart | What it installs | Example values |
 |---|---|---|
 | `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/internal.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
-| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
+| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs and their Pods, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
 
 ## `tenant/`
 
@@ -50,6 +50,22 @@ With a `move` and a `lifecycle` that is not `active`, no freeze is rendered; sus
 
 A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.
 
+**Move to another hub** (design of `04-business-continuity/provider-migration`; the fields are in `reference/gitops/tenants/README.md`; standard tenants only). Checked by rendering; no cluster has run it.
+
+| State | Product and delivered credential | Login of the role | Account `tenant-<id>` in `provisioning` | Jobs |
+|---|---|---|---|---|
+| `departing` | off | open: the role is as it was, or the operator would set the old password again | yes | `provision` with the number of the stop; `move-<id>--out-<stop>` |
+| `departed` | off | closed | no | none |
+| `arriving` | off | open, for the Job | yes | `provision`; `move-<id>--in-<generation>` on `tenant_<id>__move` |
+| `refused` | off | closed | no | `provision` in mode `end-move`, without a login: it deletes the pair of the move |
+| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`; in mode `end-move` if the tenant is suspended |
+| `rehearsal`, source | unchanged | open, **also for a suspended tenant** | yes | `move-<id>--rehearsal`, side `source` |
+| `rehearsal` with `arriving` | off | open | yes | also `move-<id>--rehearsal`, side `target`, and the closed namespace `tenant-<id>--rehearsal` |
+
+- *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move`, which the bootstrap does not have yet.
+- *The Jobs of a move* are in wave 20 and have the label `tenant.cad/mode`, those of a stop also `tenant.cad/stop`. The names are fixed: a Job that has to run again is deleted, and Argo CD makes it again.
+- *The closed namespace* reaches the shared server, OpenBao and itself, without DNS. The chart starts no product in it.
+
 What the chart does not do yet: the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
 
 ## `tenant-manager/`
@@ -58,7 +74,7 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 - **Signing key:** an init container imports it from Secret `tenant-manager-gpg` into a GnuPG home on an `emptyDir`.
 - **Registry connection string:** assembled from the CloudNativePG Secret `registry-app`, with the absolute host name `registry-rw.control-plane.svc.cluster.local.`.
 - **Other Secrets:** `tenant-manager-auth` (token signing key) and `tenant-manager-git` (remote URL with the write credential). `reference/gitops/bootstrap/up.sh` creates both per run; the chart renders no Secret.
-- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s, `placeholderChart`, the digest that the ApplicationSets give to a tenant without a release file) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, read: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`; list on Jobs in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole).
+- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s, `placeholderChart`, the digest that the ApplicationSets give to a tenant without a release file) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, read: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`; list on Jobs and, for the result of a move, on Pods in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole).
 - **One write:** `patch` on Applications, to start a sync for a suspension or a purge in a closed window (PG-D11). RBAC cannot say less, so the chart also installs the `ValidatingAdmissionPolicy` `tenant-manager-start-sync`, for this service account only: it leaves the start of a sync of the revisions that Argo CD has compared. What is left to whoever takes over the service: `reference/control-plane/README.md`, "What the right to start a sync allows". `tests.sh` checks that `patch` is the only write verb of the chart. It needs Kubernetes 1.30 or later.
 - **Old registry:** `registry.migration.*`, only for rows without an environment and a cluster.
 
@@ -68,7 +84,7 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 task charts:check
 ```
 
-For each chart and each example values file, the task runs:
+For each chart and each example values file, and the tenant files of a move in `tenant/testdata/`, the task runs:
 
 1. `helm lint --strict`;
 2. `helm template`, then `kubeconform -strict` against Kubernetes 1.37.0 and the CRDs of the pinned CloudNativePG, External Secrets and Argo CD (JSON schemas made by `tools/crd-schemas.mjs`);
