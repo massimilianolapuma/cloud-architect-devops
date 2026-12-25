@@ -150,7 +150,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 - **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
 - **B20:** the fence (`../fence/check-live.sh`): the tenant chart's objects pass, new and living; others are refused by the policy itself; `proofs` is empty, impersonation is off.
-- **B21:** a Pod with the label `tenant.cad/network: none` in `provisioning` reaches neither OpenBao, the shared server, DNS nor the API server; the same Pod without it reaches them all.
+- **B21:** a Pod with the label `tenant.cad/network: none` in `provisioning` reaches neither OpenBao, the shared server, DNS nor the API server; the same Pod without it reaches them all. It names, and fails on, every Role and RoleBinding with `cad.piece=provider-migration` that a killed step of a move has left there.
 - **B22:** `provisioning` has the CA certificate of the shared server, and nobody there reads its key.
 - **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
 

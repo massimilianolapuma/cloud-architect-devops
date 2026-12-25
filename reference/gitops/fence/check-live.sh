@@ -88,6 +88,9 @@ pass "the policy is in force; the tenant chart's objects pass, new and living ($
 
 step "B21 the files of a move: a Pod with the label tenant.cad/network=none reaches nothing"
 expect_eq "$(kc -n provisioning get networkpolicy no-network -o json | jq -c '[.spec.podSelector.matchLabels, (.spec.policyTypes | sort), .spec.ingress, .spec.egress]')" '[{"tenant.cad/network":"none"},["Egress","Ingress"],null,null]' "the policy no-network"
+# The right to `exec` into such a Pod is made for one step of a move and one person (reference/provider-migration/hub.mjs).
+left="$(kc -n provisioning get roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io -l cad.piece=provider-migration -o json | jq -r '[.items[] | "\(.kind)/\(.metadata.name)"] | join(" ")')" || fail "the rights in provisioning cannot be read"
+expect_eq "$left" "" "rights to the files of a move that a killed step has left (kubectl -n provisioning delete, or the next step of that move)"
 address() { kc -n "$1" get service "$2" -o jsonpath='{.spec.clusterIP}'; }
 bao_ip="$(address openbao openbao)"; db_ip="$(address data shared-rw)"; dns_ip="$(address kube-system kube-dns)"; api_ip="$(address default kubernetes)"
 for ip in "$bao_ip" "$db_ip" "$dns_ip" "$api_ip"; do case "$ip" in *[0-9].[0-9]*) ;; *) setup_fail "a Service has no address: '${ip}'" ;; esac; done
@@ -110,7 +113,7 @@ b21_down; kc -n provisioning wait --for=delete pod/b21-open pod/b21-closed --tim
 expect_eq "$(b21_pod b21-open '{}')" "openbao=yes database=yes dns=yes api=yes api-node=yes " "control: the same Pod without the label"
 expect_eq "$(b21_pod b21-closed '{"tenant.cad/network":"none"}')" "openbao=no database=no dns=no api=no api-node=no " "the Pod with the label"
 b21_down; trap cleanup EXIT
-pass "OpenBao, the shared server, DNS and the API server (by its Service and by its own address) are out of reach with the label, and within reach without it"
+pass "OpenBao, the shared server, DNS and the API server (by its Service and by its own address) are out of reach with the label, and within reach without it; no right to the files of a move is left"
 
 step "B22 the CA of the shared server is in provisioning, without its key"
 expect_eq "$(kc -n provisioning get secret shared-ca-cert -o json | jq -c '.data | keys')" '["ca.crt"]' "keys of provisioning/shared-ca-cert"
