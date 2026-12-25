@@ -9,6 +9,7 @@ The runnable pieces of ADR 0018 (proposed), as far as they are built. **No tenan
 | `move.sh`, `RUNBOOK.md` | The twelve steps of a move for the people who run it. It calls the services, carries files and writes down who said what; it decides nothing that a service has to refuse |
 | `stage-a/`, `records.sh` | **Stage A**: two real `tenant-manager` with a registry and a record store each, without a cluster. The Jobs and `kubectl` are stand-ins |
 | `jobs/`, `jobs.sh` | **K2 to K4**: the Jobs of a move with the provisioner's real image, two PostgreSQL, two OpenBao with the bootstrap's policies. The cluster is a stand-in |
+| `one-hub.sh`, `one-hub/` | **C1, the source half of trial T2**: a tenant is rehearsed, stopped, called off and leaves the real hub `cad`. The other hub is a real service without a cluster. **Not run yet** |
 | `fit.sh` | Does a second hub fit on the machine? Measures, changes nothing, refuses |
 | `down.sh` | Removes the containers, volumes, networks and secrets of this piece, by label and name; with `--images` also its two images |
 | `model/` | The rules in a model that tries every order of events for one tenant, and the sequence that breaks the move when one rule is taken away. `model/RESULTS.md` has the figures |
@@ -24,9 +25,31 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | Not measured yet: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | Not measured yet: K2 to K4 | The machine `cad`, its lock |
+| `task ref:provider-migration-source` | Not measured yet: C1, the source half. The profile is used up afterwards | `task testbed:down`, `task controlplane:up`; .NET, Node, GnuPG |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |
 | `task services:test:db` | The registry on PostgreSQL | The machine `cad` |
+
+## The cases on one hub, and what each shows
+
+`one-hub.sh` prints behind each PASS what was real and what was a stand-in.
+
+| Case | Shows, on the real hub | Stand-in |
+|---|---|---|
+| M1 to M3 | The settings of moves in the chart; three tenants with a product; an `arrival` comes in, and the tenant does not notice | The other hub's key pair |
+| R1 | A suspension during a rehearsal is in force before the rehearsal has ended (D2a), and takes it along | |
+| R2 | The files of a working tenant, signed; a rehearsal gives no right to depart or to accept (T4) | The other hub loads nothing |
+| T3.2, T3.4 | The right of a move is one tenant's, beside a living tenant whose name begins the same; who may make its account or token | An administrator asks for the token |
+| S1, S3 | A Pod or a session that is left: no files. The Job killed twice; the operator started again and made to look twice does not put the old password back | |
+| S2, T3.3 | Called off while it runs: password, product and data as before; account, sign-in and token end | |
+| D1 | Departed: no product, login, Job, folder or volume; not new here again; the writer of releases does not wake it | The other hub's loading and lists |
+| D2 | The copy is purged by two people, with the old password | |
+| P5 | `mv-umbrella` writes from the beginning to the end: confirmed writes that are lost, and refused ones, are counted; the neighbour is as it was, with the same Pods | |
+| T3.11 | Each use of the right in OpenBao's audit log, without a value | |
+
+**Left for C2**, with real files from a second OpenBao and PostgreSQL in containers: an arrival at `cad` beside others, no product before the
+acceptance (T2); lists and fields (T3: 1); a late `out` and a late `in` on the cluster (5, 9; K3 and K4 show them on containers); the pair
+after `taken` and `refused` (6); only what is signed (7); the server's log (8).
 
 ## What the proofs do not show
 

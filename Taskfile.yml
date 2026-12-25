@@ -236,6 +236,12 @@ tasks:
       - task: machine:status
       - bash reference/provider-migration/jobs.sh
 
+  ref:provider-migration-source:
+    desc: C1 of a move between hubs, its source half (trial T2), on minikube cad with the real chart, Argo CD, fence and operator; the other hub is a service without a cluster. Needs an empty registry (testbed:down and controlplane:up first) and uses the profile up; not in e2e; not run yet
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/one-hub.sh
+
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
     cmds:
