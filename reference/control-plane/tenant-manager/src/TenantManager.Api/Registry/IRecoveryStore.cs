@@ -31,11 +31,17 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
     /// <summary>What the registry itself says of the data: the mark, or the event of the purge.</summary>
     public string? DataGone => Tenant.DataGone ?? (DataDropped ? TenantData.Gone : null);
 
+    /// <summary>The tenant itself is ordered offboarded in a move between hubs (ADR 0018). The date of a copy that is left here is another thing.</summary>
+    private bool OrderedInAMove => TenantStates.IsOfMove(Tenant.State) && Tenant.HubMove?.Mark == ClosedMarks.Offboarding;
+
+    /// <summary>The date of the tenant's purge, wherever the row has it; null when no date is known.</summary>
+    public DateTimeOffset? PurgeDate => Tenant.PurgeAfter ?? Tenant.PurgeNotBefore ?? (OrderedInAMove && Tenant.HubMove is { Taken: false } move ? move.PurgeAfter : null);
+
     /// <summary>
     /// A purge waits for a person or for its date: the mark, an approved offboarding, or a date. In one
     /// place, so that the row and the last known list made from it never say two things.
     /// </summary>
-    public bool PurgeWaits => Tenant.HeldPurge is not null || Tenant.PurgeAfter is not null || Tenant.PurgeNotBefore is not null || Suspension == SuspensionOrigin.Purge;
+    public bool PurgeWaits => OrderedInAMove || Tenant.HeldPurge is not null || Tenant.PurgeAfter is not null || Tenant.PurgeNotBefore is not null || Suspension == SuspensionOrigin.Purge;
 
     /// <summary>Two reads with the same fingerprint read the same row: every column, the waiting entries, the newest event.</summary>
     public string Fingerprint

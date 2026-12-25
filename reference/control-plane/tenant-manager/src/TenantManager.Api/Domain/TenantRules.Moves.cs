@@ -117,6 +117,14 @@ public static partial class TenantRules
             : Decision.Conflict($"a move is rehearsed with a tenant that is ready, or suspended by an operator, not {tenant.State}");
 
     /// <summary>
+    /// Whether the source takes an <c>arrival</c> into its store: only one with a generation above every one that this
+    /// store has for the id, whoever gave it. So a name in the store is of one move, and the moves follow each other
+    /// there. The answer names the highest one, so that the target can prepare another above it.
+    /// </summary>
+    public static string? WhyNotThisNumber(int generation, int highest) => generation > highest ? null
+        : $"generation {generation} is not above {highest}, the highest that this hub has used or seen for this id: the target refuses that arrival, and prepares another with sourceGeneration {highest}";
+
+    /// <summary>
     /// The record <c>copied</c> of this very stop, or of the rehearsal that runs. It is made of the result of the Job
     /// with that number and of nothing else, changes no state and gives no right.
     /// </summary>
@@ -364,10 +372,13 @@ public static partial class TenantRules
     /// tenant that lives here, nor over a copy: that of a tenant that departed is purged and seen gone first, and so
     /// is that of an arrival that ended. An old database has the name that the new one needs.
     /// </summary>
-    public static Decision Arrive(Tenant? current, ArrivalPlan plan, string hub, DateTimeOffset now)
+    public static Decision Arrive(Tenant? current, ArrivalPlan plan, string hub, DateTimeOffset now, int highestStored = 0)
     {
+        var own = Math.Max(current?.Generation ?? 0, highestStored);
         var why = plan.From == hub ? "a tenant does not arrive from its own hub"
             : plan.SourceGeneration is < 1 or >= HubMove.MaxGeneration ? "not a generation that the source can have"
+            // A number is used for good, here and at every hub that the tenant goes to. A slip must not use them all.
+            : plan.SourceGeneration > own + MaxStep ? $"sourceGeneration {plan.SourceGeneration} is more than {MaxStep} above {own}, the highest here: look at it again"
             : !MoveText.IsHash(plan.Build) ? "build is not the digest of a product chart"
             : (TenantClasses.Refusal(plan.Class, plan.Tier) ?? Rings.Refusal(plan.Class, plan.Tier, plan.Ring)) is { } refusal ? refusal
             : current?.State switch
@@ -380,7 +391,7 @@ public static partial class TenantRules
                 TenantStates.Departed => $"the copy that it left here is not purged: two offboarders end its grace period, and the tenant arrives once the copy is seen gone ({TenantStates.Deleted})",
                 _ => $"a tenant with this id is {current.State} here",
             };
-        var generation = Math.Max(current?.Generation ?? 0, plan.SourceGeneration) + 1;
+        var generation = Math.Max(own, Math.Max(plan.SourceGeneration, 0)) + 1;
         why ??= generation > HubMove.MaxGeneration ? "no generation is left for this id" : null;
         if (why is not null)
         {
@@ -395,6 +406,9 @@ public static partial class TenantRules
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move,
             Detail: new JsonObject { ["from"] = plan.From, ["generationThere"] = plan.SourceGeneration, ["build"] = plan.Build }, NewRow: row);
     }
+
+    /// <summary>How far a typed generation may be above every one that this hub knows for the id.</summary>
+    public const int MaxStep = 1000;
 
     /// <summary>Whether the row is this very preparation, still without its record: then the same call goes on with it, with the same generation and the same pair.</summary>
     public static bool IsPrepared(Tenant? row, ArrivalPlan plan) =>

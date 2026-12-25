@@ -212,10 +212,17 @@ public sealed class Comparison
             MovedTo.Elsewhere => Is(VerdictKind.Departed, Math.Max(verdict.Generation, move.Here), $"{there}, and no answer: the tenant is or may be at {move.Hub}, and the copy here may be the only one"),
             MovedTo.Arriving => Is(VerdictKind.Arriving, move.Generation, $"{there}: it was arriving from {move.Hub}, which may have it open. The move is taken up from the records, or ended with a refusal"),
             MovedTo.Refused => Is(VerdictKind.Refused, move.Generation, $"{there}: that arrival has ended; its copy is deleted, and it is neither accepted nor opened"),
+            MovedTo.Back or MovedTo.Here when move.Closed != ClosedMarks.None && verdict.Kind is VerdictKind.Suspended or VerdictKind.Held && verdict.Generation == move.Here =>
+                Is(verdict.Kind, verdict.Generation, $"{(move.To == MovedTo.Back ? $"it came back from {move.Hub}" : $"it came from {move.Hub}")}, and {Marks(move)}"),
             MovedTo.Back when verdict.Kind == VerdictKind.Suspended && verdict.Generation == move.Here => Is(verdict.Kind, verdict.Generation, $"it came back from {move.Hub} with a refusal: suspended until a person resumes it"),
             _ => verdict,
         };
     }
+
+    /// <summary>Which records carry an order to close, for the people who sign the list.</summary>
+    private static string Marks(MoveState move) => string.Join(" and ", new[] { move.Departure, move.Answer }.OfType<MoveRecord>().Where(r => r.Closed != ClosedMarks.None)
+        .Select(r => $"its `{r.Kind}` says `closed: {r.Closed}`").DefaultIfEmpty($"another move of the same generation carried `closed: {move.Closed}`"))
+        + (move.Closed == ClosedMarks.Offboarding ? ": the offboarding waits for a person" : ": suspended until a person opens it");
 
     /// <summary>
     /// What the row holds of moves after the recovery. Every tenant that is in one is marked closed, so that a later
@@ -223,7 +230,7 @@ public sealed class Comparison
     /// </summary>
     private static HubMove? HubMoveOf(Verdict verdict, Tenant? unsaid, MoveState? move, Tenant? row)
     {
-        string Mark(string said) => ClosedMarks.Highest(ClosedMarks.Highest(row?.HubMove?.Mark ?? ClosedMarks.None, said), ClosedMarks.Suspended);
+        string Mark(string said) => ClosedMarks.Highest(ClosedMarks.Highest(ClosedMarks.Highest(row?.HubMove?.Mark ?? ClosedMarks.None, said), move?.Closed ?? ClosedMarks.None), ClosedMarks.Suspended);
         if (unsaid is not null)
         {
             return unsaid.HubMove! with { Mark = Mark(ClosedMarks.None) };
@@ -244,6 +251,10 @@ public sealed class Comparison
                 // A row of this arrival knows more than its record: the files that it uses. Whether it was accepted does not count without `taken`.
                 var arriving = row is { State: TenantStates.Arriving } && row.Generation == move!.Generation ? row.HubMove! : rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Said.Build };
                 return arriving with { Paper = move.Said.Render(), Stored = true, Accepted = false, Mark = Mark(move.Departure?.Closed ?? ClosedMarks.None), HasDeparted = rest.HasDeparted };
+            case VerdictKind.Suspended or VerdictKind.Held:
+                // Who resumes it sees that somebody ordered it closed, and how.
+                rest = rest with { Mark = ClosedMarks.Highest(row?.Generation == verdict.Generation ? row.HubMove?.Mark ?? ClosedMarks.None : ClosedMarks.None, move is { IsNotHere: false } && move.Here == verdict.Generation ? move.Closed : ClosedMarks.None) };
+                return rest == new HubMove() ? null : rest;
             default:
                 return rest == new HubMove() ? null : rest;
         }
@@ -276,12 +287,13 @@ public sealed class Comparison
         {
             said.Add(new Said(Copies.List, "list", known.Voice.Generation, known.Settings, known.Migrating));
         }
-        // Where only the records know the tenant. A cluster is on none of them: it is where the settings place such a tenant now.
+        // Where only the records know this generation. A cluster is on none of them: it is the one of the tenant's last life here,
+        // or where the settings place such a tenant now.
         if (move is not null && said.All(s => s.Generation != move.Here))
         {
             var tier = move.Departure?.Tier ?? Tiers.Standard;
             said.Add(new Said(Copies.Records, null, move.Here, new TenantSettings(move.Said.Env, tier, move.Departure?.Class ?? TenantClasses.Customer,
-                said.Any(s => s.Settings.Cluster is not null) ? null : records!.Placement.ClusterFor(tier, move.Said.Tenant), move.Departure?.Ring)));
+                said.OrderByDescending(s => s.Generation).Select(s => s.Settings.Cluster).FirstOrDefault(c => c is not null) ?? records!.Placement.ClusterFor(tier, move.Said.Tenant), move.Departure?.Ring)));
         }
         return said;
     }
@@ -339,9 +351,11 @@ public sealed class Comparison
         }
         // What the records say, before the table: a closing of the generation that they name. After `taken` by this hub
         // the table decides, unless nobody but the record knows the generation.
-        if (move is not null && (move.To != MovedTo.Here || (voices.All(v => v.Generation != move.Here) && onCluster?.Generation != move.Here)))
+        // An order that any record of the move carries closes in every case: an offboarding waits for a person, as after
+        // any recovery, and is never left as a suspension that one person could lift.
+        if (move is not null && (move.To != MovedTo.Here || move.Closed != ClosedMarks.None || (voices.All(v => v.Generation != move.Here) && onCluster?.Generation != move.Here)))
         {
-            voices.Add(new Voice(Copies.Records, move.Here, Closedness.Suspended));
+            voices.Add(new Voice(Copies.Records, move.Here, move.Closed == ClosedMarks.Offboarding ? Closedness.Purge : Closedness.Suspended));
         }
         var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
         var closings = incident.Closings(id, generations);
@@ -408,7 +422,7 @@ public sealed class Comparison
         if (verdict.Kind == VerdictKind.Held)
         {
             // The dates that any copy has for the purge of this generation. The latest: a confirmation never brings a purge forward.
-            date = new[] { same?.Tenant.PurgeAfter, same?.Tenant.PurgeNotBefore, listed?.PurgeNotBefore }.Max();
+            date = new[] { same?.PurgeDate, same?.Tenant.PurgeNotBefore, listed?.PurgeNotBefore }.Max();
             notes.Add("its keys stay until the purge is confirmed");
             if (same?.Tenant.PurgeWithdrawalBy is { } asked)
             {
@@ -676,7 +690,7 @@ public sealed class Comparison
         }
         // A state of a move is that very state. In every other the row keeps what a move left, and it has to say the same of the id.
         var sameMove = TenantStates.IsOfMove(state) || TenantStates.IsOfMove(now.State) ? now.State == state && now.HubMove == wanted.HubMove
-            : (now.HubMove?.HasDeparted ?? false) == (wanted.HubMove?.HasDeparted ?? false);
+            : ((now.HubMove?.HasDeparted ?? false), now.HubMove?.Mark ?? ClosedMarks.None) == ((wanted.HubMove?.HasDeparted ?? false), wanted.HubMove?.Mark ?? ClosedMarks.None);
         var asWanted = sameMove && Read.Of(now.State) == Read.Of(state) && (verdict.Kind == VerdictKind.Deleted || applied(now)) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
             && now.PurgeNotBefore == wanted.PurgeNotBefore && now.PurgeWithdrawalBy == wanted.PurgeWithdrawalBy
             && (verdict.Kind == VerdictKind.Deleted

@@ -237,7 +237,7 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             ["data"] = r.DataGone ?? Unmarked,
             // Only what a record in the store backs: a departure that was never stored has left nothing.
             ["departed"] = r.Tenant.HubMove is { HasDeparted: true } move && (r.Tenant.State != TenantStates.Departed || move.Stored),
-            ["purgeNotBefore"] = (r.Tenant.PurgeAfter ?? r.Tenant.PurgeNotBefore) is { } date ? Text(date) : null,
+            ["purgeNotBefore"] = r.PurgeDate is { } date ? Text(date) : null,
         }).ToArray()),
     };
 

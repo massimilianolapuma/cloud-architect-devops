@@ -413,13 +413,161 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     public async Task ATenantThatCameBack_IsHere_AndOneThatLeftAgainIsNot()
     {
         _s.Tenant("acme", "ready/1", "active/3", list: "ready/3", cluster: "active/3");
-        Store(Records.Arrival(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A), Records.Departure(3, Records.B, Records.A), Records.Taken(3, Records.B, Records.A));
+        Store([.. Whole(2, Records.A, Records.B, 1), .. Whole(3, Records.B, Records.A, 2)]);
         Assert.Equal((VerdictKind.Open, 3), ((await Recovered()).Verdict.Kind, Acme.Generation));
         Assert.True(Acme.HubMove is null or { HasDeparted: false });
 
         Store(Records.Arrival(4), Records.Departure(4) with { Left = 3 });
         Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
         await NotOnboarded();
+    }
+
+    // ---- the order of the moves is not in the numbers that other hubs gave
+
+    /// <summary>
+    /// B knew the id, gave it 3 and refused. The tenant was back here, still 1. C gave it 2 and took it. The highest
+    /// number belongs to the move that was refused; the tenant is open at C.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARefusedMoveWithAHigherNumber_DoesNotBringBackATenantThatAnotherHubTook(bool answered)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        _s.Order("acme", 1, "open");
+        MoveRecord[] first = [Records.Arrival(3), Records.Departure(3), Records.Refused(3)];
+        MoveRecord[] second = [Records.Arrival(2, target: Records.C), Records.Departure(2, target: Records.C), .. answered ? new[] { Records.Taken(2, target: Records.C) } : []];
+        foreach (var order in Orders([.. first, .. second]))
+        {
+            Assert.Equal((answered ? MovedTo.Taken : MovedTo.Elsewhere, Records.C), (MoveHistory.Of("acme", order, Records.A)!.To, MoveHistory.Of("acme", order, Records.A)!.Hub));
+        }
+        Store([.. first, .. second]);
+
+        Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
+        Assert.Equal((Records.C, 2), (Acme.HubMove!.Hub, Acme.HubMove.HubGeneration));
+        await NotOnboarded();
+
+        // The right one beside it: without the second move the same records say that the tenant is back.
+        Assert.Equal(MovedTo.Back, MoveHistory.Of("acme", first, Records.A)!.To);
+    }
+
+    /// <summary>Every order of a few records, and some orders of many.</summary>
+    private static IEnumerable<MoveRecord[]> Orders(MoveRecord[] records)
+    {
+        var random = new Random(7);
+        return Enumerable.Range(0, 60).Select(_ => records.OrderBy(_ => random.Next()).ToArray()).Prepend(records).Prepend(records.Reverse().ToArray());
+    }
+
+    private static MoveRecord[] Whole(int generation, string from, string to, int left) =>
+        [Records.Arrival(generation, from, to), Records.Departure(generation, from, to) with { Left = left }, Records.Taken(generation, from, to) with { Departure = (Records.Departure(generation, from, to) with { Left = left }).Digest }];
+
+    [Fact]
+    public void AReturnAfterTwoMoves_AndARingOfThreeHubs_AreReadFromTheRecordsThemselves()
+    {
+        // A 1, B 2, C 3, A 4, B 5. A has the records of its own moves only.
+        MoveRecord[] ring = [.. Whole(2, Records.A, Records.B, 1), .. Whole(4, Records.C, Records.A, 3)];
+        foreach (var order in Orders(ring))
+        {
+            Assert.Equal((MovedTo.Here, 4, false), (MoveHistory.Of("acme", order, Records.A)!.To, MoveHistory.Of("acme", order, Records.A)!.Here, MoveHistory.Of("acme", order, Records.A)!.HasDeparted));
+        }
+        foreach (var order in Orders([.. ring, .. Whole(5, Records.A, Records.B, 4)]))
+        {
+            Assert.Equal((MovedTo.Taken, Records.B, 4), (MoveHistory.Of("acme", order, Records.A)!.To, MoveHistory.Of("acme", order, Records.A)!.Hub, MoveHistory.Of("acme", order, Records.A)!.Here));
+        }
+        // B: it came at 2, left as 2 to C, and came again at 5.
+        MoveRecord[] atB = [.. Whole(2, Records.A, Records.B, 1), .. Whole(3, Records.B, Records.C, 2)];
+        Assert.All(Orders(atB), o => Assert.Equal(MovedTo.Taken, MoveHistory.Of("acme", o, Records.B)!.To));
+        Assert.All(Orders([.. atB, .. Whole(5, Records.A, Records.B, 4)]), o => Assert.Equal((MovedTo.Here, 5), (MoveHistory.Of("acme", o, Records.B)!.To, MoveHistory.Of("acme", o, Records.B)!.Here)));
+    }
+
+    public static TheoryData<string> NoOrder => ["a return from before the departure ended there", "two departures from one life", "it left again and never came back", "it left from an arrival that nobody took"];
+
+    /// <summary>What the records do not show is not guessed.</summary>
+    [Theory]
+    [MemberData(nameof(NoOrder))]
+    public async Task RecordsThatDoNotShowTheirOrder_StopTheComparison(string what)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        var (records, why) = what switch
+        {
+            // It departed to B as 7. An arrival here from C, where it was 3, cannot be the way back from there.
+            "a return from before the departure ended there" => (new[] { Whole(7, Records.A, Records.B, 1), Whole(4, Records.C, Records.A, 3) }.SelectMany(m => m).ToArray(), "do not show which was later"),
+            "two departures from one life" => ([Records.Arrival(2), Records.Departure(2), Records.Arrival(3, target: Records.C), Records.Departure(3, target: Records.C)], "neither gave it back"),
+            "it left again and never came back" => ([.. Whole(2, Records.A, Records.B, 1), .. Whole(6, Records.A, Records.C, 5)], "no record says that it came back"),
+            _ => ([Records.Arrival(4, Records.C, Records.A), .. Whole(5, Records.A, Records.B, 4)], "was never taken"),
+        };
+        Store(records);
+
+        await Refused(why);
+    }
+
+    // ---- the marks that the records carry
+
+    public static TheoryData<string, string, string> CarriedMarks
+    {
+        get
+        {
+            var data = new TheoryData<string, string, string>();
+            foreach (var (hub, record) in new[] { (Records.A, "departure"), (Records.A, "refused"), (Records.B, "departure"), (Records.B, "taken") })
+            {
+                foreach (var mark in new[] { ClosedMarks.None, ClosedMarks.Suspended, ClosedMarks.Offboarding })
+                {
+                    data.Add(hub, record, mark);
+                }
+            }
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// At the source the tenant came back, at the target it was taken. The order to close that any record of the move
+    /// carries is still there after a recovery: an offboarding waits for a person, and one operator does not lift it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(CarriedMarks))]
+    public async Task TheMarkOfEachRecord_ComesBackWithTheTenant(string hub, string record, string mark)
+    {
+        _hub = hub;
+        var here = hub == Records.A ? 1 : 2;
+        _s.Tenant("acme", null, $"active/{here}", cluster: $"active/{here}");
+        var departure = Records.Departure(closed: record == "departure" ? mark : ClosedMarks.None);
+        var answer = (hub == Records.A ? Records.Refused() : Records.Taken()) with { Departure = departure.Digest, Closed = record == "departure" ? ClosedMarks.None : mark };
+        Store(Records.Arrival(), departure, answer);
+
+        var entry = await Recovered();
+
+        var expected = (mark, hub) switch
+        {
+            (ClosedMarks.Offboarding, _) => VerdictKind.Held,
+            (ClosedMarks.None, Records.B) => VerdictKind.Open, // taken without a mark: the table decides
+            _ => VerdictKind.Suspended,
+        };
+        Assert.Equal(expected, entry.Verdict.Kind);
+        Assert.Equal(mark, Acme.HubMove?.Mark ?? ClosedMarks.None);
+        var resumed = await _s.Registry.ResumeAsync("acme", new Audit("omar", "t"), CancellationToken.None);
+        Assert.Equal(expected == VerdictKind.Suspended ? ResultKind.Accepted : ResultKind.Conflict, resumed.Kind);
+        if (mark != ClosedMarks.None)
+        {
+            Assert.Contains($"its `{record}` says `closed: {mark}`", string.Join(" ", entry.Verdict.Reasons));
+        }
+        if (mark == ClosedMarks.Offboarding)
+        {
+            Assert.Contains("a whole grace period counts from the confirmation", (await _s.Compare()).Text);
+        }
+    }
+
+    /// <summary>The date of an offboarding that two people approved at the target, while the tenant was arriving, is kept where the row still has it.</summary>
+    [Fact]
+    public async Task AnOffboardingApprovedWhileArriving_KeepsItsDate()
+    {
+        _hub = Records.B;
+        var date = new DateTimeOffset(2027, 1, 20, 0, 0, 0, TimeSpan.Zero);
+        _s.Tenant("acme", "arriving/2", "suspended/2", cluster: "suspended/2");
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.A, Build = Records.Build, Paper = Records.Arrival().Render(), Stored = true, Mark = ClosedMarks.Offboarding, PurgeAfter = date } });
+        Store(Records.Arrival(), Records.Departure(), Records.Taken() with { Closed = ClosedMarks.Offboarding });
+
+        Assert.Equal(VerdictKind.Held, (await Recovered()).Verdict.Kind);
+        Assert.Equal((date, ClosedMarks.Offboarding), (Acme.PurgeNotBefore, Acme.HubMove!.Mark));
     }
 
     // ---- states that were never said

@@ -26,11 +26,12 @@ public enum MovedTo
 }
 
 /// <summary>
-/// The last move of one tenant. <paramref name="Generation"/> is the target's; <paramref name="Left"/> the one that
-/// it had at the source. <paramref name="Said"/>: the record that decides. <paramref name="HasDeparted"/>: the id has
-/// left this hub, now or before, and has not come back.
+/// Where the records leave one tenant. <paramref name="Generation"/> is the target's; <paramref name="Left"/> the one
+/// that it had at the source. <paramref name="Said"/>: the record that decides. <paramref name="Closed"/>: the most
+/// closed of the marks that the departure and its answer carry. <paramref name="HasDeparted"/>: the id has left this
+/// hub, now or before, and has not come back.
 /// </summary>
-public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left, MoveRecord Said, MoveRecord? Departure, int LastStop, bool HasDeparted)
+public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left, MoveRecord Said, MoveRecord? Departure, MoveRecord? Answer, string Closed, int LastStop, bool HasDeparted)
 {
     /// <summary>The generation of the tenant at this hub.</summary>
     public int Here => To is MovedTo.Elsewhere or MovedTo.Taken or MovedTo.Back ? Left!.Value : Generation;
@@ -42,59 +43,109 @@ public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left
 /// <summary>
 /// Reads the records of one tenant in a hub's own store (platform recovery, annex H). They are the witness of a
 /// move: a registry, a file in Git or a list may be older than it, or lost. A <c>copied</c> says nothing here.
+/// <para>
+/// <b>What is later is never taken from the numbers of other hubs.</b> Each target gives its generation for itself, so
+/// a move that was refused may have a higher one than the move after it. The lives of a tenant at this hub are
+/// numbered by this hub alone: it signs that number as <c>left</c> when the tenant departs and as the generation when it
+/// arrives here. Within one life the order does not matter: a departure without a refusal means that the tenant left.
+/// </para>
 /// </summary>
 public static class MoveHistory
 {
+    private sealed record Move(int Generation, string Source, string Target, MoveRecord? Arrival, MoveRecord? Departure, MoveRecord? Taken, MoveRecord? Refused, int LastStop, int? Left)
+    {
+        public string Closed => new[] { Departure, Taken, Refused }.OfType<MoveRecord>().Select(r => r.Closed).Aggregate(ClosedMarks.None, ClosedMarks.Highest);
+    }
+
     /// <summary>
     /// Null when no move of the tenant concerns this hub, also when a target has only prepared one: then the tenant
-    /// is still here. Records that contradict each other are refused: nobody could have stored them in good order.
+    /// is still here. Records that contradict each other, or whose order they do not show themselves, are refused.
     /// </summary>
     public static MoveState? Of(string tenant, IEnumerable<MoveRecord> records, string hub)
     {
-        MoveState? last = null;
-        var gone = false;
-        foreach (var move in records.Where(r => r.Tenant == tenant).GroupBy(r => r.Generation).OrderBy(g => g.Key))
+        MoveRefusedException Refused(string what, string why) => new($"the records of {tenant}{what}: {why}");
+        var moves = records.Where(r => r.Tenant == tenant).GroupBy(r => r.Generation).Select(g => Read(g, why => Refused($"/{g.Key}", why))).ToList();
+        var left = moves.Where(m => m.Source == hub && m.Departure is not null).GroupBy(m => m.Departure!.Left!.Value).ToDictionary(g => g.Key, g => g.ToList());
+        var arrived = moves.Where(m => m.Target == hub).ToDictionary(m => m.Generation);
+        if (arrived.Values.FirstOrDefault(m => m.Arrival is null && m.Refused is null) is { } without)
         {
-            MoveRecord? One(string kind) => move.SingleOrDefault(r => r.Kind == kind);
-            var (arrival, departure, taken, refused) = (One(RecordKinds.Arrival), One(RecordKinds.Departure), One(RecordKinds.Taken), One(RecordKinds.Refused));
-            MoveRefusedException Refused(string why) => new($"the records of {tenant}/{move.Key}: {why}");
-            if (move.Select(r => (r.Source, r.Target, r.Env)).Distinct().Count() > 1)
-            {
-                throw Refused("they are not of one move");
-            }
-            if (taken is not null && refused is not null)
-            {
-                throw Refused("`taken` and `refused` are both there. Ask at the other hub which one is true");
-            }
-            if ((taken is not null && (departure is null || taken.Departure != departure.Digest))
-                || (refused is { Departure: not MoveRecord.NoDeparture } && departure is not null && refused.Departure != departure.Digest))
-            {
-                throw Refused("the answer is not one to the departure that is there");
-            }
-            var any = move.First();
-            var stop = move.Where(r => r.MadeIn is { Rehearsal: false }).Select(r => r.MadeIn!.Number).DefaultIfEmpty(0).Max();
-            if (any.Source == hub)
-            {
-                if (departure is null)
-                {
-                    continue; // the tenant has not left
-                }
-                gone = refused is null;
-                last = new MoveState(taken is not null ? MovedTo.Taken : refused is not null ? MovedTo.Back : MovedTo.Elsewhere, any.Target, move.Key, departure.Left,
-                    departure, departure, stop, gone);
-            }
-            else if (arrival is not null || refused is not null)
-            {
-                gone = gone && taken is null;
-                last = new MoveState(taken is not null ? MovedTo.Here : refused is not null ? MovedTo.Refused : MovedTo.Arriving, any.Source, move.Key, departure?.Left ?? move.FirstOrDefault(r => r.Left is not null)?.Left,
-                    taken ?? refused ?? arrival!, departure, 0, gone);
-            }
-            else
-            {
-                throw Refused("no `arrival` of this hub is there, and what came after it is");
-            }
+            throw Refused($"/{without.Generation}", "no `arrival` of this hub is there, and what came after it is");
         }
-        return last;
+        if (left.Count + arrived.Count == 0)
+        {
+            return null;
+        }
+        // One life after the other, by this hub's own numbers.
+        Move? gone = null;
+        MoveState? state = null;
+        foreach (var life in left.Keys.Concat(arrived.Keys).Distinct().Order())
+        {
+            if (arrived.GetValueOrDefault(life) is { } arrival)
+            {
+                if (arrival.Taken is not null)
+                {
+                    // It came back only if it has been where it went: on its way a tenant's generation only grows.
+                    if (gone is not null && !(arrival.Departure!.Left >= gone.Generation))
+                    {
+                        throw Refused("", $"it departed to {gone.Target} as {gone.Generation}, and came here as {life} from {arrival.Source}, where it was {arrival.Departure!.Left}: the records do not show which was later. Ask at {gone.Target}");
+                    }
+                    gone = null;
+                }
+                state = Of(arrival, arrival.Taken is not null ? MovedTo.Here : arrival.Refused is not null ? MovedTo.Refused : MovedTo.Arriving, arrival.Source,
+                    arrival.Taken ?? arrival.Refused ?? arrival.Arrival!, gone is not null);
+            }
+            if (left.GetValueOrDefault(life) is not { } departures)
+            {
+                continue;
+            }
+            if (state?.To is MovedTo.Arriving or MovedTo.Refused && state.Generation == life)
+            {
+                throw Refused("", $"it departed from here as {life}, and its arrival here as {life} was never taken");
+            }
+            if (gone is not null)
+            {
+                throw Refused("", $"it departed to {gone.Target} as {gone.Generation}, and once more from here as {life}, and no record says that it came back");
+            }
+            var open = departures.Where(m => m.Refused is null).ToList();
+            if (open.Count > 1)
+            {
+                throw Refused("", $"it departed from here as {life} to {string.Join(" and to ", open.Select(m => $"{m.Target} as {m.Generation}").Order(StringComparer.Ordinal))}, and neither gave it back. Ask at both");
+            }
+            // All of them were given back: the tenant is here, and every order that any of them carried counts.
+            gone = open.SingleOrDefault();
+            var closed = departures.Select(m => m.Closed).Aggregate(ClosedMarks.None, ClosedMarks.Highest);
+            var one = gone ?? departures.OrderByDescending(m => ClosedMarks.Rank(m.Closed)).ThenBy(m => m.Generation).First();
+            state = Of(one, gone is null ? MovedTo.Back : gone.Taken is not null ? MovedTo.Taken : MovedTo.Elsewhere, one.Target, one.Departure!, gone is not null) with
+            {
+                Closed = closed, LastStop = departures.Max(m => m.LastStop),
+            };
+        }
+        return state;
+
+        static MoveState Of(Move m, MovedTo to, string other, MoveRecord said, bool hasDeparted) =>
+            new(to, other, m.Generation, m.Left, said, m.Departure, m.Taken ?? m.Refused, m.Closed, m.LastStop, hasDeparted);
+    }
+
+    private static Move Read(IGrouping<int, MoveRecord> move, Func<string, MoveRefusedException> refused)
+    {
+        MoveRecord? One(string kind) => move.SingleOrDefault(r => r.Kind == kind);
+        var (departure, taken, no) = (One(RecordKinds.Departure), One(RecordKinds.Taken), One(RecordKinds.Refused));
+        if (move.Select(r => (r.Source, r.Target, r.Env)).Distinct().Count() > 1)
+        {
+            throw refused("they are not of one move");
+        }
+        if (taken is not null && no is not null)
+        {
+            throw refused("`taken` and `refused` are both there. Ask at the other hub which one is true");
+        }
+        if ((taken is not null && (departure is null || taken.Departure != departure.Digest))
+            || (no is { Departure: not MoveRecord.NoDeparture } && departure is not null && no.Departure != departure.Digest))
+        {
+            throw refused("the answer is not one to the departure that is there");
+        }
+        return new Move(move.Key, move.First().Source, move.First().Target, One(RecordKinds.Arrival), departure, taken, no,
+            move.Where(r => r.MadeIn is { Rehearsal: false }).Select(r => r.MadeIn!.Number).DefaultIfEmpty(0).Max(),
+            departure?.Left ?? move.Select(r => r.Left).FirstOrDefault(l => l is not null));
     }
 }
 

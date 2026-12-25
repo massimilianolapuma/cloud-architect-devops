@@ -38,6 +38,10 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     /// </summary>
     public async Task<RegistryResult> SayCopiedAsync(string id, string to, int generation, MadeIn madeIn, CancellationToken ct)
     {
+        if (await EndedAsync(id, generation, ct) is { } ended)
+        {
+            return RegistryResult.Conflict(ended);
+        }
         var arrival = await FindAsync(id, generation, RecordKinds.Arrival, ct);
         var jobs = await AskAsync(c => c.JobsAsync(id, ct));
         var row = await registry.GetAsync(id, ct);
@@ -71,6 +75,10 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (row is { State: TenantStates.Departed, HubMove: { } left } && left.Hub == to && left.HubGeneration == generation)
         {
             return await SayAsync(id, audit, ct); // the row has departed already: the same record again
+        }
+        if (await EndedAsync(id, generation, ct) is { } ended)
+        {
+            return RegistryResult.Conflict(ended);
         }
         var arrival = await FindAsync(id, generation, RecordKinds.Arrival, ct);
         if (arrival is not null && arrival.Record.Target != to)
@@ -121,7 +129,8 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             return unfinished;
         }
-        return await registry.MoveAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow()), ct);
+        var highest = await HighestAsync(plan.Id, ct);
+        return await registry.MoveAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow(), highest), ct);
     }
 
     /// <summary>With the key of this move the <c>arrival</c> is complete: it is signed and stored, and only then is a database made for the tenant.</summary>
@@ -210,7 +219,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         var why = (record.Kind, here) switch
         {
             (RecordKinds.Arrival, false) => row is null ? Decision.NotFound()
-                : row.Env != record.Env ? Decision.Conflict($"the record is of environment {record.Env}, not {row.Env}") : null,
+                : row.Env != record.Env ? Decision.Conflict($"the record is of environment {record.Env}, not {row.Env}")
+                : await store.ReadAsync(record.Name, ct) == file ? null // brought again
+                : TenantRules.WhyNotThisNumber(record.Generation, Math.Max(row.Generation, await HighestAsync(record.Tenant, ct))) is { } used ? Decision.Conflict(used) : null,
             (RecordKinds.Copied, true) => IsInUse(row, record) ? null : Unless(TenantRules.TakeCopied(row, record, Hub)),
             (RecordKinds.Departure, true) => row is null ? Decision.NotFound()
                 : row.State != TenantStates.Arriving || row.Generation != record.Generation || row.HubMove?.Hub != record.Source || TenantRules.FileWord(row) == TenantRules.Prepared
@@ -250,6 +261,22 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
         return taken;
     }
+
+    /// <summary>
+    /// The highest generation that this hub has used or seen for an id: its own row's, and every one in its store,
+    /// whichever hub gave it. A target asks for it, so that the number that it gives is free at the source.
+    /// </summary>
+    public async Task<int> HighestUsedAsync(string id, CancellationToken ct) => Math.Max((await registry.GetAsync(id, ct))?.Generation ?? 0, await HighestAsync(id, ct));
+
+    private async Task<int> HighestAsync(string id, CancellationToken ct) =>
+        (await store.ListAsync(ct)).Where(n => n.StartsWith(id + "/", StringComparison.Ordinal))
+            .Select(n => int.TryParse(n.Split('/')[1], System.Globalization.CultureInfo.InvariantCulture, out var g) ? g : throw new RecordStoreException($"{n} in the store is not the name of a record"))
+            .DefaultIfEmpty(0).Max();
+
+    /// <summary>Whether something of this arrival has ended already: then a new departure to it could never be stored, and the tenant would stay departed.</summary>
+    private async Task<string?> EndedAsync(string id, int generation, CancellationToken ct) =>
+        (await store.ListAsync(ct)).FirstOrDefault(n => new[] { RecordKinds.Departure, RecordKinds.Refused, RecordKinds.Taken }.Any(k => n == MoveRecord.NameOf(id, generation, k))) is { } there
+            ? $"the arrival for generation {generation} is used: {there} is in the store. The target prepares another" : null;
 
     /// <summary>The same record brought again: there is nothing to do.</summary>
     private static bool IsInUse(Tenant? row, MoveRecord copied) =>

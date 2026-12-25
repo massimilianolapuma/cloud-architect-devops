@@ -832,6 +832,55 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         Assert.Equal(first, MoveRecord.Parse(Records.Copied(first).Render()).MadeIn!.Number); // a record can hold it
     }
 
+    /// <summary>
+    /// A number in a store is of one move, and the next one is above it, whoever gives it. The target that knew the id
+    /// gave a high one and refused; the next target asks the source for the highest, and finds a free one.
+    /// </summary>
+    [Fact]
+    public async Task TheNextTarget_GivesANumberAboveEveryOneThatTheSourceHasSeen()
+    {
+        using var c = new Site(_keys, Records.C);
+        _a.Registry.Seed(Ready());
+        _b.Registry.Seed(Ready(2) with { State = TenantStates.Deleted });
+        Assert.Equal(3, await Prepare(_a, _b));
+        await StopAndCopy(_a, _b, 3);
+        await Depart(_a, _b, 3);
+        await Ok(_b.Post("/tenants/acme/move/refusal"));
+        await Carry(_b, _a, 3, "refused");
+        await Ok(_a.Post("/tenants/acme/move/return"));
+        await Ok(_a.As().DeleteAsync("/tenants/acme/suspension"));
+        _a.Becomes(TenantStates.Ready, EventKinds.Ready);
+
+        // C knows nothing of B, and prepares above the 1 that somebody told it.
+        await Ok(c.Post("/tenants/acme/move/arrival", Plan(Records.A, 1)));
+        c.Cluster.MadeThePair(c.Row()!);
+        await Ok(c.Post("/tenants/acme/move/arrival/record"));
+        var why = await Refused(Bring(_a, await Record(c, 2, "arrival")));
+        Assert.Contains("not above 3, the highest that this hub has used or seen", why);
+        Assert.DoesNotContain("acme/2/arrival", _a.Store.Files.Keys);
+
+        // The arrival of a move that has ended is not used twice: its departure could never be stored.
+        await Ok(_a.Post("/tenants/acme/move/stop"));
+        _a.Cluster.RanAtTheSource(_a.Row()!, "data");
+        Assert.Contains("is used: acme/3/departure", await RefusedAndClosed(_a, _a.Post("/tenants/acme/move/departure", new { to = Records.B, generation = 3 })));
+        await Refused(_a.Post("/tenants/acme/move/copied", new { to = Records.B, generation = 3, stop = _a.Row()!.HubMove!.Stop }));
+        await Ok(_a.As().DeleteAsync("/tenants/acme/move/stop"));
+        _a.Becomes(TenantStates.Ready, EventKinds.Ready);
+
+        var highest = (await ContractTests.Json(await _a.As("reader").GetAsync("/tenants/acme/move/highest-generation"))).GetProperty("highestGeneration").GetInt32();
+        Assert.Equal(3, highest);
+        await Ok(c.Post("/tenants/acme/move/refusal"));
+        await Ok(c.Post("/tenants/acme/move/arrival", Plan(Records.A, highest)));
+        c.Cluster.MadeThePair(c.Row()!);
+        await Ok(c.Post("/tenants/acme/move/arrival/record"));
+        await Carry(c, _a, 4, "arrival");
+        await Carry(c, _a, 4, "arrival"); // brought again
+        await StopAndCopy(_a, c, 4);
+        await Depart(_a, c, 4);
+        await Ok(c.Post("/tenants/acme/move/acceptance"));
+        Assert.Contains("look at it again", await Refused(_b.Post("/tenants/acme/move/arrival", Plan(Records.C, 900_000)))); // a slip does not use every number
+    }
+
     /// <summary>The hub's own records are the witness: a registry that lost the row, or has an older one, does not onboard an id that left.</summary>
     [Fact]
     public async Task AnIdThatLeft_IsNotOnboarded_WhateverTheRegistrySays()

@@ -148,6 +148,13 @@ public static class MoveEndpoints
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no such record in the store of this hub")))
             .RequireAuthorization(AuthSetup.Read);
 
+        // What a target gives as `sourceGeneration`: a number above it is free at this hub.
+        app.MapGet("/tenants/{id}/move/highest-generation", (string id, HttpContext http, CancellationToken ct) =>
+            WithMoves(http, async moves => TenantIds.IsValid(id) && await moves.HighestUsedAsync(id, ct) is > 0 and var highest
+                ? Results.Ok(new { id, highestGeneration = highest })
+                : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "this hub has never used or seen this id")))
+            .RequireAuthorization(AuthSetup.Read);
+
         app.MapPost("/id-lists", (ClosingRequest body, HttpContext http, CancellationToken ct) =>
             WithMoves(http, async moves => body.To is null
                 ? TenantEndpoints.BadRequest("to is required: the hub that onboards from now on")
