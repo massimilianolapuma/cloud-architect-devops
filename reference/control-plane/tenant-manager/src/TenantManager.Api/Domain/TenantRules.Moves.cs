@@ -71,9 +71,9 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the tenant is being offboarded: it does not move");
         }
-        if (tenant.HubMove is { NotOpenedYet: true })
+        if (tenant.HubMove is { Accepting: true })
         {
-            return Decision.Conflict("the tenant was accepted here while it was closed, and its acceptance ends at its first resume: resume it once, then it moves");
+            return Decision.Conflict("the Job of its acceptance here has not succeeded yet; for a tenant accepted while it was closed, its acceptance ends at its first resume: resume it once, then it moves");
         }
         if (WhyNotWith(arrival, encryptedColumns, tenant, hub) is { } unfit)
         {
@@ -927,9 +927,9 @@ public static partial class TenantRules
     }
 
     /// <summary>The mark stays in the row while the tenant is closed, so that the person who resumes it sees whether somebody ordered that.</summary>
-    private static HubMove? Left(HubMove? rest, bool hasDeparted, string mark, bool notOpenedYet)
+    private static HubMove? Left(HubMove? rest, bool hasDeparted, string mark, bool accepting)
     {
-        var left = (rest ?? new HubMove()) with { HasDeparted = hasDeparted, Mark = mark, NotOpenedYet = notOpenedYet };
+        var left = (rest ?? new HubMove()) with { HasDeparted = hasDeparted, Mark = mark, Accepting = accepting };
         return left == new HubMove() ? null : left;
     }
 

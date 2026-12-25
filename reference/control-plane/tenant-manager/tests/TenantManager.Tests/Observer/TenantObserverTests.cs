@@ -317,6 +317,22 @@ public sealed class TenantObserverTests
         Assert.Equal(TenantStates.Deleting, State());
     }
 
+    /// <summary>The Job of an acceptance: the field goes with its success, in the same step as the state, and stays while it fails.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Accepting_LeavesTheFile_OnlyWhenTheJobOfTheAcceptanceSucceeded(bool succeeded)
+    {
+        _registry.Seed(Seed(TenantStates.Provisioning) with { HubMove = new HubMove { Build = "sha256:" + new string('a', 64), Copied = "sha256:" + new string('b', 64), CopiedStop = 1, Left = 1, Accepting = true } });
+        _cluster.App = App();
+        _cluster.Job = Job(succeeded: succeeded, failed: !succeeded);
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal((succeeded ? TenantStates.Ready : TenantStates.Failed, !succeeded), (State(), OutboxProcessor.SpecOf(Row()).OfHubs!.Accepting));
+        Assert.Equal(succeeded ? 1 : 0, _registry.Outbox.Count(o => o.Kind == OutboxKinds.Move));
+    }
+
     /// <summary>The file of this purge says `departed` too. A purge is applied only when its own Job has succeeded, never because the file is the wanted one.</summary>
     [Fact]
     public void ThePurgeOfACopy_IsAppliedOnlyWithItsJob_AndAMoveOnlyWithItsFile()

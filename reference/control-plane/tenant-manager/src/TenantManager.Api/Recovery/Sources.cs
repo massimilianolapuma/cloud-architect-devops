@@ -130,7 +130,7 @@ internal static class Read
 /// <summary>A file of the tenants repository. The chart and the service know more fields than an old file has.</summary>
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
-    private static readonly string[] MoveFields = ["stop", "arrival", "arrivalChart", "copied", "rehearsal", "encryptedColumns"];
+    private static readonly string[] MoveFields = ["stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
     private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", .. MoveFields];
 
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
@@ -194,7 +194,7 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
     [GeneratedRegex("^tenants/([^/]+)\\.yaml\\z", RegexOptions.CultureInvariant)]
     private static partial Regex PathPattern();
 
-    [GeneratedRegex("^([a-zA-Z]+): (?:\"([^\"\\\\]*)\"|([0-9]+|\\{[^\\\\]*\\}))\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^([a-zA-Z]+): (?:\"([^\"\\\\]*)\"|([0-9]+|true|\\{[^\\\\]*\\}))\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LinePattern();
 }
 

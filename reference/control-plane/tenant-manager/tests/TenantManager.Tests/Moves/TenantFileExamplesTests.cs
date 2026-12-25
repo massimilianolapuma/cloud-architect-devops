@@ -52,7 +52,10 @@ public class TenantFileExamplesTests
         made["arriving-suspended"] = Do(copied, TenantRules.Suspend(copied));
         made["refused"] = Do(copied, TenantRules.Refuse(copied, null, Records.B));
         made["accepted"] = Row(TenantStates.Ready, 5, copied.HubMove!.Rest());
-        made["accepted-suspended"] = Row(TenantStates.Suspended, 5, copied.HubMove.Rest()! with { NotOpenedYet = true, Mark = ClosedMarks.Suspended });
+        var accepting = copied.HubMove.Rest()! with { Accepting = true };
+        made["accepting"] = Row(TenantStates.Provisioning, 5, accepting);
+        made["accepting-suspended"] = Row(TenantStates.Suspended, 5, accepting with { Mark = ClosedMarks.Suspended });
+        made["accepted-suspended"] = Row(TenantStates.Suspended, 5, copied.HubMove.Rest()! with { Mark = ClosedMarks.Suspended });
         return made;
     }
 
@@ -70,7 +73,7 @@ public class TenantFileExamplesTests
         foreach (var (state, row) in Rows)
         {
             var voice = TenantFile.Parse("tenants/acme.yaml", File.ReadAllText(Path.Combine(Folder, state + ".yaml"))).Voice;
-            Assert.True((row.Generation, row.State == TenantStates.Ready) == (voice.Generation, voice.Says == Closedness.Active), $"{state}: {voice}");
+            Assert.True((row.Generation, row.State is TenantStates.Ready or TenantStates.Provisioning) == (voice.Generation, voice.Says == Closedness.Active), $"{state}: {voice}");
         }
     }
 }

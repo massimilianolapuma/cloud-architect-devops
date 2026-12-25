@@ -93,7 +93,7 @@ public sealed record Tenant(
             HeldReason = null,
             // A rehearsal goes on only while nothing changes: the file of a closed tenant never has one.
             HubMove = TenantStates.IsOfMove(state) || (state == TenantStates.Ready && State == TenantStates.Ready) ? HubMove
-                : state == TenantStates.Ready && HubMove is { NotOpenedYet: true } first ? (first with { NotOpenedYet = false }).Rest()
+                : state == TenantStates.Ready && HubMove is { Accepting: true } first ? (first with { Accepting = false }).Rest()
                 : HubMove?.Rest(),
         };
     }
