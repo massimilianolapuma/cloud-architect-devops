@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 9b9c4ffac92d22055d9ff7e6d46077f7a59fba23c53537280b263a90b745bb85
+source_sha256: ee4d48999b121538bc09a6babc4f84c7f5ab1135312c8ceaa81ba1e73096b3da
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -351,7 +351,7 @@ release:
 
 **Questo non è un confine di sicurezza.** Tutti i tenant di un hub condividono un solo motore. Nella [falla corretta nella v3.6.7](https://github.com/argoproj/argo-cd/security/advisories/GHSA-32j2-vqvw-hj3m), l'accesso in push a un repository osservato bastava per eseguire comandi al suo interno. **Chiunque possa fare push di un file di release è considerato affidabile dall'intero hub.**
 
-**Il chart proprio della piattaforma è fuori da tutto questo.** Viene letto da `main`, non firmato, per ogni tenant: una modifica lì raggiunge tutti i tenant di un hub insieme, senza ring. La revisione di quel repository è oggi l'unico controllo.
+**Il chart proprio della piattaforma è fuori da tutto questo.** Viene letto da `main`, non firmato, per ogni tenant: una modifica lì raggiunge tutti i tenant di un hub insieme, senza ring. La revisione di quel repository è oggi l'unico controllo. Una firma e due revisori sono decisi e non costruiti ([ADR 0017](/adr/0017-recovery-of-the-platform.md)).
 
 ### Quale hub, e quale cluster
 
@@ -434,7 +434,7 @@ I workload in esecuzione continuano, e nessuno ricade sul segnaposto (G1b). **Os
 2. **Attesa.** L'ApplicationSet è tornato a posto 33 secondi dopo il sigillo in un'esecuzione, 817 in un'altra. Una sync già in fase di ritentativo termina prima i suoi tentativi.
 3. **Adozione.** Una persona esegue `adopt`, con un'approvazione. Fino ad allora il writer rifiuta di lavorare; dopo, ha fatto la sua promozione successiva (G3).
 
-**Un repository dei tenant si ripara in un altro modo**: `tenant-manager` scrive solo sulla propria testa firmata, quindi lì un sigillo non funziona. Il commit estraneo si rimuove riportando indietro il branch, come dice [il capitolo sui repository](/02-delivery/repo-strategy.mdx). **Non è scritta alcuna procedura**, e finché qualcuno non interviene nessun tenant di quell'hub può essere sospeso.
+**Un repository dei tenant si ripara in un altro modo**: `tenant-manager` scrive solo sulla propria testa firmata, quindi lì un sigillo con la chiave di emergenza non funziona. Uno con la nuova chiave propria del servizio sì, quando quella chiave viene sostituita: [l'ordine è qui](/04-business-continuity/platform-recovery.mdx#le-chiavi-dopo-un-furto) (visto il 2026-12-25, F3 in `reference/platform-recovery/RESULTS.md`). Con la chiave invariata il commit estraneo si rimuove riportando indietro il branch, come dice [il capitolo sui repository](/02-delivery/repo-strategy.mdx). **Non è scritta alcuna procedura**, e finché qualcuno non interviene nessun tenant di quell'hub può essere sospeso.
 
 ## Promozione
 

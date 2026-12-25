@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: cc40a65dd614aba93c30145893cd4ea416fc1c651567626d6237ef662e903da0
+source_sha256: 30250afee7be1b55c1fcd755c5a6a6d12085fb1255c9b86dbe6de9b1babe11e7
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -664,7 +664,7 @@ Supporto tecnico, non consulenza legale.
 - **Un elenco degli account chiusi** per Keycloak non esiste. Finché non c'è, ogni tenant conferma i propri utenti prima che il passo 13 apra l'accesso.
 - **In un'interruzione totale di Entra** nessuno entra in AKS, finché Q5 resta come proposto.
 - **Un host Git che gestiamo noi** non è coperto: vedi [sopra](#un-host-git-che-gestiamo-noi).
-- **Altri registri devono seguire.** ADR 0003 e 0007: dove girano OpenBao e Keycloak, e un backup dopo ogni rotazione Transit. ADR 0008: l'eccezione di Q6, il listener temporaneo per un root token, una riga di break-glass per la ricostruzione (24 ore, proposto). ADR 0012: che un sigillo con la nuova chiave propria del servizio *funziona* in un repository dei tenant, cosa che oggi nega. ADR 0013: una seconda copia delle immagini in uso. ADR 0016: backup in un'altra regione, anche per i database della piattaforma.
+- **Gli altri registri seguono questo dal 2026-12-25** (ADR 0003, 0006, 0007, 0008, 0012, 0013 e 0016). Due punti restano aperti: l'eccezione ad ADR 0008 attende Q6, e su quale cluster giri Keycloak non è stabilito (ADR 0007).
 
 **Aperte per l'owner:**
 

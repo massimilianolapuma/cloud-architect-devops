@@ -663,7 +663,7 @@ Technical support, not legal advice.
 - **A list of closed accounts** for Keycloak does not exist. Until it does, each tenant confirms its users before step 13 opens the sign-in.
 - **In a full outage of Entra** nobody gets into AKS, as long as Q5 stays as proposed.
 - **A Git host that we run ourselves** is not covered: see [above](#a-git-host-that-we-run-ourselves).
-- **Other records have to follow.** ADR 0003 and 0007: where OpenBao and Keycloak run, and a backup after each Transit rotation. ADR 0008: the exception of Q6, the temporary listener for a root token, a break-glass row for the rebuild (24 hours, proposed). ADR 0012: that a seal by the service's own new key *does* work in a tenants repository, which it denies today. ADR 0013: a second copy of the images in use. ADR 0016: backups in another region, for the platform's databases too.
+- **The other records follow this one since 2026-12-25** (ADR 0003, 0006, 0007, 0008, 0012, 0013 and 0016). Two points in them are still open: the exception to ADR 0008 waits for Q6, and on which cluster Keycloak runs is not settled (ADR 0007).
 
 **Open for the owner:**
 

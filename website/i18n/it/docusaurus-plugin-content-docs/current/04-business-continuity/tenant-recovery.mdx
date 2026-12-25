@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: dfdf5d4a840ca1e9f367ef93cc4c5920f2485ce9f783b43127fcb8a3b98f0c2e
+source_sha256: c3ba791730fad6cbcdce60717d96a5d3c1e1ccfa153247131f8cbfea26423b81
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -64,7 +64,7 @@ Quattordici passi e un file che li ricorda. I rami mostrano un passo fallito, un
 
 ## Decidere
 
-**Già fissato, e qui non pesato**: un database per ogni tenant standard e un server per ogni tenant premium ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); namespace e release da Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); il ripristino come ultimo dei [quattro livelli di rollback](/03-database-releases/schema-change-and-rollback.mdx#quattro-livelli-di-rollback), perché perde ogni scrittura successiva ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Quei registri sono ancora proposti. Il ripristino della piattaforma stessa (Git, le pipeline, il secret store, un intero cluster o sito) è un secondo topic.
+**Già fissato, e qui non pesato**: un database per ogni tenant standard e un server per ogni tenant premium ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); namespace e release da Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); il ripristino come ultimo dei [quattro livelli di rollback](/03-database-releases/schema-change-and-rollback.mdx#quattro-livelli-di-rollback), perché perde ogni scrittura successiva ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Quei registri sono ancora proposti. Il ripristino della piattaforma stessa (Git, le pipeline, il secret store, un intero cluster o sito) è [il capitolo dopo questo](/04-business-continuity/platform-recovery.mdx).
 
 **Come è stato deciso.** Il 2026-12-23 il decisore ha approvato in anticipo i design di questa fase, a condizione che poggino sulle buone pratiche e abbiano senso. In base a quell'approvazione il coordinatore ha scelto la via di ritorno per i tenant premium, il luogo del recupero, le copie degli oggetti, l'uso degli snapshot dei volumi e il file dell'incidente. Il decisore può rovesciare qualsiasi riga prima che l'ADR sia accettato.
 
@@ -214,7 +214,7 @@ I log si aggiungono: un file è [normalmente di 16 MB](https://www.postgresql.or
 | **Database** | Il database stesso | **Backup** |
 | **Oggetti** | Object storage | Versioni precedenti; **le copie settimanali e giornaliere** se lo store va perso |
 | Password del database | Il secret store, OpenBao | Reimpostate dal Job di provisioning. CloudNativePG [non fa il backup dei suoi Secret](https://cloudnative-pg.io/docs/1.30/recovery/) |
-| **La chiave di cifratura propria del tenant**, se ne ha una | OpenBao | **Il backup di OpenBao stesso.** Il suo ripristino è UNVERIFIED |
+| **La chiave di cifratura propria del tenant**, se ne ha una | OpenBao | **Il backup di OpenBao stesso.** Visto sul cluster locale il 2026-12-25 (P2c e P2d in `reference/platform-recovery/RESULTS.md`), in nessun altro luogo |
 | Eventi che altri servizi conservano | I loro database | [La lista per ciascun ricevente](/03-database-releases/service-contracts-and-events.mdx#dopo-un-ripristino) |
 
 **Ogni server CloudNativePG che ospita tenant ha:**
@@ -331,7 +331,7 @@ In F1 un tenant sottoposto a purge e una persona cancellata **sono tornati con i
 | Operatore della piattaforma | Nulla nell'account di backup |
 | **Custode dei backup** | Amministrare l'account e prolungare un blocco, mai accorciarlo. Può comunque *nascondere* un file, non distruggerlo ([più sotto](#che-cosa-il-blocco-non-fa)). Non ha alcun ruolo di operatore. Legge le versioni precedenti solo dopo un attacco, con una seconda persona |
 
-**Dove.** On-premises, su un Ceph diverso da quello dei tenant: le regole di NIS2 chiedono copie [non nella stessa rete del sistema](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402690). Sul cloud, in una [subscription](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/) o un [progetto](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/best-practices-ransomware) proprio.
+**Dove.** On-premises, su un Ceph diverso da quello dei tenant: le regole di NIS2 chiedono copie [non nella stessa rete del sistema](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402690). Sul cloud, in una [subscription](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/) o un [progetto](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/best-practices-ransomware) proprio. **L'account è in un'altra regione o in un altro sito rispetto ai dati, e i server vi scrivono direttamente** ([ADR 0017](/adr/0017-recovery-of-the-platform.md), deciso; un'altra regione non è stata provata). Vi vanno anche i database propri della piattaforma: registro dei tenant, OpenBao e Keycloak.
 
 ### La vita di un file
 
@@ -425,7 +425,7 @@ I backup sono cifrati, e un blocco [non protegge dalla perdita della chiave](htt
 
 - **On-premises** il plugin invia la nostra chiave con ogni richiesta (SSE-C). OpenBao la tiene per l'uso quotidiano. Il custode l'ha altre due volte: in un secret store di *un account diverso da quello dei backup*, e sigillata, divisa tra due persone. Altrimenti il backup di OpenBao stesso avrebbe bisogno di una chiave che sta dentro OpenBao.
 - **Una chiave cambiata rende illeggibili i nuovi backup, in silenzio.** E con una chiave sbagliata il recupero dice solo `no target backup found` (prova preliminare). Perciò ogni giorno il backup di base e il file di log più recenti sono aperti *con la copia del custode*. Nel pezzo ogni recupero ha usato quella copia.
-- **Quel controllo e il test settimanale girano su un piccolo cluster di recupero**, uno per ciascun target, che gli operatori non amministrano. I suoi amministratori possono leggere insieme backup e chiave: sono due persone nominate, con un allarme a ogni accesso. Il custode può essere uno di loro (proposto), perché può già raggiungere entrambi.
+- **Quel controllo e il test settimanale girano su un piccolo cluster di recupero**, uno per ciascun target, che gli operatori non amministrano. I suoi amministratori possono leggere insieme backup e chiave: sono due persone nominate, con un allarme a ogni accesso. Il custode può essere uno di loro (proposto), perché può già raggiungere entrambi, ma non più quando tiene [una busta della piattaforma](/04-business-continuity/platform-recovery.mdx#le-buste). Vi gira anche il Job che crea [l'archivio giornaliero della piattaforma](/04-business-continuity/platform-recovery.mdx) (deciso, non costruito).
 - **Una chiave nuova** richiede [un percorso o un nome di server nuovo nello store](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md) e un nuovo backup di base.
 - **Sul cloud** il plugin documenta la sua opzione di chiave propria [tra le credenziali degli store S3](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md). Lì si usa il servizio di chiavi del provider, senza copia fuori da esso. La perdita dell'intera subscription o dell'intero progetto di backup non è coperta.
 

@@ -63,7 +63,7 @@ Fourteen steps and one file that remembers them. The branches show a step that f
 
 ## Decide
 
-**Already fixed, and not weighed here**: a database for each standard tenant and a server for each premium one ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); namespaces and releases from Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); a restore as the last of [four levels of rollback](/03-database-releases/schema-change-and-rollback.mdx#four-levels-of-rollback), because it loses every later write ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Those records are still proposed. Recovery of the platform itself (Git, the pipelines, the secret store, a whole cluster or site) is a second topic.
+**Already fixed, and not weighed here**: a database for each standard tenant and a server for each premium one ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); namespaces and releases from Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md), [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); a restore as the last of [four levels of rollback](/03-database-releases/schema-change-and-rollback.mdx#four-levels-of-rollback), because it loses every later write ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). Those records are still proposed. Recovery of the platform itself (Git, the pipelines, the secret store, a whole cluster or site) is [the chapter after this one](/04-business-continuity/platform-recovery.mdx).
 
 **How it was settled.** On 2026-12-23 the decider approved the designs of this phase in advance, on condition that they rest on best practice and make sense. Under that approval the coordinator chose the way back for premium tenants, the place of the recovery, the copies of objects, the use of volume snapshots and the incident file. The decider can overturn any line before the ADR is accepted.
 
@@ -213,7 +213,7 @@ The logs come on top: a file is [normally 16 MB](https://www.postgresql.org/docs
 | **Database** | Itself | **Backup** |
 | **Objects** | Object storage | Older versions; **the weekly and daily copies** if the store is lost |
 | Database passwords | The secret store, OpenBao | Set again by the provisioning Job. CloudNativePG [does not back up its Secrets](https://cloudnative-pg.io/docs/1.30/recovery/) |
-| **The tenant's own encryption key**, if it has one | OpenBao | **OpenBao's own backup.** Restoring that is UNVERIFIED |
+| **The tenant's own encryption key**, if it has one | OpenBao | **OpenBao's own backup.** Seen on the local cluster on 2026-12-25 (P2c and P2d in `reference/platform-recovery/RESULTS.md`), nowhere else |
 | Events that other services hold | Their databases | [The list for each receiver](/03-database-releases/service-contracts-and-events.mdx#after-a-restore) |
 
 **Every CloudNativePG server that holds tenants has:**
@@ -330,7 +330,7 @@ In F1 a purged tenant and an erased person **came back with the server**, and th
 | Platform operator | Nothing in the backup account |
 | **Backup custodian** | Administer the account and lengthen a lock, never shorten one. Can still *hide* a file, not destroy it ([below](#what-the-lock-does-not-do)). Holds no operator role. Reads older versions only after an attack, with a second person |
 
-**Where.** On premises, on a Ceph other than the tenants': NIS2's rules ask for copies [not in the same network as the system](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402690). On cloud, in [a subscription](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/) or [project](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/best-practices-ransomware) of its own.
+**Where.** On premises, on a Ceph other than the tenants': NIS2's rules ask for copies [not in the same network as the system](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402690). On cloud, in [a subscription](https://learn.microsoft.com/azure/architecture/security/ransomware-resilient-backup-architecture/) or [project](https://docs.cloud.google.com/backup-disaster-recovery/docs/concepts/best-practices-ransomware) of its own. **The account is in another region or site than the data, and the servers write to it directly** ([ADR 0017](/adr/0017-recovery-of-the-platform.md), decided; another region was not tried). The platform's own databases go there too: tenant registry, OpenBao and Keycloak.
 
 ### The life of a file
 
@@ -424,7 +424,7 @@ Backups are encrypted, and a lock [does not protect against losing the key](http
 
 - **On premises** the plugin sends our key with each request (SSE-C). OpenBao holds it for daily use. The custodian has it twice more: in a secret store of *another account than the backups*, and sealed, split between two people. Otherwise OpenBao's own backup would need a key that is inside OpenBao.
 - **A changed key makes the new backups unreadable, in silence.** And with a wrong key the recovery says only `no target backup found` (trial). So every day the newest base backup and log file are opened *with the custodian's copy*. In the piece every recovery used that copy.
-- **That check and the weekly test run on a small recovery cluster**, one for each target, which the operators do not administer. Its administrators can read backups and key together: they are two named people, with an alert at each login. The custodian may be one of them (proposed), because he can already reach both.
+- **That check and the weekly test run on a small recovery cluster**, one for each target, which the operators do not administer. Its administrators can read backups and key together: they are two named people, with an alert at each login. The custodian may be one of them (proposed), because that role can already reach both, but no longer once it holds [an envelope of the platform](/04-business-continuity/platform-recovery.mdx#the-envelopes). The Job that makes [the platform's daily archive](/04-business-continuity/platform-recovery.mdx) runs there too (decided, not built).
 - **A new key** needs [a new path or server name in the store](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md) and a new base backup.
 - **On cloud** the plugin documents its own-key option [among the credentials of S3 stores](https://raw.githubusercontent.com/cloudnative-pg/plugin-barman-cloud/main/web/docs/object_stores.md). There the provider's key service is used, with no copy outside it. The loss of the whole backup subscription or project is not covered.
 

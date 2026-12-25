@@ -350,7 +350,7 @@ release:
 
 **This is not a security boundary.** All tenants of a hub share one engine. In [the flaw fixed in v3.6.7](https://github.com/argoproj/argo-cd/security/advisories/GHSA-32j2-vqvw-hj3m), push access to a tracked repository was enough to run commands in it. **Whoever can push a release file is trusted by the whole hub.**
 
-**The platform's own chart is outside all this.** It is read from `main`, unsigned, for every tenant: a change there reaches all tenants of a hub at once, without rings. The review of that repository is the only control today.
+**The platform's own chart is outside all this.** It is read from `main`, unsigned, for every tenant: a change there reaches all tenants of a hub at once, without rings. The review of that repository is the only control today. A signature and two reviewers are decided and not built ([ADR 0017](/adr/0017-recovery-of-the-platform.md)).
 
 ### Which hub, and which cluster
 
@@ -433,7 +433,7 @@ Running workloads go on, and nobody falls to the placeholder (G1b). **Watch the 
 2. **Wait.** The ApplicationSet was well again 33 seconds after the seal in one run, 817 in another. A sync already being retried finishes its retries first.
 3. **Adopt.** A person runs `adopt`, with an approval. Until then the writer refuses to work; afterwards it made its next promotion (G3).
 
-**A tenants repository is repaired in another way**: `tenant-manager` writes only on its own signed head, so a seal does not work there. The foreign commit is removed by moving the branch back, as [the repository chapter](/02-delivery/repo-strategy.mdx) says. **No procedure is written**, and until somebody acts no tenant of that hub can be suspended.
+**A tenants repository is repaired in another way**: `tenant-manager` writes only on its own signed head, so a seal with the emergency key does not work there. One with the service's own new key does, when that key is replaced: [the order is here](/04-business-continuity/platform-recovery.mdx#keys-after-a-theft) (seen on 2026-12-25, F3 in `reference/platform-recovery/RESULTS.md`). With the key unchanged the foreign commit is removed by moving the branch back, as [the repository chapter](/02-delivery/repo-strategy.mdx) says. **No procedure is written**, and until somebody acts no tenant of that hub can be suspended.
 
 ## Promotion
 
