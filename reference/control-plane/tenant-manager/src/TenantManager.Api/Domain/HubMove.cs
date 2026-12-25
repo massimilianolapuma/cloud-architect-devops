@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace TenantManager.Api.Domain;
@@ -29,7 +30,6 @@ public static class ClosedMarks
 /// states of a move; afterwards only what outlives it is left: the numbers of the last stop and rehearsal, the
 /// build and the files with which it came, and that the id has departed.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HubMove
 {
     /// <summary>Far below what an integer holds, so that a generation can always be raised.</summary>
@@ -129,6 +129,21 @@ public sealed record HubMove
     /// <summary>The id has left this hub and has not come back: it is never onboarded as new, also once deleted.</summary>
     public bool HasDeparted { get; init; }
 
+    /// <summary>
+    /// Fields that this version does not know, written by a later one. Reading goes on without them. No write drops one
+    /// (<see cref="WouldDrop"/>): after a return to an older version a closing could be lost that way.
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; init; }
+
+    /// <summary>Why the row may not go from one to the other: something would be lost that nobody here can read. Null when nothing would.</summary>
+    public static string? WouldDrop(HubMove? from, HubMove? to)
+    {
+        static IEnumerable<string> Of(HubMove? m) => (m?.Unknown?.Keys ?? Enumerable.Empty<string>()).Concat(m?.Before?.Unknown?.Keys.Select(k => $"Before.{k}") ?? []);
+        var lost = Of(from).Except(Of(to), StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        return lost.Count == 0 ? null : $"the row has fields of a move that this version does not know, and this change would drop them: {string.Join(", ", lost)}. The version that wrote them does it";
+    }
+
     /// <summary>What is left when the tenant is in no state of a move.</summary>
     public HubMove? Rest()
     {
@@ -138,4 +153,9 @@ public sealed record HubMove
 }
 
 /// <summary>The row of a departed tenant, as far as a return that is refused needs it again.</summary>
-public sealed record DepartedBefore(int Generation, string Hub, int HubGeneration, string Paper, int Stop, string Mark, DateTimeOffset? PurgeAfter);
+public sealed record DepartedBefore(int Generation, string Hub, int HubGeneration, string Paper, int Stop, string Mark, DateTimeOffset? PurgeAfter)
+{
+    /// <summary>As in <see cref="HubMove.Unknown"/>.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; init; }
+}

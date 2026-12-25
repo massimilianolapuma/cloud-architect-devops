@@ -129,7 +129,8 @@ public sealed class TenantObserver(
     TimeProvider clock,
     ILogger<TenantObserver> logger,
     IRepositoryHeads? heads = null,
-    MoveService? moves = null)
+    MoveService? moves = null,
+    MoveGuard? guard = null)
 {
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
@@ -140,6 +141,11 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
+        if (guard is not null && await guard.WhyNotAsync(ct) is { } why)
+        {
+            logger.LogError("observer: ALERT: this round changes nothing: {Reason}", why);
+            return;
+        }
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {

@@ -59,7 +59,8 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddSingleton<PostgresOutbox>();
     builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresOutbox>());
     builder.Services.AddSingleton<IPurgeVerificationLookup>(sp => sp.GetRequiredService<PostgresOutbox>());
-    builder.Services.AddSingleton<IRepositoryHeads, PostgresRepositoryHeads>();
+    builder.Services.AddSingleton<PostgresRepositoryHeads>();
+    builder.Services.AddSingleton<IRepositoryHeads>(sp => new GuardedHeads(sp.GetRequiredService<PostgresRepositoryHeads>(), sp.GetRequiredService<MoveGuard>()));
     builder.Services.AddSingleton<IWriterLease, PostgresWriterLease>();
     builder.Services.AddSingleton<IGitOpsWriter, GitCliWriter>();
     builder.Services.AddSingleton<OutboxProcessor>();
@@ -94,13 +95,19 @@ if (MoveOptions.From(builder.Configuration) is { } moveOptions)
     }
     builder.Services.AddSingleton(moveOptions);
     builder.Services.AddSingleton<IMoveSeal>(_ => new GnupgSeal(moveOptions.SigningKey, moveOptions.GnupgHome));
-    builder.Services.AddSingleton<IRecordStore>(_ => new GitRecordStore(moveOptions.Hub, moveOptions.StoreRemote, moveOptions.StoreWorkDir));
+    builder.Services.AddSingleton<IRecordStore>(sp => new GitRecordStore(moveOptions.Hub, moveOptions.StoreRemote, moveOptions.StoreWorkDir, sp.GetService<IRecordStoreHeads>()));
     builder.Services.AddSingleton<MoveBook>();
     builder.Services.AddSingleton<MoveService>();
     if (builder.Services.Any(s => s.ServiceType == typeof(IClusterReader)))
     {
         builder.Services.AddSingleton<IMoveCluster, KubernetesMoveCluster>();
     }
+}
+
+builder.Services.AddSingleton<MoveGuard>();
+if (!string.IsNullOrEmpty(connectionString))
+{
+    builder.Services.AddSingleton<IRecordStoreHeads, PostgresRecordStoreHeads>();
 }
 
 var app = builder.Build();
@@ -117,6 +124,7 @@ app.UseStatusCodePages();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRecoveryMode(recovery);
+app.UseMoveGuard();
 app.MapTenantEndpoints();
 app.MapMoveEndpoints();
 

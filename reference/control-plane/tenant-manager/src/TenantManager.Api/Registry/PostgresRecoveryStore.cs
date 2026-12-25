@@ -36,6 +36,10 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             return false;
         }
 
+        if (HubMove.WouldDrop(asRead?.Tenant.HubMove, t.HubMove) is { } lost)
+        {
+            throw new InvalidOperationException($"{t.Id}: {lost}");
+        }
         // With no row to lock, another request may insert it meanwhile: then this insert writes nothing.
         await using (var write = new NpgsqlCommand(asRead is null
             ? $"""
@@ -85,6 +89,10 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
     }
 
     public Task AcceptHeadAsync(string? head, CancellationToken ct) => new PostgresRepositoryHeads(dataSource).AcceptAsync(head, ct);
+
+    public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => new PostgresRecordStoreHeads(dataSource).LastAsync(ct);
+
+    public Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct) => new PostgresRecordStoreHeads(dataSource).AcceptAsync(head, ct);
 
     public async Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct)
     {

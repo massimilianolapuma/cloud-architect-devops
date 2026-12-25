@@ -26,9 +26,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer(IRepositoryHeads? heads = null, MoveService? moves = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+    private TenantObserver Observer(IRepositoryHeads? heads = null, MoveService? moves = null, MoveGuard? guard = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
-        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads, moves);
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads, moves, guard);
 
     private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
     {
@@ -343,6 +343,27 @@ public sealed class TenantObserverTests
         await FileAfterARound(); // once
         Assert.Equal(OutboxKinds.Move, Assert.Single(_registry.Outbox).Kind);
         Assert.Equal("tenant-manager", Assert.Single(_registry.Events, e => e.Kind == EventKinds.OldCopyGone).Subject);
+    }
+
+    /// <summary>A registry from before a departure: the round changes nothing, not even what the cluster would allow.</summary>
+    [Fact]
+    public async Task WhileTheRecordsKnowMoreThanTheRegistry_ARoundChangesNothing()
+    {
+        Seed(TenantStates.Provisioning);
+        (_cluster.App, _cluster.Job) = (App(), Job());
+        var hub = new HubInMemory(Records.A);
+        foreach (var record in new[] { Records.Arrival(), Records.Copied(), Records.Departure() })
+        {
+            hub.Store.Files[record.Name] = WordSeal.Sign(record.Render(), HubInMemory.KeyOf(record.Signer));
+        }
+        var guard = new MoveGuard(_registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
+
+        await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Provisioning, State());
+
+        hub.Store.Files.Clear();
+        await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Ready, State());
     }
 
     /// <summary>The Job of an acceptance: the field goes with its success, in the same step as the state, and stays while it fails.</summary>

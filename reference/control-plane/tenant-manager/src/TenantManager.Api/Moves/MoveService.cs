@@ -259,7 +259,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             {
                 return refused;
             }
-            row = refused.Tenant;
+            row = await registry.GetAsync(id, ct); // as it is now, with its new version
         }
         return await FinishRefusalAsync(row!, audit, ct);
     }
@@ -275,7 +275,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             {
                 return looked;
             }
-            row = looked.Tenant!;
+            row = (await registry.GetAsync(row.Id, ct))!;
         }
         if (row.HubMove is { ArrivalGone: false })
         {
@@ -328,6 +328,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             return Refuse(why);
         }
+        var before = await store.ReadAsync(record.Name, ct);
         await store.PutAsync(record.Name, file, ct);
         logger.LogInformation("moves: {Record} from {Source} to {Target} is in the store", record.Name, record.Source, record.Target);
         switch (record.Kind)
@@ -336,6 +337,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
                 return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.TakeCopied(t, record, Hub), ct);
             case RecordKinds.Taken when row!.HubMove is not { Taken: true }:
                 return await TakenAsync(record, audit, ct);
+            case RecordKinds.Refused when !here && row is not { State: TenantStates.Departed } && (before is null || row is { State: TenantStates.Departing }) && TenantRules.OrderOfARefusal(row, record) is { } order:
+                logger.LogError("moves: ALERT: {Tenant}: {Reason}", record.Tenant, order.Reason);
+                return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.OrderOfARefusal(t, record) ?? Decision.Conflict("the row changed meanwhile: bring the record again"), ct);
             case RecordKinds.Refused when here && row is not null && TenantRules.EndArrival(row, record, Hub).Kind == ResultKind.Accepted:
                 return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.EndArrival(t, record, Hub), ct);
             default:

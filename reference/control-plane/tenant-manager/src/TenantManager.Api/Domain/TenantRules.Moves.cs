@@ -290,7 +290,8 @@ public static partial class TenantRules
             {
                 HubMove = new HubMove
                 {
-                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Copied = move.Copied, CopiedStop = move.CopiedStop, Left = move.Left, Mark = move.Mark, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
+                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Copied = move.Copied, CopiedStop = move.CopiedStop, Left = move.Left, Mark = move.Mark,
+                    ArrivalGeneration = move.ArrivalGeneration, ArrivalKey = move.ArrivalKey, EncryptedColumns = move.EncryptedColumns, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
                 },
             });
     }
@@ -373,6 +374,9 @@ public static partial class TenantRules
         tenant is null ? Decision.NotFound()
             : tenant.State != TenantStates.Departed ? Decision.Conflict($"no departure waits for an answer: the tenant is {tenant.State}")
             : NotThisMove(answer, answer.Kind, tenant, hub, MoveOf(tenant).Hub, MoveOf(tenant).HubGeneration) is { } other ? Decision.Conflict(other)
+            // A refusal of two people, or of a target that the departure never reached, names none.
+            : answer.Departure != MoveText.Digest(MoveOf(tenant).Paper ?? "") && !(answer.Kind == RecordKinds.Refused && answer.Departure == MoveRecord.NoDeparture)
+                ? Decision.Conflict($"this `{answer.Kind}` answers another departure")
             : null;
 
     /// <summary>
@@ -750,6 +754,11 @@ public static partial class TenantRules
         {
             return Decision.Conflict(other);
         }
+        // Killed between the record and the row: a return that is over is departed again here too.
+        if (tenant.State == TenantStates.Refused && move is { ArrivalGone: true, Before: { } before })
+        {
+            return DepartedAgain(tenant, before, DetailOf(refusal));
+        }
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(refusal),
             OnRow: t => t with { HubMove = move with { Accepted = false, Paper = refusal.Render(), Stored = true, ArrivalGone = tenant.State == TenantStates.Refused && move.ArrivalGone, Mark = ClosedMarks.Highest(move.Mark, refusal.Closed), Build = BuildOnceEnded(tenant) } });
     }
@@ -758,6 +767,29 @@ public static partial class TenantRules
     private static string? BuildOnceEnded(Tenant tenant) => FileWord(tenant) == Prepared ? null : MoveOf(tenant).Build;
 
     // ---- at both
+
+    /// <summary>
+    /// What a refusal carries to a source that the tenant never left. Stopped for that move, it is marked as closed as the
+    /// target had it: called off, it stays closed. A tenant that works on is not closed by another hub's record; that is
+    /// written down, and a person gives the order here. Null when there is nothing to say.
+    /// </summary>
+    public static Decision? OrderOfARefusal(Tenant? tenant, MoveRecord refusal)
+    {
+        if (tenant is null || refusal.Closed == ClosedMarks.None)
+        {
+            return null;
+        }
+        var detail = DetailOf(refusal);
+        if (tenant.State != TenantStates.Departing)
+        {
+            return new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, Detail: detail,
+                Reason: $"{refusal.Target} refused it with `closed: {refusal.Closed}`. The tenant is {tenant.State} here, and that order is not in force: give it here");
+        }
+        var move = MoveOf(tenant);
+        return ClosedMarks.Rank(refusal.Closed) <= ClosedMarks.Rank(move.Mark) ? null
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, OutboxKind: OutboxKinds.Move, Reason: $"{refusal.Target} refused it with `closed: {refusal.Closed}`: it stays closed when the move is called off", Detail: detail,
+                OnRow: t => t with { HubMove = move with { Mark = refusal.Closed } });
+    }
 
     /// <summary>
     /// The record that the row has to say is in the hub's own store. For <c>arrival</c>: now a database is made for
@@ -778,12 +810,16 @@ public static partial class TenantRules
         {
             return DepartedAgain(tenant, before, detail);
         }
-        return new Decision(ResultKind.Accepted, EventKind: EventKinds.RecordStored, OutboxKind: tenant.State == TenantStates.Arriving ? OutboxKinds.Move : null,
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.RecordStored, OutboxKind: tenant.State is TenantStates.Arriving or TenantStates.Departed ? OutboxKinds.Move : null,
             Detail: detail, OnRow: t => t with { HubMove = move with { Stored = true } });
     }
 
-    /// <summary>What the tenant file calls the state. An arrival is `prepared` until its record is stored: then only the key pair is made.</summary>
-    public static string FileWord(Tenant tenant) => tenant.State == TenantStates.Arriving && MoveOf(tenant) is { Stored: false, Accepted: false } ? Prepared : tenant.State;
+    /// <summary>
+    /// What the tenant file calls the state. An arrival is `prepared` until its record is stored: then only the key pair is made. A
+    /// tenant is `departing` until its departure is stored: a file that says `departed` shows that the record was there.
+    /// </summary>
+    public static string FileWord(Tenant tenant) => tenant.State == TenantStates.Arriving && MoveOf(tenant) is { Stored: false, Accepted: false } ? Prepared
+        : tenant.State == TenantStates.Departed && !MoveOf(tenant).Stored ? TenantStates.Departing : tenant.State;
 
     public const string Prepared = "prepared";
 
@@ -831,7 +867,9 @@ public static partial class TenantRules
         {
             return "this id has departed from this hub: it comes back only as an arrival";
         }
-        return existing is null && lists.FirstOrDefault(l => l.Source != hub && l.Ids.Contains(id, StringComparer.Ordinal)) is { } its
+        // A row that is only deleted does not say whose the id is: a preparation that was given up leaves one too. Its first list
+        // does. One that came here with files, lived and was offboarded here is this hub's.
+        return existing is null or { State: TenantStates.Deleted, HubMove: null or { Copied: null } } && lists.FirstOrDefault(l => l.Ids.Contains(id, StringComparer.Ordinal)) is { } its && (existing is null || its.Source != hub)
             ? $"this id is on the list of {its.Source}: it is not a new one"
             : null;
     }
@@ -854,9 +892,12 @@ public static partial class TenantRules
         var elsewhere = WhereItIsNot(tenant);
         if (ClosedMarks.Rank(move.Mark) >= ClosedMarks.Rank(ClosedMarks.Suspended))
         {
-            return Decision.Conflict(elsewhere ?? $"it is ordered closed already ({move.Mark}), and the move carries that");
+            // Written down again: the order that travelled may have been lifted there since.
+            return elsewhere is null ? Decision.Conflict($"it is ordered closed already ({move.Mark}), and the move carries that")
+                : new Decision(ResultKind.NotInForce, EventKind: EventKinds.SuspensionNotInForce, Reason: elsewhere, Detail: new JsonObject { ["tenantIsAt"] = move.Hub });
         }
         return new Decision(elsewhere is null ? ResultKind.Accepted : ResultKind.NotInForce, EventKind: elsewhere is null ? EventKinds.Suspended : EventKinds.SuspensionNotInForce,
+            OutboxKind: OutboxKinds.Move, // the file says `suspended`, and has no rehearsal any more
             Reason: elsewhere ?? OnlyFromTheOpening(tenant), Detail: elsewhere is null ? null : new JsonObject { ["tenantIsAt"] = move.Hub },
             OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Suspended, RehearsalCopied = null } });
     }
@@ -871,6 +912,7 @@ public static partial class TenantRules
         }
         var elsewhere = WhereItIsNot(tenant);
         return new Decision(elsewhere is null ? ResultKind.Accepted : ResultKind.NotInForce, EventKind: elsewhere is null ? EventKinds.OffboardingApproved : EventKinds.OffboardingApprovedNotInForce,
+            OutboxKind: OutboxKinds.Move,
             Reason: elsewhere ?? OnlyFromTheOpening(tenant), Detail: elsewhere is null ? null : new JsonObject { ["tenantIsAt"] = move.Hub },
             OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Offboarding, RehearsalCopied = null, PurgeAfter = elsewhere is null ? purgeAfter : null } });
     }

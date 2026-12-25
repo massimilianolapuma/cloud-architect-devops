@@ -20,7 +20,18 @@ internal sealed class InMemoryRecordStore : IRecordStore
     /// <summary>Runs once, between the look of the caller and its write.</summary>
     public Action? BeforeNextWrite { get; set; }
 
-    public Task<string?> ReadAsync(string name, CancellationToken ct) => FailReads ? throw new RecordStoreException("the store does not answer") : Task.FromResult(Files.GetValueOrDefault(name));
+    private readonly HashSet<string> _heads = [];
+
+    public Task<string> HeadAsync(CancellationToken ct)
+    {
+        var head = FailReads ? throw new RecordStoreException("the store does not answer", unreachable: true) : MoveText.Digest(string.Join('\n', Files.Select(f => f.Key + MoveText.Digest(f.Value))));
+        _heads.Add(head);
+        return Task.FromResult(head);
+    }
+
+    public async Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct) => new HashSet<string>(_heads) { await HeadAsync(ct) };
+
+    public Task<string?> ReadAsync(string name, CancellationToken ct) => FailReads ? throw new RecordStoreException("the store does not answer", unreachable: true) : Task.FromResult(Files.GetValueOrDefault(name));
 
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct) =>
         FailReads ? throw new RecordStoreException("the store does not answer") : Task.FromResult<IReadOnlyList<string>>(Files.Keys.ToList());

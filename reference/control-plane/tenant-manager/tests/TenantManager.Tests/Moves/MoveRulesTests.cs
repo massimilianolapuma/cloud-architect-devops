@@ -60,6 +60,23 @@ public sealed class MoveRulesTests
         Assert.Null(Of(RefusedRow()).Copied);
     }
 
+    /// <summary>A row that a later version wrote is read. No write of this one drops what it cannot read.</summary>
+    [Fact]
+    public void AFieldOfALaterVersion_IsReadOver_AndNeverDropped()
+    {
+        var json = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(new HubMove { Stop = 4, Mark = ClosedMarks.Suspended, Before = new DepartedBefore(1, Records.B, 2, "x", 1, ClosedMarks.None, null) }))!.AsObject();
+        json["LaterField"] = 7;
+        json["Before"]!["Other"] = "y";
+        var read = System.Text.Json.JsonSerializer.Deserialize<HubMove>(json.ToJsonString())!;
+        Assert.Equal((4, ClosedMarks.Suspended), (read.Stop, read.Mark));
+        Assert.Null(HubMove.WouldDrop(read, read with { Stop = 5 }));
+        Assert.Contains("LaterField\":7", System.Text.Json.JsonSerializer.Serialize(read with { Stop = 5 }));
+        Assert.Contains("drop them: Before.Other, LaterField", HubMove.WouldDrop(read, read.Rest()));
+        Assert.Contains("Before.Other", HubMove.WouldDrop(read, read with { Before = null }));
+        Assert.NotNull(HubMove.WouldDrop(read, null));
+        Assert.Null(HubMove.WouldDrop(new HubMove { Stop = 1 }, null));
+    }
+
     /// <summary>Settings alone do not give a hub the right to onboard: the full list of the former hub does.</summary>
     [Fact]
     public void AfterAPair_NobodyOnboards_BeforeTheListOfTheFormerHubIsHere()
@@ -741,7 +758,9 @@ public sealed class MoveRulesTests
         Assert.NotNull(Why(Records.A, "initech", null, first));
         Assert.Null(Why(Records.B, "initech", null, first));
         Assert.Contains("on the list", Why(Records.B, "acme", null, first));
-        Assert.Null(Why(Records.B, "acme", Ready(2) with { State = TenantStates.Deleted }, first)); // it arrived, and was deleted here
+        Assert.Null(Why(Records.B, "acme", Ready(2) with { State = TenantStates.Deleted, HubMove = new HubMove { Copied = Records.Copied().Result } }, first)); // it arrived, and was deleted here
+        Assert.Contains("on the list", Why(Records.B, "acme", Ready(2) with { State = TenantStates.Deleted }, first)); // only prepared, and given up
+        Assert.Null(Why(Records.A, "acme", Ready() with { State = TenantStates.Deleted }, first, back with { Ids = ["acme", "initech"] })); // its own: the other list only gives it back
         Assert.Null(Why(Records.A, "umbrella", null, first, back)); // the waves were called off
         Assert.Contains("on the list", Why(Records.A, "initech", null, first, back));
         Assert.NotNull(Why(Records.B, "umbrella", null, first, back));
@@ -1022,11 +1041,12 @@ public sealed class MoveRulesTests
         var arrival = $"arrival: {{\"generation\": 2, \"publicKey\": \"{Records.Key}\"}}\nencryptedColumns: \"public.orders.card\"\n";
         Assert.EndsWith($"lifecycle: \"active\"\nmove: \"departing\"\nstop: 1\n{arrival}", File(Departing()));
         Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"departing\"\nstop: 1\n{arrival}", File(Departing(ClosedMarks.Suspended)));
-        Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"departed\"\nstop: 1\n", File(Departed()));
+        Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"departed\"\nstop: 1\n", File(Stored(Departed())));
+        Assert.Equal(File(Departing()), File(Departed())); // until the departure is stored nobody reads that it left
         Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"refused\"\narrivalChart: \"{Records.Build}\"\n", File(RefusedRow()));
         Assert.EndsWith("lifecycle: \"active\"\nstop: 1\n", File(Do(Departing(), TenantRules.CallOffMove(Departing())))); // the password of that stop is still to be taken back
         Assert.Equal("tenant(acme): move departing", GitCliWriter.Message("acme", File(Departing()), File(Ready())));
-        Assert.Equal("tenant(acme): move departed", GitCliWriter.Message("acme", File(Departed()), File(Departing())));
+        Assert.Equal("tenant(acme): move departed", GitCliWriter.Message("acme", File(Stored(Departed())), File(Departed())));
         Assert.Equal("tenant(acme): move ended", GitCliWriter.Message("acme", File(Ready()), File(Departing())));
         Assert.Equal("tenant(acme): move ended", GitCliWriter.Message("acme", File(Ready() with { State = TenantStates.Suspended }), File(Departed())));
         Assert.Equal("tenant(acme): move arriving", GitCliWriter.Message("acme", File(Arriving()), null));
@@ -1039,7 +1059,7 @@ public sealed class MoveRulesTests
             files with { OfHubs = files.OfHubs! with { OldCopy = true } }, stop with { Move = null, OfHubs = new(OldCopy: true) }, stop with { Move = TenantRules.Prepared, OfHubs = new(OldCopy: true) },
             stop with { Lifecycle = Lifecycle.Purge }, stop with { OfHubs = null }, stop with { OfHubs = stop.OfHubs! with { Stop = 0 } }, stop with { OfHubs = stop.OfHubs! with { Arrival = null } },
             stop with { OfHubs = stop.OfHubs! with { Copied = new(hex, 1, 1) } }, stop with { OfHubs = stop.OfHubs! with { Rehearsal = new(null, null, 1) } }, stop with { OfHubs = stop.OfHubs! with { EncryptedColumns = "x" } },
-            stop with { Tier = "premium", Ring = "premium" }, OutboxProcessor.SpecOf(Departed()) with { Lifecycle = Lifecycle.Active },
+            stop with { Tier = "premium", Ring = "premium" }, OutboxProcessor.SpecOf(Stored(Departed())) with { Lifecycle = Lifecycle.Active },
             files with { OfHubs = files.OfHubs! with { ArrivalChart = null } }, files with { OfHubs = files.OfHubs! with { Copied = new("abc", 1, 1) } }, files with { OfHubs = files.OfHubs! with { Copied = new(hex, null, 1) } },
             files with { OfHubs = files.OfHubs! with { Rehearsal = files.OfHubs.Copied } }, rehearsed with { Lifecycle = Lifecycle.Suspended }, rehearsed with { OfHubs = rehearsed.OfHubs! with { Rehearsal = new(null, 1, 1) } },
         })

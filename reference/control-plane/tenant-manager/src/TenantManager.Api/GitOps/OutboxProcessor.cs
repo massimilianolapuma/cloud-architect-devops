@@ -68,7 +68,7 @@ public sealed class OutboxProcessor(
         {
             var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
             // Every one of these words closes the tenant by itself. `suspended` besides says that it is to stay closed.
-            var closed = move.Mark != ClosedMarks.None || tenant.State is TenantStates.Departed or TenantStates.Refused;
+            var closed = move.Mark != ClosedMarks.None || TenantRules.FileWord(tenant) is TenantStates.Departed or TenantStates.Refused;
             return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring,
                 closed ? Lifecycle.Suspended : Lifecycle.Active, TenantRules.FileWord(tenant), OfHubs(tenant, move));
         }

@@ -204,6 +204,11 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         {
             return new RegistryResult(decision.Kind, current, decision.Reason);
         }
+        var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, newTier, clock.GetUtcNow());
+        if (HubMove.WouldDrop(current?.HubMove, updated.HubMove) is { } lost)
+        {
+            return RegistryResult.Conflict(lost);
+        }
         if (decision.NewRow is { } row)
         {
             if (!await WriteWhole(connection, tx, row, current is not null, ct))
@@ -214,7 +219,6 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             return RegistryResult.Accepted(row);
         }
 
-        var updated = TenantRules.Apply(current!, decision, newTier, clock.GetUtcNow());
         await using (var update = new NpgsqlCommand(
             """
             UPDATE tenants SET tier = @tier, ring = @ring, state = @state, updated_at = @now, move_phase = @phase,
@@ -406,6 +410,10 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             update.Parameters.AddWithValue("id", from.Id);
             update.Parameters.AddWithValue("version", from.Version);
             var next = from.MoveTo(toState, toMovePhase, clock.GetUtcNow());
+            if (HubMove.WouldDrop(from.HubMove, next.HubMove) is { } lost)
+            {
+                throw new InvalidOperationException($"{from.Id}: {lost}");
+            }
             update.Parameters.Add(Time("applied", next.SuspensionAppliedAt));
             update.Parameters.Add(Time("purge", next.PurgeAfter));
             update.Parameters.Add(MoveOf(next));

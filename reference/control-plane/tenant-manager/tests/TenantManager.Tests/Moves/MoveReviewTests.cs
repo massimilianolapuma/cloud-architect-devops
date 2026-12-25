@@ -1,0 +1,353 @@
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
+using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
+using TenantManager.Tests.GitOps;
+using TenantManager.Tests.Recovery;
+using Xunit.Abstractions;
+
+namespace TenantManager.Tests.Moves;
+
+/// <summary>The findings of the independent review of 2026-12-25, one test each. T7 and T13 were changed where the right answer is another one than the probe asked for.</summary>
+public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
+{
+    private readonly RecoveryScenario _s;
+    private readonly ITestOutputHelper _out;
+    private readonly InMemoryRecordStore _store = new();
+    private string _hub = Records.A;
+    private static readonly Audit Omar = new("omar", "t"), Rita = new("rita", "t"), Ada = new("ada", "t");
+    private static readonly CancellationToken No = CancellationToken.None;
+
+    public MoveReviewTests(SignersFixture people, ITestOutputHelper output)
+    {
+        _out = output;
+        _s = new RecoveryScenario(people)
+        {
+            NoMovesBy = null,
+            Records = ct => MovesRead.ReadAsync(_store, new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub))), new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct),
+        };
+        _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+    }
+
+    public void Dispose() => _s.Dispose();
+
+    private void Store(params MoveRecord[] records)
+    {
+        foreach (var r in records) _store.Files[r.Name] = WordSeal.Sign(r.Render(), HubInMemory.KeyOf(r.Signer));
+    }
+
+    private Tenant Acme => _s.RowOf("acme")!;
+
+    // T1: Git newer than registry and store. The file says `departed`.
+    [Theory]
+    [InlineData("ready/1", true)]
+    [InlineData("ready/1", false)]
+    [InlineData(null, true)]
+    public async Task T1_FileSaysDeparted_StoreAndRegistryOlder(string? row, bool arrivalInStore)
+    {
+        _s.Tenant("acme", row, null, list: "ready/1", cluster: "active/1");
+        _s.Push("acme", RecoveryScenario.File("acme", "suspended", 1, move: "departed"));
+        if (arrivalInStore) Store(Records.Arrival());
+        Comparison c;
+        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { _out.WriteLine("REFUSED " + e.Message); return; }
+        var entry = c.Entries.Single(e => e.Id == "acme");
+        _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}\nnotes: {string.Join(" | ", entry.Notes)}");
+        var resumed = await _s.Registry.ResumeAsync("acme", Omar, No);
+        _out.WriteLine($"resume by one operator: {resumed.Kind}, row {Acme.State}, file {OutboxProcessor.SpecOf(Acme).Lifecycle} move={OutboxProcessor.SpecOf(Acme).Move}");
+        Assert.NotEqual(ResultKind.Accepted, resumed.Kind);
+    }
+
+    // T2: at the target; the store lacks `taken`, the living row shows that the tenant came and is open.
+    [Fact]
+    public async Task T2_StoreWithoutTaken_ALivingTenantIsNotTakenForAnArrival()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "ready/2", null, list: "ready/2", cluster: "active/2");
+        var living = Acme with { HubMove = new HubMove { Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1 } };
+        _s.Registry.Seed(living);
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(living)));
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+        Comparison c;
+        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { _out.WriteLine("REFUSED " + e.Message); return; }
+        var entry = c.Entries.Single(e => e.Id == "acme");
+        _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}; copies {string.Join(" | ", entry.Copies)}; row {Acme.State}");
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        var refused = await hub.Moves.RefuseAsync("acme", Omar, No); // what the list offers: "or ended with a refusal"
+        _out.WriteLine($"refusal: {refused.Kind} {refused.Reason}; row {Acme.State}; store: {string.Join(", ", _store.Files.Keys)}");
+        // `taken` had not been carried yet: the source takes the tenant back, with the data from before the move.
+        var a = new HubInMemory(Records.A);
+        foreach (var r in new[] { Records.Arrival(), Records.Copied(), Records.Departure() }) a.Store.Files[r.Name] = WordSeal.Sign(r.Render(), HubInMemory.KeyOf(r.Signer));
+        a.Registry.Seed(new Tenant("acme", "Acme", "prod", "standard", "pool-a", TenantStates.Departed, 1, DateTimeOffset.UtcNow) { HubMove = new HubMove { Stop = 1, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), Stored = true, HasDeparted = true } });
+        await a.Moves.ReceiveAsync(_store.Files["acme/2/refused"], Omar, No);
+        var back = await a.Moves.TakeBackAsync("acme", Omar, No);
+        var open = await a.Registry.ResumeAsync("acme", Omar, No);
+        _out.WriteLine($"at the source: return {back.Kind}, resume {open.Kind}, row {a.Row!.State}: what was written at the target since the acceptance is lost");
+        Assert.Equal(TenantStates.Ready, Acme.State);
+    }
+
+    // T3: only prepared at B, registry lost; then onboarding of an id that is on A's list.
+    [Fact]
+    public async Task T3_AnIdOnTheOtherHubsList_IsNotOnboarded_AfterAPreparedArrivalWasGivenUp()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme");
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 2, move: "prepared"));
+        var list = new IdList(1, Records.A, Records.B, ["acme"]);
+        _store.Files[list.Name] = WordSeal.Sign(list.Render(), HubInMemory.KeyOf(Records.A));
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        _out.WriteLine("before: " + (await hub.Moves.WhyNotOnboardAsync("acme", No)).Why);
+        await _s.Recover();
+        _out.WriteLine($"row after the recovery: {Acme.State}/{Acme.Generation}, HasDeparted {Acme.HubMove?.HasDeparted}");
+        var (why, seen) = await hub.Moves.WhyNotOnboardAsync("acme", No);
+        var asked = await _s.Registry.OnboardAsync(new NewTenant("acme", "New", "prod", "standard", "pool-b", "customer", "standard") { IdListsSeen = seen }, Omar, No);
+        _out.WriteLine($"why not: {why ?? "null"}; onboarding: {asked.Kind}, {asked.Tenant?.State}/{asked.Tenant?.Generation}");
+        Assert.NotNull(why);
+    }
+
+    private static Tenant Ready(int g = 1) => new("acme", "Acme test", "prod", "standard", "pool-a", TenantStates.Ready, g, DateTimeOffset.UtcNow);
+
+    private static async Task Must(Task<RegistryResult> t) { var r = await t; Assert.True(r.Kind == ResultKind.Accepted, r.Kind + " " + r.Reason); }
+
+    private static async Task Carry(HubInMemory from, HubInMemory to, string name) => await Must(to.Moves.ReceiveAsync(from.Store.Files[name], Omar, No));
+
+    private static async Task<int> Prepare(HubInMemory from, HubInMemory to)
+    {
+        var plan = new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", from.Name, from.Row!.Generation, Records.Build, "");
+        await Must(to.Moves.ArriveAsync(plan, Omar, No));
+        to.Cluster.MadeThePair(to.Row!);
+        await Must(to.Moves.SayArrivalAsync("acme", null, Omar, No));
+        await Carry(to, from, $"acme/{to.Row!.Generation}/arrival");
+        return to.Row!.Generation;
+    }
+
+    private static async Task Leave(HubInMemory from, HubInMemory to, int g)
+    {
+        await Must(from.Moves.StopAsync("acme", g, "", Omar, No));
+        var stop = from.Row!.HubMove!.Stop;
+        from.Cluster.RanAtTheSource(from.Row!, "data");
+        await Must(from.Moves.SayCopiedAsync("acme", to.Name, g, MadeIn.Stop(stop), No));
+        await Carry(from, to, $"acme/{g}/copied-{stop}");
+        to.Cluster.Loaded(to.Row!, "data");
+        await Must(from.Moves.DepartAsync("acme", to.Name, g, Omar, No));
+        await Carry(from, to, $"acme/{g}/departure");
+    }
+
+    private static async Task Move(HubInMemory from, HubInMemory to)
+    {
+        var g = await Prepare(from, to);
+        await Leave(from, to, g);
+        await Must(to.Moves.AcceptAsync("acme", Omar, No));
+        await Carry(to, from, $"acme/{g}/taken");
+        if (to.Row!.State == TenantStates.Provisioning) Assert.True(await to.Registry.TransitionAsync(to.Row!, TenantStates.Ready, null, EventKinds.Ready, null, null, null, No));
+    }
+
+    // T4: the refusal of a return is stored, and the answer is lost (or the service is killed before the row).
+    [Fact]
+    public async Task T4_ARefusedReturn_KilledBetweenStoreAndRow_IsDepartedAgain()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Move(a, b);
+        await a.Registry.RequestOffboardingAsync("acme", Rita, No);
+        await Must(a.Registry.ApproveOffboardingAsync("acme", Ada, 30, No));
+        var date = a.Row!.HubMove!.PurgeAfter;
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Rita, No));
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Ada, No));
+        await Prepare(b, a);
+        a.Store.LoseTheAnswer = true;
+        await Assert.ThrowsAsync<RecordStoreException>(() => a.Moves.RefuseAsync("acme", Omar, No));
+        a.Store.LoseTheAnswer = false;
+        for (var i = 1; i <= 3; i++)
+        {
+            var again = await a.Moves.RefuseAsync("acme", Omar, No);
+            _out.WriteLine($"same call, {i}: {again.Kind} {again.Reason}; row {a.Row!.State}/{a.Row.Generation}, stored {a.Row.HubMove!.Stored}, gone {a.Row.HubMove.ArrivalGone}, purge date in the row {a.Row.HubMove.PurgeAfter}, before {a.Row.HubMove.Before?.PurgeAfter}");
+        }
+        _out.WriteLine($"purge of the copy, 60 days later: {TenantRules.StartPurgeAfterMove(a.Row, DateTimeOffset.UtcNow.AddDays(60)).Reason}");
+        var plan = new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", Records.B, 3, Records.Build, "");
+        var next = await a.Moves.ArriveAsync(plan, Omar, No);
+        _out.WriteLine($"next arrival: {next.Kind}, remembers the departure: {a.Row!.HubMove!.Before is not null}");
+        Assert.Equal((TenantStates.Departed, date), (a.Row.HubMove.Before is null ? a.Row.State : TenantStates.Departed, a.Row.HubMove.Before?.PurgeAfter));
+    }
+
+    // T5: the mark that the person who resumes has to see.
+    [Fact]
+    public async Task T5_TheMark_StaysWhileTheTenantIsClosed()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        var g = await Prepare(a, b);
+        await Leave(a, b, g);
+        var order = await a.Registry.SuspendAsync("acme", Rita, No);
+        _out.WriteLine($"order at A: {order.Kind} {order.Reason}");
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        await Carry(b, a, $"acme/{g}/refused");
+        await Must(a.Moves.TakeBackAsync("acme", Omar, No));
+        _out.WriteLine($"back: {a.Row!.State}, mark {a.Row.HubMove!.Mark}");
+        await Must(a.Registry.ChangeRingAsync("acme", "early", Omar, No));
+        _out.WriteLine($"after a change of ring: {a.Row!.State}, mark {a.Row.HubMove?.Mark}");
+        Assert.Equal(ClosedMarks.Suspended, a.Row.HubMove?.Mark);
+    }
+
+    // T6: the store comes back older while the service runs.
+    [Fact]
+    public async Task T6_AStoreThatWentBack_IsNoticed()
+    {
+        var root = Directory.CreateTempSubdirectory("probe").FullName;
+        var script = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Here())!, "../../../../../provider-migration/store/init.sh"));
+        var bare = Path.Combine(root, "s.git");
+        Assert.Equal(0, Run("sh", script, bare, Records.A));
+        using var store = new GitRecordStore(Records.A, bare, Path.Combine(root, "clone"));
+        await store.PutAsync("acme/2/arrival", "one\n", No);
+        await store.PutAsync("acme/2/departure", "two\n", No);
+        _out.WriteLine("before: " + string.Join(", ", await store.ListAsync(No)));
+        Assert.Equal(0, Run("git", "-C", bare, "update-ref", "refs/heads/main", "refs/heads/main~1")); // a restore from an older copy
+        IReadOnlyList<string> after;
+        try { after = await store.ListAsync(No); } catch (RecordStoreException e) { _out.WriteLine("NOTICED " + e.Message); Directory.Delete(root, true); return; }
+        _out.WriteLine("after the store went back: " + string.Join(", ", after) + "; departure: " + (await store.ReadAsync("acme/2/departure", No) ?? "null"));
+        Directory.Delete(root, true);
+        Assert.Contains("acme/2/departure", after);
+    }
+
+    private static string Here([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
+    private static int Run(string f, params string[] args)
+    {
+        var p = new System.Diagnostics.ProcessStartInfo(f) { RedirectStandardError = true, RedirectStandardOutput = true };
+        foreach (var x in args) p.ArgumentList.Add(x);
+        using var q = System.Diagnostics.Process.Start(p)!; q.WaitForExit(); return q.ExitCode;
+    }
+
+    // T7: registry and Git of a hub are restored together; the service starts in normal mode. The store knows that the tenant left.
+    [Fact]
+    public async Task T7_ARowOlderThanItsOwnStore_OpensNothing()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Move(a, b);
+        var restored = new HubInMemory(Records.A, null, a.Store);
+        restored.Registry.Seed(Ready()); // as in the backup
+        _out.WriteLine($"B: {b.Row!.State}; A after the restore: {restored.Row!.State}, its file: {OutboxProcessor.SpecOf(restored.Row).Lifecycle}");
+        // The registry alone does not read the store, and is not asked alone: the guard stands before every write of the service.
+        // MoveApiTests has the same over HTTP, with the outbox, the reconciler and the observer.
+        var guard = new MoveGuard(restored.Registry, null, restored.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
+        var why = await guard.WhyNotAsync(No);
+        _out.WriteLine(why ?? "nothing in the way");
+        Assert.Contains("this registry is older than the record store of site-a: acme: acme/2/departure is in this hub's store (it is at site-b), and the row says ready, generation 1", why);
+        var whole = new MoveGuard(a.Registry, null, a.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
+        Assert.Null(await whole.WhyNotAsync(No));
+    }
+
+    // T8: a second order at the hub that was left, when the first mark travelled and was lifted there.
+    [Fact]
+    public async Task T8_AnOrderAtTheHubThatWasLeft_IsWrittenDown()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Must(a.Registry.SuspendAsync("acme", Omar, No));
+        await Move(a, b);
+        await Must(b.Registry.ResumeAsync("acme", Omar, No));
+        var events = (await a.Registry.EventsAsync("acme", No)).Count;
+        var order = await a.Registry.SuspendAsync("acme", Rita, No);
+        _out.WriteLine($"B: {b.Row!.State}. A answers {order.Kind}: {order.Reason}; new events: {(await a.Registry.EventsAsync("acme", No)).Count - events}");
+        Assert.True((await a.Registry.EventsAsync("acme", No)).Count > events);
+    }
+
+    // T9: an order while a rehearsal of the target is in the file.
+    [Fact]
+    public async Task T9_AnOrderAtTheTarget_WritesTheFile()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        var g = await Prepare(a, b);
+        await Must(a.Moves.StartRehearsalAsync("acme", g, "", Omar, No));
+        a.Cluster.RanAtTheSource(a.Row!, "data", rehearsal: true);
+        var n = a.Row!.HubMove!.Rehearsal;
+        await Must(a.Moves.SayCopiedAsync("acme", b.Name, g, MadeIn.RehearsalRun(n), No));
+        await Carry(a, b, $"acme/{g}/copied-rehearsal-{n}");
+        b.Registry.CompleteOutbox();
+        var before = GitCliWriter.Render(OutboxProcessor.SpecOf(b.Row!));
+        await Must(b.Registry.SuspendAsync("acme", Omar, No));
+        var pending = await b.Registry.TenantsWithPendingOutboxAsync(No);
+        _out.WriteLine($"the file has to change: {before != GitCliWriter.Render(OutboxProcessor.SpecOf(b.Row!))}; an entry in the outbox: {pending.Contains("acme")}");
+        Assert.Contains("acme", pending);
+    }
+
+    // T10: an answer to another departure is stored, and takes the place of the right one.
+    [Fact]
+    public async Task T10_AnAnswerToAnotherDeparture_IsNotStored()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        var g = await Prepare(a, b);
+        await Leave(a, b, g);
+        var wrong = Records.Taken(g) with { Departure = Records.Hash };
+        var r = await a.Moves.ReceiveAsync(WordSeal.Sign(wrong.Render(), HubInMemory.KeyOf(Records.B)), Omar, No);
+        _out.WriteLine($"wrong taken: {r.Kind} {r.Reason}; in the store: {a.Store.Files.ContainsKey($"acme/{g}/taken")}");
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        try { var x = await a.Moves.ReceiveAsync(b.Store.Files[$"acme/{g}/refused"], Omar, No); _out.WriteLine($"right refused: {x.Kind} {x.Reason}"); } catch (MoveRefusedException e) { _out.WriteLine("right refused: " + e.Message); }
+        Assert.False(a.Store.Files.ContainsKey($"acme/{g}/taken"));
+    }
+
+    // T11: a return refused, and the registry is of the time of the arrival: does the approved purge date survive?
+    [Fact]
+    public async Task T11_ThePurgeDateOfTheCopy_SurvivesARecovery_FromARowThatHasIt()
+    {
+        var date = new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        _s.Tenant("acme", "arriving/3", null, cluster: "suspended/3");
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.B, HubGeneration = 2, Build = Records.Build, EncryptedColumns = "", Paper = Records.Arrival(3, Records.B, Records.A).Render(), Stored = true, HasDeparted = true,
+            Before = new DepartedBefore(1, Records.B, 2, Records.Departure().Render(), 1, ClosedMarks.Suspended, date) } });
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Acme)));
+        Store(Records.Arrival(), Records.Copied(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A), Records.Refused(3, Records.B, Records.A));
+        await _s.Recover();
+        _out.WriteLine($"row {Acme.State}/{Acme.Generation}, purge {Acme.HubMove!.PurgeAfter}, copy gone {Acme.HubMove.CopyGone}");
+        Assert.Equal((TenantStates.Departed, 1, date), (Acme.State, Acme.Generation, Acme.HubMove.PurgeAfter));
+    }
+
+    // T12: an offboarding that two people ordered at the target, which then refuses an arrival to which the tenant never left.
+    [Fact]
+    public async Task T12_AnOrderCarriedByARefusal_ReachesASourceThatNeverDeparted()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        var g = await Prepare(a, b);
+        await Must(a.Moves.StopAsync("acme", g, "", Omar, No));
+        await Must(b.Registry.RequestOffboardingAsync("acme", Rita, No));
+        var approved = await b.Registry.ApproveOffboardingAsync("acme", Ada, 30, No);
+        _out.WriteLine($"approved at B: {approved.Kind}, {approved.Reason}");
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        var file = b.Store.Files[$"acme/{g}/refused"];
+        _out.WriteLine("the record says " + file.Split('\n').First(l => l.StartsWith("closed")));
+        var events = (await a.Registry.EventsAsync("acme", No)).Count;
+        var got = await a.Moves.ReceiveAsync(file, Omar, No);
+        _out.WriteLine($"A: {got.Kind}, note '{got.Reason}', new events {(await a.Registry.EventsAsync("acme", No)).Count - events}, mark {a.Row!.HubMove!.Mark}");
+        await Must(a.Moves.CallOffAsync("acme", Omar, No));
+        _out.WriteLine($"called off: {a.Row!.State}");
+        Assert.NotEqual(TenantStates.Provisioning, a.Row.State);
+    }
+
+    // T13: a return that is given up while the old copy is still there.
+    [Fact]
+    public async Task T13_AReturnGivenUp_BeforeTheOldCopyIsGone_HasAWayOut()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Move(a, b);
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Rita, No));
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Ada, No));
+        await Must(a.Moves.ArriveAsync(new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", Records.B, 2, Records.Build, ""), Omar, No));
+        _out.WriteLine("prepared:\n" + GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row!)));
+        (a.Cluster.OldCopyIsGone, a.Cluster.ArrivalIsGone) = (false, false); // the old database has the name of the new one, and is there
+        Assert.Contains("old copy are not gone", (await a.Moves.RefuseAsync("acme", Omar, No)).Reason);
+        Assert.Contains("move: \"refused\"\noldCopy: true\nstop: 1\n", GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row!))); // the removal goes on
+        a.Cluster.OldCopyIsGone = true;
+        Assert.Contains("key pair of generation 3 are not gone", (await a.Moves.RefuseAsync("acme", Omar, No)).Reason);
+        Assert.EndsWith("move: \"refused\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row!)));
+        a.Cluster.ArrivalIsGone = true;
+        var r = await a.Moves.RefuseAsync("acme", Omar, No);
+        _out.WriteLine($"refusal: {r.Kind} {r.Reason}; old copy {a.Row!.HubMove!.OldCopy}; file:\n{GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row))}");
+        var again = await a.Moves.ArriveAsync(new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", Records.B, 3, Records.Build, ""), Omar, No);
+        _out.WriteLine($"another arrival: {again.Kind} {again.Reason}");
+        Assert.Equal((ResultKind.Accepted, ResultKind.Accepted, 4), (r.Kind, again.Kind, a.Row!.Generation));
+    }
+}

@@ -388,6 +388,24 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   hub, or waits. If the number is right, `MaxStep` is raised for this case in a reviewed change of the code at both hubs, and put back
   after the move. That the target has such a number is no reason by itself. The number of a stop counts for one arrival only: after a bad one
   the target refuses the arrival and prepares another.
+- **The records are a third witness before every write.** Registry and Git can come back together from before a departure; then their heads agree.
+  So the service compares its rows with the record store at every call that writes, before every push, and in every round of the observer. A row that
+  is behind the records, a store that lacks what a row knows, or a store without the head that this registry saw last stops **every** write with
+  `503`, orders to close too. The way on is a recovery. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
+  seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
+  that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
+- **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then
+  `recovery add-record <file>...` here. Only the signature counts. If the head of the store is not the one that others saw, a person says by name
+  that it is whole again: `--move-records store:<name>`.
+- **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of ten moves):
+
+  | The tenant | Store has it | Store lacks it, and another witness knows it | Nobody knows it |
+  |---|---|---|---|
+  | Left | `departed`, whatever the others say | Stopped: row, file `departed`, list `departed`, or a later life anywhere | The table of the platform recovery: nobody can tell |
+  | Came | It lives here; the table decides | Stopped: it lives in a generation that was arriving, or has a chart of another hub, without `taken`. **Never taken for an arrival, whose refusal deletes the data** | Only its cluster has the generation: a person asks the other hub, then `no-move` in the incident file, or the record is brought |
+  | Came back | The later record counts | Stopped, as for *Came* | As for *Came* |
+  | Was refused | `refused`, or `departed` again with its old purge date | A file `refused` with a chart, without the `arrival`: stopped | As for *Came* |
+
 - **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
   onboarded either, whatever the registry says.
 - **The numbers of stops and rehearsals** come from the clock (seconds since 2026-01-01), and are always above the last. So a registry that

@@ -153,6 +153,13 @@ ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
 CREATE INDEX IF NOT EXISTS tenant_events_commit ON tenant_events (commit_sha) WHERE commit_sha IS NOT NULL;
 
+-- The head of the record store of the moves that this registry saw last (Moves/MoveGuard.cs). The store only grows: one
+-- that does not have this head came back from an older copy.
+CREATE TABLE IF NOT EXISTS record_store_head (
+    single boolean PRIMARY KEY DEFAULT true CHECK (single),
+    head   text    NOT NULL
+);
+
 -- The head of the tenants repository that this registry recorded: the service writes on it and on no other
 -- (GitOps/RepositoryHeads.cs). `tables` holds the numbers that PostgreSQL gave to tenants and tenant_events: a
 -- dump restored over them makes new ones, and the row counts no more. No row, or an empty `tables`: not recorded.

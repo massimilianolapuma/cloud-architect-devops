@@ -136,6 +136,16 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
     public string? OfHubs { get; init; }
 
+    /// <summary>The generation of the `arrival` that a file of the source names.</summary>
+    public int? Arrival { get; init; }
+
+    public int? CopiedStop { get; init; }
+
+    /// <summary>It names a chart or files of another hub: this generation came here, or was to.</summary>
+    public bool CameHere { get; init; }
+
+    public bool OldCopy { get; init; }
+
     public static TenantFile Parse(string path, string text)
     {
         RecoveryRefusedException Refused(string why) => new($"{path}: {why}");
@@ -183,10 +193,27 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
         {
             says = Closedness.Suspended;
         }
+        int? InMap(string field, string name)
+        {
+            if (!fields.TryGetValue(field, out var map))
+            {
+                return null;
+            }
+            try
+            {
+                using var json = JsonDocument.Parse(map);
+                return json.RootElement.TryGetProperty(name, out var number) && number.TryGetInt32(out var n) && n > 0 ? n : throw Refused($"{field} has no {name}");
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException)
+            {
+                throw Refused($"{field} cannot be read");
+            }
+        }
         return new TenantFile(match.Groups[1].Value, new Voice(Copies.File, generation, says), new TenantSettings(
             fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
             fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move))
         {
+            Arrival = InMap("arrival", "generation"), CopiedStop = InMap("copied", "stop"), CameHere = fields.ContainsKey("arrivalChart") || fields.ContainsKey("copied"), OldCopy = fields.ContainsKey("oldCopy"),
             OfHubs = TenantRules.IsFileWord(fields.GetValueOrDefault("move")) ? fields["move"] : fields.Keys.Any(MoveFields.Contains) ? "of a move" : null,
         };
     }
@@ -218,15 +245,19 @@ public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, Ten
 /// </summary>
 public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant> Tenants, string Digest)
 {
+    /// <summary>The head of the record store of the moves when the list was made; null when there was none, or on an older list.</summary>
+    public string? RecordStore { get; init; }
+
     private const string What = "last known list";
     private const string Waits = "waits";
     private const string None = "none";
     private const string Unmarked = "unmarked";
 
     /// <summary>The list as the service writes it.</summary>
-    public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now) => new()
+    public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now, string? recordStore = null) => new()
     {
         ["madeAt"] = Text(now),
+        ["recordStore"] = recordStore,
         ["tenants"] = new JsonArray(rows.Select(r => (JsonNode?)new JsonObject
         {
             ["id"] = r.Tenant.Id,
@@ -284,7 +315,7 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
                 notBefore, state == TenantStates.Migrating) { DataGone = data == Unmarked ? null : data, State = state!, Departed = departed?.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } };
         }).ToList();
         return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
-            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json))
+            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json)) { RecordStore = Read.OptionalText(root, "recordStore") }
             : throw new RecoveryRefusedException($"{What}: a tenant is on it twice");
     }
 
@@ -301,7 +332,13 @@ public sealed record IncidentOrder(string Tenant, int Generation, string Order, 
     /// <summary>A person looked at the database of a tenant of which nobody could tell, and its data is there.</summary>
     public const string DataThere = "data-there";
 
-    /// <summary>Whether the order opens or closes; the other two only answer a question of the list.</summary>
+    /// <summary>
+    /// A person asked the other hub, and this generation, which only a cluster shows, came by no move. If it did, the other hub has its
+    /// `arrival`, and that is brought here instead. It answers a question, and opens nothing.
+    /// </summary>
+    public const string NoMove = "no-move";
+
+    /// <summary>Whether the order opens or closes; the others only answer a question of the list.</summary>
     public bool OpensOrCloses => Order is Suspend or Purge or Open;
 
     /// <summary>Which copy has the tenant's tier, move and place, when the copies differ or a tier change was under way.</summary>
@@ -332,9 +369,9 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
             }
             var order = Read.OptionalText(o, "order");
             var from = Read.OptionalText(o, "from");
-            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings or IncidentOrder.DataThere))
+            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings or IncidentOrder.DataThere or IncidentOrder.NoMove))
             {
-                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open, settings or data-there");
+                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open, settings, data-there or no-move");
             }
             if (order == IncidentOrder.Settings ? !Sources.Contains(from) : Read.Optional(o, "from") is not null)
             {
@@ -382,6 +419,10 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
     /// <summary>Who looked and found the data of this generation there; null when nobody said so.</summary>
     public string? SawTheData(string tenant, int generation) =>
         Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.DataThere)?.By;
+
+    /// <summary>Who says that this generation came by no move; null when nobody did.</summary>
+    public string? KnowsOfNoMove(string tenant, int generation) =>
+        Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.NoMove)?.By;
 
     /// <summary>The newest answer to "which copy counts", and the generation that it is for.</summary>
     public IncidentOrder? SettingsOrder(string tenant) => Orders.LastOrDefault(o => o.Tenant == tenant && o.Order == IncidentOrder.Settings);
