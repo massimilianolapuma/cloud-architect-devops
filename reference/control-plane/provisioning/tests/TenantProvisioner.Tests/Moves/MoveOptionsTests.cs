@@ -17,8 +17,8 @@ public class MoveOptionsTests
     [Fact]
     public void EveryJobOfTheChart_IsUnderstood()
     {
-        Assert.Equal(25, Jobs.Length);
-        Assert.Equal(["deprovision", "end-move", "end-sessions", "freeze", "in", "out", "pair", "provision", "rehearsal"], Jobs.Select(j => j[3]).Distinct().Order(StringComparer.Ordinal));
+        Assert.Equal(28, Jobs.Length);
+        Assert.Equal(["deprovision", "end-move", "end-sessions", "erasures", "freeze", "in", "out", "pair", "provision", "rehearsal"], Jobs.Select(j => j[3]).Distinct().Order(StringComparer.Ordinal));
         Assert.All(Jobs, j => Assert.NotNull(Parse(j[2..])));
     }
 
@@ -32,15 +32,14 @@ public class MoveOptionsTests
         Assert.Equal([new("public.orders", "card"), new("public.orders", "note")], o.Encrypted);
         Assert.Equal(("data", "tenant-acme-db", "tenant_acme", "tenant-move"), (o.SecretNamespace, o.SecretName, o.DbName, o.OpenBaoRole));
         Assert.Equal(new DbEndpoint("shared-rw.data.svc.cluster.local.", 5432, CaFile: "/db-ca/ca.crt"), o.Server);
-        Assert.Null(o.Folder);
-        Assert.Equal("/move", MoveOptions.Parse([.. Args("departing", "move-"), "--move-folder", "/move"]).Folder);
+        Assert.Equal("/move", o.Folder);
     }
 
     /// <summary>The lists have the generation of the source at both hubs, or they could not be compared.</summary>
     [Fact]
     public void In_HasTheListsHeaderOfTheSource_AndItsOwnPair()
     {
-        var stop = MoveOptions.Parse(Args("copied", "move-"));
+        var stop = MoveOptions.Parse(Args("copied", "move-acme--in-"));
         var rehearsal = MoveOptions.Parse(Args("rehearsal-target", "move-"));
 
         Assert.Equal((new ListHeader("acme", 3, 123456789), "tenant-acme--move-5", new string('b', 64)), (stop.Header, stop.Pair, stop.SourceResult));
@@ -85,7 +84,7 @@ public class MoveOptionsTests
     [InlineData("prepared", "--move-key", "tenant-globex--move-5")]
     public void AValueThatIsNotThisTenants_OrNone_IsRefused(string example, string flag, string value)
     {
-        var args = Args(example, "move-");
+        var args = Args(example, example == "copied" ? "move-acme--in-" : "move-");
         args[Array.IndexOf(args, flag) + 1] = value;
 
         Assert.Throws<ArgumentException>(() => MoveOptions.Parse(args));
@@ -94,12 +93,13 @@ public class MoveOptionsTests
     [Fact]
     public void AnArgumentThatIsMissingTwiceOrOfAnotherMode_IsRefused()
     {
-        foreach (var example in new[] { "departing", "copied", "prepared", "rehearsal-source--rehearsal" })
+        string[][] all = [Args("departing", "move-"), Args("copied", "move-acme--in-"), Args("copied", "move-acme--erasures-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-")];
+        foreach (var args in all)
         {
-            var args = Args(example, "move-");
             for (var i = 0; i < args.Length; i += 2)
             {
-                if (args[i] != "--encrypted-columns") // a tenant can have none
+                // A tenant can have no encrypted column. Without the folder the program stops before it touches anything.
+                if (args[i] != "--encrypted-columns" && (args[i] != "--move-folder" || args[1] == "erasures"))
                 {
                     Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args[..i], .. args[(i + 2)..]]));
                 }
@@ -113,21 +113,21 @@ public class MoveOptionsTests
         Refused("prepared", "--db-name", "tenant_acme");
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--tenant", "acme"]));
 
-        static void Refused(string example, params string[] more) => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. Args(example, "move-"), .. more]));
+        static void Refused(string example, params string[] more) => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. Args(example, example == "copied" ? "move-acme--in-" : "move-"), .. more]));
     }
 
     /// <summary>Which result was accepted: all three arguments or none, with or without the folder.</summary>
     [Fact]
     public void Accepted_CanSayWhichResult()
     {
-        string[] result = ["--source-result", new string('b', 64), "--source-stop", "7", "--source-generation", "3"];
+        string[] result = ["--source-result", new string('b', 64), "--source-stop", "123456789", "--source-generation", "3"];
+        var first = JobOptions.Parse(Args("accepting", "provision-")); // the load is still open: it sees the files
+        var later = JobOptions.Parse(Args("accepted", "provision-"));
 
-        // The fixture's Job without them, whether the chart that made the fixture gives them or not.
-        string[] job = [.. Args("accepted", "provision-").Chunk(2).Where(a => !result.Append("--move-folder").Contains(a[0])).SelectMany(a => a)];
-
-        var o = JobOptions.Parse([.. job, .. result, "--move-folder", "/move"]);
-
-        Assert.Equal((new LoadMark(false, 7, new string('b', 64)), 3L, "/move"), (o.Accepted, o.SourceGeneration, o.MoveFolder));
+        Assert.Equal((new LoadMark(false, 123456789, new string('b', 64)), 3L, "/move"), (first.Accepted, first.SourceGeneration, first.MoveFolder));
+        Assert.Equal((first.Accepted, 3L, null), (later.Accepted, later.SourceGeneration, later.MoveFolder));
+        Assert.Equal((MoveState.Accepted, MoveState.Accepted), (first.MoveState, later.MoveState));
+        string[] job = [.. Args("accepted", "provision-").Chunk(2).Where(a => !result.Contains(a[0])).SelectMany(a => a)];
         Assert.Null(JobOptions.Parse(job).Accepted);
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. job, .. result[..4]]));
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. job, "--move-folder", "/move"]));
@@ -139,11 +139,11 @@ public class MoveOptionsTests
     [Fact]
     public void Erasures_NeedsTheFolder_AndTakesNoLogin()
     {
-        string[] args = ["--mode", "erasures", "--tenant", "acme", "--generation", "5", "--stop", "7", "--source-generation", "3", "--source-result", new string('b', 64), "--move-folder", "/move"];
+        var args = Args("copied", "move-acme--erasures-");
 
         var o = MoveOptions.Parse(args);
 
-        Assert.Equal((MoveMode.Erasures, new ListHeader("acme", 3, 7), new string('b', 64), "/move"), (o.Mode, o.Header, o.SourceResult, o.Folder));
+        Assert.Equal((MoveMode.Erasures, new ListHeader("acme", 3, 123456789), new string('b', 64), "/move"), (o.Mode, o.Header, o.SourceResult, o.Folder));
         Assert.Null(o.Server);
         for (var i = 0; i < args.Length; i += 2)
         {
