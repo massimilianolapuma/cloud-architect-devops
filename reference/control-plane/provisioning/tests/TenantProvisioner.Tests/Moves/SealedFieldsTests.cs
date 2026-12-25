@@ -1,0 +1,262 @@
+using System.Security.Cryptography;
+using System.Text;
+using TenantProvisioner.Moves;
+
+namespace TenantProvisioner.Tests.Moves;
+
+/// <summary>Two key pairs of a target, made once for all tests: 4096 bits take a moment. The private halves stay in memory.</summary>
+public sealed class KeyPairs : IDisposable
+{
+    public RSA Right { get; } = RSA.Create(4096);
+    public RSA Wrong { get; } = RSA.Create(4096);
+
+    public void Dispose()
+    {
+        Right.Dispose();
+        Wrong.Dispose();
+    }
+}
+
+/// <summary>
+/// The encrypted fields between two Jobs that never meet (design of the provider migration, "Keys"): opened at the
+/// source, sealed for the target's key pair, encrypted again there, and read back.
+/// </summary>
+public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
+{
+    private const string Pair = "tenant-acme--move-5";
+    private static readonly EncryptedColumn[] Declared = [new("public.orders", "secret")];
+    private static readonly ListHeader Stop = new("acme", 4, 7);
+    private readonly FakeTransit _source = new() { Site = "source" };
+    private readonly FakeTransit _target = new() { Site = "target" };
+
+    /// <summary>The target's OpenBao, with the private half of a pair. It opens as OpenBao does: OAEP with SHA-256.</summary>
+    private MovePair TargetPair(RSA? key = null, string? publicPem = null)
+    {
+        key ??= pairs.Right;
+        _target.Keys[Pair] = new() { ["type"] = "rsa-4096", ["exportable"] = false, ["latest_version"] = 1,
+            ["keys"] = new System.Text.Json.Nodes.JsonObject { ["1"] = new System.Text.Json.Nodes.JsonObject { ["public_key"] = publicPem ?? key.ExportSubjectPublicKeyInfoPem() } } };
+        _target.Pairs[Pair] = wrapped => key.Decrypt(wrapped, RSAEncryptionPadding.OaepSHA256);
+        return new MovePair(_target.Client(), "transit", Pair);
+    }
+
+    /// <summary>The Job at the source: its list, and the sealed file.</summary>
+    private async Task<(TenantLists List, string File)> SealAsync(FakeDatabase database, ListHeader? header = null)
+    {
+        var file = new StringWriter();
+        using var writer = new SealedWriter(file, header ?? Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        var list = await ListBuilder.BuildAsync(database, header ?? Stop, Declared,
+            new FieldReading(_source.Fields(), "tenant-acme", writer.HashKey, writer.AddAsync), CancellationToken.None);
+        await writer.CompleteAsync(CancellationToken.None);
+        return (list, file.ToString());
+    }
+
+    /// <summary>The Job at the target: fields encrypted again and written, then the same list from what stands in the database.</summary>
+    private async Task<TenantLists> ArriveAsync(FakeDatabase copy, string file, MovePair? pair = null, ListHeader? header = null, Action? beforeTheList = null)
+    {
+        using var reader = await SealedReader.OpenAsync(new StringReader(file), header ?? Stop, pair ?? TargetPair(), CancellationToken.None);
+        await reader.WriteBackAsync(_target.Fields(), "tenant-acme", copy, CancellationToken.None);
+        beforeTheList?.Invoke();
+        return await ListBuilder.BuildAsync(copy, header ?? Stop, Declared, new FieldReading(_target.Fields(), "tenant-acme", reader.HashKey), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task FieldsSealedAtTheSource_AreUnderTheTargetsKey_AndTheListsAreEqual()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (list, file) = await SealAsync(database);
+        var copy = database.Copy();
+
+        var arrived = await ArriveAsync(copy, file);
+
+        Assert.True(ListComparison.Of(list, arrived).Equal);
+        Assert.Equal(list.Hash, arrived.Hash);
+        Assert.NotEqual(database.Rows("public.orders")[0][3], copy.Rows("public.orders")[0][3]);
+        Assert.Null(copy.Rows("public.orders")[2][3]);
+    }
+
+    [Fact]
+    public async Task TheFile_HoldsNoPlaintext_AndNoTwoFilesAreAlike()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (list, file) = await SealAsync(database);
+        var (again, second) = await SealAsync(database);
+
+        Assert.DoesNotContain("first", file, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String("first"u8), file, StringComparison.Ordinal);
+        Assert.NotEqual(file, second);
+        Assert.NotEqual(list.Fields[0].Hmac, again.Fields[0].Hmac); // a new hash key for each Job
+    }
+
+    [Fact]
+    public async Task AChangedCharacterInAnEncryptedValue_IsFound()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (list, file) = await SealAsync(database);
+        var copy = database.Copy();
+
+        var arrived = await ArriveAsync(copy, file, beforeTheList: () => copy.Rows("public.orders")[0][3] = _target.Seal("tenant-acme", "First"));
+
+        Assert.Equal(["encrypted column public.orders.secret: not equal"], ListComparison.Of(list, arrived).Differences);
+    }
+
+    /// <summary>A field that the second Job missed: it still has the source's text, and the target's key does not open it.</summary>
+    [Fact]
+    public async Task AFieldLeftUnderTheSourcesKey_DoesNotOpen()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        var (_, file) = await SealAsync(database);
+        var copy = database.Copy();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => ArriveAsync(copy, file,
+            beforeTheList: () => copy.Rows("public.orders")[0][3] = database.Rows("public.orders")[0][3]));
+    }
+
+    [Fact]
+    public async Task TheWrongPair_IsRefusedBeforeOpenBaoIsAsked()
+    {
+        var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
+        var pair = TargetPair(pairs.Wrong);
+        _target.Pairs[Pair] = _ => throw new InvalidOperationException("asked");
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => SealedReader.OpenAsync(new StringReader(file), Stop, pair, CancellationToken.None));
+    }
+
+    /// <summary>Even if the public half says that it is the right one, the private half decides.</summary>
+    [Fact]
+    public async Task TheWrongPrivateHalf_DoesNotOpenTheFile()
+    {
+        var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
+        var pair = TargetPair(pairs.Wrong, pairs.Right.ExportSubjectPublicKeyInfoPem());
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => SealedReader.OpenAsync(new StringReader(file), Stop, pair, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("globex", 4L, 7L)]
+    [InlineData("acme", 5L, 7L)]
+    [InlineData("acme", 4L, 8L)]
+    [InlineData("acme", 4L, null)] // the fields of a stop are not those of a rehearsal, nor the reverse
+    public async Task AFileOfAnotherPurpose_IsRefused(string tenant, long generation, long? stop)
+    {
+        var (_, file) = await SealAsync(FakeDatabase.Example(_source, "tenant-acme"));
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() =>
+            SealedReader.OpenAsync(new StringReader(file), new ListHeader(tenant, generation, stop), TargetPair(), CancellationToken.None));
+    }
+
+    public static TheoryData<string> Damage => new()
+    {
+        "nothing", "the last batch gone", "a batch gone", "two batches exchanged", "a batch twice", "one character", "the head of another stop", "a line more",
+        "no base64", "a short batch",
+    };
+
+    [Theory]
+    [MemberData(nameof(Damage))]
+    public async Task AFileThatWasCutOrChanged_IsRefused(string damage)
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        database.Rows("public.orders").Clear();
+        database.Rows("public.orders").AddRange(Enumerable.Range(1, 1001).Select(i => new string?[] { $"{i}", "w", "n", _source.Seal("tenant-acme", $"{i}") }));
+        var (_, file) = await SealAsync(database);
+        var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+        Assert.Equal(4, lines.Count); // the head and three batches
+        var header = Stop;
+        switch (damage)
+        {
+            case "nothing": lines.Clear(); break;
+            case "the last batch gone": lines.RemoveAt(3); break;
+            case "a batch gone": lines.RemoveAt(1); break;
+            case "two batches exchanged": (lines[1], lines[2]) = (lines[2], lines[1]); break;
+            case "a batch twice": lines.Insert(2, lines[1]); break;
+            case "one character": lines[2] = lines[2][..50] + (lines[2][50] == 'A' ? 'B' : 'A') + lines[2][51..]; break;
+            case "the head of another stop": lines[0] = lines[0].Replace("\"stop\":7", "\"stop\":8", StringComparison.Ordinal); header = Stop with { Stop = 8 }; break;
+            case "a line more": lines.Add(lines[3]); break;
+            case "no base64": lines[2] = "last ???"; break;
+            case "a short batch": lines[1] = "more AAAA"; break;
+            default: throw new ArgumentException(damage);
+        }
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => ArriveAsync(database.Copy(), string.Concat(lines.Select(l => l + "\n")), header: header));
+    }
+
+    [Fact]
+    public async Task FourHundredAndOneFields_AreEncryptedAgainInTwoRequests()
+    {
+        var database = FakeDatabase.Example(_source, "tenant-acme");
+        database.Rows("public.orders").Clear();
+        database.Rows("public.orders").AddRange(Enumerable.Range(1, 401).Select(i => new string?[] { $"{i}", "w", "n", _source.Seal("tenant-acme", $"{i}") }));
+        var (_, file) = await SealAsync(database);
+
+        await ArriveAsync(database.Copy(), file);
+
+        Assert.Equal([("encrypt/tenant-acme", 400), ("encrypt/tenant-acme", 1), ("decrypt/tenant-acme", 400), ("decrypt/tenant-acme", 1)], _target.Requests);
+    }
+
+    [Fact]
+    public async Task ATenantWithoutEncryptedFields_HasAFileToo()
+    {
+        var file = new StringWriter();
+        using var writer = new SealedWriter(file, Stop, Pair, pairs.Right.ExportSubjectPublicKeyInfoPem());
+        await writer.CompleteAsync(CancellationToken.None);
+
+        using var reader = await SealedReader.OpenAsync(new StringReader(file.ToString()), Stop, TargetPair(), CancellationToken.None);
+        await reader.WriteBackAsync(_target.Fields(), "tenant-acme", new FakeDatabase(), CancellationToken.None);
+
+        Assert.Equal(writer.HashKey, reader.HashKey);
+        Assert.Empty(_target.Requests);
+    }
+
+    [Fact]
+    public void AShortKey_IsRefused()
+    {
+        using var small = RSA.Create(2048);
+
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new StringWriter(), Stop, Pair, small.ExportSubjectPublicKeyInfoPem()));
+        Assert.Throws<MoveRefusedException>(() => new SealedWriter(new StringWriter(), Stop, Pair, "no key"));
+    }
+
+    // ---- the pair in the target's OpenBao
+
+    [Fact]
+    public async Task ThePair_IsMadeOnce_AndNeverExportable()
+    {
+        var pair = new MovePair(_target.Client(), "transit", Pair);
+
+        var first = await pair.EnsureAsync(CancellationToken.None);
+
+        Assert.Equal("rsa-4096", _target.Keys[Pair]["type"]!.GetValue<string>());
+        Assert.Equal(first, await pair.EnsureAsync(CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("aes256-gcm96", false, 1)]
+    [InlineData("rsa-4096", true, 1)]
+    [InlineData("rsa-4096", false, 2)] // turned since: the signed arrival names the first version
+    public async Task APairOfAnotherKind_IsRefused(string type, bool exportable, int version)
+    {
+        var pair = TargetPair();
+        _target.Keys[Pair]["type"] = type;
+        _target.Keys[Pair]["exportable"] = exportable;
+        _target.Keys[Pair]["latest_version"] = version;
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => pair.EnsureAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public void Names_StartWithTwoHyphensAfterTheId()
+    {
+        Assert.Equal("tenant-acme--move-5", MoveNames.Pair("acme", 5));
+        Assert.Equal("tenant-acme--rehearsal", MoveNames.RehearsalKey("acme"));
+        Assert.Equal("tenant_acme_shop__move", MoveNames.Database("acme-shop"));
+        Assert.Equal("tenant_acme_shop__rehearsal", MoveNames.RehearsalDatabase("acme-shop"));
+        Assert.Throws<ArgumentException>(() => MoveNames.Pair("acme--move", 5));
+    }
+
+    /// <summary>What a log could show of the objects that hold secrets.</summary>
+    [Fact]
+    public void NoSecret_StandsInAText()
+    {
+        Assert.DoesNotContain("c2VjcmV0", new ClearField("t", "c", ["secret-key"], Encoding.UTF8.GetBytes("secret")).ToString(), StringComparison.Ordinal);
+        Assert.Equal("FieldReading { KeyName = k }", new FieldReading(_source.Fields(), "k", [1, 2, 3]).ToString());
+    }
+}

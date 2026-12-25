@@ -122,13 +122,16 @@ internal sealed class FakeTransit : HttpMessageHandler
     public Dictionary<string, JsonObject> Keys { get; } = [];
     public Dictionary<string, Func<byte[], byte[]>> Pairs { get; } = [];
 
+    /// <summary>Whose OpenBao it is: both sides have a key of the same name, and they are two keys.</summary>
+    public string Site { get; init; } = "";
+
     /// <summary>A nonce, so that the same value is never the same text twice, as with the real key.</summary>
     private int _nonce;
 
     public string Seal(string key, string plaintext) => Seal(key, Encoding.UTF8.GetBytes(plaintext));
 
     public string Seal(string key, byte[] plaintext) =>
-        "vault:v1:" + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{key}|{_nonce++}|{Convert.ToBase64String(plaintext)}"));
+        "vault:v1:" + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{Site}/{key}|{_nonce++}|{Convert.ToBase64String(plaintext)}"));
 
     public OpenBaoClient Client() => new(new HttpClient(this, disposeHandler: false) { BaseAddress = new Uri("http://openbao.invalid/") });
 
@@ -175,10 +178,10 @@ internal sealed class FakeTransit : HttpMessageHandler
         return Json(new { data = new { batch_results = results } }, results.Any(r => r.ContainsKey("error")) ? HttpStatusCode.BadRequest : HttpStatusCode.OK);
     }
 
-    private static Dictionary<string, string> Open(string key, string ciphertext)
+    private Dictionary<string, string> Open(string key, string ciphertext)
     {
         var parts = Encoding.UTF8.GetString(Convert.FromBase64String(ciphertext["vault:v1:".Length..])).Split('|');
-        return parts[0] == key ? new() { ["plaintext"] = parts[2] } : new() { ["error"] = "cipher: message authentication failed" };
+        return parts[0] == $"{Site}/{key}" ? new() { ["plaintext"] = parts[2] } : new() { ["error"] = "cipher: message authentication failed" };
     }
 
     private static HttpResponseMessage Json(object body, HttpStatusCode status = HttpStatusCode.OK) =>
