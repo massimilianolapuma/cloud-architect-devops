@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 3ba5602d47069a49c83abf870dfefd13b8bffe2040e20df53135ea5802a27b0d
+source_sha256: 883ac69390a70f6aae5922caa02a78319051705f3496d53fec82e1cafa0c68cd
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -326,7 +326,7 @@ Una sola forma, cinque tipi, firmati dal `tenant-manager` di ciascun hub. Tutti 
 
 **Ordini di chiusura.** Ogni stato accetta una sospensione o un offboarding, e i record li portano. Un ordine termina subito una prova generale. Dove il tenant è nell'altro hub la risposta è `409`, con il nome di quell'hub. **Il limite: dopo che la partenza è firmata, un ordine dato solo all'origine non raggiunge la destinazione.** Datelo in entrambi.
 
-**Un tenant in dubbio.** Elenco dei tenant, Git e record store sono confrontati prima di ogni scrittura. Se sono in disaccordo su un tenant, quel tenant è chiuso, nulla di esso viene cancellato, e tutti gli altri proseguono. Il dubbio finisce quando il suo record viene portato dall'altro hub, o quando due persone dicono che cosa è vero. L'intero hub si ferma solo per ciò che riguarda tutti: un commit che non conosce, oppure un record store che manca o a cui manca ciò che c'era. **Un ordine di chiusura passa anche allora.**
+**Un tenant in dubbio.** Elenco dei tenant, Git e record store sono confrontati prima di ogni scrittura. Se sono in disaccordo su un tenant, quel tenant è chiuso, nulla di esso viene cancellato, e tutti gli altri proseguono. Il dubbio finisce quando il suo record viene portato dall'altro hub, o quando due persone dicono che cosa è vero. L'intero hub si ferma solo per ciò che riguarda tutti: un commit che non conosce, oppure un record store che manca o a cui manca ciò che c'era. **Un ordine di chiusura passa anche allora.** C'è un caso intermedio: un tenant la cui riga è più vecchia dei suoi record mostra che l'elenco dei tenant è tornato da una copia vecchia, e che altri potrebbero mancarvi senza lasciare traccia. Finché la cosa non è risolta i tenant presenti proseguono, ma l'hub non ne accetta di nuovi: il suo nome potrebbe essere in uso nell'altro hub.
 
 ### Chi può fare che cosa nel cluster
 
@@ -610,12 +610,13 @@ Vanno in un unico file, `target.json`. Dopo di esso nessuno dovrebbe dover chied
 - **Il prodotto avviato sulla copia prima del punto di non ritorno**: si è deciso di non costruirlo. In una prova preliminare un piccolo prodotto sostitutivo è stato avviato così.
 - **Come un prodotto apre i propri campi cifrati**: una questione dell'ADR 0005.
 - **TLS verso OpenBao**, una condizione per il primo tenant.
+- **Due residui che nulla segnala.** Uno spostamento di un tenant che dura più di un giorno non genera alcun alert, quindi uno spostamento dimenticato conserva i suoi file nell'hub. Dopo un arrivo rifiutato la chiave del tenant resta nell'OpenBao di destinazione, e nessun elenco la nomina. Una persona deve cercare entrambi.
 - **I tenant su SQL Server e MongoDB non possono spostarsi**: non hanno un Job che copi, carichi o confronti. Anche chi possa caricare lì è aperto, perché un restore è un diritto del server.
 - **Una seconda persona alla partenza, rilasci trattenuti, immagini, evidenza e backup**: [nessun servizio li controlla](#che-cosa-nessun-servizio-controlla). Lo script chiede tutto tranne i rilasci trattenuti.
 - **Sforzo**: quali passi ha fatto uno script, quali richiedono una persona, quante righe differiscono tra due target. Questi numeri arrivano con la prova completa, e oggi non se ne conosce nessuno. Non si sa neppure se cinque persone riescano a gestirlo.
 - **Gli altri registri dicono dal 2026-12-25 ciò che questo chiede loro**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. Due cose sono in essi decise e non costruite: il prodotto come Application propria (ADR 0012), e una seconda persona alla partenza (ADR 0008).
 
-**Aperte per l'owner.** A Q2 (OpenTofu, e un secondo cluster locale per la prova) ha risposto l'owner, e a Q7 (se si possano cambiare il servizio, i chart e chi scrive i rilasci) il coordinatore per suo conto, in entrambi i casi con un sì il 2026-12-24. Perciò i numeri hanno dei salti.
+**Aperte per l'owner.** A Q2 (OpenTofu, e un secondo cluster locale per la prova) ha risposto l'owner, e a Q7 (se si possano cambiare il servizio, i chart e chi scrive i rilasci) il coordinatore per conto dell'owner, in entrambi i casi con un sì il 2026-12-24. Perciò i numeri hanno dei salti.
 
 | | Domanda | Raccomandato |
 |---|---|---|
@@ -748,7 +749,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 
 **Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo.
 
-- **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, e per le esecuzioni al commit `edcf920`, in quel giorno questo capitolo è l'unico resoconto:
+- **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, questo capitolo è l'unico resoconto:
   - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo a `07ca7e0`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
   - `task ref:provider-migration-jobs`, 2026-12-25, commit `7572f9a`: **exit 0, 15 casi**, 374 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732` e `64b0685`.
   - `task ref:provider-migration-records`, 2026-12-25, commit `64b0685`: **exit 0, 15 casi**, 352 s. In precedenza anche su `2fe9732`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono più recenti di queste esecuzioni. Sono passate in `task provider-migration:records`, gli stessi casi con registri in memoria, a `07ca7e0` nello stesso giorno. **Quel task nel suo insieme è fallito**, con 12 casi superati e 2 falliti: il primo si aspetta ancora `503` per l'intero hub dove ora il servizio risponde `409` per il solo tenant in dubbio, e il secondo è fallito di conseguenza (inferenza). Il task in container non ha alcuna esecuzione registrata sul codice più recente.
@@ -779,7 +780,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 
     *Un limite dell'ultima riga*: il server di database ha lo stesso nome host sui due lati, quindi uno rimasto indietro non si vedrebbe dal nome. Il nome e gli hash dell'origine restano di proposito nei record firmati e nel registro.
 
-    **Prima di queste esecuzioni ciascuna metà era fallita due volte** ed era passata una. Una delle quattro ha mostrato due difetti che avrebbero bloccato uno spostamento reale, poi corretti: la sessione di un Job interrotto teneva il suo lock sul server mentre il tenant era fermato, e un tenant che tornava non riceveva mai la sua coppia di chiavi. In quell'esecuzione qualcuno ha aiutato a mano, due volte. Le altre tre sono fallite per difetti degli script.
+    **Prima di queste esecuzioni ciascuna metà era fallita due volte** ed era passata una (in partenza al commit `20c5d87`, in entrata al commit `97f0ae2`). Una delle quattro ha mostrato due difetti che avrebbero bloccato uno spostamento reale, poi corretti: la sessione di un Job interrotto teneva il suo lock sul server mentre il tenant era fermato, e un tenant che tornava non riceveva mai la sua coppia di chiavi. In quell'esecuzione qualcuno ha aiutato a mano, due volte. Le altre tre sono fallite per difetti degli script.
 
   - `task services:test`: il servizio su due record store con firme reali, e 381.956 combinazioni di origini vecchie e perdute (il resoconto non dà ora né commit). `task services:test:db`, 2026-12-25, commit `2fe9732`: passato, 35 test del provisioner su PostgreSQL 17. Di nuovo nello stesso giorno a `dc4c171`, `20c5d87` e `edcf920`, ciascuna con exit 0; l'ultima con 74 test del registro e 36 del provisioner.
   - Il modello completo, `node run.mjs rules` e `faults` in `reference/provider-migration/model/`, 2026-12-25: 29.737.418 stati in 19 scenari, ogni ricerca terminata, nessuna violazione. Di 56 regole tolte una alla volta, la perdita di 53 è stata notata.

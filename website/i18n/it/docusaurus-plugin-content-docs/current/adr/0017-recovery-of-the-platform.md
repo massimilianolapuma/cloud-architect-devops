@@ -4,7 +4,7 @@ title: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato 
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: f3ccfdb3c95bc95d22d4f668b863932a8cc4785a802efda4d843a3d929edd2ec
+source_sha256: 8a4c012fa45f98cb935118fb2ba13dc4dfaf2ee50894cbec17aa5832bbb63b46
 ---
 
 # ADR 0017: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato e buste sigillate tenuti fuori
@@ -133,8 +133,8 @@ Opzione scelta: "Backup e ripristino su terreno preparato" per il cluster di ges
 
 ### Conferma
 
-- **La ricostruzione**: `task ref:platform-recovery`, 2026-12-25, commit `5e87465`, exit 0. Il profilo è stato cancellato e ricostruito da uno store esterno. Archivi falsi, riproposti e modificati sono stati rifiutati; registro e OpenBao sono tornati a un solo istante da backup del plugin Barman Cloud, ciascuno in un `Cluster` CloudNativePG; una copia lacerata di OpenBao è stata rifiutata; l'elenco firmato era esattamente quello atteso; due tenant sono tornati con righe uguali, e uno sospeso solo in Git è rimasto chiuso.
-- **Che cosa va storto quando si abbandona l'ordine**: `task ref:platform-recovery-failures`, su richiesta, 2026-12-25, commit `5e87465`, exit 0. Il confronto saltato, uno stamp vivo fatto entrare troppo presto, e un commit con una chiave rubata **dopo che il suo id era stato tolto dal progetto Argo CD**, che è stato rifiutato. Mentre l'id è ancora fidato nessun commit del genere è stato provato, e la credenziale di push non è stata ritirata.
+- **La ricostruzione**: `task ref:platform-recovery`, 2026-12-25, commit `5e87465` e `edcf920`, exit 0 entrambe le volte. Il profilo è stato cancellato e ricostruito da uno store esterno. Archivi falsi, riproposti e modificati sono stati rifiutati; registro e OpenBao sono tornati a un solo istante da backup del plugin Barman Cloud, ciascuno in un `Cluster` CloudNativePG; una copia lacerata di OpenBao è stata rifiutata; l'elenco firmato era esattamente quello atteso; due tenant sono tornati con righe uguali, e uno sospeso solo in Git è rimasto chiuso. Nessun tenant di queste esecuzioni si era spostato tra hub.
+- **Che cosa va storto quando si abbandona l'ordine**: `task ref:platform-recovery-failures`, su richiesta, 2026-12-25, commit `5e87465` e `edcf920`, exit 0 entrambe le volte. Il confronto saltato, uno stamp vivo fatto entrare troppo presto, e un commit con una chiave rubata **dopo che il suo id era stato tolto dal progetto Argo CD**, che è stato rifiutato. Mentre l'id è ancora fidato nessun commit del genere è stato provato, e la credenziale di push non è stata ritirata.
 - **Il confronto con tenant vivi**: `t2.sh`, 2026-12-24, commit `65293e7` e `50d017b`, exit 0 entrambe le volte. Un registro più vecchio di Git, Git perso e tornato più vecchio, una sospensione che conosceva solo il cluster, un nome riusato, un'interruzione tra riga e file, purge trattenuti che sono terminati: nessun tenant chiuso è stato visto aperto e nessuno sottoposto a purge è tornato.
 - **Entrambi sono stati rieseguiti dopo una revisione di quel giorno**, che aveva trovato difetti nella prima versione: un ordine dato mentre un passo è in esecuzione viene conservato e ferma quel passo; una chiave Transit può mancare solo per un tenant che il registro ripristinato chiama cancellato; i database sono confrontati con il registro prima del primo sync; ciò che è stato aperto viene distrutto.
 - *Prove preliminari del 2026-12-24, un nodo.* OpenBao, scritto senza pause, è andato in un secondo API server di Kubernetes dal suo archivio dei log e da dump; si è aperto con una chiave statica e con due quote su tre, e non con una chiave sbagliata o una sola quota. Il sigillo con la nuova chiave del servizio è stato accettato, e i commit successivi della vecchia chiave, il cui id era fuori dal progetto, sono stati rifiutati.

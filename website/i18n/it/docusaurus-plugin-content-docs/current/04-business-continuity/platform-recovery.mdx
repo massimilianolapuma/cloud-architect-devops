@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 54e538d20cd0da5099e2eb04fb902bb08bc657bbfcc9c37b2ceebc34f69e545f
+source_sha256: e0668af096c0910f3967aae3bd5d322c20690d215ecd837d4f76414b89683ebb
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -773,14 +773,14 @@ export REBUILD_BY=ada
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24. I totali delle tre matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md.
+**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
-  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 test superati**. Offline.
+  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 test superati**, e 105 a `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 test superati**. Offline. Le ricerche più ampie del 2026-12-24, con un nome usato fino a tre volte, hanno attraversato 14.959.400 stati e sono tutte terminate. Dei 37 difetti inseriti di proposito nelle regole ne sono stati trovati 27. **Gli altri dieci non sono stati notati**: secondo le note di quelle esecuzioni richiedono una persona che sbaglia o un evento che il modello non ha, finiscono in un limite già elencato, oppure non fanno differenza. Perciò il modello non dice nulla a favore o contro quelle dieci regole.
   - `tsort` sull'elenco delle necessità qui sopra, con il file dell'incidente per primo, 2026-12-25: exit 0, nessun cerchio.
-  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:11 alle 09:53, di cui la prova 1756 s.
-  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:54 alle 10:33, di cui F1-F3 1615 s.
+  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:11 alle 09:53, di cui la prova 1756 s. Di nuovo sul commit `edcf920`: **exit 0**, dalle 21:46 alle 22:27, di cui la prova 1743 s.
+  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:54 alle 10:33, di cui F1-F3 1615 s. Di nuovo sul commit `edcf920`: **exit 0**, dalle 22:27 alle 23:06, di cui F1-F3 1545 s. La tabella vale per entrambe le coppie di esecuzioni. In nessuna di esse un tenant si era spostato tra hub: lo ha dichiarato una persona al passo 11 della ricostruzione (`--move-records none:<name>`).
 
     | Id | Che cosa si è visto |
     |---|---|

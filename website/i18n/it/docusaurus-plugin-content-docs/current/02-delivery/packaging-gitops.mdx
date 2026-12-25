@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: e73920aae4d243eaf2473b411d25bfcb6580f52c445aa71c801423a51f4b0e7c
+source_sha256: eb5dd909a246fd1234bd1206e2361e316d7cb0c719615502c8df055f565b54e9
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -398,7 +398,7 @@ Quindi, per ogni database di tenant:
 - imposta `client_connection_check_interval` per il ruolo del tenant. È stato provato solo per una sessione;
 - in un incidente, controlla dopo la sospensione se ci sono istruzioni in esecuzione e terminale. **Chi lo fa dopo una sospensione, e con quale diritto, non è progettato.** In una purge lo fa il chart del tenant della piattaforma, vedi sotto.
 
-**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. `tenant-manager` lo controlla: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Una purge intera con un'istruzione ancora in esecuzione è riuscita il 2026-12-24: 153 s dall'approvazione a `deleted`, una sola osservazione (C4).
+**Una purge** è registrata con un commit solo dopo che una sospensione è stata applicata. `tenant-manager` lo controlla: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Una purge intera con un'istruzione ancora in esecuzione è riuscita il 2026-12-24 e 25: da 143 a 153 s dall'approvazione a `deleted` in tre esecuzioni (C4).
 
 #### Quanto può aspettare una sospensione
 
@@ -681,9 +681,9 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
     | G11 | Sette push firmati con un file estraneo rifiutati; i valori propri del chart non scavalcati |
 
   - Lo stesso task di nuovo, dal 2026-12-23 23:05 al 2026-12-24 00:19 ora locale (stesso file): **exit 0**, 26 asserzioni, in 4.126 s, con le correzioni di una revisione di sicurezza, `retry.refresh: true` dall'inizio e senza i casi lenti di G5.
-  - `task ref:control-plane`, 2026-12-24, registrato in `reference/control-plane/RESULTS.md`: **exit 0**, 16 asserzioni. Esegue questa disposizione con il vero `tenant-manager` e il vero chart del tenant: il release writer ha promosso il prodotto di esempio a un tenant in `test`; il servizio ne ha mostrato il digest, ne ha visto applicata la sospensione, l'ha riportato in funzione, e ha eliminato i dati solo dopo una sospensione.
+  - `task ref:control-plane`, 2026-12-24, registrato in `reference/control-plane/RESULTS.md`, e di nuovo il 2026-12-25 al commit `edcf920`, con il recinto in funzione: **exit 0** entrambe le volte, 16 asserzioni. Esegue questa disposizione con il vero `tenant-manager` e il vero chart del tenant: il release writer ha promosso il prodotto di esempio a un tenant in `test`; il servizio ne ha mostrato il digest, ne ha visto applicata la sospensione, l'ha riportato in funzione, e ha eliminato i dati solo dopo una sospensione.
   - `task ref:gitops-promotion-failures`, i casi lenti di G5 come task a sé, 2026-12-24 (stesso file): **exit 0** in 6.581 s, 4 asserzioni superate. Le attese sono vicine a quelle della prima esecuzione: una sospensione durante una sync fallita applicata dopo 1.095 s, e dopo 99 s con `retry.refresh: true`. Con l'hook, il tenant di nuovo non era in esecuzione 420 s dopo una riattivazione e 420 s dopo il ritorno di un file del tenant perso.
-  - `task ref:control-plane-failures`, 2026-12-24, registrato nello stesso file: i sei casi lenti e di errore sono stati superati, in due esecuzioni. La prima ha superato da C1 a C3 e si è fermata a C4 con **exit 201**, per un errore dello script di controllo. La seconda, `check-failures.sh C4` con lo script corretto, ha superato da C4 a C6 con **exit 0**. Nessuna singola esecuzione li copre tutti e sei.
+  - `task ref:control-plane-failures`, 2026-12-24, registrato nello stesso file: i sei casi lenti e di errore sono stati superati, in due esecuzioni. La prima ha superato da C1 a C3 e si è fermata a C4 con **exit 201**, per un errore dello script di controllo. La seconda, `check-failures.sh C4` con lo script corretto, ha superato da C4 a C6 con **exit 0**. Da allora tutti e sei sono stati superati in una sola esecuzione, due volte: la sera stessa, e il 2026-12-25 al commit `edcf920`, **exit 0** in 4381 s.
   - `task release-files:check`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, 56 test, 56 superati, 0 saltati**. Copre da F1 a F9 e la regola del server Git. Rieseguito mentre si scriveva questo capitolo, lo stesso giorno (77 s): 56 su 56 superati. Con i test aggiunti da allora, 80 su 80 superati quella sera (`reference/control-plane/RESULTS.md`); comprendono una promozione in `prod` per i file che `tenant-manager` scrive.
   - I controlli del writer rotti di proposito, 2026-12-23 (stesso file): ne sono stati rimossi 14, uno alla volta. Dodici rimozioni hanno fatto fallire un test; due no, e quei due test sono stati corretti.
 - **Non provato:**
