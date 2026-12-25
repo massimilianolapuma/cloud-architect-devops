@@ -20,10 +20,10 @@ public sealed class DbTlsTests : IDisposable
 
     public void Dispose() => _ca.Dispose();
 
-    private enum Server { Honest, LetsIn, AsksForThePassword, OffersNoBinding, DoesNotKnowThePassword, SaysAnError, SaysAnErrorBeforeTls }
+    internal enum Server { Honest, LetsIn, AsksForThePassword, OffersNoBinding, DoesNotKnowThePassword, SaysAnError, SaysAnErrorBeforeTls }
 
     /// <summary>One connection. <see cref="SignedIn"/> is true when the client went on to work with this server.</summary>
-    private sealed class Listener : IAsyncDisposable
+    internal sealed class Listener : IAsyncDisposable
     {
         private readonly TcpListener _tcp = new(IPAddress.Loopback, 0);
         private readonly Task _run;

@@ -80,7 +80,7 @@ try
         }
         Task<Report> OrdinaryAsync() => options.Mode == JobMode.Provision
             ? provisioner.ProvisionAsync(options.Target, credential, connect, ct)
-            : provisioner.DeprovisionAsync(options.Target, credential, connect, ct);
+            : provisioner.DeprovisionAsync(options.Target, credential, connect, ct, options.KeepKey);
         report = options.MoveState is null && options.Stop is null
             ? await OrdinaryAsync()
             : await MoveProgram.ProvisionAsync(options, bao, credential, OrdinaryAsync, ct);

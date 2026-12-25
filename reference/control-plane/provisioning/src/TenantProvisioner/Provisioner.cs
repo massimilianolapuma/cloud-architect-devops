@@ -94,7 +94,11 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         report.Verified.Add($"OpenBao: transit key and credential of {t.BaoName} as declared");
     }
 
-    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct)
+    /// <param name="keepKey">
+    /// On a return to a hub that still has the tenant's old copy (ADR 0018): the database and the credential go, and the
+    /// Transit key stays. The returned tenant uses it again, and this hub's older backups open only with it.
+    /// </param>
+    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct, bool keepKey = false)
     {
         var report = new Report();
 
@@ -103,7 +107,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await bao.DeleteAsync(KvMetadataPath(t), ct);
             report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db deleted, all versions");
         }
-        if (await bao.ReadAsync(KeyPath(t), ct) is not null)
+        if (!keepKey && await bao.ReadAsync(KeyPath(t), ct) is not null)
         {
             // A transit key can be deleted only once deletion_allowed is set.
             await bao.WriteAsync(KeyPath(t) + "/config", new { deletion_allowed = true }, ct);
@@ -111,14 +115,12 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             report.Changes.Add($"transit key {t.BaoName} deleted");
         }
 
-        foreach (var (path, what) in new[]
-        {
-            (KvMetadataPath(t), "credential"), (KeyPath(t), "transit key"),
-        })
-        {
-            Check(await bao.ReadAsync(path, ct) is null, $"{what} {path} still exists");
-        }
-        report.Verified.Add($"OpenBao: credential and transit key of {t.BaoName} absent");
+        Check(await bao.ReadAsync(KvMetadataPath(t), ct) is null, $"credential {KvMetadataPath(t)} still exists");
+        var key = await bao.ReadAsync(KeyPath(t), ct) is not null;
+        Check(key == keepKey, keepKey ? $"transit key {KeyPath(t)} should have been kept, and is not there" : $"transit key {KeyPath(t)} still exists");
+        report.Verified.Add(keepKey
+            ? $"OpenBao: credential of {t.BaoName} absent; transit key {t.BaoName} KEPT, for the return"
+            : $"OpenBao: credential and transit key of {t.BaoName} absent");
 
         if (t.Tier == "standard")
         {

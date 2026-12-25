@@ -53,7 +53,8 @@ public sealed record JobOptions(
     long? Stop = null,
     Moves.LoadMark? Accepted = null,
     long? SourceGeneration = null,
-    string? MoveFolder = null)
+    string? MoveFolder = null,
+    bool KeepKey = false)
 {
     /// <summary>The tenant's server, with its CA.</summary>
     public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
@@ -73,7 +74,7 @@ public sealed record JobOptions(
         "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
         "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
-        "--source-result", "--source-stop", "--source-generation", "--move-folder",
+        "--source-result", "--source-stop", "--source-generation", "--move-folder", "--keep-key",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -129,6 +130,11 @@ public sealed record JobOptions(
         {
             throw new ArgumentException("--source-result, --source-stop and --source-generation belong together, to --move-state accepted");
         }
+        // Every argument has a value: the fence at the API server counts them in pairs.
+        if (values.TryGetValue("--keep-key", out var keep) && (keep != "true" || mode != JobMode.Deprovision || Get("--tier") != "standard" || move is not null))
+        {
+            throw new ArgumentException("--keep-key true is for --mode deprovision of a standard tenant, without a tier change");
+        }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
@@ -140,7 +146,7 @@ public sealed record JobOptions(
             state, generation, stop,
             values.ContainsKey("--source-result") ? new Moves.LoadMark(false, Number("--source-stop", Get("--source-stop")), Moves.MoveOptions.ResultHash(Get("--source-result"))) : null,
             values.ContainsKey("--source-generation") ? Number("--source-generation", Get("--source-generation")) : null,
-            values.ContainsKey("--move-folder") ? Get("--move-folder") : null);
+            values.ContainsKey("--move-folder") ? Get("--move-folder") : null, keep is not null);
     }
 
     /// <summary>A generation or the number of a stop: from 1 up, written in one way only.</summary>
@@ -179,7 +185,7 @@ public sealed record JobOptions(
     public override string ToString() =>
         string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}")
         + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "")
-        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "");
+        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "") + (KeepKey ? ", the transit key stays" : "");
 }
 
 /// <summary>
