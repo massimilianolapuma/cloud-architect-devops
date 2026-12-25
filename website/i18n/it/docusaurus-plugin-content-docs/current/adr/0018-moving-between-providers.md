@@ -4,7 +4,7 @@ title: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e c
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 59b3850f75f8d4fae2a785245dd61a97ce71aef253212446e801abcb4151f7b3
+source_sha256: cc995cd5b95fd7f2429516e0a1eda30ed5429f7fd67e6a241fbdb1806a3d08ff
 ---
 
 # ADR 0018: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e copia per tenant e un'unica interfaccia di infrastruttura
@@ -95,7 +95,7 @@ Opzione scelta: "Fermo e copia, un tenant alla volta, tra due hub vivi, con modu
 
 ### Conferma
 
-- `task ref:provider-migration-jobs` e `task ref:provider-migration-records`, su container, 2026-12-25, commit `64b0685`, exit 0, 15 casi ciascuno (`reference/provider-migration/RESULTS.md`): i Job con database reali e OpenBao; due servizi reali con i loro record, le vie di ritorno, le uccisioni, una destinazione persa e registri ripristinati.
+- `task ref:provider-migration-jobs` e `task ref:provider-migration-records`, su container, nella notte tra il 2026-12-25 e il 26, commit `da3f684`, exit 0, 15 casi ciascuno (`reference/provider-migration/RESULTS.md`): i Job con database reali e OpenBao; due servizi reali con i loro record, le vie di ritorno, le uccisioni, una destinazione persa e registri ripristinati.
 - `task ref:provider-migration-source`, sull'hub reale `cad`, 2026-12-25, commit `edcf920`, exit 0, 14 casi: un tenant viene provato in anticipo, fermato, richiamato indietro, fermato di nuovo con il suo Job interrotto due volte, e parte; due persone fanno fare il purge della sua copia. *Sostituto*: l'altro hub, un servizio reale senza cluster i cui Job sono soltanto dichiarati.
 - `task ref:provider-migration-target`, sullo stesso hub, 2026-12-25, commit `edcf920`, exit 0, 12 casi: file reali sono caricati accanto a tenant vivi, confrontati e accettati; un tenant che era partito torna ed è accettato; l'altro lato viene rimosso, e il tenant continua a funzionare senza alcun suo indirizzo, chiave o credenziale. *Sostituto*: l'altro lato, un servizio reale, un record store, un PostgreSQL e un OpenBao in container, non un cluster. Un nome host rimasto indietro non si vedrebbe, perché è lo stesso sui due lati. Ciascuna metà era fallita due volte prima; il capitolo dice su che cosa.
 - Un modello delle regole: 29.737.418 stati in 19 scenari, nessuna violazione, e nessun tenant che nessuno possa aprire; di 56 regole tolte una alla volta, la perdita di 53 è stata notata. Mette alla prova le regole, non il codice, e non perde mai un record store.

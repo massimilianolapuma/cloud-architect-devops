@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: e0668af096c0910f3967aae3bd5d322c20690d215ecd837d4f76414b89683ebb
+source_sha256: 3c87f7326cc63b09633ddb66007bd042c9c55471aa0549c1f180e9ae5a7c1a41
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -795,7 +795,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | F2 | Un Secret vivo è tornato alla vecchia password senza errori; con l'ordine del passo 14 il valore più recente è stato trovato, riscritto e lasciato intatto per 150 s |
     | F3 | L'id della chiave rubata è stato prima sostituito nel progetto Argo CD. Dopo di che un commit con la chiave rubata è stato rifiutato e non ha aperto nessuno, e ha fermato ogni sospensione; dopo il sigillo con la nuova chiave quella in attesa è stata applicata |
 
-  - `t2.sh`, 2026-12-24, **exit 0** due volte, ogni volta su un nuovo profilo: commit `65293e7`, 12 asserzioni in 2389 s, e `50d017b`, 15 asserzioni in 2679 s. I tenant sono rimasti vivi attraverso quattro disastri: il registro più vecchio di Git, Git perso e tornato più vecchio, una sospensione che conosceva solo il cluster, purge in corso. Un osservatore ha guardato 846 e 953 volte e non ha visto nessun tenant chiuso aperto né un tenant sottoposto a purge tornare. Ha osservato ogni tenant solo dal momento in cui si sapeva che era chiuso: due erano ancora aperti tra la loro richiesta e il primo sync, e quel tempo non è stato osservato. Guardava se un login era permesso e un prodotto era in esecuzione; non faceva il login.
+  - `t2.sh`, 2026-12-25, commit `edcf920`, su un nuovo profilo: **exit 0**, 15 asserzioni in 2555 s. Anche le tre esecuzioni precedenti sono terminate con exit 0, ognuna su un nuovo profilo: `65293e7` (12 asserzioni) e `50d017b` (15) il 2026-12-24, e `16f1508` (15) il 2026-12-25. In nessuna c'era un tenant di uno spostamento tra hub. I tenant sono rimasti vivi attraverso quattro disastri: il registro più vecchio di Git, Git perso e tornato più vecchio, una sospensione che conosceva solo il cluster, purge in corso. Nell'ultima esecuzione un osservatore ha guardato 920 volte, ogni volta è riuscito a leggere il cluster, e non ha visto nessun tenant chiuso aperto né un tenant sottoposto a purge tornare. Ha osservato ogni tenant solo dal momento in cui si sapeva che era chiuso: due erano ancora aperti tra la loro richiesta e il primo sync, e quel tempo non è stato osservato. Guardava se un login era permesso e un prodotto era in esecuzione; non faceva il login.
   - Il bootstrap, 2026-12-24 e 25, exit 0 con OpenBao aperto dalla chiave statica e da due quote (`reference/gitops/bootstrap/RESULTS.md`).
 - **Limiti di quelle esecuzioni:**
   - **Nessun tempo sostiene un obiettivo di ripristino.** Tre piccoli tenant, un nodo, immagini già sulla macchina.

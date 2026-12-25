@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 883ac69390a70f6aae5922caa02a78319051705f3496d53fec82e1cafa0c68cd
+source_sha256: f77a15f5e42c9a8012c4cca026c849fd32bc8c43b64a4a47e70c8587a2247c12
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -750,9 +750,9 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo.
 
 - **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, questo capitolo è l'unico resoconto:
-  - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo a `07ca7e0`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
-  - `task ref:provider-migration-jobs`, 2026-12-25, commit `7572f9a`: **exit 0, 15 casi**, 374 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732` e `64b0685`.
-  - `task ref:provider-migration-records`, 2026-12-25, commit `64b0685`: **exit 0, 15 casi**, 352 s. In precedenza anche su `2fe9732`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono più recenti di queste esecuzioni. Sono passate in `task provider-migration:records`, gli stessi casi con registri in memoria, a `07ca7e0` nello stesso giorno. **Quel task nel suo insieme è fallito**, con 12 casi superati e 2 falliti: il primo si aspetta ancora `503` per l'intero hub dove ora il servizio risponde `409` per il solo tenant in dubbio, e il secondo è fallito di conseguenza (inferenza). Il task in container non ha alcuna esecuzione registrata sul codice più recente.
+  - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo il 2026-12-26 a `ae74ad2`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
+  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 casi**, 374 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732`, `64b0685` e `7572f9a`.
+  - `task ref:provider-migration-records`, nella notte tra il 2026-12-25 e il 26, commit `da3f684`: **exit 0, 15 casi**, 378 s. In precedenza anche su `2fe9732` e `64b0685`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono comprese in questa esecuzione. Gli stessi casi con registri in memoria, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 superati e uno saltato perché richiede PostgreSQL.
 
     | Parte | Che cosa si è visto |
     |---|---|
