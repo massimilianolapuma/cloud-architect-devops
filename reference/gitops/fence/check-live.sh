@@ -56,7 +56,7 @@ refused_object "a Job with a foreign OpenBao" "$job" "${c}.args |= map(if starts
 refused_object "a Job for another tenant" "$job" "${c}.args |= map(if . == \"fenceprobe\" then \"fenceprobe-two\" else . end)"
 refused_object "a Job with an environment variable" "$job" "${c}.env = [{name: \"X\", value: \"y\"}]"
 refused_object "a Job with a second container" "$job" ".spec.template.spec.containers += [${c} + {name: \"two\"}]"
-refused_object "a Job with another address for a name" "$job" '.spec.template.spec.hostAliases = [{ip: "192.0.2.1", hostnames: ["openbao.openbao.svc.cluster.local."]}]'
+refused_object "a Job with another address for a name" "$job" '.spec.template.spec.hostAliases = [{ip: "192.0.2.1", hostnames: ["openbao.openbao.svc.cluster.local"]}]'
 refused_object "a Role that opens another Secret" "$role" '.rules[0].resourceNames = ["shared-ca"]'
 refused_object "a login that is superuser" "$login" '.spec.superuser = true'
 refused_object "a copy of another database" "$database" '.spec.template = "tenant_other"'
