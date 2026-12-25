@@ -33,7 +33,8 @@ for (const lifecycle of ['suspended', 'purge']) test(`F6 ${lifecycle}: every wor
 });
 // A move of the tenant to another hub. At the hub that it leaves the workload is there and goes to zero, like
 // under a suspension; at the other one nothing was ever there.
-const MOVE = { stop: 2, arrivalChart: `sha256:${'a'.repeat(64)}`, moveKey: 'TUlJQ0lqQU4=', encryptedColumns: 'public.orders.card' };
+const FROM = { result: 'b'.repeat(64), generation: 7, stop: 1 };
+const MOVE = { stop: 2, arrivalChart: `sha256:${'a'.repeat(64)}`, arrival: { generation: 5, publicKey: 'TUlJQ0lqQU4=' }, copied: FROM, encryptedColumns: 'public.orders.card' };
 for (const move of ['departing', 'departed']) test(`F6 ${move}: every workload at zero, in the first wave, and no migration`, () => {
   const o = objects(render({ tenant: { move, ...MOVE } }));
   const d = o.filter((x) => x.kind === 'Deployment');
@@ -41,12 +42,12 @@ for (const move of ['departing', 'departed']) test(`F6 ${move}: every workload a
   for (const x of d) { assert.equal(x.spec.replicas, 0); assert.equal(x.metadata.annotations['argocd.argoproj.io/sync-wave'], '-1'); }
   assert.deepEqual(o.filter((x) => ['Job', 'CronJob', 'HorizontalPodAutoscaler'].includes(x.kind)), []);
 });
-for (const lifecycle of ['active', 'suspended']) for (const move of ['arriving', 'refused']) test(`F6 ${move}, ${lifecycle}: nothing is rendered`, () => {
+for (const lifecycle of ['active', 'suspended']) for (const move of ['prepared', 'arriving', 'refused']) test(`F6 ${move}, ${lifecycle}: nothing is rendered`, () => {
   assert.deepEqual(objects(render({ tenant: { lifecycle, move, ...MOVE } })), []);
 });
 test('F6 a rehearsal, an acceptance and a tier change leave the product on; a word that the chart does not know does not', () => {
   const on = render();
-  for (const tenant of [{ rehearsal: true, ...MOVE }, { arrivalChart: MOVE.arrivalChart }, { move: 'standard-to-premium' }, { move: 'standard-to-premium-retire' }]) assert.equal(render({ tenant }), on, JSON.stringify(tenant));
+  for (const tenant of [{ rehearsal: { stop: 1 }, arrival: MOVE.arrival }, { arrivalChart: MOVE.arrivalChart }, { move: 'standard-to-premium' }, { move: 'standard-to-premium-retire' }]) assert.equal(render({ tenant }), on, JSON.stringify(tenant));
   assert.equal(objects(render({ tenant: { move: 'leaving' } })).find((x) => x.kind === 'Deployment').spec.replicas, 0);
 });
 test('F6 refuses values that differ from the parameters', () => {

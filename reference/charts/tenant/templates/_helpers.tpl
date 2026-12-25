@@ -29,40 +29,66 @@
 
 {{/*
 Move of the tenant to another hub (design of provider-migration). `move` has the state: departing and
-departed at the hub that it leaves, arriving and refused at the other one; after the acceptance there is
-no state, and `arrivalChart` stays. `rehearsal` is a field of its own, because the target rehearses while
-the tenant is arriving.
+departed at the hub that it leaves; prepared, arriving and refused at the other one. After the acceptance
+there is no state, and `arrivalChart` stays. `rehearsal` is a field of its own, because the target
+rehearses while the tenant is arriving.
   hubMove   the state in the file, also at a purge
   moveState the same, empty at a purge: a purge is always the ordinary one
 */}}
-{{- define "tenant.hubMove" -}}{{ if has .Values.move (list "departing" "departed" "arriving" "refused") }}{{ .Values.move }}{{ end }}{{- end -}}
+{{- define "tenant.hubMove" -}}{{ if has .Values.move (list "departing" "departed" "prepared" "arriving" "refused") }}{{ .Values.move }}{{ end }}{{- end -}}
 {{- define "tenant.moveState" -}}{{ if ne .Values.lifecycle "purge" }}{{ include "tenant.hubMove" . }}{{ end }}{{- end -}}
+
+{{/* Before `arrival` is signed: nothing of the tenant exists here but the account of the move and its key pair. */}}
+{{- define "tenant.prepared" -}}{{ if eq (include "tenant.moveState" .) "prepared" }}true{{ end }}{{- end -}}
 
 {{- define "tenant.checkHubMove" -}}
 {{- $move := include "tenant.hubMove" . -}}
-{{- if and (or $move .Values.rehearsal) (ne .Values.tier "standard") -}}
+{{- $v := .Values -}}
+{{- if and (or $move $v.rehearsal) (ne $v.tier "standard") -}}
 {{- fail "only a standard tenant moves to another hub: the move of a premium tenant is not built" -}}
 {{- end -}}
-{{- if and (eq .Values.lifecycle "purge") (or .Values.rehearsal (has $move (list "departing" "arriving"))) -}}
-{{- fail "no purge while the tenant is departing, arriving or rehearsed: the move ends first" -}}
+{{- if and (eq $v.lifecycle "purge") (or $v.rehearsal (has $move (list "departing" "prepared" "arriving"))) -}}
+{{- fail "no purge while the tenant is departing, prepared, arriving or rehearsed: the move ends first" -}}
 {{- end -}}
-{{- if ne (eq $move "departing") (not (empty .Values.stop)) -}}
-{{- fail "`stop`, the number of this stop, belongs to `move: departing` and only to it" -}}
+{{- if and (eq $move "departing") (not $v.stop) -}}
+{{- fail "`move: departing` needs `stop`, the number of this stop" -}}
 {{- end -}}
-{{- if and (eq $move "arriving") (not .Values.arrivalChart) -}}
+{{- if and (eq $move "arriving") (not $v.arrivalChart) -}}
 {{- fail "`move: arriving` needs `arrivalChart`, the digest of the product chart that the tenant runs at the source" -}}
 {{- end -}}
-{{- if and .Values.rehearsal $move (ne $move "arriving") -}}
-{{- fail (printf "no rehearsal while the tenant is %s" $move) -}}
+{{- if and $v.copied (ne $move "arriving") -}}
+{{- fail "`copied`, what the source's Job made in its stop, belongs to `move: arriving` and only to it" -}}
 {{- end -}}
-{{- if and .Values.encryptedColumns (not .Values.moveKey) (or (eq $move "departing") (and .Values.rehearsal (not $move))) -}}
-{{- fail "`encryptedColumns` at the source needs `moveKey`, the target's public key" -}}
+{{- if $v.rehearsal -}}
+{{- if eq $move "arriving" -}}
+{{- if not (and $v.rehearsal.result $v.rehearsal.generation) -}}
+{{- fail "`rehearsal` at the target needs result, generation and stop, as the source's Job gave them" -}}
+{{- end -}}
+{{- if eq $v.rehearsal.result (dig "result" "" ($v.copied | default dict)) -}}
+{{- fail "`rehearsal` and `copied` name the same result: a rehearsal never serves a departure" -}}
+{{- end -}}
+{{- else if or $v.move (ne $v.lifecycle "active") -}}
+{{- fail "a rehearsal is for a tenant that is ready, at the source, or arriving, at the target" -}}
+{{- else if or $v.rehearsal.result $v.rehearsal.generation -}}
+{{- fail "`rehearsal` at the source has a number only: its Job makes the result" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $v.arrival) (or (eq $move "departing") (and $v.rehearsal (not $move))) -}}
+{{- fail "the source needs `arrival`: generation and public key out of the target's signed record" -}}
+{{- end -}}
+{{- if and (include "tenant.moveAccount" .) (ne $move "prepared") (not $v.platform.sharedDatabase.caConfigMap) -}}
+{{- fail "a move needs platform.sharedDatabase.caConfigMap: its Job checks who the database server is" -}}
 {{- end -}}
 {{- end -}}
 
-{{/* The three states in which the account of the move exists: departing, arriving, rehearsal. */}}
+{{/* What the server's certificate is checked with. Only for connections to the shared server. */}}
+{{- define "tenant.caFile" -}}/etc/cad/database-ca/ca.crt{{- end -}}
+{{- define "tenant.caMount" -}}- {name: database-ca, mountPath: /etc/cad/database-ca, readOnly: true}{{- end -}}
+{{- define "tenant.caVolume" -}}- {name: database-ca, configMap: {name: {{ .Values.platform.sharedDatabase.caConfigMap }}, items: [{key: ca.crt, path: ca.crt}]}}{{- end -}}
+
+{{/* The states in which the account of the move exists: departing, arriving (also only prepared), rehearsal. */}}
 {{- define "tenant.moveAccount" -}}
-{{- if or (has (include "tenant.moveState" .) (list "departing" "arriving")) .Values.rehearsal }}true{{ end }}
+{{- if or (has (include "tenant.moveState" .) (list "departing" "prepared" "arriving")) .Values.rehearsal }}true{{ end }}
 {{- end -}}
 
 {{/* The rehearsal at the target: the copy, its key and its closed namespace are there. */}}
@@ -161,13 +187,14 @@ recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
 the provisioning Job again, which would find the password changed. A new stop is a new state, and so are
-the beginning and the end of a rehearsal at the target.
+the beginning and the end of a rehearsal at the target. What changes the Jobs' template has to be in here,
+because a Job cannot be changed: the file with the CA is.
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
 {{- $moving := include "tenant.moveState" . -}}
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
-{{- $step := printf "%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (eq $moving "departing")) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
+{{- $step := printf "%s%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (not (empty .Values.stop))) (ternary "/ca" "" (not (empty .Values.platform.sharedDatabase.caConfigMap))) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
 {{- printf "%v/%s/%s/%s%s%s" .Values.generation .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
@@ -214,6 +241,10 @@ template:
           - {{ $v.platform.sharedDatabase.host }}
           - --db-name
           - {{ include "tenant.db" .root }}
+          {{- if $v.platform.sharedDatabase.caConfigMap }}
+          - --ca-file
+          - {{ include "tenant.caFile" .root }}
+          {{- end }}
         resources:
           {{- toYaml $prov.resources | nindent 10 }}
         securityContext:
@@ -222,6 +253,12 @@ template:
           capabilities: {drop: [ALL]}
         volumeMounts:
           - {name: tmp, mountPath: /tmp}
+          {{- if $v.platform.sharedDatabase.caConfigMap }}
+          {{- include "tenant.caMount" .root | nindent 10 }}
+          {{- end }}
     volumes:
       - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+      {{- if $v.platform.sharedDatabase.caConfigMap }}
+      {{- include "tenant.caVolume" .root | nindent 6 }}
+      {{- end }}
 {{- end -}}

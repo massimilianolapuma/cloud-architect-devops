@@ -9,5 +9,5 @@ ring: "standard"
 lifecycle: "active"
 move: "departing"
 stop: 2
-moveKey: "TUlJQ0lqQU4="
+arrival: {"generation": 5, "publicKey": "TUlJQ0lqQU4="}
 encryptedColumns: "public.orders.card"

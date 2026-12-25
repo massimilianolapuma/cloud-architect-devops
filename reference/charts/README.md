@@ -56,15 +56,17 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 |---|---|---|---|---|
 | `departing` | off | open: the role is as it was, or the operator would set the old password again | yes | `provision` with the number of the stop; `move-<id>--out-<stop>` |
 | `departed` | off | closed | no | none |
-| `arriving` | off | open, for the Job | yes | `provision`; `move-<id>--in-<generation>` on `tenant_<id>__move` |
+| `prepared` | no namespace, database, login or Secret at all | none | yes | `move-<id>--pair-<generation>` |
+| `arriving` | off | open, for the Job | yes | `provision`; once `copied` is there, `move-<id>--in-<generation>-<digest>` on `tenant_<id>__move` |
 | `refused` | off | closed | no | `provision` in mode `end-move`, without a login: it deletes the pair of the move |
 | accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`; in mode `end-move` if the tenant is suspended |
-| `rehearsal`, source | unchanged | open, **also for a suspended tenant** | yes | `move-<id>--rehearsal`, side `source` |
-| `rehearsal` with `arriving` | off | open | yes | also `move-<id>--rehearsal`, side `target`, and the closed namespace `tenant-<id>--rehearsal` |
+| `rehearsal`, source | unchanged | unchanged | yes | also `move-<id>--rehearsal-<digest>`, side `source` |
+| `rehearsal` with `arriving` | off | open | yes | also `move-<id>--rehearsal-<digest>`, side `target`, and the closed namespace `tenant-<id>--rehearsal` |
 
 - *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move`, which the bootstrap does not have yet.
-- *The Jobs of a move* are in wave 20 and have the label `tenant.cad/mode`, those of a stop also `tenant.cad/stop`. The names are fixed: a Job that has to run again is deleted, and Argo CD makes it again.
+- *The Jobs of a move* are in wave 20 and have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
 - *The closed namespace* reaches the shared server, OpenBao and itself, without DNS. The chart starts no product in it.
+- *The CA of the shared server.* `platform.sharedDatabase.caConfigMap` names a ConfigMap in `provisioning` with the key `ca.crt`. A move is refused without it. When it is set, the other Jobs that connect to that server get `--ca-file` too, **which the provisioner does not know yet**: so it stays empty until it does. Nothing makes the ConfigMap yet. CloudNativePG keeps the certificate in a Secret beside the CA's private key, so that Secret is never mounted or copied, and no account in `provisioning` may read it. Setting the value gives every tenant's provisioning Job a new name, so each runs once more.
 
 What the chart does not do yet: the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
 

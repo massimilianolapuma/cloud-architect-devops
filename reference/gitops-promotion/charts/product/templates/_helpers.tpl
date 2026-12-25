@@ -9,7 +9,7 @@
 
 {{/*
 The product runs for an active tenant that is not in a state of a move to another hub (departing, departed,
-arriving, refused). Only the two words of a tier change leave it on: a word that this chart does not know
+prepared, arriving, refused). Only the two words of a tier change leave it on: a word that this chart does not know
 switches it off.
 */}}
 {{- define "product.active" -}}
@@ -17,7 +17,7 @@ switches it off.
 {{- end -}}
 
 {{/* At the target of a move nothing is rendered before the tenant is accepted. At the source the workload is at zero. */}}
-{{- define "product.absent" -}}{{ if has (.Values.move | default "") (list "arriving" "refused") }}true{{ end }}{{- end -}}
+{{- define "product.absent" -}}{{ if has (.Values.move | default "") (list "prepared" "arriving" "refused") }}true{{ end }}{{- end -}}
 
 {{- define "product.labels" -}}
 app.kubernetes.io/part-of: product

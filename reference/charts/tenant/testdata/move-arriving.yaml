@@ -9,5 +9,6 @@ ring: "standard"
 lifecycle: "active"
 move: "arriving"
 arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-rehearsal: true
+copied: {"result": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "generation": 7, "stop": 2}
+rehearsal: {"result": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "generation": 7, "stop": 1}
 encryptedColumns: "public.orders.card"

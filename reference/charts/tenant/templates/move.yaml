@@ -3,11 +3,10 @@
 {{- $bao := .Values.platform.openbao -}}
 {{- $state := include "tenant.moveState" . -}}
 {{- $account := printf "tenant-%s" .Values.id -}}
-{{- $pair := printf "%s--move-%v" $account .Values.generation -}}
 {{- $db := include "tenant.db" . -}}
 # Move of the tenant to another hub (design of provider-migration): the identity of its Job, and the Job.
 #
-# The account exists only while the signed tenant file says departing, arriving or rehearsal. OpenBao's role
+# The account exists only while the signed tenant file says departing, prepared, arriving or rehearsal. OpenBao's role
 # `tenant-move` fills the name that signed in into the paths of its policy, so whoever can make this
 # account, or take its token, can use the tenant's key. Its name is `tenant-<id>` and nothing after it:
 # `tenant-acme-move` is the account of the tenant `acme-move`.
@@ -21,6 +20,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "0"
 automountServiceAccountToken: false
+{{- if not (include "tenant.prepared" .) }}
 ---
 # The Job sees that no Pod of the tenant is left. The one Secret that it reads, the tenant's login, is in
 # the Role of the provisioner (templates/provisioning.yaml), to which this account is bound too.
@@ -55,31 +55,55 @@ subjects:
   - kind: ServiceAccount
     name: {{ $account }}
     namespace: {{ $prov.namespace }}
-{{- /* One Job with three modes. Two can be there at once: the arrival and its rehearsal. */}}
+{{- end }}
+{{- /* One Job with its modes. Two can be there at once: the arrival and its rehearsal. `in` waits for what
+the source made in its stop: without it there is nothing to compare with. */}}
 {{- $modes := list }}
 {{- if eq $state "departing" }}{{ $modes = append $modes "out" }}{{ end }}
-{{- if eq $state "arriving" }}{{ $modes = append $modes "in" }}{{ end }}
+{{- if eq $state "prepared" }}{{ $modes = append $modes "pair" }}{{ end }}
+{{- if .Values.copied }}{{ $modes = append $modes "in" }}{{ end }}
 {{- if .Values.rehearsal }}{{ $modes = append $modes "rehearsal" }}{{ end }}
 {{- range $mode := $modes }}
-{{- $side := ternary "target" "source" (eq $state "arriving") }}
+{{- $side := ternary "target" "source" (has $state (list "prepared" "arriving")) }}
+{{- /* The pair is the target's, so its name has the generation that the tenant gets there. */}}
+{{- $pair := printf "%s--move-%v" $account $.Values.generation }}
+{{- if eq $side "source" }}{{ $pair = printf "%s--move-%v" $account $.Values.arrival.generation }}{{ end }}
+{{- /* What came from the source. Each mode takes its own field, never the other's. */}}
+{{- $from := dict }}
+{{- if eq $mode "in" }}{{ $from = $.Values.copied }}{{ end }}
+{{- if eq $mode "rehearsal" }}{{ $from = $.Values.rehearsal }}{{ end }}
+{{- $fromDigest := printf "%v/%v/%v" (dig "result" "" $from) (dig "generation" "" $from) (dig "stop" "" $from) | sha256sum | trunc 8 }}
 ---
-# Mode {{ $mode }}. The last wave, after the provisioning Job. The names are fixed, so a Job that has to run again is
-# deleted and Argo CD makes it again. The pod template names nothing that a suspension changes.
+# Mode {{ $mode }}. The last wave, after the provisioning Job. A Job that has to run again is deleted, and Argo CD
+# makes it again. A Job cannot be changed: what came from the source is in the name, as eight digits, and the
+# pod template names nothing that a suspension changes.
 apiVersion: batch/v1
 kind: Job
 metadata:
   {{- if eq $mode "out" }}
   name: move-{{ $.Values.id }}--out-{{ $.Values.stop }}
   {{- else if eq $mode "in" }}
-  name: move-{{ $.Values.id }}--in-{{ $.Values.generation }}
+  name: move-{{ $.Values.id }}--in-{{ $.Values.generation }}-{{ $fromDigest }}
+  {{- else if eq $mode "pair" }}
+  name: move-{{ $.Values.id }}--pair-{{ $.Values.generation }}
   {{- else }}
-  name: move-{{ $.Values.id }}--rehearsal
+  name: move-{{ $.Values.id }}--rehearsal-{{ $fromDigest }}
   {{- end }}
   namespace: {{ $prov.namespace }}
   labels:
     {{- include "tenant.labels" $ | nindent 4 }}
-    {{- include "tenant.jobLabels" $ | nindent 4 }}
+    tenant.cad/generation: {{ $.Values.generation | quote }}
+    tenant.cad/lifecycle: {{ $.Values.lifecycle | quote }}
+    tenant.cad/move: {{ $.Values.move | default "none" | quote }}
     tenant.cad/mode: {{ $mode }}
+    {{- if eq $mode "out" }}
+    tenant.cad/stop: {{ $.Values.stop | quote }}
+    {{- else if eq $mode "in" }}
+    tenant.cad/stop: {{ $from.stop | quote }}
+    {{- else if eq $mode "rehearsal" }}
+    # Not the label of a stop: no departure takes this Job's result.
+    tenant.cad/rehearsal: {{ $from.stop | quote }}
+    {{- end }}
     app.kubernetes.io/component: move
   annotations:
     argocd.argoproj.io/sync-wave: "20"
@@ -109,13 +133,24 @@ spec:
             - {{ $.Values.id | quote }}
             - --generation
             - {{ $.Values.generation | quote }}
-            {{- if eq $mode "out" }}
-            - --stop
-            - {{ $.Values.stop | quote }}
-            {{- else if eq $mode "rehearsal" }}
+            {{- if eq $mode "rehearsal" }}
             - --side
             - {{ $side }}
             {{- end }}
+            {{- if eq $mode "out" }}
+            - --stop
+            - {{ $.Values.stop | quote }}
+            {{- else if $from }}
+            - --stop
+            - {{ $from.stop | quote }}
+            {{- end }}
+            {{- if and $from (eq $side "target") }}
+            - --source-generation
+            - {{ $from.generation | quote }}
+            - --source-result
+            - {{ $from.result | quote }}
+            {{- end }}
+            {{- if ne $mode "pair" }}
             - --tenant-namespace
             - {{ include "tenant.ns" $ }}
             - --credential-secret
@@ -123,7 +158,10 @@ spec:
             - --db-host
             - {{ include "tenant.dbHost" $ }}
             - --db-name
-            - {{ $db }}{{ if eq $mode "in" }}__move{{ else if and (eq $mode "rehearsal") (eq $side "target") }}__rehearsal{{ end }}
+            - {{ $db }}{{ if eq $mode "in" }}__move{{ else if eq $side "target" }}__rehearsal{{ end }}
+            - --ca-file
+            - {{ include "tenant.caFile" $ }}
+            {{- end }}
             - --openbao-address
             - {{ $bao.address }}
             - --openbao-auth-mount
@@ -134,22 +172,23 @@ spec:
             - {{ $bao.kvMount }}
             - --transit-mount
             - {{ $bao.transitMount }}
+            {{- if ne $mode "pair" }}
             - --transit-key
             - {{ $account }}{{ if and (eq $mode "rehearsal") (eq $side "target") }}--rehearsal{{ end }}
+            {{- end }}
             {{- if eq $mode "out" }}
             - --move-entry
             - moves/{{ $account }}
             {{- end }}
-            {{- if eq $side "target" }}
             - --move-key
             - {{ $pair }}
-            {{- else if $.Values.moveKey }}
-            - --target-key
-            - {{ $.Values.moveKey | quote }}
+            {{- if eq $side "source" }}
+            - --move-public-key
+            - {{ $.Values.arrival.publicKey | quote }}
             {{- end }}
-            {{- with $.Values.encryptedColumns }}
+            {{- if and $.Values.encryptedColumns (ne $mode "pair") }}
             - --encrypted-columns
-            - {{ . | quote }}
+            - {{ $.Values.encryptedColumns | quote }}
             {{- end }}
           resources:
             {{- toYaml $prov.resources | nindent 12 }}
@@ -159,8 +198,14 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if ne $mode "pair" }}
+            {{- include "tenant.caMount" $ | nindent 12 }}
+            {{- end }}
       volumes:
-        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: {{ $prov.moveScratch }}}}
+        {{- if ne $mode "pair" }}
+        {{- include "tenant.caVolume" $ | nindent 8 }}
+        {{- end }}
 {{- end }}
 {{- end }}
 {{- if include "tenant.copyHere" . }}

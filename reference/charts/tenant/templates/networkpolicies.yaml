@@ -1,3 +1,4 @@
+{{- if not (include "tenant.prepared" .) }}
 {{- $ns := include "tenant.ns" . -}}
 # Baseline of reference/isolation/networkpolicy.yaml: default-deny both ways, traffic
 # inside the namespace, DNS to CoreDNS. Namespaces are selected by
@@ -182,5 +183,6 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.platform.backup.storeNamespace }}
       ports:
         - {protocol: TCP, port: {{ .Values.platform.backup.storePort }}}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -1,3 +1,4 @@
+{{- if not (include "tenant.prepared" .) }}
 {{- $prov := .Values.platform.provisioning -}}
 {{- $bao := .Values.platform.openbao -}}
 {{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
@@ -103,6 +104,8 @@ spec:
   {{- include "tenant.databaseJob" (dict "root" . "mode" "freeze") | nindent 2 }}
 {{- end }}
 {{- $endMove := include "tenant.endMove" . -}}
+{{- /* A premium tenant has a server, and a CA, of its own. */}}
+{{- $ca := and .Values.platform.sharedDatabase.caConfigMap (eq .Values.tier "standard") (not $endMove) -}}
 {{- $moveState := include "tenant.moveState" . -}}
 {{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
 {{- if or $endMove (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
@@ -190,14 +193,19 @@ spec:
             - {{ $moveState }}
             - --generation
             - {{ .Values.generation | quote }}
-            {{- with .Values.stop }}
-            - --stop
-            - {{ . | quote }}
-            {{- end }}
             {{- if include "tenant.copyHere" . }}
             - --rehearsal
             - "true"
             {{- end }}
+            {{- end }}
+            {{- if and .Values.stop (not $endMove) }}
+            # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
+            - --stop
+            - {{ .Values.stop | quote }}
+            {{- end }}
+            {{- if $ca }}
+            - --ca-file
+            - {{ include "tenant.caFile" . }}
             {{- end }}
             {{- if $hasSource }}
             - --move-phase
@@ -215,6 +223,13 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if $ca }}
+            {{- include "tenant.caMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        {{- if $ca }}
+        {{- include "tenant.caVolume" . | nindent 8 }}
+        {{- end }}
+{{- end }}
 {{- end }}

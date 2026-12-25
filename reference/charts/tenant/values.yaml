@@ -1,5 +1,5 @@
 # The tenant's own fields (id, env, generation, tier, class, cluster, ring, lifecycle, move, databaseServer, and
-# those of a move to another hub: stop, arrivalChart, rehearsal, moveKey, encryptedColumns) come
+# those of a move to another hub: stop, arrival, arrivalChart, copied, rehearsal, encryptedColumns) come
 # only from its file tenants/<id>.yaml in the tenants repository, read by Argo CD as a
 # values file at the revision it verified (design D5). They have no defaults here: a
 # render without the tenant file fails on values.schema.json. `expectedId` and
@@ -13,6 +13,9 @@ platform:
     namespace: data
     cluster: shared
     host: shared-rw.data.svc.cluster.local.
+    # ConfigMap in the provisioning namespace with the key ca.crt: the CA of that server, without its private
+    # key. A move needs it. Empty: today's Jobs encrypt and do not check who answers.
+    caConfigMap: ""
   # Namespace and identity of the provisioning Job (plan Task 10, D6 step 4).
   provisioning:
     namespace: provisioning
@@ -20,6 +23,8 @@ platform:
     image: localhost/cad/tenant-provisioner:0.1.0
     # How long a Job of a move to another hub may work: its lists grow with the data.
     moveDeadlineSeconds: 14400
+    # Room for the sealed fields and, in a rehearsal, for the dump.
+    moveScratch: 2Gi
     resources:
       requests: {cpu: 50m, memory: 96Mi}
       limits: {cpu: 500m, memory: 192Mi}

@@ -1,4 +1,4 @@
-{{- if or (eq .Values.tier "standard") (include "tenant.hasSource" .) }}
+{{- if and (or (eq .Values.tier "standard") (include "tenant.hasSource" .)) (not (include "tenant.prepared" .)) }}
 {{- $data := .Values.platform.sharedDatabase.namespace -}}
 {{- $db := include "tenant.db" . -}}
 {{- $retire := and (include "tenant.retire" .) (eq .Values.lifecycle "active") -}}

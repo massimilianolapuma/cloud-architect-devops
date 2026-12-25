@@ -1,0 +1,4 @@
+# The CA of the shared server, as a cluster that takes part in moves names it. For charts:check only.
+platform:
+  sharedDatabase:
+    caConfigMap: shared-database-ca

@@ -1,4 +1,5 @@
 {{- include "tenant.check" . -}}
+{{- if not (include "tenant.prepared" .) }}
 # The namespace (wave -2) and its guardrails (wave 0; ADR 0004, design D6 step 1). The chart creates
 # the namespace itself, not CreateNamespace=true, and before the product's first wave: a tenant that
 # is not active has its workload at zero in wave -1 (reference/gitops-promotion/charts/product).
@@ -48,3 +49,4 @@ spec:
       defaultRequest:
         cpu: {{ .Values.platform.defaultRequest.cpu | quote }}
         memory: {{ .Values.platform.defaultRequest.memory | quote }}
+{{- end }}
