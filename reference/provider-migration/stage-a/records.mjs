@@ -572,29 +572,47 @@ async function cases() {
     is((await a.receive(emergency('emergency', { id: other, g: move.g }))).status, 409, 'nor does the source, once it has `taken`');
   });
 
-  await test('R a registry put back to before the move: the records beat the row', async () => {
-    const id = 'r-acme';
-    await a.onboard(id);
+  // D11: what does not fit is a doubt about one tenant (409, with the way out), and the others go on. A new id is another
+  // question (503): a registry that is behind may have lost ids that show nowhere, so nobody knows whether an id is free.
+  await test('R a registry put back to before the move: the records beat the row, for this tenant only', async () => {
+    const id = 'r-acme'; const other = 'r-other';
+    await a.onboard(id); await a.onboard(other);
     for (const h of [a, b]) { await h.kill(); h.registry.save('before'); await h.start(); }
     const { g } = await upToAcceptance(id);
     await finish(a, b, id, g);
     for (const h of [a, b]) { await h.kill(); h.registry.save('after'); await h.start(); }
-    // The source alone.
-    await a.kill(); a.registry.restore('before');
-    await a.start({ Recovery__Enabled: 'true', Recovery__Contact: 'on-call' });
-    is((await a.row(id)).state, 'ready', 'the row is older than the departure');
-    is((await a.ask('POST', `/tenants/${id}/suspension`)).status, 503, 'the recovery mode takes no change');
-    await a.restart(); // forgotten: the ordinary service on an old registry
-    const older = async (h, step, body, what) => { const r = await h.post(id, step, body); is(r.status, 503, what); is(r.detail.includes('older than the record store'), true, `${what}: the reason`); };
-    await older(a, 'stop', { generation: g, encryptedColumns: COLUMNS }, 'it does not depart a second time');
-    await older(a, 'rehearsal', { generation: g, encryptedColumns: COLUMNS }, 'nor rehearse for that arrival');
-    // Both. Here too only a comparison is the way on: case C, and the service's own tests.
-    await b.kill(); b.registry.restore('before'); await b.start();
-    is(await b.row(id), null, 'the target does not know the tenant');
-    is((await b.ask('POST', '/tenants', { id, displayName: 'New', env: 'prod', tier: 'standard' })).status, 503, 'the id is not onboarded as new at the target');
-    is((await b.post(id, 'arrival', await plan(a, id))).status, 503, 'nor prepared for another arrival');
-    is((await b.receive(await a.record(id, g, 'departure'))).status, 503, 'the departure of the move that ended opens nothing');
-    for (const h of [a, b]) { await h.kill(); h.registry.restore('after'); await h.start(); } // for the cases after this one
+    const doubt = async (call, status, what) => {
+      const r = await call; is(r.status, status, what);
+      for (const said of [`${id} is in doubt: this registry is older than the record store`, 'the other tenants go on', 'recovery add-record']) is(r.detail.includes(said), true, `${what}: "${said}"`);
+    };
+    const asNew = (h, name) => h.ask('POST', '/tenants', { id: name, displayName: 'New', env: 'prod', tier: 'standard' });
+    try {
+      // The source alone.
+      await a.kill(); a.registry.restore('before');
+      await a.start({ Recovery__Enabled: 'true', Recovery__Contact: 'on-call' });
+      is((await a.row(id)).state, 'ready', 'the row is older than the departure');
+      is((await a.ask('POST', `/tenants/${id}/suspension`)).status, 503, 'the recovery mode takes no change, of nobody');
+      is((await a.ask('POST', `/tenants/${other}/suspension`)).status, 503, 'nor of another tenant');
+      await a.restart(); // forgotten: the ordinary service on an old registry
+      await doubt(a.post(id, 'stop', { generation: g, encryptedColumns: COLUMNS }), 409, 'it does not depart a second time');
+      await doubt(a.post(id, 'rehearsal', { generation: g, encryptedColumns: COLUMNS }), 409, 'nor rehearse for that arrival');
+      // Another tenant of this hub is written as always, also what opens it.
+      await ok(a.ask('POST', `/tenants/${other}/suspension`), 'the other tenant is suspended');
+      is((await a.row(other)).state, 'suspended', 'the row of the other tenant');
+      await resume(a, other);
+      // The tenant in doubt can be closed, and nobody opens it.
+      await ok(a.ask('POST', `/tenants/${id}/suspension`), 'an order that only closes');
+      await doubt(a.ask('DELETE', `/tenants/${id}/suspension`), 409, 'it is not opened again');
+      await doubt(asNew(a, 'r-new'), 503, 'no new id while the registry is behind');
+      // Both. Here too only a comparison is the way on: case C, and the service's own tests.
+      await b.kill(); b.registry.restore('before'); await b.start();
+      is(await b.row(id), null, 'the target does not know the tenant');
+      await doubt(asNew(b, id), 503, 'the id is not onboarded as new at the target');
+      await doubt(b.post(id, 'arrival', await plan(a, id)), 409, 'nor prepared for another arrival');
+      await doubt(b.receive(await a.record(id, g, 'departure')), 409, 'the departure of the move that ended opens nothing');
+    } finally { // also after a failure: a doubt that stays would refuse every new id of the cases after this one
+      for (const h of [a, b]) { await h.kill(); h.registry.restore('after'); await h.start(); }
+    }
     is([(await a.row(id)).state, (await b.row(id)).state], ['departed', 'ready'], 'with their own registries both go on');
   });
 
