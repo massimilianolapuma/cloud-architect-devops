@@ -1,6 +1,6 @@
 # Runbook: one tenant moves to another hub
 
-For the people who run a move (ADR 0018). `move.sh <move> <step> [options]` makes one step. **No tenant has moved on a cluster yet**: what ran is in `RESULTS.md`.
+For the people who run a move (ADR 0018). `move.sh <move> <step> [options]` makes one step. **No tenant has moved between two clusters yet, and this script has not run on one**: each half of a move ran on the real hub `cad`, by requests to the services. What ran is in `RESULTS.md`.
 
 The last line says how a step ended:
 
