@@ -197,6 +197,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             Line("arrival", move.Arrival is { } arrival ? $"{{\"generation\": {arrival.Generation}, \"publicKey\": \"{arrival.PublicKey}\"}}" : null);
             Line("arrivalChart", move.ArrivalChart is null ? null : $"\"{move.ArrivalChart}\"");
             Line("copied", move.Copied is null ? null : Files(move.Copied));
+            Line("accepting", move.Accepting ? "true" : null);
             Line("rehearsal", move.Rehearsal is null ? null : Files(move.Rehearsal));
             Line("encryptedColumns", move.EncryptedColumns is null ? null : $"\"{move.EncryptedColumns}\"");
         }
@@ -225,6 +226,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
             (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
             (of.Copied is { } copied && (word is TenantRules.Prepared or TenantStates.Refused || of.ArrivalChart is null || !Whole(copied)), "copied is of a tenant that arrived with a chart, and is whole"),
+            (of.Accepting && (of.Copied is null || spec.Move is not null || spec.Lifecycle == Lifecycle.Purge), "accepting is of a tenant that is accepted, and not purged"),
             (!rehearsalFits, "a rehearsal is of a tenant that is active, or of an arrival, and never of the files of a stop"),
             (!arrivalFits, "the source names the arrival in a stop and in a rehearsal"),
             (of.EncryptedColumns is { } columns && (columns.Length == 0 || !TenantRules.IsColumns(columns)), "encryptedColumns"),

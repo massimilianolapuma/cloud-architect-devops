@@ -392,7 +392,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         _s.Registry.Seed(Acme with { State = TenantStates.Arriving, HubMove = new HubMove { Hub = Records.A, Build = Records.Build, Paper = Records.Arrival().Render(), Stored = true } });
         Assert.Equal(VerdictKind.Suspended, (await Recovered()).Verdict.Kind); // the row was not active: closed until a person opens it
         // Of the move only what this life keeps: the build for its first release, the files that an acceptance names, and that nobody saw it open yet.
-        Assert.Equal(new HubMove { Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1, NotOpenedYet = true }, Acme.HubMove);
+        Assert.Equal(new HubMove { Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1, Accepting = true }, Acme.HubMove);
     }
 
     [Fact]

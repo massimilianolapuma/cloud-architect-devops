@@ -482,7 +482,7 @@ public sealed class MoveRulesTests
             Assert.EndsWith($"move: \"arriving\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
         }
         Assert.EndsWith($"rehearsal: {{\"result\": \"{Hex(Records.CopiedInRehearsal())}\", \"generation\": 1, \"stop\": 2}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(WithFiles(copied: Records.CopiedInRehearsal(2)))));
-        Assert.EndsWith($"lifecycle: \"active\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
+        Assert.EndsWith($"lifecycle: \"active\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\naccepting: true\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
         Refused(TenantRules.RecordStored(Accepted(), Records.Taken(3).Render(), Now)); // another paper than the row's
         Refused(TenantRules.RecordStored(Ready(), Records.Taken().Render(), Now));
         Refused(TenantRules.RecordStored(prepared, "", Now));
@@ -640,19 +640,25 @@ public sealed class MoveRulesTests
     {
         var arriving = WithFiles(Do(Arriving(), TenantRules.Suspend(Arriving())));
         var closed = Stored(Do(arriving, Accept(arriving)));
-        Assert.Equal((TenantStates.Suspended, true), (closed.State, closed.HubMove!.NotOpenedYet));
+        Assert.Equal((TenantStates.Suspended, true), (closed.State, closed.HubMove!.Accepting));
         (string, string)[] events = [(EventKinds.ArrivalOpened, "omar")];
         Assert.Contains("resume it once", Refused(Stop(closed, events)));
         Assert.Contains($"arrivalChart: \"{Records.Build}\"", GitCliWriter.Render(OutboxProcessor.SpecOf(closed)));
 
         var resumed = Do(closed, TenantRules.Resume(closed, events, "omar"));
-        Assert.True(resumed.HubMove!.NotOpenedYet); // asked for, and not seen yet
+        Assert.True(resumed.HubMove!.Accepting); // asked for, and not seen yet
         var ready = resumed.MoveTo(TenantStates.Ready, null, Now);
-        Assert.False(ready.HubMove!.NotOpenedYet);
+        Assert.False(ready.HubMove!.Accepting);
         Assert.Equal(Records.Build, ready.HubMove.Build); // for the life of this generation
         Do(ready, Stop(ready, NoEvents));
         var openedAtOnce = Stored(Accepted());
-        Assert.False(openedAtOnce.MoveTo(TenantStates.Ready, null, Now).HubMove!.NotOpenedYet);
+        // A Job that failed or refused leaves the field; only one that succeeded takes it out, and a purge has none.
+        Assert.True(OutboxProcessor.SpecOf(openedAtOnce).OfHubs!.Accepting);
+        Assert.True(OutboxProcessor.SpecOf(openedAtOnce.MoveTo(TenantStates.Failed, null, Now)).OfHubs!.Accepting);
+        Assert.True(OutboxProcessor.SpecOf(Do(openedAtOnce, TenantRules.Suspend(openedAtOnce))).OfHubs!.Accepting);
+        Assert.False(OutboxProcessor.SpecOf(openedAtOnce.MoveTo(TenantStates.Ready, null, Now)).OfHubs!.Accepting);
+        Assert.False(OutboxProcessor.SpecOf(openedAtOnce.MoveTo(TenantStates.Deleting, null, Now)).OfHubs!.Accepting);
+        Assert.False(openedAtOnce.MoveTo(TenantStates.Ready, null, Now).HubMove!.Accepting);
     }
 
     [Fact]

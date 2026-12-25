@@ -120,10 +120,11 @@ public sealed record HubMove
     public bool OldCopy { get; init; }
 
     /// <summary>
-    /// Accepted while it was closed, and never open here since. The acceptance ends at the first resume: until then the
-    /// key pair is there and the database is marked as loading, so the tenant does not move on.
+    /// From the acceptance until the provisioning Job of the acceptance is seen to succeed; for a tenant accepted while
+    /// it was closed, that is at its first resume. Until then the key pair is there and the database has the mark of
+    /// the load: the file says <c>accepting</c>, which keeps the files for that Job, and the tenant does not move on.
     /// </summary>
-    public bool NotOpenedYet { get; init; }
+    public bool Accepting { get; init; }
 
     /// <summary>The id has left this hub and has not come back: it is never onboarded as new, also once deleted.</summary>
     public bool HasDeparted { get; init; }
@@ -131,7 +132,7 @@ public sealed record HubMove
     /// <summary>What is left when the tenant is in no state of a move.</summary>
     public HubMove? Rest()
     {
-        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, Copied = Copied, CopiedStop = CopiedStop, Left = Left, NotOpenedYet = NotOpenedYet, HasDeparted = HasDeparted };
+        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, Copied = Copied, CopiedStop = CopiedStop, Left = Left, Accepting = Accepting, HasDeparted = HasDeparted };
         return left == new HubMove() ? null : left;
     }
 }

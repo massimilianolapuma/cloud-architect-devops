@@ -43,7 +43,7 @@ public sealed record ClosingRequest(string? To);
 /// here, because the tenant is at <paramref name="Hub"/>. <paramref name="PurgeAfter"/> is of the tenant while it
 /// arrives; <paramref name="CopyPurgeAfter"/> is of the copy that is left here and never of the tenant.
 /// </summary>
-public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, string? NotInForce, int Stop, int? Rehearsal, string? Build, string? Record, bool Stored, bool Accepted, bool Taken,
+public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, string? NotInForce, int Stop, int? Rehearsal, string? Build, string? Record, bool Stored, bool Accepted, bool Accepting, bool Taken,
     int? CopiedStop, int? CopiedRehearsal, DateTimeOffset? PurgeAfter, DateTimeOffset? CopyPurgeAfter, bool CopyGone, string? ReturnAskedBy, string? ReturnAgreedBy)
 {
     public static MoveView? From(Tenant t)
@@ -56,7 +56,7 @@ public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, st
         var left = t.State is TenantStates.Departed or TenantStates.Refused;
         var closed = left ? said!.Closed : move.Mark;
         return new MoveView(move.Hub, move.HubGeneration, closed, ClosedMarks.Rank(move.Mark) > ClosedMarks.Rank(closed) ? move.Mark : null, move.Stop, move.Rehearsing ? move.Rehearsal : null,
-            move.Build, said?.Name, move.Stored, move.Accepted, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.CopyGone, move.ReturnAskedBy, move.ReturnAgreedBy);
+            move.Build, said?.Name, move.Stored, move.Accepted, move.Accepting, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.CopyGone, move.ReturnAskedBy, move.ReturnAgreedBy);
     }
 }
 

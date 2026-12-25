@@ -366,7 +366,9 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   old database and its credential, and `arrival` is signed only when both are seen gone. This hub's Transit key of the tenant stays, and so do
   the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
   return is refused, the tenant is `departed` again, with its old purge date and without the copy.
-- **Accepted while closed:** the acceptance ends at the first resume. Until then the tenant is not stopped for another move.
+- **After the acceptance** the tenant file says `accepting` until the provisioning Job of the acceptance is seen to succeed; for a tenant
+  accepted while closed that is at its first resume. A Job that failed or refused leaves the field, and `move/jobs` shows why. Until then the
+  tenant is not stopped for another move.
 - **The target accepts with two results** of its Jobs for this very stop: `in`, equal lists and every field open; `erasures`, every erasure
   of the source is on the list of this hub. Both name the same `source` and the same file of erasures, by its hash.
 - **The emergency refusal** is put into the target's store **first**, by hand, and brought to the source only if that store took it: a store
