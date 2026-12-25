@@ -26,6 +26,14 @@ export class NotYet extends Error {}
 /** The call of the script leaves something unsaid. */
 export class Usage extends Error {}
 
+/** A build is the digest of its chart. It goes into the arguments of programs, so nothing else passes. */
+export function buildOf(value) {
+  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(value)) throw new Refused(`${JSON.stringify(value)?.slice(0, 100)} is not a build: sha256: and 64 digits`);
+  return value;
+}
+/** The arguments of a configured program. By a function: `$&` and the like in a value stay as they are. */
+export const withValue = (args, name, value) => args.map((a) => a.replaceAll(`{${name}}`, () => value));
+
 const NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 export const FOLDER = '/move';
 const FILES = ['lists', 'sealed', 'dump', 'result', 'erasures.json', 'erasures-of-the-source.json'];
@@ -210,7 +218,7 @@ export class Hub {
   async hasImages(build) {
     if (!this.images) return null;
     if (!Array.isArray(this.images.get) || !this.images.from) throw new Usage(`hub ${this.name}: images needs get and from in the file of the hubs`);
-    const got = await run(this.images.get.map((a) => a.replaceAll('{build}', build)));
+    const got = await run(withValue(this.images.get, 'build', buildOf(build)));
     if (got.code !== 0) throw new NotYet(`${this.name}: the images of ${build} are not all in its registry, or it did not answer. ${this.images.from} brings them`);
     return true;
   }
@@ -218,7 +226,7 @@ export class Hub {
   /** The writer of releases reads this record. Without it the accepted tenant gets no product. */
   async evidenceOf(build) {
     if (!Array.isArray(this.evidence?.get) || !this.evidence.from) throw new Usage(`hub ${this.name}: evidence (get, from) is missing in the file of the hubs`);
-    const got = await run(this.evidence.get.map((a) => a.replaceAll('{build}', build)));
+    const got = await run(withValue(this.evidence.get, 'build', buildOf(build)));
     let record;
     try { record = JSON.parse(got.text); } catch { /* said below */ }
     if (got.code !== 0 || record?.chart !== build || !record.build) throw new NotYet(`${this.name} has no signed evidence record of ${build}, and without it the tenant gets no product. ${this.evidence.from} brings it`);
@@ -228,13 +236,15 @@ export class Hub {
   // ---- the list of erasures in this hub's store
 
   async erasuresOf(id) {
-    const got = await run(this.erasures.get.map((a) => a.replaceAll('{id}', id)));
+    if (!NAME.test(id)) throw new Usage(`${id} is not the id of a tenant`);
+    const got = await run(withValue(this.erasures.get, 'id', id));
     if (got.code !== 0) throw new NotYet(`${this.name}: the list of erasures of ${id} cannot be read. A tenant without erasures has a list without lines`);
     return parseList(got.text, this.name);
   }
 
   async writeErasures(id, list) {
-    const put = await run(this.erasures.put.map((a) => a.replaceAll('{id}', id)), { input: JSON.stringify(list) });
+    if (!NAME.test(id)) throw new Usage(`${id} is not the id of a tenant`);
+    const put = await run(withValue(this.erasures.put, 'id', id), { input: JSON.stringify(list) });
     if (put.code !== 0) throw new NotYet(`${this.name}: the list of erasures of ${id} cannot be written`);
   }
 }

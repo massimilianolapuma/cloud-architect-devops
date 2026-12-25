@@ -203,6 +203,8 @@ async function cases() {
       await step(2, 'anna', '2');
       const open = ['1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD];
       await step(2, 'anna', ...open, '--and', 'Anna');
+      const badBuild = [...open]; badBuild[badBuild.indexOf('--build') + 1] = '$&';
+      is((await step(1, 'anna', ...badBuild, '--and', 'Bert')).includes('is not a build'), true, 'a build that is none');
       await step(0, 'anna', ...open, '--and', 'Bert');
       await step(2, 'anna', '2'); // who has seen the images?
       is(await b.row(id), null, 'nothing is made at the target before that');

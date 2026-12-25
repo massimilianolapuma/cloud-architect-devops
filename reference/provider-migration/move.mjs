@@ -11,7 +11,7 @@ import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hub, NotYet, Refused, Usage, covers, endAll, merge, parseList, secretFile } from './hub.mjs';
+import { Hub, NotYet, Refused, Usage, buildOf, covers, endAll, merge, parseList, secretFile } from './hub.mjs';
 
 export const STEPS = ['open', 'prepare', 'rehearse', 'agree', 'stop', 'copy', 'load', 'decide', 'depart', 'accept', 'open-traffic', 'close'];
 const OTHERS = ['back', 'agree-return'];
@@ -164,6 +164,7 @@ export class Move {
     if (!there) throw new Refused(`${o.from} has no tenant ${o.tenant}`);
     const build = there.product?.chart ?? o.build;
     if (!build) throw new Usage(`${o.from} shows no product of ${o.tenant}: --build sha256:...`);
+    buildOf(build);
     const { displayName, env, tier, class: kind, ring, state, generation } = there;
     Object.assign(this.m, {
       tenant: o.tenant, from: o.from, to: o.to, people: [first, second], accepts: o.accepts, columns: o.columns === 'none' ? [] : o.columns.split(','), build,

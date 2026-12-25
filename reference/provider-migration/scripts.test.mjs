@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Hub, Refused, Usage, buildOf, withValue } from './hub.mjs';
 
 const PODMAN = `#!/bin/bash
 echo "$*" >> "$FAKE/calls"
@@ -34,6 +35,18 @@ function run(t, script, args = [], { free = 9860, memory = 12000, machine = 'cad
   const calls = existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').split('\n').filter(Boolean) : [];
   return { code: r.status, last: `${r.stdout}${r.stderr}`.trim().split('\n').at(-1), calls, lock: existsSync(file) ? readFileSync(file, 'utf8') : null };
 }
+
+test('a build goes into the arguments of a program only as a digest, and a value is never expanded', async () => {
+  const good = `sha256:${'a'.repeat(64)}`;
+  const hub = new Hub('site-b', { api: 'http://unused', kubectl: ['false'], exec: 'nobody', erasures: { get: ['false'], put: ['false'] }, images: { get: ['test', '{build}', '=', good], from: 'x' }, evidence: { get: ['false'], from: 'x' } });
+  assert.equal(await hub.hasImages(good), true);
+  for (const bad of [undefined, null, '', 'sha256:', `${good}a`, `${good}\n`, `x${good}`, good.toUpperCase(), '--help', '$&', ['a'], {}]) {
+    assert.throws(() => buildOf(bad), Refused);
+    await assert.rejects(hub.hasImages(bad), Refused); await assert.rejects(hub.evidenceOf(bad), Refused);
+  }
+  assert.deepEqual(withValue(['a{id}b{id}', '{build}'], 'id', "$&$`$'$$"), ["a$&$`$'$$b$&$`$'$$", '{build}']);
+  await assert.rejects(hub.erasuresOf('../x'), Usage); await assert.rejects(hub.writeErasures('$&', {}), Usage);
+});
 
 test('fit.sh: 1.25 x V + R + 2048, V measured in the node, and nothing is changed', (t) => {
   const yes = run(t, 'fit.sh', [], { free: 7197 }); // 5127 + 22 + 2048
