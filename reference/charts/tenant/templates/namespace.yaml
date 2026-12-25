@@ -16,6 +16,9 @@ metadata:
     pod-security.kubernetes.io/warn: restricted
   annotations:
     {{- include "tenant.protected" (dict "root" . "wave" -2) | nindent 4 }}
+    # A return and a refused arrival leave the namespace behind and do not name it (`prepared`, `refused`). It is
+    # kept on purpose: without this the Application would be OutOfSync for ever, and tenant-manager waits for Synced.
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
 ---
 apiVersion: v1
 kind: ResourceQuota
