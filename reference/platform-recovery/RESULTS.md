@@ -4,6 +4,18 @@ Everything here ran on the Podman machine `cad`, minikube profile `cad`, on one 
 
 The trial T2, the comparison with living tenants in four disasters, has its own part below ("Trial T2").
 
+## The latest runs, on one commit
+
+Commit `edcf920`, on 2026-12-25, after the moves between hubs came into the service and the scripts. Each on a profile made new for it, one after the other, nobody helped. The parts below describe earlier runs of the same assertions, and what they found.
+
+| What | Time | Result | Lowest free disk |
+|---|---|---|---|
+| `task ref:platform-recovery` | 21:46 to 22:27 | **Exit 0**, 2,510 s; P1 to P3 and T3 in 1,743 s | 5,259 MiB |
+| `task ref:platform-recovery-failures` | 22:27 to 23:06 | **Exit 0**, 2,298 s; F1 to F3 in 1,545 s | 5,433 MiB |
+| `t2.sh` (trial T2) | 23:10 to 23:52 | **Exit 0**, 2,555 s, 15 assertions; the watcher looked 920 times, and each time it could read the cluster | 5,811 MiB |
+
+**No tenant of a move was in them.** What the comparison does with the records of a move, the order `never-here`, a file `FOR THE OTHER HUB` and `--move-records store` are shown by the service's tests and by scripts' tests with stand-ins, not on a cluster.
+
 ## The proof: P1 to P3 and T3
 
 `task ref:platform-recovery`, commit `5e87465`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 09:11 to 09:53. The proof itself took 1756 s; the rest is the bootstrap and the first backups. Lowest free disk of the machine 7305 MB. Log: `.work/platform-recovery/build/38-full.log`, on this Mac only.
@@ -128,7 +140,7 @@ Faults of this piece, corrected before the runs above:
 
 `t2.sh` on the minikube profile `cad`, Podman machine `cad`, on 2026-12-24. Local times. Only what was seen in these runs is recorded.
 
-**There are three complete runs.** The latest is on commit `16f1508`, on 2026-12-25, on a profile made new for it: **exit 0**, 15 assertions passed, 2588 s, with 902 looks of the watcher, none of which failed to read the cluster. OpenBao was then already on PostgreSQL, and the tenants had one common role in it. Its log: `.work/platform-recovery/rerun/t2.log`, on this Mac only. The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
+**There are four complete runs.** The latest is on commit `edcf920` (first part of this file). The one before is on commit `16f1508`, on 2026-12-25, on a profile made new for it: **exit 0**, 15 assertions passed, 2588 s, with 902 looks of the watcher, none of which failed to read the cluster. OpenBao was then already on PostgreSQL, and the tenants had one common role in it. Its log: `.work/platform-recovery/rerun/t2.log`, on this Mac only. The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
 
 ### The run that passed
 

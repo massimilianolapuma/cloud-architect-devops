@@ -2,6 +2,32 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-25: every proof of the control plane on one commit
+
+Commit `edcf920`, local times, each task on a profile made new for it, one after the other, nobody helped. The logs are on this Mac only.
+
+| Task | Time | Result | Lowest free disk |
+|---|---|---|---|
+| `task services:test:db` | 18:41 to 18:42 | Exit 0, 25 s | 5,864 MiB |
+| `task ref:control-plane` | 19:50 to 20:28 | **Exit 0**, 2,283 s, all 16 assertions | 5,559 MiB |
+| `task ref:control-plane-failures` | 20:33 to 21:46 | **Exit 0**, 4,386 s, C1 to C6 in one run | 5,929 MiB |
+
+Single observations of these runs, for the order of size only:
+
+| What | Seconds |
+|---|---|
+| `202` to `ready`: `acme`, `umbrella`, `initech` (standard); `globex` (premium) | 197, 197, 166; 176 |
+| `202` to `ready` of a second generation: `globex`; `umbrella` | 51; 51 |
+| A release commit to the product's digest in the API (A13) | 56 |
+| A suspension asked to applied, with a product (A14); in a closed window (C2) | 51; 61 |
+| A tier change of 26 MB under load: no write accepted (A6) | 150 |
+| A tier change with a connected product, `PUT` to `ready` (C5) | 240 |
+| Files removed without a purge: confirmed to restored; then to `ready` (A8) | 151; 52 |
+| A closed window: held; opened to `ready` (C1) | 2,028; 46 |
+| Approval to `deleted`, with a statement running (C4) | 143 |
+
+The moves between hubs, on the same commit: `reference/provider-migration/RESULTS.md`.
+
 ## 2026-12-25: the tests on a real PostgreSQL, with the moves between hubs
 
 `task services:test:db`, local times. The tests of the moves had never met a PostgreSQL before.

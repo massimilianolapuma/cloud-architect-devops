@@ -32,14 +32,18 @@ left behind would not show by its name; its password, CA, keys and the address o
 
 ## On containers of the machine `cad`
 
-Both tasks passed on commit `2fe9732`, and again on `64b0685` after a change of form only. K2 to K4 passed once more on `7572f9a`, with one more kill in the acceptance.
+Both tasks passed on commit `2fe9732`, and again on `64b0685` after a change of form only. K2 to K4 passed once more on `7572f9a`, with one more kill in the acceptance. The last runs are on `da3f684`, which differs from `edcf920`, the commit of the cluster runs, only in texts, `CODEOWNERS` and stage A's own test. Lowest free disk 5,532 MiB.
 
 | Task | Last result | Time |
 |---|---|---|
-| `task ref:provider-migration-jobs` (K2 to K4) | 15 cases passed, `7572f9a` | 374 s |
-| `task ref:provider-migration-records` (stage A, K5) | 15 cases passed, `64b0685` | 352 s |
+| `task ref:provider-migration-jobs` (K2 to K4) | 15 cases passed, exit 0, `da3f684` | 374 s |
+| `task ref:provider-migration-records` (stage A, K5) | 15 cases passed, exit 0, `da3f684` | 378 s |
 
 `task services:test:db` passed on `2fe9732`, with 35 tests of the provisioner on PostgreSQL 17.
+
+**Case R of stage A was stale between `64b0685` and `60b9d02`**: it expected that one tenant in doubt stops the whole hub (`503`). The service
+closes that tenant only (`409`, with the way out), and the test now also shows that another tenant is suspended and resumed as always. A **new** id is still
+refused with `503` while a row is behind its records: ids may be missing that show nowhere. When R failed it also made the case of the list of ids fail; now it cleans up.
 
 **K2 to K4.** The provisioner's image from its own Dockerfile, `pg_dump` 17.12, two PostgreSQL with TLS and different defaults, two
 OpenBao 2.7.3 with the policies of the bootstrap. A tenant with 200,000 rows, 1,001 encrypted fields, a large object of 1.5 MB, `dblink`,
