@@ -203,6 +203,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         return sb.ToString();
     }
 
+    /// <summary>One line without the frame. Whether it is a key that may be used was looked at in the signed <c>arrival</c>.</summary>
+    [GeneratedRegex(@"^[A-Za-z0-9+/]+={0,2}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Base64Pattern();
+
     /// <summary>What the tenant chart would refuse, so that no file is written that nobody can render.</summary>
     private static string? WhyNotWritten(TenantSpec spec)
     {
@@ -212,12 +216,12 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         var rehearsalFits = of.Rehearsal is not { } run || (atSource
             ? spec is { Move: null, Lifecycle: Lifecycle.Active } && run is { Generation: null, Stop: > 0 }
             : word == TenantStates.Arriving && Whole(run) && run.Result != of.Copied?.Result);
-        var arrivalFits = (of.Arrival is not null) == (word == TenantStates.Departing || atSource) && (of.Arrival is not { } a || (a.Generation > 0 && MoveRecord.IsPublicKey(a.PublicKey)));
+        var arrivalFits = (of.Arrival is not null) == (word == TenantStates.Departing || atSource) && (of.Arrival is not { } a || (a.Generation > 0 && Base64Pattern().IsMatch(a.PublicKey)));
         return new (bool Wrong, string Why)[]
         {
             ((word is not null || of.Rehearsal is not null) && spec.Tier != Tiers.Standard, "only a standard tenant moves"),
-            (word is TenantStates.Departed or TenantStates.Refused && spec.Lifecycle != Lifecycle.Suspended, "it is not here, and its file is closed"),
-            (word is not null && spec.Lifecycle == Lifecycle.Purge, "a purge is the ordinary one"),
+            (word is TenantStates.Departed or TenantStates.Refused && spec.Lifecycle == Lifecycle.Active, "it is not here, and its file is closed"),
+            (word is TenantRules.Prepared or TenantStates.Arriving or TenantStates.Departing && spec.Lifecycle == Lifecycle.Purge, "no purge before the move ends"),
             (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
             (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
             (of.Copied is { } copied && (word is TenantRules.Prepared or TenantStates.Refused || of.ArrivalChart is null || !Whole(copied)), "copied is of a tenant that arrived with a chart, and is whole"),

@@ -64,7 +64,7 @@ public static class ObserverRules
         {
             return Observation.Pending($"Application {app.SyncStatus}/{app.Health}/{(app.OperationRequested ? "requested" : app.OperationPhase ?? "no operation")}");
         }
-        if (expected.Lifecycle == Lifecycle.Suspended || TenantRules.IsFileWord(expected.Move))
+        if (expected.Lifecycle == Lifecycle.Suspended || (expected.Lifecycle != Lifecycle.Purge && TenantRules.IsFileWord(expected.Move)))
         {
             return comparedFile == GitCliWriter.Render(expected)
                 ? new Observation(ObservationKind.Applied, $"synced and healthy at {app.TenantsRevision}, whose tenant file is the suspended one")

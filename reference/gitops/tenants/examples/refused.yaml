@@ -1,10 +1,10 @@
 id: "acme"
 env: "prod"
-generation: 2
+generation: 5
 tier: "standard"
 class: "customer"
-cluster: "pool-b"
+cluster: "in-cluster"
 ring: "standard"
 lifecycle: "suspended"
+move: "refused"
 arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-copied: {"result": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "generation": 1, "stop": 1}

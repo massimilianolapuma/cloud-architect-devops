@@ -87,7 +87,9 @@ public sealed class OutboxProcessor(
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, tierMove,
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle,
+            // The ordinary purge of a tenant that is at the other hub: the file goes on saying so.
+            tierMove ?? (lifecycle == Lifecycle.Purge && tenant.HubMove is { HasDeparted: true } ? TenantStates.Departed : null),
             tenant.HubMove is { } rest ? OfHubs(tenant, rest) : null);
     }
 

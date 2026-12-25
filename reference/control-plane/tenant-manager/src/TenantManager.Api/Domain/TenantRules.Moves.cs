@@ -980,9 +980,16 @@ public static partial class TenantRules
         {
             return (null, $"no lists: no Job of mode `{MoveJobModes.In}` for generation {tenant.Generation} says that it loaded the files of the last `copied`{WhyJobsRefused(jobs, tenant, MoveJobModes.In)}");
         }
-        if (ended.FirstOrDefault(j => j.Result!.ErasuresAdded != true) is { } unlisted)
+        // A run of its own, because the load does not wait for a person. It can be made again without another load.
+        // `in` wrote the source's erasures out, and that run compared them: the hash shows that it was the same file.
+        if (ended.FirstOrDefault(j => !MoveText.IsHash(j.Result!.Erasures)) is { } silent)
         {
-            return (null, $"Job {unlisted.Name} does not say that the erasures of the source are on the list of this hub: a restore here would bring erased people back");
+            return (null, $"Job {silent.Name} does not say which erasures it wrote out");
+        }
+        if (!jobs.Any(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Erasures && j.Counts && j.Result is { ErasuresAdded: true } said && said.Source == copied
+            && ended.Any(e => e.Result!.Erasures == said.Erasures)))
+        {
+            return (null, $"no Job of mode `{MoveJobModes.Erasures}` says that the erasures that `in` wrote out, of this very stop, are on the list of this hub: a restore here would bring erased people back{WhyJobsRefused(jobs, tenant, MoveJobModes.Erasures)}");
         }
         if (ended.FirstOrDefault(j => j.Result!.FieldsOpen != true) is { } closed)
         {

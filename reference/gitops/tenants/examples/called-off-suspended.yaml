@@ -1,9 +1,9 @@
 id: "acme"
 env: "prod"
-generation: 2
+generation: 3
 tier: "standard"
 class: "customer"
-cluster: "pool-b"
+cluster: "in-cluster"
 ring: "standard"
 lifecycle: "suspended"
-move: "prepared"
+stop: 123456789

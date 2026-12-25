@@ -11,6 +11,9 @@ public static class MoveJobModes
     /// <summary>At the target: opens the files that the signed hash names, encrypts the fields again and makes the same lists.</summary>
     public const string In = "in";
 
+    /// <summary>At the target: sees that every erasure of the source, out of the files that the signed hash names, is on this hub's list.</summary>
+    public const string Erasures = "erasures";
+
     /// <summary>The same as <see cref="Out"/> of one snapshot, while the tenant works. It never serves a departure or an acceptance.</summary>
     public const string Rehearsal = "rehearsal";
 
@@ -23,13 +26,14 @@ public static class MoveJobModes
 /// be missing. A missing one is no answer: <see cref="Domain.TenantRules"/> refuses it.
 /// </summary>
 /// <param name="Line">Out and rehearsal: the result line, as it is.</param>
-/// <param name="Source">In: the hash of the source's result line whose files it opened.</param>
+/// <param name="Source">In and erasures: the hash of the source's result line whose files it opened.</param>
 /// <param name="Lists">In: the hash of the lists that it made of the loaded data.</param>
 /// <param name="FieldsOpen">In: whether every encrypted field, read back, opened with this hub's key.</param>
-/// <param name="ErasuresAdded">In: whether every entry of the source's list of erasures, which came in the sealed file, is on this hub's list.</param>
+/// <param name="Erasures">In and erasures: the hash of the file with the source's erasures, which the one wrote and the other compared.</param>
+/// <param name="ErasuresAdded">Erasures: whether every entry of the source's list of erasures, which came in the sealed file, is on this hub's list.</param>
 /// <param name="PublicKey">Pair: the public half, base64 of its SubjectPublicKeyInfo.</param>
 /// <param name="Refused">Of a run that failed, in every mode: the reason. Then nothing else that stands there counts.</param>
-public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null, string? Refused = null);
+public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, string? Erasures = null, bool? ErasuresAdded = null, string? PublicKey = null, string? Refused = null);
 
 /// <summary>A Job of a move, from its labels. <paramref name="Number"/>: of the stop, or of the rehearsal, at the source.</summary>
 public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Number, bool Succeeded, MoveJobResult? Result)

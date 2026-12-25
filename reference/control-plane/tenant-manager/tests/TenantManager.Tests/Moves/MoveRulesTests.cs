@@ -33,7 +33,7 @@ public sealed class MoveRulesTests
         new($"move-{tenant}--{mode}-{stop}", tenant, generation, mode, stop, succeeded, new(Line: Records.Line(data, mode == MoveJobModes.Rehearsal ? null : stop, generation, tenant)));
 
     private static MoveJob InJob(int generation = 2, string data = "data", bool? open = true, string mode = MoveJobModes.In, string? source = null) =>
-        new($"move-acme--{mode}-{generation}", "acme", generation, mode, null, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open, ErasuresAdded: true));
+        new($"move-acme--{mode}-{generation}", "acme", generation, mode, null, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
 
     private static MoveJob PairJob(int generation = 2, string? key = null) => new("move-acme--pair", "acme", generation, MoveJobModes.Pair, null, true, new(PublicKey: key ?? Records.Key));
 
@@ -127,8 +127,11 @@ public sealed class MoveRulesTests
 
     private static Tenant WithFiles(Tenant? arriving = null, MoveRecord? copied = null) => Do(arriving ?? Arriving(), TenantRules.TakeCopied(arriving ?? Arriving(), copied ?? Records.Copied(), Records.B));
 
-    private static Decision Accept(Tenant row, MoveRecord? departure = null, MoveRecord? refusal = null, MoveJob[]? jobs = null) =>
-        TenantRules.Accept(row, departure ?? DepartureOf(Departed()), refusal, jobs ?? [InJob()], Records.B);
+    private static Decision Accept(Tenant row, MoveRecord? departure = null, MoveRecord? refusal = null, MoveJob[]? jobs = null, MoveJob[]? erasures = null) =>
+        TenantRules.Accept(row, departure ?? DepartureOf(Departed()), refusal, [.. jobs ?? [InJob()], .. erasures ?? [Listed(), Listed(Records.Copied(2).Result)]], Records.B);
+
+    private static MoveJob Listed(string? source = null, bool? added = true, int generation = 2, string? erased = "") =>
+        new("move-acme--erasures-1", "acme", generation, MoveJobModes.Erasures, null, true, new(Source: source ?? Records.Copied().Result, Erasures: erased is "" ? Records.Erased : erased, ErasuresAdded: added));
 
     private static Tenant Accepted(Tenant? arriving = null) => Do(WithFiles(arriving), Accept(WithFiles(arriving)));
 
@@ -420,7 +423,7 @@ public sealed class MoveRulesTests
     public void Acceptance_OnlyOfThisDeparture()
     {
         var right = DepartureOf(Departed());
-        Assert.Contains("no `departure`", Refused(TenantRules.Accept(WithFiles(), null, null, [InJob()], Records.B)));
+        Assert.Contains("no `departure`", Refused(TenantRules.Accept(WithFiles(), null, null, [InJob(), Listed()], Records.B)));
         foreach (var other in new[]
         {
             right with { Target = Records.C }, right with { Source = Records.C }, right with { Generation = 3 }, right with { Tenant = "acme-move" }, right with { Env = "test" },
@@ -655,8 +658,16 @@ public sealed class MoveRulesTests
     [Fact]
     public void AcceptanceNeedsTheErasuresOfTheSource_AndAStopItsArrivalAndItsColumns()
     {
-        Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = InJob().Result! with { ErasuresAdded = null } }])));
-        Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = InJob().Result! with { ErasuresAdded = false } }])));
+        // Two results, of this very stop: the load alone is not enough, nor is what the load says of erasures.
+        foreach (var said in new MoveJob[][] { [], [Listed(added: null)], [Listed(added: false)], [Listed(Records.Copied(2).Result)], [Listed(generation: 3)], [Listed() with { Succeeded = false }], [Listed(erased: null)], [Listed(erased: Records.Hash)], [Listed(erased: "x")], [Listed() with { Result = Listed().Result! with { Source = null } }], [InJob() with { Result = InJob().Result! with { ErasuresAdded = true } }] })
+        {
+            Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), erasures: said)));
+        }
+        foreach (var erased in new[] { null, "", "x" }) // `in` does not say, or cannot be read: also when the other one says the same
+        {
+            Assert.Contains("which erasures it wrote out", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = InJob().Result! with { Erasures = erased } }], erasures: [Listed() with { Result = Listed().Result! with { Erasures = erased } }])));
+        }
+        Do(WithFiles(), Accept(WithFiles(), erasures: [Listed(erased: Records.Hash), Listed()])); // made again, and now it is the same file
 
         Assert.Contains("no `arrival`", Refused(TenantRules.StopForMove(Ready(), NoEvents, null, "", Records.A)));
         Assert.Contains("nobody said", Refused(TenantRules.StopForMove(Ready(), NoEvents, Records.Arrival(), null, Records.A)));

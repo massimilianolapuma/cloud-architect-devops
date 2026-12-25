@@ -317,6 +317,24 @@ public sealed class TenantObserverTests
         Assert.Equal(TenantStates.Deleting, State());
     }
 
+    /// <summary>The file of this purge says `departed` too. A purge is applied only when its own Job has succeeded, never because the file is the wanted one.</summary>
+    [Fact]
+    public void ThePurgeOfACopy_IsAppliedOnlyWithItsJob_AndAMoveOnlyWithItsFile()
+    {
+        var left = Seed(TenantStates.Deleting) with { HubMove = new HubMove { Stop = 1, HasDeparted = true } };
+        var purge = OutboxProcessor.SpecOf(left);
+        Assert.Equal((Lifecycle.Purge, "departed"), (purge.Lifecycle, purge.Move));
+        ObservationKind Purge(params JobState[] jobs) => ObserverRules.Evaluate(left, purge, App(), jobs, GitCliWriter.Render(purge)).Kind;
+        Assert.Equal(ObservationKind.Pending, Purge());
+        Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "suspended", move: "departed")));
+        Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "purge", move: "departed", succeeded: false)));
+        Assert.Equal(ObservationKind.Applied, Purge(Job(lifecycle: "purge", move: "departed")));
+
+        var moving = new TenantSpec("acme", "prod", 1, "standard", "customer", "in-cluster", "standard", Lifecycle.Active, TenantRules.Prepared);
+        Assert.Equal(ObservationKind.Pending, ObserverRules.Evaluate(left, moving, App(), [Job(move: TenantRules.Prepared)], "another file").Kind);
+        Assert.Equal(ObservationKind.Applied, ObserverRules.Evaluate(left, moving, App(), [], GitCliWriter.Render(moving)).Kind);
+    }
+
     [Fact]
     public async Task Deleting_PurgeNotApplied_RemovesNothing()
     {

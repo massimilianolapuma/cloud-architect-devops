@@ -367,7 +367,8 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
   return is refused, the tenant is `departed` again, with its old purge date and without the copy.
 - **Accepted while closed:** the acceptance ends at the first resume. Until then the tenant is not stopped for another move.
-- **The target accepts** only if its Job says that every erasure of the source is on the list of this hub.
+- **The target accepts with two results** of its Jobs for this very stop: `in`, equal lists and every field open; `erasures`, every erasure
+  of the source is on the list of this hub. Both name the same `source` and the same file of erasures, by its hash.
 - **The emergency refusal** is put into the target's store **first**, by hand, and brought to the source only if that store took it: a store
   that has `taken` refuses it.
 - **Numbers that another hub or a person chooses** are bounded, because a number is stored for good and the next one has to be above it. A

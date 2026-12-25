@@ -12,6 +12,7 @@ internal static class Records
     public const string C = "site-c";
 
     public static readonly string Build = "sha256:" + new string('1', 64);
+    public static readonly string Erased = "sha256:" + new string('e', 64);
     public static readonly string OtherBuild = "sha256:" + new string('2', 64);
     public static readonly string Hash = "sha256:" + new string('a', 64);
     public static readonly string OtherHash = "sha256:" + new string('b', 64);

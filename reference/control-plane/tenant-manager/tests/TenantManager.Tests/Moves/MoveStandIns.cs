@@ -76,8 +76,15 @@ internal sealed class StandInCluster : IMoveCluster
     public void MadeThePair(Tenant row, string? key = null) => Add(row, MoveJobModes.Pair, null, true, new(PublicKey: key ?? Records.Key));
 
     /// <summary><paramref name="source"/>: the hash of the files that it opened; what the tenant file names, if not given.</summary>
-    public void Loaded(Tenant row, string data, bool open = true, string? source = null) =>
-        Add(row, MoveJobModes.In, null, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open, ErasuresAdded: true));
+    public void Loaded(Tenant row, string data, bool open = true, string? source = null)
+    {
+        Add(row, MoveJobModes.In, null, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
+        ErasuresAreListed(row, source);
+    }
+
+    /// <summary>The run that looks at the list of erasures, for the files that were loaded.</summary>
+    public void ErasuresAreListed(Tenant row, string? source = null) =>
+        Add(row, MoveJobModes.Erasures, null, true, new(Source: source ?? row.HubMove?.Copied, Erasures: Records.Erased, ErasuresAdded: true));
 
     private void Add(Tenant row, string mode, int? number, bool succeeded, MoveJobResult? result) =>
         Jobs.Add(new MoveJob($"move-{row.Id}--{mode}-{Jobs.Count}", row.Id, row.Generation, mode, number, succeeded, result));
