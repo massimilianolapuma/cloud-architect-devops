@@ -15,6 +15,7 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | Path | Holds |
 |---|---|
 | `rebuild.sh` | `rebuild.sh <incident> <step>`: one step of the runbook. It reads the incident file in the store, refuses if the state is not the one it expects, and ends with a line that begins with `OK` |
+| `incident.mjs` | The incident file: each change is a new numbered object in the store, written only if the number is free, so that two people cannot undo each other |
 | `rebuild.mjs` | The rules, without a cluster: order of the steps, who takes over, the one moment, the accepted gap, when a copy of OpenBao is not whole |
 | `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens |
 | `archive.sh` | The daily archive, the envelopes, and how both are opened |
@@ -35,7 +36,7 @@ On this computer everything is in one folder of mode 700, `$TMPDIR/cad-pr`, remo
 | `envelopes/B`: the passphrase, the fingerprint of the archive's signer, those of the two who sign a list | Paper, in another envelope and with another person |
 | `hub-archive`: the key that signs the archive | The recovery cluster of ADR 0016 |
 | `store/keys`: the backup key of each server | The server's, and the backup custodian's copy |
-| `store/*.json`: users of the store. Each may do one thing: a server writes its own folder; the archiver only adds archives, it cannot read, replace or remove one | One credential for each role |
+| `store/*.json`: users of the store. Each may do one thing: a server writes its own folder; the archiver only adds archives, it cannot read or remove one. The store takes a second version under a name that is there; the first version stays, and is the one that is read | One credential for each role |
 | `people`: the keys of Rita and Sara | Their own hardware keys |
 
 A rebuild gets a user of the store that reads the folder of one server, and gives it back when that server stands alone.
@@ -49,10 +50,11 @@ A signature says who made a file, not that the file is the one that its name or 
 | The archive | Its name and hour are inside the signature and have to be those of the object. It is refused if it is later than now, than the loss, or than the start of an intrusion, and if it is older than the accepted gap, unless a person takes it by name with a reason. Name and SHA-256 go into the incident file; every later step compares them |
 | What the archive holds (list, bundles, public keys, digests, Transit versions) | The archive |
 | The envelope's keys | Their public halves are in the archive (step 7); OpenBao does not open with a key of another id |
+| The copy of OpenBao | The registry, which came back to the same moment: every living tenant has both its parts, and a key of the archive may be missing only if the registry calls its tenant deleted. A tenant of the archive that the registry does not know is refused, also when it is new and the archive is younger than the moment |
 | The signed list of step 11 | It names the incident, the head of the repository, the digests of registry, incident file and clusters, and both moments. `tenant-manager` makes it again from the sources and writes only if it is the same byte for byte |
 | The database backups | **Not signed.** Each server has an encryption key of its own, so a file of another server does not open. "The newest" and the hour of a file are the store's word: so the moment is named by a person, and the last row that came back has to be within the accepted gap, and not later than the loss (steps 8 and 14) |
 | The start of an intrusion (step 1) | It holds for the archive, and with it for the Git bundles, the charts, the known list, the image digests and the public keys; for the moment and the last rows of the registry and OpenBao; and for the tenants' data, where a person has to choose between the newest and an earlier moment (`data`, step 14). Step 9 is refused: the design wants a new, empty OpenBao, and that is **not built** |
-| The incident file | **Not signed.** It names its incident. Whoever holds its credential can change it; every version stays in the store under the lock |
+| The incident file | **Not signed.** It names its incident. Whoever holds its credential can add a false one; every one stays in the store under the lock. A step ends only if what it read from the file has not changed meanwhile |
 | A living cluster's file | **Not signed, and it does not say which cluster it is of**: the person who runs `read-cluster.sh` names it. After an intrusion it shows what the intruder left |
 
 ## Not to copy

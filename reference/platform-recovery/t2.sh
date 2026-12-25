@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Trial T2 of the platform recovery (design revision 5): the comparison after a disaster, on living tenants.
-# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7. The cases that
-# were added after it (M1, M2, M3 below), and the service as it is since then, have not run on the cluster.
+# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7, and with
+# the cases that were added after it (M1, M2, M3 below) on the same day, on commit 50d017b.
 #
 #   t2.sh        the trial, then its clean-up
 #   t2.sh down   the clean-up alone, after a run that stopped halfway
