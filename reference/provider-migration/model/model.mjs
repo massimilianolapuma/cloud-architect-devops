@@ -1,24 +1,31 @@
 import { hash } from 'node:crypto';
-// The move of ONE tenant id between hubs that never talk. Rules of design.md, revision 3, "The departure record".
+// The move of ONE tenant id between hubs that never talk. Rules of design.md, revision 3.4, "The departure record".
 // Every request may be sent straight to a service, in any order, by anyone who may send it. A step that was killed is a step whose follower never comes.
 //
 // Hub: st row state, g generation, c mark of an order in the row (1 suspension, 2 offboarding), t [hub, generation] it departed to, dep once departed,
 //   run 2 product up, 1 no Pods but a session still open, 0 closed; seal list made by the Job, or 0; d data [life, version, whole, hub whose key], or 0;
+//   old TRUTH: a database of an earlier copy that still has the tenant's name; n number of the stop, rs lists of a rehearsal, ls lists of the stop before, u stop of the `copied` in use, f stop whose files are loaded ('x': false ones, 'r': of a rehearsal);
 //   rel build in the row; b backup of the row; r restored; x 1 lost for good, 2 also shut out; o TRUTH: an order that this hub knows or was told of
+// Paper `copied`: n the stop that it says, or 'r' for a rehearsal; m TRUTH: the stop in which its lists were made. The target's half of a rehearsal works on a copy of its own and is not here
 // Paper: k kind, by, to, g generation left, gt generation at the target, c mark, l list, rel build, em emergency key; s stores that have it (bits); q TRUTH behind c
 export const RULES = {
   // at the target
   record: 'the target accepts only with a departure', gen: 'the departure is for the generation in the row', hubs: 'papers count only between the hubs they name',
   list: 'the list in the departure equals the list of the loaded data', keyed: 'encrypted fields are compared by their plaintext', readBack: 'every encrypted field opens with the target\'s key',
-  arrivalFirst: '`arrival` is in the target\'s store before anything is made for the tenant',
+  arrivalFirst: '`arrival` is in the target\'s store before anything of the tenant is made',
   build: 'the build in the departure is the one in the row', takenFirst: '`taken` is in the target\'s store before the product starts or a purge runs', deleteFirst: '`refused` only from arriving, never after acceptance',
   answerFirst: 'the answer to one move is in the store before the next move of that tenant begins',
   newIds: 'an id on the source\'s list is refused as new', liveIds: 'no arrival over a living tenant',
+  copyGone: 'no `arrival` is signed over a departed tenant before its old copy here is seen gone', endedGone: 'the copy of an ended arrival is deleted and seen gone before the next arrival',
   // at the source
   sealClosed: 'the list is made only with 0 Pods and 0 sessions', sealBound: 'a resume throws the list away', needSeal: 'no departure without a list of this stop',
-  arrival: 'no departure without the target\'s signed arrival', above: 'the target\'s generation is above the source\'s', refusal: 'a departed tenant comes back only with `refused`',
+  arrival: 'no departure without the target\'s signed arrival', above: 'the target\'s generation is above the source\'s', ended: 'no departure to a generation that is not above every move that the source\'s store has seen end', refusal: 'a departed tenant comes back only with `refused`',
   taken: 'the source purges a departed tenant only with `taken`', tombstone: 'a departed id is never onboarded as new', closedList: 'signing the list closes onboarding at the source',
   offb: 'no departure of a tenant that is being offboarded',
+  // the record `copied`, which names the files and gives no right
+  copStop: '`copied` is signed only with the result of the Job of this stop', copFirst: 'no departure without the `copied` of this stop',
+  copUse: 'the target opens only the files that a stored `copied` names', copSame: 'the departure names the `copied` that the target used last', copJob: 'the target\'s Job names the `copied` that it used',
+  copKind: 'a `copied` of a rehearsal serves neither a departure nor an acceptance', copMute: 'after a restore a `copied` with nothing after it changes no verdict',
   // the one login of today, until ADR 0014
   pwKept: 'the new password is stored before it is set', pwBack: 'the old password is set back before the product starts or a purge runs', pwLast: 'the stored one is deleted only after that', pwEntry: 'a Job of a stop that is over can store and set no password any more',
   // a cluster declared lost (platform recovery, annex J): its databases come back empty, under the same names
@@ -28,7 +35,7 @@ export const RULES = {
   // stores and recovery
   mark1: 'a recovered hub marks every tenant that was not active as closed',
   storeSign: 'a paper is in the signer\'s store before it leaves', storeAct: 'a paper is in the receiver\'s store before it acts', read: 'a recovered hub reads the papers in its store',
-  readAll: '... also those of moves that ended', stay: 'a recovered hub leaves the tenant suspended until a person resumes it',
+  readAll: '... also those of moves that ended', order: 'a departure without a refusal means elsewhere, whatever numbers other targets gave', witness: 'a stored `departure` marks the id as departed, whatever registry and Git say', stay: 'a recovered hub leaves the tenant suspended until a person resumes it',
   // the target lost for good, or only thought lost
   readRefused: 'the target reads its store before it accepts and before it stores `taken`: a `refused` ends the arrival',
   shut: 'the emergency key signs only after the target is shut out', look: '... and only if the target\'s store has no `taken`', oneGen: '... for one generation', emBoth: '... and that refusal goes into the store of both hubs',
@@ -38,7 +45,7 @@ const J = JSON.stringify, LIVE = ['active', 'suspended', 'offboarding'];
 const hub = (o) => ({ st: 'none', g: 0, c: 0, t: 0, dep: 0, run: 0, seal: 0, d: 0, rel: 0, b: 0, r: 0, x: 0, o: 0, ...o });
 export const start = (S) => ({ h: S.fresh ? [hub(), hub()] : [hub({ st: 'active', g: 1, run: 2, d: [1, 0, 1, 0] }), ...Array.from({ length: (S.hubs ?? 2) - 1 }, () => hub())],
   p: [], top: 0, life: 1, gone: 0, list: 0 });
-const same = (a, b) => ['k', 'by', 'to', 'g', 'gt', 'c', 'l', 'rel', 'em'].every((f) => J(a[f]) === J(b[f]));
+const same = (a, b) => ['k', 'by', 'to', 'g', 'gt', 'c', 'l', 'rel', 'em', 'n', 'm'].every((f) => J(a[f]) === J(b[f]));
 const put = (s, p) => { if (!s.sep) p.s = 7; const old = s.p.find((q) => same(p, q)); if (old) { old.s |= p.s; old.q |= p.q; } else { s.p.push(p); s.p.sort((a, b) => (J(a) < J(b) ? -1 : 1)); } };
 const stateOf = (c) => (c === 2 ? 'offboarding' : c ? 'suspended' : 'active');
 
@@ -49,7 +56,7 @@ export function next(s0, R, S) {
     const S_ = h.st, bit = 1 << i;
     // ---- lost for good: nothing runs in that hub any more, but its cluster may
     if (S.lost && i === 1 && h.x < 2 && !h.r) go(h.x ? 'shut out by two people' : 'shut out by two people, only thought lost', i, (h) => { h.x = 2; h.run = 0; }); // lost, or only thought lost
-    if (h.x === 2) go('recovered with an empty registry', i, (h, s) => { h.x = 0; h.b = ['none', 0, 0, 0, 0, 0, 0, 0]; recover(h, s, i, R); });
+    if (h.x === 2) go('recovered with an empty registry', i, (h, s) => { h.x = 0; h.b = ['none', 0, 0, 0, 0, 0, 0, 0, 0, 0]; recover(h, s, i, R); });
     if (h.x === 2) go('connected again with its registry whole', i, (h) => { h.x = 0; h.r = 1; });
     if (h.x) { if (h.x === 1 && h.run && h.d && h.d[1] < V) go('a write', i, (h, s) => { h.d[1]++; s.top = Math.max(s.top, h.d[1]); }); return; }
     if (S.lost && i === 1 && !h.r) go('LOST FOR GOOD', i, (h) => { h.x = 1; });
@@ -78,8 +85,8 @@ export function next(s0, R, S) {
     if (S.cluster && !h.cl && h.d && S_ !== 'deleted') go('cluster declared lost, database empty again', i, (h) => { h.cl = 1; h.d = [h.d[0], -1, 1, i]; h.gone = 1; h.run = 0; h.c = Math.max(h.c, 1); h.o = Math.max(h.o, 0); if (S_ === 'active') h.st = 'suspended'; });
     if (h.gone && LIVE.includes(S_)) go('restored from the backup, and recorded by name and generation', i, (h, s) => { delete h.gone; h.d = [h.d[0], s.top, 1, i]; });
     // ---- the source
-    if ((said || !R.answerFirst) && (S_ === 'active' || S_ === 'suspended' || (S_ === 'offboarding' && !R.offb))) go('stopped for the move', i, (h) => { h.st = 'departing'; if (!R.sealBound && h.old) h.seal = h.old; });
-    if (S_ === 'departing') go('move called off', i, (h) => { if (h.gone) h.c = Math.max(h.c, 1); if (!R.sealBound) h.old = h.seal; h.seal = 0; h.st = stateOf(h.c); });
+    if ((said || !R.answerFirst) && (S_ === 'active' || S_ === 'suspended' || (S_ === 'offboarding' && !R.offb)) && !(S.copied && h.n > 1)) go('stopped for the move', i, (h) => { h.st = 'departing'; if (S.copied) h.n = (h.n ?? 0) + 1; if (!R.sealBound && h.was_) h.seal = h.was_; });
+    if (S_ === 'departing') go('move called off', i, (h) => { if (h.gone) h.c = Math.max(h.c, 1); if (!R.sealBound) h.was_ = h.seal; if (S.copied && h.seal) h.ls = h.seal; h.seal = 0; h.st = stateOf(h.c); });
     const list = (d) => (R.keyed ? d.slice(0, 3) : d);
     const knows = h.kept || h.mem || !h.pw;
     if (S.pw) {
@@ -92,12 +99,21 @@ export function next(s0, R, S) {
       if (h.kept && S_ !== 'departing' && S_ !== 'departed' && (!h.pw || !R.pwLast)) go('stored password deleted', i, (h) => { delete h.kept; });
     }
     if (S_ === 'departing' && !h.seal && h.d && (!S.pw || (h.pw && knows && h.j)) && (!h.run || !R.sealClosed)) go('list made by the Job', i, (h) => { h.seal = list(h.d); });
+    const sign = (a, l, n, m, what) => go(`signs copied, ${n === 'r' ? 'rehearsal' : `stop ${n}`}${what}`, i, (h, s) => put(s, { k: 'copied', by: i, to: a.by, g: h.g, gt: a.gt, c: h.c, l, rel: 0, em: 0, s: bit, q: 0, n, m }));
+    const signed = (gt, n) => s0.p.some((p) => p.k === 'copied' && p.by === i && p.gt === gt && p.n === n);
+    if (S.copied && !i && S_ === 'active' && h.run === 2 && !h.n && !h.rs) go('lists of a rehearsal made', i, (h) => { h.rs = list(h.d); });
+    if (S.copied && h.d) for (const a of s0.p) if (a.k === 'arrival' && a.to === i && a.gt > h.g) {
+      if (S_ === 'active' && h.rs && !signed(a.gt, 'r')) sign(a, h.rs, 'r', 'r', '');
+      if (S_ === 'departing' && !signed(a.gt, h.n)) for (const [l, m, what] of [[h.seal, h.n, ''], ...(R.copStop ? [] : [[h.ls, h.n - 1, ' with the lists of the stop before'], [h.rs, 'r', ' with the lists of the rehearsal']])]) if (l) sign(a, l, h.n, m, what);
+    }
+    const names = (gt) => (!S.copied || !R.copFirst || signed(gt, h.n) ? [h.n] : []).concat(S.copied && !R.copKind && signed(gt, 'r') ? ['r'] : []);
     if (S_ === 'departing' && (h.seal || !R.needSeal) && !(h.gone && R.goneStays)) for (let j = 0; j < s0.h.length; j++) if (j !== i) {
       const gts = R.arrival ? [...new Set(s0.p.filter((p) => p.k === 'arrival' && p.by === j && (p.to === i || !R.hubs)).map((p) => p.gt))] : [2, 3].filter((n) => n <= G);
-      for (const gt of gts) if (gt > h.g || !R.above) go(`departs to ${'ABC'[j]} as ${gt}`, i, (h) => { h.st = 'departed'; h.t = [j, gt]; h.dep = 1; h.seal = h.seal || list(h.d); });
+      const over = Math.max(0, ...s0.p.filter((p) => p.k !== 'arrival' && p.k !== 'copied' && (p.by === i || p.to === i) && p.s & bit).map((p) => p.gt));
+      for (const gt of gts) if ((gt > h.g || !R.above) && (gt > over || !R.ended || S.free)) for (const n of names(gt)) go(`departs to ${'ABC'[j]} as ${gt}${n === 'r' ? ', naming the rehearsal' : ''}`, i, (h) => { h.st = 'departed'; if (n === 'r') h.nr = 1; h.t = [j, gt]; h.dep = 1; h.seal = h.seal || list(h.d); });
     }
     const mine = (k, gt) => s0.p.find((p) => p.k === k && p.by === i && p.gt === gt && !p.em);
-    if (S_ === 'departed' && h.seal && !s0.p.some((p) => p.k === 'departure' && p.by === i && p.gt === h.t[1] && p.to === h.t[0])) go('hands out departure', i, (h, s) => put(s, { k: 'departure', by: i, to: h.t[0], g: h.g, gt: h.t[1], c: R.markOut ? h.c : 0, l: h.seal, rel: h.rel, em: 0, s: R.storeSign ? bit : 0, q: h.o }));
+    if (S_ === 'departed' && h.seal && !s0.p.some((p) => p.k === 'departure' && p.by === i && p.gt === h.t[1] && p.to === h.t[0])) go('hands out departure', i, (h, s) => put(s, { k: 'departure', by: i, to: h.t[0], g: h.g, gt: h.t[1], c: R.markOut ? h.c : 0, l: h.seal, rel: h.rel, em: 0, s: R.storeSign ? bit : 0, q: h.o, ...(S.copied && { n: h.nr ? 'r' : h.n }) }));
     // ---- papers reach the receiver's store; anyone may show any of them at any time
     s0.p.forEach((p, n) => { if (p.k !== 'arrival' && (p.to === i || (!R.hubs && p.by !== i)) && !(p.s & bit)) go(`stores ${p.k} of ${'ABC'[p.by]} (${p.gt})`, i, (h, s) => { s.p[n].s |= bit; }); });
     if (S_ === 'departed') {
@@ -108,25 +124,34 @@ export function next(s0, R, S) {
     }
     // ---- the target
     const ended = R.readRefused && s0.p.some((p) => p.k === 'refused' && p.by === i && p.gt === h.g && p.s & bit);
-    const free = ['none', 'deleted'].includes(S_) || (S_ === 'refused' && (!R.answerFirst || mine('refused', h.g) || ended)) || (S_ === 'departed' && has('taken', h.t[0], i, h.t[1])) || (!R.liveIds && S_ === 'active');
+    const free = ['none', 'deleted'].includes(S_) || (S_ === 'refused' && (!R.answerFirst || mine('refused', h.g) || ended) && (!h.d || !R.endedGone)) || (S_ === 'departed' && has('taken', h.t[0], i, h.t[1])) || (!R.liveIds && S_ === 'active');
     if (free && !h.run) for (let j = 0; j < s0.h.length; j++) if (j !== i && (i === 0 || j === 0) && s0.h[j].st !== 'none') for (const typed of new Set(S.typed ? [s0.h[j].g, 1] : [s0.h[j].g]))
-      if (Math.max(h.g, typed) < G) go(`arrival prepared from ${'ABC'[j]}, typed ${typed}`, i, (h, s) => {
-        h.st = 'arriving'; h.was = h.g; h.g = Math.max(h.g, typed) + 1; h.from = j; delete h.gone; h.c = 0; h.o = 0; h.t = 0; h.seal = 0; h.rel = S.build ? s.h[j].rel : 0; h.own = 0; delete h.said; });
-    if (ended && (S_ === 'arriving' || (LIVE.includes(S_) && !h.own && !mine('taken', h.g)))) go('finds a refusal in its store: the arrival ends', i, (h) => { h.st = 'refused'; h.d = 0; });
+      if (Math.max(h.g, h.hi ?? 0, typed) < G) go(`arrival prepared from ${'ABC'[j]}, typed ${typed}`, i, (h, s) => {
+        if (h.d && (S_ === 'departed' || S_ === 'refused')) h.old = h.d; if (S_ === 'departed') h.back = [h.g, h.t, h.c]; /* where it is again if this arrival is refused */ h.st = 'arriving'; delete h.u; delete h.f; h.was = h.g; h.g = Math.max(h.g, h.hi ?? 0, typed) + 1; delete h.hi; h.from = j; delete h.gone; h.c = 0; h.o = 0; h.t = 0; h.seal = 0; h.rel = S.build ? s.h[j].rel : 0; h.own = 0; delete h.said; });
+    if (ended && (S_ === 'arriving' || (LIVE.includes(S_) && !h.own && !mine('taken', h.g)))) go('finds a refusal in its store: the arrival ends', i, (h) => { h.st = 'refused'; });
+    if (S_ === 'refused' && h.d) go('copy of the ended arrival deleted', i, (h) => { h.d = 0; delete h.old; });
+    if (S_ === 'refused' && h.back && !h.d && (mine('refused', h.g) || ended)) go('departed again, its copy here gone', i, (h) => { h.hi = h.g; [h.g, h.t, h.c] = h.back; h.st = 'departed'; h.dep = 1; h.o = 0; delete h.back; });
+    if (S_ === 'arriving' && h.back && h.old && !h.said) go('old copy removed', i, (h) => { h.d = 0; delete h.old; });
     if (S_ === 'arriving') {
       const o = s0.h[h.from];
-      if (!mine('arrival', h.g)) go('hands out arrival', i, (h, s) => { h.d = 0; h.said = 1; delete h.was; put(s, { k: 'arrival', by: i, to: h.from, g: 0, gt: h.g, c: 0, l: 0, rel: 0, em: 0, s: R.storeSign ? bit : 0, q: 0 }); });
-      if (o.d && (h.said || !R.arrivalFirst)) { if (!h.d && S.half) go('copy killed halfway', i, (h) => { h.d = [...o.d]; h.d[2] = 0; }); if (o.d[2] && J(h.d) !== J(o.d) && !(h.d && h.d[3] === i && h.d[1] === o.d[1] && h.d[0] === o.d[0] && h.d[2])) go('copy loaded', i, (h) => { h.d = [...o.d]; if (!R.arrivalFirst && !h.said) { h.said = 1; delete h.was; } }); }
+      if (!mine('arrival', h.g) && !(h.back && h.old && R.copyGone)) go('hands out arrival', i, (h, s) => { h.d = 0; h.said = 1; delete h.was; put(s, { k: 'arrival', by: i, to: h.from, g: 0, gt: h.g, c: 0, l: 0, rel: 0, em: 0, s: R.storeSign ? bit : 0, q: 0 }); });
+      if (S.copied && h.said) {
+        for (const p of s0.p) if (p.k === 'copied' && p.to === i && p.by === h.from && p.gt === h.g && (p.n === 'r' ? !R.copKind && !h.u : h.u === 'r' || p.n > (h.u ?? 0)) && (!R.storeAct || p.s & bit)) go(p.n === 'r' ? 'takes copied of the rehearsal for the move' : `takes copied, stop ${p.n}`, i, (h) => { h.u = p.n; });
+        const u = s0.p.find((p) => p.k === 'copied' && p.to === i && p.gt === h.g && p.n === h.u);
+        if (u && h.f !== h.u) go(h.u === 'r' ? 'files of the rehearsal loaded' : `files of stop ${h.u} loaded`, i, (h) => { h.d = [...u.l, u.by]; h.f = h.u; });
+        if (!R.copUse && !h.d) go('false files loaded, which anybody can make', i, (h) => { h.d = [1, 0, 1, h.from]; h.f = 'x'; });
+      }
+      if (!S.copied && o.d && (h.said || !R.arrivalFirst)) { if (!h.d && S.half) go('copy killed halfway', i, (h) => { h.d = [...o.d]; h.d[2] = 0; }); if (o.d[2] && J(h.d) !== J(o.d) && !(h.d && h.d[3] === i && h.d[1] === o.d[1] && h.d[0] === o.d[0] && h.d[2])) go('copy loaded', i, (h) => { h.d = [...o.d]; if (!R.arrivalFirst && !h.said) { h.said = 1; delete h.was; } }); }
       if (h.d && h.d[2] && h.d[3] !== i) go('fields encrypted again', i, (h) => { h.d[3] = i; });
-      const ok = (p) => (R.hubs ? p.to === i && p.by === h.from : p.by !== i) && (!R.gen || p.gt === h.g) && (!R.list || (h.d && J(p.l) === J(list(h.d)))) && (!R.readBack || (h.d && h.d[3] === i)) && (!R.build || p.rel === h.rel) && (!R.storeAct || p.s & bit) && !ended;
-      const accept = (p) => (h, s) => { h.c = Math.max(p ? p.c : 0, R.markRow ? h.c : 0); h.o = Math.max(h.o, p ? p.q : 0); h.st = stateOf(h.c); h.dep = 0; if (p && S.build) h.need = p.rel; };
+      const ok = (p) => (R.hubs ? p.to === i && p.by === h.from : p.by !== i) && (!R.gen || p.gt === h.g) && (!R.list || (h.d && J(p.l) === J(list(h.d)))) && (!R.readBack || (h.d && h.d[3] === i)) && (!R.build || p.rel === h.rel) && (!S.copied || ((!R.copSame || p.n === h.u) && (!R.copJob || h.f === h.u))) && (!R.storeAct || p.s & bit) && !ended;
+      const accept = (p) => (h, s) => { h.c = Math.max(p ? p.c : 0, R.markRow ? h.c : 0); h.o = Math.max(h.o, p ? p.q : 0); h.st = stateOf(h.c); h.dep = 0; delete h.back; if (p && S.build) h.need = p.rel; if (p && S.copied && h.f !== p.n) h.other = 1; if (h.f === 'r') h.reh = 1; if (h.old) { h.d = [...h.old.slice(0, 3), i]; delete h.old; } }; // the name is taken: the product opens the old database
       for (const p of s0.p) if (p.k === 'departure' && ok(p)) go('accepts the departure', i, accept(p));
       if (!R.record) go('accepts without a record', i, accept(null));
-      go('refuses', i, (h) => { h.st = 'refused'; h.d = 0; });
+      go('refuses', i, (h) => { h.st = 'refused'; h.d = 0; delete h.old; });
     }
     if (!R.deleteFirst && LIVE.includes(S_) && h.g > 1 && !h.own && !mine('refused', h.g)) go('hands out a refusal after acceptance', i, (h, s) => put(s, { k: 'refused', by: i, to: h.from ?? 0, g: 0, gt: h.g, c: h.c, l: 0, rel: 0, em: 0, s: bit, q: h.o }));
     if (LIVE.includes(S_) && h.g > 1 && !h.own && !ended && !mine('taken', h.g) && s0.p.some((p) => p.k === 'departure' && p.to === i && p.gt === h.g)) go('hands out taken', i, (h, s) => put(s, { k: 'taken', by: i, to: h.from ?? 0, g: 0, gt: h.g, c: h.c, l: 0, rel: 0, em: 0, s: R.storeSign ? bit : 0, q: h.o }));
-    if (S_ === 'refused' && !mine('refused', h.g)) go('hands out refused', i, (h, s) => put(s, { k: 'refused', by: i, to: h.from ?? 0, g: 0, gt: h.g, c: R.markBack ? h.c : 0, l: 0, rel: 0, em: 0, s: R.storeSign ? bit : 0, q: h.o }));
+    if (S_ === 'refused' && !h.d && !mine('refused', h.g)) go('hands out refused', i, (h, s) => put(s, { k: 'refused', by: i, to: h.from ?? 0, g: 0, gt: h.g, c: R.markBack ? h.c : 0, l: 0, rel: 0, em: 0, s: R.storeSign ? bit : 0, q: h.o }));
     // ---- the target is lost for good: two people, emergency key
     if (S_ === 'departed' && S.lost) { const T = s0.h[h.t[0]], gt = h.t[1], may = T.x === 2 || !R.shut, has_ = s0.p.some((p) => p.k === 'taken' && p.by === h.t[0] && p.gt === gt && p.s & (1 << h.t[0]));
       // reading the store and signing are two steps: without the shutting out, `taken` can be stored between them
@@ -134,25 +159,32 @@ export function next(s0, R, S) {
       if (may && (!R.look || h.seen === gt) && !s0.p.some((p) => p.em && p.gt === gt))
         go('they sign a refusal with the emergency key', i, (h, s) => { delete h.seen; put(s, { k: 'refused', by: h.t[0], to: i, g: 0, gt, c: 1, l: 0, rel: 0, em: 1, s: R.emBoth ? bit | (1 << h.t[0]) : bit, q: 0 }); }); }
     // ---- the registry is lost once and comes back from a backup of any earlier moment; the cluster lives
-    if (S.restore?.[i] && !h.b && !h.r) go('backup of the registry', i, (h) => { h.b = [h.st, h.g, h.c, h.t, h.dep, h.from ?? 0, h.own ?? 0, h.rel]; });
+    if (S.restore?.[i] && !h.b && !h.r) go('backup of the registry', i, (h) => { h.b = [h.st, h.g, h.c, h.t, h.dep, h.from ?? 0, h.own ?? 0, h.rel, h.back ?? 0, h.hi ?? 0]; });
     if (h.b && !h.r) go('registry restored from it', i, (h, s) => recover(h, s, i, R));
   });
   return out;
 }
 
 function recover(h, s, i, R) {
-  const bit = 1 << i, [st, g, c, t, dep, from, own, rel] = h.b, cluster = { g: h.st === 'arriving' && !h.said ? h.was : h.g, closed: h.run < 2 }; // namespace: generation, and whether it was closed
-  delete h.was; Object.assign(h, { b: 0, r: 1, st, g, c, t, dep, from, own, rel, seal: 0 });
+  const bit = 1 << i, [st, g, c, t, dep, from, own, rel, back, hi] = h.b, cluster = { g: h.st === 'arriving' && !h.said ? h.was : h.g, closed: h.run < 2 }; // namespace: generation, and whether it was closed
+  delete h.was; delete h.back; delete h.hi; delete h.old; if (back) h.back = back; if (hi) h.hi = hi; Object.assign(h, { b: 0, r: 1, st, g, c, t, dep, from, own, rel, seal: 0 });
   let P = R.read ? s.p.filter((p) => p.s & bit) : [];
   if (!R.readAll) { const ended = (p) => s.p.some((q) => (q.k === 'taken' || q.k === 'refused') && q.gt === p.gt && q.s & bit); P = P.filter((p) => !ended(p)); }
+  P = R.copMute ? P.filter((p) => p.k !== 'copied') : P.map((p) => (p.k === 'copied' ? { ...p, k: 'departure' } : p));
   const own_ = (p) => (p.k === 'departure' && p.by === i ? p.g : p.by === i || p.k === 'departure' ? p.gt : 0);
   const top = Math.max(0, ...P.map(own_));
   const set = (o) => { Object.assign(h, { t: 0, c: 0 }, o); if (LIVE.includes(h.st) && !h.d) { h.st = 'deleted'; h.c = 0; h.o = 0; } }; // a finished purge is known from the `offboard` commit: rule of platform recovery
   if (top >= Math.max(g, cluster.g) && top > 0) {
-    const at = P.filter((p) => own_(p) === top), left = at.filter((p) => p.k === 'departure' && p.by === i).sort((a, b) => a.gt - b.gt).at(-1), inn = at.find((p) => p.k === 'departure' && p.to === i);
+    const open = (d) => (P.some((p) => p.k === 'refused' && p.by === d.to && p.gt === d.gt) ? 0 : 1); // of all departures from one life at most one has no refusal, and that one counts
+    const at = P.filter((p) => own_(p) === top), left = at.filter((p) => p.k === 'departure' && p.by === i).sort((a, b) => (R.order && open(a) - open(b)) || a.gt - b.gt).at(-1), inn = at.find((p) => p.k === 'departure' && p.to === i);
     if (left) { const back = P.some((p) => p.k === 'refused' && p.by === left.to && p.gt === left.gt);
+      if (!back && !h.d) return Object.assign(h, { st: 'deleted', g: top, t: 0, c: 0, o: 0, dep: R.witness ? 1 : dep }); // its copy here was purged: known from the `offboard` commit
       return set(back ? { st: 'suspended', g: top, c: 1, dep: 0 } : { st: 'departed', g: top, t: [left.to, left.gt], dep: 1, c: Math.max(left.c, c, R.mark1 ? 1 : 0), rel: left.rel, seal: left.l }); }
     if (at.some((p) => p.k === 'taken')) { if (g === top && LIVE.includes(st)) return closer(h, cluster, R); return set({ st: 'suspended', g: top, c: 1, own: 0, dep: 0, from: inn?.by ?? from, rel: inn?.rel ?? rel }); }
+    // it had departed before this arrival, and nothing says that it came back: a refused arrival leaves it departed
+    const gone = P.filter((p) => p.k === 'departure' && p.by === i && open(p)).sort((a, b) => a.g - b.g).at(-1);
+    if (at.some((p) => p.k === 'refused') && gone) { delete h.back; h.hi = top; return Object.assign(h, { st: 'departed', g: gone.g, t: [gone.to, gone.gt], dep: 1, c: Math.max(gone.c, R.mark1 ? 1 : 0), rel: gone.rel, seal: gone.l }); }
+    if (gone) h.back = [gone.g, [gone.to, gone.gt], Math.max(gone.c, 1)];
     if (at.some((p) => p.k === 'refused')) return set({ st: 'refused', g: top, from: at.find((p) => p.k === 'refused').to, c: 1 });
     return set({ st: 'arriving', g: top, from: inn?.by ?? at.find((p) => p.k === 'arrival')?.to ?? from, c: Math.max(g === top ? c : 0, R.mark1 ? 1 : 0), dep: 0, own: 0, said: 1 });
   }
@@ -176,8 +208,14 @@ export function broken(a, b) {
       if (w.need !== undefined && w.need !== h.rel) bad.push('P8 opened with another build');
     }
     if (h.pw && !w.pw && h.run === 2) bad.push('P10 the password changed under a product that is up');
+    if (h.f === 'x' && w.f !== 'x') bad.push('P11 files opened that no signed record names');
+    if (h.other && !w.other) bad.push('P12 accepted on other files than the departure names');
+    if (h.n && h.st === 'departed' && w.st === 'departing' && h.r === w.r /* signed now, not brought back by a restore */ && !b.p.some((p) => p.k === 'copied' && p.by === i && p.gt === h.t[1] && p.n === (h.nr ? 'r' : h.n))) bad.push('P15 departed with files that the target may not open');
+    if (h.reh && !w.reh) bad.push('P14 accepted on the files of a rehearsal');
     if (h.blind && !w.blind) bad.push('P9 a person resumed without being shown the order');
   });
+  const false_ = (s) => s.p.some((p) => p.k === 'copied' && p.m !== p.n);
+  if (false_(b) && !false_(a)) bad.push('P13 `copied` names lists that were not made in its stop');
   const none = (s) => !s.h.some((h) => h.d && h.d[2] && h.d[0] === s.life && h.d[1] >= s.top);
   if (!b.backups && none(b) && !none(a) && b.gone !== b.life && a.life === b.life) bad.push('P6 the last whole copy deleted');
   return bad;

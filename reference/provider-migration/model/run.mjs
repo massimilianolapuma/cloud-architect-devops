@@ -7,12 +7,18 @@ export const SCENARIOS = {
   'target lost or thought lost, shut out, recovered': { lost: 1, gens: 3, writes: 1, reuse: false, orders: [1] },
   'the same, with an offboarding': { lost: 1, gens: 2, writes: 1, reuse: false, orders: [2] },
   'one login, its password changed at the stop': { pw: 1, gens: 3, writes: 1, reuse: false },
+  'one login, no return': { pw: 1, gens: 2, writes: 1, reuse: false },
   'a cluster declared lost at either side': { cluster: 1, gens: 3, writes: 1, reuse: false, orders: [1] },
   'source restored from any earlier backup': { restore: [1, 0], gens: 3, writes: 1, reuse: false, orders: [1] },
   'target restored from any earlier backup': { restore: [0, 1], gens: 3, writes: 1, reuse: false, orders: [1] },
   'both restored': { restore: [1, 1], gens: 2, writes: 1, reuse: false, orders: [1] },
+  'the id used twice, source restored': { restore: [1, 0], gens: 3, writes: 0, orders: [] },
+  'three hubs, source restored': { hubs: 3, restore: [1, 0, 0], gens: 3, writes: 0, reuse: false, orders: [] },
+  'the same, numbers given before the rule': { hubs: 3, restore: [1, 0, 0], gens: 3, writes: 0, reuse: false, orders: [], free: 1 },
   'a new customer during the waves': { fresh: 1, gens: 2, writes: 0 },
   'a release between arrival and stop': { build: 1, gens: 2, writes: 0, reuse: false },
+  'files named by a signed record, two stops': { copied: 1, gens: 2, writes: 1, reuse: false, orders: [1] },
+  'the same, source restored from any earlier backup': { copied: 1, restore: [1, 0], gens: 2, writes: 1, reuse: false, orders: [] },
 };
 const show = (n, r) => { console.log(`\n## ${n}: ${r.states} states, ${r.steps} steps, ${r.complete ? 'complete' : 'LIMIT'}${r.accepted ? '' : ', NO TENANT EVER ACCEPTED'}`); if (!r.found.size) console.log('no violation');
   for (const [w, t] of r.found) console.log(`${w} (${t.length}): ${t.join(' > ')}`); if (r.stuck) console.log(`nobody can open it: ${r.stuck.count}${r.stuck.first ? ' e.g. ' + r.stuck.first.join(' > ') : ''}`); if (r.late) console.log(`stated limit, late order (${r.late.length}): ${r.late.join(' > ')}`); };
