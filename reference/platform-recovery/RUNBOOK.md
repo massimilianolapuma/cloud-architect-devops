@@ -2,7 +2,7 @@
 
 Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuild.sh <incident> <step>`; its last line begins with `OK`, or it says `REFUSED` and why. A step that ended without `OK` can be run again; after two failures of one person, somebody else goes on. `./rebuild.sh <incident> show` prints the incident file and what each step took.
 
-**Loss, or attack? If nobody knows, attack.** Then step 1 gets the start of the first intrusion as its last argument, and step 2 refuses every archive from after it; OpenBao starts new and empty, and the keys are replaced first ("Keys after a theft", ADR 0017). This piece covers the plain loss.
+**Loss, or attack? If nobody knows, attack.** Then step 1 gets the start of the first intrusion as its last argument, and step 2 refuses every archive from after it, `moment` every moment from after it, and step 14 waits until somebody has said what the tenants' data comes back to: `data latest <reason>` may bring what the intruder wrote, `data <time> <reason>` loses the tenants' work since. OpenBao starts new and empty (**not built: step 9 is refused**), and the keys are replaced first ("Keys after a theft", ADR 0017). This piece covers the plain loss. If an intrusion is found later, open a new incident with its start.
 
 | Step | Do | `OK` says |
 |---|---|---|

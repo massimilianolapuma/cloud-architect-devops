@@ -25,6 +25,9 @@ ENVELOPES="${STATE}/envelopes"
 OPENED="${STATE}/opened" # what step 2 of a rebuild took out of the envelope and the archive
 PLUGIN=barman-cloud.cloudnative-pg.io
 
+# The tar of macOS puts a second entry, ._<name>, in front of a file with attributes.
+export COPYFILE_DISABLE=1
+
 FINISHED=no
 finish() { # bash 3.2 can end with 0 when a trap is set and the script stopped early: say so
   local rc=$?
@@ -42,6 +45,8 @@ disk() { # disk <what comes next> [least]: the machine is shared, and a full dis
   [ "$free" -ge "${2:-3000}" ] || setup_fail "less than ${2:-3000} MB free: not started: $1"
 }
 rules() { local fn="$1"; shift; printf '%s\n' "$@" | jq -sc . | node "${PR}/rebuild.mjs" "$fn"; }
+# same <a> <b>: the two are equal, and there is something to compare: two reads that both failed are not a match
+same() { [ -n "$1" ] && [ "$1" != null ] && [ "$1" = "$2" ]; }
 j() { jq -n --arg v "$1" '$v'; } # a text as JSON
 
 # --- PostgreSQL -----------------------------------------------------------------------------------------------

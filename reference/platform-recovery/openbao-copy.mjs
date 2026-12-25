@@ -28,7 +28,7 @@ export async function transit(bao) {
   return out;
 }
 export async function check(bao, { versionsStored, transit: outside }) {
-  const r = { listed: 0, read: 0, tokens: 0, tokensBroken: 0, tenants: 0, tenantsWrong: [], versionsNamed: 0, versionsStored, transit: [] };
+  const r = { listed: 0, read: 0, tokens: 0, tokensBroken: 0, tenants: 0, tenantsWrong: [], versionsNamed: 0, versionsStored, transit: [], transitCompared: 0 };
   const paths = [];
   // 1 and 4: every key that is listed is read, in every version that its metadata names.
   for (const mount of await mounts(bao, 'kv')) for (const path of await walk(bao, mount)) paths.push([mount, path]);
@@ -59,6 +59,7 @@ export async function check(bao, { versionsStored, transit: outside }) {
   }
   // The Transit keys against what was kept outside: the same number may be another key.
   for (const [name, versions] of Object.entries(outside)) for (const [v, k] of Object.entries(versions)) {
+    r.transitCompared++;
     if (now[name]?.[v] === undefined) r.transit.push(`${name.split('/').at(-1)}: version ${v} is missing`);
     else if (now[name][v] !== k) r.transit.push(`${name.split('/').at(-1)}: version ${v} is another key`);
   }

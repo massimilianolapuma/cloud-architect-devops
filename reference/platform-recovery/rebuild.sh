@@ -3,6 +3,7 @@
 #   rebuild.sh <incident> 1 <time of the loss> <minutes that may be lost> [<start of the intrusion>]
 #   rebuild.sh <incident> archive <name> <reason>                             the archive that step 2 opens, by name
 #   rebuild.sh <incident> moment <time>                                       the moment to come back to
+#   rebuild.sh <incident> data latest|<time> <reason>                         the same for the tenants' data; after an intrusion somebody has to
 #   rebuild.sh <incident> accept <minutes>                                    somebody accepts a larger gap, by name
 #   rebuild.sh <incident> order <tenant> <generation> <order>                 what a person said of a tenant
 #   rebuild.sh <incident> <step> [arguments]                                  2 4 6 7 8 9 10 11 12 14 15
@@ -21,7 +22,7 @@ BY="${REBUILD_BY:-}"
 if ! store_there || ! store_answers; then refuse "the store outside the platform does not answer"; fi
 file() { # the incident file, which has to be the one of this incident
   local f; f="$(s3n incidents get evidence "incidents/${INC}.json")" || refuse "there is no incident ${INC}: open it with step 1"
-  [ "$(jq -r .incident <<<"$f")" = "$INC" ] || refuse "the file of ${INC} in the store is the one of $(jq -r .incident <<<"$f")"
+  same "$(jq -r .incident <<<"$f")" "$INC" || refuse "the file of ${INC} in the store is the one of $(jq -r .incident <<<"$f")"
   printf '%s\n' "$f"
 }
 save() { local a; a="$(s3 incidents replace evidence "incidents/${INC}.json")"; case "$a" in ACCEPTED*) ;; *) fail "the incident file was not written: ${a}" ;; esac; }
@@ -62,7 +63,7 @@ step_6() {
       [ "$size" = "$(wc -c < "${AR}/git/${r}.bundle" | tr -d ' ')" ] || fail "${r}.bundle arrived cut short"
       kc -n gitops exec deploy/git -- sh -c "git -C /srv/git/${r}.git fetch --quiet /tmp/${r}.bundle refs/heads/main:refs/heads/main && rm /tmp/${r}.bundle" </dev/null
     fi
-    [ "$(git_head "$r")" = "$(bundle_head "$r")" ] || refuse "${r}.git has another head than the archive: $(git_head "$r")"
+    same "$(git_head "$r")" "$(bundle_head "$r")" || refuse "${r}.git has another head than the archive: $(git_head "$r")"
   done
   # A push, tried: refused for want of a password, and nothing changed.
   try() { GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true git -c credential.helper= -c user.name=try -c user.email=try@cad.local -c commit.gpgsign=false -C "${WORK}/try" "$@"; }
@@ -71,7 +72,7 @@ step_6() {
   try commit --quiet --allow-empty -m "a push that has to be refused"
   if try push --quiet origin HEAD:refs/heads/main 2> "${WORK}/refused"; then refuse "a test push was taken"; fi
   grep -qiE 'authentication|401|username' "${WORK}/refused" || refuse "a test push failed for another reason: $(tail -n 1 "${WORK}/refused")"
-  [ "$(git_head tenants)" = "$(bundle_head tenants)" ] || refuse "a test push changed tenants.git"
+  same "$(git_head tenants)" "$(bundle_head tenants)" || refuse "a test push changed tenants.git"
 }
 
 # The ids of the public keys in the archive, as part_key_ids sets them from the cluster's Secrets.
@@ -87,13 +88,13 @@ archive_key_ids() {
 DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
 window() { kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null; }
 step_7() {
-  local n other
+  local n other image id compared=0 unknown=""
   part_operators
   for n in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do kc apply --server-side --force-conflicts -f - < "${OPENED}/stick/${n}.json" >/dev/null; done
   archive_key_ids
   # The keys on the stick are those whose public halves the archive holds: an envelope of another year is not.
   for n in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do
-    [ "$(jq -r '.data["public-key"] | @base64d' "${OPENED}/stick/${n}.json")" = "$(cat "${AR}/keys/${n}.asc")" ] || refuse "the envelope's ${n} is not the key that the archive knows"
+    same "$(jq -r '.data["public-key"] | @base64d' "${OPENED}/stick/${n}.json")" "$(cat "${AR}/keys/${n}.asc")" || refuse "the envelope's ${n} is not the key that the archive knows"
   done
   # The controller that makes Applications stays at zero: a window stops syncs, not the deletion of a tenant
   # whose file is missing.
@@ -104,10 +105,14 @@ step_7() {
   [ "$(kc -n argocd get applications -o name | wc -l | tr -d ' ')" = 0 ] || refuse "there are Applications already"
   [ "$(kc -n argocd get deployment argocd-applicationset-controller -o json | jq -r '"\(.spec.replicas) \(.status.readyReplicas // 0)"')" = "0 0" ] || refuse "the ApplicationSet controller runs"
   # The digests that ran before, for every image that was not built here.
-  other="$(kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | select(.image | startswith("localhost/") | not) | "\(.image) \(.imageID)"' | sort -u \
-    | while read -r image id; do if grep -q "^${image} " "${AR}/images.txt" && ! grep -qxF "${image} ${id}" "${AR}/images.txt"; then echo "$image"; fi; done)"
+  while read -r image id; do
+    if grep -qxF "${image} ${id}" "${AR}/images.txt"; then compared=$((compared + 1))
+    elif awk -v i="$image" '$1 == i { found = 1 } END { exit !found }' "${AR}/images.txt"; then other="${other}${image} "
+    else unknown="${unknown}${image} "; fi
+  done < <(kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | select(.image | startswith("localhost/") | not) | "\(.image) \(.imageID)"' | sort -u)
   [ -z "$other" ] || refuse "images with another digest than before the loss: ${other}"
-  SAID="0 tenants, 0 automatic syncs; the images have the digests of the archive"
+  [ "$compared" -gt 0 ] || refuse "no image could be compared with the archive"
+  SAID="0 tenants, 0 automatic syncs; ${compared} images have the digests of the archive; not in the archive: ${unknown:-none}"
 }
 
 step_8() {
@@ -126,7 +131,7 @@ step_8() {
   # What came back is as old as its last row, not as the hour of a file in the store.
   logs="{}"
   for s in control-plane/registry openbao/openbao-db; do of_server "$s"; beat_="$(last_beat "$NS" "$SRV")"; said="${said}${SRV} ${beat_}, "; logs="$(jq --arg s "$SRV" --arg b "$beat_" '.[$s] = (if $b == "" then null else $b end)' <<<"$logs")"; done
-  rules reached "$FILE" "$logs" true >/dev/null
+  rules reached "$FILE" "$(j platform)" "$logs" >/dev/null
   for s in control-plane/registry openbao/openbao-db; do stand_alone "$s"; done
   SAID="the moment is ${gap} minutes before the loss, accepted $(jq -r '[.accepted, .gapAccepted // 0] | max' <<<"$FILE"); last rows: ${said%, }"
 }
@@ -147,6 +152,8 @@ step_9() {
   wrong="$(rules judge "$report")"
   if [ "$(jq length <<<"$wrong")" != 0 ]; then
     unset BAO_ROOT_TOKEN; kc -n openbao scale statefulset openbao --replicas=0 >/dev/null
+    bao_gone() { [ -z "$(kc -n openbao get pod openbao-0 --ignore-not-found -o name || echo unknown)" ]; }
+    until_ok 120 bao_gone || fail "this copy of OpenBao is not whole, and its Pod does not stop: $(jq -r 'join("; ")' <<<"$wrong")"
     refuse "this copy of OpenBao is not whole, and was stopped: $(jq -r 'join("; ")' <<<"$wrong"). Take another backup"
   fi
   revoked="$(copy revoke-others | jq -r '"\(.revoked) old tokens revoked, \(.left) left"')"
@@ -158,7 +165,7 @@ step_9() {
   bao_install "$K"; bao_restart "$K"; bao_open "$K"
   if second_listener; then fail "the second listener is still there"; fi
   part_service_key
-  [ "$(secret_field control-plane tenant-manager-gpg public-key)" = "$(cat "${AR}/keys/tenant-manager-gpg.asc")" ] || refuse "the service's key is not the one whose public key was kept outside"
+  same "$(secret_field control-plane tenant-manager-gpg public-key)" "$(cat "${AR}/keys/tenant-manager-gpg.asc")" || refuse "the service's key is not the one whose public key was kept outside"
   part_api_key
   # No credential of the repository yet: nobody writes before step 12.
   if ! secret_exists control-plane tenant-manager-git; then printf 'http://%s/git/tenants.git' "$GIT_SVC" | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin >/dev/null; fi
@@ -250,11 +257,12 @@ all_synced() { # as many Applications as tenants with a file, each Synced with n
     .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded") and ([.status.conditions[]? | select(.type == "ComparisonError")] | length) == 0)' >/dev/null
 }
 step_14() {
-  local folder
+  local to
   # The lost stamp: its shared server first, or the sync would make empty databases under the same names.
-  lend shared; folder="$(s3n rebuild-shared newest shared | jq -r .folder)"
-  recover data/shared "$folder" latest
-  rules reached "$FILE" "$(jq -n --arg b "$(last_beat data shared)" '{shared: (if $b == "" then null else $b end)}')" >/dev/null
+  lend shared; s3n rebuild-shared newest shared > "${WORK}/newest-shared"
+  to="$(rules dataMoment "$FILE" "$(jq '{shared: .log.at}' "${WORK}/newest-shared")")"
+  recover data/shared "$(jq -r .folder "${WORK}/newest-shared")" "$(jq -r .target <<<"$to" | sed 's/Z$/+00:00/; s/T/ /')"
+  rules reached "$FILE" "$(j data)" "$(jq -n --arg b "$(last_beat data shared)" '{shared: (if $b == "" then null else $b end)}')" >/dev/null
   stand_alone data/shared
   note "shared server back, last row $(last_beat data shared): $(sql data shared postgres <<<"SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname LIKE 'tenant\\_%'")"
   part_platform_repository
@@ -265,7 +273,7 @@ step_14() {
   kc -n argocd scale deployment/argocd-applicationset-controller --replicas=1 >/dev/null
   window null
   until_ok 900 all_synced || fail "the first sync did not end: $(kc -n argocd get applications -o json | jq -r '[.items[] | "\(.metadata.name) \(.status.sync.status) \(.status.operationState.phase // "-") \(.status.operationState.message // "" | .[0:160])"] | join("; ")')"
-  SAID="$(kc -n argocd get applications -l tenant.cad/id -o json | jq -r '.items | length') tenants Synced, no failed operation, no ComparisonError; closed until each restore is recorded and somebody else resumes it"
+  SAID="the tenants' data comes from: $(jq -r .said <<<"$to"); $(kc -n argocd get applications -l tenant.cad/id -o json | jq -r '.items | length') tenants Synced, no failed operation, no ComparisonError; closed until each restore is recorded and somebody else resumes it"
 }
 step_15() {
   local s folder
@@ -281,15 +289,16 @@ step_15() {
 case "$STEP" in
   1)
     if s3n incidents get evidence "incidents/${INC}.json" >/dev/null 2>&1; then refuse "the incident ${INC} is open already"; fi
-    rules open "$(jq -n --arg i "$INC" --arg l "${1:-}" --arg a "${2:-}" --arg b "$BY" --arg n "$(now)" --arg x "${3:-}" '{incident: $i, lostAt: $l, accepted: $a, by: $b, at: $n, intrusionAt: $x}')" > "${WORK}/inc"
+    # An empty third argument is a mistake, not a loss without an intrusion.
+    rules open "$(jq -n --argjson attack "$([ "$#" -ge 3 ] && echo true || echo false)" --arg i "$INC" --arg l "${1:-}" --arg a "${2:-}" --arg b "$BY" --arg n "$(now)" --arg x "${3:-}" '{incident: $i, lostAt: $l, accepted: $a, by: $b, at: $n} + (if $attack then {intrusionAt: $x} else {} end)')" > "${WORK}/inc"
     s3 incidents put evidence "incidents/${INC}.json" < "${WORK}/inc"
-    FINISHED=yes; echo "OK step 1: ${INC} opened by ${BY}, loss at $1, at most $2 minutes of data"; exit 0 ;;
+    FINISHED=yes; echo "OK step 1: ${INC} opened by ${BY}, loss at $1, at most $2 minutes of data$(jq -r 'if .intrusionAt then "; intrusion since \(.intrusionAt): step 9 will be refused here, a new and empty OpenBao is not built" else "" end' "${WORK}/inc")"; exit 0 ;;
   archive) rules chooseArchive "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK step 2 opens $1, by ${BY}: $2"; exit 0 ;;
   moment) rules setMoment "$(file)" "$(j "${1:-}")" "$(j "$BY")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK moment $1, by ${BY}"; exit 0 ;;
+  data) rules chooseData "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK the tenants' data comes back to: $1, by ${BY}: $2"; exit 0 ;;
   accept) rules acceptGap "$(file)" "$(j "${1:-}")" "$(j "$BY")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK a gap of $1 minutes, accepted by ${BY}"; exit 0 ;;
   order)
-    [ -n "$BY" ] || refuse "say the name of who said it (REBUILD_BY)"
-    file | jq --arg t "${1:?tenant}" --argjson g "${2:?generation}" --arg o "${3:?order}" --arg b "$BY" --arg n "$(now)" '.orders += [{tenant: $t, generation: $g, order: $o, by: $b, at: $n}]' > "${WORK}/inc"
+    rules order "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"
     save < "${WORK}/inc"; FINISHED=yes; echo "OK order $3 for $1/$2, by ${BY}: back to step 11"; exit 0 ;;
   show) f="$(file)"; jq . <<<"$f"; rules times "$f" | jq -r '.[] | "step \(.step): \(.seconds) s, \(.by): \(.said)"'; FINISHED=yes; exit 0 ;;
   *[!0-9]*) refuse "there is no step ${STEP}" ;;
@@ -298,7 +307,7 @@ rules begin "$(file)" "$STEP" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save
 MOMENT="$(jq -r '.moment // "unknown"' <<<"$FILE")" SAID=""
 if [ "$STEP" -gt 2 ]; then
   [ -s "${OPENED}/which" ] || refuse "the archive is not open on this computer: step 2 first"
-  [ "$(cat "${OPENED}/which")" = "$(jq -r '"\(.archive.name) \(.archive.sha256)"' <<<"$FILE")" ] || refuse "the archive that is open here is not the one that ${INC} recorded: step 2 first"
+  same "$(cat "${OPENED}/which")" "$(jq -r '.archive | select(.name and .sha256) | "\(.name) \(.sha256)"' <<<"$FILE")" || refuse "the archive that is open here is not the one that ${INC} recorded: step 2 first"
 fi
 step "step ${STEP} of ${INC}, ${BY}"
 "step_${STEP}" "$@"

@@ -50,9 +50,10 @@ A signature says who made a file, not that the file is the one that its name or 
 | What the archive holds (list, bundles, public keys, digests, Transit versions) | The archive |
 | The envelope's keys | Their public halves are in the archive (step 7); OpenBao does not open with a key of another id |
 | The signed list of step 11 | It names the incident, the head of the repository, the digests of registry, incident file and clusters, and both moments. `tenant-manager` makes it again from the sources and writes only if it is the same byte for byte |
-| The database backups | **Not signed.** Each server has an encryption key of its own, so a file of another server does not open. "The newest" and the hour of a file are the store's word: so the moment is named by a person, and the last row that came back has to be within the accepted gap (steps 8 and 14) |
+| The database backups | **Not signed.** Each server has an encryption key of its own, so a file of another server does not open. "The newest" and the hour of a file are the store's word: so the moment is named by a person, and the last row that came back has to be within the accepted gap, and not later than the loss (steps 8 and 14) |
+| The start of an intrusion (step 1) | It holds for the archive, and with it for the Git bundles, the charts, the known list, the image digests and the public keys; for the moment and the last rows of the registry and OpenBao; and for the tenants' data, where a person has to choose between the newest and an earlier moment (`data`, step 14). Step 9 is refused: the design wants a new, empty OpenBao, and that is **not built** |
 | The incident file | **Not signed.** It names its incident. Whoever holds its credential can change it; every version stays in the store under the lock |
-| A living cluster's file | **Not signed, and it does not say which cluster it is of**: the person who runs `read-cluster.sh` names it |
+| A living cluster's file | **Not signed, and it does not say which cluster it is of**: the person who runs `read-cluster.sh` names it. After an intrusion it shows what the intruder left |
 
 ## Not to copy
 

@@ -1,7 +1,7 @@
 // The rules of the rebuild, without a cluster.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, begin, end, moment, setMoment, reached, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
+import { open, begin, end, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
 const inc = () => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 15, by: 'Ada', at: '2026-12-24T10:20:00Z' });
 const until = (n) => STEPS.slice(1, STEPS.indexOf(n)).reduce((f, s) => end(begin(f, s, 'Ada', '2026-12-24T11:00:00Z'), s, '2026-12-24T11:01:00Z', 'OK'), inc());
 
@@ -44,17 +44,19 @@ test('a larger gap than accepted is refused without a name', () => {
   const f = setMoment(inc(), '2026-12-24T09:30:00Z', 'Ada');
   assert.throws(() => moment(f, logs), /30 minutes.*accepted 15/);
   assert.throws(() => setMoment(inc(), '2026-12-24T10:01:00Z', 'Ada'), /after the loss/);
-  assert.deepEqual(moment({ ...f, gapAcceptedBy: 'Cleo', gapAccepted: 30 }, logs), { moment: '2026-12-24T09:30:00.000Z', gap: 30 });
+  assert.deepEqual(moment(acceptGap(f, '30', 'Cleo'), logs), { moment: '2026-12-24T09:30:00.000Z', gap: 30 });
   assert.throws(() => moment({ ...setMoment(inc(), '2026-12-24T09:00:00Z', 'Ada'), gapAcceptedBy: 'Cleo', gapAccepted: 30 }, logs), /60 minutes/);
 });
 test('a copy of OpenBao passes only when it was read, whole, and nothing is wrong', () => {
-  const good = { listed: 4, read: 4, tokens: 2, tokensBroken: 0, tenants: 1, tenantsWrong: [], versionsNamed: 5, versionsStored: 5, transit: [] };
+  const good = { listed: 4, read: 4, tokens: 2, tokensBroken: 0, tenants: 1, tenantsWrong: [], versionsNamed: 5, versionsStored: 5, transit: [], transitCompared: 2 };
   assert.deepEqual(judge(good), []);
   assert.match(judge({ ...good, listed: 0, read: 0 })[0], /nothing was listed/);
   assert.match(judge({ ...good, read: 3 })[0], /1 of 4 keys/);
   assert.match(judge({ ...good, tokensBroken: 1 })[0], /1 of 2 tokens/);
   assert.match(judge({ ...good, tenantsWrong: ['acme: no policy'] })[0], /acme: no policy/);
   assert.match(judge({ ...good, versionsStored: 6 })[0], /6 versions are stored, 5 are named/);
+  assert.match(judge({ ...good, transitCompared: 0 })[0], /no Transit key/);
+  for (const k of Object.keys(good)) assert.notDeepEqual(judge({ ...good, [k]: undefined }), [], `a report without ${k}`);
   assert.match(judge({ ...good, transit: ['signer: version 2 is missing'] })[0], /signer/);
 });
 test('the times per step', () => assert.deepEqual(times(until(6)).map((t) => [t.step, t.seconds]), [[2, 60], [4, 60]]));
@@ -97,9 +99,100 @@ test('a choice from before the recorded archive does not allow a third one', () 
   const f = archive(chooseArchive(inc(), older.name, 'x', 'Cleo', now), older, 'Ada', now);
   assert.throws(() => archive({ ...f, chosen: undefined }, A, 'Ada', now), /was opened with/);
 });
+
+const began = '2026-12-24T09:00:00Z', at = '2026-12-24T10:20:00Z';
+const attacked = (more) => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 60, by: 'Ada', at, intrusionAt: began, ...more });
+test('the numbers of step 1 and of a larger gap are whole minutes, from 0 to 30 days', () => {
+  const o = (accepted) => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted, by: 'Ada', at });
+  for (const n of [0, '0', '15', 43200]) { assert.equal(o(n).accepted, Number(n)); assert.equal(acceptGap(inc(), n, 'Cleo').gapAccepted, Number(n)); }
+  for (const n of [Infinity, 'Infinity', NaN, -1, '-1', 1.5, '1e3', '', ' ', null, undefined, 43201, [15], '0x10']) {
+    assert.throws(() => o(n), /whole minutes/, `${n}`); assert.throws(() => acceptGap(inc(), n, 'Cleo'), /whole minutes/, `${n}`);
+  }
+});
+test('a limit that the file does not hold any more is not a limit of any size', () => {
+  const f = setMoment(inc(), '2026-12-24T09:50:00Z', 'Ada'), rows = { registry: '2026-12-24T09:49:30Z', 'openbao-db': '2026-12-24T09:49:00Z' };
+  assert.equal(moment(f, logs).gap, 10);
+  for (const broken of [{ accepted: null }, { gapAcceptedBy: 'Cleo', gapAccepted: null }]) { assert.throws(() => moment({ ...f, ...broken }, logs), /whole minutes/); assert.throws(() => reached({ ...f, ...broken }, 'platform', rows), /whole minutes/); }
+  for (const lostAt of [undefined, null, 'x']) { assert.throws(() => moment({ ...f, lostAt }, logs), /the loss/); assert.throws(() => reached({ ...f, lostAt }, 'platform', rows), /the loss/); assert.throws(() => archive({ ...inc(), lostAt }, A, 'Ada', now), /the loss/); }
+});
+test('a date that cannot be read is refused wherever it decides', () => {
+  const f = setMoment(inc(), '2026-12-24T09:50:00Z', 'Ada');
+  for (const bad of ['yesterday', '', null, undefined, '2026-12-24', '2026-13-24T09:58:00Z', '2026-02-30T09:58:00Z', '2026-12-24T99:58:00Z', 1700000000, ['2026-12-24T09:58:00Z']]) {
+    assert.throws(() => moment(f, { ...logs, registry: bad }), /registry/, `${bad}`);
+    assert.throws(() => reached(f, 'platform', { registry: bad, 'openbao-db': '2026-12-24T09:49:00Z' }), /registry/, `${bad}`);
+    assert.throws(() => setMoment(inc(), bad, 'Ada'), /the moment/); assert.throws(() => archive(inc(), { ...A, madeAt: bad }, 'Ada', now), /the archive/); assert.throws(() => archive(inc(), A, 'Ada', bad), /now/);
+    assert.throws(() => open({ incident: 'INC-1', lostAt: bad, accepted: 1, by: 'Ada', at }), /the loss/);
+    if (bad !== undefined) assert.throws(() => attacked({ intrusionAt: bad }), /the intrusion/);
+  }
+  assert.equal(setMoment(inc(), '2028-02-29T09:58:00Z'.replace('2028-02-29', '2026-12-24'), 'Ada').moment, '2026-12-24T09:58:00.000Z');
+});
+test('a server that is not named is not a server that is right', () => {
+  const f = setMoment(inc(), '2026-12-24T09:50:00Z', 'Ada');
+  assert.throws(() => moment(f, {}), /registry/); assert.throws(() => moment(f, { registry: logs.registry }), /openbao-db/);
+  assert.throws(() => reached(f, 'platform', {}), /registry/); assert.throws(() => reached(f, 'platform', { registry: '2026-12-24T09:49:00Z' }), /openbao-db/); assert.throws(() => reached(f, 'data', {}), /shared/);
+  assert.throws(() => reached(f, 'other', {}), /other/);
+});
+const both = (t) => ({ registry: t, 'openbao-db': t });
 test('what came back says how old it is: the last row of a server, not the name or the hour of its file', () => {
   const f = setMoment(inc(), '2026-12-24T09:50:00Z', 'Ada');
-  assert.deepEqual(reached(f, { registry: '2026-12-24T09:49:30Z' }), { registry: 11 });
-  assert.throws(() => reached(f, { registry: '2026-12-24T09:30:00Z' }), /registry.*30 minutes before the loss, accepted 15/);
-  assert.throws(() => reached(f, { registry: null }), /registry.*no row/); assert.throws(() => reached(f, { registry: '2026-12-24T09:50:01Z' }, true), /after the moment/);
+  assert.deepEqual(reached(f, 'platform', both('2026-12-24T09:49:30Z')), { registry: 11, 'openbao-db': 11 });
+  assert.throws(() => reached(f, 'platform', both('2026-12-24T09:30:00Z')), /registry.*30 minutes before the loss, accepted 15/);
+  assert.throws(() => reached(f, 'platform', both('2026-12-24T09:50:01Z')), /after the moment/);
+  assert.throws(() => reached(inc(), 'platform', both('2026-12-24T09:49:30Z')), /the moment/);
 });
+test('a row later than the loss: the row is false, or the hour of the loss is', () => {
+  const f = inc();
+  assert.deepEqual(reached(f, 'data', { shared: '2026-12-24T10:00:00Z' }), { shared: 0 });
+  assert.throws(() => reached(f, 'data', { shared: '2026-12-24T10:00:01Z' }), /later than the loss.*row is false.*step 1/);
+  assert.throws(() => reached(f, 'data', { shared: '2099-01-01T00:00:00Z' }), /later than the loss/);
+});
+test('after an intrusion the registry and OpenBao come from before it', () => {
+  const before = '2026-12-24T08:59:00Z';
+  for (const late of [began, '2026-12-24T09:30:00Z']) {
+    assert.throws(() => setMoment(attacked(), late, 'Ada'), /intrusion/);
+    assert.throws(() => moment({ ...attacked(), moment: late }, logs), /intrusion/);
+    assert.throws(() => reached({ ...attacked(), moment: '2026-12-24T09:40:00Z' }, 'platform', both(late)), /intrusion/);
+    assert.equal(setMoment(inc(), late, 'Ada').moment, new Date(late).toISOString()); // no intrusion: a moment like any other
+  }
+  const f = setMoment(attacked(), before, 'Ada');
+  assert.throws(() => moment(setMoment(attacked({ accepted: 15 }), before, 'Ada'), logs), /61 minutes would be lost, accepted 15/);
+  assert.throws(() => moment(f, logs), /61 minutes/); assert.equal(moment(acceptGap(f, 61, 'Cleo'), logs).gap, 61);
+  assert.deepEqual(reached(acceptGap(f, 61, 'Cleo'), 'platform', both(before)), { registry: 61, 'openbao-db': 61 });
+  assert.throws(() => moment({ ...f, intrusionAt: null }, logs), /the intrusion/); // written, and lost
+});
+test("tenants' data: the newest without an intrusion; after one, what a person says, and why", () => {
+  assert.deepEqual(dataMoment(inc(), { shared: logs.registry }), { target: 'latest', said: 'the newest' });
+  assert.throws(() => dataMoment(attacked(), { shared: logs.registry }), /intrusion.*rebuild\.sh INC-1 data latest\|<time> <reason>/s);
+  for (const [t, reason, by] of [['latest', ' ', 'Cleo'], ['latest', undefined, 'Cleo'], ['latest', 'x', ''], ['newest', 'x', 'Cleo'], ['', 'x', 'Cleo']]) assert.throws(() => chooseData(attacked(), t, reason, by, at));
+  const latest = chooseData(attacked(), 'latest', 'the tenants worked on, their data was read', 'Cleo', at);
+  assert.deepEqual(latest.data, { moment: 'latest', reason: 'the tenants worked on, their data was read', by: 'Cleo', at });
+  assert.deepEqual(dataMoment(latest, { shared: logs.registry }), { target: 'latest', said: 'the newest, by Cleo: the tenants worked on, their data was read' });
+  assert.deepEqual(reached(latest, 'data', { shared: '2026-12-24T09:58:00Z' }), { shared: 2 }); // a person took that
+  assert.throws(() => reached(attacked(), 'data', { shared: '2026-12-24T08:58:00Z' }), /nobody has said/);
+});
+test("tenants' data at a moment: before the intrusion, before the end of the log, within the gap", () => {
+  const f = chooseData(attacked(), '2026-12-24T08:59:00Z', 'the intruder wrote to it', 'Cleo', at), wide = acceptGap(f, 62, 'Cleo');
+  assert.throws(() => chooseData(attacked(), began, 'x', 'Cleo', at), /intrusion/); assert.throws(() => chooseData(inc(), '2026-12-24T10:00:01Z', 'x', 'Cleo', at), /after the loss/);
+  assert.throws(() => dataMoment(f, { shared: logs.registry }), /61 minutes would be lost, accepted 60/);
+  assert.equal(dataMoment(wide, { shared: logs.registry }).target, '2026-12-24T08:59:00.000Z');
+  assert.throws(() => dataMoment(wide, { shared: '2026-12-24T08:59:00Z' }), /not before the end of the log of shared/); assert.throws(() => dataMoment(wide, {}), /shared/);
+  assert.deepEqual(reached(wide, 'data', { shared: '2026-12-24T08:58:30Z' }), { shared: 62 });
+  assert.throws(() => reached(wide, 'data', { shared: '2026-12-24T08:59:01Z' }), /after the moment/); assert.throws(() => reached(f, 'data', { shared: '2026-12-24T08:58:30Z' }), /accepted 60/);
+});
+test('after an intrusion OpenBao is not opened here: a new and empty one is not built', () => {
+  const steps = until(14).steps;
+  assert.throws(() => begin({ ...attacked(), steps }, 9, 'Ada', at), /new, empty OpenBao.*not built/); assert.throws(() => begin(attacked(), 9, 'Ada', at), /not built/);
+  assert.equal(begin({ ...attacked(), steps }, 8, 'Ada', at).steps.at(-1).step, 8); assert.equal(begin(until(9), 9, 'Ada', at).steps.at(-1).step, 9);
+});
+test('another moment takes back what was done with the old one; the same moment does not', () => {
+  const f = { ...until(12), moment: '2026-12-24T09:50:00.000Z' };
+  assert.equal(setMoment(f, '2026-12-24T09:50:00Z', 'Bea').steps.length, f.steps.length);
+  assert.equal(setMoment(f, '2026-12-24T09:51:00Z', 'Bea').steps.at(-1).step, 7);
+});
+test('an order goes into the next list: it takes the comparison back, and comes too late once the tenants are connected', () => {
+  const f = order(until(14), 'acme', '1', 'purge', 'Cleo', at);
+  assert.deepEqual(f.orders, [{ tenant: 'acme', generation: 1, order: 'purge', by: 'Cleo', at }]); assert.equal(f.steps.at(-1).step, 10);
+  for (const [t, g, o, by] of [['Acme!', 1, 'purge', 'C'], ['acme', 0, 'purge', 'C'], ['acme', 'x', 'purge', 'C'], ['acme', 1, 'delete', 'C'], ['acme', 1, 'purge', ' ']]) assert.throws(() => order(until(14), t, g, o, by, at));
+  assert.throws(() => order(begin(until(14), 14, 'Ada', at), 'acme', 1, 'purge', 'Cleo', at), /step 14 has begun/);
+});
+test('an archive without its hash is not recorded', () => { for (const sha256 of [undefined, '', 'abc']) assert.throws(() => archive(inc(), { ...A, sha256 }, 'Ada', now), /SHA-256/); });

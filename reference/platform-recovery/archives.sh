@@ -69,6 +69,21 @@ WHO=Bea; good INC-P1 2 # on another computer: the recorded one, although newer n
 bad "INC-P1 was opened with ${A}" INC-P1 2 "$OLD"
 expect_eq "$(s3n incidents get evidence incidents/INC-P1.json | jq -r .archive.name)" "$A" "the archive on record after the refusal"
 bad "step 2 has not ended" INC-P1 4
+# After an intrusion nothing comes back from the time of the intruder. Here it began in the second of the archive.
+BEGAN="$(cat "${WORK}/honest/made-at")"
+WHO=Ada; bad "'' is not a date" INC-P1I 1 "$LOST" 60 ""
+bad "whole minutes" INC-P1I 1 "$LOST" Infinity
+good INC-P1I 1 "$LOST" 60 "$BEGAN"
+WHO=Cleo; good INC-P1I archive "$A" "to see it refused, although a person names it"
+bad "${A} was made after the intrusion began" INC-P1I 2
+bad "is not before the intrusion" INC-P1I moment "$BEGAN"
+good INC-P1I moment "$(cat "${E}/moment")"
+bad "is not before the intrusion" INC-P1I data "$BEGAN" "to see it refused"
+bad "say the reason" INC-P1I data latest
+good INC-P1I data "$(cat "${E}/moment")" "the intruder could write to the tenants' data"
+bad "step 9 cannot be run here after an intrusion.* is not built" INC-P1I 9
+good INC-P1I archive "$OLD" "the last one from before the intrusion"
+good INC-P1I 2
 # Two whose signature is not good: one byte changed, and one whole, signed by somebody else.
 s3n opener get archive "$A" "$V" > "${WORK}/real"
 node -e 'const fs = require("fs"), b = fs.readFileSync(process.argv[1]); b[b.length >> 1] ^= 1; process.stdout.write(b);' "${WORK}/real" | s3 archiver put archive platform-29990101T000000Z.tar.gpg
@@ -84,7 +99,7 @@ WHO=Ada; good INC-P1S 1 "$LOST" 15
 bad "platform-29990101T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 platform-29990101T000000Z.tar.gpg
 bad "platform-29990102T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 # the newest name of all
 gpg_down; rm -rf "$OPENED" "${WORK}/honest"
-pass "P1c the archiver can add, not read, replace or remove; refused, with nothing unpacked: an old archive under a newer name, one dated after the loss or later than now, one older than the accepted gap, another one than the recorded, one with a changed byte, one signed by another key; a person goes on by name and with a reason"
+pass "P1c the archiver can add, not read, replace or remove; refused, with nothing unpacked: an old archive under a newer name, one dated after the loss or later than now, one older than the accepted gap, another one than the recorded, one with a changed byte, one signed by another key; after an intrusion an archive, a moment and OpenBao itself from its time; a person goes on by name and with a reason"
 s3n root list backup > "${E}/objects"; s3n root list archive >> "${E}/objects"
 note "objects in the store: $(wc -l < "${E}/objects" | tr -d ' ')"
 memory="$(podman --connection "$MACHINE" stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$PROFILE" "$STORE" | paste -sd ';' -)"
