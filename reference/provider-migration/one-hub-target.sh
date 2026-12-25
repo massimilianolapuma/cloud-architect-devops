@@ -151,6 +151,11 @@ in_folder "in-${STOP}" cat /move/erasures-of-the-source.json | jq -c '{since: .l
 wait_for 300 "the run erasures" there erasures stop "$STOP" || fail "no Job erasures"
 wait_for 600 "the Job ${JOB}" job_done "$JOB" || fail "the erasures: $(logs_of "$JOB")"
 no_product_yet "loaded and not accepted"
+# What step 8 of move.sh asks: here it finds the end of the load and the server, and no backup, for this profile has no store for one.
+ASKED="$(node --input-type=module -e 'const { Hub } = await import(process.argv[1]); const [, , id, generation, stop] = process.argv;
+  const hub = new Hub("site-a", { api: "http://unused", kubectl: ["kubectl", "--context", "cad"], exec: "nobody", erasures: {} });
+  await hub.backupAfterLoad(id, Number(generation), Number(stop)).then((b) => console.log(JSON.stringify(b)), (e) => console.log(e.message));' "${PM}/hub.mjs" "$ID" "$TO" "$STOP")"
+case "$ASKED" in *"no completed base backup of data/shared was begun after the load, which ended at 20"*) ;; *) fail "the question about the first backup: ${ASKED}" ;; esac
 expect_eq "$(shared postgres "SELECT rolsuper::text || ' ' || rolcreaterole FROM pg_roles WHERE rolname = '$(db_of "$ID")'")" "false false" "the rights of the tenant's role"
 shown A4 "loaded beside others: rows, sequence, large object equal at both servers, which have other time zones; 1,001 fields under the key of cad; still no product (T2, T3.1)" "Jobs, volume, OpenBao, operator, chart"
 
@@ -185,5 +190,6 @@ audit_is_clean "$(cat "${WORK}/sa.arch")"
 echo
 echo "OK C2, cad as the target: ${N} cases in $((SECONDS - STARTED)) s."
 echo "NOT SHOWN: a chart, Argo CD and a fence at the source; a late out or in on a cluster, and what the server's log says"
-echo "  (T3.5, T3.8, T3.9: K3 and K4 show them on containers); move.sh with two persons; TLS to OpenBao (X10); two clusters."
+echo "  (T3.5, T3.8, T3.9: K3 and K4 show them on containers); move.sh with two persons;"
+echo "  a first backup at the target (no store for backups here: step 8 found none, as it should); TLS to OpenBao (X10); two clusters."
 echo "The profile is used up: task testbed:down."
