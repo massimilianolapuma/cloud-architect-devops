@@ -49,7 +49,7 @@ public sealed record DbCredential(string Username, string Password)
 }
 
 /// <summary>Where the Job connects to PostgreSQL (in the cluster, the tenant's own host).
-/// <paramref name="CaFile"/> is the certificate of the server's CA; see <see cref="DbTls"/> for what holds without it.
+/// <paramref name="CaFile"/> is the certificate of the server's CA. Without it no connection is made; see <see cref="DbTls"/>.
 /// <paramref name="Encrypt"/> is false only in tests, to a loopback address: the cluster tests, which connect through a
 /// kubectl port-forward (already inside the tunnel to the API server) from macOS, whose TLS
 /// stack refuses CloudNativePG's TLS 1.3-only server.</summary>

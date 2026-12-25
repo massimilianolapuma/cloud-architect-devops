@@ -36,7 +36,7 @@ public static class PgDump
     private static ProcessStartInfo Start(DbEndpoint server, DbCredential credential, string db, string snapshot, params string[] more)
     {
         var start = new ProcessStartInfo("pg_dump") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        var host = DbTls.LibpqEnvironment(start.Environment, DbTls.ForMove(server), credential);
+        var host = DbTls.LibpqEnvironment(start.Environment, server, credential);
         string[] arguments =
         [
             $"--host={host}", string.Create(CultureInfo.InvariantCulture, $"--port={server.Port}"), $"--username={credential.Username}", $"--dbname={db}",

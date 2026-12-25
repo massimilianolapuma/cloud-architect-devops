@@ -126,15 +126,4 @@ public class AdaptersTests
         Assert.Contains("--format=custom", data.ArgumentList);
         Assert.DoesNotContain(data.ArgumentList, a => a.Contains("hidden", StringComparison.Ordinal));
     }
-
-    [Fact]
-    public void TheModesOfAMove_AcceptNoServerWithoutACa()
-    {
-        var server = new DbEndpoint("shared-rw.data", 5432);
-
-        Assert.Throws<ArgumentException>(() => new PostgresLogin(server, "u", "d"));
-        Assert.Throws<ArgumentException>(() => new PostgresData(server, "u", "d", "f"));
-        Assert.Throws<ArgumentException>(() => new PostgresFields(server, new DbCredential("u", "p"), "d"));
-        Assert.Throws<ArgumentException>(() => PgDump.Schema(server, new DbCredential("u", "p"), "d", "s"));
-    }
 }

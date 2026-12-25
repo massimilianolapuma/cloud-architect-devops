@@ -28,7 +28,8 @@ public interface IMoveEntryStore
 
 public interface ITenantLogin
 {
-    /// <summary>A session as the tenant's role, or null when the server refuses this password. Anything else is an error.</summary>
+    /// <summary>A session as the tenant's role, or null when the server, whose certificate was checked, refuses this
+    /// password. Anything else is an error, and says nothing about the password.</summary>
     Task<ILoginSession?> OpenAsync(string password, CancellationToken ct);
 }
 

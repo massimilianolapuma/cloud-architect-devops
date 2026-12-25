@@ -20,7 +20,7 @@ public sealed class DbTlsTests : IDisposable
 
     public void Dispose() => _ca.Dispose();
 
-    private enum Server { Honest, LetsIn, AsksForThePassword, OffersNoBinding, DoesNotKnowThePassword }
+    private enum Server { Honest, LetsIn, AsksForThePassword, OffersNoBinding, DoesNotKnowThePassword, SaysAnError, SaysAnErrorBeforeTls }
 
     /// <summary>One connection. <see cref="SignedIn"/> is true when the client went on to work with this server.</summary>
     private sealed class Listener : IAsyncDisposable
@@ -28,29 +28,37 @@ public sealed class DbTlsTests : IDisposable
         private readonly TcpListener _tcp = new(IPAddress.Loopback, 0);
         private readonly Task _run;
 
-        public Listener(Server kind, X509Certificate2 certificate)
+        public Listener(Server kind, X509Certificate2 certificate, string code = "")
         {
             _tcp.Start();
-            _run = RunAsync(kind, certificate);
+            _run = RunAsync(kind, certificate, code);
         }
 
         public int Port => ((IPEndPoint)_tcp.LocalEndpoint).Port;
         public bool SignedIn { get; private set; }
         public List<string> Received { get; } = [];
 
-        private async Task RunAsync(Server kind, X509Certificate2 certificate)
+        private async Task RunAsync(Server kind, X509Certificate2 certificate, string code)
         {
             try
             {
                 using var client = await _tcp.AcceptTcpClientAsync();
                 var plain = client.GetStream();
                 await plain.ReadExactlyAsync(new byte[8]); // the request for TLS
+                if (kind == Server.SaysAnErrorBeforeTls)
+                {
+                    await SayAsync(plain, code);
+                    return;
+                }
                 await plain.WriteAsync("S"u8.ToArray());
                 await using var tls = new SslStream(plain);
                 await tls.AuthenticateAsServerAsync(certificate);
                 await tls.ReadExactlyAsync(new byte[await LengthAsync(tls)]); // the start-up message
                 switch (kind)
                 {
+                    case Server.SaysAnError:
+                        await SayAsync(tls, code);
+                        return;
                     case Server.LetsIn:
                         await LetInAsync(tls);
                         break;
@@ -102,6 +110,17 @@ public sealed class DbTlsTests : IDisposable
             SignedIn = await tls.ReadAsync(new byte[1]) == 1;
         }
 
+        /// <summary>An error in place of a sign-in. Nothing of a password was asked or proven.</summary>
+        private static async Task SayAsync(Stream stream, string code)
+        {
+            var fields = Encoding.UTF8.GetBytes($"SFATAL\0VFATAL\0C{code}\0Msaid\0\0");
+            var message = new byte[5 + fields.Length];
+            message[0] = (byte)'E';
+            BinaryPrimitives.WriteInt32BigEndian(message.AsSpan(1), 4 + fields.Length);
+            fields.CopyTo(message, 5);
+            await stream.WriteAsync(message);
+        }
+
         private static async Task<int> LengthAsync(Stream stream)
         {
             var length = new byte[4];
@@ -136,7 +155,7 @@ public sealed class DbTlsTests : IDisposable
     }
 
     /// <summary>Connects as the Job does. It always ends in an error, because the server knows no SQL; what counts is how far it came.</summary>
-    private static async Task<(bool SignedIn, List<string> Received, Exception Error)> ConnectAsync(Server kind, X509Certificate2 certificate, string? caFile, string host = "127.0.0.1")
+    private static async Task<(bool SignedIn, List<string> Received, Exception Error)> ConnectAsync(Server kind, X509Certificate2 certificate, string caFile, string host = "127.0.0.1")
     {
         var server = new Listener(kind, certificate);
         Exception error;
@@ -152,12 +171,12 @@ public sealed class DbTlsTests : IDisposable
     [Fact]
     public async Task AServerThatKnowsThePassword_IsBelieved_AndBoundToItsCertificate()
     {
-        var (signedIn, _, _) = await ConnectAsync(Server.Honest, _ca.Issue("127.0.0.1").Certificate, caFile: null);
+        var (signedIn, _, _) = await ConnectAsync(Server.Honest, _ca.Issue("127.0.0.1").Certificate, _ca.File);
 
         Assert.True(signedIn);
     }
 
-    /// <summary>With TLS alone they were believed, and the one that asked for it got the password itself.</summary>
+    /// <summary>With the right certificate and TLS alone they would be believed, and the one that asks would get the password itself.</summary>
     [Theory]
     [InlineData(nameof(Server.DoesNotKnowThePassword))]
     [InlineData(nameof(Server.LetsIn))]
@@ -165,7 +184,7 @@ public sealed class DbTlsTests : IDisposable
     [InlineData(nameof(Server.OffersNoBinding))]
     public async Task AServerThatCannotProveIt_IsRefused_AndGetsNoPassword(string kind)
     {
-        var (signedIn, received, error) = await ConnectAsync(Enum.Parse<Server>(kind), _ca.Issue("127.0.0.1").Certificate, caFile: null);
+        var (signedIn, received, error) = await ConnectAsync(Enum.Parse<Server>(kind), _ca.Issue("127.0.0.1").Certificate, _ca.File);
 
         Assert.False(signedIn);
         Assert.IsType<NpgsqlException>(error);
@@ -204,9 +223,18 @@ public sealed class DbTlsTests : IDisposable
     public void WithACa_TheShortNameIsUsed_WhichTheCertificateHolds(string host, string name) =>
         Assert.Equal((name, SslMode.VerifyFull, _ca.File), Of(DbTls.Builder(new DbEndpoint(host, 5432, CaFile: _ca.File), Tenant, "d")));
 
-    [Fact]
-    public void WithoutACa_TheHostStays() =>
-        Assert.Equal(("shared-rw.data.svc.cluster.local.", SslMode.Require, null), Of(DbTls.Builder(new DbEndpoint("shared-rw.data.svc.cluster.local.", 5432), Tenant, "d")));
+    /// <summary>There is no weaker way, not even to a loopback address with encryption.</summary>
+    [Theory]
+    [InlineData("shared-rw.data.svc.cluster.local.")]
+    [InlineData("127.0.0.1")]
+    public void WithoutACa_ThereIsNoConnection(string host)
+    {
+        var server = new DbEndpoint(host, 5432);
+
+        Assert.Throws<ArgumentException>(() => DbTls.Builder(server, Tenant, "d"));
+        Assert.Throws<ArgumentException>(() => DbTls.LibpqEnvironment(new Dictionary<string, string?>(), server, Tenant));
+        Assert.Throws<ArgumentException>(() => DbTls.Says(server, new PostgresException("", "", "", "3D000"), "3D000"));
+    }
 
     private static (string?, SslMode, string?) Of(NpgsqlConnectionStringBuilder b)
     {
@@ -261,12 +289,75 @@ public sealed class DbTlsTests : IDisposable
         }
     }
 
-    [Fact]
-    public void AMove_NeedsACa()
+    // ---- what an error proves
+
+    private const string Absent = "3D000";
+    private const string WrongPassword = "28P01";
+    private const string NoLogin = "28000";
+
+    /// <summary>
+    /// What the code concludes from an error that comes before the sign-in: "absent", "refused", or the type of an error.
+    /// </summary>
+    private async Task<(string Database, string EndSessions, string Password)> ConcludeAsync(Server kind, string code, X509Certificate2 certificate, string caFile)
     {
-        Assert.Throws<ArgumentException>(() => DbTls.ForMove(new DbEndpoint("shared-rw.data", 5432)));
-        Assert.Equal(_ca.File, DbTls.ForMove(new DbEndpoint("shared-rw.data", 5432, CaFile: _ca.File)).CaFile);
-        DbTls.ForMove(new DbEndpoint("127.0.0.1", 5432, Encrypt: false)); // tests
+        return (
+            await AskAsync(async server =>
+            {
+                var report = new Report();
+                await Provisioner.VerifyAbsentAsync(server, Tenant, "tenant_acme", TimeSpan.Zero, report, CancellationToken.None);
+                return Assert.Single(report.Verified).StartsWith("database absent", StringComparison.Ordinal) ? "absent" : "?";
+            }),
+            await AskAsync(async server => (await Provisioner.EndSessionsAsync(server, Tenant, "tenant_acme", TimeSpan.Zero, CancellationToken.None))
+                .Verified.Single().Contains("absent", StringComparison.Ordinal) ? "absent" : "?"),
+            await AskAsync(async server => await new TenantProvisioner.Moves.PostgresLogin(server, "tenant_acme", "tenant_acme").OpenAsync(Password, CancellationToken.None) is null ? "refused" : "?"));
+
+        async Task<string> AskAsync(Func<DbEndpoint, Task<string>> ask)
+        {
+            await using var listener = new Listener(kind, certificate, code);
+            try
+            {
+                return await ask(new DbEndpoint("127.0.0.1", listener.Port, CaFile: caFile));
+            }
+            catch (Exception e)
+            {
+                return e.GetType().Name;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(Absent, "absent", "absent", nameof(PostgresException))]
+    [InlineData(WrongPassword, nameof(PostgresException), nameof(PostgresException), "refused")]
+    [InlineData(NoLogin, nameof(PostgresException), nameof(PostgresException), nameof(PostgresException))] // may be a suspension: proves nothing here
+    public async Task AnErrorBeforeTheSignIn_CountsFromTheRightServer(string code, string database, string endSessions, string password) =>
+        Assert.Equal((database, endSessions, password), await ConcludeAsync(Server.SaysAnError, code, _ca.Issue("127.0.0.1").Certificate, _ca.File));
+
+    /// <summary>The same words from an impostor: of another CA, with another name, or before there is any TLS.</summary>
+    [Theory]
+    [InlineData(Absent)]
+    [InlineData(WrongPassword)]
+    [InlineData(NoLogin)]
+    public async Task TheSameErrorFromAnImpostor_ProvesNothing(string code)
+    {
+        using var other = new TestCa();
+        const string Nothing = nameof(NpgsqlException);
+
+        Assert.Equal((Nothing, Nothing, Nothing), await ConcludeAsync(Server.SaysAnError, code, other.Issue("127.0.0.1").Certificate, _ca.File));
+        Assert.Equal((Nothing, Nothing, Nothing), await ConcludeAsync(Server.SaysAnError, code, _ca.Issue("shared-rw.data").Certificate, _ca.File));
+        Assert.Equal((Nothing, Nothing, Nothing), await ConcludeAsync(Server.SaysAnErrorBeforeTls, code, _ca.Issue("127.0.0.1").Certificate, _ca.File));
+    }
+
+    [Fact]
+    public void AFailureOfTheConnection_IsNoEvidence()
+    {
+        var server = new DbEndpoint("shared-rw.data", 5432, CaFile: _ca.File);
+
+        foreach (var e in new Exception[] { new NpgsqlException("3D000"), new TimeoutException("3D000"), new IOException("3D000"), new NpgsqlException("tls", new System.Security.Authentication.AuthenticationException()) })
+        {
+            Assert.False(DbTls.Says(server, e, Absent));
+        }
+        Assert.True(DbTls.Says(server, new PostgresException("", "", "", Absent), Absent));
+        Assert.False(DbTls.Says(server, new PostgresException("", "", "", NoLogin), Absent));
     }
 
     // ---- the arguments
@@ -287,18 +378,32 @@ public sealed class DbTlsTests : IDisposable
 
         Assert.Equal(("/ca/new.crt", "/ca/old.crt"), (o.Database.CaFile, o.SourceDatabase!.CaFile));
         Assert.Equal("shared-rw.data.svc.cluster.local.", o.Target.DbHost); // what the workloads get does not change
-        Assert.Null(JobOptions.Parse(Provision).Database.CaFile);
         Assert.Equal("/ca", DatabaseJobOptions.Parse(["--mode", "freeze", "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
             "--db-host", "h.", "--db-name", "tenant_acme", "--db-ca-file", "/ca"]).Database.CaFile);
         Assert.Equal("/ca", ProbeArgs.Parse(["connect", "--credential-dir", "/c", "--db-ca-file", "/ca"]).CaFile);
     }
 
-    /// <summary>An empty value is a fault of who rendered it, not "no CA".</summary>
-    [Fact]
-    public void AnEmptyCaArgument_ReachesTheCheck()
+    /// <summary>Left out, or rendered empty.</summary>
+    [Theory]
+    [InlineData]
+    [InlineData("--db-ca-file", "")]
+    public void WithoutTheCaArgument_NothingStarts(params string[] ca)
     {
-        var o = JobOptions.Parse([.. Provision, "--db-ca-file", ""]);
+        string[] database = ["--mode", "freeze", "--tenant", "acme", "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_acme"];
 
-        Assert.Throws<ArgumentException>(() => DbTls.Builder(o.Database, Tenant, "d"));
+        Refused(() => JobOptions.Parse([.. Provision, .. ca]));
+        Refused(() => DatabaseJobOptions.Parse([.. database, .. ca]));
+        Refused(() => ProbeArgs.Parse(["connect", "--credential-dir", "/c", .. ca]));
+
+        static void Refused(Func<object> parse) => Assert.Contains("--db-ca-file", Assert.Throws<ArgumentException>(parse).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASourceWithoutItsCa_IsRefused()
+    {
+        string[] move = ["--db-ca-file", "/ca", "--move-phase", "retire", "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h."];
+
+        Assert.Contains("--source-db-ca-file", Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Provision, .. move])).Message, StringComparison.Ordinal);
+        Assert.Contains("--source-db-ca-file", Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Provision, .. move, "--source-db-ca-file", ""])).Message, StringComparison.Ordinal);
     }
 }

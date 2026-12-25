@@ -134,7 +134,21 @@ psql_in() { # psql_in <namespace> <pod> <database> <sql>: as postgres over the l
 }
 shared() { psql_in data shared-1 "$1" "$2"; }
 
+# db_ca <namespace>: the certificates of the CAs of the servers that a probe there connects to, in the ConfigMap
+# probe-db-ca: the shared server, and the tenant's own if there is one. Only ca.crt is read: the Secrets hold the
+# CAs' keys too. The probe refuses to connect without it.
+db_ca() {
+  local ns="$1" pem c
+  pem="$(kc -n data get secret shared-ca -o json | jq -er '.data["ca.crt"] | @base64d')" || setup_fail "no ca.crt in data/shared-ca"
+  for c in $(kc -n "$ns" get clusters.postgresql.cnpg.io -o json | jq -r '.items[].metadata.name'); do
+    pem="${pem}"$'\n'"$(kc -n "$ns" get secret "${c}-ca" -o json | jq -er '.data["ca.crt"] | @base64d')" || setup_fail "no ca.crt in ${ns}/${c}-ca"
+  done
+  jq -n --arg ns "$ns" --arg pem "$pem" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "probe-db-ca", namespace: $ns,
+    labels: {"app.kubernetes.io/part-of": "control-plane-check"}}, data: {"ca.crt": $pem}}' | kc apply -f - >/dev/null
+}
+
 probe_pod() { # probe_pod <namespace> <pod name> <secret name>
+  db_ca "$1"
   cat <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Pod
@@ -157,15 +171,17 @@ spec:
       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
       volumeMounts:
         - {name: credential, mountPath: /credential, readOnly: true}
+        - {name: db-ca, mountPath: /db-ca, readOnly: true}
         - {name: tmp, mountPath: /tmp}
   volumes:
     - {name: credential, secret: {secretName: $3}}
+    - {name: db-ca, configMap: {name: probe-db-ca}}
     - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
 YAML
   kc -n "$1" wait --for=condition=Ready "pod/$2" --timeout=180s >/dev/null || setup_fail "probe pod $1/$2 not ready"
 }
 # probe <namespace> <pod> <probe arguments...>: the provisioner image's probe commands
-probe() { local ns="$1" pod="$2"; shift 2; kc -n "$ns" exec "$pod" -- dotnet /app/TenantProvisioner.dll probe "$@" --credential-dir /credential; }
+probe() { local ns="$1" pod="$2"; shift 2; kc -n "$ns" exec "$pod" -- dotnet /app/TenantProvisioner.dll probe "$@" --credential-dir /credential --db-ca-file /db-ca/ca.crt; }
 
 # copy_secret <namespace> <from> <to>: the values go through a pipe, never printed
 copy_secret() {

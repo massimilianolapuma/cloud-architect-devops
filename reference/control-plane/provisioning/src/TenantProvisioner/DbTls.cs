@@ -6,17 +6,16 @@ namespace TenantProvisioner;
 
 /// <summary>
 /// How every connection to PostgreSQL finds out who answers. Encryption alone does not say it: a server put in between
-/// would get the login, and what is read would come from it.
+/// would get the login, what is read would come from it, and its errors would be believed.
 /// <para>
-/// <b>Always</b>: SCRAM with channel binding, and no other way to sign in. The server has to prove that it knows the
-/// verifier of this password, and the proof is bound to the certificate of this TLS connection, so nobody can pass it
-/// on. Both settings are needed: with channel binding alone, Npgsql 11 gives a password in clear to a server that asks
-/// for it, and takes a server that lets everybody in.
+/// <b>The certificate and its name</b> (verify-full), against the CA of the server, before anything is sent. There is
+/// no way without a CA: until a sign-in has ended a server proves nothing by it, and an error comes before that. "The
+/// database does not exist" from an impostor would pass for a purge that is done.
 /// </para>
 /// <para>
-/// <b>With a CA file</b>: also the certificate and its name (verify-full). It is checked before anything is sent.
-/// Without it the name of the role and the start of the exchange go to whoever answers, and whoever knows the
-/// password or its verifier (a tenant's own people, a stolen backup of the server) can answer as the database.
+/// <b>SCRAM with channel binding</b>, and no other way to sign in: the server also proves that it knows the verifier of
+/// this password, bound to that certificate. Both settings are needed: with channel binding alone, Npgsql 11 gives a
+/// password in clear to a server that asks for it, and takes a server that lets everybody in.
 /// </para>
 /// </summary>
 public static class DbTls
@@ -58,7 +57,7 @@ public static class DbTls
         environment["PGREQUIREAUTH"] = "scram-sha-256";
         environment["PGGSSENCMODE"] = "disable";
         environment["PGCHANNELBINDING"] = mode == SslMode.Disable ? "disable" : "require";
-        environment["PGSSLMODE"] = mode switch { SslMode.Disable => "disable", SslMode.VerifyFull => "verify-full", _ => "require" };
+        environment["PGSSLMODE"] = mode == SslMode.Disable ? "disable" : "verify-full";
         if (ca is not null)
         {
             environment["PGSSLROOTCERT"] = ca;
@@ -66,12 +65,16 @@ public static class DbTls
         return host;
     }
 
-    /// <summary>A move carries a whole tenant between two hubs: its modes work only with a CA. Loopback without encryption is for tests.</summary>
-    public static DbEndpoint ForMove(DbEndpoint server)
+    /// <summary>
+    /// True when the server itself said one of these codes. This is the one place where an error becomes evidence that
+    /// a database is absent or a login refused. Its connection was opened by <see cref="Builder"/>, so the certificate
+    /// was checked before the server could say anything; before TLS the driver makes no
+    /// <see cref="PostgresException"/>. A network error, a timeout or a failure of TLS is none either, and says nothing.
+    /// </summary>
+    public static bool Says(DbEndpoint server, Exception e, params ReadOnlySpan<string> codes)
     {
-        var (_, mode, _) = Checked(server);
-        return mode is SslMode.VerifyFull or SslMode.Disable ? server
-            : throw new ArgumentException($"a move needs the CA of the database server {server.Host}");
+        _ = Checked(server); // throws for a server that nobody could have opened with a check
+        return e is PostgresException p && codes.Contains(p.SqlState);
     }
 
     private static (string Host, SslMode Mode, string? Ca) Checked(DbEndpoint server)
@@ -82,10 +85,7 @@ public static class DbTls
                 ? (server.Host, SslMode.Disable, null)
                 : throw new ArgumentException($"no connection without encryption to {server.Host}: only to a loopback address, in tests");
         }
-        if (server.CaFile is not { } ca)
-        {
-            return (server.Host, SslMode.Require, null);
-        }
+        var ca = server.CaFile ?? throw new ArgumentException($"no connection to {server.Host} without the CA of that server");
         CheckCa(ca);
         return (NameInCertificate(server.Host), SslMode.VerifyFull, ca);
     }
@@ -104,7 +104,7 @@ public static class DbTls
         return host.EndsWith('.') ? throw new ArgumentException($"no certificate holds the name {host}") : host;
     }
 
-    /// <summary>A CA that was given and cannot be used is an error, never a reason to go on without it.</summary>
+    /// <summary>A CA that cannot be used is an error, never a reason to go on without it.</summary>
     private static void CheckCa(string path)
     {
         try

@@ -82,7 +82,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await using var other = await OpenAsync(connect, credential.Username, credential.Password, "postgres", ct);
             throw new PostconditionException($"role {credential.Username} can open database postgres");
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InsufficientPrivilege))
         {
             report.Verified.Add($"role {credential.Username} cannot open database postgres ({e.SqlState})");
         }
@@ -145,7 +145,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             {
                 await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InvalidCatalogName))
             {
                 report.Verified.Add($"database absent: {db} on {connect.Host} ({e.SqlState})");
                 return;
@@ -260,7 +260,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 report.Verified.Add($"role {credential.Username} has no other session");
                 return report;
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InvalidCatalogName))
             {
                 report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
                 return report;
@@ -343,6 +343,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     /// <summary>
     /// What CloudNativePG has not applied yet: the database (3D000), the role or its password
     /// (28P01, 28000), or a connection that could not be made. Anything else fails at once.
+    /// This decides only to try again until the time is up. It is evidence of nothing.
     /// </summary>
     private static bool NotYet(Exception e) => e switch
     {

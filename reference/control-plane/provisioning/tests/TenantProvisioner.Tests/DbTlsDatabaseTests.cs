@@ -59,7 +59,7 @@ public sealed class DbTlsDatabaseTests : IAsyncLifetime
         await Task.Delay(TimeSpan.FromSeconds(1)); // the server reads it asynchronously
     }
 
-    private async Task<bool> UsesTlsAsync(string? caFile)
+    private async Task<bool> UsesTlsAsync(string caFile)
     {
         var to = new NpgsqlConnectionStringBuilder(_server);
         await using var c = await Provisioner.OpenAsync(new DbEndpoint(to.Host!, to.Port, CaFile: caFile), _role, _password, _role, CancellationToken.None);
@@ -68,12 +68,11 @@ public sealed class DbTlsDatabaseTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TheRightCaAndName_Open_AlsoWithTheBindingAlone()
+    public async Task TheRightCaAndName_Open()
     {
         await ServeAsync("127.0.0.1");
 
         Assert.True(await UsesTlsAsync(_ca.File));
-        Assert.True(await UsesTlsAsync(null));
     }
 
     [Fact]
@@ -92,9 +91,28 @@ public sealed class DbTlsDatabaseTests : IAsyncLifetime
         await ServeAsync("shared-rw.data");
 
         await Assert.ThrowsAsync<NpgsqlException>(() => UsesTlsAsync(_ca.File));
-        Assert.True(await UsesTlsAsync(null)); // the control: only the name is wrong
+        await ServeAsync("127.0.0.1");
+        Assert.True(await UsesTlsAsync(_ca.File)); // the control: only the name was wrong
     }
 
     [Fact]
-    public async Task AServerWithoutTls_IsRefused() => await Assert.ThrowsAsync<NpgsqlException>(() => UsesTlsAsync(null));
+    public async Task AServerWithoutTls_IsRefused() => await Assert.ThrowsAsync<NpgsqlException>(() => UsesTlsAsync(_ca.File));
+
+    /// <summary>A database that is absent, said by the right server and by one with another CA.</summary>
+    [Fact]
+    public async Task AnAbsentDatabase_IsBelievedOnlyFromTheRightServer()
+    {
+        using var other = new TestCa();
+        await ServeAsync("127.0.0.1");
+        var to = new NpgsqlConnectionStringBuilder(_server);
+        var report = new Report();
+
+        await Assert.ThrowsAsync<NpgsqlException>(() => VerifyAsync(other.File));
+        Assert.Empty(report.Verified);
+        await VerifyAsync(_ca.File);
+        Assert.Single(report.Verified);
+
+        Task VerifyAsync(string ca) => Provisioner.VerifyAbsentAsync(new DbEndpoint(to.Host!, to.Port, CaFile: ca), new DbCredential(_role, _password),
+            "tenant_absent", TimeSpan.Zero, report, CancellationToken.None);
+    }
 }

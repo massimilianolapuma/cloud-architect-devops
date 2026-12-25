@@ -4,7 +4,7 @@ using Npgsql;
 namespace TenantProvisioner;
 
 /// <summary>The probe's arguments: a command and flags given as pairs.</summary>
-public sealed record ProbeArgs(string Command, string CredentialDir, string? Db, string? Sql, int IntervalMs, string? CaFile = null)
+public sealed record ProbeArgs(string Command, string CredentialDir, string? Db, string? Sql, int IntervalMs, string CaFile)
 {
     private static readonly string[] Commands = ["connect", "exec", "write-loop"];
     private static readonly string[] Flags = ["--credential-dir", "--db", "--sql", "--interval-ms", "--db-ca-file"];
@@ -18,7 +18,8 @@ public sealed record ProbeArgs(string Command, string CredentialDir, string? Db,
         var values = JobOptions.Read(args.Skip(1).ToList(), Flags);
         var dir = values.GetValueOrDefault("--credential-dir") ?? throw new ArgumentException("missing --credential-dir");
         var interval = values.TryGetValue("--interval-ms", out var ms) ? int.Parse(ms, CultureInfo.InvariantCulture) : 200;
-        return new ProbeArgs(args[0], dir, values.GetValueOrDefault("--db"), values.GetValueOrDefault("--sql"), interval, values.GetValueOrDefault("--db-ca-file"));
+        return new ProbeArgs(args[0], dir, values.GetValueOrDefault("--db"), values.GetValueOrDefault("--sql"), interval,
+            values.TryGetValue("--db-ca-file", out var ca) && ca.Length > 0 ? ca : throw new ArgumentException("missing --db-ca-file"));
     }
 }
 
@@ -31,7 +32,7 @@ public sealed record ProbeCredential(string Host, int Port, string Username, str
 /// <summary>
 /// A test tool in the provisioner's image, used by reference/control-plane/check.sh from Pods
 /// of a tenant's namespace with the tenant's own credential mounted: it reports connection
-/// outcomes by SQLSTATE (psql prints no SQLSTATE for a refused connection), runs SQL as the
+/// outcomes by SQLSTATE, of a server whose certificate was checked (psql prints no SQLSTATE for a refused connection), runs SQL as the
 /// tenant, and is the writer of the tier change (A6). It never prints a password.
 /// </summary>
 public static class Probe
@@ -120,7 +121,7 @@ public static class Probe
     /// read again from the mounted Secret, so that a switched credential is picked up as soon
     /// as the kubelet updates the volume. One line per attempt.
     /// </summary>
-    private static async Task WriteLoopAsync(string dir, int intervalMs, string? caFile)
+    private static async Task WriteLoopAsync(string dir, int intervalMs, string caFile)
     {
         NpgsqlConnection? conn = null;
         ProbeCredential? used = null;
@@ -167,7 +168,7 @@ public static class Probe
         }
     }
 
-    private static async Task<NpgsqlConnection> OpenAsync(ProbeCredential c, string db, string? caFile, CancellationToken ct, int timeoutSeconds = 10)
+    private static async Task<NpgsqlConnection> OpenAsync(ProbeCredential c, string db, string caFile, CancellationToken ct, int timeoutSeconds = 10)
     {
         var csb = DbTls.Builder(new DbEndpoint(c.Host, c.Port, CaFile: caFile), new DbCredential(c.Username, c.Password), db);
         csb.Timeout = timeoutSeconds;

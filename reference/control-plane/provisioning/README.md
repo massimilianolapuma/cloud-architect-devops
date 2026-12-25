@@ -45,25 +45,45 @@ A test tool in the same image, for `reference/control-plane/check.sh`. It runs i
 
 | Command | Prints |
 |---|---|
-| `probe connect --credential-dir D --db NAME` (each command also takes `--db-ca-file F`) | `ok`, or `sqlstate XXXXX` (psql prints no SQLSTATE for a refused connection) |
+| `probe connect --credential-dir D --db NAME` (each command also needs `--db-ca-file F`) | `ok`, or `sqlstate XXXXX` (psql prints no SQLSTATE for a refused connection) |
 | `probe exec --credential-dir D --db NAME --sql SQL` | the first column of the first row of the last result set with rows, or `sqlstate XXXXX` |
 | `probe write-loop --credential-dir D --interval-ms N` | the writer of A6: creates `writes(seq, at, host)` once, then one `INSERT` per interval with the credential read again from the files; one line per attempt, `ok <seq> <unix ms> <host>` or `err <seq> <unix ms> <host> <sqlstate or connect>` |
 
 ## Who answers as the database
 
-One place decides it for the Job, the probe and `pg_dump`: `DbTls`.
+One place decides it for the Job, the probe and `pg_dump`: `DbTls`. **No mode connects without the CA of the server**: `--db-ca-file` always, and `--source-db-ca-file` whenever a source is named (another server, with another CA).
 
-| | Shown by | Not shown |
-|---|---|---|
-| **Always** | SCRAM with channel binding, and no other way to sign in: the server proves that it knows the verifier of this password, bound to the certificate of this TLS connection. A server in between cannot pass the proof on, and never gets the password | *Which* server it is. Whoever knows the password or its verifier (the tenant's own people, a stolen copy of the server) can answer as the database. The certificate's CA and name are not looked at |
-| **With `--db-ca-file`** (and `--source-db-ca-file` for the source of a tier change, which is another server with another CA) | Also the certificate and its name, before anything is sent: `verify-full` | |
-
-- **Channel binding alone is not enough in Npgsql 11.0.0**: with `Channel Binding=Require` it still gave the password in clear to a server that asked for it, and took one that let everybody in. So `Require Auth=ScramSHA256` is set too, and for `pg_dump` `PGREQUIREAUTH=scram-sha-256` beside `PGCHANNELBINDING=require`. `DbTlsTests` shows it on a stand-in server.
-- **A CA file that is given and cannot be used is an error**, also an empty argument or a file that holds a private key.
-- **A move needs the CA, on both sides.** For today's provisioning it is optional until the chart brings it to the namespace `provisioning`.
-- **The name.** CloudNativePG's certificate holds `<service>.<namespace>`: `shared-rw.data`, or `<server>-rw.tenant-<id>` for a premium tenant. The full name with a dot at the end is not in it, and without the dot a search domain answered it (`reference/gitops/bootstrap/values/openbao.yaml`). So with a CA the Job turns `shared-rw.data.svc.cluster.local.` into `shared-rw.data`, and refuses any other name with a dot at the end. `--db-host`, which the workloads get through OpenBao, stays as it is.
-- **Without encryption** only a loopback address is accepted. No argument of the Job asks for it: it is for the tests.
+- **The certificate and its name** are checked (`verify-full`) before anything is sent.
+- **SCRAM with channel binding**, and no other way to sign in: the server also proves that it knows the verifier of this password, bound to that certificate. Channel binding alone is not enough in Npgsql 11.0.0: it still gave the password in clear to a server that asked for it, and took one that let everybody in. So `Require Auth=ScramSHA256` is set too, and for `pg_dump` `PGREQUIREAUTH=scram-sha-256` beside `PGCHANNELBINDING=require`.
+- **A CA file that cannot be used is an error**, also one that holds a private key.
+- **The name.** CloudNativePG's certificate holds `<service>.<namespace>`: `shared-rw.data`, or `<server>-rw.tenant-<id>` for a premium tenant. The full name with a dot at the end is not in it, and without the dot a search domain answered it (`reference/gitops/bootstrap/values/openbao.yaml`). So the Job turns `shared-rw.data.svc.cluster.local.` into `shared-rw.data`, and refuses any other name with a dot at the end. `--db-host`, which the workloads get through OpenBao, stays as it is.
+- **Without encryption** only a loopback address is accepted, for the tests. No argument of the Job asks for it.
 - `pg_dump` has to bring a libpq of PostgreSQL 16 or later: the older ones do not know `PGREQUIREAUTH`. The image holds none yet.
+
+### What an error proves
+
+An error can come before the sign-in has ended, when SCRAM has shown nothing yet. Until 2026-12-25 anybody in between could say "3D000", and a purge would have been reported as done. Now an error counts only from a server whose certificate was checked (`DbTls.Says`). **A network error, a timeout or a failure of TLS proves nothing.**
+
+| Error | Concluded | Where |
+|---|---|---|
+| `3D000` | The database is absent | `VerifyAbsentAsync`: purge, retire phase |
+| `3D000` | Nothing to end | `EndSessionsAsync` |
+| `42501` | The tenant's role cannot open `postgres` | `VerifyProvisionedAsync` |
+| `28P01` | This password is refused: the old one is closed, or the other one has to be tried | `PostgresLogin`, for `StopPassword` |
+| any | Printed as `sqlstate ...`, from which `check.sh` concludes | the probe |
+
+`28000` (a role that may not log in) proves nothing here. `3D000`, `28P01`, `28000` and passing network errors also mean "not yet" while the Job waits for the operator: that only makes it try again.
+
+### Limit: OpenBao is asked over plain HTTP
+
+Inside the cluster OpenBao has no TLS. **So nothing shows who sent an answer, and "absent" (404) is only what the answer said.** Whoever can stand between the Job and OpenBao, or answer for its name, can:
+
+- say 404 after a purge while the credential and the key are still there: the Job reports them absent;
+- say 404 for the entry of a stop: the Job takes the stop for ended. That the old password opens is still checked on PostgreSQL;
+- give a public half of its own for the key pair of a move, which would then be signed in the `arrival`;
+- read what passes: the Job's token, credentials and passwords, and in a move the opened fields.
+
+The network policies of the cluster are what stands against it, not this program. A proof that a key is gone needs TLS to OpenBao, or a look at OpenBao itself. The API server of Kubernetes is asked over TLS with the cluster's CA, and the code takes no "absent" from its errors: any error stops the Job.
 
 ## The library for a move between two hubs (`src/TenantProvisioner/Moves`)
 
@@ -99,6 +119,7 @@ Without these the tests fail; they never skip.
 
 ## Known limits
 
-- **TLS to PostgreSQL:** without a CA the certificate of the server is not checked. What holds then, and what does not, is in "Who answers as the database". The chart does not bring the CA yet.
+- **TLS to PostgreSQL:** the chart does not bring the CA yet, and without `--db-ca-file` no mode starts.
+- **TLS to OpenBao:** none; see "Limit: OpenBao is asked over plain HTTP".
 - **The provisioner's reach in OpenBao:** it can write any `tenant-*` policy and role. A compromised provisioner could therefore grant itself more. That is the price of a Job that creates policies. The ADR's answer (one identity per step) is not refined further in the proof.
 - **Identity objects:** the Keycloak objects of `identity-routing` are not built.

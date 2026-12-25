@@ -11,7 +11,7 @@ internal static class MoveSession
         "-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0";
 
     public static Task<NpgsqlConnection> OpenAsync(DbEndpoint server, DbCredential credential, string db, CancellationToken ct) =>
-        Provisioner.OpenAsync(DbTls.ForMove(server), credential.Username, credential.Password, db, ct, Options);
+        Provisioner.OpenAsync(server, credential.Username, credential.Password, db, ct, Options);
 
     public static NpgsqlCommand Command(NpgsqlConnection c, string sql) => new(sql, c) { CommandTimeout = 0 };
 
@@ -57,8 +57,6 @@ internal static class MoveSession
 /// <summary>The tenant's login on its server. PostgreSQL lets a role change its own password and end its own sessions.</summary>
 public sealed class PostgresLogin(DbEndpoint server, string role, string db) : ITenantLogin
 {
-    private readonly DbEndpoint _server = DbTls.ForMove(server);
-
     /// <summary>The number of the lock, one for each database. Any number that no product uses.</summary>
     private const long Lock = 0x7465_6e61_6e74_6d76;
 
@@ -66,9 +64,9 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db) : I
     {
         try
         {
-            return new Session(await MoveSession.OpenAsync(_server, new DbCredential(role, password), db, ct));
+            return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct));
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidPassword)
+        catch (PostgresException e) when (DbTls.Says(server, e, PostgresErrorCodes.InvalidPassword))
         {
             return null;
         }
@@ -102,15 +100,13 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db) : I
 /// <summary>A tenant's database for lists and for the dump of a rehearsal. <paramref name="schema"/> is pg_dump, or a stand-in in tests.</summary>
 public sealed class PostgresData(DbEndpoint server, string role, string db, string dumpFile, Func<DbCredential, string, CancellationToken, Task<string>>? schema = null) : ITenantData
 {
-    private readonly DbEndpoint _server = DbTls.ForMove(server);
-
     public async Task<IListSource> OpenAsync(string password, CancellationToken ct) => await OpenSourceAsync(password, ct);
 
     public async Task<string> DumpAsync(string password, Func<IListSource, Task> beside, CancellationToken ct)
     {
         await using var source = await OpenSourceAsync(password, ct);
         // One after the other: the transaction of the source keeps the snapshot for both.
-        await PgDump.RunAsync(PgDump.Data(_server, new DbCredential(role, password), db, source.Snapshot, dumpFile), ct);
+        await PgDump.RunAsync(PgDump.Data(server, new DbCredential(role, password), db, source.Snapshot, dumpFile), ct);
         await beside(source);
         return dumpFile;
     }
@@ -118,8 +114,8 @@ public sealed class PostgresData(DbEndpoint server, string role, string db, stri
     private Task<PostgresSource> OpenSourceAsync(string password, CancellationToken ct)
     {
         var credential = new DbCredential(role, password);
-        return PostgresSource.OpenAsync(_server, credential, db,
-            schema ?? ((c, snapshot, token) => PgDump.RunAsync(PgDump.Schema(_server, c, db, snapshot), token)), ct);
+        return PostgresSource.OpenAsync(server, credential, db,
+            schema ?? ((c, snapshot, token) => PgDump.RunAsync(PgDump.Schema(server, c, db, snapshot), token)), ct);
     }
 }
 
@@ -222,11 +218,9 @@ public sealed class PostgresSource : IListSource
 /// <summary>Writes the fields into the loaded copy, in one transaction. Names come from the catalog of this database.</summary>
 public sealed class PostgresFields(DbEndpoint server, DbCredential credential, string db) : IFieldWriter
 {
-    private readonly DbEndpoint _server = DbTls.ForMove(server);
-
     public async Task<IFieldWrite> BeginAsync(CancellationToken ct)
     {
-        var c = await MoveSession.OpenAsync(_server, credential, db, ct);
+        var c = await MoveSession.OpenAsync(server, credential, db, ct);
         try
         {
             await MoveSession.ExecuteAsync(c, ListSql.Settings, ct); // the keys are read back in the formats they were written in
