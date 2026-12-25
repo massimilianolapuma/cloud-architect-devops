@@ -59,7 +59,7 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 | `prepared` | no namespace, database, login or Secret at all | none | yes | `move-<id>--pair-<generation>` |
 | `prepared` or `refused`, with `oldCopy` | no namespace, no Secret in one | open, to end its own sessions, as at a purge | no | `end-sessions` and `provision` in mode `deprovision` with `--keep-key true`; the database of the old copy is dropped, its credential and the entry of its last stop go |
 | `arriving` | off | open, for the Job | yes | `provision`; with `copied`, `move-<id>--in-<generation>-<digest>` and `move-<id>--erasures-<number>`; with `rehearsal` alone, the same as `move-<id>--rehearsal-in-...` |
-| `refused` | off | closed | no | `provision` in mode `end-move`, without a login: it deletes the pair. Nothing else without `arrivalChart` |
+| `refused`, once that is gone | no namespace, database, login or Secret at all | none | no | `provision` in mode `end-move`, without a login: it deletes the pair |
 | accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`, which ends the load before the product's waves; if the tenant is suspended, at its first resume |
 | `rehearsal`, source | unchanged | unchanged | yes | `move-<id>--rehearsal-<number>`, in a second Application |
 

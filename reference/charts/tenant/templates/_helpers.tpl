@@ -118,7 +118,8 @@ A return: the tenant left this hub earlier, and its old copy is still here. Unti
 and has taken `oldCopy` out of the file, this chart does for the database and the credential what a purge does, and
 nothing else: no pair, no account, no namespace. The Transit key stays (`--keep-key`), because the key of the id is
 the one that the pair is made beside. The same if the return is refused before the old copy is gone: without these
-objects Argo CD would prune them, and the database could stay behind with nobody to name it.
+objects Argo CD would prune them, and the database could stay behind with nobody to name it. And the same for any
+refused arrival that had a database, which then has `arrivalChart` in its file (D5d).
   removes   the database and the credential go: a purge, or the old copy
 */}}
 {{- define "tenant.oldCopy" -}}{{ if and .Values.oldCopy (include "tenant.absent" .) }}true{{ end }}{{- end -}}
@@ -131,12 +132,12 @@ objects Argo CD would prune them, and the database could stay behind with nobody
 {{- end -}}
 
 {{/*
-Nothing of the tenant exists here: an arrival that is only prepared, or was refused before it was more. Then
-there is no `arrivalChart` in the file.
+Nothing of the tenant exists here: an arrival that is only prepared, or was refused before it was more, and has
+no `arrivalChart` in the file. Or nothing is to exist: a refused arrival whose database is being removed.
 */}}
 {{- define "tenant.absent" -}}
 {{- $state := include "tenant.moveState" . -}}
-{{- if or (eq $state "prepared") (and (eq $state "refused") (not .Values.arrivalChart)) }}true{{ end }}
+{{- if or (eq $state "prepared") (and (eq $state "refused") (or (not .Values.arrivalChart) .Values.oldCopy)) }}true{{ end }}
 {{- end -}}
 
 {{/*

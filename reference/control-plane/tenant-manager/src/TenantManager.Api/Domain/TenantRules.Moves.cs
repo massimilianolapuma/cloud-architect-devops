@@ -446,12 +446,12 @@ public static partial class TenantRules
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ReturnAgreed, Reason: told, Detail: detail, OnRow: t => t with { HubMove = move with { ReturnAgreedBy = subject } });
     }
 
-    /// <summary>Somebody looked, and nothing of the old copy's database and credential is left. Null is no answer.</summary>
+    /// <summary>Somebody looked, and nothing is left of the database and the credential that the file removes: the old copy of a return, or what a refused arrival had. Null is no answer.</summary>
     public static Decision OldCopySeenGone(Tenant? tenant, bool? gone) =>
         tenant is null ? Decision.NotFound()
             : tenant.State is not (TenantStates.Arriving or TenantStates.Refused) || !MoveOf(tenant).OldCopy ? Decision.Conflict($"no old copy to look for: the tenant is {tenant.State}")
-            : gone != true ? Decision.Conflict($"the database and the credential of the old copy are {(gone is null ? "not known to be" : "not")} gone. Ask again")
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OutboxKind: OutboxKinds.Move, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false } });
+            : gone != true ? Decision.Conflict($"the database and the credential that are to go are {(gone is null ? "not known to be" : "not")} gone. Ask again")
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OutboxKind: OutboxKinds.Move, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false, Build = t.State == TenantStates.Refused ? null : MoveOf(t).Build } });
 
     /// <summary>
     /// A return that ended with a refusal, stored and with its own copy seen gone: the tenant is where it was, departed,
@@ -723,14 +723,14 @@ public static partial class TenantRules
             Departure = departure?.Digest ?? MoveRecord.NoDeparture,
         };
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(paper),
-            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false, RehearsalCopied = null, Build = BuildOnceEnded(tenant) } });
+            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false, RehearsalCopied = null, Build = BuildOnceEnded(tenant), OldCopy = move.OldCopy || BuildOnceEnded(tenant) is not null } });
     }
 
     /// <summary>Somebody looked, and nothing is left of an arrival that ended. Null is no answer.</summary>
     public static Decision ArrivalSeenGone(Tenant? tenant, bool? gone) =>
         tenant is null ? Decision.NotFound()
             : tenant.State != TenantStates.Refused || MoveOf(tenant).ArrivalGone ? Decision.Conflict($"no ended arrival to look for: the tenant is {tenant.State}")
-            : MoveOf(tenant).OldCopy ? Decision.Conflict("the removal of the old copy goes on until it is seen gone, and only then the rest is looked for")
+            : MoveOf(tenant).OldCopy ? Decision.Conflict("the removal of the database goes on until it is seen gone, and only then the rest is looked for")
             : gone != true ? Decision.Conflict($"the copy and the key pair of generation {tenant.Generation} are {(gone is null ? "not known to be" : "not")} gone. Ask again")
             : MoveOf(tenant) is { Stored: true, Before: { } before } ? DepartedAgain(tenant, before, new JsonObject { ["refused"] = tenant.Generation })
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalGone, OnRow: t => t with { HubMove = MoveOf(t) with { ArrivalGone = true } });
@@ -760,10 +760,14 @@ public static partial class TenantRules
             return DepartedAgain(tenant, before, DetailOf(refusal));
         }
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(refusal),
-            OnRow: t => t with { HubMove = move with { Accepted = false, Paper = refusal.Render(), Stored = true, ArrivalGone = tenant.State == TenantStates.Refused && move.ArrivalGone, Mark = ClosedMarks.Highest(move.Mark, refusal.Closed), Build = BuildOnceEnded(tenant) } });
+            OnRow: t => t with { HubMove = move with { Accepted = false, Paper = refusal.Render(), Stored = true, ArrivalGone = tenant.State == TenantStates.Refused && move.ArrivalGone, Mark = ClosedMarks.Highest(move.Mark, refusal.Closed), Build = BuildOnceEnded(tenant), OldCopy = move.OldCopy || BuildOnceEnded(tenant) is not null } });
     }
 
-    /// <summary>An arrival that was only prepared made nothing but a key pair. Its file then names no chart, and the chart renders nothing of the tenant.</summary>
+    /// <summary>
+    /// An arrival that was only prepared made nothing but a key pair. Its file then names no chart, and the chart renders nothing
+    /// of the tenant. Any other has a database: it is removed as the old copy of a return is, and once that is seen gone the row
+    /// has no build any more, or the chart would make an empty one again.
+    /// </summary>
     private static string? BuildOnceEnded(Tenant tenant) => FileWord(tenant) == Prepared ? null : MoveOf(tenant).Build;
 
     // ---- at both

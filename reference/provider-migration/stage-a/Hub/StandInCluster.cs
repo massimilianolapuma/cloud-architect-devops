@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TenantManager.Api.Domain;
 using TenantManager.Api.Moves;
 
 namespace ProviderMigration.StageA;
@@ -26,7 +27,7 @@ internal sealed class StandInCluster(string file) : IMoveCluster
 
     public async Task<string?> BuildAsync(string tenantId, CancellationToken ct) => (await ReadAsync(ct)).Build;
 
-    public async Task<bool?> OldCopyIsGoneAsync(string tenantId, CancellationToken ct) => (await ReadAsync(ct)).OldCopyIsGone?.Contains(tenantId) == true;
+    public async Task<bool?> OldCopyIsGoneAsync(Tenant tenant, CancellationToken ct) => (await ReadAsync(ct)).OldCopyIsGone?.Contains(tenant.Id) == true;
 
-    public async Task<bool?> ArrivalIsGoneAsync(string tenantId, int generation, CancellationToken ct) => (await ReadAsync(ct)).ArrivalIsGone?.Contains($"{tenantId}/{generation}") == true;
+    public async Task<bool?> ArrivalIsGoneAsync(Tenant tenant, CancellationToken ct) => (await ReadAsync(ct)).ArrivalIsGone?.Contains($"{tenant.Id}/{tenant.Generation}") == true;
 }

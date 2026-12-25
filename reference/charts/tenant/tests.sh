@@ -437,7 +437,7 @@ CASE="a return, the old copy still here"
 state departed-purge; purged() { yq 'select(.metadata.namespace == "data")' "$OUT" | yq 'del(.metadata.labels)' | grep -v '^---$'; }; before="$(purged)"
 end_sessions() { q 'select(.metadata.labels["app.kubernetes.io/component"] == "end-sessions") | .spec' ; }; ends="$(end_sessions)"
 purge_args="$(pargs)"; purge_wave="$(jwave "$PJOB")"
-for f in prepared-old-copy refused-old-copy; do
+for f in prepared-old-copy refused-old-copy refused; do # the last: a refused arrival that had a database (D5d)
   state "$f"
   expect "${f}: the objects of the old copy and its two Jobs, nothing else" "$(all_objects | sed -E 's/-[0-9a-f]{8} /-DIGEST /g')" \
     "Database/data/tenant-acme DatabaseRole/data/tenant-acme ExternalSecret/data/tenant-acme-db Job/provisioning/end-sessions-acme-DIGEST Job/provisioning/provision-acme-DIGEST Password/data/tenant-acme-db Role/data/provision-tenant-acme RoleBinding/data/provision-tenant-acme "
@@ -446,11 +446,15 @@ for f in prepared-old-copy refused-old-copy; do
   expect "${f}: and says so" "$(pargs | grep -o -- '--keep-key true') $(pargs | grep -c -- '--move-state')" "--keep-key true 0"
 done
 old="$(q "${PJOB} | .metadata.name")"
-changed refused-old-copy '/^(oldCopy|stop):/d'
-expect "once it is gone, a refused return ends its move with another Job" "$(pargs | cut -d' ' -f1-2) $([ "$(q "${PJOB} | .metadata.name")" != "$old" ] && echo differs)" "--mode end-move differs"
+for f in refused-old-copy refused; do
+  changed "$f" '/^(oldCopy|stop|arrivalChart):/d'
+  expect "${f}: once it is gone, the refused move ends with another Job, and no database is made" "$(pargs | cut -d' ' -f1-2) $([ "$(q "${PJOB} | .metadata.name")" != "$old" ] && echo differs) $(all_objects | wc -w | tr -d ' ')" "--mode end-move differs 1"
+done
+changed refused '/^stop:/d'
+expect "a refused arrival without a stop here: the same, and no entry of a stop to delete" "$(pargs | grep -o -- '--keep-key true') $(pargs | grep -c -- '--stop')" "--keep-key true 0"
 changed prepared-old-copy '/^oldCopy:/d'
 expect "once it is gone, the account and the Job that makes the pair" "$(all_objects)" "Job/provisioning/move-acme--pair-5 ServiceAccount/provisioning/tenant-acme "
-for f in departed arriving accepted refused called-off; do
+for f in departed arriving accepted called-off; do
   state "$f"; was="$(cat "$OUT")"; { cat "${EXAMPLES}/${f}.yaml"; echo 'oldCopy: true'; } > "${TMP}/left.values"; from_file "${TMP}/left.values"
   expect "${f}, with the field left in the file: ignored" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
 done
@@ -511,7 +515,7 @@ state arriving-suspended
 expect "closed while arriving: the load goes on" "$(mname) $(delivery acme)" "${name} "
 
 CASE="refused"
-state refused
+changed refused '/^(oldCopy|stop):/d' # the service does not write this; a file that closes a tenant renders
 expect "no Job of the move, no login, no credential" "$(mname) $(login) $(delivery acme)" " false "
 expect "a Job without a login deletes the pair" "$(pargs | grep -o -- '--mode.*--generation 5')" "--mode end-move --tenant acme --move-state refused --generation 5"
 
@@ -673,7 +677,7 @@ for word in ca cert reader; do
 done
 render globex premium suspended
 expect "suspended: no Job, so no copy" "$(q "$(sel ExternalSecret ca-tenant-globex) | .metadata.name")" ""
-state refused
+state refused-prepared
 expect "a Job that does not connect gets none" "$(ca_args "$PJOB")$(mounted "$PJOB")" ""
 for tier in standard premium; do
   tenant_file acme "$tier" active > "${TMP}/no-ca.values"

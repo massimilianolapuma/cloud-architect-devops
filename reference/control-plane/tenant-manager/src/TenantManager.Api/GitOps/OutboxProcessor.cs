@@ -113,7 +113,9 @@ public sealed class OutboxProcessor(
         fields = fields with { OldCopy = move.OldCopy && word is (TenantRules.Prepared or TenantStates.Refused), Accepting = move.Accepting && word is null && fields.Copied is not null && tenant.State != TenantStates.Deleting };
         if (fields.OldCopy)
         {
-            fields = fields with { Stop = move.Before?.Stop }; // the last stop here: its entry in OpenBao goes with the copy
+            // The last stop here: its entry in OpenBao goes with the copy. A refused arrival that never was here before has none;
+            // then it is the stop whose files came, if any did.
+            fields = fields with { Stop = move.Before?.Stop ?? (move.Build is not null && word == TenantStates.Refused ? move.CopiedStop : null) };
         }
         return fields == new HubFields() ? null : fields;
     }

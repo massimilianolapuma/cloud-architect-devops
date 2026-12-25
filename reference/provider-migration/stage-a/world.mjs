@@ -230,7 +230,8 @@ export class HubProcess {
   }
 
   forget(id) { this.cluster.jobs = this.cluster.jobs.filter((j) => j.tenant !== id); this.say(); }
-  copyIsGone(id, generation) { this.cluster.arrivalIsGone.push(`${id}/${generation}`); this.say(); }
+  /** Of a refused arrival: the database that it had, and then its pair. */
+  copyIsGone(id, generation) { this.cluster.oldCopyIsGone.push(id); this.cluster.arrivalIsGone.push(`${id}/${generation}`); this.say(); }
   log() { return readFileSync(join(this.dir, 'log'), 'utf8'); }
 }
 

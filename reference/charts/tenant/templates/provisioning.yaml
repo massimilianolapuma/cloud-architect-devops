@@ -109,7 +109,7 @@ spec:
 {{- $accepting := include "tenant.accepting" . -}}
 {{- $oldCopy := include "tenant.oldCopy" . -}}
 {{- $moveState := ternary "" (include "tenant.moveState" .) (not (empty $oldCopy)) -}}
-{{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
+{{- if and (not $moveState) (not $oldCopy) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
 {{- if or $endMove $oldCopy (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
 ---
 # Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):

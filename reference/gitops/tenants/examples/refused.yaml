@@ -7,4 +7,6 @@ cluster: "in-cluster"
 ring: "standard"
 lifecycle: "suspended"
 move: "refused"
+oldCopy: true
+stop: 123456789
 arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

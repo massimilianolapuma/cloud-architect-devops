@@ -352,11 +352,15 @@ public sealed class KubernetesMoveClusterTests
         Add("refused", "provision-", null);
         Assert.True(await Gone()); // it was only prepared
 
-        row = row with { HubMove = row.HubMove! with { Build = Records.Build } };
+        // It had a database: that goes first, and until then nobody says that the arrival is gone.
+        row = row with { HubMove = row.HubMove! with { Build = Records.Build, OldCopy = true, CopiedStop = 9 } };
         _files.Text = GitCliWriter.Render(OutboxProcessor.SpecOf(row));
-        Assert.False(await Gone()); // it had a database
+        Assert.EndsWith($"move: \"refused\"\noldCopy: true\nstop: 7\narrivalChart: \"{Records.Build}\"\n", _files.Text);
+        Assert.False(await Gone());
+        Assert.False(await _cluster.OldCopyIsGoneAsync(row, CancellationToken.None));
         RemovalJob();
-        Assert.True(await Gone());
+        Assert.True(await _cluster.OldCopyIsGoneAsync(row, CancellationToken.None));
+        Assert.False(await Gone());
     }
 
     /// <summary>The service as it starts in a pod: the observer brings the reader, and the moves have it.</summary>
