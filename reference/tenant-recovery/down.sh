@@ -6,11 +6,17 @@ set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_machine "$ROOT"
-trap finish EXIT
+# On every way out, also halfway: the fence looks at this piece's Applications again.
+CLUSTER=no
+closed() { local rc=$?; if [ "$CLUSTER" = yes ]; then fence_close "$FENCE" || [ "$rc" != 0 ] || rc=1; fi; finish "$rc"; }
+trap closed EXIT
 if ! kc get nodes >/dev/null 2>&1; then echo "profile cad is not running: nothing to remove on it"; else
+  CLUSTER=yes
   mark() { kc get namespace rec-store -o json 2>/dev/null | jq -r --arg k "cad.recovery/$1" '.metadata.annotations[$k] // empty' || true; }
   INSTALLED="$(mark installed)" KEY="$(mark gpg-key)"
   TENANTS="$(kc -n argocd get application -l "$L" -o json | jq -r '.items[].metadata.labels["tenant.cad/id"]')"
+  # The purge is a sync, which the fence would refuse if an earlier down.sh had closed it already.
+  if [ -n "$TENANTS" ] && fence_proofs >/dev/null 2>&1; then fence_open "$FENCE"; fi
 
   step "purge of the tenants"
   purged() { [ -n "$(kc -n provisioning get jobs -l "tenant.cad/id=$1,tenant.cad/lifecycle=purge,app.kubernetes.io/component=provision" -o json | jq -r '.items[] | select(.status.succeeded == 1) | .metadata.name')" ]; }
@@ -62,6 +68,7 @@ if ! kc get nodes >/dev/null 2>&1; then echo "profile cad is not running: nothin
     kc -n "$n" delete clusters.postgresql.cnpg.io --all --wait=true --timeout=180s
   done
   for id in rec-acme rec-umbrella rec-globex; do kc -n provisioning delete job -l "tenant.cad/id=${id}" --ignore-not-found; done
+  kc -n provisioning delete secret "$REC_CA" --ignore-not-found
   for n in $NAMESPACES; do [ "$n" = rec-store ] || kc delete namespace "$n" --wait=true --timeout=300s; done
   for pv in $(kc get pv -o json | jq -r '.items[] | select((.spec.claimRef.namespace // "") | test("^(tenant-)?rec-(acme|umbrella|globex|data|copy)$")) | .metadata.name'); do
     kc patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null
