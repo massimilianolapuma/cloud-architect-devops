@@ -102,32 +102,33 @@ mkdir "${WORK}/right"; cp "${OPENED}"/archive/{transit,known-list}.json "${WORK}
 r Bea 9
 tail -n 1 "$LOG" | grep "3 living tenants with both parts: 0 wrong; 1 purged since the archive" >/dev/null || fail "step 9 did not count gone-pr as purged since the archive"
 cp "${WORK}"/right/* "${OPENED}/archive/"
-# called_dead: Bea's step 9 has taken OpenBao, `$1` happens, and she is called dead while she still runs.
-called_dead() {
-  local id rc=0
+bea_takes() { # Bea's step 9 runs, and OpenBao has its mark
   REBUILD_BY=Bea bash "${PR}/rebuild.sh" "$INC" 9 > "${WORK}/step-9" 2>&1 & JOB=$!
-  has_taken() { id="$(incident read | jq -er '[.steps[] | select(.step == 9 and .by == "Bea" and (.ended or .failed | not)) | .id][0] // empty')" && [ -n "$id" ] && [ "$(bao_mark "$(bao_sts)")" = "$id" ]; }
+  has_taken() { local id; id="$(incident read | jq -er '[.steps[] | select(.step == 9 and .by == "Bea" and (.ended or .failed | not)) | .id][0] // empty')" && [ -n "$id" ] && [ "$(bao_mark "$(bao_sts)")" = "$id" ]; }
   until_ok 120 has_taken || { cat "${WORK}/step-9" >&2; fail "step 9 did not take OpenBao"; }
-  "$@"
-  r Dora dead 9 "she does not answer"
-  wait "$JOB" || rc=$?
-  [ "$rc" != 0 ] || fail "a try that was called dead ended with OK"
-  grep "called dead by Dora" "${WORK}/step-9" >/dev/null || { tail -n 20 "${WORK}/step-9" >&2; fail "the try that was called dead does not say so"; }
-  [ ! -e "$OPENED" ] || fail "the try that was called dead left its envelopes open"
+}
+bea_ends() { # bea_ends <pattern>...: without OK, and she says why
+  local rc=0 p; wait "$JOB" || rc=$?
+  [ "$rc" != 0 ] || fail "a try that OpenBao does not belong to any more ended with OK"
+  for p in "$@"; do grep "$p" "${WORK}/step-9" >/dev/null || { tail -n 20 "${WORK}/step-9" >&2; fail "step 9 does not say: ${p}"; }; done
 }
 replicas() { kc -n openbao get statefulset openbao -o jsonpath='{.spec.replicas}'; }
-successor() { kc -n openbao annotate statefulset openbao cad.recovery/try=another --overwrite >/dev/null; }
-called_dead successor
-grep "OpenBao belongs to another try" "${WORK}/step-9" >/dev/null || fail "the try that was called dead does not say whose OpenBao is"
-expect_eq "$(replicas)" 1 "OpenBao of another try, after one that was called dead"
-r Cleo 2
-called_dead true
-expect_eq "$(replicas)" 0 "OpenBao that nobody else has, after a try that was called dead"
+# Another try's mark appears while she runs: she stops, and OpenBao does not.
+bea_takes
+kc -n openbao annotate statefulset openbao cad.recovery/try=another --overwrite >/dev/null
+bea_ends "another try has taken OpenBao" "it is left alone"
+expect_eq "$(replicas)" 1 "OpenBao of another try"
+# She is called dead, and nobody has gone on: she stops what she had opened, and closes her envelopes.
+bea_takes
+r Dora dead 9 "she does not answer"
+bea_ends "called dead by Dora" "OpenBao was stopped"
+expect_eq "$(replicas)" 0 "OpenBao that nobody else has"
+[ ! -e "$OPENED" ] || fail "the try that was called dead left its envelopes open"
 note "called dead: with another try's mark OpenBao went on, without a successor it was stopped"
 r Cleo 2
 r Cleo 9
 tail -n 1 "$LOG" | grep "0 purged since the archive" >/dev/null || fail "step 9 beside the right archive counts a purge"
-pass "P2d a tenant purged between the archive and the loss does not make a whole copy refused; the torn copy opened, and was refused by what the checks read; the whole one passed, old tokens and the root token are gone; a try called dead left another one's OpenBao alone, and stopped its own"
+pass "P2d a tenant purged between the archive and the loss does not make a whole copy refused; the torn copy opened, and was refused by what the checks read; the whole one passed, old tokens and the root token are gone; a try left another one's OpenBao alone, and stopped its own when it was called dead"
 
 step "P2 steps 10 to 12: the list, a head that moved, the list again"
 r Bea 10
