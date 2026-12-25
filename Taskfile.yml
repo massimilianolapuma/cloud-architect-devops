@@ -92,9 +92,14 @@ tasks:
       - node --test "reference/platform-recovery/model/*.test.mjs"
 
   provider-migration:check:
-    desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer; Node and Git only); no network, no machine
+    desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer), and the stand-in of a cluster for K2 to K4 (Node, Git and OpenSSL only); no network, no machine
     cmds:
-      - node --test "reference/provider-migration/store/*.test.mjs"
+      - node --test "reference/provider-migration/store/*.test.mjs" "reference/provider-migration/jobs/*.test.mjs"
+
+  provider-migration:records:
+    desc: Run the cases of stage A and the twelve steps of move.sh with two real services and registries in memory; about 3 minutes, needs .NET, Git and GnuPG; no machine. It is not the proof, which is ref:provider-migration-records
+    cmds:
+      - node reference/provider-migration/stage-a/records.mjs
 
   provider-migration:model:
     desc: Check the rules of a move between two hubs in their model, in its smaller scenarios; about 25 seconds. The service's rules play its sequences in services:test
@@ -214,8 +219,22 @@ tasks:
       - task: ref:database-releases-cluster
       - task: ref:service-contracts
       - task: ref:tenant-recovery
+      - task: ref:provider-migration-records
+      - task: ref:provider-migration-jobs
       # Last: it deletes the profile and makes it again, twice.
       - task: ref:platform-recovery
+
+  ref:provider-migration-records:
+    desc: Stage A of a move between hubs, two real tenant-manager with a PostgreSQL and a record store each in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/records.sh
+
+  ref:provider-migration-jobs:
+    desc: K2 to K4 of a move between hubs, the provisioner's real image with two PostgreSQL and two OpenBao in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/jobs.sh
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)

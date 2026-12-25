@@ -44,7 +44,7 @@ for hub in site-a site-b; do
 done
 
 step "the cases"
-node "${PM}/stage-a/records.mjs" "$places" "$@"
+limited 2400 node "${PM}/stage-a/records.mjs" "$places" "$@"
 step "end"
 # shellcheck disable=SC2034 # lib.sh reads it at the end
 FINISHED=yes

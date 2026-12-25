@@ -95,6 +95,8 @@ wait_for() { # wait_for <seconds> <what> <command...>
   local end=$((SECONDS + $1)) what="$2"; shift 2
   until "$@" >/dev/null 2>&1; do [ "$SECONDS" -lt "$end" ] || { echo "TIMEOUT: ${what}" >&2; return 1; }; sleep 1; done
 }
+# macOS has no `timeout`. A run that hangs would keep the machine from everybody.
+limited() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
 WORK=""
 FINISHED=no
 MINE=no # from here on what has our label is of this run
