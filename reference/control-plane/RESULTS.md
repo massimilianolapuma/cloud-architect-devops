@@ -409,7 +409,7 @@ From the design ("Planned runnable piece"), and what this proof leaves out:
 - Argo CD's notification webhooks as a faster signal for the observer (D7);
 - a commit pushed between the two resolutions of `main` by the tenants source and its values file (the remaining window after the fix of run 3);
 - a writer that sets `default_transaction_read_only` off in its own session during the freeze;
-- TLS verification of PostgreSQL's certificate by the Job and the probe (encryption only).
+- a PostgreSQL server with a wrong certificate, on a cluster. Until 2026-12-25 the Job and the probe only encrypted. Since then neither connects without the CA, and the chart gives it to every Job; a wrong CA and a wrong name are refused in `task services:test:db`.
 
 ## Open
 

@@ -235,7 +235,7 @@
         "it": "2. Prepara l'hub di arrivo"
       },
       "body": {
-        "en": "A Job at the target makes a key pair for this move only. The target signs the record arrival, which carries the public key and the build, and the source stores it. A person sets the extensions and settings of the database at the target and lowers the TTL of the DNS name. A person also copies the images of that build by digest and verifies them at the target. The tenant notices nothing.",
+        "en": "A Job at the target makes a key pair for this move only. The target signs the record arrival, which carries the public key and the build, and the source stores it. A person sets the extensions and settings of the database at the target and lowers the TTL of the DNS name. A person copies the images of that build by digest and verifies them at the target; the script asks for them first, or wants the name of who has seen them. The tenant notices nothing.",
         "it": "Un Job nell'hub di arrivo crea una coppia di chiavi solo per questo spostamento. L'hub di arrivo firma il record arrival, che contiene la chiave pubblica e la build, e l'hub di origine lo archivia. Una persona imposta estensioni e parametri del database all'arrivo e abbassa il TTL del nome DNS. Una persona copia anche le immagini di quella build per digest e le verifica nell'hub di arrivo. Il tenant non si accorge di nulla."
       },
       "highlight": [
@@ -265,7 +265,7 @@
         "it": "4. Concorda il momento"
       },
       "body": {
-        "en": "The tenant's approver agrees to the moment of the stop and to what the move does not give: afterwards no restore goes back to before the move. The script writes the name and the moment down; it does not check them. A person asks for the tenant's releases to be held until step 5, and compares the build with the one in arrival right before the stop: no service and no script does either.",
+        "en": "The tenant's approver agrees to the moment of the stop and to what the move does not give: afterwards no restore goes back to before the move. The script writes the name and the moment down; it does not check them. A person has the tenant's releases held until step 5: no service and no script does that. Step 5 finds out whether a release came in between.",
         "it": "L'approvatore del tenant accetta il momento della fermata e ciò che lo spostamento non offre: dopo, nessun ripristino torna a prima dello spostamento. Lo script annota il nome e il momento; non li verifica. Una persona chiede di bloccare le release del tenant fino al passo 5 e, subito prima della fermata, confronta la build con quella indicata in arrival: nessun servizio e nessuno script fa queste due cose."
       },
       "highlight": [
@@ -279,7 +279,7 @@
         "it": "5. Ferma chi scrive"
       },
       "body": {
-        "en": "The stop begins. First somebody sees that the outbox is empty, \"0 events unsent\", then the source stops the tenant for this move. From here no write is accepted anywhere until step 10.",
+        "en": "The stop begins. First somebody sees that the outbox is empty, \"0 events unsent\", and the script compares the build that the tenant runs with the one in arrival: if a release changed it, nothing is stopped. Then the source stops the tenant for this move. From here no write is accepted anywhere until step 10.",
         "it": "Inizia la fermata. Prima qualcuno verifica che l'outbox sia vuota, \"0 events unsent\", poi l'hub di origine ferma il tenant per questo spostamento. Da qui nessuna scrittura è accettata, in nessuno dei due hub, fino al passo 10."
       },
       "highlight": [
@@ -308,7 +308,7 @@
         "it": "7. Carica e confronta"
       },
       "body": {
-        "en": "A Job at the target loads what copied names and nothing else, encrypts the fields again under the target's key and makes the same lists. You want to see equal lists and every erasure of the source in the target's list. A person also looks for a completed backup at the target that holds the load, and writes its name down.",
+        "en": "A Job at the target loads what copied names and nothing else, encrypts the fields again under the target's key and makes the same lists. You want to see equal lists and every erasure of the source in the target's list. Then somebody makes a backup at the target, which step 8 asks for.",
         "it": "Un Job nell'hub di arrivo carica ciò che copied elenca e nient'altro, cifra di nuovo i campi con la chiave dell'hub di arrivo e produce gli stessi elenchi. Devi vedere elenchi uguali e ogni cancellazione dell'origine nell'elenco dell'arrivo. Una persona cerca anche un backup completato all'arrivo che contenga i dati caricati, e ne annota il nome."
       },
       "highlight": [
@@ -323,7 +323,7 @@
         "it": "8. Decidi: avanti o indietro"
       },
       "body": {
-        "en": "A named person says go or back, with a time. Before that, a person checks that the target has the signed record of the tenant's build, because the product will start with that same build. No record is signed in this step: the decision is in the move file.",
+        "en": "A named person says go or back, with a time. For a go the script asks the target for two things: a completed backup that began after the load ended, or a written reason for none, and the signed evidence record of the tenant's build, because the product will start with that same build. No record of the move is signed in this step: the decision is in the move file.",
         "it": "Una persona, con nome e ora, dice se andare avanti o tornare indietro. Prima, una persona controlla che l'hub di arrivo abbia il record firmato della build del tenant, perché il prodotto partirà con quella stessa build. In questo passo non si firma alcun record: la decisione sta nel file dello spostamento."
       },
       "highlight": [

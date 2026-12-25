@@ -520,9 +520,9 @@ During an Entra outage, Microsoft's backup authentication system covers only use
 
 | Right | For whom, how long | State |
 |---|---|---|
-| Encrypt and decrypt with one tenant's key, for one move | The Job, by a service account that exists only while the signed file says that the tenant moves | Built. 15 other requests refused in containers (`reference/provider-migration/RESULTS.md`), real sign-ins on the local cluster (`reference/gitops/bootstrap/RESULTS.md`) |
+| Encrypt and decrypt with one tenant's key, for one move | The Job, by a service account that exists only while the signed file says that the tenant moves | Built. 15 other requests refused in containers (`reference/provider-migration/RESULTS.md`), real sign-ins (`reference/gitops/bootstrap/RESULTS.md`) and real Jobs of a move [on the local cluster](/04-business-continuity/provider-migration.mdx#verification-status) |
 | `exec` into one Pod, by name, which holds only the files of the move | The person who carries them, for one step | Built; with stand-ins only |
-| Purge the copy left behind; bring a tenant back over its old copy; confirm an unknown head of the tenants repository | Two different offboarders, asked for by the service | Built |
+| Purge the copy left behind; bring a tenant back over its old copy; confirm an unknown head of the tenants repository | Two different offboarders, asked for by the service | Built. The first two seen on the local cluster, with one script in the place of both people |
 | End a doubt about a tenant; refuse for a lost target | Two names, which are only compared. The refusal also needs the emergency key | Built |
 | **Sign the departure** | **One operator is enough for the service**; only the script asks for another person than the one who said go ([the list](/04-business-continuity/provider-migration.mdx#what-no-service-checks)) | A second person asked for by the service is decided, before the first real tenant moves, and not built |
 

@@ -30,7 +30,7 @@ import moveOneTenant from '@site/src/data/flows/move-one-tenant.json';
 - **Up to one named moment going back loses nothing.** A named person decides on that moment, after the two copies were compared.
 - **No length of the stop is promised** before a rehearsal has measured it for that customer.
 
-**State on 2026-12-25: no tenant has moved on a cluster or on a cloud.** The parts of a move ran in containers on one laptop: the copy with real databases, and the two services with their signed files, never the two together. [Verification status](#verification-status) says what ran.
+**State on 2026-12-25: tenants have left a real hub and entered one, but none has moved between two clusters, and none on a cloud.** The hub was one local cluster on one laptop, and it played one side at a time. The other side was a service without a cluster, when the tenant left, and a service with a real database and secret store in containers, when it entered. A tenant also came back, and one went on working after the other side had been removed. [Verification status](#verification-status) says what was real and what stood in for something.
 
 ### Two platforms, side by side
 
@@ -99,7 +99,7 @@ Effort and duration are to be defined and estimated with the developers.
 
 **Where a statement comes from.** A link is a source.
 
-- *Seen* means the runnable piece, in containers, on 2026-12-25 ([Verification status](#verification-status)).
+- *Seen* means the runnable piece on 2026-12-25, in containers. *Seen on the cluster* means one real hub, on one local cluster, with the other side played by something else ([Verification status](#verification-status)).
 - *Trial* means [five earlier trials](#the-trials-before-the-piece) on 2026-12-24.
 - *Model* means a program that tried the rules in every order of events, for one tenant. It says nothing about code or a cluster.
 - "Inference" is this chapter's deduction, "proposed" a choice or a figure with no source, UNVERIFIED a statement that nobody has checked. **[account]** marks what only a cloud account can show.
@@ -227,18 +227,18 @@ The build order of ADR 0017 is used as it is: accounts, state, cluster, Git, Arg
 
 <FlowExplorer flow={moveOneTenant} />
 
-`move.sh` makes one step at a time. **What would open a tenant in two hubs, or open it with other data, is refused by the services**, not by the script. A few other rules are only in the script, or only a person keeps them: [the list](#what-no-service-checks). Each step can be run again. One run holds the token of one person, so what needs two people is two runs.
+`move.sh` makes one step at a time. **What would open a tenant in two hubs, or open it with other data, is refused by the services**, not by the script. A few other rules are only in the script, and one only a person keeps: [the list](#what-no-service-checks). Each step can be run again. One run holds the token of one person, so what needs two people is two runs.
 
 | | Do | What you see when it went well |
 |---|---|---|
 | 1 | **Open the move.** Name every encrypted column. Somebody outside the product team looks at the list of [what cannot travel as it is](#what-to-look-for-at-step-1) | The move's file, with the longest stop that the tenant accepts |
-| 2 | **Prepare the target.** A Job makes the key pair, the target signs `arrival`, the source stores it. A person sets extensions and database settings there, copies the images of the build that `arrival` names by digest, and verifies them. The lifetime of the DNS name is [lowered](https://www.rfc-editor.org/rfc/rfc1034.html) | "arriving", with generation and build; the images of that build verified at the target |
+| 2 | **Prepare the target.** A Job makes the key pair, the target signs `arrival`, the source stores it. A person sets extensions and database settings there. Before anything is made, the script asks whether the images of the tenant's build are at the target, by digest; where it cannot ask the registry it wants the name of who has seen them. A person copies them and verifies their signatures. The lifetime of the DNS name is [lowered](https://www.rfc-editor.org/rfc/rfc1034.html) | "arriving", with generation and build; the images of that build verified at the target |
 | 3 | **Rehearse**, while the tenant works: files from one snapshot, loaded at the target, compared, timed, deleted | Equal lists, and three measured times, the best estimate of the stop |
-| 4 | **Agree on the moment**, and on [what the move does not give](#what-a-move-does-not-give). Somebody asks for the releases of this tenant to be held until step 5, and checks that it still runs the build that `arrival` names: **no service and no script does either** | The approver's name, that of who holds the releases, and the same build |
-| 5 | **Stop every writer**, [not only the database's](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute). The outbox, the queue of unsent events, is empty before | No event unsent |
+| 4 | **Agree on the moment**, and on [what the move does not give](#what-a-move-does-not-give). Somebody has the releases of this tenant held until step 5: **no service and no script does that**. Whether a release came in between, step 5 finds out | The approver's name and the moment |
+| 5 | **Stop every writer**, [not only the database's](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute). The outbox, the queue of unsent events, is empty before. **The script compares the build that the tenant runs with the one that `arrival` names, and does not stop the tenant if they differ** | No event unsent, and the same build |
 | 6 | **Copy.** A Job closes the login, sees no Pod and no session, and makes the files. The source signs `copied`, which names them | `copied` is stored |
-| 7 | **Load and compare.** A Job loads what `copied` names and nothing else, encrypts the fields again and makes the same lists. The source's erasures go into the target's list. **A person sees a backup there that holds the load** | Equal lists, every erasure there, the backup by name |
-| 8 | **Decide**: go, or back | A name and a time |
+| 7 | **Load and compare.** A Job loads what `copied` names and nothing else, encrypts the fields again and makes the same lists. The source's erasures go into the target's list. Then somebody makes a backup there | Equal lists, every erasure there |
+| 8 | **Decide**: go, or back. For a go the script asks the target for **a completed backup, begun after the load ended**, and for **the signed evidence record of the tenant's build**. Without them it says `NOT YET` | A name and a time, the backup by its name, the build |
 | 9 | **Depart**, by another operator, which only the script checks. The source signs `departure` | "departed" |
 | 10 | **Accept. No way back from here.** The target signs `taken`, deletes the key pair and starts the product | `ready`, with the same build |
 | 11 | **Open.** Whoever holds the zone changes the DNS name. The old address refuses | The first request served, with its time |
@@ -248,15 +248,15 @@ This is [Microsoft's order for a move with downtime](https://learn.microsoft.com
 
 ### What no service checks
 
-As of 2026-12-25 these rules are not enforced by any service. Until they are, each is written down beside the move with a name; the script has no field for it.
+As of 2026-12-25 no service enforces these rules. **The script `move.sh` asks for four of the five, so they hold only for who uses it**: whoever calls the services directly goes past all of them. The holding of releases is only a person's. These checks of the script ran against stand-ins of a cluster; on the cluster only the question about the backup was put, and it found none, because that hub has no store for backups.
 
 | Rule | Who keeps it today | If nobody does |
 |---|---|---|
 | **The person who signs the departure is not the one who said go** (steps 8 and 9) | `move.sh` only, by comparing the two tokens. The service asks for one operator, and knows of no decision | **One operator who calls the service directly hands a tenant over alone**, also if nobody said go. The files of this stop are still asked for, and equal lists at the acceptance |
-| **Releases are held from step 4 to step 5** | A person. Step 4 only writes the approver's name and a moment. The release writer passes over a tenant from step 5 on | The build is fixed at step 1. After any release between then and step 5 the target refuses the acceptance, because `arrival` names another build, and the stop was for nothing. So the build is compared before the stop, and if it changed a new arrival is prepared |
-| **The images of the tenant's build are at the target**, with signature and attestation (step 2) | A person | The product does not start there, and this shows only after the point of no return (inference) |
-| **The target has the signed record of that build** (before step 8) | A person | The release writer skips the tenant with an alert, after the point of no return |
-| **A backup at the target holds the load** (step 7) | A person | A loss right after the acceptance has nothing to be restored from at the target (inference) |
+| **Releases are held from step 4 to step 5** | A person. The script does not hold them: at step 5 it compares the build, and does not begin the stop if it changed. If the source shows no product, it says that nobody compared. The release writer passes over a tenant from step 5 on | The build is fixed at step 1. After a release between then and step 5 the script says `NOT YET`: the release is taken back, or the arrival is refused and another move opened. Past the script, the target refuses the acceptance and the stop was for nothing |
+| **The images of the tenant's build are at the target**, with signature and attestation (step 2) | `move.sh`, before anything is made: it asks the registry by digest, if the installation has told it how, or wants the name of who has seen them. **Signature and attestation: a person** | The product does not start there, and this shows only after the point of no return (inference) |
+| **The target has the signed record of that build** (step 8) | `move.sh`: no go without it. It runs the program that the installation names, which has to check the signature | The release writer skips the tenant with an alert, after the point of no return |
+| **A backup at the target holds the load** (step 8) | `move.sh`: no go without a completed base backup of the tenant's server that began after the load ended, or `--no-backup` with a reason, which is written down with the name. It does not restore it | A loss right after the acceptance has nothing to be restored from at the target (inference) |
 
 The purge of the old copy and the return of a tenant are different: there the service itself tells the two people apart.
 
@@ -373,7 +373,7 @@ Every step is run again and goes on where it stopped. These cases need more:
 | `taken` stored, product not started | The tenant is the target's | The product starts. No refusal any more |
 | The source's cluster, after `departure` | The target's copy may be the only whole one outside the backups | Go on and accept |
 | The target's cluster, before `taken` | The copy is gone | Refuse, then a new arrival |
-| The target's cluster, after `taken` | The tenant is the target's, its data gone | Restored there from the backup seen at step 7, or a later one |
+| The target's cluster, after `taken` | The tenant is the target's, its data gone | Restored there from the backup that step 8 asks for, or a later one |
 
 ### Prepared reverse replication
 
@@ -604,13 +604,13 @@ They go into one file, `target.json`. After it nobody should have to ask which p
 
 ## What is not solved
 
-- **One tenant between two real hubs.** Two hubs did not fit on the project's machine on 2026-12-24: 4,891 MiB of disk were missing with the bootstrap of this repository, and 2,087 with a slimmer one made only for the trial. Until they do, **the check that the project set itself, the same load and data on a second cluster with the first switched off, is not met.**
+- **One tenant between two real hubs.** Each half has passed on one real hub, with the other side played by something else. Two hubs did not fit on the project's machine on 2026-12-24: 4,891 MiB of disk were missing with the bootstrap of this repository, and 2,087 with a slimmer one made only for the trial. Until they do, **the check that the project set itself, the same load and data on a second cluster with the first switched off, is not met.** The nearest to it: a tenant that had entered the hub went on working after the containers of the other side were stopped and removed.
 - **A restore to a moment before the move**: not built, no trial (Q4).
 - **The product started on the copy before the point of no return**: decided not to build it. In a trial a small stand-in product started that way.
 - **How a product opens its own encrypted fields**: a question of ADR 0005.
 - **TLS to OpenBao**, a condition for the first tenant.
 - **Tenants on SQL Server and MongoDB cannot move**: they have no Job that copies, loads or compares. Who may load there is open too, because a restore is a right of the server.
-- **A second person at the departure, held releases, images and backup**: [no service checks them](#what-no-service-checks).
+- **A second person at the departure, held releases, images, evidence and backup**: [no service checks them](#what-no-service-checks). The script asks for all but the held releases.
 - **Effort**: which steps a script did, which need a person, how many lines differ between two targets. These numbers come with the full proof, and none is known today. Whether five people can run it is not known either.
 - **The other records say since 2026-12-25 what this one asks of them**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 and 0017. Two things in them are decided and not built: the product as an Application of its own (ADR 0012), and a second person at the departure (ADR 0008).
 
@@ -637,9 +637,11 @@ task provider-migration:model         # offline: the rules, smaller scenarios; u
 task infra:check                      # offline: the interface, with a mock and a stand-in; seconds
 task ref:provider-migration-jobs      # the Jobs, two PostgreSQL and two OpenBao in containers; 6 to 7 minutes
 task ref:provider-migration-records   # two real services, the twelve steps, every way back; 6 to 8 minutes
+task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 31 minutes
+task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 34 minutes
 ```
 
-The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The other two need the Podman machine `cad`, and the last also .NET and GnuPG. Two more tasks, `ref:provider-migration-source` and `ref:provider-migration-target`, play one half of a move each on the local cluster. **They delete the cluster profile `cad` and make it again, and as of 2026-12-25 neither has run to its end.**
+The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The next two need the Podman machine `cad`, and the second of them also .NET and GnuPG. The last two play one half of a move each on the local cluster, in 31 and 34 minutes. They need `cad`, .NET, Node and GnuPG. **They delete the cluster profile `cad`, make it again and leave it used up.**
 
 | Take | Path |
 |---|---|
@@ -658,13 +660,13 @@ The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The
 cd reference/provider-migration
 ./move.sh acme-1 1 --tenant acme --from site-a --to site-b --accepts "2 hours" \
   --columns app.customers.tax_id --by ada --and ben --looked carla
-./move.sh acme-1 2                                              # the key pair, and `arrival`
+./move.sh acme-1 2 --images-seen-by carla                       # the images first, then the key pair and `arrival`
 ./move.sh acme-1 3                                              # rehearsal, as often as needed
 ./move.sh acme-1 4 --approver "Dora of acme" --at 2027-02-06T22:00:00+01:00
 ./move.sh acme-1 5 --unsent 0 --seen-by ada                     # the stop begins
 ./move.sh acme-1 6                                              # copy
 ./move.sh acme-1 7                                              # load and compare
-./move.sh acme-1 8 --go --by ada                                # or --back --by ada
+./move.sh acme-1 8 --go --by ada                                # needs a backup and the evidence; or --back --by ada
 ./move.sh acme-1 9                                              # another operator, with their own token
 ./move.sh acme-1 10                                             # no way back from here
 ./move.sh acme-1 11 --url https://acme.example.com --changed-by eva
@@ -680,7 +682,7 @@ cd reference/provider-migration
   --columns app.customers.tax_id --by ada --and ben --looked carla
 ./move.sh acme-2 agree-return                                   # an offboarder of site-a: ends with NOT YET
 ./move.sh acme-2 agree-return                                   # another offboarder of site-a: ends with OK
-./move.sh acme-2 2                                              # and on as above
+./move.sh acme-2 2 --images-seen-by carla                       # and on as above
 ```
 
 **How a step ends.** The last line begins with one of three words:
@@ -699,8 +701,9 @@ cd reference/provider-migration
 
 - **Reach OpenBao over TLS**, with a checked certificate, at both hubs.
 - **Give the record store a real place**: outside the hub, under other administrators, with a lock. In the proof it is a container.
-- **Write the missing checks** of [this list](#what-no-service-checks), first of all the second person at the departure, or keep them on paper, each with a name.
-- **The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tried-by` are written down, not checked.**
+- **Tell the script how to ask**: in the file of the hubs, the program that prints the evidence record of a build, and the one that asks the registry for its images. Without the second, a name is all that it has.
+- **Move the checks of [this list](#what-no-service-checks) into the services**, first of all the second person at the departure. Until then nobody calls the services but through the script (proposed).
+- **The names after `--by`, `--and`, `--looked`, `--images-seen-by`, `--approver`, `--seen-by` and `--tried-by` are written down, not checked.**
 - **After a `kill -9` or a loss of power** a right to enter one Pod may be left. The next step removes it; if there is none, the runbook has the check.
 
 ### Adoption checklist
@@ -727,9 +730,9 @@ cd reference/provider-migration
 - [ ] List encrypted columns, extensions, settings and address lists, and have somebody outside the product team look at the list.
 - [ ] Tell the tenant in writing that no moment before the move can be restored.
 - [ ] Rehearse, and compare twice the measured stop with what the tenant accepts.
-- [ ] From the agreement to the stop, have its releases held by a named person. Right before the stop, compare its build with the one of `arrival`; if it changed, prepare a new arrival.
+- [ ] From the agreement to the stop, have its releases held by a named person. If the script finds another build at the stop, take the release back, or refuse the arrival and open another move.
 - [ ] Have the departure signed by somebody who did not say go.
-- [ ] Before the acceptance, see the backup that holds the load, and the signed record of the build.
+- [ ] After the load, make a backup at the target. Do not take `--no-backup` for a way to save time.
 - [ ] Until the tenant is open at the target, give every order to close at both hubs.
 
 **Before the source closes**
@@ -742,12 +745,12 @@ cd reference/provider-migration
 
 Statements about products were read from their documentation on 2026-12-24 and 25. The totals of the two matrices and of the changed weights were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: no tenant has moved on a cluster or a cloud.** The Jobs of a move ran with real databases, and the services ran with stand-ins for the Jobs: never the two together.
+**State on 2026-12-25: a tenant has left a real hub, another has entered it, and one came back, but no tenant has moved between two clusters, and none on a cloud.** One local cluster played one side at a time. In those runs the real service read the results of real Jobs, with Argo CD and the fence in between.
 
-- **Exercised live locally** (one Mac). For the `ref:` tasks named here that passed, `services:test`, `services:test:db` and the full model the records are in `reference/provider-migration/RESULTS.md` and `model/RESULTS.md` beside it. For the first line below, which is offline, this chapter is the only record:
-  - `task provider-migration:check`, `task provider-migration:model` and `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, with 30, 8 and 15 tests passed. Offline; the cluster under the infrastructure module was a stand-in.
+- **Exercised live locally** (one Mac). For the `ref:` tasks named here that passed, `services:test`, `services:test:db` and the full model the records are in `reference/provider-migration/RESULTS.md` and `model/RESULTS.md` beside it. For the first line below, which is offline, and for the runs at commit `edcf920`, this chapter is the only record as of that day:
+  - `task provider-migration:check`, `task provider-migration:model` and `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, with 30, 8 and 15 tests passed. The first and the third again at `07ca7e0`: exit 0, 31 and 15 tests. Offline; the cluster under the infrastructure module was a stand-in.
   - `task ref:provider-migration-jobs`, 2026-12-25, commit `7572f9a`: **exit 0, 15 cases**, 374 s. In containers of the Podman machine `cad`, also on `2fe9732` and `64b0685` before.
-  - `task ref:provider-migration-records`, 2026-12-25, commit `64b0685`: **exit 0, 15 cases**, 352 s. Also on `2fe9732` before.
+  - `task ref:provider-migration-records`, 2026-12-25, commit `64b0685`: **exit 0, 15 cases**, 352 s. Also on `2fe9732` before. The questions that `move.sh` asks at steps 2, 5 and 8 are newer than these runs. They passed in `task provider-migration:records`, the same cases with registries in memory, at `07ca7e0` on the same day. **That task as a whole failed**, with 12 cases passed and 2 failed: the first still expects `503` for the whole hub where the service now answers `409` for the one tenant in doubt, and the second failed because of it (inference). The task in containers has no recorded run on the newer code.
 
     | Part | What was seen |
     |---|---|
@@ -758,20 +761,39 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
-  - `task services:test`: the service on two record stores with real signatures, and 381,956 combinations of old and lost sources (the record gives no hour or commit). `task services:test:db`, 2026-12-25, commit `2fe9732`: passed, 35 tests of the provisioner on PostgreSQL 17. A later run on the same day, at commit `dc4c171`, ended with exit 0 too; only its log shows it, which is not in the repository.
+  - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 cases**, 1,846 s with the new profile. The hub `cad` is real: service, chart, Argo CD, fence, database operator, OpenBao, Jobs. *Stand-in*: the other hub is a real service without a cluster, and what its Jobs did is only said. So nobody saw the tenant at work there.
+  - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 cases**, 2,022 s with the new profile. The hub `cad` is real again. *Stand-in*: the other side is a real service, a record store, a PostgreSQL and an OpenBao in containers on the same machine, **not a cluster**: no chart, no Argo CD and no fence there.
+
+    | Part, on the cluster | What was seen |
+    |---|---|
+    | **Leaving**: rehearsal | Files made from the working tenant and signed. They gave no right to depart or to accept. A suspension ordered during a rehearsal was in force after 51 s, while the rehearsal still waited |
+    | **Leaving**: the stop | With a Pod or a session of the tenant left the Job made no files. Its Pod was killed twice, and it ended with whole files. Called off halfway, the tenant had its password, product and data as before |
+    | **Leaving**: after it | No product, login, Job, folder or volume was left, and a new release did not wake the tenant. Two people had the old copy purged. A return was agreed by two people, and then given up |
+    | **Entering**: the load | Real files, made from the other PostgreSQL. Rows, a sequence and a large object were equal at both servers, and 1,001 fields were under the key of this hub. Files of a rehearsal in the place of a stop were refused before anything was loaded |
+    | **Entering**: the acceptance | The product started only then, with the data. Key pair, account, folder and volume were gone |
+    | **Coming back** | A tenant that had left this hub came back as generation 3 and was accepted, after its old copy was removed. *The data that it brought was made new at the other side*, because no Job there had loaded what left |
+    | **The others** | In each run one tenant that stayed wrote about 6,300 times in 21 minutes: none was refused, none was lost |
+    | **The right of the move** | The account opened the key and the entry of its own tenant, and got `403` for a neighbour whose name begins the same, for credentials, the platform and policies. An administrator asked for its token in the Job's place |
+    | **The other side gone** | Its service, record store, PostgreSQL and OpenBao were stopped and removed, then the database server and the product at `cad` started again. The tenant wrote, its rows were the source's, and all 1,001 fields opened. No address, key or credential of the source was in its file, namespace, Secrets, OpenBao or database |
+
+    *A limit of the last line*: the database server has the same host name on both sides, so one left behind would not show by its name. The source's name and hashes stay in the signed records and in the registry on purpose.
+
+    **Before these runs each half had failed twice** and passed once. One of the four showed two faults that would have held up a real move, corrected since: the session of a killed Job kept its lock at the server while the tenant was stopped, and a tenant that came back never got its key pair. In that run somebody helped by hand, twice. The other three failed on faults of the scripts.
+
+  - `task services:test`: the service on two record stores with real signatures, and 381,956 combinations of old and lost sources (the record gives no hour or commit). `task services:test:db`, 2026-12-25, commit `2fe9732`: passed, 35 tests of the provisioner on PostgreSQL 17. Again on the same day at `dc4c171`, `20c5d87` and `edcf920`, each with exit 0; the last with 74 tests of the registry and 36 of the provisioner.
   - The full model, `node run.mjs rules` and `faults` in `reference/provider-migration/model/`, 2026-12-25: 29,737,418 states in 19 scenarios, every search ended, no violation. Of 56 rules taken away one at a time, the loss of 53 was noticed.
-  - The fence, on the minikube profile `cad`: `task ref:gitops-bootstrap`, 2026-12-25, commit `a0ed1f4`, **exit 0, 23 assertions** (`reference/gitops/bootstrap/RESULTS.md`). It took and refused objects as Argo CD's account would ask for them. No move was in it.
+  - The fence, on the minikube profile `cad`: `task ref:gitops-bootstrap`, 2026-12-25, commit `a0ed1f4`, **exit 0, 23 assertions** (`reference/gitops/bootstrap/RESULTS.md`). It took and refused objects as Argo CD's account would ask for them. No move was in it; the two runs on one hub above went through the same fence.
 - **Limits of those runs:**
-  - Accounts, rights, Pods and the state of the cluster came from stand-ins in both `ref:` tasks. In the second one the files were random bytes.
+  - In the two tasks in containers accounts, rights, Pods and the state of the cluster came from stand-ins, and in the second one the files were random bytes. In the two on the cluster the other side was a stand-in, as said above.
+  - On the cluster the proof's own script called the services and carried the files, **not `move.sh`**, and an administrator did it, without the right to enter one Pod only.
   - One script played every person. That they are different people is not shown.
   - OpenBao was reached without TLS. No real product, no real size: **no time here supports an estimate of a stop.**
 - **Not exercised:**
-  - **One tenant on a cluster, in either direction.** `task ref:provider-migration-source` was started on 2026-12-25 at commit `74299b0` and **failed with exit 201** at its third case: the script had changed a record while carrying it. This was corrected in `464e93f`. A second run was going on when this was written, on the same day, and had no result. **Both are known from logs that are not in the repository**: `RESULTS.md` tells only of runs in containers. `task ref:provider-migration-target` has no recorded run.
   - **One tenant through all twelve steps between two whole hubs, with the first switched off at the end.** The task for it is not built, and `fit.sh`, which measures whether a second hub fits, has not run on the machine.
-  - A real Job whose result a real service reads; the service's reader of the cluster, tried only on answers made for the tests; a sync by Argo CD under the fence in each state of a move.
+  - `move.sh` on a cluster, with one person or two. A first backup at the target: that hub has no store for backups, and the question of step 8 found none, as it should.
+  - On a cluster: a Job of a stop or of a load that comes too late, and what the database server's log then says. Both were seen in containers.
   - **Every cloud service**, and every row of [Service by service](#service-by-service) that names one.
   - `reference/infra/` on a cluster: `apply.sh` has not run with the real script.
-  - A return that is accepted, on a cluster; `move.sh` with different people.
   - TLS to OpenBao; the lock and the custodian of a real record store.
   - Premium tenants, switchover, logical replication, every reverse replication.
   - SQL Server and MongoDB, but for the trials below.
