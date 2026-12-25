@@ -56,6 +56,10 @@ export class Jobs {
         const line = readFileSync(join(dir, 'result'), 'utf8');
         const wrong = this.refuses ? 'the lists are not equal' : sha(line) !== signed ? 'the source\'s result is not the signed one' : ['lists', 'sealed', 'dump'].find((n) => !line.includes(`${n}-sha256=${sha(readFileSync(join(dir, n)))}`));
         if (wrong) { hub.job(this.id, generation, 'in', number, { refused: wrong }, false); return; }
+        if (stop) {
+          this.put(hub, 'jobs.batch', { metadata: { name: `move-${this.id}--in-${number}`, namespace: 'provisioning', labels: { 'tenant.cad/id': this.id, 'tenant.cad/mode': 'in', 'tenant.cad/generation': String(generation), 'tenant.cad/stop': String(number) } }, status: { completionTime: new Date().toISOString() } });
+          this.put(hub, 'databases.postgresql.cnpg.io', { metadata: { name: `tenant-${this.id}`, namespace: 'data' }, spec: { name: `tenant_${this.id.replaceAll('-', '_')}`, ensure: 'present', cluster: { name: 'shared' } } });
+        }
         if (stop) put(dir, 'erasures-of-the-source.json', JSON.stringify({ result: signed, salt: randomBytes(32).toString('hex'), list: this.gone.source }));
         hub.job(this.id, generation, 'in', number, { source: `sha256:${signed}`, lists: `sha256:${/lists-sha256=(\w+)/.exec(line)[1]}`, fieldsOpen: true, ...(stop ? { erasures: `sha256:${sha(readFileSync(file))}` } : {}) });
       });
@@ -64,6 +68,15 @@ export class Jobs {
         this.once(`${dir} erasures`, covered, () => hub.job(this.id, generation, 'erasures', number, { source: `sha256:${signed}`, erasures: `sha256:${sha(readFileSync(file))}`, erasuresAdded: true }));
       }
     }
+  }
+
+  /** Objects of a cluster, for `kubectl get`: the same name in the same namespace is replaced. */
+  put(hub, what, object) {
+    const file = join(this.root, hub.name, 'objects.json');
+    const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    const same = (o) => o.metadata.name === object.metadata.name && o.metadata.namespace === object.metadata.namespace;
+    all[what] = [...(all[what] ?? []).filter((o) => !same(o)), object];
+    writeFileSync(`${file}.new`, JSON.stringify(all)); renameSync(`${file}.new`, file);
   }
 
   async end() { this.running = false; await this.loop; rmSync(this.root, { recursive: true, force: true }); }

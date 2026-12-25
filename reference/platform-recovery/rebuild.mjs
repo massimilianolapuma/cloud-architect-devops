@@ -179,7 +179,7 @@ export function moveRecords(said) {
 export function order(file, tenant, generation, said, by, at, from = '') {
   if (!TENANT.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
   if (!GENERATION.test(String(generation))) refuse(`'${generation}' is not a generation`);
-  if (!['suspend', 'purge', 'open', 'settings', 'data-there', 'no-move'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings, data-there or no-move`);
+  if (!['suspend', 'purge', 'open', 'settings', 'data-there', 'no-move', 'never-here'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings, data-there, no-move or never-here`);
   if (said === 'settings' ? !['registry', 'file', 'list', 'cluster'].includes(from) : from !== '') refuse('settings, and only settings, says from where: registry, file, list or cluster');
   if (file.steps.some((s) => s.step >= 14)) refuse('step 14 has begun, the list is closed: give the order to the service');
   return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at, ...(from ? { from } : {}) }], steps: takeBack(file, 11) };

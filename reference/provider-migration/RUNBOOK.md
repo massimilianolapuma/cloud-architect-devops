@@ -27,7 +27,7 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 
 ## Before the first step
 
-- `MOVE_HUBS`: a file with, for each hub, `api`, `kubectl`, `exec`, `impersonate`, `erasures` (explained at the top of `hub.mjs`). It holds no token.
+- `MOVE_HUBS`: a file with, for each hub, `api`, `kubectl`, `exec`, `impersonate`, `erasures`, `evidence` and, if it can be asked, `images` (explained at the top of `hub.mjs`). It holds no token.
 - `MOVE_ME`: your own file, mode 600: `{"site-a": "<file of your token there>", "site-b": "..."}`. The token files have mode 600 too.
 - `MOVE_DIR`: the folder of the moves, the same one for all steps of a move. It holds dumps for a while: an encrypted disk, no backup, no share.
 - **The list of erasures** is read by the programs in `erasures`. It holds personal data. Only those who run steps 3, 6 and 7 may read it.
@@ -39,15 +39,15 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 | | Command | What it does |
 |---|---|---|
 | 1 | `1 --tenant --from --to --accepts "<longest stop>" --columns <schema.table.column,...\|none> --by --and --looked [--build]` | Opens the move. Every encrypted column is named here |
-| 2 | `2` | The target makes the key pair and `arrival`; the source gets it. For a tenant that comes back, `agree-return` twice before |
+| 2 | `2`, with `--images-seen-by <name>` where the script cannot ask the registry | Before anything is made: are the images of the build at the target, by digest? Then the target makes the key pair and `arrival`; the source gets it. For a tenant that comes back, `agree-return` twice before |
 | 3 | `3` | Rehearsal, while the tenant works. Its three times are the best estimate of the stop. As often as needed |
-| 4 | `4 --approver --at <moment with offset>` | The tenant agreed. Releases are held from now on |
-| 5 | `5 --unsent 0 --seen-by` | **The stop begins.** Before it, somebody sees that no event is unsent |
+| 4 | `4 --approver --at <moment with offset>` | The tenant agreed. **A person has the tenant's releases held until step 5**; no service does it |
+| 5 | `5 --unsent 0 --seen-by` | **The stop begins.** Before it, somebody sees that no event is unsent, and the script compares the build that the tenant runs with the one that `arrival` names. After a release in between it says `NOT YET`: take the release back, or refuse the arrival at the target and open another move |
 | 6 | `6` | Closes the login, makes the files, brings them here |
 | 7 | `7` | Loads and compares them, and brings the source's erasures into the target's list |
-| 8 | `8 --go --by`, or `8 --back --by` | A person decides |
+| 8 | `8 --go --by`, or `8 --back --by` | A person decides. `--go` needs two things at the target, else `NOT YET`: **a completed base backup of the tenant's server, begun after the load ended**, and **the signed evidence record of the tenant's build**; the line names who brings it. An installation that backs up otherwise says `--no-backup "<reason>"`, which is written down with the name |
 | 9 | `9` | Another person: the source signs the departure |
-| 10 | `10` | The target accepts. **No way back from here** |
+| 10 | `10` | The target accepts, if step 8 has a backup or a reason for none. **No way back from here** |
 | 11 | `11 --url --changed-by` | After the change of the DNS: the first request. The stop ends |
 | 12 | `12 --taken --tried-by`, `12 --ask`, `12 --approve` | The source is told; two offboarders fix the day on which its copy goes |
 

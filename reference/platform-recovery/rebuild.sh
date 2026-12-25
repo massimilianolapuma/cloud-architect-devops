@@ -302,8 +302,11 @@ step_12() {
   kc -n gitops rollout restart deployment/git >/dev/null; kc -n gitops rollout status deployment/git --timeout=180s
   still
   recovery apply "${args[@]}" --list "$1" --signature "$2" --signature "$3" > "${WORK}/apply" 2>&1 || { tail -n 3 "${WORK}/apply" >&2; refuse "back to step 11"; }
-  SAID="$(tail -n 1 "${WORK}/apply" | sed 's/^OK //')"
+  SAID="$(applied_says "${WORK}/apply")"
 }
+
+# The last line, and every file that a person now carries to the other hub: on the screen and, with the end of the step, in the incident file.
+applied_says() { tail -n 1 "$1" | sed 's/^OK //'; grep '^FOR THE OTHER HUB: ' "$1" || true; }
 
 all_synced() { # as many Applications as tenants with a file, each Synced with no failed operation and no error
   local want; want="$(git -C "${WORK}/t" ls-tree --name-only HEAD tenants/ | wc -l | tr -d ' ')"

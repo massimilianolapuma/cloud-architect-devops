@@ -1,7 +1,27 @@
 # Provider migration: what ran
 
-2026-12-25, on a Mac. **Nothing here ran on a cluster, and no tenant has moved.** The Jobs of a move ran with real
-databases and OpenBao in containers, and the services ran with stand-ins for the Jobs: never the two together.
+2026-12-25, on a Mac. **No tenant has moved between two clusters.** Three kinds of runs: the Jobs of a move with real
+databases and OpenBao in containers; two real services with stand-ins for the Jobs; and one half of a move at a time on
+the real hub `cad`, with the other hub as a service without a cluster.
+
+## On the cluster `cad`, one hub at a time
+
+A run that failed, or in which somebody helped, is no pass.
+
+| Task | Commit | Result | What it found |
+|---|---|---|---|
+| `task ref:provider-migration-source` | `74299b0` | **Failed**, exit 201, 764 s, at the third case (M3) | A fault of the script: it took the last line feed of a signed record away, and the service refused the record. Corrected in `464e93f` |
+| The same cases one after another by hand, on the cluster of that run | not one commit | No result that counts | The script did not wait for the last wave of a stop; it prepared a return with a build that the tenant no longer ran |
+| `task ref:provider-migration-source` | `dc4c171` | **Failed**, exit 201, 2,363 s, at P5; **helped by hand twice** before | Two faults that would have held up a real move, below; and one of the script, which counted the finished Pod of a migration |
+| `task services:test:db` | `dc4c171` | Passed, 40 s | The two new queries for an id without a row, for the first time on a PostgreSQL |
+| `task services:test:db` | `20c5d87` | Passed, 35 s | With the settings of the session, below |
+| `task ref:provider-migration-source` | `20c5d87` | **Passed**, 1,871 s with the new profile, 14 cases in 1,608 s; nobody helped | Both corrections below, on the cluster: the Job's Pod was deleted twice with `--force --grace-period=0` |
+| `task ref:provider-migration-target` | begun on `57e7d3e` | **Failed**, exit 201, 1,022 s, after five cases (M1, M4, D5, A1, A2) | A fault of the script: two files of one name |
+| `task ref:provider-migration-target` | `97f0ae2` | **Passed**, 1,197 s with the new profile, 10 cases in 927 s; nobody helped | Nothing. Step 8's question about a first backup found the end of the load and the server, and no backup, for there is no store for one |
+| `task ref:provider-migration-target`, with a return that is accepted (A6) and the end of the other side (P9) | `51adcdc` | **Failed**, exit 201, 1,876 s, in P9 | A6 passed. A fault of the script: it asked OpenBao to open 1,001 fields in one request, and OpenBao takes about a thousand strings |
+
+1. **A Job that was killed with its Pod held the move up.** Its session stayed at the server, and the lock of the move with it, because PostgreSQL asks a silent client only after two hours. The tenant was stopped all that time, and the next Pod waited without a word. Now each session of a move asks the server to look after 15 s of silence, and the server gives a dead one up after about 30 s (`6841055`). The next Job does not end the holder of the lock itself: it cannot tell a dead Job from one that still works.
+2. **A tenant that came back never got its key pair.** Its file `prepared` does not name the namespace, which `Prune=false` keeps. Argo CD showed the Application OutOfSync for ever, and `tenant-manager` waited for Synced, as it should. Now the chart marks the namespace `IgnoreExtraneous`, and the fence takes that one annotation, on a namespace only (`534b543`).
 
 ## On containers of the machine `cad`
 
@@ -56,4 +76,4 @@ The other corrections were of the proofs themselves: the stand-in for the token 
 | Sources of different ages after a disaster | `MoveWitnessTests.cs`: twelve moves, the disaster at every moment of each, with the other hub's store as it is then; every earlier moment of registry, Git, record store and last known list against each other, or lost; the cluster of then or lost; an opening by name, and a suspension given before the comparison: 381,956 combinations. None opened a tenant that the newest source knew to be at the other hub, none led to a refusal that deletes an accepted copy, and none gave a purge that nobody had ordered. No list stopped, no order to close was lost, and nothing was deleted for a tenant in doubt. After each signed list the service writes for every tenant that is not in doubt, and a second comparison changes nothing. Nobody could accept an arrival that a source saw refused, and no list began a removal. Each doubt ended with the records that the other hub had at that moment, or with two people after that hub had turned away, or taken, what might still be on its way. It knows only what a source holds: what happened after the newest of them nobody can tell |
 | Tenant files of a move | `reference/gitops/tenants/examples/`: the writer gives exactly these |
 
-**Not run:** a move with real Jobs that a real service reads; the service's reader of the cluster, which was only tried on answers made for the tests; `fit.sh` on the machine.
+**Not run:** a move between two clusters; `move.sh` on a cluster; a first backup at the target, which its step 8 asks for: there is no store for backups in these trials, so only the question itself is asked there; `fit.sh` on the machine.

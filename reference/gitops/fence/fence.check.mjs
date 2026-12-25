@@ -304,7 +304,8 @@ test('W3 the namespace, its network rules, the premium server', () => {
   const labels = /platform object|Pod Security/; const net = /not one that the tenant chart makes/; const pg = /premium tenant's server/;
   refuses(pick(tenant(file()), 'Namespace', 'tenant-acme'), [
     ['Pod Security taken down', (o) => { o.metadata.labels['pod-security.kubernetes.io/enforce'] = 'privileged'; }, labels], ['another tenant\'s label', (o) => { o.metadata.labels['tenant.cad/id'] = 'globex'; }, labels],
-    ['a label of its own', (o) => { o.metadata.labels['platform'] = 'yes'; }, labels], ['another namespace', (o) => { o.metadata.name = 'tenant-acme-two'; }, /writes in its own namespace/]]);
+    ['a label of its own', (o) => { o.metadata.labels['platform'] = 'yes'; }, labels], ['another namespace', (o) => { o.metadata.name = 'tenant-acme-two'; }, /writes in its own namespace/],
+    ['a comparison that hides more', (o) => { o.metadata.annotations['argocd.argoproj.io/compare-options'] = 'IgnoreExtraneous,ServerSideDiff=false'; }, labels]]);
   const everywhere = (o) => { o.spec.egress = [{ to: [{ ipBlock: { cidr: '0.0.0.0/0' } }] }]; };
   refuses(pick(tenant(file()), 'NetworkPolicy', 'allow-dns-egress'), [['an address', everywhere, net], ['no destination, which is every one', (o) => { o.spec.egress = [{}]; }, net]]);
   refuses(pick(tenant(file()), 'NetworkPolicy', 'default-deny'), [['a rule', (o) => { o.spec.egress = [{ to: [{ podSelector: {} }] }]; }, net]]);
@@ -391,6 +392,7 @@ const PASSES = [
   // Taken out.
   [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
   [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
+  [/^Namespace$/, /^\/metadata\/annotations\/argocd\.argoproj\.io~1compare-options gone$/, 'without it a namespace that the file does not name shows as OutOfSync, which closes and opens nothing'],
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],

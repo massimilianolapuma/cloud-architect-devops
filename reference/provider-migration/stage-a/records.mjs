@@ -98,7 +98,7 @@ function moving(id) {
   const kube = join(dir, 'kube');
   const hubs = Object.fromEntries([a, b].map((h, i) => {
     const list = write(`${h.name}.erasures`, JSON.stringify({ since: `2026-0${i + 1}-01T00:00:00Z`, lines: [erasure(i ? 'of the target' : '9001')] }));
-    return [h.name, { api: h.url, exec: 'anna', impersonate: true, kubectl: [process.execPath, fileURLToPath(new URL('kubectl.mjs', import.meta.url)), '--context', h.name], erasures: { get: ['cat', list], put: ['tee', list] } }];
+    return [h.name, { api: h.url, exec: 'anna', impersonate: true, kubectl: [process.execPath, fileURLToPath(new URL('kubectl.mjs', import.meta.url)), '--context', h.name], erasures: { get: ['cat', list], put: ['tee', list] }, evidence: { get: ['cat', join(dir, `${h.name}.{build}.json`)], from: 'the release team' } }];
   }));
   for (const [who, role] of [['anna', 'operator'], ['bert', 'operator'], ['rita', 'offboarder'], ['sara', 'offboarder']]) {
     write(who, JSON.stringify(Object.fromEntries([a, b].map((h) => [h.name, write(`${who}.${h.name}`, w.jwt(role, who))]))));
@@ -109,11 +109,20 @@ function moving(id) {
     env: { MOVE_HUBS: write('hubs.json', JSON.stringify(hubs)), MOVE_DIR: join(dir, 'moves'), MOVE_WAIT: '20', MOVE_PAUSE: '0.1' },
     async step(code, who, ...argv) {
       const lines = [];
-      const got = await main([t.name, ...argv], { env: { ...t.env, MOVE_ME: t.me(who) }, say: (l) => lines.push(l) });
+      // No product runs in stage A: what the source says of one comes from the test.
+      const asked = async (url, how) => {
+        const r = await fetch(url, how);
+        if (!t.runs || how.method !== 'GET' || String(url) !== new URL(`/tenants/${id}`, a.url).href || !r.ok) return r;
+        return new Response(JSON.stringify({ ...(await r.json()), product: { chart: t.runs } }), { status: 200 });
+      };
+      const got = await main([t.name, ...argv], { env: { ...t.env, MOVE_ME: t.me(who) }, say: (l) => lines.push(l), fetch: asked });
       t.said.push(...lines);
       if (got !== code) throw new Wrong(`step ${argv[0]} by ${who} ended with ${got}, not ${code}: ${lines.at(-1)}`);
       return lines.at(-1);
     },
+    evidence: (hub, record = { build: '1.6.1', chart: BUILD }) => write(`${hub.name}.${BUILD}.json`, JSON.stringify(record)),
+    backup: (hub, name, begun, { phase = 'completed', server = 'shared' } = {}) => t.jobs.put(hub, 'backups.postgresql.cnpg.io', { metadata: { name, namespace: 'data' }, spec: { cluster: { name: server } }, status: { phase, startedAt: new Date(begun).toISOString(), stoppedAt: new Date(begun + 1000).toISOString() } }),
+    file: (change) => { const f = join(t.env.MOVE_DIR, t.name, 'move.json'); const d = JSON.parse(readFileSync(f, 'utf8')); if (change) { change(d); writeFileSync(f, JSON.stringify(d), { mode: 0o600 }); } return d; },
     rights: () => ['site-a', 'site-b'].flatMap((h) => files(join(kube, h, 'rights'))),
     nothingLeft() {
       is(t.rights(), [], 'no right to `exec` is left');
@@ -194,13 +203,20 @@ async function cases() {
       await step(2, 'anna', '2');
       const open = ['1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD];
       await step(2, 'anna', ...open, '--and', 'Anna');
+      const badBuild = [...open]; badBuild[badBuild.indexOf('--build') + 1] = '$&';
+      is((await step(1, 'anna', ...badBuild, '--and', 'Bert')).includes('is not a build'), true, 'a build that is none');
       await step(0, 'anna', ...open, '--and', 'Bert');
-      await step(0, 'anna', '2'); await step(0, 'anna', '2'); // a step can be run again
+      await step(2, 'anna', '2'); // who has seen the images?
+      is(await b.row(id), null, 'nothing is made at the target before that');
+      await step(0, 'anna', '2', '--images-seen-by', 'Leo'); await step(0, 'anna', '2'); // a step can be run again
       await step(0, 'anna', '3');
       is((await a.row(id)).state, 'ready', 'the tenant after the rehearsal');
       await step(2, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo');
       await step(0, 'anna', '4', '--approver', 'Tina', '--at', '2027-03-01T21:00:00+01:00');
       await step(2, 'anna', '5', '--unsent', '3', '--seen-by', 'Leo');
+      t.runs = `sha256:${'9'.repeat(64)}`;
+      is([(await step(3, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo')).includes('a release changed it'), (await a.row(id)).state], [true, 'ready'], 'another build than that of `arrival`: no stop');
+      t.runs = BUILD;
       await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo'); await step(0, 'anna', '5');
       await step(0, 'bert', 'back', '--by', 'Bert'); // called off, and stopped again
       await a.becomes(id, 'ready');
@@ -208,10 +224,30 @@ async function cases() {
       await step(0, 'anna', '5', '--unsent', '0', '--seen-by', 'Leo');
       await step(0, 'anna', '6'); await step(0, 'anna', '7'); await step(0, 'anna', '7');
       await step(2, 'anna', '9');
-      await step(0, 'bert', '8', '--go', '--by', 'Bert');
+      // Step 8 asks the target for the release's evidence and for a backup that has the load in it.
+      const go = ['8', '--go', '--by', 'Bert'];
+      const notYet = async (why, what) => { const said = await step(3, 'bert', ...go); if (!said.includes(why)) throw new Wrong(`${what}: ${said}`); is(!!t.file().decision?.go, false, `${what}: the go`); };
+      await notYet('the release team brings it', 'no evidence');
+      t.evidence(b, { build: '1.6.1', chart: `sha256:${'0'.repeat(64)}` });
+      await notYet('the release team brings it', 'the evidence of another build');
+      t.evidence(b);
+      await notYet('no completed base backup of data/shared', 'no backup');
+      t.backup(b, 'before', Date.now() - 3_600_000); t.backup(b, 'elsewhere', Date.now() + 5000, { server: 'other' }); t.backup(b, 'runs', Date.now() + 5000, { phase: 'running' });
+      await notYet('no completed base backup of data/shared', 'a backup from before the load, of another server, or not ended');
+      await step(2, 'bert', ...go, '--no-backup');
+      t.backup(b, 'after', Date.now() + 5000);
+      is((await step(0, 'bert', ...go)).includes('data/after'), true, 'the backup by its name');
+      const { decision } = t.file();
+      is([decision.backup.name, !Number.isNaN(Date.parse(decision.backup.begun)), decision.release], ['data/after', true, '1.6.1'], 'the backup in the move file');
+      t.file((d) => { d.decision.stop += 1; });
+      await step(2, 'anna', '9');
+      t.file((d) => { d.decision = decision; });
       is((await step(1, 'bert', '9')).includes('another person'), true, 'the one who said go signs nothing');
       await step(0, 'anna', '9');
       const ready = (async () => { while ((await b.row(id)).state !== 'provisioning') await sleep(50); await b.becomes(id, 'ready'); })();
+      t.file((d) => { delete d.decision.backup; });
+      is([(await step(2, 'anna', '10')).includes('neither a backup'), (await b.row(id)).state], [true, 'arriving'], 'no acceptance without a backup or a reason');
+      t.file((d) => { d.decision = decision; });
       await step(0, 'anna', '10'); await ready;
       await step(3, 'anna', '11', '--url', `${b.url}/none`, '--changed-by', 'Zoe'); // it answers 401: no product is here to serve anybody
       await step(2, 'anna', '12', '--tried-by', 'Tina');
@@ -230,7 +266,7 @@ async function cases() {
       // It comes back: two offboarders of the hub that still has the old copy agree, in two runs.
       t.name = 'two';
       await step(0, 'anna', '1', '--tenant', id, '--from', 'site-b', '--to', 'site-a', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
-      await step(1, 'anna', '2');
+      await step(1, 'anna', '2', '--images-seen-by', 'Leo');
       await step(1, 'anna', 'agree-return');
       is((await step(3, 'rita', 'agree-return')).includes('Another offboarder'), true, 'who is missing for the return');
       await step(1, 'rita', 'agree-return');
@@ -249,7 +285,11 @@ async function cases() {
     const until = async (what, look) => { for (let i = 0; !(await look()); i++) { if (i > 200) throw new Wrong(`not seen: ${what}`); await sleep(50); } };
     try {
       await step(0, 'anna', '1', '--tenant', id, '--from', 'site-a', '--to', 'site-b', '--by', 'Anna', '--and', 'Bert', '--accepts', '30 minutes', '--columns', COLUMNS.join(','), '--looked', 'Leo', '--build', BUILD);
-      await step(0, 'anna', '2');
+      const all = readFileSync(t.env.MOVE_HUBS, 'utf8'); const some = JSON.parse(all);
+      some['site-b'].images = { get: ['test', '{build}', '=', 'another'], from: 'the release team' }; t.write('hubs.json', JSON.stringify(some));
+      is([(await step(3, 'anna', '2')).includes('the release team brings them'), await b.row(id)], [true, null], 'an image is missing in the registry of the target');
+      some['site-b'].images.get[3] = BUILD; t.write('hubs.json', JSON.stringify(some));
+      await step(0, 'anna', '2'); t.write('hubs.json', all);
       // Told to end, and killed, while it has a right and waits for the Job of a rehearsal.
       const waiting = async () => { const c = started('3'); await until('the right', () => rights() === 2); return c; };
       await a.post(id, 'rehearsal', { generation: (await b.row(id)).generation, encryptedColumns: COLUMNS });
@@ -288,7 +328,10 @@ async function cases() {
       t.jobs.refuses = false;
 
       await stopped(); await step(0, 'anna', '7');
-      await step(0, 'bert', '8', '--go', '--by', 'Bert'); await step(0, 'anna', '9');
+      t.evidence(b);
+      await step(0, 'bert', '8', '--go', '--by', 'Bert', '--no-backup', 'the store of this hub is copied every hour');
+      is(t.file().decision.backup, { none: 'the store of this hub is copied every hour', by: 'Bert' }, 'the reason in the move file');
+      await step(0, 'anna', '9');
       const again = join(t.env.MOVE_DIR, t.name, 'out-1'); mkdirSync(again); writeFileSync(join(again, 'dump'), 'x');
       b.copyIsGone(id, (await b.row(id)).generation);
       await step(0, 'bert', 'back', '--by', 'Bert');

@@ -154,6 +154,7 @@ spec:
             || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
           && object.metadata.?annotations.orValue({}).all(k, k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave', 'kubectl.kubernetes.io/last-applied-configuration']
             || (k == 'argocd.argoproj.io/sync-options' && object.metadata.annotations[k] == 'Prune=false,Delete=false')
+            || (k == 'argocd.argoproj.io/compare-options' && variables.kind == '/Namespace' && object.metadata.annotations[k] == 'IgnoreExtraneous')
             || (k == 'cnpg.io/hibernation' && variables.kind == 'postgresql.cnpg.io/Cluster' && object.metadata.annotations[k] == 'on')
             || (request.operation == 'UPDATE' && !k.startsWith('argocd.argoproj.io/') && !k.startsWith('helm.sh/')
               && object.metadata.annotations[?k] == oldObject.metadata.?annotations[?k]))

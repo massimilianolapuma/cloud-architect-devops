@@ -242,6 +242,16 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await Assert.ThrowsAnyAsync<Exception>(() => held.CheckHeldAsync(CancellationToken.None));
     }
 
+    /// <summary>A Job killed with its node: the server has to notice it by itself, or the lock stays while the tenant is stopped.</summary>
+    [Fact]
+    public async Task TheServer_AsksWhetherTheJobIsStillThere()
+    {
+        await using var c = await MoveSession.OpenAsync(_endpoint, new DbCredential(_role, _password), A, CancellationToken.None);
+
+        Assert.Equal("15 5 3 30000 10s", await MoveSession.ScalarAsync<string>(c,
+            "SELECT string_agg(current_setting(n), ' ') FROM unnest(array['tcp_keepalives_idle', 'tcp_keepalives_interval', 'tcp_keepalives_count', 'tcp_user_timeout', 'client_connection_check_interval']) n", CancellationToken.None));
+    }
+
     /// <summary>A tenant that puts functions of its own before the server's gets no word in the Job's sessions.</summary>
     [Fact]
     public async Task FunctionsWithTheNamesOfTheServers_AreNotCalled()

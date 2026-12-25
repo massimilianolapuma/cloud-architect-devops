@@ -170,10 +170,11 @@ test('the root token of a try is revoked before the stop, or its owner is told',
 });
 test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparison, and to the writing', () => {
   const text = readFileSync(join(here, 'rebuild.sh'), 'utf8'), part = (n) => new RegExp(`^step_${n}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)[0];
-  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${part(11)}\n${part(12)}\n`;
+  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${/^applied_says.*$/m.exec(text)[0]}\n${part(11)}\n${part(12)}\n`;
   let r = bash(`${start}step_11 --move-records "none:Bea" a=lost b=f; echo "$MADE" | jq -c .`); assert.equal(r.code, 0, r.err);
   assert.match(r.err, /SAID compare --move-records none:Bea --cluster a=lost --cluster b=f --out /); assert.match(r.out, /\{"moves":"none:Bea","clusters":\["a=lost","b=f"\]\}/);
   for (const args of ['', 'a=lost', '--move-records', '--move-records none a=lost', '--move-records none:Bea', '--move-records a=lost b=lost']) { r = bash(`${start}step_11 ${args}`); assert.notEqual(r.code, 0, args); assert.doesNotMatch(r.err, /SAID/, args); }
-  r = bash(`${start}recovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "OK x"; }\nstep_12 l s t`); assert.equal(r.code, 0, r.err);
+  r = bash(`${start}recovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "WARNING y"; echo "FOR THE OTHER HUB: /f"; echo "OK x"; }\nstep_12 l s t; echo "[$SAID]"`); assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\[x\nFOR THE OTHER HUB: \/f\]/, 'what goes on the screen and into the incident file');
   assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
 });

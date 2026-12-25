@@ -20,9 +20,9 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
 | 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong, how many tenants were purged since the archive; a test change: 503. Every other end stops the OpenBao that this try has taken, also without the store, and leaves another try's alone; if it cannot, it prints the command. **A try that was killed stops nothing**: OpenBao may then be open, with a root token, until the next `9` ends. If keys of a deleted tenant are found, OpenBao is older than the registry, or an earlier recovery left them: only then `leftover <tenant> <generation> <reason>` |
 | 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
-| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there\|no-move`, or `settings <registry\|file\|list\|cluster>`. Then `11 --move-records <who> <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
+| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there\|no-move\|never-here`, or `settings <registry\|file\|list\|cluster>`. Then `11 --move-records <who> <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
-| 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **Refused because something moved: back to 11** |
+| 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **A line `FOR THE OTHER HUB: <file>` before it is work for a person: see below.** **Refused because something moved: back to 11** |
 | 13 | **Not here.** Keycloak cleaned, then opened | |
 | 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant should have there (a purged one, or a premium one after its move), and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login | Every tenant Synced, and closed |
 | | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
@@ -34,9 +34,17 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 |---|---|---|
 | This hub has never taken part in a move | `none:<your name>` | It is refused if a row, a file, the list or the settings show one |
 | It has, its record store answers, and nothing in it is missing | `store`, without a name | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
-| Something is missing in its record store: it came back from an older copy | `'store:<name> and <name>'`, two people | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). The two names say that it is whole again |
+| Something is missing in its record store: it came back from an older copy | `'store:<name> and <name>'`, two people | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). The two names say that it is whole again, and that no signed file is on its way with a person |
 
-*The order `no-move`*: only a living cluster knows a generation of a tenant, and the comparison stops there. Ask the other hub. If it has an `arrival` for it, bring that record. If not: `order <tenant> <generation> no-move`.
+**A tenant on the list with `DOUBT`** lacks a signed record. It is written closed, nothing of it is deleted, and the list goes on. First ask the other hub for the record that the line names, and bring it with `recovery add-record`. If the other hub has none, **two different people** each give the order, with their own name; one alone, or one twice, changes nothing.
+
+| The other hub says | Order |
+|---|---|
+| It has no such record, and none is on its way | `order <tenant> <generation> no-move`, twice |
+| The missing record is a `departure` of this hub | **First the other hub refuses that arrival**, and its `refused` comes here with `add-record`. Only then `no-move`, twice. In the other order, a late `departure` could open the tenant there while it is opened here |
+| It has used or seen the id, but has no `arrival` of this generation; or only a file that cannot be believed speaks of the id | `order <tenant> <generation> never-here`, twice. The generation, or the whole id, is then never used here |
+
+*`FOR THE OTHER HUB: <file>` in step 12*: this hub signed a `taken` again. Carry the file to the other hub, which takes it (`POST /move-records` there). **Never put it back here with `add-record` yourself**: only the file as the other hub gives it back proves that it was taken. If that hub turns it away, it has a `refused`: bring that one here.
 
 **Why the sync stays off until step 14.** Registry, Git and archive can come back together from before a tenant left. Then all three agree that it is `active` here, and its file says so. Argo CD applies a file whatever the service says: the tenant would run at two hubs. So step 7 leaves the ApplicationSet controller at zero and the sync closed. Step 12 writes what the records say, `departed` among it. Only step 14 lets Argo CD read the files. **Do not start that controller by hand before**, not to look at something either.
 

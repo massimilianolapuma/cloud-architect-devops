@@ -52,6 +52,7 @@ expect "Pod Security restricted" "$(q "$(sel Namespace tenant-acme) | .metadata.
 expect "label tenant.cad/env" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/env\"]")" "prod"
 # The product's workload goes to zero in wave -1 (reference/gitops-promotion): its namespace exists before.
 expect "namespace before the product's first wave" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")" "-2"
+expect "a namespace that a later file does not name keeps nothing OutOfSync, and only a namespace" "$(q 'select(.metadata.annotations["argocd.argoproj.io/compare-options"] != null) | .kind + " " + .metadata.annotations["argocd.argoproj.io/compare-options"]')" "Namespace IgnoreExtraneous"
 expect "namespace carries the protection marks" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
 expect "network policies" "$(q 'select(.kind == "NetworkPolicy") | .metadata.name' | sort | tr '\n' ' ')" "allow-dns-egress allow-same-namespace allow-shared-database-egress default-deny "
 expect "egress to the shared cluster on 5432 only" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .spec.egress[0].ports[0].port")" "5432"
