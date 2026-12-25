@@ -8,8 +8,16 @@ namespace TenantProvisioner.Moves;
 /// they use are the server's own: <see cref="Provisioner.OpenAsync"/> fixes the search path of every session.</summary>
 internal static class MoveSession
 {
+    /// <summary>
+    /// A Job that was killed with its node says no goodbye. With the server's own settings its session, and the lock of
+    /// the move with it, can stay for two hours, and the next Pod waits while the tenant is stopped. So the server asks
+    /// this side after 15 s of silence, and gives the session up 15 s later; also in the middle of a long statement.
+    /// </summary>
+    private const string Alive =
+        "-c tcp_keepalives_idle=15 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3 -c tcp_user_timeout=30000 -c client_connection_check_interval=10000";
+
     public const string Options =
-        "-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0";
+        $"-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0 {Alive}";
 
     /// <summary>PostgreSQL lets a role end its own sessions. It is asked only: the number is of those that were there.</summary>
     public const string EndOthers =
