@@ -1,10 +1,103 @@
-# Results: the comparison after a disaster (trial T2 of the platform recovery)
+# Results: recovery of the platform
+
+Everything here ran on the Podman machine `cad`, minikube profile `cad`, on one Mac. Local times. Only what was seen is recorded. **No time in this file supports a recovery target**: there were three small tenants, one node, and the images were on the machine already.
+
+The trial T2, the comparison with living tenants in four disasters, has its own part below ("Trial T2").
+
+## The proof: P1 to P3 and T3
+
+`task ref:platform-recovery`, commit `23b5230`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 02:43 to 03:22. The proof itself took 1575 s; the rest is the bootstrap and the first backups. Lowest free disk of the machine 7477 MB. Log: `.work/platform-recovery/build/25-full.log`, on this Mac only.
+
+| Assertion | What was seen |
+|---|---|
+| P1a, P1b | Three tenants with rows of their own. After the moment that the rebuild comes back to, `pr-initech` was suspended (so the registry of that moment does not know it, and Git does) and `pr-acme` got a new password |
+| P1c | The archiver's credential could add an archive, not read, replace or remove one. Refused, with nothing unpacked: see "Archives that were refused" |
+| T3 | The profile was deleted. The store, a container outside it, answered with the same objects as before |
+| P2a | The newest file in the archive was false and was refused; a person named the right one, with a reason |
+| P2b | A new cluster, four repositories from the bundles with the head from before the loss, a test push refused, Argo CD with nothing to sync |
+| P2c | **The registry and OpenBao came back to one moment from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`.** Before that: a gap larger than accepted was refused, one person with two failures was refused, and the step was killed after the first database and ended by somebody else |
+| P2d | A copy of OpenBao with half of its rows from an older backup **opened without an error** and was refused by what the checks read; OpenBao was stopped. The whole copy passed; old tokens and the root token were revoked, the second listener was gone |
+| P2e | Exactly the expected list. Refused on a head that moved after the signature, and with the signatures of another list; then written |
+| P3a | After the first sync every tenant was closed. Two were opened, each after its restore was recorded and by somebody else than who recorded it |
+| P3b | Rows and checksums as before the loss. The products' credentials open their databases, the two passwords from before the loss do not. `pr-initech`, suspended in Git only, stayed closed |
+| P3c | A tenant suspended and resumed on the rebuilt platform; every commit of `tenants.git` is signed by the key that came back with OpenBao |
+| P3d | The three servers archive into new folders and the old ones are whole; the 19 assertions of the bootstrap hold on the rebuilt platform |
+
+Time of each step in that run, for the order of size only:
+
+| Step | Seconds | Step | Seconds |
+|---|---|---|---|
+| 2, the archive | 3 | 10, the charts | 2 |
+| 4, a new cluster and its images | 114 | 11, the comparison | 2 |
+| 6, the repositories | 9 | 12, the list written | 3 |
+| 7, operators and Argo CD | 50 | 14, the tenants' server and the first sync | 69 |
+| 8, registry and OpenBao, second try | 114 | 15, backups again and a new archive | 451 |
+| 9, OpenBao read whole, the service in recovery mode | 45 | | |
+
+Most of step 15 is the restart of the three servers with the plugin's sidecar: each waited about three minutes for its open sessions.
+
+### Archives that were refused
+
+Each with an honest archive as the control, which opened.
+
+| Case | Refused because |
+|---|---|
+| Yesterday's archive, truly signed, under a newer name | It is signed under its old name |
+| One signed by the true key, dated after the loss; one dated tomorrow | Later than the loss; later than now, also when a person names it |
+| An honest one, older than the accepted gap | "Are newer ones hidden?" A person took it by name, with a reason |
+| Another archive in a second step 2 | The incident file holds the name and the SHA-256 of the first |
+| One byte changed; one signed by another key | No good signature by the key on paper |
+| With the start of an intrusion in step 1: an archive from after it, a moment after it, the tenants' data at a moment after it, and step 9 | From the time of the intruder; and a new, empty OpenBao is not built. The archive and the moment from before the intrusion were accepted |
+
+## What goes wrong when the order is left
+
+`task ref:platform-recovery-failures`, commit `f11c402`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 04:01 to 04:42. F1 to F3 took 1658 s. Lowest free disk 7504 MB. Log: `.work/platform-recovery/build/28-failures.log`, on this Mac only.
+
+| Assertion | What was seen (one observation each) |
+|---|---|
+| F1a | The registry came back older than Git and nobody compared. The service refused the head that its registry had not recorded: for 330 s nothing was written and the suspended tenant stayed closed |
+| F1b | Two people confirmed that head without a comparison, and **the closed tenant was opened**. This is what step 11 is for |
+| F2a | OpenBao came back older and a living cluster read it at once: **the tenant's Secret went back to the old password, and External Secrets reported no error** |
+| F2b | In the order of step 14 the newer value was found and written back. External Secrets, reading OpenBao again, left it alone for 150 s |
+| F3a | A commit by the stolen key was refused by Argo CD (`signed with unallowed key`) and opened nobody. Until the seal the service wrote nothing either, a suspension included |
+| F3b | After a seal by the new key, confirmed by two people, the waiting suspension was written and applied |
+
+F3 replaces one key in a living OpenBao. It is not the new, empty OpenBao that a theft asks for.
+
+## What the runs found
+
+Faults of this piece, corrected before the run above:
+
+| Seen | Now |
+|---|---|
+| **No packet passes between two Podman networks on this machine.** The first backup waited for the store without an error | The store joins the profile's network when the cluster needs it. It survived the deletion of the profile in that state, and leaves that network afterwards |
+| The store takes the same name a second time, as a new version, unless the client asks that the name be free | The reader takes the first version of a name. The lock keeps it |
+| Step 9 refused a good copy: it counted a row of OpenBao's own, `/core/versions/2.7.3`, as a secret's version | Only rows below `/logical/` are counted |
+| Step 9 said that the torn OpenBao was stopped while its Pod was still ending | It says so when the Pod is gone |
+| The end of a server that still has open sessions takes up to three minutes; the script of F1 waited two | It waits seven |
+| Naming a moment also took away the record that somebody had failed the step, so the same person could go on (from the correction below) | A failed try stays on record |
+| The wait for the last log file waited for an empty one, when PostgreSQL had switched by itself a moment before. One whole run stopped on it | It waits for the file that holds the last record |
+| An older archive, truly signed, passed under a newer name; the start of an intrusion held for the archive only; a date or a number that cannot be read let everything pass (found by review) | The rules in `rebuild.mjs`, each with a test beside an accepted value, and the live cases above |
+
+## Not exercised
+
+- **After an intrusion**: a new, empty OpenBao with every secret replaced is not built, so step 9 is refused. Step 14 with a choice for the tenants' data was tried as a rule, not on a cluster; every rebuild here took the newest.
+- Any cloud: the cluster's identity (step 5), a provider's secret store, a store at a provider.
+- Step 3, the old hub shut out, and step 13, Keycloak.
+- A second cluster, and a rebuild with a stamp that lives through all steps. F2 shows the order for its secrets only.
+- An image key replaced while a Pod runs.
+- Premium tenants, moves, Rancher, RKE2, Ceph, a real Git host, DNS, real sizes.
+- OpenBao opened by shares, in a rebuild: the bootstrap ran so, the rebuild with the static key. Several Pods of OpenBao.
+- The envelopes and the people: files in one folder, one person on both sides. The lock of the store was one day.
+- The archive was made from the living servers, not from servers recovered from the newest backup.
+
+## Trial T2: the comparison after a disaster
 
 `t2.sh` on the minikube profile `cad`, Podman machine `cad`, on 2026-12-24. Local times. Only what was seen in these runs is recorded.
 
 **There are two complete runs.** The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
 
-## The run that passed
+### The run that passed
 
 Commit `65293e7`, nothing uncommitted, a profile made new for the trial.
 
@@ -44,7 +137,7 @@ Eleven tenants with a product, two people who sign, and a watcher: 846 looks, wi
 
 Highest memory of the Argo CD application controller: 1123 MiB, with a limit of 2 GiB.
 
-## The run on the changed code
+### The run on the changed code
 
 Commit `50d017b`, nothing uncommitted, a profile made new for the trial, on 2026-12-24.
 
@@ -63,7 +156,7 @@ Twelve tenants with a product, and 953 looks of the watcher, none of which faile
 
 The first list of this run also marked `t2-held` as not known, because the cluster's `Database` object was missing: it counted as gone until the object was back, as in J5.
 
-## The runs before it
+### The runs before it
 
 | Run | Commit | Result |
 |---|---|---|
@@ -73,7 +166,7 @@ The first list of this run also marked `t2-held` as not known, because the clust
 
 **What run 2 showed about the service.** The first sync after a recovery made a new, empty database for a tenant whose purge had already dropped it, and a purge confirmed for such a tenant would never have started. The service now marks the data as gone (`reference/control-plane/README.md`, "Data gone") and takes an Application without an operation as settled. J1 to J5 are the cases for it.
 
-## Changed after the run
+### Changed after the run
 
 A review by reading, on 2026-12-24, found three faults that the first run had not met. They are corrected, each with a test that failed before, and the corrections and the new cases then ran on the cluster ("The run on the changed code"). The tests of the service ran on the same day: 681 without a database, and `task services:test:db` twice, 63 tests of the registry and 5 of the step `end-sessions` on PostgreSQL 17.12.
 
@@ -91,7 +184,7 @@ Also changed, and part of every case: the cluster is read by `read-cluster.sh`; 
 
 **The registry is restored whole, as `t2.sh` does** (`pg_dump --clean`, the service stopped). After any other repair by hand, delete the row before the service starts, `DELETE FROM repository_head;`: rows replaced in place are not noticed otherwise.
 
-## Not exercised
+### Not exercised
 
 - A lost cluster, whose tenants are all marked as without their data, and the restore itself.
 - A premium tenant.

@@ -18,7 +18,7 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | `rebuild.mjs` | The rules, without a cluster: order of the steps, who takes over, the one moment, the accepted gap, when a copy of OpenBao is not whole |
 | `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens |
 | `archive.sh` | The daily archive, the envelopes, and how both are opened |
-| `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client |
+| `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client. It has a network of its own and joins the profile's while the cluster needs it, because no packet passes between two Podman networks there |
 | `lib.sh` | Archives of the servers, recovery to a moment, living Secrets compared with OpenBao |
 | `read-cluster.sh` | What a living cluster has of its tenants, for the comparison |
 | `up.sh`, `before.sh`, `archives.sh`, `check.sh`, `after.sh`, `failures.sh`, `down.sh` | The stage, the proof, the clean-up |
