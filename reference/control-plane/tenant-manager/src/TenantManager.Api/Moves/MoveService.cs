@@ -592,6 +592,8 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         var number = (lists.LastOrDefault()?.List.Number ?? 0) + 1;
         // With every id that this hub was told of: the next hub must not take one that is still at a hub before this one.
         var told = lists.SelectMany(l => l.List.Ids).ToList();
+        // And every id of the store: a registry may have lost the row, and the records still know it.
+        told.AddRange((await store.ListAsync(ct)).Where(n => !n.StartsWith(IdList.Folder + "/", StringComparison.Ordinal)).Select(n => n.Split('/')[0]));
         var closing = await registry.CloseOnboardingAsync(number, ids => new IdList(number, Hub, to, ids.Concat(told).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()).Render(), audit, ct);
         if (closing.Number != number || closing.Paper is null || IdList.Parse(closing.Paper).Target != to)
         {

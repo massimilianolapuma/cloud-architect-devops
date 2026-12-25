@@ -183,11 +183,11 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
     /// <summary>What the registry kept and the store lacks. Never one whose opposite answer is in the store: two people answered in the place of this hub, and that counts.</summary>
     public IReadOnlyList<KeptRecord> Kept { get; init; } = [];
 
-    /// <summary>By tenant: a file that the registry kept, that the store lacks, and that cannot be believed. It counts for nothing.</summary>
-    public IReadOnlyDictionary<string, string> BadPapers { get; init; } = new Dictionary<string, string>();
+    /// <summary>Files that the registry kept, that the store lacks, and that cannot be believed. They count for nothing, and each is a doubt.</summary>
+    public IReadOnlyList<(string Tenant, string Record, string Why)> BadPapers { get; init; } = [];
 
     /// <summary>Every tenant of which the store has something, or should have.</summary>
-    public IEnumerable<string> Tenants => _byTenant.Select(g => g.Key).Concat(Unbelieved.Keys).Concat(BadPapers.Keys).Concat(Kept.Select(k => k.Record.Tenant)).Distinct(StringComparer.Ordinal);
+    public IEnumerable<string> Tenants => _byTenant.Select(g => g.Key).Concat(Unbelieved.Keys).Concat(BadPapers.Select(b => b.Tenant)).Concat(Kept.Select(k => k.Record.Tenant)).Distinct(StringComparer.Ordinal);
 
     /// <param name="believed">What was verified before, by name and digest: a signature that was good stays good, so only new files are looked at.</param>
     /// <param name="papers">The files that the registry kept. They are only read.</param>
@@ -222,7 +222,7 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
             }
         }
         var kept = new List<KeptRecord>();
-        var bad = new Dictionary<string, string>(StringComparer.Ordinal);
+        var bad = new List<(string, string, string)>();
         foreach (var (name, file) in (papers ?? new Dictionary<string, string>()).OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             if (all.Files.ContainsKey(name) || (RecordStoreRules.OppositeOf(name) is { } other && all.Files.ContainsKey(other)))
@@ -236,7 +236,7 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
             }
             catch (MoveRefusedException e)
             {
-                bad[TenantOf(name) ?? throw new RecordStoreException($"the registry keeps {name}, which is no record")] = $"the registry keeps {name}, the store lacks it, and it cannot be believed: {e.Message}";
+                bad.Add((TenantOf(name) ?? throw new RecordStoreException($"the registry keeps {name}, which is no record"), name, $"the registry keeps {name}, the store lacks it, and it cannot be believed: {e.Message}"));
             }
         }
         return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads, Unbelieved = unbelieved, Kept = kept, BadPapers = bad };
@@ -259,6 +259,9 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
     public MovesRead With(string tenant, IEnumerable<MoveRecord> more) => new(Hub, [.. Of(tenant), .. more], Digest, Placement) { Unbelieved = Unbelieved };
 
     public IEnumerable<MoveRecord> Of(string tenant) => _byTenant[tenant];
+
+    /// <summary>Whether the store has anything of this id, also what cannot be believed.</summary>
+    public bool Knows(string tenant) => _byTenant.Contains(tenant) || Unbelieved.ContainsKey(tenant);
 
     /// <summary>Where the records leave the tenant; or why they do not say it: they contradict each other, or one of them cannot be believed.</summary>
     public (MoveState? State, string? Contradiction) StateOf(string tenant)

@@ -113,7 +113,7 @@ public sealed class Comparison
             .Concat(sources.Incident.Orders.Select(o => o.Tenant))
             .Concat(sources.Clusters.Values.OfType<ClusterSnapshot>().SelectMany(c => c.Tenants.Keys))
             .Distinct(StringComparer.Ordinal)
-            .ToDictionary(id => id, id => CopiesOf(rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id), moves.GetValueOrDefault(id)?.State, sources.Moves), StringComparer.Ordinal);
+            .ToDictionary(id => id, id => CopiesOf(rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id), moves.GetValueOrDefault(id), sources.Moves), StringComparer.Ordinal);
         var unread = said.OrderBy(t => t.Key, StringComparer.Ordinal)
             .SelectMany(t => t.Value.Select(s => s.Settings.Cluster).OfType<string>().Distinct(StringComparer.Ordinal)
                 .Where(c => !sources.Clusters.ContainsKey(c)).Select(c => $"{c} (of {t.Key})")).ToList();
@@ -136,6 +136,10 @@ public sealed class Comparison
     private sealed record Standing(MoveState? State, IReadOnlyList<Need> Lacks, string? Doubt, string? SettledBy, int Generation, IReadOnlyList<KeptRecord> PutBack, IReadOnlyList<string> Notes)
     {
         public static readonly Standing None = new(null, [], null, null, 0, [], []);
+
+        /// <summary>A record that shows that the tenant was here, when nothing says in which generation it is; then <c>Generation</c> is the highest that it can have.</summary>
+        public MoveRecord? OnlyTrace { get; init; }
+
 
         /// <summary>Two people say that nothing is missing: a tenant that was seen to live here since its arrival was accepted, and `taken` was handed to nobody.</summary>
         public bool AcceptedAgain => SettledBy is not null && State is { To: MovedTo.Arriving, Departure: not null } arrival && Lacks.Contains(MoveWitness.LivedAs(arrival.Said.Tenant, arrival.Generation));
@@ -168,6 +172,10 @@ public sealed class Comparison
         var onClusters = sources.Clusters.Values.OfType<ClusterSnapshot>().Select(c => c.Tenants.GetValueOrDefault(id)).OfType<ClusterTenant>().Select(t => t.Voice.Generation).ToList();
         int copies = new[] { row?.Tenant.Generation, file?.Voice.Generation, offboard?.Voice.Generation, known?.Voice.Generation }.Max() ?? 0;
         var generation = Math.Max(Math.Max(copies, onClusters.Max() ?? 0), state?.Here ?? 0);
+        // Every copy is lost, and the records still know the id: it gets a row, closed. Without one no list of ids of this hub would be whole.
+        int HereAs(MoveRecord r) => r.Target == moves.Hub ? r.Generation : r.Left ?? Math.Max(1, r.Generation - 1);
+        var trace = generation == 0 ? moves.Of(id).MaxBy(HereAs) : null;
+        generation = trace is null ? generation : HereAs(trace);
 
         // Whichever copy shows that a generation was arriving here, every other one that shows it alive was made after `taken`. And after
         // a departure the id lives here again only as an arrival.
@@ -203,7 +211,8 @@ public sealed class Comparison
         var back = kept.Where(k => k.Record.Kind != RecordKinds.Taken || settled is not null).ToList();
         moves = store.With(id, back.Select(k => k.Record));
         (state, var contradiction) = moves.StateOf(id);
-        var lacks = needs.Distinct().Where(n => !MoveWitness.IsThere(n, moves)).ToList();
+        var bad = store.BadPapers.Where(b => b.Tenant == id).ToList();
+        var lacks = needs.Concat(bad.Select(b => new Need(b.Record, MoveWitness.Kept))).Append(Need.OfContradiction(id)).Distinct().Where(n => !MoveWitness.IsThere(n, moves)).ToList();
         lacks.RemoveAll(n => lacks.Any(more => more.Record == n.Record && more.Seen.StartsWith(n.Seen + " ", StringComparison.Ordinal)));
         var notes = new List<string>();
         if (back.Count > 0)
@@ -215,7 +224,7 @@ public sealed class Comparison
             notes.Add($"only the registry kept {taken.Record.Name}. It is not put back before two people have asked the other hub whether a `refused` for it exists: there is none, order `{IncidentOrder.NoMove}` for generation {generation}; there is one, it is brought here");
         }
         var doubt = contradiction
-            ?? (settled is null ? string.Join("; ", lacks.Select(n => n.Text).Concat(store.BadPapers.TryGetValue(id, out var bad) ? [bad] : [])) is { Length: > 0 } open ? open : null
+            ?? (settled is null ? string.Join("; ", lacks.Where(n => bad.All(b => b.Record != n.Record || n.Seen != MoveWitness.Kept)).Select(n => n.Text).Concat(bad.Select(b => b.Why))) is { Length: > 0 } open ? open : null
                 : state is { To: MovedTo.Arriving, Departure: null } arrival && lacks.Contains(MoveWitness.LivedAs(id, arrival.Generation)) ? $"{settled} say that the other hub has no more, and it lived here: then it departed there, and that `departure` is there"
                 : null);
         if (settled is not null)
@@ -223,7 +232,7 @@ public sealed class Comparison
             notes.Add($"{settled} say that they asked the other hub, and that it has no record of this tenant that is missing here. A `taken` that is signed or put back after this is brought there before anybody resumes the tenant: if that store takes it, no `refused` is there");
         }
         return new Standing(state, lacks, doubt is null ? null
-            : $"{doubt}. {MoveWitness.WayOut}. The generation to name is {generation}{(asked.Count == 1 ? $"; {asked[0]} said so, and a second person has to" : "")}", settled, generation, back, notes);
+            : $"{doubt}. {MoveWitness.WayOut}. The generation to name is {generation}{(asked.Count == 1 ? $"; {asked[0]} said so, and a second person has to" : "")}", settled, generation, back, notes) { OnlyTrace = trace };
     }
 
     /// <summary>
@@ -403,8 +412,9 @@ public sealed class Comparison
             : row.DataGone is not null && says < Closedness.Suspended ? Closedness.Suspended : says);
     }
 
-    private static List<Said> CopiesOf(RegistryRow? row, TenantFile? file, TenantFile? offboard, KnownTenant? known, MoveState? move, MovesRead? records)
+    private static List<Said> CopiesOf(RegistryRow? row, TenantFile? file, TenantFile? offboard, KnownTenant? known, Standing? standing, MovesRead? records)
     {
+        var move = standing?.State;
         var said = new List<Said>();
         if (row?.Tenant is { } t)
         {
@@ -429,6 +439,10 @@ public sealed class Comparison
             var tier = move.Departure?.Tier ?? Tiers.Standard;
             said.Add(new Said(Copies.Records, null, move.Here, new TenantSettings(move.Said.Env, tier, move.Departure?.Class ?? TenantClasses.Customer,
                 said.OrderByDescending(s => s.Generation).Select(s => s.Settings.Cluster).FirstOrDefault(c => c is not null) ?? records!.Placement.ClusterFor(tier, move.Said.Tenant), move.Departure?.Ring)));
+        }
+        if (said.Count == 0 && standing?.OnlyTrace is { } trace)
+        {
+            said.Add(new Said(Copies.Records, null, standing.Generation, new TenantSettings(trace.Env, Tiers.Standard, TenantClasses.Customer, records!.Placement.ClusterFor(Tiers.Standard, trace.Tenant), null)));
         }
         return said;
     }
@@ -497,6 +511,11 @@ public sealed class Comparison
         if (move is not null && (move.To != MovedTo.Here || move.Closed != ClosedMarks.None || (voices.All(v => v.Generation != move.Here) && onCluster?.Generation != move.Here)))
         {
             voices.Add(new Voice(Copies.Records, move.Here, move.Closed == ClosedMarks.Offboarding ? Closedness.Purge : Closedness.Suspended));
+        }
+        if (voices.Count == 0 && standing.OnlyTrace is { } trace)
+        {
+            voices.Add(new Voice(Copies.Records, standing.Generation, Closedness.Suspended));
+            notes.Add($"only {trace.Name} shows that this tenant was here: its generation is at most {standing.Generation}, and everything else of it is lost");
         }
         var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
         if (generations.Count > 0 && (move ?? (object?)doubt) is not null)

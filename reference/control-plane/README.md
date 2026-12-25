@@ -397,10 +397,12 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **The whole hub stops** (`503`) only for what is about the whole: a head of the tenants repository that this registry did not record, a record store that was never
   read and does not answer, one that lacks the head that this registry saw last, or a list of ids in it that cannot be believed. Then nobody knows whose record is
   gone. Two people end it: they confirm the head, or say in a recovery that the store is whole. The three calls that are about **every** id, the list of ids for the other hub,
-  the last known list and a new tenant, wait also while any row is behind its records: that registry came back from an older copy, and the ids that it lost show nowhere.
+  the last known list and a new tenant, wait also while any row is behind its records: that registry came back from an older copy, and the ids that it lost show nowhere. An id with records and no row counts as that, whatever else is wrong with its records, and the list of ids names every id that the records know.
+  An id of which only a record is left gets a row at the comparison: suspended, its data not known.
 - **An order to close always passes**, `POST /tenants/{id}/suspension`, also for a tenant in doubt and while the hub stops. The file that is there is written with
   `lifecycle: suspended` and without a rehearsal, whatever else waits for this tenant; the rest waits. It is written also on a head that the registry does not know, and does not make it
-  a known one. Not on a commit of somebody else (one without the service's signature): then the answer says how to close by hand. The comparison counts the order for the id, not for a generation.
+  a known one. **It is never refused because it cannot take effect yet**: Git away, a head without the service's signature, or no file of the tenant there. Row, event and outbox entry are written, `202` says in `note` that
+  the order is not in force yet, why, and how to close by hand meanwhile; it goes out by itself once the file can be written. The comparison counts the order for the id, not for a generation.
   A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
   seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
   that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
@@ -427,7 +429,7 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **How a doubt ends**, and nothing else ends it. *Its record comes back* from the other hub, or from this registry. *Or two people say that the other hub has none*: each asks there, and gives the
   order `no-move` with their own name for the tenant and the generation that the list says. Then a tenant that was seen to live here is written as accepted and closed, and
   `POST .../move/acceptance` signs `taken` again; an arrival that no other hub knows is given up, held if its cluster has something of it; a departure that no other hub knows did not happen. In every case a
-  person resumes the tenant afterwards. The row keeps the names of the missing records in between (`hub_move.Doubt`), and so does the last known list, because the witness itself may be gone by then.
+  person resumes the tenant afterwards. The row keeps every reason in between, the names of the missing records too (`hub_move.Doubt`), and so does the last known list, because the witness itself may be gone by then.
   *No way by name*: a file in the store that cannot be believed. The store is made again with the records of the other hub, and two people say that it is whole.
 - **Where this could lead to a tenant that is open at two hubs.** Two people say that no `refused` exists, and it does: this hub puts `taken` back, and the other one takes its tenant back. The stores then
   refuse each other's answer. So **bring `taken` to the other hub before anybody resumes the tenant**: if that store takes it, no `refused` is there.

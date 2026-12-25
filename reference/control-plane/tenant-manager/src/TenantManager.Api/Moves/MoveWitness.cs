@@ -13,7 +13,10 @@ public sealed record Need(string Record, string Seen)
 
     public static IEnumerable<Need> Parse(string? text) => (text ?? "").Split("; ", StringSplitOptions.RemoveEmptyEntries).Select(n => new Need(n[..n.IndexOf(' ')], n[(n.IndexOf(' ') + 1)..]));
 
-    public string Text => $"{Record} is not in the store, and {MoveWitness.Saw(Seen)}";
+    /// <summary>The records of an id did not say where it is. That ends once they do, and only a comparison sees it.</summary>
+    public static Need OfContradiction(string id) => new($"{id}/*/records", MoveWitness.Contradicted);
+
+    public string Text => Seen == MoveWitness.Contradicted ? MoveWitness.Saw(Seen) : $"{Record} is not in the store, and {MoveWitness.Saw(Seen)}";
 }
 
 /// <summary>
@@ -24,7 +27,7 @@ public sealed record Need(string Record, string Seen)
 /// </summary>
 public static class MoveWitness
 {
-    public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found";
+    public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found", Kept = "kept", Contradicted = "contradicted";
 
     /// <summary>How a doubt ends. No way opens anything: a record only says again what was signed.</summary>
     public const string WayOut = "Ask the other hub: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. "
@@ -38,6 +41,8 @@ public static class MoveWitness
         Stopped => "the tenant was seen stopped for it, or departing to it",
         Said => "it was seen as stored",
         Files => "its files were seen in use",
+        Kept => "the registry kept a file of that name that cannot be believed",
+        Contradicted => "the records of this id contradicted each other, or one of them could not be believed",
         _ => "that generation is on a cluster: nobody can tell whether it came from another hub",
     };
 
@@ -146,6 +151,10 @@ public static class MoveWitness
 
     public static bool IsThere(Need need, MovesRead moves)
     {
+        if (need.Seen == Contradicted)
+        {
+            return moves.StateOf(need.Record.Split('/')[0]).Contradiction is null;
+        }
         var (parts, seen) = (need.Record.Split('/'), need.Seen.Split(' '));
         return moves.Of(parts[0]).Any(r => (parts[1] == "*" || r.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) == parts[1])
             // One move has one answer: where the opposite one is, this one never comes.
@@ -164,24 +173,18 @@ public static class MoveWitness
 
     /// <summary>
     /// Why the service leaves this tenant alone, for the row as it is; null when row and records fit. <paramref name="behind"/>: the row is
-    /// older than the records, so the registry came back from an older copy.
+    /// older than the records, or there is none, so the registry came back from an older copy. That holds whatever else is wrong with them.
     /// </summary>
     public static string? Doubt(string id, Tenant? row, MovesRead moves, out bool behind)
     {
-        behind = false;
-        var needs = row is null ? [] : Of(row).Concat(LivesHere(row) && Came(id, row.Generation, moves) ? [LivedAs(id, row.Generation)] : []);
-        if (needs.Distinct().Where(n => !IsThere(n, moves)).Select(n => n.Text).ToList() is { Count: > 0 } lacks)
-        {
-            return string.Join("; ", lacks);
-        }
         var (state, contradiction) = moves.StateOf(id);
-        if (contradiction is not null)
-        {
-            return contradiction;
-        }
-        var why = row?.HubMove?.Doubt is not null ? "its records are here now, and the comparison has not decided on them yet" : IsBehind(row, state);
-        behind = why is not null && row?.HubMove?.Doubt is null;
-        return why;
+        var kept = row?.HubMove?.Doubt is not null;
+        var old = kept ? null : IsBehind(row, state) ?? (row is null && moves.Knows(id) ? $"records of {id} are in this hub's store, and there is no row" : null);
+        var needs = row is null ? [] : Of(row).Concat(LivesHere(row) && Came(id, row.Generation, moves) ? [LivedAs(id, row.Generation)] : []);
+        var lacks = needs.Distinct().Where(n => !IsThere(n, moves)).Select(n => n.Text).ToList();
+        // A row of now that knows more than its store does not fit it either: that store is the older one.
+        behind = old is not null && (row is null || lacks.Count == 0 || row.Generation < state!.Here);
+        return contradiction ?? (lacks.Count > 0 ? string.Join("; ", lacks) : kept ? "its records are here now, and the comparison has not decided on them yet" : old);
     }
 
     /// <summary>

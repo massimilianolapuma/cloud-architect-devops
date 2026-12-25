@@ -123,6 +123,8 @@ public sealed class GuardedHeads(IRepositoryHeads heads, MoveGuard guard) : IRep
 public static class MoveGuardMiddleware
 {
     private const string Said = "MoveGuard";
+    private const string ByHand = ". The order is written down and NOT IN FORCE YET; it goes out by itself once the file can be written. Until then close by hand, two people: "
+        + "with the sync of the tenant's Application off, scale every workload in its namespace to 0, and take the login from its role in the database";
 
     /// <summary>Marks the one call that passes while the records object: the suspension.</summary>
     public sealed record OnlyCloses;
@@ -145,12 +147,6 @@ public static class MoveGuardMiddleware
             var closes = endpoint.Metadata.GetMetadata<OnlyCloses>() is not null;
             var why = endpoint.Metadata.GetMetadata<AboutEveryId>() is null ? await guard.WhyNotAsync(http.RequestAborted) : await guard.WhyNotEveryIdAsync(http.RequestAborted);
             var doubt = why is null && http.GetRouteValue("id") is string id ? await guard.WhyNotAsync(id, http.RequestAborted) : null;
-            if (closes && await UnwritableAsync(http) is { } unwritable)
-            {
-                await Refuse(http, StatusCodes.Status503ServiceUnavailable, $"{unwritable}. The file cannot be written, so this order would close nobody. Close by hand, two people: "
-                    + "with the sync of the tenant's Application off, scale every workload in its namespace to 0, and take the login from its role in the database");
-                return;
-            }
             if (!closes && (why ?? doubt) is { } refused)
             {
                 await Refuse(http, why is null ? StatusCodes.Status409Conflict : StatusCodes.Status503ServiceUnavailable, refused);
@@ -163,8 +159,11 @@ public static class MoveGuardMiddleware
 
     private static Task Refuse(HttpContext http, int status, string why) => Results.Problem(statusCode: status, title: "Nothing is written", detail: why).ExecuteAsync(http);
 
-    /// <summary>An order that only closes is written also on a head that this registry does not know, but on no commit of somebody else.</summary>
-    private static async Task<string?> UnwritableAsync(HttpContext http)
+    /// <summary>
+    /// Why an order to close cannot take effect yet; null when its file can be written. The order is written down all the same, row and outbox, and
+    /// goes out by itself later. It may close a file on a head that this registry does not know, but on no commit of somebody else.
+    /// </summary>
+    public static async Task<string?> WhyNotInForceAsync(HttpContext http, string id)
     {
         if (http.RequestServices.GetService<ITenantRepository>() is not { } repository)
         {
@@ -172,11 +171,16 @@ public static class MoveGuardMiddleware
         }
         try
         {
-            return await repository.ReadHeadAsync(http.RequestAborted) is { Sha: not null, SignedByService: false } head ? $"the head of the tenants repository, {head.Sha}, is not signed by the service key" : null;
+            var head = await repository.ReadHeadAsync(http.RequestAborted);
+            var why = head is { Sha: not null, SignedByService: false } ? $"the head of the tenants repository, {head.Sha}, is not signed by the service key"
+                : !head.Files.ContainsKey($"tenants/{id}.yaml") && (Objection(http) ?? (http.RequestServices.GetService<IRepositoryHeads>() is { } heads ? await heads.WhyForeignAsync(head.Sha, http.RequestAborted) : null)) is not null
+                    ? "the tenants repository has no file of this tenant to close"
+                : null;
+            return why is null ? null : $"{why}{ByHand}";
         }
-        catch (InvalidOperationException)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            return "the tenants repository cannot be read";
+            return $"the tenants repository cannot be read{ByHand}";
         }
     }
 }

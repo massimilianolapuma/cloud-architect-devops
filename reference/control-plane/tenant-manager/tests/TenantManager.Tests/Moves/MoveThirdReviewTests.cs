@@ -227,6 +227,88 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
         Assert.Null(await Guard());
     }
 
+    /// <summary>
+    /// Every reason for a doubt is kept in the row. Also when what gave it is gone again and nobody has compared: one person does not open the
+    /// tenant, and the service leaves it alone. Only a comparison that finds the records whole, or two people, ends it.
+    /// </summary>
+    [Theory]
+    [InlineData("the store lacks a record that the row knows")]
+    [InlineData("the store lacks a record that a file knows")]
+    [InlineData("the store lacks a record that the list knows")]
+    [InlineData("a file that the registry kept cannot be believed")]
+    [InlineData("a file in the store cannot be believed")]
+    [InlineData("the records contradict each other")]
+    [InlineData("only a cluster has the generation")]
+    public async Task NoReasonForADoubt_IsForgotten(string reason)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        Action gone = () => Store(Records.Copied(), Records.Departure(), Records.Refused());
+        Store(Records.Arrival());
+        switch (reason)
+        {
+            case "the store lacks a record that the row knows":
+                _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 1, HasDeparted = true } });
+                break;
+            case "the store lacks a record that a file knows":
+                _s.Push("acme", RecoveryScenario.File("acme", "suspended", 1, move: "departed"));
+                break;
+            case "the store lacks a record that the list knows":
+                _s.Known("acme", "departed", true);
+                break;
+            case "a file that the registry kept cannot be believed":
+                _s.Registry.Papers["acme/2/departure"] = "not a record";
+                gone += () => _s.Registry.Papers.Clear();
+                break;
+            case "a file in the store cannot be believed":
+                _store.Files["acme/2/departure"] = "not a record";
+                gone = () => _store.Files.Remove("acme/2/departure");
+                break;
+            case "the records contradict each other":
+                Store(Records.Departure(), Records.Taken(), Records.Refused());
+                gone = () => _store.Files.Remove("acme/2/taken");
+                break;
+            default:
+                _s.Tenant("acme", cluster: "active/3");
+                gone = () => Store(Records.Copied(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A));
+                break;
+        }
+
+        Assert.NotNull((await Recovered()).Doubt);
+        Assert.NotNull(Acme.HubMove!.Doubt);
+        for (var after = 0; after < 2; after++)
+        {
+            Assert.Contains("only a comparison ends that", (await _s.Registry.ResumeAsync("acme", Rita, No)).Reason);
+            Assert.Contains("acme is in doubt", await Guard());
+            gone();
+        }
+        _s.Known("acme", "departed", false);
+
+        Assert.Null((await Recovered()).Doubt);
+        Assert.Null(Acme.HubMove?.Doubt);
+        Assert.NotEqual(TenantStates.Ready, Acme.State);
+        Assert.Null(await Guard());
+    }
+
+    /// <summary>Everything of a tenant is lost but a record: it gets a row, closed and without data, so that this hub knows its ids again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnIdThatOnlyTheRecordsKnow_GetsARow(bool contradictory)
+    {
+        Store(Records.Arrival());
+        if (contradictory)
+        {
+            Store(Records.Departure(), Records.Taken(), Records.Refused());
+        }
+        Assert.NotNull(await new MoveGuard(_s.Registry, null, _store, Book).WhyNotEveryIdAsync(No));
+
+        Assert.Equal(contradictory, (await Recovered()).Doubt is not null);
+
+        Assert.Equal((TenantStates.Suspended, 1, TenantData.Unknown), (Acme.State, Acme.Generation, Acme.DataGone));
+        Assert.NotEqual(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind);
+        Assert.Null(await new MoveGuard(_s.Registry, null, _store, Book).WhyNotEveryIdAsync(No));
+    }
+
     /// <summary>The same order in the incident file, for a generation that does not count any more.</summary>
     [Fact]
     public async Task AnOrderInTheIncidentFile_ForAnOlderLife_ClosesTheOneThatWins()

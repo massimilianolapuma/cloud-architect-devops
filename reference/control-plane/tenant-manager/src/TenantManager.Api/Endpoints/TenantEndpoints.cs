@@ -227,8 +227,16 @@ public static partial class TenantEndpoints
 
         // One operator alone, to cut access in an incident (CP-D24); lifted by an operator.
         tenants.MapPost("/{id}/suspension", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
-            await registry.SuspendAsync(id, AuditOf(http), ct) is var result && MoveGuardMiddleware.Objection(http) is { } why
-                ? ToHttp(result with { Reason = $"{(result.Reason is null ? "" : result.Reason + ". ")}The file that is there is closed, and nothing else is written. {why}" }) : ToHttp(result))
+        {
+            // Never refused because it cannot take effect yet: row, event and outbox entry first, and then the answer says what is in the way.
+            var result = await registry.SuspendAsync(id, AuditOf(http), ct);
+            if (result.Kind != ResultKind.Accepted)
+            {
+                return ToHttp(result);
+            }
+            var says = new[] { result.Reason, await MoveGuardMiddleware.WhyNotInForceAsync(http, id), MoveGuardMiddleware.Objection(http) is { } why ? $"Of this tenant only what closes it is written. {why}" : null }.OfType<string>().ToList();
+            return ToHttp(says.Count == 0 ? result : result with { Reason = string.Join(". ", says) });
+        })
             // It passes also while the hub stops, and for a tenant in doubt. The comparison counts it for the id, whichever generation wins.
             .WithMetadata(new MoveGuardMiddleware.OnlyCloses())
             .RequireAuthorization(AuthSetup.Operate);
