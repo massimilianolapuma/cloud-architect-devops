@@ -184,16 +184,18 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
     [Fact]
     public async Task TheStateAndTheMark_AreSeen_AndTheDatabaseIsEmptied()
     {
+        var mark = new LoadMark(false, 7, new string('a', 64));
         await using var held = await Arriving(B).LockAsync(_password, CancellationToken.None);
-        Assert.Equal(new ArrivalState(HasObjects: true, Loading: false), await held.StateAsync(CancellationToken.None));
+        Assert.Equal(new Dictionary<string, long> { ["public.orders"] = 500, ["public.log"] = 200 }, await held.RowsAsync(CancellationToken.None));
+        Assert.Equal(new ArrivalState(HasObjects: true, null), await held.StateAsync(CancellationToken.None));
 
-        await held.MarkAsync(loading: true, CancellationToken.None);
+        await held.MarkAsync(mark, CancellationToken.None);
         await held.EmptyAsync(CancellationToken.None);
 
-        Assert.Equal(new ArrivalState(HasObjects: false, Loading: true), await held.StateAsync(CancellationToken.None));
+        Assert.Equal(new ArrivalState(HasObjects: false, mark.ToString()), await held.StateAsync(CancellationToken.None));
         await held.CheckHeldAsync(CancellationToken.None);
-        await held.MarkAsync(loading: false, CancellationToken.None);
-        Assert.Equal(new ArrivalState(HasObjects: false, Loading: false), await held.StateAsync(CancellationToken.None));
+        await held.MarkAsync(null, CancellationToken.None);
+        Assert.Equal(new ArrivalState(HasObjects: false, null), await held.StateAsync(CancellationToken.None));
     }
 
     /// <summary>One thing of each kind that is no table. A trusted extension, which the operator makes, does not count.</summary>
@@ -235,7 +237,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
 
         await using var held = await Arriving(A).LockAsync(_password, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.False((await held.StateAsync(CancellationToken.None)).Loading);
+        Assert.Null((await held.StateAsync(CancellationToken.None)).Comment);
     }
 
     /// <summary>A trigger on UPDATE does not run when the fields are written, and is as it was afterwards.</summary>

@@ -116,7 +116,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         private readonly SemaphoreSlim _lock = new(1, 1);
 
         public FakeDatabase Data { get; private set; } = new();
-        public bool Loading { get; set; }
+        public string? Comment { get; set; }
         public List<string> Log { get; } = [];
         public string Tool { get; set; } = "17.12";
         public bool LockLost { get; set; }
@@ -166,10 +166,16 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
             public Task<ArrivalState> StateAsync(CancellationToken ct)
             {
                 calls.Next();
-                return Task.FromResult(new ArrivalState(target.Data.Tables.Count > 0, target.Loading));
+                return Task.FromResult(new ArrivalState(target.Data.Tables.Count > 0, target.Comment));
             }
 
-            public Task MarkAsync(bool loading, CancellationToken ct) => Effect(loading ? "mark" : "unmark", () => target.Loading = loading);
+            public Task MarkAsync(LoadMark? mark, CancellationToken ct) => Effect(mark is null ? "unmark" : "mark", () => target.Comment = mark?.ToString());
+
+            public Task<IReadOnlyDictionary<string, long>> RowsAsync(CancellationToken ct)
+            {
+                calls.Next();
+                return Task.FromResult<IReadOnlyDictionary<string, long>>(target.Data.Tables.ToDictionary(t => t.Shape.Name, t => (long)t.Rows.Count));
+            }
 
             public Task EmptyAsync(CancellationToken ct) => Effect("empty", () => target.Data = new FakeDatabase());
 
@@ -250,12 +256,18 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         return to;
     }
 
-    private Task<Arrival> RunInAsync(string folder, string signedHash, ListHeader? header = null, CancellationToken ct = default) =>
-        new InJob(new MovePair(_targetBao.Client(), "transit", Pair), new Cipher(_targetBao.Fields(), _calls), _target, _target, _target, Files(folder))
-            .RunAsync(new MoveTask(header ?? Stop, Declared), "password of the target", signedHash, ct);
+    private static LoadMark Mark(string hash, ListHeader? header = null, long? number = null) =>
+        new((header ?? Stop).IsRehearsal, number ?? (header ?? Stop).Stop ?? 5, hash); // a rehearsal, number 5, comes before stop 7
 
-    private Task AcceptAsync(Report? report = null) =>
-        Acceptance.RunAsync(_target, "password of the target", new MovePair(_targetBao.Client(), "transit", Pair), report ?? new Report(), CancellationToken.None);
+    private Task<Arrival> RunInAsync(string folder, string signedHash, ListHeader? header = null, long? number = null, CancellationToken ct = default) =>
+        new InJob(new MovePair(_targetBao.Client(), "transit", Pair), new Cipher(_targetBao.Fields(), _calls), _target, _target, _target, Files(folder))
+            .RunAsync(new MoveTask(header ?? Stop, Declared), "password of the target", Mark(signedHash, header, number), ct);
+
+    /// <param name="files">The folder with the source's lists, if the Job can see it.</param>
+    private Task AcceptAsync(string? hash, Report? report = null, string? files = null) =>
+        Acceptance.RunAsync(_target, "password of the target", new MovePair(_targetBao.Client(), "transit", Pair), hash is null ? null : Mark(hash),
+            async ct => files is null ? null : TenantLists.Checked(await Files(files).ListsAsync(ct), SourceResult.Checked(await Files(files).ResultAsync(ct), hash!, Stop)),
+            report ?? new Report(), CancellationToken.None);
 
     // ---- the source
 
@@ -269,7 +281,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.True(arrival.Comparison.Equal);
         Assert.Equal(result.ListsSha256, arrival.Lists.Hash);
         Assert.Equal(["mark", "load", "mark"], _target.Log);
-        Assert.True(_target.Loading); // until the acceptance
+        Assert.Equal($"loading:stop:7:{result.Hash}", _target.Comment); // until the acceptance
         Assert.NotEqual(FakeStop.Old, _stop.Password); // the login at the source stays closed after the Job
         Assert.Equal(0, _stop.OpenSessions);
         Assert.Equal(["encrypt/tenant-acme", "decrypt/tenant-acme"], _targetBao.Requests.Select(r => r.Path));
@@ -366,6 +378,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
             Assert.Equal(0, _stop.OpenSessions);
 
             var result = await RunOutAsync(folder);
+            _target.Comment = _target.Comment is null ? null : Mark(result.Hash).ToString(); // each turn stands for a stop of its own
             Assert.True((await RunInAsync(Carry(folder), result.Hash)).Comparison.Equal);
         }
     }
@@ -385,7 +398,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         for (var at = 0; at < calls; at++)
         {
             await KillAsync(at, () => RunInAsync(Carry(folder), hash));
-            Assert.True(_target.Loading || _target.Data.Tables.Count == 0);
+            Assert.True(_target.Comment is not null || _target.Data.Tables.Count == 0);
 
             Assert.True((await RunInAsync(Carry(folder), hash)).Comparison.Equal);
         }
@@ -398,14 +411,14 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         var folder = NewFolder();
         var hash = (await RunOutAsync(folder)).Hash;
         await RunInAsync(Carry(folder), hash);
-        _target.Loading = false;
+        _target.Comment = null;
         _target.Log.Clear();
 
         await Assert.ThrowsAsync<MoveRefusedException>(() => RunInAsync(Carry(folder), hash));
 
         Assert.Empty(_target.Log);
         Assert.NotEmpty(_target.Data.Tables);
-        _target.Loading = true; // the control
+        _target.Comment = Mark(hash).ToString(); // the control
         Assert.True((await RunInAsync(Carry(folder), hash)).Comparison.Equal);
         Assert.Equal(["mark", "empty", "load", "mark"], _target.Log);
     }
@@ -420,9 +433,9 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         var folder = NewFolder();
         var hash = (await RunOutAsync(folder)).Hash;
         await RunInAsync(Carry(folder), hash);
-        await AcceptAsync();
+        await AcceptAsync(hash);
         _target.Log.Clear();
-        _target.Loading = true;
+        _target.Comment = Mark(hash).ToString();
 
         await Assert.ThrowsAsync<MoveRefusedException>(() => RunInAsync(Carry(folder), hash));
 
@@ -506,11 +519,11 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
     {
         var folder = NewFolder();
         var hash = (await RunOutAsync(folder)).Hash;
-        _target.TenantCode = t => t.Loading = false;
+        _target.TenantCode = t => t.Comment = null;
 
         Assert.True((await RunInAsync(Carry(folder), hash)).Comparison.Equal);
 
-        Assert.True(_target.Loading);
+        Assert.Equal(Mark(hash).ToString(), _target.Comment);
     }
 
     [Fact]
@@ -581,7 +594,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.Equal((FakeStop.Old, new MoveEntry(7, null, 1)), (_stop.Password, _stop.Entry));
         Assert.Equal(["mark", "load", "mark", "empty"], _target.Log);
         Assert.Empty(_target.Data.Tables);
-        Assert.True(_target.Loading);
+        Assert.Equal($"loading:rehearsal:5:{result.Hash}", _target.Comment);
         Assert.Contains(" purpose=rehearsal ", result.ToString(), StringComparison.Ordinal);
         await Assert.ThrowsAsync<MoveRefusedException>(() => RunInAsync(Carry(folder), result.Hash, Stop));
     }
@@ -609,54 +622,217 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         await Assert.ThrowsAsync<MoveRefusedException>(() => RehearseAsync(NewFolder(), Stop));
     }
 
-    // ---- the acceptance
+    /// <summary>
+    /// A rehearsal's Job that is made again after the stop was loaded. It would empty the tenant's data, and the
+    /// acceptance after it trusted a result that was true before: the tenant would open empty.
+    /// </summary>
+    [Theory]
+    [InlineData(5L)] // older, as the service numbers them
+    [InlineData(9L)] // and whatever its number is
+    public async Task ALateRehearsal_TouchesNoLoadOfAStop_AndTheAcceptanceOpensWhatWasLoaded(long number)
+    {
+        var (rehearsed, stopped) = (NewFolder(), NewFolder());
+        var rehearsal = (await RehearseAsync(rehearsed)).Hash;
+        await RunInAsync(Carry(rehearsed), rehearsal, Rehearsal);
+        var stop = (await RunOutAsync(stopped)).Hash;
+        await RunInAsync(Carry(stopped), stop);
+        _target.Log.Clear();
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => RunInAsync(Carry(rehearsed), rehearsal, Rehearsal, number));
+
+        Assert.Empty(_target.Log);
+        await AcceptAsync(stop, files: Carry(stopped));
+        Assert.Equal(3, _target.Data.Rows("public.orders").Count);
+        Assert.Null(_target.Comment);
+    }
+
+    /// <summary>The same, if the rehearsal had emptied it: the acceptance looks itself, and does not open.</summary>
+    [Fact]
+    public async Task WhatARehearsalLeft_IsNeverAccepted()
+    {
+        var (rehearsed, stopped) = (NewFolder(), NewFolder());
+        var rehearsal = (await RehearseAsync(rehearsed)).Hash;
+        var stop = (await RunOutAsync(stopped)).Hash;
+        await RunInAsync(Carry(rehearsed), rehearsal, Rehearsal);
+
+        var e = await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(stop));
+
+        Assert.Contains("rehearsal 5", e.Message, StringComparison.Ordinal);
+        AssertStillClosed();
+        _target.Comment = Mark(stop).ToString(); // the right mark, and still nothing in it
+        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(stop));
+        AssertStillClosed();
+    }
+
+    private void AssertStillClosed()
+    {
+        Assert.True(_targetBao.Keys.ContainsKey(Pair));
+        Assert.NotNull(_target.Comment);
+        Assert.DoesNotContain("end others", _target.Log);
+        Assert.DoesNotContain("unmark", _target.Log);
+    }
+
+    private static readonly string A = new('a', 64);
+    private static readonly string B = new('b', 64);
+
+    [Theory]
+    [InlineData(false, 7, null, false, true)] // empty, no mark
+    [InlineData(false, 7, null, true, false)] // somebody's data
+    [InlineData(false, 7, "stop:7:a", true, true)] // the same load again
+    [InlineData(false, 7, "stop:6:b", true, true)] // an older stop, called off
+    [InlineData(false, 7, "stop:8:b", true, false)]
+    [InlineData(false, 7, "stop:8:b", false, false)] // also if its load was killed
+    [InlineData(false, 7, "stop:7:b", true, false)] // one number, two results
+    [InlineData(false, 7, "rehearsal:5:b", true, true)]
+    [InlineData(false, 7, "rehearsal:8:b", true, false)]
+    [InlineData(true, 7, "rehearsal:7:a", true, true)]
+    [InlineData(true, 7, "rehearsal:5:b", true, true)]
+    [InlineData(true, 7, "rehearsal:8:b", true, false)]
+    [InlineData(true, 7, "stop:6:b", true, false)]
+    [InlineData(true, 7, "stop:6:b", false, false)]
+    [InlineData(false, 7, "stop:07:a", true, false)] // unreadable
+    [InlineData(false, 7, "", false, false)]
+    [InlineData(false, 7, "stop:99999999999999999999:a", true, false)]
+    public void WhatALoadMayReplace(bool rehearsal, long number, string? there, bool objects, bool allowed)
+    {
+        var comment = there is null ? null : $"loading:{there}"[..^(there.Length > 0 ? 1 : 0)] + (there.EndsWith('a') ? A : there.EndsWith('b') ? B : "");
+
+        Assert.Equal(allowed, new LoadMark(rehearsal, number, A).WhyNotOver(new ArrivalState(objects, comment)) is null);
+    }
 
     [Fact]
-    public async Task TheAcceptance_DeletesThePair_EndsTheSessions_TakesTheMarkAway()
+    public void ACommentOfSomebodyElse_IsNotOverwritten()
+    {
+        Assert.NotNull(Mark(A).WhyNotOver(new ArrivalState(false, "the shop's database")));
+        Assert.Null(LoadMark.Read("loading"));
+        Assert.Null(LoadMark.Read(Mark(A) + "\n"));
+        Assert.Equal(Mark(A), LoadMark.Read(Mark(A).ToString()));
+    }
+
+    // ---- the acceptance
+
+    private async Task<(string Hash, string Folder)> LoadedAsync()
     {
         var folder = NewFolder();
         var hash = (await RunOutAsync(folder)).Hash;
         await RunInAsync(Carry(folder), hash);
         _target.Log.Clear();
+        return (hash, folder);
+    }
 
-        await AcceptAsync();
+    [Fact]
+    public async Task TheAcceptance_DeletesThePair_EndsTheSessions_TakesTheMarkAway()
+    {
+        var (hash, folder) = await LoadedAsync();
+        var report = new Report();
+
+        await AcceptAsync(hash, report, folder);
 
         Assert.Equal(["end others", "unmark"], _target.Log);
         Assert.False(_targetBao.Keys.ContainsKey(Pair));
-        Assert.False(_target.Loading);
+        Assert.Null(_target.Comment);
         Assert.NotEmpty(_target.Data.Tables);
+        Assert.Contains("2 tables with 5 rows, as in the signed lists", report.Verified);
     }
 
-    /// <summary>The provisioning Job runs again in every later state, when the product is alive: its sessions are not touched.</summary>
     [Fact]
-    public async Task TheAcceptance_AgainLater_TouchesNothing()
+    public async Task TheAcceptance_OfAnotherResult_OrWithoutOne_ChangesNothing()
     {
-        await AcceptAsync();
+        var (hash, _) = await LoadedAsync();
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(A));
+        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(null));
+        foreach (var comment in new[] { null, "loading", "loading:stop:7:" + A, "loading:rehearsal:7:" + hash })
+        {
+            _target.Comment = comment;
+            await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(hash));
+        }
+
+        Assert.Empty(_target.Log);
+        Assert.True(_targetBao.Keys.ContainsKey(Pair));
+        _target.Comment = Mark(hash).ToString();
+        await AcceptAsync(hash);
+    }
+
+    [Theory]
+    [InlineData("a row gone")]
+    [InlineData("a table gone")]
+    [InlineData("a table more")]
+    public async Task TheAcceptance_CountsAgain(string change)
+    {
+        var (hash, folder) = await LoadedAsync();
+        switch (change)
+        {
+            case "a row gone": _target.Data.Rows("public.log").RemoveAt(0); break;
+            case "a table gone": _target.Data.Tables.RemoveAt(1); break;
+            default: _target.Data.Tables.Add(new(new TableShape("public.more", [], []), [])); break;
+        }
+
+        var e = await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(hash, files: folder));
+
+        Assert.Contains(change == "a table more" ? "public.more" : "public.log", e.Message, StringComparison.Ordinal);
+        AssertStillClosed();
+        var report = new Report(); // without the files it can only say what it did not look at
+        await AcceptAsync(hash, report);
+        Assert.Contains(report.Verified, v => v.Contains("NOT compared", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The provisioning Job runs again in every later state, when the product is alive: its sessions are not touched, and
+    /// a comment of the tenant's own stays.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("our shop")]
+    public async Task TheAcceptance_AgainLater_TouchesNothing(string? comment)
+    {
+        var (hash, _) = await LoadedAsync();
+        await AcceptAsync(hash);
         _target.Log.Clear();
+        _target.Comment = comment;
+        _target.Data.Rows("public.orders").Clear(); // the product works
         var report = new Report();
 
-        await AcceptAsync(report);
+        await AcceptAsync(hash, report);
+        await AcceptAsync(null, report);
 
         Assert.Empty(_target.Log);
         Assert.Empty(report.Changes);
+        Assert.Equal(comment, _target.Comment);
+    }
+
+    /// <summary>The living tenant writes a mark into its own database: nothing is emptied, and only its own next Job is held up.</summary>
+    [Fact]
+    public async Task AMarkThatTheLivingTenantWrote_IsRefused_AndNothingIsChanged()
+    {
+        var (hash, _) = await LoadedAsync();
+        await AcceptAsync(hash);
+        _target.Log.Clear();
+        _target.Comment = Mark(A).ToString();
+
+        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(hash));
+
+        Assert.Empty(_target.Log);
+        Assert.NotEmpty(_target.Data.Tables);
     }
 
     [Fact]
     public async Task TheAcceptance_KilledAtAnyCall_IsFinishedByTheNextJob()
     {
-        _target.Loading = true;
-        await AcceptAsync();
-        var calls = _calls.Count;
+        var (hash, folder) = await LoadedAsync();
+        var before = _calls.Count;
+        await AcceptAsync(hash, files: folder);
+        var calls = _calls.Count - before;
+        Assert.Equal(8, calls); // lock, state, rows, end twice, unmark twice, state
         for (var at = 0; at < calls; at++)
         {
             MakePair();
-            (_target.Loading, var log) = (true, _target.Log);
-            await KillAsync(at, () => AcceptAsync());
-            log.Clear();
+            _target.Comment = Mark(hash).ToString();
+            await KillAsync(at, () => AcceptAsync(hash, files: folder));
 
-            await AcceptAsync();
+            await AcceptAsync(hash, files: folder);
 
-            Assert.False(_target.Loading);
+            Assert.Null(_target.Comment);
             Assert.False(_targetBao.Keys.ContainsKey(Pair));
         }
     }
@@ -670,7 +846,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Task? accepted = null;
         _target.TenantCode = t =>
         {
-            accepted = AcceptAsync();
+            accepted = AcceptAsync(hash);
             Thread.Sleep(30);
             Assert.False(accepted.IsCompleted);
             Assert.True(_targetBao.Keys.ContainsKey(Pair));
@@ -679,7 +855,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         await RunInAsync(Carry(folder), hash);
         await accepted!;
 
-        Assert.False(_target.Loading);
+        Assert.Null(_target.Comment);
         await Assert.ThrowsAsync<MoveRefusedException>(() => RunInAsync(Carry(folder), hash));
     }
 

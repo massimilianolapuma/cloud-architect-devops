@@ -97,12 +97,14 @@ The arguments are those of the tenant chart, and the fence at the API server acc
 | `in` (`--stop` or `--rehearsal`) | Target | Below | `source`, `lists`, `fieldsOpen`, `erasuresAdded` |
 | `end-move` (`--move-state refused`) | Target | Deletes the key pair and reads until it is absent | |
 | `provision --move-state departing` | Source | The ordinary work, then the entry of this stop. If the stop is under way, only that is said | |
-| `provision --move-state accepted` | Target | Closes the load (below), then the ordinary work, before the product's wave | |
+| `provision --move-state accepted` | Target | Looks at the database, closes the load (below), then the ordinary work, before the product's wave | |
 | `provision` or `deprovision` with `--stop` | Source | After a call-off: takes the password of that stop back first. At a purge: deletes its entry, after the database was seen gone | |
 
-**`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. Only a database without user objects, or with the mark `loading` (a comment on the database), goes on: it is marked, emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now; a stop hands the source's erasures over and waits until this hub's list has them.
+**`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. The mark is looked at (below); if this load may go on, the database gets its mark, is emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now; a stop hands the source's erasures over and waits until this hub's list has them.
 
-**The acceptance**, under the same lock: the pair is deleted, every other session of the role ended, the mark taken away. If neither pair nor mark is there, it was done before, and nothing is touched: the Job runs again in every later state, when the product is alive.
+**The mark** is a comment on the database, and names what is loaded: `loading:stop:<number>:<hash>` or `loading:rehearsal:<number>:<hash>`, with the signed hash of the source's result. A load goes on only over an empty database without a comment, or over a mark that it may replace: **a rehearsal never over a stop's, an older number never over a newer one**, one number with one result only. A comment that is not such a mark is refused, also over an empty database.
+
+**The acceptance**, under the same lock. While the key pair is there, it believes nothing that a Job said earlier. The database must have the mark of exactly the accepted result (`--source-result`, `--source-stop`, `--source-generation`), must not be empty, and, if the Job has `--move-folder`, must have the tables and row counts of the signed lists. If one is not so, the pair stays, the Job fails with the reason, and nothing opens. Then the pair is deleted, every other session of the role ended, the mark taken away. If neither pair nor mark is there, it was done before, and nothing is touched: the Job runs again in every later state, when the product is alive. **The chart does not give these arguments yet**: without them an open load is refused, so no arrival can be accepted.
 
 | File in `--move-folder` | Holds |
 |---|---|
@@ -123,8 +125,9 @@ The tenant's role owns its database, and Job and product use the same role. Its 
 
 | It can | At | What stands against it |
 |---|---|---|
-| Set the comment `loading` on its living database | Any time | After the acceptance the key pair is gone, and `in` opens the sealed file before it empties anything. The provisioning Job of a later state would end the tenant's own sessions and take the mark away: harm to itself only |
-| Take the mark away in the load | `in` | `in` sets it again after the last code of the tenant has run. The acceptance also looks for the pair, not only for the mark |
+| Write a mark, also a right one: its code can read the mark while it is loaded | `in` | `in` writes the mark again after the last code of the tenant has run. Until the acceptance no code of the tenant runs any more, so the mark that is accepted is the one of `in` |
+| Write a mark into its living database | After the acceptance | It cannot get the database emptied: the pair is gone, and `in` opens the sealed file before it looks at the mark. It cannot open anything either. **It can hold itself up**: with the mark of another load its next provisioning Job is refused until the comment is gone; with the right one that Job ends the tenant's own sessions once and takes the mark away |
+| Take the mark away in the load | `in` | The same: it is written again. Without the mark the acceptance is refused |
 | End the session with the lock (`pg_terminate_backend`) | `in`, `out`, acceptance | `in` asks that session after the load and at the end; a session that was ended answers with an error. `out` uses it for its last look. The acceptance ends every other session first, and then asks |
 | Take the lock itself | Any time | The Jobs wait, and fail at their limit: it can hold up its own move. A person ends that session |
 | Put functions or operators with the server's names before them (`ALTER DATABASE ... SET search_path`) | Every mode, also today's | Every session of the Job begins with `search_path=pg_catalog`; the lists set it to nothing |
@@ -137,6 +140,22 @@ The tenant's role owns its database, and Job and product use the same role. Its 
 | Event triggers | | Only a superuser makes them; the tenant's role is none |
 | Change its own password (`ALTER ROLE`) | Any time | `out` closes the old password and looks again at the end. **A password that nobody knows locks the tenant and the Jobs out**: a Job then fails and deletes nothing, and a person lets the operator set it again |
 | Change data in the load so that the target differs | `in` | The lists are made afterwards. What its code changes at both sides in the same way is the tenant's own doing |
+
+## When a Job fails
+
+A Job says the kind of the failure and its code, and never the text of a server or of `pg_restore`: such a text quotes values ("invalid input syntax for type integer: ..."), and the people who read the Job's log or its termination message may not be allowed to read the tenant's data. `Failures` decides this for every mode and for the probe.
+
+| Failed | What is said |
+|---|---|
+| A check of this program | Its own text, with names of tables and columns, never a value |
+| PostgreSQL | The SQLSTATE only. Not the names that come with an error: a tenant's own code can fill them |
+| `pg_dump`, `pg_restore` | The program and its exit code; for a load also the object, by its name in the dump's own table of contents. They print no SQLSTATE, so there is none |
+| OpenBao | Path and status, without its text |
+| Network, TLS | The kinds of the errors, from the outside in |
+
+In a move the same line is in the termination message, as `refused`, and then no result stands beside it.
+
+**To find the cause**, take the time (UTC) that the Job printed and look into the **server's own log**: for a standard tenant the log of the Pod `shared-1` in `data`, lines with the application name `tenant-provisioner` and the tenant's role and database. There the text, the statement and the values are. For OpenBao it is its audit log, where values are hashed. **Who may read it**: whoever has `pods/log` in `data`, and that log has lines of **every** tenant of the server. In this proof that is the cluster's administrators only: the log role of `reference/operator-access` is for a tenant's namespace, and none of its roles reads logs in the databases' namespace. Copy no line of it into a ticket. *Not tried yet: that CloudNativePG's log has the application name in each line.*
 
 ## Tests
 

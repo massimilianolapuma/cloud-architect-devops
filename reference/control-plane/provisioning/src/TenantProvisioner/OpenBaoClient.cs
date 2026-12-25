@@ -6,7 +6,8 @@ namespace TenantProvisioner;
 
 /// <summary>
 /// The few calls of OpenBao's HTTP API the Job needs. The token is kept in memory only and
-/// never logged; error messages carry the path and the status, not request bodies.
+/// never logged; error messages carry the path and the
+/// status. What OpenBao says beside it is left out, because it can repeat what was sent.
 /// </summary>
 public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
 {
@@ -18,7 +19,7 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
     public async Task LoginKubernetesAsync(string mount, string role, string jwt, CancellationToken ct)
     {
         using var response = await http.PostAsJsonAsync($"v1/auth/{mount}/login", new { role, jwt }, ct);
-        await EnsureAsync(response, $"auth/{mount}/login", ct);
+        Ensure(response, $"auth/{mount}/login");
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
         var auth = body.GetProperty("auth");
         _token = auth.GetProperty("client_token").GetString();
@@ -46,7 +47,7 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
         {
             return null;
         }
-        await EnsureAsync(response, path, ct);
+        Ensure(response, path);
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
     }
 
@@ -55,7 +56,7 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
         using var request = await RequestAsync(HttpMethod.Post, path, ct);
         request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, ct);
-        await EnsureAsync(response, path, ct);
+        Ensure(response, path);
     }
 
     /// <summary>A request whose answer matters, such as a batch of fields to decrypt.</summary>
@@ -64,7 +65,7 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
         using var request = await RequestAsync(HttpMethod.Post, path, ct);
         request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, ct);
-        await EnsureAsync(response, path, ct);
+        Ensure(response, path);
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
     }
 
@@ -76,7 +77,7 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
         {
             return;
         }
-        await EnsureAsync(response, path, ct);
+        Ensure(response, path);
     }
 
     private async Task<HttpRequestMessage> RequestAsync(HttpMethod method, string path, CancellationToken ct)
@@ -93,25 +94,12 @@ public sealed class OpenBaoClient(HttpClient http, TimeProvider? time = null)
         return request;
     }
 
-    private static async Task EnsureAsync(HttpResponseMessage response, string path, CancellationToken ct)
+    private static void Ensure(HttpResponseMessage response, string path)
     {
         if (response.IsSuccessStatusCode)
         {
             return;
         }
-        var detail = "";
-        try
-        {
-            var body = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
-            if (body.TryGetProperty("errors", out var errors))
-            {
-                detail = ": " + string.Join("; ", errors.EnumerateArray().Select(e => e.GetString()));
-            }
-        }
-        catch (JsonException)
-        {
-            // no JSON body
-        }
-        throw new HttpRequestException($"OpenBao {path}: {(int)response.StatusCode}{detail}", null, response.StatusCode);
+        throw new HttpRequestException($"OpenBao {path}: {(int)response.StatusCode}", null, response.StatusCode);
     }
 }

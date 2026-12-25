@@ -45,6 +45,7 @@ public class MoveOptionsTests
 
         Assert.Equal((new ListHeader("acme", 3, 123456789), "tenant-acme--move-5", new string('b', 64)), (stop.Header, stop.Pair, stop.SourceResult));
         Assert.Equal((new ListHeader("acme", 3, null), new string('c', 64)), (rehearsal.Header, rehearsal.SourceResult));
+        Assert.Equal((new LoadMark(false, 123456789, new string('b', 64)), new LoadMark(true, 123450000, new string('c', 64))), (stop.Mark, rehearsal.Mark));
         Assert.Equal(MoveOptions.Parse(Args("rehearsal-source--rehearsal", "move-")).Header, rehearsal.Header);
     }
 
@@ -113,6 +114,22 @@ public class MoveOptionsTests
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--tenant", "acme"]));
 
         static void Refused(string example, params string[] more) => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. Args(example, "move-"), .. more]));
+    }
+
+    /// <summary>The chart does not say yet which result was accepted. The arguments for it are here.</summary>
+    [Fact]
+    public void Accepted_CanSayWhichResult()
+    {
+        string[] result = ["--source-result", new string('b', 64), "--source-stop", "7", "--source-generation", "3"];
+
+        var o = JobOptions.Parse([.. Args("accepted", "provision-"), .. result, "--move-folder", "/move"]);
+
+        Assert.Equal((new LoadMark(false, 7, new string('b', 64)), 3L, "/move"), (o.Accepted, o.SourceGeneration, o.MoveFolder));
+        Assert.Null(JobOptions.Parse(Args("accepted", "provision-")).Accepted);
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), .. result[..4]]));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--move-folder", "/move"]));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("arriving", "provision-"), .. result]));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--source-result", "x", .. result[2..]]));
     }
 
     [Theory]

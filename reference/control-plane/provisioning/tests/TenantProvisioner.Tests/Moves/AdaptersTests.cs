@@ -114,7 +114,7 @@ public class AdaptersTests
                 "--snapshot=0003-1", "--schema-only", "--restrict-key=tenantlists"], start.ArgumentList);
             Assert.Equal(new Dictionary<string, string?>
             {
-                ["PGCHANNELBINDING"] = "require", ["PGGSSENCMODE"] = "disable", ["PGPASSWORD"] = "hidden", ["PGREQUIREAUTH"] = "scram-sha-256",
+                ["PGAPPNAME"] = "tenant-provisioner", ["PGCHANNELBINDING"] = "require", ["PGGSSENCMODE"] = "disable", ["PGPASSWORD"] = "hidden", ["PGREQUIREAUTH"] = "scram-sha-256",
                 ["PGSSLMODE"] = "verify-full", ["PGSSLROOTCERT"] = ca.File,
             }, start.Environment.Where(e => e.Key.StartsWith("PG", StringComparison.Ordinal)).ToDictionary());
         }
@@ -178,10 +178,36 @@ public class AdaptersTests
         await Assert.ThrowsAsync<IOException>(() => PgTools.RunAsync(Sh("while :; do echo xxxxxxxxxxxxxxxx; done"), null,
             (_, _) => throw new IOException("disk"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
 
-        var e = await Assert.ThrowsAsync<PostconditionException>(() => PgTools.RunAsync(Sh("echo 'ERROR: duplicate key' >&2; echo 'DETAIL: Key (id)=(9001)' >&2; exit 1"),
+        const string Printed = """
+            pg_restore: while PROCESSING TOC:
+            pg_restore: from TOC entry 3341; 0 16385 TABLE DATA orders tenant_acme
+            pg_restore: error: COPY failed for table "orders": ERROR:  invalid input syntax for type integer: "Anna 9001"
+            CONTEXT:  COPY orders, line 1, column id: "Anna 9001"
+            """;
+        var e = await Assert.ThrowsAsync<ToolException>(() => PgTools.RunAsync(Sh($"cat >&2 <<'X'\n{Printed}\nX\nexit 1"),
             (to, ct) => to.WriteAsync(new byte[1_000_000], ct).AsTask(), null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)));
-        Assert.Contains("ended with 1: ERROR: duplicate key", e.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("9001", e.Message, StringComparison.Ordinal);
+        Assert.Equal((3341, "/bin/sh ended with exit code 1"), (e.Entry, e.Message));
+        Assert.DoesNotContain("9001", e.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The name comes from the dump's own table of contents. Of what was printed only a number is used.</summary>
+    [Fact]
+    public void TheNameOfTheEntry_ComesFromTheDump()
+    {
+        const string List = """
+            ;
+            ; Archive created at 2026-12-25 00:00:00 UTC
+            215; 1259 16385 TABLE public orders tenant_acme
+            3341; 0 16385 TABLE DATA public orders tenant_acme
+            3; 3079 16500 EXTENSION - hstore
+            """;
+
+        Assert.Equal("TABLE DATA public orders", PgTools.NameIn(List, 3341));
+        Assert.Equal("TABLE public orders", PgTools.NameIn(List, 215));
+        Assert.Null(PgTools.NameIn(List, 21));
+        Assert.Null(PgTools.EntryIn("pg_restore: error: Anna from TOC entry 7; 0 0 TABLE"));
+        Assert.Null(PgTools.EntryIn("pg_restore: from TOC entry 99999999999; 0 0 TABLE x"));
+        Assert.Null(PgTools.EntryIn("pg_restore: from TOC entry Anna"));
     }
 
     // ---- the sealed dump

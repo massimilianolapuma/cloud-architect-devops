@@ -130,14 +130,15 @@ public sealed record Arrival(TenantLists Lists, ListComparison Comparison);
 /// </summary>
 public sealed class InJob(MovePair pair, IFieldCipher cipher, ITenantData data, IArrivalDatabase database, IFieldWriter fields, IArrivalFiles files)
 {
-    public async Task<Arrival> RunAsync(MoveTask task, string password, string signedHash, CancellationToken ct)
+    /// <param name="mark">What is loaded: stop or rehearsal, its number, and the signed hash of the source's result.</param>
+    public async Task<Arrival> RunAsync(MoveTask task, string password, LoadMark mark, CancellationToken ct)
     {
-        var result = SourceResult.Checked(await files.ResultAsync(ct), signedHash, task.Header);
-        var expected = TenantLists.Parse(await files.ListsAsync(ct));
-        if (expected.Hash != result.ListsSha256 || expected.Header != task.Header)
+        if (mark.IsRehearsal != task.Header.IsRehearsal || (task.Header.Stop is { } stop && stop != mark.Number))
         {
-            throw new MoveRefusedException("the source's lists are not those of its result");
+            throw new MoveRefusedException("the mark of the load is not of this Job");
         }
+        var result = SourceResult.Checked(await files.ResultAsync(ct), mark.ResultHash, task.Header);
+        var expected = TenantLists.Checked(await files.ListsAsync(ct), result);
         var tool = await database.ToolAsync(ct);
         if (expected.Tool != tool)
         {
@@ -153,8 +154,12 @@ public sealed class InJob(MovePair pair, IFieldCipher cipher, ITenantData data, 
             erasures.Raw(file.Erasures);
             _ = erasures.Finish() == result.ErasuresHmac ? Erasures.Count(file.Erasures) : throw new MoveRefusedException("the list of erasures is not the one in the source's result");
         }
-        await PrepareAsync(held, ct);
-        await database.LoadAsync(password, (to, token) => SealedStream.OpenAsync(dump, to, file.DumpKey, token), ct);
+        await PrepareAsync(held, mark, ct);
+        await database.LoadAsync(password, (to, token) =>
+        {
+            dump.Position = 0;
+            return SealedStream.OpenAsync(dump, to, file.DumpKey, token);
+        }, ct);
         await held.CheckHeldAsync(ct);
 
         var key = MoveNames.Key(task.Header.Tenant);
@@ -167,11 +172,11 @@ public sealed class InJob(MovePair pair, IFieldCipher cipher, ITenantData data, 
         var arrival = new Arrival(lists, ListComparison.Of(expected, lists));
 
         await held.CheckHeldAsync(ct);
-        await held.MarkAsync(loading: true, ct); // again: the tenant's code ran since, and may have taken it away
+        await held.MarkAsync(mark, ct); // again: the tenant's code ran since, and may have changed it
         if (task.Header.IsRehearsal)
         {
             await held.EmptyAsync(ct);
-            await CheckEmptyAsync(held, ct);
+            await CheckEmptyAsync(held, mark, ct);
         }
         else if (arrival.Comparison.Equal)
         {
@@ -180,25 +185,25 @@ public sealed class InJob(MovePair pair, IFieldCipher cipher, ITenantData data, 
         return arrival;
     }
 
-    /// <summary>Goes on only over a database without objects, or with the mark of a load. Anything else may be somebody's data.</summary>
-    private static async Task PrepareAsync(IArrivalLock held, CancellationToken ct)
+    /// <summary>Goes on only over a database that is empty and unmarked, or that has the mark of a load which this one may replace.</summary>
+    private static async Task PrepareAsync(IArrivalLock held, LoadMark mark, CancellationToken ct)
     {
         var state = await held.StateAsync(ct);
-        if (state is { HasObjects: true, Loading: false })
+        if (mark.WhyNotOver(state) is { } why)
         {
-            throw new MoveRefusedException("the database is not empty and has not the mark of a load: nothing was emptied");
+            throw new MoveRefusedException($"{why}: nothing was emptied");
         }
-        await held.MarkAsync(loading: true, ct);
+        await held.MarkAsync(mark, ct);
         if (state.HasObjects)
         {
             await held.EmptyAsync(ct);
         }
-        await CheckEmptyAsync(held, ct);
+        await CheckEmptyAsync(held, mark, ct);
     }
 
-    private static async Task CheckEmptyAsync(IArrivalLock held, CancellationToken ct)
+    private static async Task CheckEmptyAsync(IArrivalLock held, LoadMark mark, CancellationToken ct)
     {
-        if (await held.StateAsync(ct) is not { HasObjects: false, Loading: true })
+        if (await held.StateAsync(ct) != new ArrivalState(HasObjects: false, mark.ToString()))
         {
             throw new PostconditionException("the database is not empty, or has lost the mark of the load");
         }

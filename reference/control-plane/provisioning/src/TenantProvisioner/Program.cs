@@ -14,7 +14,7 @@ if (args.Length > 0 && args[0] == "probe")
     }
     catch (Exception e)
     {
-        Console.Error.WriteLine($"probe FAILED: {e.GetType().Name}: {e.Message}");
+        Console.Error.WriteLine($"probe FAILED: {Failures.Describe(e)}");
         return 2;
     }
 }
@@ -86,6 +86,11 @@ try
 }
 catch (Exception e)
 {
-    Console.Error.WriteLine($"tenant-provisioner FAILED: {e.GetType().Name}: {e.Message}");
+    // The time in UTC, to find the server's own line about it.
+    Console.Error.WriteLine($"tenant-provisioner FAILED at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z: {Failures.Describe(e)}");
+    if (args.Contains("--move-state") || args.Contains("--move-key"))
+    {
+        JobSays.Refusing(e).Write();
+    }
     return 1;
 }

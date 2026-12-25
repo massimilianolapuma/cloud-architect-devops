@@ -115,6 +115,13 @@ public sealed class TenantLists
         }
     }
 
+    /// <summary>Reads the lists that a result names, and no others. The result has to be checked against its signed hash before.</summary>
+    public static TenantLists Checked(string text, SourceResult result)
+    {
+        var lists = Parse(text);
+        return lists.Hash == result.ListsSha256 && lists.Header == result.Header ? lists : throw new MoveRefusedException("the source's lists are not those of its result");
+    }
+
     private static TenantLists Read(string text)
     {
         var lines = text.Split('\n').Select(l => l.Split('\t')).ToList();

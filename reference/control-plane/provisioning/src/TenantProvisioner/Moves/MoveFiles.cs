@@ -77,6 +77,8 @@ public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IA
         File.Move(At(Result + ".new"), At(Result), overwrite: true);
     }
 
+    public bool HasResult => File.Exists(At(Result));
+
     public async Task<string> ResultAsync(CancellationToken ct)
     {
         while (!File.Exists(At(Result)))

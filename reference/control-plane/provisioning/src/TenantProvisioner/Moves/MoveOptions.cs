@@ -46,6 +46,9 @@ public sealed partial record MoveOptions
     /// <summary>In <c>in</c>: the hash of the source's result line, from the signed <c>copied</c> by way of the signed tenant file.</summary>
     public string? SourceResult { get; init; }
 
+    /// <summary>In <c>in</c>: the mark of this load.</summary>
+    public LoadMark? Mark { get; init; }
+
     /// <summary>In <c>out</c> and <c>rehearsal</c>: the public half from the signed <c>arrival</c>, base64 of its SubjectPublicKeyInfo.</summary>
     public string? PublicKey { get; init; }
 
@@ -127,14 +130,17 @@ public sealed partial record MoveOptions
             SecretName = secret[1],
             DbName = Get("--db-name"),
             Server = new DbEndpoint(Get("--db-host"), 5432, CaFile: Get("--db-ca-file")),
-            SourceResult = mode != "in" ? null : Hash().IsMatch(Get("--source-result")) ? Get("--source-result") : throw new ArgumentException("--source-result is not a SHA-256"),
+            SourceResult = mode == "in" ? ResultHash(Get("--source-result")) : null,
+            Mark = mode == "in" ? new LoadMark(values.ContainsKey("--rehearsal"), JobOptions.Number("the number", values.GetValueOrDefault("--stop") ?? Get("--rehearsal")), ResultHash(Get("--source-result"))) : null,
             PublicKey = mode == "in" ? null : Get("--move-public-key"),
             Encrypted = values.ContainsKey("--encrypted-columns") ? Columns(Get("--encrypted-columns")) : [],
             Folder = values.ContainsKey("--move-folder") ? Get("--move-folder") : null,
         };
     }
 
-    /// <summary>The number of a stop, or null for a rehearsal. A rehearsal's number names its Job; the lists carry only the mark.</summary>
+    internal static string ResultHash(string text) => Hash().IsMatch(text) ? text : throw new ArgumentException("--source-result is not a SHA-256");
+
+    /// <summary>The number of a stop, or null for a rehearsal. A rehearsal's number is in the mark of its load; the lists say only that it is one.</summary>
     private static long? StopOf(string mode, Dictionary<string, string> values)
     {
         var stop = values.TryGetValue("--stop", out var s) ? JobOptions.Number("--stop", s) : (long?)null;

@@ -20,6 +20,9 @@ namespace TenantProvisioner;
 /// </summary>
 public static class DbTls
 {
+    /// <summary>What the server's log calls these sessions.</summary>
+    public const string ProgramName = "tenant-provisioner";
+
     private const string ClusterSuffix = ".svc.cluster.local.";
 
     public static NpgsqlConnectionStringBuilder Builder(DbEndpoint server, DbCredential credential, string db)
@@ -38,6 +41,7 @@ public static class DbTls
             ChannelBinding = mode == SslMode.Disable ? ChannelBinding.Disable : ChannelBinding.Require,
             RequireAuth = "ScramSHA256",
             GssEncryptionMode = GssEncryptionMode.Disable, // it would take the place of TLS
+            ApplicationName = ProgramName, // to find its lines in the server's log
             Pooling = false,
         };
     }
@@ -53,6 +57,7 @@ public static class DbTls
         {
             environment.Remove(name);
         }
+        environment["PGAPPNAME"] = ProgramName;
         environment["PGPASSWORD"] = credential.Password;
         environment["PGREQUIREAUTH"] = "scram-sha-256";
         environment["PGGSSENCMODE"] = "disable";
@@ -117,7 +122,7 @@ public static class DbTls
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException or InvalidOperationException)
         {
-            throw new ArgumentException($"the CA file \"{path}\" cannot be used: {e.Message}", e);
+            throw new ArgumentException($"the CA file \"{path}\" cannot be used: {Failures.Describe(e)}", e);
         }
     }
 }

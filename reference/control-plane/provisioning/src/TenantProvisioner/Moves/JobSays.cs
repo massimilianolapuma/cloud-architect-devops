@@ -6,7 +6,7 @@ namespace TenantProvisioner.Moves;
 /// <summary>
 /// What a Job of a move says to the service, in the termination message of its Pod: one line of JSON with the names of
 /// the service's <c>MoveJobResult</c>. Only what the Job itself saw; what does not belong to its mode is left out. It
-/// is written at the end of a run that succeeded, and holds no data of a tenant.
+/// holds no data of a tenant. A run that failed says only why (<paramref name="Refused"/>).
 /// </summary>
 /// <param name="Line">Out and rehearsal: the result line, as it is.</param>
 /// <param name="Source">In: the hash of the source's result line whose files it opened.</param>
@@ -14,7 +14,8 @@ namespace TenantProvisioner.Moves;
 /// <param name="FieldsOpen">In: every encrypted field was read back and opened with this hub's key.</param>
 /// <param name="ErasuresAdded">In: this hub's list of erasures, as it was handed to the Job, has every line of the source's.</param>
 /// <param name="PublicKey">Pair: the public half, base64 of its SubjectPublicKeyInfo.</param>
-public sealed record JobSays(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null)
+/// <param name="Refused">Of a run that failed: the reason, as <see cref="Failures"/> tells it. No result stands beside it.</param>
+public sealed record JobSays(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null, string? Refused = null)
 {
     /// <summary>Where Kubernetes looks when the container has ended. Its limit is 4096 bytes.</summary>
     public const string TerminationLog = "/dev/termination-log";
@@ -22,6 +23,16 @@ public sealed record JobSays(string? Line = null, string? Source = null, string?
     private static readonly JsonSerializerOptions Form = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     public string ToText() => JsonSerializer.Serialize(this, Form);
+
+    public static JobSays Refusing(Exception e) => new(Refused: Failures.Describe(e));
+
+    public void Write()
+    {
+        if (File.Exists(TerminationLog))
+        {
+            File.WriteAllText(TerminationLog, ToText());
+        }
+    }
 
     public static JobSays Of(SourceResult result) => new(Line: result.ToString());
 

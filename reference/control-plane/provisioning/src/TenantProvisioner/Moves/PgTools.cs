@@ -5,6 +5,16 @@ using System.Text.RegularExpressions;
 namespace TenantProvisioner.Moves;
 
 /// <summary>
+/// pg_dump or pg_restore failed. What it printed is not repeated: it quotes the server, and the server quotes values.
+/// Neither program prints the SQLSTATE, so there is none here.
+/// </summary>
+public sealed class ToolException(string program, int exitCode, int? entry) : Exception($"{program} ended with exit code {exitCode}")
+{
+    /// <summary>The number that pg_restore gave for the entry of the dump at which it stopped.</summary>
+    public int? Entry => entry;
+}
+
+/// <summary>
 /// pg_dump and pg_restore, as the tenant's own role. An administrator runs neither: a dump brings the tenant's code,
 /// which would run with the administrator's rights. The password and the demands on the server (<see cref="DbTls"/>) go
 /// into the environment, not on a command line.
@@ -29,7 +39,7 @@ public static partial class PgTools
     public static async Task<string> VersionAsync(string program, CancellationToken ct)
     {
         var text = await TextAsync(new ProcessStartInfo(program, "--version") { UseShellExecute = false }, ct);
-        return VersionIn(text) ?? throw new MoveRefusedException($"{program} is not 17.12 or later of PostgreSQL 17: {text.Trim()}");
+        return VersionIn(text) ?? throw new MoveRefusedException($"{program} is not 17.12 or later of PostgreSQL 17");
     }
 
     internal static string? VersionIn(string text) =>
@@ -61,7 +71,7 @@ public static partial class PgTools
             await read;
             if (process.ExitCode != 0)
             {
-                throw new PostconditionException($"{start.FileName} ended with {process.ExitCode}: {FirstLine(await errors)}");
+                throw new ToolException(start.FileName, process.ExitCode, EntryIn(await errors));
             }
         }
         finally
@@ -103,8 +113,28 @@ public static partial class PgTools
         }
     }
 
-    /// <summary>The first line only: the ones after it can quote a row (DETAIL, CONTEXT).</summary>
-    private static string FirstLine(string errors) => errors.Trim().Split('\n')[0];
+    /// <summary>
+    /// Only a number is taken from what was printed. The tenant's code can print such a line too, and then the number is
+    /// of another entry of the same dump: a wrong hint, and no value.
+    /// </summary>
+    internal static int? EntryIn(string errors) =>
+        FromEntry().Match(errors) is { Success: true } m && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var entry) ? entry : null;
+
+    /// <summary>Kind, schema and name of an entry, from the table of contents of the dump itself.</summary>
+    public static async Task<string?> EntryAsync(int entry, Func<Stream, CancellationToken, Task> dump, CancellationToken ct)
+    {
+        using var list = new MemoryStream();
+        await RunAsync(new ProcessStartInfo("pg_restore") { UseShellExecute = false, ArgumentList = { "--list" } }, dump, (output, token) => output.CopyToAsync(list, token), ct);
+        return NameIn(System.Text.Encoding.UTF8.GetString(list.ToArray()), entry);
+    }
+
+    /// <summary>A line is "215; 1259 16385 TABLE public orders tenant_acme". The owner, the last word, is left out.</summary>
+    internal static string? NameIn(string list, int entry)
+    {
+        var start = string.Create(CultureInfo.InvariantCulture, $"{entry}; ");
+        var words = list.Split('\n').FirstOrDefault(l => l.StartsWith(start, StringComparison.Ordinal))?.Split(' ');
+        return words is { Length: > 5 } ? string.Join(' ', words[3..^1]) : null;
+    }
 
     private static ProcessStartInfo Start(string program, DbEndpoint server, DbCredential credential, string db, params string[] more)
     {
@@ -120,6 +150,9 @@ public static partial class PgTools
         }
         return start;
     }
+
+    [GeneratedRegex("^pg_restore: from TOC entry ([0-9]{1,9}); [0-9]+ [0-9]+ [A-Z]", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    private static partial Regex FromEntry();
 
     [GeneratedRegex("\\(PostgreSQL\\) 17\\.([0-9]+)\\b", RegexOptions.CultureInvariant)]
     private static partial Regex VersionText();

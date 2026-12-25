@@ -50,7 +50,10 @@ public sealed record JobOptions(
     string? SourceDbCaFile = null,
     MoveState? MoveState = null,
     long? Generation = null,
-    long? Stop = null)
+    long? Stop = null,
+    Moves.LoadMark? Accepted = null,
+    long? SourceGeneration = null,
+    string? MoveFolder = null)
 {
     /// <summary>The tenant's server, with its CA.</summary>
     public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
@@ -70,6 +73,7 @@ public sealed record JobOptions(
         "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
         "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
+        "--source-result", "--source-stop", "--source-generation", "--move-folder",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -119,6 +123,12 @@ public sealed record JobOptions(
         {
             throw new ArgumentException("--move-state is for --mode provision, without a tier change");
         }
+        // Which result was accepted. The chart does not say it yet; the acceptance refuses an open load without it.
+        string[] accepted = ["--source-result", "--source-stop", "--source-generation"];
+        if (accepted.Append("--move-folder").Any(values.ContainsKey) && (state != TenantProvisioner.MoveState.Accepted || !accepted.All(values.ContainsKey)))
+        {
+            throw new ArgumentException("--source-result, --source-stop and --source-generation belong together, to --move-state accepted");
+        }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
@@ -127,7 +137,10 @@ public sealed record JobOptions(
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
             new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
             Get("--db-ca-file"), move, source, move is null ? null : Get("--source-db-ca-file"),
-            state, generation, stop);
+            state, generation, stop,
+            values.ContainsKey("--source-result") ? new Moves.LoadMark(false, Number("--source-stop", Get("--source-stop")), Moves.MoveOptions.ResultHash(Get("--source-result"))) : null,
+            values.ContainsKey("--source-generation") ? Number("--source-generation", Get("--source-generation")) : null,
+            values.ContainsKey("--move-folder") ? Get("--move-folder") : null);
     }
 
     /// <summary>A generation or the number of a stop: from 1 up, written in one way only.</summary>

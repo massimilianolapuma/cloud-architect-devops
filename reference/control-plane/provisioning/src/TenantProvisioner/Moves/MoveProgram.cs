@@ -34,7 +34,7 @@ public static class MoveProgram
         {
             var arrival = await new InJob(pair, cipher, new PostgresData(server, credential.Username, o.DbName, await PgTools.VersionAsync("pg_dump", ct)),
                 new PostgresArrival(server, credential.Username, o.DbName, Wait), new PostgresFields(server, credential, o.DbName), folder!)
-                .RunAsync(task, credential.Password, o.SourceResult!, ct);
+                .RunAsync(task, credential.Password, o.Mark!, ct);
             Say(JobSays.Of(o.SourceResult!, arrival), report);
             return report;
         }
@@ -57,7 +57,7 @@ public static class MoveProgram
         var password = new StopPassword(entries, new PostgresLogin(o.Database, credential.Username, o.Target.DbName, Wait), credential.Password);
         var goOn = await MoveStates.BeforeAsync(o, entries, password, () => Acceptance.RunAsync(
             new PostgresArrival(o.Database, credential.Username, o.Target.DbName, Wait), credential.Password,
-            new MovePair(bao, o.Bao.TransitMount, MoveNames.Pair(o.Target.Id, o.Generation!.Value)), report, ct), report, ct);
+            new MovePair(bao, o.Bao.TransitMount, MoveNames.Pair(o.Target.Id, o.Generation!.Value)), o.Accepted, token => SignedListsAsync(o, token), report, ct), report, ct);
         if (goOn)
         {
             var done = await ordinary();
@@ -68,12 +68,26 @@ public static class MoveProgram
         return report;
     }
 
+    /// <summary>The source's lists out of the folder of the move, if this Job has it, checked against the accepted hash.</summary>
+    private static async Task<TenantLists?> SignedListsAsync(JobOptions o, CancellationToken ct)
+    {
+        if (o.MoveFolder is null)
+        {
+            return null;
+        }
+        var folder = new MoveFolder(o.MoveFolder, Scratch);
+        if (!folder.HasResult)
+        {
+            throw new MoveRefusedException("the source's result is not in the folder of the move"); // no waiting here: it was there for the load
+        }
+        var accepted = o.Accepted!;
+        var result = SourceResult.Checked(await folder.ResultAsync(ct), accepted.ResultHash, new ListHeader(o.Target.Id, o.SourceGeneration!.Value, accepted.Number));
+        return TenantLists.Checked(await folder.ListsAsync(ct), result);
+    }
+
     private static void Say(JobSays says, Report report)
     {
         report.Verified.Add($"result: {says.ToText()}");
-        if (File.Exists(JobSays.TerminationLog))
-        {
-            File.WriteAllText(JobSays.TerminationLog, says.ToText());
-        }
+        says.Write();
     }
 }
