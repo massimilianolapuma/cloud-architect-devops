@@ -1,0 +1,66 @@
+2026-12-24, node v26.15.1, final code.
+
+## orders on both sides, resumes, returns: 134022 states, 634159 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## two writes, a copy killed halfway: 120984 states, 534038 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## the id used twice, a wrong number typed: 318848 states, 1137243 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: offboarding approved > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## two targets, answers of the wrong hub: 120968 states, 635148 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## target lost or thought lost, shut out, recovered: 6108696 states, 32194770 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (15): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: stores departure of A (2) > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## the same, with an offboarding: 70226 states, 317547 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (15): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: offboarding approved > B: stores departure of A (2) > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## one login, its password changed at the stop: 3873310 states, 26575317 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (17): A: stopped for the move > A: Pods end > A: last session ends > A: the out Job starts > A: new password stored > A: new password set > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## a cluster declared lost at either side: 773636 states, 3196236 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## source restored from any earlier backup: 1474008 states, 7752474 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (15): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: stores departure of A (2) > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## target restored from any earlier backup: 1503348 states, 7937184 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (15): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: stores departure of A (2) > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## both restored: 286542 states, 1591129 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (15): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: stores departure of A (2) > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## a new customer during the waves: 6620 states, 30378 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (13): A: new customer onboarded > A: stopped for the move > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
+
+## a release between arrival and stop: 8072 states, 37168 steps, complete
+no violation
+nobody can open it: 0
+stated limit, late order (14): A: stopped for the move > A: Pods end > A: last session ends > A: list made by the Job > B: arrival prepared from A, typed 1 > B: hands out arrival > A: departs to B as 2 > A: hands out departure > A: suspension ordered > B: copy loaded > B: fields encrypted again > B: accepts the departure > B: hands out taken > B: product starts
