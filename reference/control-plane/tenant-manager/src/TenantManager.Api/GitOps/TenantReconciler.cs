@@ -151,7 +151,7 @@ public sealed partial class TenantReconciler(
     /// <summary>The states of a move between hubs too: a file that says `active` again would open a tenant that has left.</summary>
     private static bool Restorable(Tenant row) => row.State is TenantStates.Provisioning or TenantStates.Ready
         or TenantStates.Migrating or TenantStates.Suspended or TenantStates.Failed
-        || (TenantStates.IsOfMove(row.State) && TenantRules.HasFile(row));
+        || TenantStates.IsOfMove(row.State);
 
     private static string PathOf(string id) => $"tenants/{id}.yaml";
 

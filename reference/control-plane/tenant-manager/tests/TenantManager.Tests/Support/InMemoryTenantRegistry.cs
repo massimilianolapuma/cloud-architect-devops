@@ -33,6 +33,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         lock (_gate)
         {
             var generation = 1;
+            if (TenantRules.WhyNotInsert(_tenants.GetValueOrDefault(tenant.Id), tenant.IdListsSeen, _closing.Number) is { } why)
+            {
+                return Task.FromResult(RegistryResult.Conflict(why));
+            }
             if (_tenants.TryGetValue(tenant.Id, out var existing))
             {
                 if (existing.State != TenantStates.Deleted)
@@ -48,6 +52,32 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             return Task.FromResult(RegistryResult.Accepted(row));
         }
     }
+
+    private OnboardingClosing _closing = new(0, null);
+
+    public Task<OnboardingClosing> ClosingAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_closing);
+        }
+    }
+
+    public Task<OnboardingClosing> CloseOnboardingAsync(int number, Func<IReadOnlyList<string>, string> paper, Audit audit, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_closing.Number < number)
+            {
+                _closing = new OnboardingClosing(number, paper(_tenants.Keys.Order(StringComparer.Ordinal).ToList()));
+                AddEventLocked("-", 0, EventKinds.OnboardingClosed, audit.Subject, null, new JsonObject { ["number"] = number });
+            }
+            return Task.FromResult(_closing);
+        }
+    }
+
+    public Task<RegistryResult> MoveAsync(string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide, CancellationToken ct) =>
+        Apply(id, audit, t => decide(t, History(t)), t => t);
 
     public Task<Tenant?> GetAsync(string id, CancellationToken ct)
     {
@@ -83,11 +113,11 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.RequestOffboarding(
-            t, TenantRules.OpenRequestSubject(History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
+            t, TenantRules.OpenRequestSubject(t, History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
         Apply(id, audit,
-            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
+            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(t, History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
             t => t);
 
     public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
@@ -341,6 +371,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             }
             copy._events.AddRange(_events);
             copy.Recorded = Recorded;
+            copy._closing = _closing;
         }
         return copy;
     }
@@ -364,14 +395,14 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         {
             var current = _tenants.GetValueOrDefault(id);
             var decision = decide(current);
-            if (decision.Kind != ResultKind.Accepted)
+            if (!decision.Writes)
             {
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
-            var updated = TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
+            var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
             Put(updated);
             Record(updated, decision.EventKind!, audit, decision.OutboxKind, null, decision.Detail);
-            return Task.FromResult(RegistryResult.Accepted(updated));
+            return Task.FromResult(new RegistryResult(decision.Kind, updated, decision.Reason));
         }
     }
 

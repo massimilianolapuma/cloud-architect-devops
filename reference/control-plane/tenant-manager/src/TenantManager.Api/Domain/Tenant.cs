@@ -317,6 +317,31 @@ public static class EventKinds
     /// <summary>The record that the row had to say is in this hub's store; the detail names it.</summary>
     public const string RecordStored = "record-stored";
 
+    /// <summary>A suspension ordered where the tenant is not: written down, and not in force (ADR 0018).</summary>
+    public const string SuspensionNotInForce = "suspension-not-in-force";
+
+    public const string OffboardingRequestedNotInForce = "offboarding-requested-not-in-force";
+
+    public const string OffboardingApprovedNotInForce = "offboarding-approved-not-in-force";
+
+    /// <summary>An offboarder took back a request that nobody had approved.</summary>
+    public const string OffboardingRequestWithdrawn = "offboarding-request-withdrawn";
+
+    /// <summary>The first of two offboarders who end the grace period of the copy that a taken tenant left; the detail has the reason.</summary>
+    public const string CopyGraceEndAsked = "copy-grace-end-asked";
+
+    public const string CopyGraceEnded = "copy-grace-ended";
+
+    public const string RehearsalAsked = "rehearsal-asked";
+
+    public const string RehearsalEnded = "rehearsal-ended";
+
+    /// <summary>The target may open the files that a `copied` names. No state changes.</summary>
+    public const string CopiedTaken = "copied-taken";
+
+    /// <summary>Copy and key pair of an arrival that ended were seen gone.</summary>
+    public const string ArrivalGone = "arrival-gone";
+
     public const string ArrivalPrepared = "arrival-prepared";
 
     public const string ArrivalKeyGiven = "arrival-key-given";

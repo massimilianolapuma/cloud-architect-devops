@@ -159,15 +159,16 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             throw new ArgumentException($"invalid ring {spec.Ring}", nameof(spec));
         }
         // Only the move from standard to premium is built (design D10): its copy and retire phases.
-        // The other four words are the states of a move between hubs (ADR 0018).
-        var ofHubs = spec.Move is not null && TenantStates.IsOfMove(spec.Move);
+        // The other words are the states of a move between hubs (ADR 0018).
+        var ofHubs = TenantRules.IsFileWord(spec.Move);
         if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire") && !ofHubs)
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
         }
         if ((ofHubs && spec.Lifecycle != Lifecycle.Suspended)
             || (spec.Stop is not null) != (spec.Move is TenantStates.Departing or TenantStates.Departed) || spec.Stop < 1
-            || (spec.Chart is not null) != (spec.Move == TenantStates.Arriving) || (spec.Chart is not null && !MoveText.IsHash(spec.Chart)))
+            || (spec.Chart is not null) != (spec.Move is TenantStates.Arriving or TenantRules.Prepared)
+            || (spec.Files is not null && (spec.Move != TenantStates.Arriving || !spec.Files.IsWhole)) || (spec.RehearsalRun is not null && (spec.Move is not null || spec.RehearsalRun < 1 || spec.Lifecycle == Lifecycle.Purge)) || (spec.Chart is not null && !MoveText.IsHash(spec.Chart)))
         {
             throw new ArgumentException("the fields of a move between hubs do not fit together", nameof(spec));
         }
@@ -193,6 +194,22 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append($"chart: \"{spec.Chart}\"\n");
         }
+        if (spec.Files is { } files)
+        {
+            sb.Append($"sourceGeneration: {files.SourceGeneration}\n");
+            if (files.Copied is not null)
+            {
+                sb.Append($"copied: \"{files.Copied}\"\nsourceStop: {files.Stop}\n");
+            }
+            if (files.Rehearsal is not null)
+            {
+                sb.Append($"rehearsal: \"{files.Rehearsal}\"\nrehearsalRun: {files.RehearsalRun}\n");
+            }
+        }
+        if (spec.RehearsalRun is not null)
+        {
+            sb.Append($"rehearsalRun: {spec.RehearsalRun}\n");
+        }
         return sb.ToString();
     }
 
@@ -210,7 +227,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
-        string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantStates.IsOfMove(move) ? move : null;
+        string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantRules.IsFileWord(move) ? move : null;
         var verb = content is null ? "offboard"
             : HubMoveIn(content) is { } now && (old is null || now != HubMoveIn(old)) ? $"move {now}"
             : old is not null && HubMoveIn(old) is not null && HubMoveIn(content) is null && Field(content, "lifecycle") != "purge" ? "move ended"

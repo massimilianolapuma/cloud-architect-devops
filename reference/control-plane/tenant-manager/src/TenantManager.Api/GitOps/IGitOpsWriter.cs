@@ -24,7 +24,9 @@ public static class LifecycleNames
 /// The content of <c>tenants/&lt;id&gt;.yaml</c> and nothing else (plan Task 9).
 /// <paramref name="Move"/> is set during a tier change, and in the four states of a move between hubs. Of
 /// these, <paramref name="Stop"/> goes with <c>departing</c> and <c>departed</c>, and <paramref name="Chart"/>,
-/// the digest of the only product chart that may follow, with <c>arriving</c>.
+/// the digest of the only product chart that may follow, with <c>prepared</c> and <c>arriving</c>.
+/// <paramref name="Files"/>: what the Job of an arrival may open. <paramref name="RehearsalRun"/>: at the source, the
+/// rehearsal that runs while the tenant works.
 /// </summary>
 public sealed record TenantSpec(
     string Id,
@@ -37,7 +39,20 @@ public sealed record TenantSpec(
     Lifecycle Lifecycle,
     string? Move = null,
     int? Stop = null,
-    string? Chart = null);
+    string? Chart = null,
+    SourceFiles? Files = null,
+    int? RehearsalRun = null);
+
+/// <summary>
+/// The files of the source that signed records name, by the hash of the result that made them: those of the highest
+/// stop, those of the last rehearsal, or both. Each hash goes with its number.
+/// </summary>
+public sealed record SourceFiles(int SourceGeneration, string? Copied, int? Stop, string? Rehearsal, int? RehearsalRun)
+{
+    public bool IsWhole => SourceGeneration > 0 && (Copied is not null || Rehearsal is not null) && Pair(Copied, Stop) && Pair(Rehearsal, RehearsalRun);
+
+    private static bool Pair(string? hash, int? number) => hash is null ? number is null : Moves.MoveText.IsHash(hash) && number > 0;
+}
 
 /// <summary>
 /// Proof that the purge of a tenant was verified: the id of the verification

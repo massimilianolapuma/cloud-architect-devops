@@ -145,9 +145,13 @@ public static partial class TenantRules
         {
             return Decision.Conflict($"an offboarding is approved already, for {Date(date)}");
         }
+        if (TenantStates.IsOfMove(tenant.State) && IsAboutTheCopy(tenant))
+        {
+            return new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequested, Reason: CopyText(tenant));
+        }
         return WhereItIsNot(tenant) is { } elsewhere
-            ? new Decision(ResultKind.NotInForce, EventKind: EventKinds.OffboardingRequested, Reason: elsewhere)
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequested);
+            ? new Decision(ResultKind.NotInForce, EventKind: EventKinds.OffboardingRequestedNotInForce, Reason: elsewhere, Detail: new JsonObject { ["tenantIsAt"] = tenant.HubMove!.Hub })
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequested, Reason: OnlyFromTheOpening(tenant));
     }
 
     /// <summary>
@@ -380,18 +384,34 @@ public static partial class TenantRules
         kind is EventKinds.OffboardingApproved or EventKinds.PurgeHeld or EventKinds.PurgeConfirmed;
 
     /// <summary>
+    /// Takes back a request that nobody has approved, by any offboarder: nothing is deleted by it, and a tenant with
+    /// an open request does not move.
+    /// </summary>
+    public static Decision WithdrawOffboardingRequest(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
+        tenant is null ? Decision.NotFound()
+            : OpenRequestSubject(tenant, newestFirst) is not { } requester ? Decision.Conflict("no open offboarding request")
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequestWithdrawn, Detail: new JsonObject { ["requestedBy"] = requester });
+
+    /// <summary>
     /// The subject of the open offboarding request, read from the tenant's events
     /// of its current generation, newest first; null when none is open.
+    /// <para>
+    /// Once a tenant has left, the word means something else at this hub: before <c>taken</c> an order that is only
+    /// written down, afterwards the copy that is left. Nobody approves a request that was made for another thing.
+    /// </para>
     /// </summary>
-    public static string? OpenRequestSubject(IEnumerable<(string Kind, string Subject)> newestFirst)
+    public static string? OpenRequestSubject(Tenant? tenant, IEnumerable<(string Kind, string Subject)> newestFirst)
     {
+        var writtenDown = tenant?.State == TenantStates.Refused || (tenant?.State == TenantStates.Departed && tenant.HubMove is not { Taken: true });
         foreach (var (kind, subject) in newestFirst)
         {
-            if (kind == EventKinds.OffboardingRequested)
+            if (kind == (writtenDown ? EventKinds.OffboardingRequestedNotInForce : EventKinds.OffboardingRequested))
             {
                 return subject;
             }
-            if (kind is EventKinds.PurgeWithdrawn || IsPurge(kind))
+            if (kind is EventKinds.PurgeWithdrawn or EventKinds.OffboardingRequestWithdrawn or EventKinds.OffboardingApprovedNotInForce || IsPurge(kind)
+                || (tenant?.State == TenantStates.Departed && kind is EventKinds.Departed or EventKinds.TakenReceived or EventKinds.TakenWithLowerMark)
+                || (tenant?.State == TenantStates.Refused && kind == EventKinds.ArrivalRefused))
             {
                 return null;
             }

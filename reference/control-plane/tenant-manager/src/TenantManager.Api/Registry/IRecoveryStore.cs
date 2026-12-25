@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 
@@ -46,6 +47,7 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
             return new JsonArray(t.Version, t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation, t.MovePhase,
                 At(t.UpdatedAt), At(t.SuspensionAppliedAt), At(t.PurgeAfter), At(t.HeldSince), t.HeldReason,
                 t.HeldPurge?.Generation, At(t.HeldPurge?.Since), t.HeldPurge?.Reason, At(t.PurgeNotBefore), t.PurgeWithdrawalBy, t.DataGone, DataDropped,
+                t.HubMove is null ? null : JsonSerializer.SerializeToNode(t.HubMove),
                 Suspension.ToString(), string.Join(',', Waiting), LastEvent).ToJsonString();
         }
     }

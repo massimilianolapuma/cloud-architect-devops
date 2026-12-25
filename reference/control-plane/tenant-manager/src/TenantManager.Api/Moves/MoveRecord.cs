@@ -10,11 +10,18 @@ namespace TenantManager.Api.Moves;
 /// <summary>A record, a state or an answer that does not allow the step. Nothing was changed.</summary>
 public sealed class MoveRefusedException(string message) : Exception(message);
 
-/// <summary>The four signed records of a move between hubs, and who may say each of them.</summary>
+/// <summary>The signed records of a move between hubs, and who may say each of them.</summary>
 public static class RecordKinds
 {
-    /// <summary>By the target, before anything is made for the tenant: it will take the tenant under this generation.</summary>
+    /// <summary>By the target, before anything of the tenant is made: it will take the tenant under this generation.</summary>
     public const string Arrival = "arrival";
+
+    /// <summary>
+    /// By the source: these are the files of one stop, or of one rehearsal, by the hash of the result of the Job that
+    /// made them. It gives no right: it only names what the target may open, because anybody with the public half of
+    /// the pair could make such files.
+    /// </summary>
+    public const string Copied = "copied";
 
     /// <summary>By the source: the tenant is stopped, with these lists, and has left.</summary>
     public const string Departure = "departure";
@@ -25,7 +32,20 @@ public static class RecordKinds
     /// <summary>By the target, or by two people with the emergency key when the target is lost: the source takes the tenant back.</summary>
     public const string Refused = "refused";
 
-    public static bool IsKnown(string? kind) => kind is Arrival or Departure or Taken or Refused;
+    public static bool IsKnown(string? kind) => kind is Arrival or Copied or Departure or Taken or Refused;
+}
+
+/// <summary>Which files a <c>copied</c> names: those of a stop, or those of a rehearsal. The two are counted apart.</summary>
+public sealed record MadeIn(bool Rehearsal, int Number)
+{
+    public static MadeIn Stop(int number) => new(false, number);
+
+    public static MadeIn RehearsalRun(int number) => new(true, number);
+
+    /// <summary>The last part of the record's name.</summary>
+    public string Name => string.Create(CultureInfo.InvariantCulture, $"{RecordKinds.Copied}-{(Rehearsal ? "rehearsal-" : "")}{Number}");
+
+    public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{(Rehearsal ? "rehearsal" : "stop")} {Number}");
 }
 
 /// <summary>What two people say when they refuse in the place of a target that is lost: who they are, and how it was shut out.</summary>
@@ -55,11 +75,25 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
     /// <summary>In an arrival: the public half of the pair made for this move, as the base64 of its SubjectPublicKeyInfo.</summary>
     public string? Key { get; init; }
 
-    /// <summary>In a departure: the generation that the tenant had at the source.</summary>
+    /// <summary>In a <c>copied</c> and a departure: the generation that the tenant has at the source.</summary>
     public int? Left { get; init; }
 
     /// <summary>In a departure: the hash of both lists of this stop.</summary>
     public string? Lists { get; init; }
+
+    /// <summary>In a <c>copied</c>: the stop or the rehearsal.</summary>
+    public MadeIn? MadeIn { get; init; }
+
+    /// <summary>In a <c>copied</c> and a departure: the hash of the result line of the source's Job, which names lists, dump and sealed fields.</summary>
+    public string? Result { get; init; }
+
+    /// <summary>In a departure: what a person typed at the target too. The signed one counts.</summary>
+    public string? Tier { get; init; }
+
+    public string? Class { get; init; }
+
+    /// <summary>In a departure: the ring at the moment of leaving, which the target takes over.</summary>
+    public string? Ring { get; init; }
 
     /// <summary>In an answer: the <see cref="Digest"/> of the departure that it answers.</summary>
     public string? Departure { get; init; }
@@ -68,17 +102,23 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
     public ShutOut? ShutOut { get; init; }
 
     /// <summary>The hub that says this kind. Not asked of a refusal with <see cref="ShutOut"/>.</summary>
-    public string Signer => Kind == RecordKinds.Departure ? Source : Target;
+    public string Signer => Kind is RecordKinds.Copied or RecordKinds.Departure ? Source : Target;
 
     /// <summary>Its name in a store. The id is a whole folder, so no other tenant's name can begin with it.</summary>
-    public string Name => NameOf(Tenant, Generation, Kind);
+    public string Name => NameOf(Tenant, Generation, MadeIn?.Name ?? Kind);
 
     public string Digest => MoveText.Digest(Render());
 
-    public static string NameOf(string tenant, int generation, string kind) =>
-        TenantIds.IsValid(tenant) && generation > 0 && RecordKinds.IsKnown(kind)
-            ? string.Create(CultureInfo.InvariantCulture, $"{tenant}/{generation}/{kind}")
+    /// <summary><paramref name="last"/>: a kind, or <c>copied-&lt;stop&gt;</c> or <c>copied-rehearsal-&lt;n&gt;</c>.</summary>
+    public static string NameOf(string tenant, int generation, string last) =>
+        TenantIds.IsValid(tenant) && generation > 0 && LastPart().IsMatch(last)
+            ? string.Create(CultureInfo.InvariantCulture, $"{tenant}/{generation}/{last}")
             : throw new MoveRefusedException("not the name of a record");
+
+    public static bool IsLastPart(string? name) => name is not null && LastPart().IsMatch(name);
+
+    [GeneratedRegex("^(arrival|departure|taken|refused|copied-(rehearsal-)?[1-9][0-9]{0,5})\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex LastPart();
 
     public string Render()
     {
@@ -98,10 +138,19 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
                 Line("build", Build);
                 Line("key", Key);
                 break;
+            case RecordKinds.Copied:
+                Number("left", Left);
+                Line("made-in", MadeIn?.ToString());
+                Line("result", Result);
+                break;
             case RecordKinds.Departure:
                 Number("left", Left);
+                Line("tier", Tier);
+                Line("class", Class);
+                Line("ring", Ring);
                 Line("build", Build);
                 Line("lists", Lists);
+                Line("result", Result);
                 break;
             default:
                 Line("departure", Departure);
@@ -129,7 +178,12 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
         record = kind switch
         {
             RecordKinds.Arrival => record with { Build = lines.Hash("build"), Key = lines.Next("key") },
-            RecordKinds.Departure => record with { Left = lines.Number("left"), Build = lines.Hash("build"), Lists = lines.Hash("lists") },
+            RecordKinds.Copied => record with { Left = lines.Number("left"), MadeIn = lines.MadeIn("made-in"), Result = lines.Hash("result") },
+            RecordKinds.Departure => record with
+            {
+                Left = lines.Number("left"), Tier = lines.Next("tier"), Class = lines.Next("class"), Ring = lines.Next("ring"),
+                Build = lines.Hash("build"), Lists = lines.Hash("lists"), Result = lines.Hash("result"),
+            },
             RecordKinds.Refused => record with { Departure = lines.HashOr("departure", NoDeparture) },
             _ => record with { Departure = lines.Hash("departure") },
         };
@@ -143,6 +197,8 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
             : !TenantIds.IsValid(record.Tenant) ? "not the id of a tenant"
             : !ClosedMarks.IsKnown(record.Closed) ? "it does not say whether the tenant stays closed"
             : record.Left >= record.Generation ? "the generation at the target is not above the one that was left"
+            : record.Tier is { } tier && !Tiers.IsKnown(tier) ? "unknown tier"
+            : record.Tier is not null && (TenantClasses.Refusal(record.Class, record.Tier) ?? Rings.Refusal(record.Class!, record.Tier, record.Ring)) is { } unfit ? unfit
             : record.Key is { } key && !IsPublicKey(key) ? $"key is not the public half of an RSA pair of {MinKeyBits} bits or more"
             : record.ShutOut is { } s && string.Equals(s.First.Trim(), s.Second.Trim(), StringComparison.OrdinalIgnoreCase) ? "two different people shut a hub out"
             : record.ShutOut is not null && record.Closed == ClosedMarks.None ? "a refusal by two people keeps the tenant closed"
@@ -260,6 +316,10 @@ internal sealed partial class MoveText
     public string Hub(string name) => Next(name) is var hub && PlacementOptions.IsClusterName(hub) ? hub : throw Refused($"{name} is not the name of a hub");
 
     public string Hash(string name) => Next(name) is var hash && IsHash(hash) ? hash : throw Refused($"{name} is not a SHA-256");
+
+    public MadeIn MadeIn(string name) => Next(name).Split(' ') is ["stop" or "rehearsal", var number] words
+        && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and < 1_000_000
+        ? new MadeIn(words[0] == "rehearsal", n) : throw Refused($"{name} is neither a stop nor a rehearsal with its number");
 
     public string HashOr(string name, string word) => Next(name) is var hash && (hash == word || IsHash(hash)) ? hash : throw Refused($"{name} is neither a SHA-256 nor `{word}`");
 

@@ -491,6 +491,7 @@ public sealed class Comparison
             PurgeNotBefore = purgeNotBefore,
             PurgeWithdrawalBy = held ? same?.Tenant.PurgeWithdrawalBy : null,
             DataGone = data,
+            HubMove = same?.Tenant.HubMove?.Rest(), // that the id has departed outlives every other change of the row (ADR 0018)
         };
         if (same?.Tenant is not { } now)
         {

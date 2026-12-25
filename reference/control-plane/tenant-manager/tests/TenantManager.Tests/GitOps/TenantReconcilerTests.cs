@@ -193,6 +193,22 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         Assert.Contains("lifecycle: \"active\"", _repo.FileAtHead("tenants/acme.yaml"));
     }
 
+    /// <summary>A file that says `active` again would open a tenant that is at another hub by now (ADR 0018).</summary>
+    [Fact]
+    public async Task TheFileOfADepartedTenant_IsWrittenBackClosed_AndTheTenantStaysDeparted()
+    {
+        var acme = Seed("acme", TenantStates.Ready);
+        await Write(acme);
+        var departed = acme with { State = TenantStates.Departed, HubMove = new HubMove { Stop = 1, Hub = "site-b", HubGeneration = 2, Paper = "x", Stored = true, HasDeparted = true } };
+        _registry.Seed(departed);
+
+        Round();
+        Round();
+
+        Assert.Contains("lifecycle: \"suspended\"\nmove: \"departed\"\nstop: 1\n", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal(TenantStates.Departed, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
+    }
+
     /// <summary>The file of a tenant names the cluster in its row: no setting takes part, so none can move it.</summary>
     [Fact]
     public async Task ATenantOnAClusterThatTheSettingsNoLongerName_KeepsItsFile()

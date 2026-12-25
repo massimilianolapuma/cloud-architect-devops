@@ -575,6 +575,32 @@ public sealed class TenantObserverTests
         Assert.Equal(TenantStates.Deleting, State());
     }
 
+    /// <summary>
+    /// The copy that a tenant left when it moved to another hub (ADR 0018): purged once two people have fixed the date
+    /// and the target has said `taken`. The mark `departed` alone deletes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true, "Synced", TenantStates.Deleting)]
+    [InlineData(false, true, "Synced", TenantStates.Departed)]
+    [InlineData(true, false, "Synced", TenantStates.Departed)]
+    [InlineData(true, true, "OutOfSync", TenantStates.Departed)]
+    public async Task TheCopyOfADepartedTenant_IsPurged_OnlyWithTakenAndADate(bool taken, bool date, string sync, string state)
+    {
+        var row = Seed(TenantStates.Departed) with
+        {
+            HubMove = new HubMove { Stop = 1, Hub = "site-b", HubGeneration = 2, Paper = "x", Stored = true, HasDeparted = true, Taken = taken, PurgeAfter = date ? T0 : null },
+        };
+        _registry.Seed(row);
+        _cluster.App = App(sync);
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(row));
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal(state, State());
+        Assert.True(Row().HubMove!.HasDeparted);
+        Assert.Equal(state == TenantStates.Deleting ? 1 : 0, _registry.Outbox.Count(o => o.Kind == OutboxKinds.Purge));
+    }
+
     /// <summary>Platform recovery: a purge that waits for a person does not start, whatever date the row has.</summary>
     [Fact]
     public async Task AHeldPurge_NeverStarts()

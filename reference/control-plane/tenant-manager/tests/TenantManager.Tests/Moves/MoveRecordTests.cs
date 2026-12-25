@@ -5,7 +5,7 @@ using TenantManager.Tests.GitOps;
 
 namespace TenantManager.Tests.Moves;
 
-/// <summary>N1: the text of the four records, their signature, and the keys that count.</summary>
+/// <summary>N1: the text of the records, their signature, and the keys that count.</summary>
 public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<SigningKeyFixture>
 {
     private static readonly Lazy<string> Lock = new(() => "");
@@ -42,6 +42,8 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
             Assert.Equal(record, MoveRecord.Parse(record.Render()));
         }
         Assert.Equal("acme/2/departure", Records.Departure().Name);
+        Assert.Equal("acme/2/copied-3", Records.Copied(3).Name);
+        Assert.Equal("acme/2/copied-rehearsal-3", Records.CopiedInRehearsal(3).Name);
     }
 
     [Fact]
@@ -55,8 +57,12 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
         generation: 2
         closed: suspended
         left: 1
+        tier: standard
+        class: customer
+        ring: standard
         build: {Records.Build}
-        lists: {Records.Hash}
+        lists: {Records.ListsOf()}
+        result: {MoveText.Digest(Records.Line())}
 
         """, Records.Departure(closed: ClosedMarks.Suspended).Render());
 
@@ -103,13 +109,49 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
     [InlineData("left: 1", "left: 0")]
     [InlineData("left: 1", "left: +1")]
     [InlineData("build: sha256:1", "build: sha256:")]
-    [InlineData("lists: sha256:a", "lists: sha256:A")]
+    [InlineData("lists: sha256:", "lists: sha256:A")]
+    [InlineData("tier: standard", "tier: large")]
+    [InlineData("class: customer", "class: friend")]
+    [InlineData("ring: standard", "ring: premium")]
     public void AValueThatIsNotOne_IsRefused(string from, string to)
     {
         var text = Records.Departure().Render();
         Assert.Contains(from, text);
 
         Assert.Throws<MoveRefusedException>(() => MoveRecord.Parse(text.Replace(from, to)));
+    }
+
+    [Theory]
+    [InlineData("stop 1", "stop 0")]
+    [InlineData("stop 1", "stop")]
+    [InlineData("stop 1", "stop 1 2")]
+    [InlineData("stop 1", "1")]
+    [InlineData("stop 1", "rehearsal")]
+    [InlineData("stop 1", "Rehearsal 1")]
+    public void ACopied_SaysOfWhichStopOrRehearsal(string from, string to)
+    {
+        var text = Records.Copied().Render();
+        Assert.Contains($"made-in: {from}\n", text);
+
+        Assert.Throws<MoveRefusedException>(() => MoveRecord.Parse(text.Replace($"made-in: {from}\n", $"made-in: {to}\n")));
+    }
+
+    [Fact]
+    public void TheLineOfTheJob_IsRead_OnlyWhole()
+    {
+        var line = Records.Line(stop: 4);
+        var read = ResultLine.Read(line)!;
+        Assert.Equal(("acme", 1, 4, Records.ListsOf(), MoveText.Digest(line)), (read.Tenant, read.Generation, read.Stop, read.Lists, read.Hash));
+        Assert.Null(ResultLine.Read(Records.Line(stop: null))!.Stop);
+        foreach (var bad in new[]
+        {
+            null, "", line + "\n", line + " ", line.Replace("move-result/1", "move-result/2"), line.Replace("stop:4", "stop:04"), line.Replace("stop:4", "stop:0"), line.Replace("generation=1", "generation=x"),
+            line[..line.IndexOf(" dump-", StringComparison.Ordinal)], // a dump that nothing signed would cover
+            line.Replace("sealed-", "lists-"), line.Replace(" dump-", " other-"), line + " more-sha256=" + new string('0', 64),
+        })
+        {
+            Assert.Null(ResultLine.Read(bad));
+        }
     }
 
     [Fact]
@@ -174,6 +216,7 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
                 .. record.Build is null ? [] : new[] { record with { Build = Records.OtherBuild } },
                 .. record.Lists is null ? [] : new[] { record with { Lists = Records.OtherHash } },
                 .. record.Left is null ? [] : new[] { record with { Left = 1, Generation = 5 } },
+                .. record.MadeIn is null ? [] : new[] { record with { MadeIn = MadeIn.Stop(9) }, record with { Result = Records.OtherHash } },
                 .. record.Departure is null ? [] : new[] { record with { Departure = Records.OtherHash } },
                 .. record.ShutOut is null ? [] : new[] { record with { ShutOut = record.ShutOut with { First = "Ada" } } },
             ];

@@ -28,8 +28,26 @@ internal static class Records
     public static MoveRecord Arrival(int generation = 2, string source = A, string target = B, string id = "acme") =>
         new(RecordKinds.Arrival, source, target, "prod", id, generation, ClosedMarks.None) { Build = Build, Key = Key };
 
+    /// <summary>The line that the Job at the source ends with. The name of the data stands for all of it.</summary>
+    public static string Line(string data = "data", int? stop = 1, int generation = 1, string tenant = "acme")
+    {
+        static string Hex(string of) => MoveText.Digest(of)["sha256:".Length..];
+        return $"move-result/1 purpose={(stop is null ? "rehearsal" : $"stop:{stop}")} tenant={tenant} generation={generation} lists-sha256={Hex("lists of " + data)} sealed-sha256={Hex("fields of " + data)} dump-sha256={Hex("dump of " + data)}";
+    }
+
+    public static string ListsOf(string data = "data") => MoveText.Digest("lists of " + data);
+
+    public static MoveRecord Copied(int stop = 1, string data = "data", int generation = 2, string source = A, string target = B, int left = 1) =>
+        new(RecordKinds.Copied, source, target, "prod", "acme", generation, ClosedMarks.None) { Left = left, MadeIn = MadeIn.Stop(stop), Result = MoveText.Digest(Line(data, stop, left)) };
+
+    public static MoveRecord CopiedInRehearsal(int number = 1, string data = "data", int generation = 2) =>
+        Copied(generation: generation) with { MadeIn = MadeIn.RehearsalRun(number), Result = MoveText.Digest(Line(data, null)) };
+
     public static MoveRecord Departure(int generation = 2, string source = A, string target = B, string closed = ClosedMarks.None) =>
-        new(RecordKinds.Departure, source, target, "prod", "acme", generation, closed) { Left = 1, Build = Build, Lists = Hash };
+        new(RecordKinds.Departure, source, target, "prod", "acme", generation, closed)
+        {
+            Left = 1, Tier = "standard", Class = "customer", Ring = "standard", Build = Build, Lists = ListsOf(), Result = MoveText.Digest(Line()),
+        };
 
     public static MoveRecord Taken(int generation = 2, string source = A, string target = B, string closed = ClosedMarks.None) =>
         new(RecordKinds.Taken, source, target, "prod", "acme", generation, closed) { Departure = Departure(generation, source, target).Digest };
@@ -40,5 +58,5 @@ internal static class Records
     public static MoveRecord Emergency(int generation = 2, string source = A, string target = B) =>
         Refused(generation, source, target, ClosedMarks.Suspended) with { ShutOut = new ShutOut("Rita", "Omar", "credential of the store revoked, ticket 17") };
 
-    public static IEnumerable<MoveRecord> All() => [Arrival(), Departure(), Taken(), Refused(), Emergency()];
+    public static IEnumerable<MoveRecord> All() => [Arrival(), Copied(), CopiedInRehearsal(), Departure(), Taken(), Refused(), Emergency()];
 }

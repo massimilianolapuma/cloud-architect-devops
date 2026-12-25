@@ -2,24 +2,32 @@ namespace TenantManager.Api.Moves;
 
 public static class MoveJobModes
 {
-    /// <summary>At the source: sees that all is closed, then makes the lists and the dump.</summary>
+    /// <summary>At the target, of a prepared arrival: makes the key pair of this move, and says its public half.</summary>
+    public const string Pair = "pair";
+
+    /// <summary>At the source: sees that all is closed, then makes lists, dump and sealed fields. If something is open it fails, and there is no result.</summary>
     public const string Out = "out";
 
-    /// <summary>At the target: encrypts the fields again and makes the same lists.</summary>
+    /// <summary>At the target: opens the files that the signed hash names, encrypts the fields again and makes the same lists.</summary>
     public const string In = "in";
 
-    /// <summary>Lists of a snapshot, while the tenant works. They never serve a departure or an acceptance.</summary>
+    /// <summary>The same as <see cref="Out"/> of one snapshot, while the tenant works. It never serves a departure or an acceptance.</summary>
     public const string Rehearsal = "rehearsal";
 }
 
 /// <summary>
-/// What the Job of a move said, in the termination message of its Pod. Every value may be missing, and a
-/// missing one is no answer: <see cref="Domain.TenantRules"/> refuses it.
+/// What the Job of a move said, in the termination message of its Pod. Each value belongs to some modes only and may
+/// be missing. A missing one is no answer: <see cref="Domain.TenantRules"/> refuses it.
 /// </summary>
-public sealed record MoveJobResult(int? Pods, int? Sessions, bool? LoginsClosed, bool? FieldsOpen, string? DataList, string? KeysList);
+/// <param name="Line">Out and rehearsal: the result line, as it is.</param>
+/// <param name="Source">In: the hash of the source's result line whose files it opened.</param>
+/// <param name="Lists">In: the hash of the lists that it made of the loaded data.</param>
+/// <param name="FieldsOpen">In: whether every encrypted field, read back, opened with this hub's key.</param>
+/// <param name="PublicKey">Pair: the public half, base64 of its SubjectPublicKeyInfo.</param>
+public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, string? PublicKey = null);
 
-/// <summary>A Job of a move, from its labels: which tenant, generation, mode and number of the stop it was rendered for.</summary>
-public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Stop, bool Succeeded, MoveJobResult? Result);
+/// <summary>A Job of a move, from its labels. <paramref name="Number"/>: of the stop, or of the rehearsal, at the source.</summary>
+public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Number, bool Succeeded, MoveJobResult? Result);
 
 /// <summary>
 /// What the service learns of the cluster during a move. Every answer is read when it is asked for. A thing
@@ -32,6 +40,9 @@ public interface IMoveCluster
     /// <summary>The digest of the product chart that the tenant's last sync applied; null when nobody can tell.</summary>
     Task<string?> BuildAsync(string tenantId, CancellationToken ct);
 
-    /// <summary>Whether the copy that an arrival loaded is gone: true, false, or null when nobody can tell.</summary>
-    Task<bool?> CopyDeletedAsync(string tenantId, int generation, CancellationToken ct);
+    /// <summary>
+    /// Whether nothing is left of an arrival that ended: neither its database, half or whole, nor the key pair of its
+    /// generation. Null when nobody can tell.
+    /// </summary>
+    Task<bool?> ArrivalIsGoneAsync(string tenantId, int generation, CancellationToken ct);
 }

@@ -46,9 +46,9 @@ public sealed class OutboxProcessor(
         {
             var tenant = await registry.GetAsync(item.TenantId, ct)
                 ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
-            if (!TenantRules.HasFile(tenant))
+            if (tenant.State == TenantStates.Deleted)
             {
-                return null; // its file is gone, or not yet to be made: an entry that is left of an earlier life brings none
+                return null; // its file is gone, and an entry that is left of it brings none back
             }
             try
             {
@@ -68,11 +68,11 @@ public sealed class OutboxProcessor(
         {
             // Closed in every one of them, also for a chart that would not know the word.
             var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
-            return !TenantRules.HasFile(tenant)
-                ? throw new ArgumentException("an arrival whose record is not stored has no file", nameof(tenant))
-                : new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, Lifecycle.Suspended, tenant.State,
-                    Stop: tenant.State is TenantStates.Departing or TenantStates.Departed ? move.Stop : null,
-                    Chart: tenant.State == TenantStates.Arriving ? move.Build : null);
+            var arriving = tenant.State == TenantStates.Arriving;
+            return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, Lifecycle.Suspended, TenantRules.FileWord(tenant),
+                Stop: tenant.State is TenantStates.Departing or TenantStates.Departed ? move.Stop : null,
+                Chart: arriving ? move.Build : null,
+                Files: arriving && move.Left is { } left ? new SourceFiles(left, move.Copied, move.CopiedStop, move.RehearsalCopied, move.RehearsalRun) : null);
         }
         var lifecycle = tenant.State switch
         {
@@ -89,7 +89,8 @@ public sealed class OutboxProcessor(
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, tierMove);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, tierMove,
+            RehearsalRun: lifecycle != Lifecycle.Purge && tierMove is null && tenant is { PurgeAfter: null, HeldPurge: null, HubMove: { Rehearsing: true } rehearsed } ? rehearsed.Rehearsal : null);
     }
 }
 
