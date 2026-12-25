@@ -143,7 +143,9 @@ last_beat() { sql "$1" "$2" recovery_check <<<"SELECT to_char(max(at) AT TIME ZO
 close_log() { # close_log <namespace/server>...: everything written so far is in the store when this returns
   local s f
   for s in "$@"; do of_server "$s"
-    f="$(sql "$NS" "$SRV" postgres <<<"SELECT pg_walfile_name(pg_switch_wal())")"
+    # The file of the byte before: if the server has just switched by itself, the answer is the start of a new file
+    # with nothing in it, which nobody closes (PostgreSQL 17 names that one).
+    f="$(sql "$NS" "$SRV" postgres <<<"SELECT pg_walfile_name(pg_switch_wal() - 1)")"
     archived() { [ "$(sql "$NS" "$SRV" postgres <<<"SELECT coalesce(last_archived_wal >= '${f}', false) FROM pg_stat_archiver")" = t ]; }
     until_ok 120 archived || fail "$s: the log file ${f} did not reach the store"
   done
