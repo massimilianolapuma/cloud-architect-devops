@@ -333,17 +333,19 @@ async function cases() {
     await b.refused('provision', good, 'public.log');
     await b.login("INSERT INTO log VALUES ('2026-01-01Z', 'x0');"); // the acceptance compares numbers of rows, not contents
     is(await standing(), before, 'after two refusals');
-    const kill = async (when) => {
-      await b.hold('DELETE', `/v1/transit/keys/${PAIR}`, when);
+    const kill = async (when, held) => {
+      const path = `/v1/transit/keys/${PAIR}`;
+      await b.hold('DELETE', path, when);
       const job = await b.start('provision', good);
-      await b.reaches(job); await b.kill(job); await b.release();
-      is(await mark(), S.mark, `killed ${when} the pair was deleted: still closed`);
+      await b.reaches(job, held); await b.kill(job); await b.release(path);
+      is([await mark(), (await b.bao('GET', `transit/keys/${PAIR}`)).status], [S.mark, when === 'before' ? 200 : 404], `killed ${when} the pair was deleted: still closed`);
     };
-    await kill('before');
+    await kill('before', 1);
     // A second in, which has opened the keys and holds the lock. Its session is ended, so the acceptance goes past it.
     await b.hold('POST', `/v1/transit/decrypt/${PAIR}`, 'after');
     const late = await b.start('in', into({ stop: S.stop }, S.in, S.line));
     await b.reaches(late); await endLock();
+    await kill('after', 2);
     await b.good('provision', good);
     is([await mark(), (await b.bao('GET', `transit/keys/${PAIR}`)).status], ['', 404], 'no mark, no pair');
     await b.login("INSERT INTO orders (id, who) VALUES (900001, 'after the move');"); // the product writes now
@@ -353,14 +355,14 @@ async function cases() {
     const written = async () => is(await b.sql('tenant_acme', "SELECT count(*) || ' ' || count(*) FILTER (WHERE who = 'after the move') FROM orders"), `${Number(before[1]) + 1} 1`, 'the rows, with the one that the product wrote');
     await written();
     await b.good('provision', accept(S.stop, S.line, null)); // in every later state again
-    // Killed after the pair went: made again here, because the pair of this move is gone. The mark is put back by hand.
+    // Somebody writes the mark again, when there is no pair any more.
     await b.sql('postgres', `COMMENT ON DATABASE tenant_acme IS '${S.mark}';`); // the tenant's role can do that itself
     await b.refused('in', into({ stop: S.stop }, S.in, S.line), 'does not exist');
     await written();
     await b.refused('provision', good, 'public.orders'); // one row more than was accepted: a person looks
     await b.login('DELETE FROM orders WHERE id = 900001;');
     await b.good('provision', good);
-    is(await mark(), '', 'a mark without a pair, as a Job leaves it that was killed between the two, is taken away');
+    is(await mark(), '', 'the accepted mark over the accepted rows is taken away again');
   });
 
   await test('log', 'only the tenant\'s own role worked in its database at the target', async () => {

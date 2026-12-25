@@ -77,7 +77,7 @@ export function standIn({ bao }) {
     revoke: ({ token }) => { delete state.tokens[id(token)]; },
     hold: ({ method, path, when, skip = 0 }) => { holds.push({ method, path, when, skip, held: false }); },
     held: () => ({ held: holds.filter((h) => h.held).length, waiting: holds.filter((h) => !h.held).length }),
-    release: () => { holds.splice(0).forEach((h) => h.go?.()); },
+    release: ({ path }) => { for (const h of holds.filter((x) => !path || x.path === path)) { holds.splice(holds.indexOf(h), 1); h.go?.(); } },
     ask: ({ method, path, token, json }) => new Promise((resolve, reject) => {
       const r = http.request(new URL(`/v1/${path}`, bao), { method, headers: { ...(token ? { 'x-vault-token': token } : {}), 'content-type': 'application/json' } }, async (got) => {
         const text = (await body(got)).toString();

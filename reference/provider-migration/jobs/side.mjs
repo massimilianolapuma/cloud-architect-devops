@@ -138,8 +138,8 @@ export class Side {
   async runs(name) { return (await pm(['inspect', name, '--format', '{{.State.Running}}'])).out.trim() === 'true'; }
   hold(method, path, when, skip) { return this.ctl({ do: 'hold', method, path, when, skip }); }
   /** Waits until the held request is there, and fails if the Job ended before. */
-  async reaches(job) { await until(90, 'the held request', async () => { if ((await this.ctl({ do: 'held' })).held === 1) return true; if (!(await this.runs(job))) throw new Wrong(`the Job ended before: ${(await this.end(job)).why}`); return false; }); }
-  release() { return this.ctl({ do: 'release' }); }
+  async reaches(job, count = 1) { await until(90, 'the held request', async () => { if ((await this.ctl({ do: 'held' })).held === count) return true; if (!(await this.runs(job))) throw new Wrong(`the Job ended before: ${(await this.end(job)).why}`); return false; }); }
+  release(path) { return this.ctl({ do: 'release', path }); } // of one path, or all
 
   // ---- the folder of a run, through the image's own program `carry`
 

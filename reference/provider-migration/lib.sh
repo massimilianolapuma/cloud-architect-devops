@@ -52,7 +52,8 @@ ours() { # ours <containers|volumes|networks|secrets|images>: the names with our
     volumes) pm volume ls --filter "label=${LABEL}" --format '{{.Name}}' ;;
     networks) pm network ls --filter "label=${LABEL}" --format '{{.Name}}' ;;
     secrets) pm secret ls --filter "name=cad-pm-" --format '{{.Name}}' ;; # Podman cannot filter secrets by label
-    images) pm images --filter "label=${LABEL}" --format '{{.Repository}}:{{.Tag}}' ;;
+    # A build that takes the name of the one before leaves that one without a name, with our label.
+    images) pm images --filter "label=${LABEL}" --format '{{.Repository}}:{{.Tag}} {{.ID}}' | sed -e 's/^<none>:<none> /untagged:/' -e 's/ .*//' ;;
     *) return 2 ;;
   esac
 }
@@ -69,7 +70,7 @@ remove_ours() { # images only with --images: they are built again in minutes
     while IFS= read -r name; do
       case "$name" in
         "") continue ;;
-        cad-pm-* | localhost/cad-pm/*) ;;
+        cad-pm-* | localhost/cad-pm/* | untagged:*) ;;
         *) echo "left alone, its name is not ours: ${kind} ${name}" >&2; continue ;;
       esac
       case "$kind" in
@@ -77,7 +78,7 @@ remove_ours() { # images only with --images: they are built again in minutes
         volumes) pm volume rm "$name" >/dev/null ;;
         networks) pm network rm "$name" >/dev/null ;;
         secrets) pm secret rm "$name" >/dev/null ;;
-        images) pm rmi "$name" >/dev/null ;;
+        images) pm rmi "${name#untagged:}" >/dev/null ;;
       esac
       echo "removed ${kind%s} ${name}"
     done <<EOF_OURS
