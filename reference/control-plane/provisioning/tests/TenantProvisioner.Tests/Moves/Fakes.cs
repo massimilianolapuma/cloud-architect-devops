@@ -200,6 +200,11 @@ internal sealed class FakeTransit : HttpMessageHandler
         }
         if (path.StartsWith("keys/", StringComparison.Ordinal))
         {
+            // The policies `tenant-move` and `provisioner` of the bootstrap allow this one parameter at the creation of a key.
+            if (body.Any(p => p.Key != "type"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
             Keys[name] = new JsonObject
             {
                 ["type"] = body["type"]!.GetValue<string>(), ["exportable"] = false, ["latest_version"] = 1,
