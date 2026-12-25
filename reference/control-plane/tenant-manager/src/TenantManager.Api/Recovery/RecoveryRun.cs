@@ -13,7 +13,11 @@ namespace TenantManager.Api.Recovery;
 /// hub has taken part in no move between hubs; null: its record store is read, and has to be.
 /// </summary>
 public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository,
-    RestoredTo Restored, string? NoMovesBy);
+    RestoredTo Restored, string? NoMovesBy)
+{
+    /// <summary>Who says that the record store came back older, and that the records that it lacked were brought from the other hub.</summary>
+    public string? StoreBy { get; init; }
+}
 
 /// <summary>What was written, and by whose signatures.</summary>
 public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
@@ -106,6 +110,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
         }
         await store.AcceptHeadAsync(readBack.Head.Sha, ct);
+        await store.AcceptRecordStoreHeadAsync(readBack.Moves?.Head, ct);
         return new Applied(rows, files.Count, signedBy);
     }
 
@@ -127,7 +132,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             }
             clusters[name] = file is null ? null : ClusterSnapshot.Parse(name, await TextAsync(file, $"cluster {name}", ct));
         }
-        var moves = await MovesAsync(inputs.NoMovesBy, ct);
+        var moves = await MovesAsync(inputs, known, ct);
         var repository = new GitTenantRepository(gitOps);
         var head = await repository.ReadHeadAsync(ct);
         if (head.Sha is null && !inputs.AcceptEmptyRepository)
@@ -135,15 +140,22 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList());
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), inputs.StoreBy);
     }
 
     /// <summary>
     /// The records of the moves. An empty registry cannot know that its hub took part in one, so this is always asked:
     /// the store, or a person who says that there is none, by name, on the list that two people sign.
     /// </summary>
-    private async Task<MovesRead?> MovesAsync(string? noneBy, CancellationToken ct)
+    private async Task<MovesRead?> MovesAsync(RecoveryInputs inputs, KnownList? known, CancellationToken ct)
     {
+        var noneBy = inputs.NoMovesBy;
+        // The head of a store shows what no list of names can: that something was there and is not any more.
+        var seen = new[] { (Who: "this registry", Head: await store.RecordStoreHeadAsync(ct)), (Who: "the last known list", Head: known?.RecordStore) }.Where(s => s.Head is not null).ToList();
+        if (noneBy is not null && seen.Count > 0)
+        {
+            throw new RecoveryRefusedException($"{noneBy} says that this hub has taken part in no move, and {string.Join(" and ", seen.Select(s => s.Who))} saw a record store, at {seen[0].Head}: it is read");
+        }
         if (noneBy is not null)
         {
             return records is null ? null
@@ -155,7 +167,10 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         }
         try
         {
-            return await records(ct);
+            var moves = await records(ct);
+            var lost = seen.Where(s => !moves.Heads.Contains(s.Head!)).Select(s => $"{s.Who} saw it at {s.Head}").ToList();
+            return lost.Count == 0 || inputs.StoreBy is not null ? moves
+                : throw new RecoveryRefusedException($"the record store of {moves.Hub} came back from an older copy: {string.Join(", ", lost)}, and it does not have that. {MoveWitness.WayOut}. Once every record of the other hub is here, a person says so by name: --move-records store:<name>");
         }
         catch (Exception e) when (e is RecordStoreException or MoveRefusedException)
         {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TenantManager.Api.Moves;
 
 namespace TenantManager.Api.Observer;
 
@@ -27,7 +28,8 @@ public sealed class KubernetesClusterReader(KubernetesApi api, ObserverOptions o
     public async Task<IReadOnlyList<JobState>> ProvisioningJobsAsync(string tenantId, CancellationToken ct) =>
         await api.GetAsync($"apis/batch/v1/namespaces/{options.ProvisioningNamespace}/jobs"
                 + $"?labelSelector={Uri.EscapeDataString($"tenant.cad/id={tenantId},app.kubernetes.io/component=provision")}", ct) is { } doc
-            ? JobState.ParseList(doc.RootElement)
+            // Labels are the chart's, and others can write them. A Job counts if Argo CD made it for this tenant's Application.
+            ? doc.RootElement.GetProperty("items").EnumerateArray().Where(j => ArgoOwner.Made(ArgoOwner.ApplicationOf(tenantId), j, options.ProvisioningNamespace)).Select(JobState.Parse).ToList()
             : throw new InvalidOperationException("listing the provisioning Jobs answered 404");
 
     public async Task<bool> NamespaceExistsAsync(string name, CancellationToken ct) =>

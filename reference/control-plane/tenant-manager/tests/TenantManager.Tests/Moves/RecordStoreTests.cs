@@ -157,4 +157,43 @@ public sealed class RecordStoreTests : IDisposable
 
         Assert.DoesNotContain("hidden-word", error.Message);
     }
+
+    private sealed class Heads : IRecordStoreHeads
+    {
+        public string? Last { get; set; }
+
+        public Task<string?> LastAsync(CancellationToken ct) => Task.FromResult(Last);
+
+        public Task SawAsync(string? before, string now, CancellationToken ct)
+        {
+            Last = Last == before ? now : Last;
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>A store that came back from an older copy looks whole to a list of names. The head that the registry keeps shows it, to a new process too.</summary>
+    [Fact]
+    public async Task AStoreThatWentBack_IsNotRead()
+    {
+        var heads = new Heads();
+        using (var store = new GitRecordStore("site-a", _remote, Path.Combine(_root, "one"), heads))
+        {
+            await store.PutAsync("acme/2/arrival", "one\n", None);
+            await store.PutAsync("acme/2/departure", "two\n", None);
+            Assert.Equal(await store.HeadAsync(None), heads.Last);
+            Assert.Equal(3, (await store.HeadsAsync(None)).Count);
+        }
+        using (var git = System.Diagnostics.Process.Start("git", ["-C", _remote, "update-ref", "refs/heads/main", "refs/heads/main~1"]))
+        {
+            await git.WaitForExitAsync();
+        }
+
+        using var after = new GitRecordStore("site-a", _remote, Path.Combine(_root, "new"), heads);
+        var why = await Assert.ThrowsAsync<RecordStoreException>(() => after.ListAsync(None));
+        Assert.Contains("came back from an older copy", why.Message);
+        Assert.False(why.Unreachable);
+        await Assert.ThrowsAsync<RecordStoreException>(() => after.PutAsync("acme/2/taken", "x\n", None));
+        Directory.Delete(_remote, recursive: true);
+        Assert.True((await Assert.ThrowsAsync<RecordStoreException>(() => after.ListAsync(None))).Unreachable); // no answer is another thing
+    }
 }

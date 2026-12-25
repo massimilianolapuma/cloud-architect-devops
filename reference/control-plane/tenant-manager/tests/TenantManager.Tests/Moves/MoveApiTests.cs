@@ -639,7 +639,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Twice(_a, () => _a.Post("/tenants/acme/move/copied", new { to = Records.B, generation = 2, stop = 1 }), "departing");
         await TwiceReceived(_b, await Record(_a, 2, "copied-1"));
         _b.Cluster.Loaded(_b.Row()!, "data");
-        await Twice(_a, () => _a.Post("/tenants/acme/move/departure", new { to = Records.B, generation = 2 }), "departed");
+        await Twice(_a, () => _a.Post("/tenants/acme/move/departure", new { to = Records.B, generation = 2 }), "departing"); // the file says `departed` only once the record is stored
         await TwiceReceived(_b, await Record(_a, 2, "departure"));
         await Twice(_b, () => _b.Post("/tenants/acme/move/acceptance"), "arriving");
         await TwiceReceived(_a, await Record(_b, 2, "taken"));
@@ -1059,11 +1059,63 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         PurgeTheCopy(_a);
         Assert.Contains("departed", await Refused(_a.Post("/tenants", body)));
         _a.Registry.Seed(Ready() with { State = TenantStates.Deleted, HubMove = null });
-        Assert.Contains("this id is not new: acme/2/departure", await Refused(_a.Post("/tenants", body)));
+        Assert.Contains("acme/2/departure is in this hub's store", await Says(HttpStatusCode.ServiceUnavailable, _a.Post("/tenants", body))); // and nothing else is written either
         _a.Registry.Forget("acme");
-        Assert.Contains("this id is not new: acme/2/departure", await Refused(_a.Post("/tenants", body)));
-        await Ok(_a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }));
-        await Ok(_a.Post("/tenants/acme/move/arrival", Plan(Records.B, 2))); // it comes back as an arrival
+        Assert.Contains("acme/2/departure is in this hub's store", await Says(HttpStatusCode.ServiceUnavailable, _a.Post("/tenants", body))); // and nothing else is written either
+        await Says(HttpStatusCode.ServiceUnavailable, _a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }));
+    }
+
+    /// <summary>
+    /// Registry and Git came back together, from before the departure: their heads agree, and the row says that the tenant works here.
+    /// The record store is outside of both. Every write stops, also an order to close; reading goes on.
+    /// </summary>
+    [Fact]
+    public async Task ARegistryFromBeforeTheDeparture_WritesNothing()
+    {
+        _a.Registry.Seed(Ready());
+        await Move(_a, _b);
+        var now = _a.Row()!;
+        _a.Registry.Seed(Ready());
+        foreach (var call in new Func<Task<HttpResponseMessage>>[]
+        {
+            () => _a.Post("/tenants/acme/suspension"), () => _a.As().DeleteAsync("/tenants/acme/suspension"), () => _a.As("offboarder", "rita").DeleteAsync("/tenants/acme"),
+            () => _a.As().PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }), () => Begin(_a), () => _a.Post("/id-lists", new { to = Records.B }), () => _a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }),
+        })
+        {
+            Assert.Contains("this registry is older than the record store of site-a", await Says(HttpStatusCode.ServiceUnavailable, call()));
+        }
+        Assert.Equal(TenantStates.Ready, _a.Row()!.State);
+        Assert.Equal(HttpStatusCode.OK, (await _a.As("reader").GetAsync("/tenants/acme")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _a.Post("/tenants/acme/suspension", role: "reader")).StatusCode); // who may not ask learns nothing
+
+        // The same guard is in the question that writer, reconciler and observer ask of the head.
+        var guard = _a.Services.GetRequiredService<MoveGuard>();
+        var heads = new GuardedHeads(_a.Registry, guard);
+        _a.Registry.Recorded = null;
+        Assert.Contains("older than the record store", await heads.WhyNotAsync(null, CancellationToken.None));
+        _a.Registry.Seed(now);
+        Assert.Null(await heads.WhyNotAsync(null, CancellationToken.None));
+
+        // The store is away: what was read before still counts, and an order to close is not held up by it.
+        _a.Store.FailReads = true;
+        await Refused(_a.Post("/tenants/acme/suspension"));
+        _a.Registry.Seed(Ready());
+        await Says(HttpStatusCode.ServiceUnavailable, _a.Post("/tenants/acme/suspension"));
+        using var fresh = new Site(_keys, Records.A);
+        fresh.Store.FailReads = true;
+        fresh.Registry.Seed(Ready());
+        Assert.Contains("does not answer", await Says(HttpStatusCode.ServiceUnavailable, fresh.Post("/tenants/acme/suspension")));
+    }
+
+    /// <summary>Without the settings nobody asks a store. A registry that knows of a move, or of a store, says that there should be one.</summary>
+    [Fact]
+    public async Task AHubThatForgotItsStore_WritesNothing()
+    {
+        using var plain = new Site(_keys, Records.A, configured: false);
+        plain.Registry.Seed(Ready());
+        await Ok(plain.Post("/tenants/acme/suspension")); // never in a move: not concerned
+        plain.Registry.Seed(Ready() with { HubMove = new HubMove { Stop = 1 } });
+        Assert.Contains("no record store is configured", await Says(HttpStatusCode.ServiceUnavailable, plain.Post("/tenants/acme/suspension")));
     }
 
     // ---- who may, and a service without moves

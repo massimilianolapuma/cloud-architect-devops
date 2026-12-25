@@ -150,7 +150,7 @@ public static partial class TenantEndpoints
         {
             var why = recovering ? "the platform is being recovered: this registry may be older than the last list" : await UnrecordedAsync(services, ct);
             return why is null
-                ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow()))
+                ? Results.Ok(KnownList.Write(await store.SnapshotAsync(ct), clock.GetUtcNow(), services.GetService<IRecordStoreHeads>() is { } heads ? await heads.LastAsync(ct) : null))
                 : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No list is made", detail: $"{why}. Keep the list that you have");
         })
             .RequireAuthorization(AuthSetup.Read);
@@ -277,7 +277,7 @@ public static partial class TenantEndpoints
     {
         if (services.GetService<IRepositoryHeads>() is not { } heads)
         {
-            return null;
+            return services.GetService<MoveGuard>() is { } guard ? await guard.WhyNotAsync(ct) : null;
         }
         try
         {

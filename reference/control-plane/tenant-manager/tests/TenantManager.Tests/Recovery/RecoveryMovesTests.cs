@@ -70,12 +70,21 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         { "the registry is lost", null, "active/1", "ready/1", "active/1", 1 },
         { "everything but the records is lost", null, null, null, null, 1 },
         { "the registry is older than the departure", "ready/1", "active/1", "ready/1", "active/1", 1 },
-        { "Git has a later generation", "ready/1", "active/5", "ready/1", "active/1", 5 },
-        { "Git has it, and there is no row", null, "active/5", null, null, 5 },
-        { "the cluster has a later generation", "ready/1", "active/1", "ready/1", "active/5", 5 },
-        { "the registry has a later generation", "ready/7", "active/7", "ready/7", "active/7", 7 },
-        { "the list has a later generation", null, null, "ready/3", null, 3 },
     };
+
+    /// <summary>An id that left lives here again only as an arrival. A copy that knows such a life shows that records are lost: where did it go then?</summary>
+    [Theory]
+    [InlineData("ready/1", "active/5", "ready/1", "active/1", "file 5")]
+    [InlineData(null, "active/5", null, null, "file 5")]
+    [InlineData("ready/1", "active/1", "ready/1", "active/5", "cluster 5")]
+    [InlineData("ready/7", "active/7", "ready/7", "active/7", "registry 7, file 7, last known list 7, cluster 7")]
+    [InlineData(null, null, "ready/3", null, "last known list 3")]
+    public async Task ALaterLifeWithoutAnArrival_StopsTheComparison(string? row, string? file, string? list, string? cluster, string who)
+    {
+        _s.Tenant("acme", row, file, list: list, cluster: cluster);
+        Store(Records.Arrival(9), Records.Copied(generation: 9), Records.Departure(9));
+        await Refused($"a later one is known ({who})");
+    }
 
     [Theory]
     [MemberData(nameof(WhoDoesNotKnow))]
@@ -343,7 +352,11 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     public async Task AnArrivalWithoutAnAnswer_IsArriving_AndClosed(bool departed, string? file)
     {
         _hub = Records.B;
-        _s.Tenant("acme", null, file, cluster: file);
+        _s.Tenant("acme", null, null, cluster: file);
+        if (file is not null)
+        {
+            _s.Push("acme", GitCliWriter.Render(new TenantSpec("acme", "prod", 2, "standard", "customer", "pool-a", "standard", Lifecycle.Suspended, "arriving", new HubFields(ArrivalChart: Records.Build))));
+        }
         _s.Order("acme", 2, "open");
         Store([Records.Arrival(), Records.Copied(), .. departed ? new[] { Records.Departure(closed: ClosedMarks.Offboarding) } : []]);
 
@@ -364,10 +377,14 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     [Theory]
     [InlineData(null)]
     [InlineData("suspended/2")]
-    public async Task AnArrivalThatWasRefused_HasEnded_WhoeverSignedIt(string? file)
+    public async Task AnArrivalThatWasRefused_HasEnded_WhoeverSignedIt(string? cluster)
     {
         _hub = Records.B;
-        _s.Tenant("acme", null, file, cluster: file);
+        _s.Tenant("acme", null, null, cluster: cluster);
+        if (cluster is not null)
+        {
+            _s.Push("acme", GitCliWriter.Render(new TenantSpec("acme", "prod", 2, "standard", "customer", "pool-a", "standard", Lifecycle.Suspended, "refused", new HubFields(ArrivalChart: Records.Build))));
+        }
         Store(Records.Arrival(), Records.Departure(), Records.Emergency());
 
         Assert.Equal(VerdictKind.Refused, (await Recovered()).Verdict.Kind);
@@ -588,6 +605,89 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Assert.Equal((date, ClosedMarks.Offboarding), (Acme.PurgeNotBefore, Acme.HubMove!.Mark));
     }
 
+    /// <summary>The row accepted, and the service was killed before `taken` was stored. The acceptance goes on; a refusal would delete what was accepted.</summary>
+    [Fact]
+    public async Task AnAcceptanceThatIsNotStoredYet_GoesOn_AndIsNeverRefused()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "arriving/2", null, cluster: "suspended/2");
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.A, HubGeneration = 1, Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1, EncryptedColumns = "", Accepted = true, Paper = Records.Taken().Render() } });
+
+        Assert.Equal(VerdictKind.Arriving, (await Recovered()).Verdict.Kind);
+
+        Assert.True(Acme.HubMove!.Accepted);
+        Assert.Contains("only a second move", TenantRules.Refuse(Acme, null, Records.B).Reason);
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        Assert.Equal(ResultKind.Accepted, (await hub.Moves.AcceptAsync("acme", new Audit("omar", "t"), CancellationToken.None)).Kind);
+        Assert.Contains("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(TenantStates.Suspended, Acme.State); // a person opens it
+    }
+
+    // ---- a store that came back older
+
+    /// <summary>No name shows that a record is missing. The head that the registry or the last known list saw does; a person says when it is whole again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStoreWithoutTheHeadThatOthersSaw_StopsTheComparison_UntilAPersonSaysThatItIsWhole(bool registryKnows)
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        Store(Records.Arrival());
+        _s.Registry.RecordStoreHead = registryKnows ? "abc" : null;
+        _s.RecordStoreOfTheList = registryKnows ? null : "abc";
+
+        await Refused($"{(registryKnows ? "this registry" : "the last known list")} saw it at abc");
+        _s.NoMovesBy = "Bruno";
+        await Refused("saw a record store, at abc: it is read");
+        _s.NoMovesBy = null;
+
+        _s.StoreBy = "Bruno";
+        Assert.Contains("OLDER than others knew it, and Bruno says", (await _s.Recover()).Text);
+        Assert.NotEqual("abc", _s.Registry.RecordStoreHead); // a normal instance goes on from this store
+    }
+
+    /// <summary>The way out: the signed file from the other hub. Only the right signature counts, and nothing opens.</summary>
+    [Fact]
+    public async Task ARecordThatWasLost_IsBroughtBack()
+    {
+        _s.Tenant("acme", "ready/1", null, list: "ready/1", cluster: "suspended/1");
+        _s.Push("acme", RecoveryScenario.File("acme", "suspended", 1, move: "departed"));
+        await Refused("its file says `departed`");
+        var book = new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub)));
+        string Write(string name, string text)
+        {
+            var path = Path.Combine(_s.Repo.Root, name);
+            File.WriteAllText(path, text);
+            return path;
+        }
+        string Signed(MoveRecord record, string? by = null) => WordSeal.Sign(record.Render(), HubInMemory.KeyOf(by ?? record.Signer));
+        var good = new[] { Records.Arrival(), Records.Copied(), Records.Departure() }.Select((r, i) => Write($"r{i}", Signed(r))).ToList();
+        var output = new StringWriter();
+        await Assert.ThrowsAsync<RecoveryRefusedException>(() => RecoveryCommand.AddRecordsAsync([.. good, Write("bad", Signed(Records.Taken(), Records.A))], _store, book, output, CancellationToken.None));
+        Assert.Empty(_store.Files); // all are looked at first
+
+        await RecoveryCommand.AddRecordsAsync(good, _store, book, output, CancellationToken.None);
+
+        Assert.Equal("OK acme/2/arrival\nOK acme/2/copied-1\nOK acme/2/departure\n", output.ToString().ReplaceLineEndings("\n"));
+        Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
+    }
+
+    // ---- what only a cluster knows
+
+    /// <summary>A refused arrival leaves a namespace too. Suspended by the table, a resume would open it while the tenant lives at the other hub.</summary>
+    [Fact]
+    public async Task ALaterGenerationThatOnlyTheClusterKnows_WaitsForAPerson()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", cluster: "suspended/2");
+        Assert.Contains("nobody can tell whether it came from another hub", (await _s.Compare()).Entries.Single(e => e.Id == "acme").Undecided);
+        _s.Order("acme", 2, "suspend"); // closing it by name does not answer that
+        Assert.NotNull((await _s.Compare()).Entries.Single(e => e.Id == "acme").Undecided);
+        _s.Order("acme", 2, "no-move");
+        Assert.Equal(VerdictKind.Suspended, (await Recovered()).Verdict.Kind);
+    }
+
     // ---- states that were never said
 
     [Fact]
@@ -595,9 +695,10 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     {
         _s.Tenant("acme", "departed/1", "suspended/1", cluster: "suspended/1");
         Store(Records.Arrival());
-        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 1, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), HasDeparted = true } });
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 1, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), HasDeparted = true, ArrivalGeneration = 2, ArrivalKey = Records.Key, EncryptedColumns = "" } });
 
         Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
+        Assert.Contains("move: \"departing\"\n", _s.FileOf("acme")); // a file that says `departed` shows that the record was stored
 
         Assert.Equal((false, Records.Departure().Render(), ClosedMarks.Suspended), (Acme.HubMove!.Stored, Acme.HubMove.Paper, Acme.HubMove.Mark)); // the same call goes on
         await NotOnboarded2();
@@ -608,7 +709,9 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     public async Task ADepartingRow_IsSuspended()
     {
         _s.Tenant("acme", "departing/1", "suspended/1", cluster: "suspended/1");
-        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 4 } });
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 4, ArrivalGeneration = 2 } });
+        await Refused("stopped for a stored `arrival`");
+        Store(Records.Arrival());
 
         Assert.Equal(VerdictKind.Suspended, (await Recovered()).Verdict.Kind);
         Assert.Equal((TenantStates.Suspended, 4), (Acme.State, Acme.HubMove!.Stop));
@@ -621,7 +724,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
     public async Task AnArrivalThatWasOnlyPrepared_IsGivenUp_WhenTheRegistryIsLost(string word)
     {
         _hub = Records.B;
-        var row = new Tenant("acme", "Acme", "prod", "standard", "pool-a", word == "prepared" ? TenantStates.Arriving : TenantStates.Refused, 2, DateTimeOffset.UtcNow) { HubMove = new HubMove { Hub = Records.A, Build = Records.Build } };
+        var row = new Tenant("acme", "Acme", "prod", "standard", "pool-a", word == "prepared" ? TenantStates.Arriving : TenantStates.Refused, 2, DateTimeOffset.UtcNow) { HubMove = new HubMove { Hub = Records.A, Build = word == "prepared" ? Records.Build : null } };
         _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
 
         Assert.Equal((VerdictKind.Deleted, 2), ((await Recovered()).Verdict.Kind, Acme.Generation));

@@ -166,6 +166,11 @@ public static class MoveHistory
 /// </summary>
 public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, string Digest, PlacementOptions Placement)
 {
+    /// <summary>The head of the store that was read, and every one that it had before.</summary>
+    public string? Head { get; init; }
+
+    public IReadOnlySet<string> Heads { get; init; } = new HashSet<string>();
+
     public static async Task<MovesRead> ReadAsync(IRecordStore store, MoveBook book, PlacementOptions placement, CancellationToken ct)
     {
         var records = new List<MoveRecord>();
@@ -189,7 +194,7 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
                 throw new RecordStoreException($"{name} in the store cannot be believed: {e.Message}");
             }
         }
-        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement);
+        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = await store.HeadAsync(ct), Heads = await store.HeadsAsync(ct) };
     }
 
     public MoveState? Of(string tenant) => MoveHistory.Of(tenant, Records, Hub);

@@ -91,8 +91,8 @@ public sealed record Tenant(
             PurgeAfter = keep ? PurgeAfter : null,
             HeldSince = null,
             HeldReason = null,
-            // A rehearsal goes on only while nothing changes: the file of a closed tenant never has one.
-            HubMove = TenantStates.IsOfMove(state) || (state == TenantStates.Ready && State == TenantStates.Ready) ? HubMove
+            // A rehearsal goes on only while nothing changes, and so does the mark that a person who resumes has to see.
+            HubMove = TenantStates.IsOfMove(state) || (state == State && state is (TenantStates.Ready or TenantStates.Suspended)) ? HubMove
                 : state == TenantStates.Ready && HubMove is { Accepting: true } first ? (first with { Accepting = false }).Rest()
                 : HubMove?.Rest(),
         };
@@ -337,6 +337,9 @@ public static class EventKinds
 
     /// <summary>The database and the credential of that copy were seen gone.</summary>
     public const string OldCopyGone = "old-copy-gone";
+
+    /// <summary>A refusal came for a tenant that never left, and carried an order to close: it is written down, and an alert is logged.</summary>
+    public const string RefusedWithOrder = "refused-with-order";
 
     /// <summary>A return ended before it was accepted: the tenant is departed again, its copy here gone, its purge date as before.</summary>
     public const string ReturnRefused = "return-refused";

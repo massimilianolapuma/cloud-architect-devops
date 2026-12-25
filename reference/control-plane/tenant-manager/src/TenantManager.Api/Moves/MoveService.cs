@@ -28,8 +28,13 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     public async Task<RegistryResult> StopAsync(string id, int generation, string? encryptedColumns, Audit audit, CancellationToken ct)
     {
         var (arrival, why) = await FreeArrivalAsync(id, generation, ct);
-        return why is not null ? RegistryResult.Conflict(why)
-            : await registry.MoveAsync(id, audit, (t, h) => TenantRules.StopForMove(t, h, arrival, encryptedColumns, Hub, SecondsNow()), ct);
+        if (why is not null)
+        {
+            return RegistryResult.Conflict(why);
+        }
+        var stopped = await registry.MoveAsync(id, audit, (t, h) => TenantRules.StopForMove(t, h, arrival, encryptedColumns, Hub, SecondsNow()), ct);
+        return stopped.Kind != ResultKind.Accepted || await RefusedMeanwhileAsync(id, audit, ct) is not { } refused ? stopped
+            : refused with { Reason = $"the arrival was refused while the stop began: call it off. {refused.Reason}".TrimEnd() };
     }
 
     private async Task<(MoveRecord? Arrival, string? Why)> FreeArrivalAsync(string id, int generation, CancellationToken ct)
@@ -81,7 +86,13 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
     }
 
-    public Task<RegistryResult> CallOffAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, _) => TenantRules.CallOffMove(t), ct);
+    public async Task<RegistryResult> CallOffAsync(string id, Audit audit, CancellationToken ct)
+    {
+        // The last moment at which an order of the target can still keep the tenant closed.
+        return await RefusedMeanwhileAsync(id, audit, ct) is { Kind: not ResultKind.Accepted } first ? first
+            : await registry.MoveAsync(id, audit, (t, _) => TenantRules.CallOffMove(t), ct);
+    }
+
 
     public async Task<RegistryResult> StartRehearsalAsync(string id, int generation, string? encryptedColumns, Audit audit, CancellationToken ct)
     {
@@ -191,6 +202,17 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         return await registry.MoveAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow(), highest), ct);
     }
 
+    /// <summary>
+    /// Asked by the observer every round, for a return whose old copy is being removed. Once it is seen gone the file
+    /// stops saying <c>oldCopy</c>, and only then the key pair is made.
+    /// </summary>
+    public async Task<RegistryResult> LookForOldCopyAsync(Tenant row, Audit audit, CancellationToken ct)
+    {
+        var gone = await AskAsync(c => c.OldCopyIsGoneAsync(row, ct));
+        // What was seen is of this very row.
+        return await registry.MoveAsync(row.Id, audit, (t, _) => t?.Version == row.Version && t.Generation == row.Generation ? TenantRules.OldCopySeenGone(t, gone) : Decision.Conflict("the row changed while the cluster was looked at"), ct);
+    }
+
     /// <summary>With the key of this move the <c>arrival</c> is complete: it is signed and stored, and only then is a database made for the tenant.</summary>
     public async Task<RegistryResult> SayArrivalAsync(string id, string? key, Audit audit, CancellationToken ct)
     {
@@ -199,14 +221,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (!again)
         {
             // The database of a tenant that had departed from here goes first: the new one needs its name.
-            if (row is { State: TenantStates.Arriving, HubMove.OldCopy: true })
+            if (row is { State: TenantStates.Arriving, HubMove.OldCopy: true } && await LookForOldCopyAsync(row, audit, ct) is { Kind: not ResultKind.Accepted } still)
             {
-                var gone = await AskAsync(c => c.OldCopyIsGoneAsync(id, ct));
-                var seen = await registry.MoveAsync(id, audit, (t, _) => TenantRules.OldCopySeenGone(t, gone), ct);
-                if (seen.Kind != ResultKind.Accepted)
-                {
-                    return seen;
-                }
+                return still;
             }
             var jobs = await AskAsync(c => c.JobsAsync(id, ct));
             var given = await registry.MoveAsync(id, audit, (t, _) => TenantRules.GiveArrivalKey(t, jobs, key, Hub), ct);
@@ -253,7 +270,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             {
                 return refused;
             }
-            row = refused.Tenant;
+            row = await registry.GetAsync(id, ct); // as it is now, with its new version
         }
         return await FinishRefusalAsync(row!, audit, ct);
     }
@@ -261,9 +278,19 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     /// <summary>Sees the copy and the key pair gone, and only then signs the refusal, if nobody else has.</summary>
     private async Task<RegistryResult> FinishRefusalAsync(Tenant row, Audit audit, CancellationToken ct)
     {
+        // Of a return that was only prepared the old copy goes first. The end of the pair has a Job of its own, after that.
+        if (row.HubMove is { OldCopy: true })
+        {
+            var looked = await LookForOldCopyAsync(row, audit, ct);
+            if (looked.Kind != ResultKind.Accepted)
+            {
+                return looked;
+            }
+            row = (await registry.GetAsync(row.Id, ct))!;
+        }
         if (row.HubMove is { ArrivalGone: false })
         {
-            var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row.Id, row.Generation, ct));
+            var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row, ct));
             var seen = await registry.MoveAsync(row.Id, audit, (t, _) => TenantRules.ArrivalSeenGone(t, gone), ct);
             if (seen.Kind != ResultKind.Accepted || seen.Tenant!.State != TenantStates.Refused)
             {
@@ -304,7 +331,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             (RecordKinds.Taken or RecordKinds.Refused, false) => TenantRules.WhyNotForThisDeparture(row, record, Hub),
             // Whatever state the row says: this hub may have been shut out, and its registry may be older than the refusal.
             // But only of an arrival that it knows: a number is stored for good, and the next one has to be above it.
-            (RecordKinds.Refused, true) => row?.Generation == record.Generation || await store.ReadAsync(MoveRecord.NameOf(record.Tenant, record.Generation, RecordKinds.Arrival), ct) is not null
+            (RecordKinds.Refused, true) => (row?.Generation == record.Generation && row.HubMove?.Hub == record.Source && row.Env == record.Env) || await AnswersAsync(record, ct)
                 ? null : Decision.Conflict($"this hub knows no arrival of {record.Tenant} as generation {record.Generation}"),
             _ => Decision.Conflict($"this hub says `{record.Kind}` itself"),
         };
@@ -320,6 +347,8 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
                 return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.TakeCopied(t, record, Hub), ct);
             case RecordKinds.Taken when row!.HubMove is not { Taken: true }:
                 return await TakenAsync(record, audit, ct);
+            case RecordKinds.Refused when !here:
+                return await OrderOfARefusalAsync(record, audit, ct);
             case RecordKinds.Refused when here && row is not null && TenantRules.EndArrival(row, record, Hub).Kind == ResultKind.Accepted:
                 return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.EndArrival(t, record, Hub), ct);
             default:
@@ -327,10 +356,37 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
     }
 
+    /// <summary>
+    /// The order that a refusal carries: the event, if no event has this record, and the mark, if the row does not have it. Neither is
+    /// taken from the other, nor from the store. The answer names the order each time that the record is brought.
+    /// </summary>
+    private async Task<RegistryResult> OrderOfARefusalAsync(MoveRecord record, Audit audit, CancellationToken ct)
+    {
+        var arrival = (await FindAsync(record.Tenant, record.Generation, RecordKinds.Arrival, ct))?.Record;
+        var written = (await registry.EventsAsync(record.Tenant, ct)).Any(e => e.Kind == EventKinds.RefusedWithOrder && (string?)e.Detail?["digest"] == record.Digest);
+        var row = await registry.GetAsync(record.Tenant, ct);
+        var (change, says) = TenantRules.OrderOfARefusal(row, record, arrival, written);
+        if (change is null)
+        {
+            return new RegistryResult(ResultKind.Accepted, row, says);
+        }
+        var done = await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.OrderOfARefusal(t, record, arrival, written).Change ?? Decision.Conflict("the row changed meanwhile: the same call again"), ct);
+        if (done.Kind == ResultKind.Accepted)
+        {
+            logger.LogError("moves: ALERT: {Tenant}: {Reason}", record.Tenant, done.Reason);
+        }
+        return done;
+    }
+
+    /// <summary>The refusal of the arrival for which the tenant is stopped, when it is in the store: it may have come while the stop began.</summary>
+    private async Task<RegistryResult?> RefusedMeanwhileAsync(string id, Audit audit, CancellationToken ct) =>
+        await registry.GetAsync(id, ct) is { State: TenantStates.Departing, HubMove.ArrivalGeneration: { } generation } && await FindAsync(id, generation, RecordKinds.Refused, ct) is { } refusal
+            ? await OrderOfARefusalAsync(refusal.Record, audit, ct) : null;
+
     /// <summary>An answer to an arrival that is in this store: it is taken from a former hub too, because it closes something.</summary>
     private async Task<bool> AnswersAsync(MoveRecord record, CancellationToken ct) => record.Kind is RecordKinds.Taken or RecordKinds.Refused
         // Two targets may have given one number: the arrival has to be of the hub that answers.
-        && (await FindAsync(record.Tenant, record.Generation, RecordKinds.Arrival, ct))?.Record is { } arrival && (arrival.Source, arrival.Target) == (record.Source, record.Target);
+        && (await FindAsync(record.Tenant, record.Generation, RecordKinds.Arrival, ct))?.Record is { } arrival && (arrival.Source, arrival.Target, arrival.Env) == (record.Source, record.Target, record.Env);
 
     private async Task<RegistryResult> TakenAsync(MoveRecord record, Audit audit, CancellationToken ct)
     {
@@ -381,14 +437,16 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             return RegistryResult.Conflict("the row has no record to say");
         }
+        var record = MoveRecord.Parse(paper);
         if (move.Stored)
         {
-            return RegistryResult.Accepted(row);
+            // The row remembers that it was stored. Whether it is there, the store says.
+            return await FindAsync(id, record.Generation, record.Kind, ct) is { } stored && stored.Record == record ? RegistryResult.Accepted(row)
+                : throw new RecordStoreException($"the row says that {record.Name} is stored, and the store does not have it: it came back from an older copy. {MoveWitness.WayOut}");
         }
-        var record = MoveRecord.Parse(paper);
-        if (record.Target == Hub && await FindAsync(id, record.Generation, RecordKinds.Refused, ct) is { } refusal)
+        if (record.Target == Hub && await FindAsync(id, record.Generation, RecordKinds.Refused, ct) is { } refusal && refusal.Record != record)
         {
-            // When a refusal is what the row had to say, it is said already, whoever signed it.
+            // When a refusal is what the row had to say, it is said already, by the two people who signed this one.
             var ended = await EndAsync(id, refusal, audit, ct);
             return record.Kind == RecordKinds.Refused ? ended : Ended(ended, refusal);
         }

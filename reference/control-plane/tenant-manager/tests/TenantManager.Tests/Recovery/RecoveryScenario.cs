@@ -92,6 +92,11 @@ internal sealed class RecoveryScenario : IDisposable
     /// <summary>Who says that this hub has taken part in no move; null: its record store is read.</summary>
     public string? NoMovesBy { get; set; } = "Bruno";
 
+    /// <summary>Who says that a record store that came back older has everything again.</summary>
+    public string? StoreBy { get; set; }
+
+    public string? RecordStoreOfTheList { get; set; }
+
     /// <summary>Reads the record store; null when none is configured.</summary>
     public Func<CancellationToken, Task<TenantManager.Api.Moves.MovesRead>>? Records { get; set; }
 
@@ -229,10 +234,10 @@ internal sealed class RecoveryScenario : IDisposable
             Write("incident.json", new JsonObject { ["incident"] = Incident, ["orders"] = _orders.DeepClone() }),
             ListMissing ? null : Write("known.json", new JsonObject
             {
-                ["madeAt"] = ListMadeAt.ToString("O"), ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
+                ["madeAt"] = ListMadeAt.ToString("O"), ["recordStore"] = RecordStoreOfTheList, ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
             }),
             new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster, ["pool-b"] = Write("pool-b.json", ListOf(_onPoolB)) },
-            acceptEmpty, Restored, NoMovesBy);
+            acceptEmpty, Restored, NoMovesBy) { StoreBy = StoreBy };
     }
 
     private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions

@@ -45,6 +45,8 @@ public class TenantFileExamplesTests
         made["departed-purge"] = Do(departed, TenantRules.StartPurgeAfterMove(departed, Now)).MoveTo(TenantStates.Deleting, null, Now);
 
         var prepared = made["prepared"] = Do(null, TenantRules.Arrive(Row(TenantStates.Deleted, 4), new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "in-cluster", Records.A, 3, Hash('a'), Columns), Records.B, Now));
+        var back = made["prepared-old-copy"] = prepared with { HubMove = prepared.HubMove! with { OldCopy = true, Before = new DepartedBefore(3, Records.B, 4, "departure", Stop, ClosedMarks.None, Now) } };
+        made["refused-old-copy"] = Do(back, TenantRules.Refuse(back, null, Records.B));
         made["refused-prepared"] = Do(prepared, TenantRules.Refuse(prepared, null, Records.B));
         var arriving = made["arriving"] = prepared with { HubMove = prepared.HubMove! with { Paper = "arrival", Stored = true } };
         var rehearsed = made["rehearsal-target"] = Do(arriving, TenantRules.TakeCopied(arriving, Records.CopiedInRehearsal(Rehearsal, generation: 5) with { Left = 3, Result = Hash('c') }, Records.B));

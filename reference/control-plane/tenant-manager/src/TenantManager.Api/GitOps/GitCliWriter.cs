@@ -193,6 +193,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
                     sb.Append(name).Append(": ").Append(value).Append('\n');
                 }
             }
+            Line("oldCopy", move.OldCopy ? "true" : null);
             Line("stop", move.Stop?.ToString(CultureInfo.InvariantCulture));
             Line("arrival", move.Arrival is { } arrival ? $"{{\"generation\": {arrival.Generation}, \"publicKey\": \"{arrival.PublicKey}\"}}" : null);
             Line("arrivalChart", move.ArrivalChart is null ? null : $"\"{move.ArrivalChart}\"");
@@ -226,6 +227,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
             (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
             (of.Copied is { } copied && (word is TenantRules.Prepared or TenantStates.Refused || of.ArrivalChart is null || !Whole(copied)), "copied is of a tenant that arrived with a chart, and is whole"),
+            (of.OldCopy && (word is not (TenantRules.Prepared or TenantStates.Refused) || of.Stop is null || of != new HubFields(of.Stop, OldCopy: true)), "oldCopy is of a return that was only prepared, with the last stop here"),
             (of.Accepting && (of.Copied is null || spec.Move is not null || spec.Lifecycle == Lifecycle.Purge), "accepting is of a tenant that is accepted, and not purged"),
             (!rehearsalFits, "a rehearsal is of a tenant that is active, or of an arrival, and never of the files of a stop"),
             (!arrivalFits, "the source names the arrival in a stop and in a rehearsal"),

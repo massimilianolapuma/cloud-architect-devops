@@ -252,4 +252,19 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await _a.SqlAsync("DELETE FROM onboarding_closing");
         await Assert.ThrowsAsync<InvalidOperationException>(() => _a.Registry.OnboardAsync(new NewTenant("umbrella", "Test", "prod", "standard", "pool-a", "customer", "standard"), Omar, None));
     }
+
+    /// <summary>The head of the record store in the registry: only from the one that was read, so a slower instance does not take it back.</summary>
+    [Fact]
+    public async Task TheHeadOfTheRecordStore_GoesForward()
+    {
+        await _a.ReadyAsync();
+        var heads = new PostgresRecordStoreHeads(_a.Data);
+        Assert.Null(await heads.LastAsync(None));
+        await heads.SawAsync(null, "one", None);
+        await heads.SawAsync("one", "two", None);
+        await heads.SawAsync("one", "slow", None);
+        Assert.Equal("two", await heads.LastAsync(None));
+        await heads.AcceptAsync(null, None);
+        Assert.Null(await heads.LastAsync(None));
+    }
 }

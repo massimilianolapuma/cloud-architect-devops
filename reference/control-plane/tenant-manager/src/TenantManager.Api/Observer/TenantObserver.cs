@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Observer;
@@ -105,6 +106,7 @@ public static class ObserverRules
 /// starts the purge once it is applied and the grace period is over (ADR 0006).</item>
 /// <item>any of these, while a closed sync window is what they wait for: held, without a deadline
 /// (TR-D25). For a suspension or a purge the service starts the sync itself (PG-D11).</item>
+/// <item><c>arriving</c>, of a return: sees the old copy gone, so that the key pair may be made (ADR 0018).</item>
 /// <item><c>departed</c>: starts the purge of the copy that is left here (ADR 0018).</item>
 /// <item><c>deleting</c>: when the purge is applied, records the <c>purge-verified</c> event
 /// and removes the tenant file naming it; once the Application, the namespace and every
@@ -126,7 +128,9 @@ public sealed class TenantObserver(
     ObserverOptions options,
     TimeProvider clock,
     ILogger<TenantObserver> logger,
-    IRepositoryHeads? heads = null)
+    IRepositoryHeads? heads = null,
+    MoveService? moves = null,
+    MoveGuard? guard = null)
 {
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
@@ -137,6 +141,11 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
+        if (guard is not null && await guard.WhyNotAsync(ct) is { } why)
+        {
+            logger.LogError("observer: ALERT: this round changes nothing: {Reason}", why);
+            return;
+        }
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {
@@ -152,6 +161,9 @@ public sealed class TenantObserver(
                         break;
                     case TenantStates.Departed:
                         await ObserveCopyAsync(tenant, ct);
+                        break;
+                    case TenantStates.Arriving or TenantStates.Refused when moves is not null && tenant.HubMove is { OldCopy: true }:
+                        await moves.LookForOldCopyAsync(tenant, new Audit("tenant-manager", "observer"), ct);
                         break;
                     case TenantStates.Deleting:
                         await ObserveDeletionAsync(tenant, ct);

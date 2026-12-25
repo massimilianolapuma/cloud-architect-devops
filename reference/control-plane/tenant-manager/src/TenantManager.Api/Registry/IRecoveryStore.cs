@@ -120,6 +120,12 @@ public interface IRecoveryStore
     /// <summary>The end of a recovery: this head, null for an empty repository, is the one that a normal instance goes on from.</summary>
     Task AcceptHeadAsync(string? head, CancellationToken ct);
 
+    /// <summary>The head of the record store of the moves that this registry saw last; null when it saw none.</summary>
+    Task<string?> RecordStoreHeadAsync(CancellationToken ct);
+
+    /// <summary>The end of a recovery: the store that was read is the one that a normal instance goes on from.</summary>
+    Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct);
+
     /// <summary>Null when an instance in normal mode, or another command, runs on this registry. Until it is disposed none starts to write.</summary>
     Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct);
 }

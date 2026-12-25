@@ -293,6 +293,16 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         return Task.FromResult(confirmed);
     }
 
+    public string? RecordStoreHead { get; set; }
+
+    public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => Task.FromResult(RecordStoreHead);
+
+    public Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct)
+    {
+        RecordStoreHead = head;
+        return Task.CompletedTask;
+    }
+
     public Task AcceptHeadAsync(string? head, CancellationToken ct)
     {
         Recorded = new RecordedHead(head, []);
@@ -400,6 +410,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
             var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
+            if (HubMove.WouldDrop(current?.HubMove, updated.HubMove) is { } lost)
+            {
+                return Task.FromResult(RegistryResult.Conflict(lost));
+            }
             Put(updated);
             Record(updated, decision.EventKind!, audit, decision.OutboxKind, null, decision.Detail);
             return Task.FromResult(new RegistryResult(decision.Kind, updated, decision.Reason));

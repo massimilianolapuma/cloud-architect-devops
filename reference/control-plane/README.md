@@ -146,8 +146,9 @@ What a tenant looks like:
   - *Known limit*: a tenant suspended while a tier change copied its data keeps its SecretStore, which its move needs. If its OpenBao role is gone after a recovery, its sync does not end. Such a tenant blocks the list until a person decides, and the case was not exercised.
   - `reference/platform-recovery/t2.sh` is the trial. It passed on 2026-12-24 on commit `65293e7`, and again on `50d017b` after the changes that a review asked for; `RESULTS.md` next to it says what each run saw.
 - **Moves between hubs** (`Moves/`, `Domain/TenantRules.Moves.cs`; ADR 0018, proposed). Built: the signed records, the store, the
-  rules, the API, and the reading of the records after a recovery. **Not built: the reader of the cluster (`IMoveCluster`), so on a cluster
-  every step that needs a Job's result answers `503`.** Seen in tests with a stand-in cluster only. See "Moves between hubs" below.
+  rules, the API, and the reading of the records after a recovery. The reader of the cluster
+  (`KubernetesMoveCluster`) runs with the observer; without it every step that needs a Job's result answers `503`. **Tried on answers
+  made for the tests, in the form of the API, and never on a cluster.** See "Moves between hubs" below.
 - **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read. The outbox worker and the reconciler push a file only while its row is at the version it was made from, and hold the row meanwhile: a request for that tenant waits for the push, at most 20 s, so a closing always lands after an older opening.
 - **The password in `GitOps:Remote`** reaches `git` as a header in its environment. The address without it is what arguments and clones hold.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
@@ -366,6 +367,13 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   old database and its credential, and `arrival` is signed only when both are seen gone. This hub's Transit key of the tenant stays, and so do
   the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
   return is refused, the tenant is `departed` again, with its old purge date and without the copy.
+- **What a Job said** is read with the service's own account: `list` on Jobs and Pods in `provisioning`, `get` on the Application. A Job counts
+  only with Argo CD's tracking id of `tenant-<id>` (of `tenant-<id>--rehearsal` for the source's half of a rehearsal), and its result only from the one Pod of that very Job that
+  succeeded: one whole line of JSON in the termination message. Missing, cut, with an unknown field, of another generation or stop, or from a Job that
+  failed: no result. The observer reads the provisioning Jobs by the same rule. *Limit*: whoever may make Jobs in `provisioning` can write the
+  annotation too; only the right to do so and the fence keep them out.
+- **A return, step by step:** the file says `prepared` and `oldCopy: true` until the Job that removes the old copy has succeeded and Argo CD is
+  synced and healthy at that very file. The observer takes the field out, and only then the key pair is made. A preparation that is given up before is `refused` with the same field, and the removal goes on.
 - **After the acceptance** the tenant file says `accepting` until the provisioning Job of the acceptance is seen to succeed; for a tenant
   accepted while closed that is at its first resume. A Job that failed or refused leaves the field, and `move/jobs` shows why. Until then the
   tenant is not stopped for another move.
@@ -380,6 +388,28 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   hub, or waits. If the number is right, `MaxStep` is raised for this case in a reviewed change of the code at both hubs, and put back
   after the move. That the target has such a number is no reason by itself. The number of a stop counts for one arrival only: after a bad one
   the target refuses the arrival and prepares another.
+- **The records are a third witness before every write.** Registry and Git can come back together from before a departure; then their heads agree.
+  So the service compares its rows with the record store at every call that writes, before every push, and in every round of the observer. A row that
+  is behind the records, a store that lacks what a row knows, or a store without the head that this registry saw last stops **every** write with
+  `503`, orders to close too. The way on is a recovery. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
+  seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
+  that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
+- **Whether something was done is read from the thing itself, never from a trace of something else**: an event from the events, a mark from the row, a
+  record from the store. So a call that was killed anywhere, or comes again, does what is still missing and nothing twice.
+- **The order that a refusal carries** marks a source that is stopped for that very arrival. Any other refusal, an old one that is shown again too,
+  changes no row: event `refused-with-order`, an alert, and the answer says that the order is not in force here.
+- **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then
+  `recovery add-record <file>...` here. Only the signature counts. If the head of the store is not the one that others saw, a person says by name
+  that it is whole again: `--move-records store:<name>`.
+- **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of ten moves):
+
+  | The tenant | Store has it | Store lacks it, and another witness knows it | Nobody knows it |
+  |---|---|---|---|
+  | Left | `departed`, whatever the others say | Stopped: row, file `departed`, list `departed`, or a later life anywhere | The table of the platform recovery: nobody can tell |
+  | Came | It lives here; the table decides | Stopped: it lives in a generation that was arriving, or has a chart of another hub, without `taken`. **Never taken for an arrival, whose refusal deletes the data** | Only its cluster has the generation: a person asks the other hub, then `no-move` in the incident file, or the record is brought |
+  | Came back | The later record counts | Stopped, as for *Came* | As for *Came* |
+  | Was refused | `refused`, or `departed` again with its old purge date | A file `refused` with a chart, without the `arrival`: stopped | As for *Came* |
+
 - **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
   onboarded either, whatever the registry says.
 - **The numbers of stops and rehearsals** come from the clock (seconds since 2026-01-01), and are always above the last. So a registry that

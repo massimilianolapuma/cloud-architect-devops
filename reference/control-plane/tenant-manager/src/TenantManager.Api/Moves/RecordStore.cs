@@ -7,7 +7,11 @@ namespace TenantManager.Api.Moves;
 /// The store did not answer, or holds something that cannot be believed. Nobody knows then what is in it, so
 /// nothing is done: it is never taken for a store without the record.
 /// </summary>
-public sealed class RecordStoreException(string message) : Exception(message);
+public sealed class RecordStoreException(string message, bool unreachable = false) : Exception(message)
+{
+    /// <summary>It gave no answer at all. Otherwise it answered, and what it said cannot be taken.</summary>
+    public bool Unreachable => unreachable;
+}
 
 /// <summary>
 /// The hub's own archive of records, outside its cluster (ADR 0017). Names are <c>&lt;id&gt;/&lt;generation&gt;/&lt;kind&gt;</c>
@@ -18,6 +22,12 @@ public interface IRecordStore
 {
     /// <summary>The file under this name as it is now; null when there is none.</summary>
     Task<string?> ReadAsync(string name, CancellationToken ct);
+
+    /// <summary>What names the store as it is now: another one after every record that is added.</summary>
+    Task<string> HeadAsync(CancellationToken ct);
+
+    /// <summary>Every head that it ever had, this one too.</summary>
+    Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct);
 
     /// <summary>Every name, sorted.</summary>
     Task<IReadOnlyList<string>> ListAsync(CancellationToken ct);
@@ -52,13 +62,18 @@ public static class RecordStoreRules
 /// The store as a Git repository made with <c>reference/provider-migration/store/init.sh</c>. Its hook refuses a
 /// change, a deletion and a forced push, so this class needs no right that could do one. Every read asks the
 /// remote first. The records carry their own signatures; the commits are not signed.
+/// <para>
+/// The store only grows. So the head that this process saw, and the one that the registry keeps (<paramref name="heads"/>), have
+/// to be behind the one that is fetched. If one is not, the store came back from an older copy, and it is not read.
+/// </para>
 /// </summary>
-public sealed class GitRecordStore(string hub, string remote, string workDir) : IRecordStore, IDisposable
+public sealed class GitRecordStore(string hub, string remote, string workDir, IRecordStoreHeads? heads = null) : IRecordStore, IDisposable
 {
     private const string Ref = "refs/remotes/origin/main";
     private const int Attempts = 5;
     private readonly GitRemote _remote = GitRemote.Of(remote);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private string? _head;
 
     /// <summary>Test seam: runs before each push, to make the store move under the writer.</summary>
     internal Func<Task>? BeforePushForTests { get; set; }
@@ -67,6 +82,18 @@ public sealed class GitRecordStore(string hub, string remote, string workDir) : 
     {
         await FetchAsync(ct);
         return await FileAsync(name, ct);
+    }, ct);
+
+    public Task<string> HeadAsync(CancellationToken ct) => AloneAsync(async () =>
+    {
+        await FetchAsync(ct);
+        return _head!;
+    }, ct);
+
+    public Task<IReadOnlySet<string>> HeadsAsync(CancellationToken ct) => AloneAsync<IReadOnlySet<string>>(async () =>
+    {
+        await FetchAsync(ct);
+        return (await OkAsync(ct, "rev-list", Ref)).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
     }, ct);
 
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct) => AloneAsync<IReadOnlyList<string>>(async () =>
@@ -124,7 +151,7 @@ public sealed class GitRecordStore(string hub, string remote, string workDir) : 
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            throw new RecordStoreException($"the record store cannot be used: {e.Message}");
+            throw new RecordStoreException($"the record store cannot be used: {e.Message}", unreachable: true);
         }
         finally
         {
@@ -141,17 +168,35 @@ public sealed class GitRecordStore(string hub, string remote, string workDir) : 
             var clone = await GitCli.RunAsync(parent, ["clone", "--quiet", "--no-checkout", _remote.Url, workDir], null, ct, _remote);
             if (clone.ExitCode != 0)
             {
-                throw Failed("clone", clone.StdErr);
+                throw Failed("clone", clone.StdErr, unreachable: true);
             }
         }
         await OkAsync(ct, "remote", "set-url", "origin", _remote.Url);
-        await OkAsync(ct, "fetch", "--quiet", "--prune", "origin");
+        if (await GitAsync(ct, "fetch", "--quiet", "--prune", "origin") is { ExitCode: not 0 } failed)
+        {
+            throw Failed("fetch", failed.StdErr, unreachable: true);
+        }
         // An empty repository, or the one of another hub, would look like a store without the record.
         var store = await GitAsync(ct, "show", $"{Ref}:_store");
         if (store.ExitCode != 0 || store.StdOut != $"tenant-move-store 1\nhub: {hub}\n")
         {
             throw new RecordStoreException($"the repository does not say that it is the record store of {hub}");
         }
+        var now = (await OkAsync(ct, "rev-parse", Ref)).Trim();
+        var last = heads is null ? null : await heads.LastAsync(ct);
+        foreach (var known in new[] { _head, last }.OfType<string>().Where(k => k != now).Distinct(StringComparer.Ordinal))
+        {
+            // 1: not behind it. Anything else: this store does not have that commit at all.
+            if ((await GitAsync(ct, "merge-base", "--is-ancestor", known, now)).ExitCode != 0)
+            {
+                throw new RecordStoreException($"the record store of {hub} is at {now} and does not have {known}, which was its head: it came back from an older copy, and records are missing. {MoveWitness.WayOut}. After a restore: stop this instance, start it with Recovery:Enabled, and compare");
+            }
+        }
+        if (heads is not null && last != now)
+        {
+            await heads.SawAsync(last, now, ct);
+        }
+        _head = now;
     }
 
     /// <summary>Asked of the tree first: a file that is not there and a file that cannot be read are two answers.</summary>
@@ -166,5 +211,5 @@ public sealed class GitRecordStore(string hub, string remote, string workDir) : 
         return result.ExitCode == 0 ? result.StdOut : throw Failed(args[0], result.StdErr);
     }
 
-    private static RecordStoreException Failed(string what, string stderr) => new($"the record store: git {what} failed: {GitCliWriter.Redact(stderr.Trim())}");
+    private static RecordStoreException Failed(string what, string stderr, bool unreachable = false) => new($"the record store: git {what} failed: {GitCliWriter.Redact(stderr.Trim())}", unreachable);
 }

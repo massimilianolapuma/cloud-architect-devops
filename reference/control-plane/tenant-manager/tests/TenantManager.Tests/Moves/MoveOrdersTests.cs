@@ -87,6 +87,12 @@ public sealed class MoveOrdersTests
             string Trail() => string.Join(" > ", trail.TakeLast(40));
             var open = hubs.Values.Where(h => h.Row?.State is TenantStates.Provisioning or TenantStates.Ready).Select(h => h.Of.Name).ToList();
             Assert.True(open.Count <= 1 && open.All(o => o == owner), $"seed {seed}, step {step}: open at {string.Join(" and ", open)}, and {owner} has it. {Trail()}");
+            // The guard of the service lets every row pass that no accident made older, also between a record and its row.
+            foreach (var h in hubs.Values)
+            {
+                var why = await new MoveGuard(h.Of.Registry, null, h.Of.Store, new MoveBook(HubInMemory.OptionsOf(h.Of.Name), new WordSeal(HubInMemory.KeyOf(h.Of.Name)))).WhyNotAsync(None);
+                Assert.True(why is null, $"seed {seed}, step {step}: {why}. {Trail()}");
+            }
             if (what is "restore" or "accept" or "return" or "depart")
             {
                 foreach (var h in hubs.Values)

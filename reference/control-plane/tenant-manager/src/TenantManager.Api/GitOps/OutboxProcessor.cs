@@ -68,7 +68,7 @@ public sealed class OutboxProcessor(
         {
             var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
             // Every one of these words closes the tenant by itself. `suspended` besides says that it is to stay closed.
-            var closed = move.Mark != ClosedMarks.None || tenant.State is TenantStates.Departed or TenantStates.Refused;
+            var closed = move.Mark != ClosedMarks.None || TenantRules.FileWord(tenant) is TenantStates.Departed or TenantStates.Refused;
             return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring,
                 closed ? Lifecycle.Suspended : Lifecycle.Active, TenantRules.FileWord(tenant), OfHubs(tenant, move));
         }
@@ -110,7 +110,11 @@ public sealed class OutboxProcessor(
             Rehearsal: arriving && move is { RehearsalCopied: { } rehearsed, Left: { } from, RehearsalRun: { } run } ? new SourceFiles(Hex(rehearsed), from, run)
                 : rehearsing ? new SourceFiles(null, null, move.Rehearsal) : null,
             EncryptedColumns: (word is TenantStates.Departing or TenantStates.Arriving || rehearsing) && move.EncryptedColumns is { Length: > 0 } columns ? columns : null);
-        fields = fields with { Accepting = move.Accepting && word is null && fields.Copied is not null && tenant.State != TenantStates.Deleting };
+        fields = fields with { OldCopy = move.OldCopy && word is (TenantRules.Prepared or TenantStates.Refused), Accepting = move.Accepting && word is null && fields.Copied is not null && tenant.State != TenantStates.Deleting };
+        if (fields.OldCopy)
+        {
+            fields = fields with { Stop = move.Before?.Stop }; // the last stop here: its entry in OpenBao goes with the copy
+        }
         return fields == new HubFields() ? null : fields;
     }
 }

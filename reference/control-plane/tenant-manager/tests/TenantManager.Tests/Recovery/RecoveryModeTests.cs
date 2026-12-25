@@ -57,6 +57,7 @@ public sealed class RecoveryModeTests
                 services.RemoveAll<ITenantRegistry>();
                 services.AddSingleton<ITenantRegistry>(Registry);
                 services.RemoveAll<IRecoveryStore>();
+                services.RemoveAll<TenantManager.Api.Moves.IRecordStoreHeads>();
                 services.AddSingleton<IRecoveryStore>(Registry);
                 if (services.Any(s => s.ServiceType == typeof(IRepositoryHeads))) // none in the recovery mode
                 {
