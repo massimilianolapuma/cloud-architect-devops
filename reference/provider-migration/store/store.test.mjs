@@ -27,11 +27,11 @@ beforeEach(() => {
   put('acme/2/arrival'); commit(); push();
 });
 
-for (const path of ['acme/2/departure', 'acme/2/taken', 'acme/2/refused', 'acme/3/arrival', 'acme-move/2/arrival', 'ids/2/arrival', '_ids/1'])
+for (const path of ['acme/2/departure', 'acme/2/taken', 'acme/2/refused', 'acme/2/copied-1', 'acme/2/copied-rehearsal-12', 'acme/3/arrival', 'acme-move/2/arrival', 'ids/2/arrival', '_ids/1'])
   test(`takes ${path}`, () => { put(path); commit(); push(); assert.equal(run('git', ['-C', repo, 'show', `main:${path}`]), 'x\n'); });
 
 test('refuses every other name', () => {
-  for (const path of ['acme/2/other', 'acme/0/arrival', 'acme/02/arrival', 'acme/arrival', 'acme/2/arrival2', 'acme/3/refused/x', 'Globex/2/arrival', 'acme--move/2/arrival',
+  for (const path of ['acme/2/other', 'acme/2/copied', 'acme/2/copied-0', 'acme/2/copied-rehearsal', 'acme/2/copied-rehearsal-0', 'acme/2/copied-1x', 'acme/0/arrival', 'acme/02/arrival', 'acme/arrival', 'acme/2/arrival2', 'acme/3/refused/x', 'Globex/2/arrival', 'acme--move/2/arrival',
     'a/2/arrival', '_ids/0', '_ids/x', '_other', 'readme.md', '.gitattributes', 'acme/2/ta ken', 'acme/2/t\u00e0ken']) {
     put(path); commit(); refused(() => push(), /refused/); git('reset', '-q', '--hard', 'origin/main');
   }

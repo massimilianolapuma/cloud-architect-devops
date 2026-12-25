@@ -4,7 +4,8 @@
 # Branch main holds
 #   _store                          whose store it is; written by init.sh, never again
 #   _ids/<number>                   a signed list of ids
-#   <id>/<generation>/<kind>        a signed record of a move: arrival, departure, taken or refused
+#   <id>/<generation>/<record>      a signed record of a move: arrival, departure, taken, refused,
+#                                   copied-<stop> or copied-rehearsal-<n>
 # No tenant id has an underscore, so neither of the first two can be the folder of a tenant.
 #
 # Refused: a change, a deletion, a forced push, another reference, any other file, a second answer to one
@@ -31,8 +32,8 @@ while read -r old new ref; do
     [ $# -eq 2 ] || refuse "a merge, or a commit without a parent"
     changes="$(git -c core.quotePath=true diff-tree -r --no-commit-id --no-renames "$commit")" || refuse "commit ${commit} cannot be read"
     # :000000 100644 <old> <new> A<tab><path>, and nothing else
-    other="$(printf '%s\n' "$changes" | grep -Ev '^:000000 100644 0+ [0-9a-f]+ A	(_ids/[1-9][0-9]{0,5}|[a-z][a-z0-9-]{1,28}[a-z0-9]/[1-9][0-9]{0,8}/(arrival|departure|taken|refused))$' | grep -v '^$' | head -n 1 || true)"
-    [ -z "$other" ] || refuse "records are only added, as <id>/<generation>/<kind> or _ids/<number>, not: ${other}"
+    other="$(printf '%s\n' "$changes" | grep -Ev '^:000000 100644 0+ [0-9a-f]+ A	(_ids/[1-9][0-9]{0,5}|[a-z][a-z0-9-]{1,28}[a-z0-9]/[1-9][0-9]{0,8}/(arrival|departure|taken|refused|copied-(rehearsal-)?[1-9][0-9]{0,5}))$' | grep -v '^$' | head -n 1 || true)"
+    [ -z "$other" ] || refuse "records are only added, as <id>/<generation>/<record> or _ids/<number>, not: ${other}"
   done
 
   files="$(git ls-tree -r --name-only "$new")" || refuse "the new content cannot be read"
