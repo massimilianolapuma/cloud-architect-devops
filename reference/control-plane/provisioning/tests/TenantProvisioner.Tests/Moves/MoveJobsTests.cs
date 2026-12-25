@@ -556,26 +556,94 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.True((await run).Comparison.Equal);
     }
 
+    // ---- the erasures
+
+    private Task<(string Sha256, int Lines)> RunErasuresAsync(string folder, string signedHash, CancellationToken ct = default) =>
+        new ErasuresJob(Files(folder)) { Pause = TimeSpan.FromMilliseconds(5) }.RunAsync(signedHash, ct);
+
+    /// <summary>No person is waited for while the lock is held. The erasures are the last thing that is written, and only of a right load.</summary>
     [Fact]
-    public async Task In_EndsOnlyWhenTheHubsListHasEveryErasureOfTheSource()
+    public async Task In_WritesTheErasuresOut_AndEnds()
     {
         var folder = NewFolder(OneErasure);
         var hash = (await RunOutAsync(folder)).Hash;
-        var carried = Carry(folder); // this hub's own list has no line
+        var (carried, spoilt) = (Carry(folder), Carry(folder)); // this hub's own list has no line
 
-        var run = RunInAsync(carried, hash);
-        while (!File.Exists(Path.Combine(carried, MoveFolder.SourceErasures)))
-        {
-            await Task.Delay(5);
-        }
+        _target.TenantCode = t => t.Data.Rows("public.log").RemoveAt(0);
+        Assert.Null((await RunInAsync(spoilt, hash)).Erasures);
+        Assert.False(File.Exists(Path.Combine(spoilt, MoveFolder.FromSource)));
+        _target.TenantCode = null;
+        var arrival = await RunInAsync(carried, hash);
+
+        Assert.True(arrival.Comparison.Equal);
+        var file = Path.Combine(carried, MoveFolder.FromSource);
+        Assert.Contains("9001", await File.ReadAllTextAsync(file), StringComparison.Ordinal);
+        Assert.Equal(SourceErasures.Sha256(await File.ReadAllBytesAsync(file)), arrival.Erasures);
+        Assert.Equal(arrival.Erasures, (await RunInAsync(carried, hash)).Erasures); // the same bytes again
+    }
+
+    [Fact]
+    public async Task Erasures_EndsOnlyWhenThisHubsListHasEveryLine_AndSaysWhatItCompared()
+    {
+        var folder = NewFolder(OneErasure);
+        var hash = (await RunOutAsync(folder)).Hash;
+        var carried = Carry(folder);
+        var own = Path.Combine(carried, MoveFolder.OwnErasures);
+
+        var run = RunErasuresAsync(carried, hash); // before `in` has ended
         await Task.Delay(50);
         Assert.False(run.IsCompleted);
-        await File.WriteAllTextAsync(Path.Combine(carried, MoveFolder.OwnErasures), OneErasure[..60]); // half carried
+        var arrival = await RunInAsync(carried, hash);
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted); // the list from before
+        await File.WriteAllTextAsync(own, OneErasure[..60]); // half carried
         await Task.Delay(50);
         Assert.False(run.IsCompleted);
-        await File.WriteAllTextAsync(Path.Combine(carried, MoveFolder.OwnErasures), OneErasure);
+        await File.WriteAllTextAsync(own, OneErasure.Replace("\"lines\":[", "\"lines\":[{\"at\":\"2026-03-01T00:00:00Z\",\"table\":\"t\",\"column\":\"c\",\"value\":\"of this hub\"},", StringComparison.Ordinal));
 
-        Assert.True((await run).Comparison.Equal);
+        Assert.Equal((arrival.Erasures!, 1), await run);
+        Assert.Equal((arrival.Erasures!, 1), await RunErasuresAsync(carried, hash)); // and again at any time
+    }
+
+    /// <summary>Whoever carries the files can write there. A line that was taken out changes the hash, and the service sees it.</summary>
+    [Fact]
+    public async Task Erasures_OfAChangedFile_SaysAnotherHashThanIn()
+    {
+        var folder = NewFolder(OneErasure);
+        var hash = (await RunOutAsync(folder)).Hash;
+        var carried = Carry(folder);
+        var arrival = await RunInAsync(carried, hash);
+        var file = Path.Combine(carried, MoveFolder.FromSource);
+        var text = await File.ReadAllTextAsync(file);
+
+        await File.WriteAllTextAsync(file, text[..text.IndexOf("{\"at\"", StringComparison.Ordinal)] + "]}}");
+        Assert.NotEqual(arrival.Erasures, (await RunErasuresAsync(carried, hash)).Sha256);
+        await Assert.ThrowsAsync<MoveRefusedException>(() => RunErasuresAsync(carried, A)); // of another result
+        await File.WriteAllTextAsync(file, "{\"9001\"");
+        Assert.DoesNotContain("9001", (await Assert.ThrowsAsync<MoveRefusedException>(() => RunErasuresAsync(carried, hash))).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Erasures_WithoutALine_AsksForNothingMore()
+    {
+        var folder = NewFolder();
+        var hash = (await RunOutAsync(folder)).Hash;
+        var carried = Carry(folder);
+        await RunInAsync(carried, hash);
+
+        Assert.Equal(0, (await RunErasuresAsync(carried, hash)).Lines);
+    }
+
+    [Fact]
+    public async Task Carry_WaitsUntilItIsToldToEnd_OrItsTimeIsUp()
+    {
+        using var stop = new CancellationTokenSource();
+        var carry = MoveProgram.CarryAsync(TimeSpan.FromDays(7), stop.Token);
+        await Task.Delay(20);
+        Assert.False(carry.IsCompleted);
+        await stop.CancelAsync();
+        await carry;
+        await MoveProgram.CarryAsync(TimeSpan.FromMilliseconds(1), CancellationToken.None);
     }
 
     // ---- the rehearsal
@@ -588,7 +656,8 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         var folder = NewFolder(OneErasure);
 
         var result = await RehearseAsync(folder);
-        var arrival = await RunInAsync(Carry(folder), result.Hash, Rehearsal); // no wait for erasures: nothing stays
+        var arrival = await RunInAsync(Carry(folder), result.Hash, Rehearsal);
+        Assert.Null(arrival.Erasures); // nothing stays, so nobody is brought back
 
         Assert.True(arrival.Comparison.Equal);
         Assert.Equal((FakeStop.Old, new MoveEntry(7, null, 1)), (_stop.Password, _stop.Entry));
@@ -735,23 +804,56 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.Contains("2 tables with 5 rows, as in the signed lists", report.Verified);
     }
 
-    [Fact]
-    public async Task TheAcceptance_OfAnotherResult_OrWithoutOne_ChangesNothing()
+    /// <summary>Each state that is not the end of a load, with its own reason. The pair goes before the mark.</summary>
+    [Theory]
+    [InlineData(true, "none", "pair is there, and the database has no mark")]
+    [InlineData(true, "unreadable", "pair is there, and the comment")]
+    [InlineData(true, "another stop", "pair is there, and the database has the mark of stop 7")]
+    [InlineData(true, "a rehearsal", "pair is there, and the database has the mark of rehearsal 7")]
+    [InlineData(true, "not told", "pair is there, the load is open, and this Job was not told")]
+    [InlineData(false, "unreadable", "pair is gone, and the comment")]
+    [InlineData(false, "another stop", "pair is gone, and the database has the mark of stop 7")]
+    [InlineData(false, "a rehearsal", "pair is gone, and the database has the mark of rehearsal 7")]
+    [InlineData(false, "not told", "pair is gone, the load is open, and this Job was not told")]
+    public async Task TheAcceptance_OfWhatIsNotTheAcceptedLoad_ChangesNothing_AndSaysWhy(bool pair, string mark, string why)
     {
         var (hash, _) = await LoadedAsync();
-
-        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(A));
-        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(null));
-        foreach (var comment in new[] { null, "loading", "loading:stop:7:" + A, "loading:rehearsal:7:" + hash })
+        var comment = mark switch
         {
-            _target.Comment = comment;
-            await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(hash));
+            "none" => null,
+            "unreadable" => "loading",
+            "another stop" => "loading:stop:7:" + A,
+            "a rehearsal" => "loading:rehearsal:7:" + hash,
+            _ => _target.Comment,
+        };
+        _target.Comment = comment;
+        if (!pair)
+        {
+            _targetBao.Keys.Clear();
         }
 
+        var e = await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(mark == "not told" ? null : hash));
+
+        Assert.Contains(why, e.Message, StringComparison.Ordinal);
         Assert.Empty(_target.Log);
-        Assert.True(_targetBao.Keys.ContainsKey(Pair));
-        _target.Comment = Mark(hash).ToString();
-        await AcceptAsync(hash);
+        Assert.Equal((pair, comment), (_targetBao.Keys.ContainsKey(Pair), _target.Comment));
+    }
+
+    /// <summary>What a Job leaves that was killed after the pair went. Whether the pair is gone is only what OpenBao says, so the data are looked at again.</summary>
+    [Fact]
+    public async Task TheAcceptedMarkWithoutThePair_IsFinished_IfTheDataAreThere()
+    {
+        var (hash, folder) = await LoadedAsync();
+        _targetBao.Keys.Clear();
+        var row = _target.Data.Rows("public.log")[0];
+        _target.Data.Rows("public.log").RemoveAt(0);
+        await Assert.ThrowsAsync<MoveRefusedException>(() => AcceptAsync(hash, files: folder));
+        Assert.Empty(_target.Log);
+
+        _target.Data.Rows("public.log").Add(row);
+        await AcceptAsync(hash, files: folder);
+
+        Assert.Null(_target.Comment);
     }
 
     [Theory]
@@ -869,7 +971,8 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         var arrival = await RunInAsync(Carry(folder), result.Hash);
 
         Assert.Equal($$"""{"line":"{{result}}"}""", JobSays.Of(result).ToText());
-        Assert.Equal($$"""{"source":"sha256:{{result.Hash}}","lists":"sha256:{{result.ListsSha256}}","fieldsOpen":true,"erasuresAdded":true}""", JobSays.Of(result.Hash, arrival).ToText());
+        Assert.Equal($$"""{"source":"sha256:{{result.Hash}}","lists":"sha256:{{result.ListsSha256}}","fieldsOpen":true,"erasures":"sha256:{{arrival.Erasures}}"}""", JobSays.Of(result.Hash, arrival).ToText());
+        Assert.Equal($$"""{"source":"sha256:{{A}}","erasures":"sha256:{{B}}","erasuresAdded":true}""", JobSays.Of(A, B).ToText());
         Assert.Equal("""{"publicKey":"a"}""", new JobSays(PublicKey: "a").ToText());
         Assert.True(JobSays.Of(result).ToText().Length < 4096);
     }

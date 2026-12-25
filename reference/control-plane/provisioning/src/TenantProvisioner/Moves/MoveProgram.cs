@@ -10,6 +10,14 @@ public static class MoveProgram
     {
         // Before anything is touched: without a folder nothing could be handed over.
         var folder = o.Header is null ? null : new MoveFolder(o.Folder ?? throw new ArgumentException("missing --move-folder: where the files of the move are"), Scratch);
+        if (o.Mode == MoveMode.Erasures)
+        {
+            var compared = new Report();
+            var (sha256, lines) = await new ErasuresJob(folder!).RunAsync(o.SourceResult!, ct);
+            compared.Verified.Add($"this hub's list of erasures has all {lines} lines of the source's");
+            Say(JobSays.Of(o.SourceResult!, sha256), compared);
+            return compared;
+        }
         using var http = new HttpClient { BaseAddress = new Uri(o.OpenBaoAddress), Timeout = TimeSpan.FromSeconds(30) };
         var bao = new OpenBaoClient(http);
         await bao.SignInAsync(o.Mounts.AuthMount, o.OpenBaoRole, KubernetesSecrets.ServiceAccountToken, ct);
@@ -47,6 +55,22 @@ public static class MoveProgram
                 new KubernetesPods(), data, cipher, folder!).RunAsync(task, target, ct);
         Say(JobSays.Of(result), report);
         return report;
+    }
+
+    /// <summary>
+    /// The Pod <c>carry</c>, through which the files of a run are read and written with <c>exec</c>: it waits, and does
+    /// nothing else. It ends by itself after the longest time that a move may take, if nobody has deleted it by then.
+    /// </summary>
+    public static async Task CarryAsync(TimeSpan limit, CancellationToken stop)
+    {
+        try
+        {
+            await Task.Delay(limit, stop);
+        }
+        catch (OperationCanceledException)
+        {
+            // Asked to end: that is no failure.
+        }
     }
 
     /// <summary>The provisioning Job in a state of a move: its ordinary work, with what the move asks before and after it.</summary>

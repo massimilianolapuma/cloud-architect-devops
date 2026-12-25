@@ -132,6 +132,26 @@ public class MoveOptionsTests
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--source-result", "x", .. result[2..]]));
     }
 
+    /// <summary>It has no login and no key, so it takes no argument that would name one.</summary>
+    [Fact]
+    public void Erasures_NeedsTheFolder_AndTakesNoLogin()
+    {
+        string[] args = ["--mode", "erasures", "--tenant", "acme", "--generation", "5", "--stop", "7", "--source-generation", "3", "--source-result", new string('b', 64), "--move-folder", "/move"];
+
+        var o = MoveOptions.Parse(args);
+
+        Assert.Equal((MoveMode.Erasures, new ListHeader("acme", 3, 7), new string('b', 64), "/move"), (o.Mode, o.Header, o.SourceResult, o.Folder));
+        Assert.Null(o.Server);
+        for (var i = 0; i < args.Length; i += 2)
+        {
+            Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args[..i], .. args[(i + 2)..]]));
+        }
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--openbao-address", "http://openbao:8200"]));
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--credential-secret", "data/tenant-acme-db"]));
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--rehearsal", "7"]));
+        Assert.InRange(ModeLimits.Of("carry"), TimeSpan.FromDays(1), TimeSpan.FromDays(7));
+    }
+
     [Theory]
     [InlineData("departing", "--stop")] // a stop without its number
     [InlineData("accepted", "--generation")] // which names the pair to delete
@@ -149,6 +169,7 @@ public class MoveOptionsTests
     [InlineData("out", 14400)]
     [InlineData("in", 14400)]
     [InlineData("rehearsal", 14400)]
+    [InlineData("erasures", 14400)]
     [InlineData("pair", 14400)]
     [InlineData("provision", 900)]
     [InlineData("deprovision", 900)]

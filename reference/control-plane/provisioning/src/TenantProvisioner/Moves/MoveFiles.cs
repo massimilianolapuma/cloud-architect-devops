@@ -35,15 +35,25 @@ public interface IArrivalFiles
     /// </summary>
     Task<Stream> OpenDumpAsync(string signedSha256, CancellationToken ct);
 
-    /// <summary>Hands the source's erasures over and waits until this hub's list, given back, has every line of them.</summary>
-    Task HandErasuresAsync(byte[] erasures, CancellationToken ct);
+    /// <summary>Writes the source's erasures out, in clear, for this hub's list to take up (<see cref="SourceErasures"/>).</summary>
+    Task WriteErasuresAsync(SourceErasures erasures, CancellationToken ct);
+}
+
+/// <summary>What the run <c>erasures</c> reads. It has no key, so everything here is in clear.</summary>
+public interface IErasureFiles
+{
+    /// <summary>What <c>in</c> wrote, or null if it is not there yet.</summary>
+    Task<byte[]?> SourceErasuresAsync(CancellationToken ct);
+
+    /// <summary>This hub's own list, or null if it is not there.</summary>
+    Task<byte[]?> OwnErasuresAsync(CancellationToken ct);
 }
 
 /// <summary>
 /// The files in one folder. How they get from one hub's folder to the other's, and who may see the folder, is not
 /// decided here. In clear there are the lists, whose hashes are keyed, and the erasures, which hold personal data.
 /// </summary>
-public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IArrivalFiles
+public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IArrivalFiles, IErasureFiles
 {
     public const string Lists = "lists";
     public const string Sealed = "sealed";
@@ -54,7 +64,7 @@ public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IA
     public const string OwnErasures = "erasures.json";
 
     /// <summary>At the target: what came from the source, for the hub's list to take up.</summary>
-    public const string SourceErasures = "erasures-of-the-source.json";
+    public const string FromSource = "erasures-of-the-source.json";
 
     public TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -124,29 +134,26 @@ public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IA
         }
     }
 
-    public async Task HandErasuresAsync(byte[] erasures, CancellationToken ct)
+    public async Task WriteErasuresAsync(SourceErasures erasures, CancellationToken ct)
     {
-        if (Erasures.Count(erasures) == 0)
-        {
-            return;
-        }
-        await File.WriteAllBytesAsync(At(SourceErasures), erasures, ct);
-        while (!await CoveredAsync())
-        {
-            await Task.Delay(Pause, ct);
-        }
+        await File.WriteAllBytesAsync(At(FromSource + ".new"), erasures.ToBytes(), ct);
+        File.Move(At(FromSource + ".new"), At(FromSource), overwrite: true);
+    }
 
-        // Half a file, or one that is being written, is not yet an answer.
-        async Task<bool> CoveredAsync()
+    public Task<byte[]?> SourceErasuresAsync(CancellationToken ct) => IfThereAsync(FromSource, ct);
+
+    public Task<byte[]?> OwnErasuresAsync(CancellationToken ct) => IfThereAsync(OwnErasures, ct);
+
+    /// <summary>Not there, or being written at this moment: no answer yet.</summary>
+    private async Task<byte[]?> IfThereAsync(string name, CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                return Erasures.Covers(await File.ReadAllBytesAsync(At(OwnErasures), ct), erasures);
-            }
-            catch (Exception e) when (e is MoveRefusedException or IOException)
-            {
-                return false;
-            }
+            return File.Exists(At(name)) ? await File.ReadAllBytesAsync(At(name), ct) : null;
+        }
+        catch (IOException)
+        {
+            return null;
         }
     }
 }

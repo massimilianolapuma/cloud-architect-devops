@@ -119,7 +119,8 @@ internal static class SourceFiles
 }
 
 /// <summary>What the target found: its own lists, and how they compare with the source's.</summary>
-public sealed record Arrival(TenantLists Lists, ListComparison Comparison);
+/// <param name="Erasures">The SHA-256 of the file with the source's erasures. Null in a rehearsal, or if the lists are not equal.</param>
+public sealed record Arrival(TenantLists Lists, ListComparison Comparison, string? Erasures = null);
 
 /// <summary>
 /// Mode <c>in</c>, at the target. In this order: what came is compared with the signed hash; under the lock the sealed
@@ -180,7 +181,10 @@ public sealed class InJob(MovePair pair, IFieldCipher cipher, ITenantData data, 
         }
         else if (arrival.Comparison.Equal)
         {
-            await files.HandErasuresAsync(file.Erasures, ct);
+            // The last act: the only thing that is written out in clear, and only of a load that is right.
+            var erasures = SourceErasures.Of(mark.ResultHash, file.HashKey, file.Erasures);
+            await files.WriteErasuresAsync(erasures, ct);
+            arrival = arrival with { Erasures = erasures.HashOfFile() };
         }
         return arrival;
     }

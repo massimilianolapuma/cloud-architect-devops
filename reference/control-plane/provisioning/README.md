@@ -94,17 +94,29 @@ The arguments are those of the tenant chart, and the fence at the API server acc
 | `pair` | Target | Makes the key pair `tenant-<id>--move-<generation>` | `publicKey`: base64 of its SubjectPublicKeyInfo |
 | `out` (`--stop`) | Source | Closes the login; 0 Pods, 0 sessions; lists, sealed fields and sealed dump from one snapshot; looks again | `line` |
 | `rehearsal` (`--rehearsal`) | Source | The same files, while the tenant works. Touches neither password nor sessions | `line`, with `purpose=rehearsal` |
-| `in` (`--stop` or `--rehearsal`) | Target | Below | `source`, `lists`, `fieldsOpen`, `erasuresAdded` |
+| `in` (`--stop` or `--rehearsal`) | Target | Below | `source`, `lists`, `fieldsOpen`, and for a stop `erasures` |
+| `erasures` (`--stop`) | Target | After `in`: waits until this hub's own list has every line of the source's. No login, no OpenBao, no lock; it can be made again at any time | `source`, `erasures`, `erasuresAdded` |
+| `carry` (alone, no other argument) | Both | The Pod through which the files are carried: it waits, and ends after 7 days or when it is told to | |
 | `end-move` (`--move-state refused`) | Target | Deletes the key pair and reads until it is absent | |
 | `provision --move-state departing` | Source | The ordinary work, then the entry of this stop. If the stop is under way, only that is said | |
 | `provision --move-state accepted` | Target | Looks at the database, closes the load (below), then the ordinary work, before the product's wave | |
 | `provision` or `deprovision` with `--stop` | Source | After a call-off: takes the password of that stop back first. At a purge: deletes its entry, after the database was seen gone | |
 
-**`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. The mark is looked at (below); if this load may go on, the database gets its mark, is emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now; a stop hands the source's erasures over and waits until this hub's list has them.
+**`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. The mark is looked at (below); if this load may go on, the database gets its mark, is emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now. After a stop, and only if the lists are equal, the source's erasures are written out: that is its last act, and it waits for nobody, because it holds the lock.
 
 **The mark** is a comment on the database, and names what is loaded: `loading:stop:<number>:<hash>` or `loading:rehearsal:<number>:<hash>`, with the signed hash of the source's result. A load goes on only over an empty database without a comment, or over a mark that it may replace: **a rehearsal never over a stop's, an older number never over a newer one**, one number with one result only. A comment that is not such a mark is refused, also over an empty database.
 
-**The acceptance**, under the same lock. While the key pair is there, it believes nothing that a Job said earlier. The database must have the mark of exactly the accepted result (`--source-result`, `--source-stop`, `--source-generation`), must not be empty, and, if the Job has `--move-folder`, must have the tables and row counts of the signed lists. If one is not so, the pair stays, the Job fails with the reason, and nothing opens. Then the pair is deleted, every other session of the role ended, the mark taken away. If neither pair nor mark is there, it was done before, and nothing is touched: the Job runs again in every later state, when the product is alive. **The chart does not give these arguments yet**: without them an open load is refused, so no arrival can be accepted.
+**The acceptance**, under the same lock. While the key pair is there, it believes nothing that a Job said earlier. The database must have the mark of exactly the accepted result (`--source-result`, `--source-stop`, `--source-generation`), must not be empty, and, if the Job has `--move-folder`, must have the tables and row counts of the signed lists. If one is not so, the pair stays, the Job fails with the reason, and nothing opens. Then the pair is deleted, every other session of the role ended, the mark taken away. The data are looked at also when the pair is gone already, because that is only what OpenBao says.
+
+| Key pair | Mark | The acceptance |
+|---|---|---|
+| Absent | None, or somebody's comment | Success, nothing touched: an earlier try had finished. The Job runs again in every later state, when the product is alive |
+| There | The accepted result | Looks at the data, then closes the load |
+| Absent | The accepted result | The same: an earlier try was killed after the pair went |
+| There | None | Refused: nothing was loaded, or somebody took the mark away |
+| There or absent | Another result, a rehearsal, or unreadable | Refused, with what it found |
+
+Killed at any step, the next try ends in success, or the tenant stays closed. The Job shows `refused` in its termination message.
 
 | File in `--move-folder` | Holds |
 |---|---|
@@ -113,11 +125,17 @@ The arguments are those of the tenant chart, and the fence at the API server acc
 | `dump` | `pg_dump --format=custom`, sealed in pieces |
 | `result` | The result line, written last. Whoever carries the files puts it there last too, whole, by a rename |
 | `erasures.json` | This hub's own list of erasures (the form of `reference/tenant-recovery`), put there from its store **before the Job, at both hubs**. A tenant without erasures has a list without lines; no file is an error |
-| `erasures-of-the-source.json` | Written by `in`, for this hub's list to take up |
+| `erasures-of-the-source.json` | At the target, written by `in`: `result` (the signed hash), `salt`, and `list`, the source's list as it was. `move.sh` adds the lines of `list` to this hub's list in the store and puts the new list here as `erasures.json`, by a rename |
+
+**Personal data in clear.** The two lists of erasures are the only files that hold any. While they are there they can be read by the Job, by whoever may `exec` into `carry`, and by the cluster's administrators. They are to be deleted when the run `erasures` has ended well; this program deletes nothing.
+
+**`erasures` has no key**, so it cannot open the sealed file and see whether the file from `in` was changed on the way. Therefore both runs say the SHA-256 of that file, as `erasures`, and **the service has to compare the two**: only `erasuresAdded: true` beside the same hash counts. The salt keeps that hash from telling a short list. `in` made again writes the same bytes.
+
+**`carry`** needs `tar` or `cat` for `kubectl cp` and `exec`: both are in the base image, and nothing was added.
 
 **Not checked by this program**, and to be guaranteed by who calls it: that `--source-result` comes out of a signed `copied`, that `--move-public-key` is the one of a signed `arrival` (the plaintexts are sealed for whoever has its other half), and that `erasures.json` is what the store has.
 
-**Limits.** `--move-folder` is not in the chart yet, and the fence would refuse it: without it `out`, `in` and `rehearsal` stop before they touch anything. The sealed file is held in memory. Settings made with `ALTER DATABASE` or `ALTER ROLE` are compared and not carried: a person sets them at the target, and a rehearsal shows that they are missing. Rights are not carried. An encrypted value inside JSON or a longer text is not noticed.
+**Limits.** Without `--move-folder` the runs `out`, `in`, `rehearsal` and `erasures` stop before they touch anything; the acceptance does without it, and then says that it compared no rows. The sealed file is held in memory. Settings made with `ALTER DATABASE` or `ALTER ROLE` are compared and not carried: a person sets them at the target, and a rehearsal shows that they are missing. Rights are not carried. An encrypted value inside JSON or a longer text is not noticed.
 
 ### What the tenant's own code can do
 
@@ -126,7 +144,7 @@ The tenant's role owns its database, and Job and product use the same role. Its 
 | It can | At | What stands against it |
 |---|---|---|
 | Write a mark, also a right one: its code can read the mark while it is loaded | `in` | `in` writes the mark again after the last code of the tenant has run. Until the acceptance no code of the tenant runs any more, so the mark that is accepted is the one of `in` |
-| Write a mark into its living database | After the acceptance | It cannot get the database emptied: the pair is gone, and `in` opens the sealed file before it looks at the mark. It cannot open anything either. **It can hold itself up**: with the mark of another load its next provisioning Job is refused until the comment is gone; with the right one that Job ends the tenant's own sessions once and takes the mark away |
+| Write a mark into its living database | After the acceptance | It cannot get the database emptied: the pair is gone, and `in` opens the sealed file before it looks at the mark. It cannot open anything either. **It can hold itself up**: with the mark of another load its next provisioning Job is refused until the comment is gone; with the right one too, as soon as its rows are not those of the load |
 | Take the mark away in the load | `in` | The same: it is written again. Without the mark the acceptance is refused |
 | End the session with the lock (`pg_terminate_backend`) | `in`, `out`, acceptance | `in` asks that session after the load and at the end; a session that was ended answers with an error. `out` uses it for its last look. The acceptance ends every other session first, and then asks |
 | Take the lock itself | Any time | The Jobs wait, and fail at their limit: it can hold up its own move. A person ends that session |

@@ -9,6 +9,7 @@ public enum MoveMode
     In,
     Rehearsal,
     EndMove,
+    Erasures,
 }
 
 /// <summary>
@@ -57,7 +58,7 @@ public sealed partial record MoveOptions
     /// <summary>Where the files of the move are. The chart has no argument for it yet.</summary>
     public string? Folder { get; init; }
 
-    public static bool Knows(string mode) => mode is "pair" or "out" or "in" or "rehearsal" or "end-move";
+    public static bool Knows(string mode) => mode is "pair" or "out" or "in" or "rehearsal" or "end-move" or "erasures";
 
     public static MoveOptions Parse(IReadOnlyList<string> args)
     {
@@ -69,9 +70,10 @@ public sealed partial record MoveOptions
             "out" => [.. Database, "--stop", "--move-entry", "--move-key", "--move-public-key", .. Optional],
             "rehearsal" => [.. Database, "--rehearsal", "--move-key", "--move-public-key", .. Optional],
             "in" => [.. Database, "--stop", "--rehearsal", "--source-generation", "--source-result", "--move-key", .. Optional],
+            "erasures" => ["--stop", "--source-generation", "--source-result", "--move-folder"],
             _ => throw new ArgumentException($"unknown mode {mode}"),
         };
-        var values = JobOptions.Read(args, ["--mode", "--tenant", "--generation", .. Bao, .. own]);
+        var values = JobOptions.Read(args, ["--mode", "--tenant", "--generation", .. mode == "erasures" ? [] : Bao, .. own]);
         string Get(string flag) => values.TryGetValue(flag, out var v) && v.Length > 0 ? v : throw new ArgumentException($"missing {flag}");
         void Is(string flag, string expected)
         {
@@ -87,6 +89,16 @@ public sealed partial record MoveOptions
             throw new ArgumentException($"invalid tenant id {id}");
         }
         var generation = JobOptions.Number("--generation", Get("--generation"));
+        if (mode == "erasures")
+        {
+            // No login, no key, no lock: a file is compared with a file.
+            return new MoveOptions
+            {
+                Mode = MoveMode.Erasures, Tenant = id, Generation = generation, Pair = MoveNames.Pair(id, generation), OpenBaoAddress = "", OpenBaoRole = "", Mounts = new BaoSettings(),
+                Header = new ListHeader(id, JobOptions.Number("--source-generation", Get("--source-generation")), JobOptions.Number("--stop", Get("--stop"))),
+                SourceResult = ResultHash(Get("--source-result")), Folder = Get("--move-folder"),
+            };
+        }
         var options = new MoveOptions
         {
             Mode = mode switch { "pair" => MoveMode.Pair, "out" => MoveMode.Out, "in" => MoveMode.In, "rehearsal" => MoveMode.Rehearsal, _ => MoveMode.EndMove },
@@ -174,7 +186,8 @@ public static class ModeLimits
 {
     public static TimeSpan Of(string mode) => mode switch
     {
-        "out" or "in" or "rehearsal" => TimeSpan.FromMinutes(235), // moveDeadlineSeconds: 14400
+        "out" or "in" or "rehearsal" or "erasures" => TimeSpan.FromMinutes(235), // moveDeadlineSeconds: 14400
+        "carry" => TimeSpan.FromDays(7), // a move's folder that is older is reported
         "freeze" or "end-sessions" => TimeSpan.FromSeconds(280), // 300
         _ => TimeSpan.FromMinutes(14), // 900; the pair has the limit of a move and does not need it
     };

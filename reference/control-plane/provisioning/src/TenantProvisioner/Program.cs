@@ -19,6 +19,20 @@ if (args.Length > 0 && args[0] == "probe")
     }
 }
 
+if (args is ["--mode", "carry"])
+{
+    // SIGTERM ends the wait at once: a Pod is deleted without its 30 seconds of grace.
+    using var stop = new CancellationTokenSource();
+    using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, signal =>
+    {
+        signal.Cancel = true;
+        stop.Cancel();
+    });
+    Console.WriteLine($"tenant-provisioner: carry, waits for {ModeLimits.Of("carry").TotalDays} days at most");
+    await MoveProgram.CarryAsync(ModeLimits.Of("carry"), stop.Token);
+    return 0;
+}
+
 try
 {
     var mode = Array.IndexOf(args, "--mode") is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : "";
@@ -88,7 +102,7 @@ catch (Exception e)
 {
     // The time in UTC, to find the server's own line about it.
     Console.Error.WriteLine($"tenant-provisioner FAILED at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z: {Failures.Describe(e)}");
-    if (args.Contains("--move-state") || args.Contains("--move-key"))
+    if (args.Contains("--move-state") || args.Contains("--move-key") || args.Contains("erasures"))
     {
         JobSays.Refusing(e).Write();
     }

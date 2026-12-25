@@ -55,7 +55,7 @@ public static class Acceptance
     /// Job said earlier: the database must have the mark of exactly the accepted result, and must hold its tables with
     /// their rows. If not, the pair stays and the Job fails, so nothing opens. Then the pair goes, every other session of
     /// the role is ended, and the mark is taken away; a Job killed in between is finished by the next, which finds no
-    /// pair and that same mark. In every later state of this generation neither is there, and nothing is touched, above
+    /// pair and that same mark, and looks at the data once more. In every later state of this generation neither is there, and nothing is touched, above
     /// all not the sessions of the living product.
     /// </summary>
     /// <param name="accepted">What was accepted, from the signed tenant file. Null if the Job was not told.</param>
@@ -65,29 +65,22 @@ public static class Acceptance
     {
         await using var held = await database.LockAsync(password, ct);
         var state = await held.StateAsync(ct);
-        var ours = accepted is not null && state.Comment == accepted.ToString();
-        if (await pair.ExistsAsync(ct))
-        {
-            if (accepted is null)
-            {
-                throw new MoveRefusedException("the load is open and this Job was not told which result was accepted: nothing was changed");
-            }
-            if (!ours)
-            {
-                throw new MoveRefusedException($"accepted is {Name(accepted)}, and the database has {(LoadMark.Read(state.Comment) is { } other ? $"the mark of {Name(other)}" : "no mark that can be read")}: nothing was changed");
-            }
-            report.Verified.Add(await CheckDataAsync(held, state, await signed(ct), ct));
-            await pair.DeleteAsync(ct);
-            report.Changes.Add($"key pair {pair.Name} deleted");
-        }
-        else if (!LoadMark.Claims(state.Comment))
+        var open = await pair.ExistsAsync(ct);
+        if (!open && !LoadMark.Claims(state.Comment))
         {
             report.Verified.Add($"the load of this arrival was closed before: no key pair {pair.Name}, no mark");
             return;
         }
-        else if (!ours)
+        if (WhyNot(state.Comment, open, accepted) is { } why)
         {
-            throw new MoveRefusedException("the key pair is gone, and the database has the mark of another load than the accepted one: nothing was changed");
+            throw new MoveRefusedException($"{why}: nothing was changed");
+        }
+        // Also when the pair is gone already: that is only what OpenBao says, and nobody has written since.
+        report.Verified.Add(await CheckDataAsync(held, state, await signed(ct), ct));
+        if (open)
+        {
+            await pair.DeleteAsync(ct);
+            report.Changes.Add($"key pair {pair.Name} deleted");
         }
         await held.EndOthersAsync(ct);
         await held.CheckHeldAsync(ct);
@@ -98,6 +91,20 @@ public static class Acceptance
         }
         report.Changes.Add("the mark of the load removed");
         report.Verified.Add($"the load is closed: key pair {pair.Name} absent, no other session of the role, no mark");
+    }
+
+    /// <summary>
+    /// Why the load that is there is not the one to close, or null. The pair goes before the mark, so a mark without a
+    /// pair is what a killed Job leaves, if it is the accepted one; a pair without a mark is never that.
+    /// </summary>
+    private static string? WhyNot(string? comment, bool open, LoadMark? accepted)
+    {
+        var pair = open ? "the key pair is there" : "the key pair is gone";
+        return accepted is null ? $"{pair}, the load is open, and this Job was not told which result was accepted"
+            : comment is null ? $"{pair}, and the database has no mark: nothing was loaded, or somebody took the mark away"
+            : LoadMark.Read(comment) is not { } mark ? $"{pair}, and the comment on the database is not a mark that can be read"
+            : mark != accepted ? $"{pair}, and the database has the mark of {Name(mark)}, while {Name(accepted)} was accepted"
+            : null;
     }
 
     private static string Name(LoadMark mark) => $"{(mark.IsRehearsal ? "rehearsal" : "stop")} {mark.Number} with result {mark.ResultHash[..8]}";
