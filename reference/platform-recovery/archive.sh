@@ -47,8 +47,9 @@ archive_seal() { # archive_seal <folder> <hour>: writes ${WORK}/<name>, prints t
   tar -C "$1" -cf - . | GNUPGHOME="${STATE}/hub-archive" gpg --batch --quiet --trust-model always --sign --local-user archive@cad.local --encrypt --recipient opener@cad.local --output "${WORK}/${n}"
   echo "$n"
 }
+ARCHIVE_PARTS=16 # list, 4 bundles, 2 dumps, charts, placeholder, 4 public keys, Transit, images, versions
 archive_make() { # archive_make <file with the last known list>: prints the archive's name
-  local d="${WORK}/archive" r n token s
+  local d="${WORK}/archive" r n token s empty
   rm -rf "$d"; mkdir -p "$d/git" "$d/db" "$d/keys"
   cp "$1" "$d/known-list.json"
   pf_start gitops svc/git 8080
@@ -73,6 +74,9 @@ archive_make() { # archive_make <file with the last known list>: prints the arch
   printf '%s\n' "$token" | BAO="$BAO" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
   kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | "\(.image) \(.imageID)"' | sort -u > "$d/images.txt"
   cat "${BOOT}/versions.sh" "${PR}/../tenant-recovery/versions.sh" > "$d/versions.sh"
+  # An archive with an empty part would be found out on the day of a rebuild.
+  empty="$(find "$d" -type f -size 0 | sed "s#^$d/##" | paste -sd ' ' -)"; [ -z "$empty" ] || fail "the archive has empty parts: ${empty}"
+  [ "$(find "$d" -type f | wc -l | tr -d ' ')" = "$ARCHIVE_PARTS" ] || fail "the archive does not have its ${ARCHIVE_PARTS} parts"
   n="$(archive_seal "$d" "$(now)")"
   s3 archiver put archive "$n" < "${WORK}/${n}"
   rm -rf "$d" "${WORK:?}/${n}"

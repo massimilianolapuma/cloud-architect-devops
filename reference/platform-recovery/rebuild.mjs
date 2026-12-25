@@ -37,6 +37,8 @@ export function open({ incident, lostAt, accepted, by, at, intrusionAt }) {
   if (began > end) refuse('the intrusion began after the loss?');
   return { incident, lostAt: end.toISOString(), ...(began ? { intrusionAt: began.toISOString() } : {}), accepted: most, orders: [], steps: [{ step: 1, by: who(by), at, ended: at, said: 'opened' }] };
 }
+/** From a step on nothing counts as ended any more. Who began and did not end is still known. */
+const takeBack = (file, from) => file.steps.filter((s) => s.step < from || !s.ended);
 /** A step begins: only after the one before it has ended. An earlier one begun again takes the later ones back,
  *  except step 2, which changes nothing: it opens the archive on the computer of who goes on. */
 export function begin(file, step, by, at) {
@@ -68,7 +70,7 @@ function comeBack(file, at) {
 /** Another moment than the one that step 8 used takes step 8 and all after it back. */
 export function setMoment(file, at, by) {
   const to = comeBack(file, at).toISOString();
-  return { ...file, moment: to, momentBy: who(by), steps: file.moment === to ? file.steps : file.steps.filter((s) => s.step < 8) };
+  return { ...file, moment: to, momentBy: who(by), steps: file.moment === to ? file.steps : takeBack(file, 8) };
 }
 export const acceptGap = (file, n, by) => ({ ...file, gapAccepted: count(n, 'the larger gap'), gapAcceptedBy: who(by) });
 /** A moment against the end of the log of each server, and against the gap that somebody accepts. */
@@ -89,7 +91,7 @@ export function moment(file, logs) {
  *  an earlier one loses what the tenants did since. So a person says which, and why. */
 export function chooseData(file, at, reason, by, on) {
   if (!reason?.trim()) refuse("say the reason for this moment of the tenants' data");
-  return { ...file, data: { moment: at === 'latest' ? at : comeBack(file, at).toISOString(), reason: reason.trim(), by: who(by), at: on }, steps: file.steps.filter((s) => s.step < 14) };
+  return { ...file, data: { moment: at === 'latest' ? at : comeBack(file, at).toISOString(), reason: reason.trim(), by: who(by), at: on }, steps: takeBack(file, 14) };
 }
 const dataChoice = (file) => {
   if (!file.data && 'intrusionAt' in file) refuse(`nobody has said which moment the tenants' data comes back to. An intrusion began at ${file.intrusionAt}: the newest may hold what the intruder wrote, an earlier moment loses the tenants' work since. rebuild.sh ${file.incident} data latest|<time> <reason>`);
@@ -125,7 +127,7 @@ export function order(file, tenant, generation, said, by, at, from = '') {
   if (!['suspend', 'purge', 'open', 'settings', 'data-there'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings or data-there`);
   if (said === 'settings' ? !['registry', 'file', 'list', 'cluster'].includes(from) : from !== '') refuse('settings, and only settings, says from where: registry, file, list or cluster');
   if (file.steps.some((s) => s.step >= 14)) refuse('step 14 has begun, the list is closed: give the order to the service');
-  return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at, ...(from ? { from } : {}) }], steps: file.steps.filter((s) => s.step < 11) };
+  return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at, ...(from ? { from } : {}) }], steps: takeBack(file, 11) };
 }
 const NAME = /^platform-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.tar\.gpg$/;
 const how = (file, name = '<name>') => `To take one by its name: rebuild.sh ${file.incident} archive ${name} <reason>, then step 2 again`;
@@ -149,7 +151,7 @@ export function archive(file, { name, inner, madeAt, sha256 }, by, now) {
   if (before && (before.name !== name || before.sha256 !== sha256) && !(named && before.name !== name)) refuse(`${file.incident} was opened with ${before.name}, SHA-256 ${before.sha256.slice(0, 12)}, and this is ${name}, ${sha256.slice(0, 12)}. ${how(file, name)}`);
   if (old > may(file) && !named) refuse(`${name} was made ${old} minutes before the loss, accepted ${may(file)}: are newer ones hidden in the store? ${how(file, name)}`);
   const same = before?.name === name && before?.sha256 === sha256;
-  return { ...file, archive: { name, sha256, madeAt, minutes: old, by: who(by), ...(named ? { reason: file.chosen.reason, chosenBy: file.chosen.by } : {}) }, steps: before && !same ? file.steps.filter((s) => s.step <= 2) : file.steps };
+  return { ...file, archive: { name, sha256, madeAt, minutes: old, by: who(by), ...(named ? { reason: file.chosen.reason, chosenBy: file.chosen.by } : {}) }, steps: before && !same ? takeBack(file, 3) : file.steps };
 }
 /** What is wrong with a copy of OpenBao, from the report of openbao-copy.mjs. That it opened says nothing. */
 export function judge(r) {

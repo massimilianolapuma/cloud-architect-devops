@@ -189,6 +189,14 @@ test('another moment takes back what was done with the old one; the same moment 
   assert.equal(setMoment(f, '2026-12-24T09:50:00Z', 'Bea').steps.length, f.steps.length);
   assert.equal(setMoment(f, '2026-12-24T09:51:00Z', 'Bea').steps.at(-1).step, 7);
 });
+test('a failed try is not forgotten because a moment, the data, an order or an archive was named after it', () => {
+  const failed = (f, n) => begin(f, n, 'Ada', at), named = [
+    [8, (f) => setMoment(f, '2026-12-24T09:50:00Z', 'Ada')], [14, (f) => chooseData(f, 'latest', 'x', 'Ada', at)], [11, (f) => order(f, 'acme', 1, 'purge', 'Ada', at)],
+    [8, (f) => archive(chooseArchive({ ...f, archive: { name: older.name, sha256: older.sha256 } }, A.name, 'x', 'Ada', now), A, 'Ada', now)]];
+  for (const [n, name] of named) assert.deepEqual(name(failed(until(n), n)).steps.filter((s) => s.step === n), [{ step: n, by: 'Ada', at }], `step ${n}`);
+  const twice = failed(setMoment(failed(until(8), 8), '2026-12-24T09:50:00Z', 'Ada'), 8);
+  assert.throws(() => begin(twice, 8, 'Ada', at), /somebody else/); assert.equal(begin(twice, 8, 'Bea', at).steps.at(-1).by, 'Bea');
+});
 test('an order goes into the next list: it takes the comparison back, and comes too late once the tenants are connected', () => {
   const f = order(until(14), 'acme', '1', 'purge', 'Cleo', at);
   assert.deepEqual(f.orders, [{ tenant: 'acme', generation: 1, order: 'purge', by: 'Cleo', at }]); assert.equal(f.steps.at(-1).step, 10);
