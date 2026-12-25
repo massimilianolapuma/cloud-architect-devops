@@ -8,7 +8,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 # shellcheck source-path=SCRIPTDIR source=jobs/certificates.sh
 . "${PM}/jobs/certificates.sh"
-begin "K2 to K4 of the provider migration" 4000
+begin "K2 to K4 of the provider migration" 2500 # measured on 2026-12-25: 1,775 for the images of a first run
 before="$(free_mib)"
 
 step "the image of the provisioner, from its own Dockerfile"

@@ -555,22 +555,9 @@ async function cases() {
     is([(await a.row(id)).state, (await b.row(id)).state], ['departed', 'ready'], 'with their own registries both go on');
   });
 
-  await test('I after the list of ids only the target onboards, and no id of the list', async () => {
-    const onboard = (h, id) => h.ask('POST', '/tenants', { id, displayName: 'New', env: 'prod', tier: 'standard' });
-    await a.onboard('i-acme');
-    is((await onboard(b, 'i-new')).status, 409, 'the target before the list');
-    await ok(a.ask('POST', '/id-lists', { to: 'site-b' }), 'the list');
-    is((await onboard(a, 'i-other')).status, 409, 'the source after its list');
-    const list = (await a.ask('GET', '/id-lists/1', null, 'reader')).text;
-    is((await b.ask('POST', '/id-lists/received', { record: list.replace('id: i-acme\n', '') })).status, 409, 'a list with an id taken out');
-    await ok(b.ask('POST', '/id-lists/received', { record: list }), 'the list is brought');
-    is((await onboard(b, 'i-acme')).status, 409, 'an id of the list');
-    await b.onboard('i-new');
-  });
-
-  // Last: it closes every tenant of the source, because its cluster is declared lost.
-  if (!places) { console.log('SKIPPED C the comparison after a registry was put back: it needs PostgreSQL'); return; }
-  await test('C the comparison of ADR 0017 reads the records: what departed stays departed', async () => {
+  // It closes every tenant of the source, because its cluster is declared lost: only the list of ids comes after it.
+  if (!places) console.log('SKIPPED C the comparison after a registry was put back: it needs PostgreSQL');
+  else await test('C the comparison of ADR 0017 reads the records: what departed stays departed', async () => {
     const id = 'c-acme';
     await a.onboard(id);
     await a.kill(); a.registry.save('compare'); await a.start();
@@ -587,7 +574,7 @@ async function cases() {
     const sources = ['--incident-file', file('incident.json', '{"incident":"stage-a","orders":[]}'), '--known-list', 'none', '--cluster', 'pool-a=lost', '--registry-at', 'unknown', '--openbao-at', 'unknown', '--move-records', 'store', '--accept-empty-repository'];
     const command = (...more) => { const r = sh('dotnet', [join(HERE, 'Hub', 'bin', 'Debug', 'net11.0', 'Hub.dll'), 'recovery', ...more], { env: a.env(recovery), quiet: true }); if (r.status !== 0) throw new Wrong(`recovery ${more[0]}: ${r.stdout.trim().split('\n').slice(-3).join(' | ')} ${r.stderr.slice(0, 300)}`); return r.stdout; };
     command('compare', ...sources, '--out', list);
-    is(/departed/.test(readFileSync(list, 'utf8').split('\n').find((l) => l.startsWith(`${id} `)) ?? ''), true, `the list says that ${id} has departed`);
+    is(/ DEPARTED$/.test(readFileSync(list, 'utf8').split('\n').find((l) => l.startsWith(`${id} `)) ?? ''), true, `the list says that ${id} has departed`);
     const signatures = ['rita', 'sara'].flatMap((who) => {
       const f = file(`${who}.asc`);
       sh('gpg', ['--homedir', w.keys.home[who], '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase', '', '--armor', '--output', f, '--detach-sign', list]);
@@ -597,6 +584,19 @@ async function cases() {
     await a.start();
     is((await a.row(id)).state, 'departed', 'the row after the comparison');
     is((await a.ask('DELETE', `/tenants/${id}/suspension`)).status, 409, 'nobody opens it by name');
+  });
+
+  await test('I after the list of ids only the target onboards, and no id of the list', async () => {
+    const onboard = (h, id) => h.ask('POST', '/tenants', { id, displayName: 'New', env: 'prod', tier: 'standard' });
+    await a.onboard('i-acme');
+    is((await onboard(b, 'i-new')).status, 409, 'the target before the list');
+    await ok(a.ask('POST', '/id-lists', { to: 'site-b' }), 'the list');
+    is((await onboard(a, 'i-other')).status, 409, 'the source after its list');
+    const list = (await a.ask('GET', '/id-lists/1', null, 'reader')).text;
+    is((await b.ask('POST', '/id-lists/received', { record: list.replace('id: i-acme\n', '') })).status, 409, 'a list with an id taken out');
+    await ok(b.ask('POST', '/id-lists/received', { record: list }), 'the list is brought');
+    is((await onboard(b, 'i-acme')).status, 409, 'an id of the list');
+    await b.onboard('i-new');
   });
 }
 

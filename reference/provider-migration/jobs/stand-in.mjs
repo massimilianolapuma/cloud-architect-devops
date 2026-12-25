@@ -11,6 +11,7 @@ import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 
 const CTL = 9000;
+const AUDIENCE = 'https://kubernetes.default.svc.cluster.local';
 const body = async (req) => { const parts = []; for await (const c of req) parts.push(c); return Buffer.concat(parts); };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
@@ -23,7 +24,7 @@ export function standIn({ bao }) {
   /** A token in the form of Kubernetes. OpenBao reads its claims itself, and asks for a review of it. */
   function issue({ ns, name, seconds = 3600 }) {
     const uid = randomUUID(); const now = Math.floor(Date.now() / 1000);
-    const text = `${b64({ alg: 'RS256', kid: 'stand-in' })}.${b64({ iss: 'https://kubernetes.default.svc.cluster.local', aud: ['https://kubernetes.default.svc.cluster.local'], sub: `system:serviceaccount:${ns}:${name}`, iat: now, nbf: now - 5, exp: now + seconds, 'kubernetes.io': { namespace: ns, serviceaccount: { name, uid } } })}`;
+    const text = `${b64({ alg: 'RS256', kid: 'stand-in' })}.${b64({ iss: 'https://kubernetes.default.svc.cluster.local', aud: [AUDIENCE], sub: `system:serviceaccount:${ns}:${name}`, iat: now, nbf: now - 5, exp: now + seconds, 'kubernetes.io': { namespace: ns, serviceaccount: { name, uid } } })}`;
     const token = `${text}.${sign('sha256', Buffer.from(text), privateKey).toString('base64url')}`;
     state.tokens[id(token)] = { ns, name, uid };
     return token;
@@ -38,7 +39,7 @@ export function standIn({ bao }) {
     if (req.method === 'POST' && req.url === '/apis/authentication.k8s.io/v1/tokenreviews') {
       const asked = state.tokens[id(JSON.parse(sent).spec?.token)];
       return answer(201, { kind: 'TokenReview', apiVersion: 'authentication.k8s.io/v1', status: asked
-        ? { authenticated: true, user: { username: `system:serviceaccount:${asked.ns}:${asked.name}`, uid: asked.uid, groups: ['system:serviceaccounts', `system:serviceaccounts:${asked.ns}`, 'system:authenticated'] } }
+        ? { authenticated: true, audiences: (JSON.parse(sent).spec.audiences ?? [AUDIENCE]).filter((x) => x === AUDIENCE), user: { username: `system:serviceaccount:${asked.ns}:${asked.name}`, uid: asked.uid, groups: ['system:serviceaccounts', `system:serviceaccounts:${asked.ns}`, 'system:authenticated'] } }
         : { authenticated: false, error: 'the account is not there' } });
     }
     if (req.method === 'GET' && (m = /^\/api\/v1\/namespaces\/([^/]+)\/secrets\/([^/]+)$/.exec(req.url))) {

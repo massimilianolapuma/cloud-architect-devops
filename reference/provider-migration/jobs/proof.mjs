@@ -211,7 +211,7 @@ async function fill(side) {
     CREATE TEMP TABLE c (id bigint, card text);
 COPY c FROM stdin;
 ${cards.map((card, i) => `${i + 1}\t${card}`).join('\n')}
-\.
+\\.
 UPDATE orders o SET card = c.card FROM c WHERE o.id = c.id;
 CREATE TRIGGER touched BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();`);
 }
@@ -224,14 +224,14 @@ const PAIR = `tenant-acme--move-${TARGET}`;
 const REHEARSAL = 50; let stop = 100; // numbers of one counter, each above the last
 const S = {}; // what one case leaves for the next
 let passed = 0; const failed = [];
-/** The cases go on with what the one before left, so after a failure the ones that follow say little. */
+/** The cases go on with what the one before left, so the first failure ends the run. */
 async function test(group, name, body) {
   if (only && !only.includes(group) && group !== 'base') return;
   const began = Date.now();
   const time = () => `${((Date.now() - began) / 1000).toFixed(1)} s`;
   try { await body(); passed += 1; console.log(`PASS ${group}: ${name} (${time()})`); } catch (e) {
     failed.push(`${group}: ${name}`); console.log(`FAIL ${group}: ${name} (${time()}): ${e instanceof Wrong ? e.message : e.stack}`);
-    await Promise.all([a, b].map((s) => s.release().catch(() => {})));
+    throw new Error('stopped');
   }
 }
 const provision = (side, more) => side.good('provision', { account: 'provisioner', more });
@@ -355,6 +355,7 @@ async function cases() {
     await pods(['Running']); await a.refused('out', out(stop, f), 'still has 1 Pod'); await pods(['Succeeded']);
     const done = await a.good('out', out(stop, f));
     S.files = f; S.stop = stop; S.line = done.said.line;
+    S.older = /* now: the next out begins by removing them */ { line: S.line, stop: S.stop, all: Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)]))) };
     is([await a.opens(old), sha(await a.get(f, 'result'))], [false, sha(S.line)], 'the login is closed, the result is in the folder');
   });
 
@@ -381,7 +382,6 @@ async function cases() {
     await Promise.all([a.end(running), a.end(ending)]);
     await provision(a, { stop }); // as Kubernetes tries again: `out` ends every other session, that of the Job too
     is([await a.opens(old), (await a.bao('GET', KV)).status], [true, 404], 'the end has the last word');
-    S.older = { line: S.line, stop: S.stop, all: Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)]))) };
     stop += 1; await beginStop(stop);
     const f = await a.folder(`out-${stop}`); await a.put(f, 'erasures.json', erasures(GONE));
     S.files = f; S.stop = stop; S.line = (await a.good('out', out(stop, f))).said.line;
@@ -392,10 +392,11 @@ async function cases() {
     const all = Object.fromEntries(await Promise.all(FILES.map(async (n) => [n, await a.get(S.files, n)])));
     const before = await standing();
     const no = async (change, o, why) => { await carry(S.files, f, change); await b.refused('in', o, why); is(await standing(), before, `after "${why}"`); };
-    for (const [n, why] of [['lists', 'lists are not those'], ['sealed', 'sealed file is not the one'], ['dump', 'sealed dump is not the one']]) {
+    for (const [n, why] of [['lists', 'the list is not whole'], ['sealed', 'sealed file is not the one'], ['dump', 'sealed dump is not the one']]) {
       const bad = Buffer.from(all[n]); bad[Math.floor(bad.length / 2)] ^= 1;
       await no({ [n]: bad }, into({ stop: S.stop }, f, S.line), why);
     }
+    await no({ lists: S.older.all.lists }, into({ stop: S.stop }, f, S.line), 'lists are not those');
     // Whole and well made, with the public half that everybody may know, but not what was signed.
     await no(S.older.all, into({ stop: S.stop }, f, S.line), 'not the signed one');
     await no(S.older.all, into({ stop: S.stop }, f, S.older.line), 'another purpose');
@@ -425,7 +426,7 @@ async function cases() {
     is([r.said.source, r.said.fieldsOpen, r.said.lists], [`sha256:${sha(S.line)}`, true, `sha256:${/lists-sha256=(\w+)/.exec(S.line)[1]}`], 'what in says');
     is(await b.sql('postgres', RIGHTS), 'false 0', 'the rights of the tenant');
     is(await b.sql('tenant_acme', "SELECT count(*) FROM pg_extension WHERE extname = 'dblink'"), '1', 'the extension after two times DROP OWNED');
-    const seen = "SELECT count(*) || ' ' || md5(string_agg(id || ' ' || extract(epoch FROM changed), ',' ORDER BY id)) || ' ' || (SELECT tgenabled FROM pg_trigger WHERE tgname = 'touched') FROM orders";
+    const seen = "SELECT count(*) || ' ' || md5(string_agg(id || ' ' || extract(epoch FROM changed), ',' ORDER BY id)) || ' ' || (SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'touched') FROM orders";
     is(await b.sql('tenant_acme', seen), await a.sql('tenant_acme', seen), 'rows, times of change, and the trigger that is on again');
     is(await b.sql('tenant_globex', 'SELECT count(*) FROM marks'), '1000', 'the neighbour');
     const [here, there] = await Promise.all([b, a].map((s) => s.sql('tenant_acme', 'SELECT card FROM orders WHERE id = 1001')));
@@ -519,7 +520,7 @@ async function cases() {
 
   await test('audit', 'the audit log names role, account and key of each use, and holds no value; nor do the Jobs\' logs', async () => {
     for (const s of [a, b]) {
-      const log = (await pm(['exec', '-u', '0', s.c('bao'), 'cat', '/tmp/audit.log'])).out;
+      const log = (await pm(['exec', s.c('bao'), 'cat', '/tmp/audit.log'])).out;
       const uses = log.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'response' && /^transit\/(en|de)crypt\/tenant-acme/.test(l.request?.path ?? '') && l.auth?.metadata?.service_account_name);
       is([uses.length > 0, uses.filter((l) => l.auth.metadata.role !== 'tenant-move' || l.auth.metadata.service_account_name !== 'tenant-acme' || !l.time)], [true, []], `the uses of the keys at ${s.name}`);
       const values = [...PLAIN.slice(0, 5).flatMap((p) => [p, Buffer.from(p).toString('base64')]), ...Object.values(a.passwords), ...Object.values(b.passwords), ...Object.values(s.tokens), s.root, GONE];
@@ -528,7 +529,7 @@ async function cases() {
   });
 }
 
-await cases();
+await cases().catch((e) => { if (e.message !== 'stopped') throw e; });
 console.log(`${passed} passed, ${failed.length} failed${failed.length ? `: ${failed.join('; ')}` : ''}`);
 console.log('Not shown here: the cluster (accounts, its rights, Argo CD, the operator), TLS to OpenBao (X10), a real product, real sizes.');
 process.exitCode = failed.length || !passed ? 1 : 0;
