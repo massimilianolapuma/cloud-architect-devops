@@ -227,8 +227,10 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
                 : row.State != TenantStates.Arriving || row.Generation != record.Generation || row.HubMove?.Hub != record.Source || TenantRules.FileWord(row) == TenantRules.Prepared
                     ? Decision.Conflict($"no arrival from {record.Source} waits for a departure to generation {record.Generation}") : null,
             (RecordKinds.Taken or RecordKinds.Refused, false) => TenantRules.WhyNotForThisDeparture(row, record, Hub),
-            // Whatever the row says: this hub may have been shut out, and its registry may be older than the refusal.
-            (RecordKinds.Refused, true) => null,
+            // Whatever state the row says: this hub may have been shut out, and its registry may be older than the refusal.
+            // But only of an arrival that it knows: a number is stored for good, and the next one has to be above it.
+            (RecordKinds.Refused, true) => row?.Generation == record.Generation || await store.ReadAsync(MoveRecord.NameOf(record.Tenant, record.Generation, RecordKinds.Arrival), ct) is not null
+                ? null : Decision.Conflict($"this hub knows no arrival of {record.Tenant} as generation {record.Generation}"),
             _ => Decision.Conflict($"this hub says `{record.Kind}` itself"),
         };
         if (why is not null)

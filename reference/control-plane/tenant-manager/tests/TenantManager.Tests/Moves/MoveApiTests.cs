@@ -881,6 +881,38 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         Assert.Contains("look at it again", await Refused(_b.Post("/tenants/acme/move/arrival", Plan(Records.C, 900_000)))); // a slip does not use every number
     }
 
+    /// <summary>A target signs a number that is far ahead: it is not stored, so it does not stand in the way of the next one. The bound itself passes.</summary>
+    [Fact]
+    public async Task ANumberThatIsFarAhead_IsNotStored()
+    {
+        _a.Registry.Seed(Ready());
+        var bound = 1 + TenantRules.MaxStep + 1;
+        foreach (var far in new[] { bound + 1, HubMove.MaxGeneration })
+        {
+            Assert.Contains($"generation {far} is more than {TenantRules.MaxStep + 1} above 1", await Refused(Bring(_a, _keys.Sign(Records.Arrival(far)))));
+        }
+        Assert.Empty(_a.Store.Files);
+        await Ok(Bring(_a, _keys.Sign(Records.Arrival(bound))));
+        Assert.Equal([$"acme/{bound}/arrival"], _a.Store.Files.Keys);
+
+        // The number of a stop is the source's too, but it counts for one arrival only: the next arrival starts again.
+        var generation = (await Ok(_b.Post("/tenants/acme/move/arrival", Plan(Records.A, 1)))).GetProperty("generation").GetInt32();
+        _b.Cluster.MadeThePair(_b.Row()!);
+        await Ok(_b.Post("/tenants/acme/move/arrival/record"));
+        await Ok(Bring(_b, _keys.Sign(Records.Copied(999_999_999, generation: generation))));
+        await Refused(Bring(_b, _keys.Sign(Records.Copied(1, generation: generation))));
+        await Ok(_b.Post("/tenants/acme/move/refusal"));
+        await Ok(_b.Post("/tenants/acme/move/arrival", Plan(Records.A, 1)));
+        _b.Cluster.MadeThePair(_b.Row()!);
+        await Ok(_b.Post("/tenants/acme/move/arrival/record"));
+        await Ok(Bring(_b, _keys.Sign(Records.Copied(1, generation: generation + 1))));
+
+        // Two people refuse in the place of a hub: only an arrival that this hub knows.
+        Assert.Contains("knows no arrival", await Refused(Bring(_b, _keys.Sign(Records.Emergency(900_000), _keys.Emergency))));
+        Assert.DoesNotContain("acme/900000/refused", _b.Store.Files.Keys);
+        await Ok(Bring(_b, _keys.Sign(Records.Emergency(generation + 1), _keys.Emergency)));
+    }
+
     /// <summary>The hub's own records are the witness: a registry that lost the row, or has an older one, does not onboard an id that left.</summary>
     [Fact]
     public async Task AnIdThatLeft_IsNotOnboarded_WhateverTheRegistrySays()

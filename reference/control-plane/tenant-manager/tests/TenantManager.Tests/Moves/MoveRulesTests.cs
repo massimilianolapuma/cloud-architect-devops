@@ -513,6 +513,31 @@ public sealed class MoveRulesTests
         Refused(TenantRules.AskCopyGraceEnd(DepartedAndTaken(), 2, "rita", "x"));
     }
 
+    /// <summary>A number is stored for good, so a slip or a hostile target must not use them all.</summary>
+    [Fact]
+    public void ANumberOfAnArrival_IsAboveTheHighest_AndNotFarAbove()
+    {
+        Assert.NotNull(TenantRules.WhyNotThisNumber(3, 3));
+        Assert.Null(TenantRules.WhyNotThisNumber(4, 3));
+        Assert.Null(TenantRules.WhyNotThisNumber(3 + TenantRules.MaxStep + 1, 3));
+        var why = TenantRules.WhyNotThisNumber(3 + TenantRules.MaxStep + 2, 3)!;
+        Assert.Contains("generation 1005", why);
+        Assert.Contains("above 3", why);
+        // The highest that an honest target can come to from the highest here passes at the source.
+        var far = Do(null, TenantRules.Arrive(null, Plan with { SourceGeneration = TenantRules.MaxStep }, Records.B, Now));
+        Assert.Null(TenantRules.WhyNotThisNumber(far.Generation, 0));
+        Refused(TenantRules.Arrive(null, Plan with { SourceGeneration = TenantRules.MaxStep + 1 }, Records.B, Now));
+    }
+
+    [Fact]
+    public void AStop_WithoutANumberLeft_DoesNotStopTheTenant()
+    {
+        var row = Ready() with { HubMove = new HubMove { Stop = 999_999_999, Rehearsal = 999_999_999 } };
+        Assert.Contains("no number is left", Refused(TenantRules.StopForMove(row, NoEvents)));
+        Assert.Contains("no number is left", Refused(TenantRules.StartRehearsal(row, NoEvents)));
+        Do(Ready(), TenantRules.StopForMove(Ready(), NoEvents, 999_999_999));
+    }
+
     [Fact]
     public void Onboarding_IsWithOneHub_AndNeverOfAnIdOfTheOther()
     {

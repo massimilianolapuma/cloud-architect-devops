@@ -364,6 +364,13 @@ fields **and dump**, each once.
   after a refused one waits in the same way.
 - **The emergency refusal** is put into the target's store **first**, by hand, and brought to the source only if that store took it: a store
   that has `taken` refuses it.
+- **Numbers that another hub or a person chooses** are bounded, because a number is stored for good and the next one has to be above it. A
+  generation is at most 1,001 above the highest that the source knows, and a typed `sourceGeneration` at most 1,000 above the highest at the
+  target. *If a target is really that far ahead*, the source refuses its `arrival` and stores nothing. Then two people read
+  `highest-generation` and the events of the id at both hubs. A mistake of the target cannot be taken back there: the tenant goes to another
+  hub, or waits. If the number is right, `MaxStep` is raised for this case in a reviewed change of the code at both hubs, and put back
+  after the move. That the target has such a number is no reason by itself. The number of a stop counts for one arrival only: after a bad one
+  the target refuses the arrival and prepares another.
 - **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
   onboarded either, whatever the registry says.
 - **The numbers of stops and rehearsals** come from the clock (seconds since 2026-01-01), and are always above the last. So a registry that

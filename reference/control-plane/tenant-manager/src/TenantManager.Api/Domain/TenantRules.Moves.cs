@@ -67,6 +67,10 @@ public static partial class TenantRules
             return Decision.Conflict("the tenant is being offboarded: it does not move");
         }
         var stop = Math.Max((tenant.HubMove?.Stop ?? 0) + 1, atLeast);
+        if (stop > MoveText.MadeInLimit)
+        {
+            return Decision.Conflict(NoNumberLeft);
+        }
         var mark = tenant.State == TenantStates.Suspended ? ClosedMarks.Suspended : ClosedMarks.None;
         return new Decision(ResultKind.Accepted, TenantStates.Departing, EventKinds.MoveStopped, OutboxKinds.Move,
             Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove { Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Mark = mark } });
@@ -100,9 +104,16 @@ public static partial class TenantRules
             return refused;
         }
         var number = Math.Max((tenant!.HubMove?.Rehearsal ?? 0) + 1, atLeast);
+        if (number > MoveText.MadeInLimit)
+        {
+            return Decision.Conflict(NoNumberLeft);
+        }
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.RehearsalAsked, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["rehearsal"] = number },
             OnRow: t => t with { HubMove = (t.HubMove ?? new HubMove()) with { Rehearsal = number, Rehearsing = true } });
     }
+
+    /// <summary>Only a clock that was wrong by decades comes here. A record could not hold the next number, so the tenant is not stopped for nothing.</summary>
+    private const string NoNumberLeft = "no number is left for a stop or a rehearsal of this generation: the clock of this service was far ahead once";
 
     /// <summary>The Job of the rehearsal, and its account, go away.</summary>
     public static Decision EndRehearsal(Tenant? tenant) => tenant is null ? Decision.NotFound()
@@ -120,8 +131,14 @@ public static partial class TenantRules
     /// Whether the source takes an <c>arrival</c> into its store: only one with a generation above every one that this
     /// store has for the id, whoever gave it. So a name in the store is of one move, and the moves follow each other
     /// there. The answer names the highest one, so that the target can prepare another above it.
+    /// <para>
+    /// And not far above it: a number is stored once and for good, and every later one has to be higher. One that a
+    /// target signs by mistake, or on purpose, must not use them all, or the tenant could never move again.
+    /// </para>
     /// </summary>
-    public static string? WhyNotThisNumber(int generation, int highest) => generation > highest ? null
+    public static string? WhyNotThisNumber(int generation, int highest) => generation > highest + MaxStep + 1
+        ? $"generation {generation} is more than {MaxStep + 1} above {highest}, the highest that this hub has used or seen for this id: nothing is stored. Two people look at both hubs' numbers first"
+        : generation > highest ? null
         : $"generation {generation} is not above {highest}, the highest that this hub has used or seen for this id: the target refuses that arrival, and prepares another with sourceGeneration {highest}";
 
     /// <summary>
