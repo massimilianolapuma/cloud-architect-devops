@@ -109,7 +109,7 @@ FROM="$(b_api 200 GET "/tenants/${ID}" >/dev/null; jq .generation <<<"$B_BODY")"
 peer "$(jq -nc --arg id "$ID" --argjson f "$FROM" --argjson t "$TO" --argjson n "$RUN" --arg k "$KEY" '{do: "rehearse", id: $id, generation: $f, to: $t, number: $n, publicKey: $k, name: "rehearsal"}')" 900
 b_api 202 POST "/tenants/${ID}/move/copied" "{\"to\":\"${A}\",\"generation\":${TO},\"rehearsal\":${RUN}}"
 carry_to_a "${TO}/copied-rehearsal-${RUN}"
-bring "rehearsal-in-${RUN}" "${PEER}/rehearsal"
+bring "rehearsal-in-${RUN}" "${PEER}/files/rehearsal"
 wait_for 120 "the Job" there in rehearsal "$RUN" || there rehearsal-in rehearsal "$RUN" || fail "no Job for the rehearsal: $(why_not "tenant-${ID}")"
 wait_for 1800 "the Job ${JOB}" job_done "$JOB" || fail "the rehearsal: $(logs_of "$JOB")"
 expect_eq "$(objects_in)" "0 0" "objects after the rehearsal"
@@ -126,7 +126,7 @@ peer "$(jq -nc --arg id "$ID" --argjson f "$FROM" --argjson t "$TO" --argjson n 
 b_api 202 POST "/tenants/${ID}/move/copied" "{\"to\":\"${A}\",\"generation\":${TO},\"stop\":${STOP}}"
 carry_to_a "${TO}/copied-${STOP}"
 # The files of the rehearsal: well made, with the public half that everybody may know, and not what was signed.
-bring "in-${STOP}" "${PEER}/rehearsal" "${PEER}/out"
+bring "in-${STOP}" "${PEER}/files/rehearsal" "${PEER}/files/out"
 wait_for 300 "the Job" there in stop "$STOP" || fail "no Job in: $(why_not "tenant-${ID}")"
 said_no() { grep -E 'is not the one|are not those|not the signed' <<<"$(logs_of "$JOB")" >/dev/null; }
 wait_for 900 "a refusal" said_no || fail "files that were not signed: $(logs_of "$JOB")"
@@ -138,7 +138,7 @@ shown A3 "files of a rehearsal in the place of a stop are refused by the Job bef
 
 step "the right files, loaded beside living tenants"
 wait_for 300 "the Job again" there in stop "$STOP" || fail "Argo CD does not make the Job again"
-bring "in-${STOP}" "${PEER}/out"
+bring "in-${STOP}" "${PEER}/files/out"
 wait_for 1800 "the Job ${JOB}" job_done "$JOB" || fail "the load: $(logs_of "$JOB")"
 peer "$(jq -nc --arg id "$ID" --arg q "$SAME" '{do: "sql", id: $id, sql: $q}')"
 expect_eq "$(shared "$(db_of "$ID")" "$SAME")" "$(jq -r .out <<<"$PEER_SAID")" "rows, sequence and large object at both sides"

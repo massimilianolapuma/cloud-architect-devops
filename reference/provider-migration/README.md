@@ -9,7 +9,7 @@ The runnable pieces of ADR 0018 (proposed), as far as they are built. **No tenan
 | `move.sh`, `RUNBOOK.md` | The twelve steps of a move for the people who run it. It calls the services, carries files and writes down who said what; it decides nothing that a service has to refuse |
 | `stage-a/`, `records.sh` | **Stage A**: two real `tenant-manager` with a registry and a record store each, without a cluster. The Jobs and `kubectl` are stand-ins |
 | `jobs/`, `jobs.sh` | **K2 to K4**: the Jobs of a move with the provisioner's real image, two PostgreSQL, two OpenBao with the bootstrap's policies. The cluster is a stand-in |
-| `one-hub.sh`, `one-hub/` | **C1, the source half of trial T2**: a tenant is rehearsed, stopped, called off and leaves the real hub `cad`. The other hub is a real service without a cluster. **Its runs failed so far**: `RESULTS.md` |
+| `one-hub.sh`, `one-hub/` | **C1, the source half of trial T2**: a tenant is rehearsed, stopped, called off and leaves the real hub `cad`. The other hub is a real service without a cluster. Passed once, after two runs that failed: `RESULTS.md` |
 | `one-hub-target.sh` | **C2, the target half of T2 and T3**: a tenant arrives at `cad` with real files, another arrival is refused. **Not run yet** |
 | `fit.sh` | Does a second hub fit on the machine? Measures, changes nothing, refuses |
 | `down.sh` | Removes the containers, volumes, networks and secrets of this piece, by label and name; with `--images` also its two images |
@@ -26,7 +26,7 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
-| `task ref:provider-migration-source` | About 40 min so far, no run has passed: C1, the source half. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
+| `task ref:provider-migration-source` | About 31 min: C1, the source half. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
 | `task ref:provider-migration-target` | Not measured yet: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |

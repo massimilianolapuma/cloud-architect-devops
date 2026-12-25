@@ -22,13 +22,13 @@ if (process.env.SIDE) {
 }
 const FILES = ['lists', 'sealed', 'dump', 'result'];
 const erasures = JSON.stringify({ since: '2026-01-01T00:00:00Z', lines: [{ at: '2026-02-01T00:00:00Z', table: 'persons', column: 'id', value: 'erased-at-the-source' }] });
-/** Runs `mode` for a tenant in the containers and puts its files into <folder>/<name>. */
+/** Runs `mode` for a tenant in the containers and puts its files into <folder>/files/<name>. */
 async function files(mode, id, name, more) {
   const f = await side.folder(name);
   await side.put(f, 'erasures.json', erasures);
   const r = await side.good(mode, { id, account: `tenant-${id}`, folder: f.volume, more });
-  mkdirSync(join(folder, name), { recursive: true, mode: 0o700 });
-  for (const n of FILES) writeFileSync(join(folder, name, n), await side.get(f, n), { mode: 0o600 });
+  mkdirSync(join(folder, 'files', name), { recursive: true, mode: 0o700 });
+  for (const n of FILES) writeFileSync(join(folder, 'files', name, n), await side.get(f, n), { mode: 0o600 });
   return r.said.line;
 }
 const provision = (id, more) => side.good('provision', { id, account: 'provisioner', more });
