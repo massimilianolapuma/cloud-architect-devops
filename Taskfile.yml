@@ -25,8 +25,11 @@ tasks:
       - task: tenant-recovery:check
       - task: platform-recovery:check
       - task: platform-recovery:model
+      - task: provider-migration:check
+      - task: provider-migration:model
       - task: services:test
       - task: charts:check
+      - task: infra:check
       - task: content:lint
       - task: codeowners:check
       - task: i18n:check
@@ -63,7 +66,7 @@ tasks:
       - bash reference/multirepo-sample/check.sh --ci
 
   release-files:check:
-    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F9; Git, GnuPG, Helm, yq and Node; no network, no cluster)
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F10; Git, GnuPG, Helm, yq and Node; no network, no cluster)
     cmds:
       - node --test "reference/gitops-promotion/**/*.test.mjs" "reference/gitops/**/*.test.mjs"
 
@@ -88,6 +91,21 @@ tasks:
     cmds:
       - node --test "reference/platform-recovery/model/*.test.mjs"
 
+  provider-migration:check:
+    desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer), and the stand-in of a cluster for K2 to K4 (Node, Git and OpenSSL only); no network, no machine
+    cmds:
+      - node --test "reference/provider-migration/store/*.test.mjs" "reference/provider-migration/jobs/*.test.mjs" "reference/provider-migration/*.test.mjs"
+
+  provider-migration:records:
+    desc: Run the cases of stage A and the twelve steps of move.sh with two real services and registries in memory; about 3 minutes, needs .NET, Git and GnuPG; no machine. It is not the proof, which is ref:provider-migration-records
+    cmds:
+      - node reference/provider-migration/stage-a/records.mjs
+
+  provider-migration:model:
+    desc: Check the rules of a move between two hubs in their model, in its smaller scenarios; about 25 seconds. The service's rules play its sequences in services:test
+    cmds:
+      - node --test "reference/provider-migration/model/*.test.mjs"
+
   service-contracts:check:
     desc: Check the contract files of the sample offline (against the release before and the last six; envelope, names, rule of the connection; K1 to K3, K5, and K4 with oasdiff only when it is on the PATH); no network, no machine
     cmds:
@@ -104,9 +122,14 @@ tasks:
       - node reference/database-releases/model/run.mjs full
 
   charts:check:
-    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the policy around a tenant's Application (needs Go), the ApplicationSets and the AppProject, sum of memory requests
     cmds:
       - bash reference/charts/check.sh
+
+  infra:check:
+    desc: Check the infrastructure interface offline (tofu fmt, validate and test with a mock; both targets applied with a stand-in for the cluster; I1-I5; the profile that every script names; OpenTofu, Node and jq); no network, no machine, no cluster
+    cmds:
+      - node --test "reference/infra/*.test.mjs" "reference/testbed/*.test.mjs"
 
   i18n:check:
     desc: Fail if any Italian doc is missing, orphaned or stale versus English
@@ -196,8 +219,41 @@ tasks:
       - task: ref:database-releases-cluster
       - task: ref:service-contracts
       - task: ref:tenant-recovery
+      - task: ref:provider-migration-records
+      - task: ref:provider-migration-jobs
+      # Each deletes the profile and makes it again.
+      - task: ref:provider-migration-source
+      - task: ref:provider-migration-target
       # Last: it deletes the profile and makes it again, twice.
       - task: ref:platform-recovery
+
+  ref:provider-migration-records:
+    desc: Stage A of a move between hubs, two real tenant-manager with a PostgreSQL and a record store each in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/records.sh
+
+  ref:provider-migration-jobs:
+    desc: K2 to K4 of a move between hubs, the provisioner's real image with two PostgreSQL and two OpenBao in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/jobs.sh
+
+  ref:provider-migration-source:
+    desc: C1 of a move between hubs, its source half (trial T2), on minikube cad with the real chart, Argo CD, fence and operator; the other hub is a service without a cluster. Deletes the profile and makes it again first, and leaves it used up; not run yet
+    cmds:
+      - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
+      - bash reference/provider-migration/one-hub.sh
+
+  ref:provider-migration-target:
+    desc: C2 of a move between hubs, minikube cad as the target (trials T2 and T3), with real files from a second PostgreSQL and OpenBao in containers. Deletes the profile and makes it again first, and leaves it used up; not run yet
+    cmds:
+      - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
+      - bash reference/provider-migration/one-hub-target.sh
 
   ref:isolation:
     desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
@@ -381,13 +437,6 @@ tasks:
       - bash reference/platform-recovery/down.sh
 
   testbed:down:
-    desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
+    desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active); with CAD_PROFILE=cad-b CAD_MIGRATION_PROOF=yes the profile cad-b instead
     cmds:
-      - bash reference/testbed/podman/machine.sh status
-      - |
-        orig="$(kubectl config current-context 2>/dev/null || true)"
-        for c in $(podman --connection cad ps -aq --filter 'name=^cad-smoke-'); do
-          podman --connection cad rm -f -v "$c"
-        done
-        CONTAINER_CONNECTION=cad minikube delete -p cad || true
-        if [ -n "$orig" ]; then kubectl config use-context "$orig" >/dev/null 2>&1 || true; fi
+      - bash reference/testbed/down.sh

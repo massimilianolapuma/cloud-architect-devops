@@ -2,6 +2,23 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-25: the fence, the CA of the shared server, and what a move to another hub needs
+
+`task ref:gitops-bootstrap` from a deleted profile, local times.
+
+| Run | Commit | Result |
+|---|---|---|
+| 10:46 to 10:51 | `350f712` | **Exit 1 at B20**: the fence refused the tenant chart's own provisioning Job |
+| 10:56 to 11:03 | `a0ed1f4` | Exit 0: `All 23 bootstrap assertions passed.`, then the tests of the provisioning Job; 410 s in all |
+
+**What the first run found, and no offline check could:** the API server of Kubernetes 1.37 writes `manualSelector: false` into every Job, and the policy did not know that field. Every sync of every tenant would have been refused. The offline objects have the field now, and `true` is refused. Beside the runs, each of the 125 different objects that the tenant chart renders in all its states, a move and a rehearsal included, was tried once as Argo CD's controller with `--dry-run=server`: all were admitted but the form of a recovered server, which CloudNativePG refuses as it is meant to.
+
+- **B20:** no living object of a tenant was there yet, so "what is there already passes" was not shown by this run.
+- **B21:** the same Pod reaches OpenBao, the shared server, DNS and the API server without the label, and none of them with it.
+- **B22, B23:** the certificate without its key; the role `tenant-move` with real sign-ins.
+
+**Not exercised here:** a rehearsal's Application, a run of a move, a volume of the class `move-files`, a deletion by Argo CD.
+
 ## 2026-12-24 and 25: OpenBao on PostgreSQL, the service's key in it, and who may do what there (ADR 0017)
 
 `task ref:gitops-bootstrap`, each time from a deleted profile. Local times.

@@ -7,6 +7,8 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 | Argo CD with the ApplicationSet and notifications controllers | `argocd` | v3.6.7, chart `argo-cd` 10.20.13 | Helm, `values/argocd.yaml`: one replica each; no Dex, no commit server; the notifications controller (on since 2026-12-10, for the tenant-releases proof, which shares this Argo CD) has no service, template or subscription of its own; health check for `DatabaseRole`; health check for a CloudNativePG `Cluster` that counts a hibernated one as healthy (Argo CD's own calls it `Suspended`, and the sync that suspends a premium tenant would wait for ever in its wave); the public keys of the service, of the release writer (two) and of the emergency in `argocd-gpg-keys-cm`; repositories of existing Applications looked at every 30 s (`timeout.reconciliation`, a setting of the proof added for Task 11) |
 | AppProject `tenants` | `argocd` | | `manifests/appproject.yaml`: `sourceIntegrity` in mode `strict` on the tenants repository, trusting the service's key, and on each release repository, trusting its writer's key and the emergency key; destinations `tenant-*`, `data`, `provisioning`; only the kinds of the tenant chart and those that the release writer lets into a product chart |
 | ApplicationSets `tenants-nonprod`, `tenants-prod` | `argocd` | | `../applicationset.yaml`, printed twice by `../applicationsets.sh`: tenant files merged with the release files of one repository, the product chart by digest, the destination from `cluster` (ADR 0012). A hub that serves production only needs one of the two |
+| ApplicationSet `rehearsals` | `argocd` | | `../rehearsals.yaml`: the rehearsal of a move to another hub, as an Application of its own |
+| Fence: policies `tenant-fence`, `tenant-fence-delete`, ConfigMap `argocd/tenant-fence` | cluster | | `../fence/tenant-fence.yaml` with this cluster's API server, applied before the platform repository is written. It knows an object's Application by the tracking annotation, so `application.resourceTrackingMethod` is pinned in `values/argocd.yaml` |
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
 | PostgreSQL cluster `registry` (registry only, PC1) | `control-plane` | PostgreSQL 17.12, `ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie` | `manifests/postgres.yaml` |
 | PostgreSQL cluster `shared` (standard tenants' databases only) | `data` | as above | `manifests/postgres.yaml`; CONNECT revoked from PUBLIC on `postgres`, `template1`, `app` |
@@ -18,7 +20,8 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 | Git server: lighttpd with `git-http-backend` | `gitops` | Alpine 3.24.4, built in the cluster | `git-server/`, `manifests/git-server.yaml`: repositories `platform.git` (the tenant chart), `tenants.git` (empty, written by `tenant-manager` only), `releases.git` and `releases-prod.git` (written by the release writer only, one user each; `up.sh` seeds them with a signed `waves.yaml`) on a 1 GiB volume. The rule of the release repositories is `reference/gitops-promotion/git-server/releases-pre-receive`, copied into the build by `up.sh` |
 | Chart registry: `registry:3.0.0`, no TLS, no credentials | `gitops` | 3.0.0 | `manifests/registry.yaml`, a 1 GiB volume; holds the product's charts and the placeholder, the empty chart of a tenant without a release file, which `up.sh` packages once |
 | `tenant-manager` | `control-plane` | image built in the cluster | `reference/charts/tenant-manager` with `examples/proof.yaml` |
-| StorageClass `tenant-data-retain` | cluster | | `manifests/storageclass.yaml`: the provisioner of the default StorageClass, read from the cluster, `reclaimPolicy: Retain` |
+| StorageClasses `tenant-data-retain`, `move-files` | cluster | | `manifests/storageclass.yaml`: provisioner and binding mode of the default StorageClass, read from the cluster. The first keeps a volume (`Retain`), the second, for the files of a move, deletes it with its claim |
+| CA certificate of `shared`, in `data/shared-ca-public` and `provisioning/shared-ca-cert` | `data`, `provisioning` | | `manifests/shared-ca.yaml`: External Secrets copies `ca.crt` alone, first inside `data`, then to `provisioning`, whose reader has no right on the Secret with the key |
 | Service account `provisioner` | `provisioning` | | `manifests/platform-policies.yaml`; the Job's identity in Kubernetes and OpenBao |
 
 NetworkPolicies:
@@ -26,6 +29,7 @@ NetworkPolicies:
 - `data`: the shared cluster is reached only from tenant namespaces, the provisioning Job and the operator.
 - `control-plane`: the registry is reached only from its own namespace and the operator.
 - `openbao`: OpenBao is reached only from External Secrets and the provisioning Job.
+- `provisioning`: a Pod with the label `tenant.cad/network: none` (the Pod `carry` and the run `erasures` of a move) reaches nothing and is reached by nothing. The label alone does nothing, so `task charts:check` fails without this policy (W7).
 - `gitops`: the Git server is reached only from Argo CD and `control-plane`, the chart registry only from Argo CD.
 
 ## Secrets of a run
@@ -77,7 +81,8 @@ A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, 
 | Who signs in | From where | May | Shown refused, on the cluster |
 |---|---|---|---|
 | Every tenant's `SecretStore`: role `tenant-credential` | Service account `tenant-secrets` in a namespace `tenant-*` | Read `secret/tenants/<its own namespace>/db`. One policy serves all: OpenBao fills the path in from the namespace that signed in | Another tenant's path, `platform/*`, every write (B18) |
-| `provisioner` | The provisioning Job | Write, read and delete `secret/tenants/<namespace>/db` and the Transit keys `tenant-*` | Policies, roles, `platform/*`, an exportable or imported key (B5, B18) |
+| `provisioner` | The provisioning Job | Write, read and delete `secret/tenants/<namespace>/db` and the Transit keys `tenant-*`; make, read and delete the entry of a stop, `secret/moves/tenant-<id>`, and not change it | Policies, roles, `platform/*`, an exportable or imported key (B5, B18) |
+| `tenant-move`: the runs of a move to another hub | Service account `tenant-<id>` in `provisioning`, there only while the tenant moves; 120 seconds | One policy (`openbao/tenant-move.hcl`): encrypt and decrypt with the key of the tenant that the account is named after; make and use its pair `tenant-<id>--move-*` (`rsa-4096` only); read and change its entry `secret/moves/tenant-<id>`, not make it | The other tenant's key, pair and entry, also of `acme-move` for `acme`; credentials; policies; an account of that name in another namespace (B23) |
 | `platform-tenant-manager-gpg` | `control-plane/platform-secrets` | Read the service's signing key | Everything else (B17) |
 | `platform-archiver` | `control-plane/platform-archiver` | Read versions and public keys of Transit, and the list of mounts | Values, exports, decryption (B17) |
 | `operator-access-admin` | `operator-access/operator-access-admin` | The run-time paths of `oa-*`, listed above | Policies, attachments, OpenBao's own database (B14) |
@@ -90,6 +95,17 @@ A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, 
 - **A namespace made again for a new generation of a tenant reads the same path.** The purge has deleted the credential and the key before; a token from before the purge lives two minutes more. The identity entity of the old service account stays in OpenBao: it holds no policy and opens nothing. Nobody but a root token could delete it, and the right to delete entities would reach those of the operators.
 - **`oa-admin` may point a database connection at any PostgreSQL that OpenBao's Pod reaches**, with credentials that it supplies. OpenBao's own database is one of them, so its password must not be in a variable that the engine's driver reads (`values/openbao.yaml`). OpenBao itself comes to that database with TLS, checks its certificate against CloudNativePG's CA, and the server lets nobody in without TLS. After a new password or a new CA the Pod has to be made again.
 
+## An OpenBao of an earlier bootstrap
+
+Policies and roles are in OpenBao's database, and only the first root token writes them. So an OpenBao that a recovery brings back has the configuration of the bootstrap that made it, not the one of these files. **If it is older than the role `tenant-move`** (2026-12-25), role and policy are missing, and the provisioner has no right on `secret/moves/`:
+
+- Every tenant goes on as before: provisioning, suspension, purge and the recovery itself use none of it.
+- A move to another hub, or its rehearsal, does not work from or to this hub. Its first Job is refused by OpenBao and fails; no tenant is closed by a rehearsal, but **a stop closes the tenant before the refusal is seen**. Called off, its provisioning Job asks for the same path and is refused again: **the tenant stays closed** until the right is there (read in the design, not tried). So look before the first stop: `B23` and the two lines on `moves` in `B5` of `check.sh`.
+
+There is no way over here: a migration of a living OpenBao is not written. It would need a new root token, as in step 9 of `reference/platform-recovery`, with two holders of a share, and would write the two policies and the role again from `openbao/`.
+
+**After the shared server was made again, its CA is a new one.** External Secrets follows within an hour; until then every provisioning Job refuses the server. `part_shared_ca` brings it at once; the rebuild calls it.
+
 ## The parts
 
 `parts.sh` holds the steps of `up.sh` as functions. `up.sh` calls them in the order for a new platform; `reference/platform-recovery/rebuild.sh` calls the same ones in the order of a rebuild.
@@ -100,12 +116,14 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B19), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B23), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
 
-The profile is created by `reference/testbed/profile.sh`, the one helper that `reference/isolation/up.sh` and `reference/testbed/smoke.sh` call too (OA-D27). It uses the podman driver, containerd, Calico, 6 GiB and 4 CPUs, and adds the API-server audit flags `--extra-config=apiserver.audit-policy-file=/etc/ssl/certs/cad-audit-policy.yaml` and `--extra-config=apiserver.audit-log-path=-`. The policy is `reference/testbed/audit-policy.yaml`, copied into the node of profile `cad` only. Whichever script runs first creates the profile with them. A running profile with the audit flags is used as it is. A running profile without them is a setup error that asks for `task testbed:down`. No script stops or restarts a profile.
+`CAD_PROFILE` names the profile: `cad`, the default, or `cad-b` together with `CAD_MIGRATION_PROOF=yes`, for the proof of the provider migration. Every script here refuses any other name before its first command (`reference/testbed/which-profile.sh`).
+
+The profile is created by `reference/testbed/profile.sh`, the one helper that `reference/isolation/up.sh` and `reference/testbed/smoke.sh` call too (OA-D27). It uses the podman driver, containerd, Calico, 6 GiB and 4 CPUs, and adds the API-server audit flags `--extra-config=apiserver.audit-policy-file=/etc/ssl/certs/cad-audit-policy.yaml` and `--extra-config=apiserver.audit-log-path=-`. The policy is `reference/testbed/audit-policy.yaml`, copied into the node of that profile only. Whichever script runs first creates the profile with them. A running profile with the audit flags is used as it is. A running profile without them is a setup error that asks for `task testbed:down`. No script stops or restarts a profile.
 
 `check.sh` asserts:
 
@@ -119,7 +137,7 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 - **B8:** reads of the Git server are anonymous, and each repository takes a push from its own writer and nobody else;
 - **B9:** an unsigned commit of `tenants.git`, on a throwaway branch, is refused by source integrity (probe removed afterwards);
 - **B10:** no database of the two clusters grants CONNECT to PUBLIC;
-- **B11:** the StorageClass is right;
+- **B11:** the two StorageClasses are right;
 - **B12:** `tenant-manager` answers `401` without a token; on Applications it may read and patch, and of nine patches that would do more than start a sync of the compared revisions the admission policy refuses each (`--dry-run=server`, as the service account).
 
 It also records the memory of node and machine (**B13**), and asserts:
@@ -131,8 +149,12 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value.
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 - **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
+- **B20:** the fence (`../fence/check-live.sh`): the tenant chart's objects pass, new and living; others are refused by the policy itself; `proofs` is empty, impersonation is off.
+- **B21:** a Pod with the label `tenant.cad/network: none` in `provisioning` reaches neither OpenBao, the shared server, DNS nor the API server; the same Pod without it reaches them all. It names, and fails on, every Role and RoleBinding with `cad.piece=provider-migration` that a killed step of a move has left there.
+- **B22:** `provisioning` has the CA certificate of the shared server, and nobody there reads its key.
+- **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
 
-All nineteen passed on 2026-12-24 and 2026-12-25: `RESULTS.md`.
+All twenty-three passed on 2026-12-25: `RESULTS.md`.
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
 

@@ -56,6 +56,9 @@ public static class Copies
     public const string List = "last known list";
     public const string Incident = "incident file";
     public const string Cluster = "cluster";
+
+    /// <summary>The hub's own store of the signed records of its moves (ADR 0018).</summary>
+    public const string Records = "records of moves";
 }
 
 /// <summary>Strict reading of the JSON sources: what is missing or unclear refuses the file, it is never taken as silence.</summary>
@@ -116,6 +119,8 @@ internal static class Read
     {
         TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating or TenantStates.Failed => Closedness.Active,
         TenantStates.Suspended => Closedness.Suspended,
+        // Closed here, whichever it is. What the records of the move say comes on top (Moves/MoveHistory.cs).
+        TenantStates.Departing or TenantStates.Departed or TenantStates.Arriving or TenantStates.Refused => Closedness.Suspended,
         TenantStates.Deleting => Closedness.Purge,
         TenantStates.Deleted => Closedness.Deleted,
         _ => null,
@@ -125,7 +130,22 @@ internal static class Read
 /// <summary>A file of the tenants repository. The chart and the service know more fields than an old file has.</summary>
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
-    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move"];
+    private static readonly string[] MoveFields = ["oldCopy", "stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
+    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", .. MoveFields];
+
+    /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
+    public string? OfHubs { get; init; }
+
+    /// <summary>The generation of the `arrival` that a file of the source names.</summary>
+    public int? Arrival { get; init; }
+
+    public int? CopiedStop { get; init; }
+
+    /// <summary>It names a chart or files of another hub: this generation came here, or was to.</summary>
+    public bool CameHere { get; init; }
+
+    /// <summary>It says that an old copy is removed here; or a closing order took that out, and the stop of that copy still shows it.</summary>
+    public bool OldCopy { get; init; }
 
     public static TenantFile Parse(string path, string text)
     {
@@ -166,17 +186,43 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
             null => null,
             "standard-to-premium" => MovePhases.Copy,
             "standard-to-premium-retire" => MovePhases.Retire,
+            var word when TenantRules.IsFileWord(word) => null,
             _ => throw Refused("unknown move"),
         };
+        // Every word of a move closes the tenant, whatever its lifecycle says besides.
+        if (TenantRules.IsFileWord(fields.GetValueOrDefault("move")) && says < Closedness.Suspended)
+        {
+            says = Closedness.Suspended;
+        }
+        int? InMap(string field, string name)
+        {
+            if (!fields.TryGetValue(field, out var map))
+            {
+                return null;
+            }
+            try
+            {
+                using var json = JsonDocument.Parse(map);
+                return json.RootElement.TryGetProperty(name, out var number) && number.TryGetInt32(out var n) && n > 0 ? n : throw Refused($"{field} has no {name}");
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException)
+            {
+                throw Refused($"{field} cannot be read");
+            }
+        }
         return new TenantFile(match.Groups[1].Value, new Voice(Copies.File, generation, says), new TenantSettings(
             fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
-            fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move));
+            fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move))
+        {
+            Arrival = InMap("arrival", "generation"), CopiedStop = InMap("copied", "stop"), CameHere = fields.ContainsKey("arrivalChart") || fields.ContainsKey("copied"), OldCopy = fields.ContainsKey("oldCopy") || (fields.ContainsKey("stop") && fields.GetValueOrDefault("move") is TenantRules.Prepared or TenantStates.Refused),
+            OfHubs = TenantRules.IsFileWord(fields.GetValueOrDefault("move")) ? fields["move"] : fields.Keys.Any(MoveFields.Contains) ? "of a move" : null,
+        };
     }
 
     [GeneratedRegex("^tenants/([^/]+)\\.yaml\\z", RegexOptions.CultureInvariant)]
     private static partial Regex PathPattern();
 
-    [GeneratedRegex("^([a-z]+): (?:\"([^\"\\\\]*)\"|([0-9]+))\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^([a-zA-Z]+): (?:\"([^\"\\\\]*)\"|([0-9]+|true|\\{[^\\\\]*\\}))\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LinePattern();
 }
 
@@ -184,6 +230,15 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
 public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, TenantSettings Settings, DateTimeOffset? PurgeNotBefore, bool Migrating)
 {
     public string? DataGone { get; init; }
+
+    /// <summary>The state, word by word.</summary>
+    public string State { get; init; } = "";
+
+    /// <summary>Whether the id had left this hub for good; null on a list from before it said so, which is not a no.</summary>
+    public bool? Departed { get; init; }
+
+    /// <summary>The records that were missing when a comparison closed it (<see cref="HubMove.Doubt"/>); null for a tenant that was in no doubt.</summary>
+    public string? Doubt { get; init; }
 }
 
 /// <summary>
@@ -194,15 +249,19 @@ public sealed record KnownTenant(string Id, string DisplayName, Voice Voice, Ten
 /// </summary>
 public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant> Tenants, string Digest)
 {
+    /// <summary>The head of the record store of the moves when the list was made; null when there was none, or on an older list.</summary>
+    public string? RecordStore { get; init; }
+
     private const string What = "last known list";
     private const string Waits = "waits";
     private const string None = "none";
     private const string Unmarked = "unmarked";
 
     /// <summary>The list as the service writes it.</summary>
-    public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now) => new()
+    public static JsonObject Write(IReadOnlyList<RegistryRow> rows, DateTimeOffset now, string? recordStore = null) => new()
     {
         ["madeAt"] = Text(now),
+        ["recordStore"] = recordStore,
         ["tenants"] = new JsonArray(rows.Select(r => (JsonNode?)new JsonObject
         {
             ["id"] = r.Tenant.Id,
@@ -216,7 +275,10 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             ["generation"] = r.Tenant.Generation,
             ["purge"] = r.PurgeWaits ? Waits : None,
             ["data"] = r.DataGone ?? Unmarked,
-            ["purgeNotBefore"] = (r.Tenant.PurgeAfter ?? r.Tenant.PurgeNotBefore) is { } date ? Text(date) : null,
+            // Only what a record in the store backs: a departure that was never stored has left nothing.
+            ["departed"] = r.Tenant.HubMove is { HasDeparted: true } move && (r.Tenant.State != TenantStates.Departed || move.Stored),
+            ["purgeNotBefore"] = r.PurgeDate is { } date ? Text(date) : null,
+            ["doubt"] = r.Tenant.HubMove?.Doubt,
         }).ToArray()),
     };
 
@@ -248,12 +310,17 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             {
                 says = Closedness.Suspended; // without its data nobody is open
             }
+            var departed = Read.Optional(t, "departed");
+            if (departed is { ValueKind: not (JsonValueKind.True or JsonValueKind.False) })
+            {
+                throw new RecoveryRefusedException($"{here}: departed is neither true nor false");
+            }
             return new KnownTenant(id, Read.Text(t, "displayName", here), new Voice(Copies.List, Read.Generation(t, here), says),
                 new TenantSettings(Read.Text(t, "env", here), Read.Text(t, "tier", here), Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
-                notBefore, state == TenantStates.Migrating) { DataGone = data == Unmarked ? null : data };
+                notBefore, state == TenantStates.Migrating) { DataGone = data == Unmarked ? null : data, State = state!, Doubt = Read.OptionalText(t, "doubt"), Departed = departed?.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } };
         }).ToList();
         return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
-            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json))
+            ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json)) { RecordStore = Read.OptionalText(root, "recordStore") }
             : throw new RecoveryRefusedException($"{What}: a tenant is on it twice");
     }
 
@@ -270,7 +337,19 @@ public sealed record IncidentOrder(string Tenant, int Generation, string Order, 
     /// <summary>A person looked at the database of a tenant of which nobody could tell, and its data is there.</summary>
     public const string DataThere = "data-there";
 
-    /// <summary>Whether the order opens or closes; the other two only answer a question of the list.</summary>
+    /// <summary>
+    /// A person asked the other hub, and it has no record of this tenant that this store lacks; for an arrival also no `refused`. Two
+    /// people who say so end a doubt. If the other hub has one, that is brought here instead. It answers a question, and opens nothing.
+    /// </summary>
+    public const string NoMove = "no-move";
+
+    /// <summary>
+    /// A person looked at both hubs: this id never lived here. Two people who say so of an id of which nothing is left but a file that cannot be
+    /// believed bar it for ever, and nobody else waits for it any more. Of a generation that only a cluster has: it is given up, and held.
+    /// </summary>
+    public const string NeverHere = "never-here";
+
+    /// <summary>Whether the order opens or closes; the others only answer a question of the list.</summary>
     public bool OpensOrCloses => Order is Suspend or Purge or Open;
 
     /// <summary>Which copy has the tenant's tier, move and place, when the copies differ or a tier change was under way.</summary>
@@ -301,9 +380,9 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
             }
             var order = Read.OptionalText(o, "order");
             var from = Read.OptionalText(o, "from");
-            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings or IncidentOrder.DataThere))
+            if (order is not (IncidentOrder.Suspend or IncidentOrder.Purge or IncidentOrder.Open or IncidentOrder.Settings or IncidentOrder.DataThere or IncidentOrder.NoMove or IncidentOrder.NeverHere))
             {
-                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open, settings or data-there");
+                throw new RecoveryRefusedException($"{here}: order must be suspend, purge, open, settings, data-there, no-move or never-here");
             }
             if (order == IncidentOrder.Settings ? !Sources.Contains(from) : Read.Optional(o, "from") is not null)
             {
@@ -351,6 +430,19 @@ public sealed record IncidentFile(string Incident, IReadOnlyList<IncidentOrder> 
     /// <summary>Who looked and found the data of this generation there; null when nobody said so.</summary>
     public string? SawTheData(string tenant, int generation) =>
         Orders.LastOrDefault(o => o.Tenant == tenant && o.Generation == generation && o.Order == IncidentOrder.DataThere)?.By;
+
+    /// <summary>Who says that the other hub has no record that is missing here. One name twice is one person.</summary>
+    public IReadOnlyList<string> AskedTheOtherHub(string tenant, int generation, string order = IncidentOrder.NoMove) =>
+        Orders.Where(o => o.Tenant == tenant && o.Generation == generation && o.Order == order).Select(o => o.By.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>
+    /// The orders to close this tenant, counted for the id. The lives of one tenant that moves are one tenant: whoever closed it could not know
+    /// which generation counts. A purge is of the generation that it names, but for a tenant in doubt, of which nothing is purged.
+    /// </summary>
+    public IncidentFile ForTheId(string tenant, int generation, bool inDoubt) => this with
+    {
+        Orders = Orders.Select(o => o.Tenant == tenant && (o.Order == IncidentOrder.Suspend || (inDoubt && o.Order == IncidentOrder.Purge)) ? o with { Generation = generation } : o).ToList(),
+    };
 
     /// <summary>The newest answer to "which copy counts", and the generation that it is for.</summary>
     public IncidentOrder? SettingsOrder(string tenant) => Orders.LastOrDefault(o => o.Tenant == tenant && o.Order == IncidentOrder.Settings);

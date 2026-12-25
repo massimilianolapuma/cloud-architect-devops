@@ -2,26 +2,40 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Recovery;
 
 /// <summary>
 /// Where the sources are. <paramref name="KnownListFile"/> null and a cluster without a file are said by a
-/// person ("none", "lost"), never guessed; so is an empty repository.
+/// person ("none", "lost"), never guessed; so is an empty repository. <paramref name="NoMovesBy"/>: who says that this
+/// hub has taken part in no move between hubs; null: its record store is read, and has to be.
 /// </summary>
 public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository,
-    RestoredTo Restored);
+    RestoredTo Restored, string? NoMovesBy)
+{
+    /// <summary>
+    /// Who says that a record store that came back older has everything again. Two people, because no program can check it: a record that
+    /// both lost shows nowhere. Without a sign that something is missing nobody is asked, and nothing is said.
+    /// </summary>
+    public IReadOnlyList<string> StoreBy { get; init; } = [];
+}
 
 /// <summary>What was written, and by whose signatures.</summary>
-public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
+public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy)
+{
+    /// <summary>The files, beside the list, of the records that go to the other hub.</summary>
+    public IReadOnlyList<string> HandedOut { get; init; } = [];
+}
 
 /// <summary>
 /// Steps 11 and 12 of the runbook: makes the list, and writes a signed one. The writing makes the list
 /// again from the sources as they are now and goes on only if it is the signed one, byte for byte. Rows
 /// first, then the files in one push. Killed at any point, the way on is a new comparison.
 /// </summary>
-public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock)
+public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock,
+    Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>>? records = null)
 {
     /// <summary>Test seam: runs after each row, before the push and after it, to kill the run or to move a source.</summary>
     internal Func<string, Task>? StepForTests { get; set; }
@@ -63,6 +77,11 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         }
 
         var digest = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(bytes))}";
+        // Stored first, and only then acted on: the kept records that the signed list names.
+        foreach (var kept in now.Entries.SelectMany(e => e.PutBack))
+        {
+            await kept.PutBackAsync(ct);
+        }
         var rows = 0;
         foreach (var entry in now.Entries)
         {
@@ -103,7 +122,15 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException($"written, and different again: {string.Join(", ", left)}; back to the comparison (step 11)");
         }
         await store.AcceptHeadAsync(readBack.Head.Sha, ct);
-        return new Applied(rows, files.Count, signedBy);
+        await store.AcceptRecordStoreHeadAsync(readBack.Moves?.Head, ct);
+        var handed = new List<string>();
+        foreach (var record in after.Entries.Select(e => e.HandOut).OfType<HandedOut>())
+        {
+            var path = $"{listFile}.{record.Name.Replace('/', '-')}";
+            await File.WriteAllTextAsync(path, await record.FileAsync(ct), new UTF8Encoding(false), ct);
+            handed.Add(path);
+        }
+        return new Applied(rows, files.Count, signedBy) { HandedOut = handed };
     }
 
     private async Task<IAsyncDisposable> AloneAsync(CancellationToken ct) => await store.WithoutWritersAsync(ct)
@@ -124,6 +151,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             }
             clusters[name] = file is null ? null : ClusterSnapshot.Parse(name, await TextAsync(file, $"cluster {name}", ct));
         }
+        var (moves, storeBy) = await MovesAsync(inputs, known, ct);
         var repository = new GitTenantRepository(gitOps);
         var head = await repository.ReadHeadAsync(ct);
         if (head.Sha is null && !inputs.AcceptEmptyRepository)
@@ -131,7 +159,47 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList());
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct) };
+    }
+
+    /// <summary>
+    /// The records of the moves. An empty registry cannot know that its hub took part in one, so this is always asked:
+    /// the store, or a person who says that there is none, by name, on the list that two people sign.
+    /// </summary>
+    private async Task<(MovesRead? Moves, string? StoreBy)> MovesAsync(RecoveryInputs inputs, KnownList? known, CancellationToken ct)
+    {
+        var noneBy = inputs.NoMovesBy;
+        // The head of a store shows what no list of names can: that something was there and is not any more.
+        var seen = new[] { (Who: "this registry", Head: await store.RecordStoreHeadAsync(ct)), (Who: "the last known list", Head: known?.RecordStore) }.Where(s => s.Head is not null).ToList();
+        if (noneBy is not null && seen.Count > 0)
+        {
+            throw new RecoveryRefusedException($"{noneBy} says that this hub has taken part in no move, and {string.Join(" and ", seen.Select(s => s.Who))} saw a record store, at {seen[0].Head}: it is read");
+        }
+        if (noneBy is not null)
+        {
+            return records is null ? (null, null)
+                : throw new RecoveryRefusedException($"{noneBy} says that this hub has taken part in no move, and its settings have a record store (Moves:Hub): the store is read");
+        }
+        if (records is null)
+        {
+            throw new RecoveryRefusedException("no record store is configured (Moves:Hub): set it, or say by name that this hub has taken part in no move");
+        }
+        try
+        {
+            var moves = await records(await store.PapersAsync(ct), ct);
+            var lost = seen.Where(s => !moves.Heads.Contains(s.Head!)).Select(s => $"{s.Who} saw it at {s.Head}").ToList();
+            if (lost.Count == 0)
+            {
+                return (moves, null);
+            }
+            var by = inputs.StoreBy.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return by.Count >= 2 ? (moves, string.Join(" and ", by))
+                : throw new RecoveryRefusedException($"the record store of {moves.Hub} came back from an older copy: {string.Join(", ", lost)}, and it does not have that. {MoveWitness.WayOut}. Once every record of the other hub is here, and none is on its way with a person, two people say so by name: --move-records store:<name> and <name>");
+        }
+        catch (Exception e) when (e is RecordStoreException or MoveRefusedException)
+        {
+            throw new RecoveryRefusedException($"the records of the moves are not read: {e.Message}. Without them nobody can tell which tenants have left");
+        }
     }
 
     private static async Task<string> TextAsync(string file, string what, CancellationToken ct) =>

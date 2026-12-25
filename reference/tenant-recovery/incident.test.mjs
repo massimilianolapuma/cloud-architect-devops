@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMoment, decideAct, open, start, done, sign, names, checkQuestion, eraseSql, purgedSince, tenantFile, setField } from './incident.mjs';
+import { parseMoment, decideAct, open, start, done, sign, names, checkQuestion, eraseSql, purgedSince, tenantFile, setField, whyNotNow } from './incident.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const NOW = new Date('2026-12-24T23:00:00Z');
 const refused = (fn, why) => assert.throws(fn, (e) => e.refused === true && why.test(e.message));
@@ -172,4 +173,39 @@ test('the tenant file: read, and one field changed', () => {
   assert.equal(setField(s, 'databaseServer', ''), FILE);
   refused(() => setField(FILE, 'tier', 'standard'), /field/);
   refused(() => setField(FILE, 'databaseServer', 'x"\ny: z'), /value/);
+});
+
+const EXAMPLES = new URL('../gitops/tenants/examples/', import.meta.url);
+const files = Object.fromEntries(readdirSync(EXAMPLES).map((f) => [f.replace('.yaml', ''), readFileSync(new URL(f, EXAMPLES), 'utf8')]));
+test('the tenant file of a move: every example of the format is read, maps as maps', () => {
+  for (const [name, text] of Object.entries(files)) assert.equal(tenantFile(text).id, 'acme', name);
+  const f = tenantFile(files.accepted);
+  assert.match(f.copied.result, /^[0-9a-f]{64}$/); assert.equal(f.copied.stop, 123456789); assert.equal(tenantFile(files.accepting).accepting, true);
+});
+test('a tenant that has arrived is restored as any other, and every other byte of its file stays', () => {
+  for (const name of ['accepted', 'accepted-suspended', 'called-off', 'rehearsal-source']) {
+    const text = files[name];
+    assert.equal(decideAct(tenantFile(text), tenantFile(text)), 'copy', name);
+    for (const value of ['suspended', 'active']) assert.equal(setField(text, 'lifecycle', value), text.split('\n').map((l) => (l.startsWith('lifecycle: ') ? `lifecycle: "${value}"` : l)).join('\n'), name);
+    assert.equal(setField(setField(text, 'databaseServer', 'tenant-acme--inc43'), 'databaseServer', ''), text);
+  }
+  assert.ok(files.accepted.includes('copied: {"'));
+});
+test('no restore while the tenant moves, changes its tier or is being accepted, with the reason', () => {
+  const now = Object.keys(files).filter((n) => whyNotNow(tenantFile(files[n])));
+  assert.deepEqual(Object.keys(files).filter((n) => !now.includes(n)).sort(), ['accepted', 'accepted-suspended', 'called-off', 'called-off-suspended', 'rehearsal-source']);
+  const then = tenantFile(files['called-off']);
+  for (const [name, why] of [['departing', /departing.*called off/], ['departed', /departed to another hub/], ['arriving', /arriving/], ['prepared', /prepared/], ['accepting', /accepting.*provisioning Job/], ['accepting-suspended', /first resume/]]) {
+    refused(() => decideAct({ ...then, generation: tenantFile(files[name]).generation }, tenantFile(files[name])), why);
+    // Also between two steps of a restore that has begun.
+    refused(() => setField(files[name], 'lifecycle', 'suspended'), why);
+  }
+  refused(() => setField(FILE.replace('lifecycle', 'move: "standard-to-premium"\nlifecycle'), 'lifecycle', 'suspended'), /changes its tier/);
+  const at = tenantFile(files.accepted);
+  refused(() => decideAct({ ...at, move: 'arriving' }, at), /had not arrived/); assert.equal(decideAct({ ...at, accepting: true }, at), 'copy');
+});
+test('another spelling of a line is refused, and not lost', () => {
+  for (const line of ['copied: {"stop":1}', 'copied: {"stop": 1, "stop": 2}', 'copied: {"stop": 1.0}', 'copied: {"a": {"b": 1}}', 'copied: {"a": [1]}', 'copied: {"a": null}', 'copied: {', 'copied: {"a": "x\\"y"}', 'accepting: false', 'accepting: yes', 'accepting: "true" # x', 'stop: 01', 'stop: -1', 'stop: 1e3', 'x: |', 'id: "again"', ' stop: 1', 'stop:1'])
+    for (const read of [tenantFile, (t) => setField(t, 'lifecycle', 'suspended')]) refused(() => read(`${FILE}${line}\n`), /not a line/);
+  refused(() => setField(FILE.trimEnd(), 'lifecycle', 'suspended'), /line feed/); refused(() => setField(FILE.replace(/^lifecycle.*\n/m, ''), 'lifecycle', 'suspended'), /no lifecycle/); refused(() => setField(FILE, 'lifecycle', ''), /value/);
 });

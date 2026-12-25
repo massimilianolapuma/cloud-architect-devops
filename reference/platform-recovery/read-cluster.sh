@@ -8,7 +8,9 @@
 # reads fails, nothing is printed and the exit status is not 0. Look at the numbers on standard error, which
 # the list repeats: a login that may read only a part does not fail for a kind that has no objects.
 set -euo pipefail
-CTX="${1:?usage: read-cluster.sh <kube context>}"
+CAD_PROFILE="${1:?usage: read-cluster.sh <kube context>}" # sets CTX, or refuses
+# shellcheck source=../testbed/which-profile.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../testbed/which-profile.sh"
 LABELLED=(namespaces databases.postgresql.cnpg.io databaseroles.postgresql.cnpg.io clusters.postgresql.cnpg.io)
 DIR="$(mktemp -d)"; trap 'rm -rf "$DIR"' EXIT
 for kind in "${LABELLED[@]}"; do

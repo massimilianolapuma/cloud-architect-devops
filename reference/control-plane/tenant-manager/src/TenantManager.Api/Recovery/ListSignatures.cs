@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace TenantManager.Api.Recovery;
 
@@ -38,10 +39,27 @@ public static class ListSignatures
     }
 
     /// <summary>The fingerprint of the primary key of the one good signature in the file; null if there is anything else in it.</summary>
-    private static async Task<string?> SignedByAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct)
+    internal static async Task<string?> SignedByAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct)
+    {
+        var (exit, output) = await Gnupg.RunAsync(["--batch", "--no-auto-key-retrieve", "--status-fd", "1", "--verify", "--", Path.GetFullPath(signatureFile), "-"], list, gnupgHome, ct);
+        var status = output.Split('\n').Where(l => l.StartsWith("[GNUPG:] ", StringComparison.Ordinal)).Select(l => l[9..].Trim().Split(' ')).ToList();
+        // GOODSIG and not only VALIDSIG: an expired or revoked key gives a VALIDSIG too.
+        var good = status.Count(l => l[0] == "GOODSIG");
+        var valid = status.Where(l => l[0] == "VALIDSIG").ToList();
+        return exit == 0 && status.Count(l => l[0] == "NEWSIG") == 1 && good == 1 && valid.Count == 1 ? valid[0][^1] : null;
+    }
+}
+
+/// <summary>Runs <c>gpg</c> with an argument list, never through a shell, and gives it its input on the standard input.</summary>
+internal static class Gnupg
+{
+    public static Task<(int ExitCode, string StdOut)> RunAsync(IReadOnlyList<string> args, string input, string? gnupgHome, CancellationToken ct) =>
+        RunAsync(args, Encoding.UTF8.GetBytes(input), gnupgHome, ct);
+
+    public static async Task<(int ExitCode, string StdOut)> RunAsync(IReadOnlyList<string> args, byte[] input, string? gnupgHome, CancellationToken ct)
     {
         var psi = new ProcessStartInfo("gpg") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var arg in new[] { "--batch", "--no-auto-key-retrieve", "--status-fd", "1", "--verify", "--", Path.GetFullPath(signatureFile), "-" })
+        foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);
         }
@@ -55,19 +73,15 @@ public static class ListSignatures
         var stderr = process.StandardError.ReadToEndAsync(ct);
         try
         {
-            await process.StandardInput.BaseStream.WriteAsync(list, ct);
+            await process.StandardInput.BaseStream.WriteAsync(input, ct);
             process.StandardInput.Close();
         }
         catch (IOException)
         {
-            // gpg stopped before it read the list: it says why in its status, and the signature is not good.
+            // gpg stopped before it read everything: it says why in its status, and nothing it says is good.
         }
         await process.WaitForExitAsync(ct);
         await stderr;
-        var status = (await stdout).Split('\n').Where(l => l.StartsWith("[GNUPG:] ", StringComparison.Ordinal)).Select(l => l[9..].Trim().Split(' ')).ToList();
-        // GOODSIG and not only VALIDSIG: an expired or revoked key gives a VALIDSIG too.
-        var good = status.Count(l => l[0] == "GOODSIG");
-        var valid = status.Where(l => l[0] == "VALIDSIG").ToList();
-        return process.ExitCode == 0 && status.Count(l => l[0] == "NEWSIG") == 1 && good == 1 && valid.Count == 1 ? valid[0][^1] : null;
+        return (process.ExitCode, await stdout);
     }
 }

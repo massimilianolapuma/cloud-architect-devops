@@ -66,6 +66,26 @@ spec:
             - {name: gnupg, mountPath: /gnupg}
             - {name: signing-key, mountPath: /keys, readOnly: true}
             - {name: tmp, mountPath: /tmp}
+        {{- if .Values.moves.hub }}
+        # The public keys that count for the records of moves: of the other hub, and the emergency key.
+        - name: import-keys-of-moves
+          image: {{ .Values.image }}
+          imagePullPolicy: Never
+          command: [gpg, --batch, --quiet, --import, /peers/peer.asc, /peers/emergency.asc]
+          env:
+            - {name: GNUPGHOME, value: /gnupg}
+            - {name: HOME, value: /tmp}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: gnupg, mountPath: /gnupg}
+            - {name: peers, mountPath: /peers, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+        {{- end }}
       containers:
         - name: tenant-manager
           image: {{ .Values.image }}
@@ -125,6 +145,18 @@ spec:
             - {name: Recovery__Enabled, value: "true"}
             - {name: Recovery__Contact, value: {{ required "recovery.contact: whom a refused change is sent to" .Values.recovery.contact | quote }}}
             {{- end }}
+            {{- with .Values.moves }}
+            {{- if .hub }}
+            - {name: Moves__Hub, value: {{ .hub | quote }}}
+            - {name: Moves__OnboardsFirst, value: {{ required "moves.onboardsFirst: the hub that onboards until a list of ids is signed" .onboardsFirst | quote }}}
+            - {name: Moves__Peers__0__Name, value: {{ required "moves.peer.name: the other hub" .peer.name | quote }}}
+            - {name: Moves__Peers__0__Fingerprint, value: {{ required "moves.peer.fingerprint: of the key of its tenant-manager" .peer.fingerprint | quote }}}
+            - {name: Moves__EmergencyKey, value: {{ required "moves.emergencyKey: its fingerprint" .emergencyKey | quote }}}
+            - name: Moves__StoreRemote
+              valueFrom: {secretKeyRef: {name: {{ required "moves.storeSecret: the Secret with the URL of this hub's record store" .storeSecret }}, key: remote}}
+            - {name: Moves__StoreWorkDir, value: /work/records}
+            {{- end }}
+            {{- end }}
             - {name: Reconciler__PeriodSeconds, value: {{ .Values.reconciler.periodSeconds | quote }}}
             - {name: Reconciler__Confirmations, value: {{ .Values.reconciler.confirmations | quote }}}
           readinessProbe:
@@ -148,6 +180,11 @@ spec:
         - {name: gnupg, emptyDir: {sizeLimit: 16Mi}}
         - {name: work, emptyDir: {sizeLimit: 256Mi}}
         - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        {{- if .Values.moves.hub }}
+        - name: peers
+          configMap:
+            name: {{ required "moves.keysConfigMap: peer.asc and emergency.asc, public keys" .Values.moves.keysConfigMap }}
+        {{- end }}
         - name: signing-key
           secret:
             secretName: {{ .Values.gitops.gpgSecret }}

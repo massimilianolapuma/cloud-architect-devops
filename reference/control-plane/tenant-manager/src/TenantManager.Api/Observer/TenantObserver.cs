@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Observer;
@@ -64,7 +65,7 @@ public static class ObserverRules
         {
             return Observation.Pending($"Application {app.SyncStatus}/{app.Health}/{(app.OperationRequested ? "requested" : app.OperationPhase ?? "no operation")}");
         }
-        if (expected.Lifecycle == Lifecycle.Suspended)
+        if (expected.Lifecycle == Lifecycle.Suspended || (expected.Lifecycle != Lifecycle.Purge && TenantRules.IsFileWord(expected.Move)))
         {
             return comparedFile == GitCliWriter.Render(expected)
                 ? new Observation(ObservationKind.Applied, $"synced and healthy at {app.TenantsRevision}, whose tenant file is the suspended one")
@@ -105,6 +106,8 @@ public static class ObserverRules
 /// starts the purge once it is applied and the grace period is over (ADR 0006).</item>
 /// <item>any of these, while a closed sync window is what they wait for: held, without a deadline
 /// (TR-D25). For a suspension or a purge the service starts the sync itself (PG-D11).</item>
+/// <item><c>arriving</c>, of a return: sees the old copy gone, so that the key pair may be made (ADR 0018).</item>
+/// <item><c>departed</c>: starts the purge of the copy that is left here (ADR 0018).</item>
 /// <item><c>deleting</c>: when the purge is applied, records the <c>purge-verified</c> event
 /// and removes the tenant file naming it; once the Application, the namespace and every
 /// volume claimed there are gone, <c>deleted</c> with the evidence record (D9).</item>
@@ -125,7 +128,9 @@ public sealed class TenantObserver(
     ObserverOptions options,
     TimeProvider clock,
     ILogger<TenantObserver> logger,
-    IRepositoryHeads? heads = null)
+    IRepositoryHeads? heads = null,
+    MoveService? moves = null,
+    MoveGuard? guard = null)
 {
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
@@ -136,9 +141,20 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
+        var (why, doubts) = guard is null ? default : await guard.LookAsync(ct);
+        if (why is not null)
+        {
+            logger.LogError("observer: ALERT: this round changes nothing: {Reason}", why);
+            return;
+        }
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {
+            if (doubts?.TryGetValue(tenant.Id, out var doubt) == true)
+            {
+                logger.LogError("observer: ALERT: this round changes nothing of {Tenant}: {Reason}", tenant.Id, doubt.Why);
+                continue;
+            }
             try
             {
                 switch (tenant.State)
@@ -148,6 +164,12 @@ public sealed class TenantObserver(
                         break;
                     case TenantStates.Suspended:
                         await ObserveSuspensionAsync(tenant, ct);
+                        break;
+                    case TenantStates.Departed:
+                        await ObserveCopyAsync(tenant, ct);
+                        break;
+                    case TenantStates.Arriving or TenantStates.Refused when moves is not null && tenant.HubMove is { OldCopy: true }:
+                        await moves.LookForOldCopyAsync(tenant, new Audit("tenant-manager", "observer"), ct);
                         break;
                     case TenantStates.Deleting:
                         await ObserveDeletionAsync(tenant, ct);
@@ -164,12 +186,33 @@ public sealed class TenantObserver(
 
     private async Task<bool> MayStartAsync(string what, Tenant tenant, CancellationToken ct)
     {
-        if (heads is null || await heads.WhyNotAsync((await repository.ReadHeadAsync(ct)).Sha, ct) is not { } why)
+        if (heads is null || await heads.WhyNotAsync((await repository.ReadHeadAsync(ct)).Sha, tenant.Id, ct) is not { } why)
         {
             return true;
         }
         logger.LogWarning("observer: the {What} of {Tenant} is not started: {Reason}", what, tenant.Id, why);
         return false;
+    }
+
+    /// <summary>
+    /// The copy that a taken tenant left here: its purge starts once two offboarders have fixed the date, it has come,
+    /// and the closed file is seen applied. Then it goes the way of every purge, and ends in <c>deleted</c>.
+    /// </summary>
+    private async Task ObserveCopyAsync(Tenant tenant, CancellationToken ct)
+    {
+        var decision = TenantRules.StartPurgeAfterMove(tenant, clock.GetUtcNow());
+        if (decision.Kind != ResultKind.Accepted)
+        {
+            return;
+        }
+        var app = await cluster.GetApplicationAsync($"tenant-{tenant.Id}", ct);
+        var file = await ComparedFileAsync(app, tenant.Id, ct);
+        if (ObserverRules.Evaluate(tenant, OutboxProcessor.SpecOf(tenant), app, [], file).Kind == ObservationKind.Applied
+            && await MayStartAsync("purge of the copy", tenant, ct)
+            && await store.TransitionAsync(tenant, decision.NewState!, null, decision.EventKind!, decision.OutboxKind, null, decision.Detail, ct))
+        {
+            logger.LogInformation("observer: the copy that {Tenant} left here is purged", tenant.Id);
+        }
     }
 
     private async Task ObserveSuspensionAsync(Tenant tenant, CancellationToken ct)
@@ -320,7 +363,9 @@ public sealed class TenantObserver(
             {
                 MovePhases.Copy => (TenantStates.Migrating, MovePhases.Retire, EventKinds.MoveCopied, OutboxKinds.ChangeTier),
                 MovePhases.Retire => (TenantStates.Migrating, (string?)null, EventKinds.MoveRetired, OutboxKinds.ChangeTier),
-                _ => (TenantStates.Ready, (string?)null, EventKinds.Ready, (string?)null),
+                // The Job of an acceptance has succeeded: the file stops saying `accepting`.
+                null => (TenantStates.Ready, (string?)null, EventKinds.Ready, tenant.HubMove is { Accepting: true } ? OutboxKinds.Move : null),
+                _ => throw new InvalidOperationException($"unknown phase {tenant.MovePhase}"),
             };
             if (await store.TransitionAsync(tenant, state, phase, kind, outbox, null, Detail(seen, app, job), ct))
             {

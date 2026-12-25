@@ -7,7 +7,16 @@ public sealed record NewTenant(string Id, string DisplayName, string Env, string
 {
     /// <summary>What the onboarding event says of the choices that later requests cannot, or may, change.</summary>
     public JsonObject EventDetail => new() { ["class"] = Class, ["ring"] = Ring };
+
+    /// <summary>
+    /// How many lists of ids the hub's store had when somebody looked. If this hub has signed one since, the id is
+    /// refused: it would be on no list, and alive here.
+    /// </summary>
+    public int IdListsSeen { get; init; }
 }
+
+/// <summary>The last list of ids that this hub signed: its number, 0 for none, and its text.</summary>
+public sealed record OnboardingClosing(int Number, string? Paper);
 
 /// <summary>Who asked, and the request id written with the event.</summary>
 public sealed record Audit(string Subject, string RequestId);
@@ -55,6 +64,9 @@ public interface ITenantRegistry
 
     Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct);
 
+    /// <summary>An order to close an id that has no row, while nobody can tell whether it lost one: only the event. The comparison that finds the tenant closes it.</summary>
+    Task CloseIdAsync(string id, Audit audit, CancellationToken ct);
+
     Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
 
     /// <summary>Confirms a purge that waits after a recovery, for this generation only.</summary>
@@ -82,6 +94,21 @@ public interface ITenantRegistry
     /// not use the registry: what it would wait for may wait for this row, and PostgreSQL cannot see that circle.
     /// </summary>
     Task<bool> WhileUnchangedAsync(Tenant asRead, Func<CancellationToken, Task> action, CancellationToken ct);
+
+    /// <summary>
+    /// One step of a move between hubs (ADR 0018): decides on the row as it is, which no other request changes
+    /// meanwhile, and writes it with its event. An arrival makes the row, or replaces the one of an earlier life.
+    /// </summary>
+    Task<RegistryResult> MoveAsync(string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide, CancellationToken ct);
+
+    Task<OnboardingClosing> ClosingAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Closes the onboarding here and gives the text of the list, made of every id that the registry has. An
+    /// onboarding at the same time is either on the list or refused. Asked again with the same number it gives the
+    /// same text.
+    /// </summary>
+    Task<OnboardingClosing> CloseOnboardingAsync(int number, Func<IReadOnlyList<string>, string> paper, Audit audit, CancellationToken ct);
 
     /// <summary>Every event of the tenant, all generations, oldest first.</summary>
     Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct);

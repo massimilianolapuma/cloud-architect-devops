@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using TenantManager.Api.Domain;
 
@@ -30,11 +31,17 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
     /// <summary>What the registry itself says of the data: the mark, or the event of the purge.</summary>
     public string? DataGone => Tenant.DataGone ?? (DataDropped ? TenantData.Gone : null);
 
+    /// <summary>The tenant itself is ordered offboarded in a move between hubs (ADR 0018). The date of a copy that is left here is another thing.</summary>
+    private bool OrderedInAMove => TenantStates.IsOfMove(Tenant.State) && Tenant.HubMove?.Mark == ClosedMarks.Offboarding;
+
+    /// <summary>The date of the tenant's purge, wherever the row has it; null when no date is known.</summary>
+    public DateTimeOffset? PurgeDate => Tenant.PurgeAfter ?? Tenant.PurgeNotBefore ?? (OrderedInAMove && Tenant.HubMove is { Taken: false } move ? move.PurgeAfter : null);
+
     /// <summary>
     /// A purge waits for a person or for its date: the mark, an approved offboarding, or a date. In one
     /// place, so that the row and the last known list made from it never say two things.
     /// </summary>
-    public bool PurgeWaits => Tenant.HeldPurge is not null || Tenant.PurgeAfter is not null || Tenant.PurgeNotBefore is not null || Suspension == SuspensionOrigin.Purge;
+    public bool PurgeWaits => OrderedInAMove || Tenant.HeldPurge is not null || Tenant.PurgeAfter is not null || Tenant.PurgeNotBefore is not null || Suspension == SuspensionOrigin.Purge;
 
     /// <summary>Two reads with the same fingerprint read the same row: every column, the waiting entries, the newest event.</summary>
     public string Fingerprint
@@ -46,6 +53,7 @@ public sealed record RegistryRow(Tenant Tenant, SuspensionOrigin Suspension, IRe
             return new JsonArray(t.Version, t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation, t.MovePhase,
                 At(t.UpdatedAt), At(t.SuspensionAppliedAt), At(t.PurgeAfter), At(t.HeldSince), t.HeldReason,
                 t.HeldPurge?.Generation, At(t.HeldPurge?.Since), t.HeldPurge?.Reason, At(t.PurgeNotBefore), t.PurgeWithdrawalBy, t.DataGone, DataDropped,
+                t.HubMove is null ? null : JsonSerializer.SerializeToNode(t.HubMove),
                 Suspension.ToString(), string.Join(',', Waiting), LastEvent).ToJsonString();
         }
     }
@@ -111,6 +119,18 @@ public interface IRecoveryStore
 
     /// <summary>The end of a recovery: this head, null for an empty repository, is the one that a normal instance goes on from.</summary>
     Task AcceptHeadAsync(string? head, CancellationToken ct);
+
+    /// <summary>The ids that <see cref="ITenantRegistry.CloseIdAsync"/> wrote down.</summary>
+    Task<IReadOnlySet<string>> ClosedIdsAsync(CancellationToken ct);
+
+    /// <summary>The signed files of this hub's own records, by name.</summary>
+    Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct);
+
+    /// <summary>The head of the record store of the moves that this registry saw last; null when it saw none.</summary>
+    Task<string?> RecordStoreHeadAsync(CancellationToken ct);
+
+    /// <summary>The end of a recovery: the store that was read is the one that a normal instance goes on from.</summary>
+    Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct);
 
     /// <summary>Null when an instance in normal mode, or another command, runs on this registry. Until it is disposed none starts to write.</summary>
     Task<IAsyncDisposable?> WithoutWritersAsync(CancellationToken ct);

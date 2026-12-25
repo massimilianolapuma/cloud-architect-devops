@@ -218,7 +218,7 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
     GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
     Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
     dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
-    --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
+    --move-records none:Bruno --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
 }
 L=0
 compare() { # compare <expected verdicts>: a new list in LIST

@@ -129,7 +129,7 @@ test('L4 a returned file, the same build with the next attempt, runs the migrato
 });
 test('L4 the Job\'s name carries build, attempt, tier and move, so that a change of tier runs the migrator again', () => {
   const name = (t) => of(renderProduct('1.7.1', two, t), 'Job')[0].metadata.name;
-  assert.equal(name({}), 'migrate-1.7.1-1-standard-none'); assert.equal(name({ tier: 'premium', move: 'copy' }), 'migrate-1.7.1-1-premium-copy');
+  assert.equal(name({}), 'migrate-1.7.1-1-standard-none'); assert.equal(name({ tier: 'premium', move: 'standard-to-premium' }), 'migrate-1.7.1-1-premium-standard-to-premium');
 });
 test('L4 the backfill: a CronJob of R1 only, after the workload, one run at a time, off when suspended', () => {
   const o = renderProduct('1.6.1', { previous: '1.5', logins: ['1.6', '1.5'] }); const [c] = of(o, 'CronJob'); const wave = (x) => Number(x.metadata.annotations['argocd.argoproj.io/sync-wave']);

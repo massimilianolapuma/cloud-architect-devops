@@ -2,6 +2,7 @@ using Npgsql;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Endpoints;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
@@ -58,7 +59,8 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddSingleton<PostgresOutbox>();
     builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresOutbox>());
     builder.Services.AddSingleton<IPurgeVerificationLookup>(sp => sp.GetRequiredService<PostgresOutbox>());
-    builder.Services.AddSingleton<IRepositoryHeads, PostgresRepositoryHeads>();
+    builder.Services.AddSingleton<PostgresRepositoryHeads>();
+    builder.Services.AddSingleton<IRepositoryHeads>(sp => new GuardedHeads(sp.GetRequiredService<PostgresRepositoryHeads>(), sp.GetRequiredService<MoveGuard>()));
     builder.Services.AddSingleton<IWriterLease, PostgresWriterLease>();
     builder.Services.AddSingleton<IGitOpsWriter, GitCliWriter>();
     builder.Services.AddSingleton<OutboxProcessor>();
@@ -83,6 +85,32 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     }
 }
 
+// The moves between hubs (ADR 0018): only where this hub has a name, its peers and a record store. Without
+// the observer nothing reads the cluster, and the steps that need a Job's result answer 503.
+if (MoveOptions.From(builder.Configuration) is { } moveOptions)
+{
+    if (string.IsNullOrEmpty(moveOptions.StoreRemote) || string.IsNullOrEmpty(moveOptions.StoreWorkDir))
+    {
+        throw new InvalidOperationException("Moves:Hub needs Moves:StoreRemote and Moves:StoreWorkDir");
+    }
+    builder.Services.AddSingleton(moveOptions);
+    builder.Services.AddSingleton<IMoveSeal>(_ => new GnupgSeal(moveOptions.SigningKey, moveOptions.GnupgHome));
+    builder.Services.AddSingleton<IRecordStore>(sp => new GitRecordStore(moveOptions.Hub, moveOptions.StoreRemote, moveOptions.StoreWorkDir, sp.GetService<IRecordStoreHeads>()));
+    builder.Services.AddSingleton<MoveBook>();
+    builder.Services.AddSingleton<MoveService>();
+    if (builder.Services.Any(s => s.ServiceType == typeof(IClusterReader)))
+    {
+        builder.Services.AddSingleton<IMoveCluster, KubernetesMoveCluster>();
+    }
+}
+
+builder.Services.AddSingleton<MoveGuard>();
+if (!string.IsNullOrEmpty(connectionString))
+{
+    builder.Services.AddSingleton<IRecordStoreHeads, PostgresRecordStoreHeads>();
+    builder.Services.AddSingleton<IMovePapers, PostgresMovePapers>();
+}
+
 var app = builder.Build();
 
 if (!string.IsNullOrEmpty(connectionString) && app.Configuration.GetValue("Registry:ApplySchema", false))
@@ -97,7 +125,9 @@ app.UseStatusCodePages();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRecoveryMode(recovery);
+app.UseMoveGuard();
 app.MapTenantEndpoints();
+app.MapMoveEndpoints();
 
 app.Run();
 return 0;

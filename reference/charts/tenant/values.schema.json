@@ -17,7 +17,30 @@
     "cluster": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
     "ring": { "enum": ["internal", "early", "standard", "premium"] },
     "lifecycle": { "enum": ["active", "suspended", "purge"] },
-    "move": { "enum": ["standard-to-premium", "standard-to-premium-retire"] },
+    "move": { "enum": ["standard-to-premium", "standard-to-premium-retire", "departing", "departed", "prepared", "arriving", "refused"] },
+    "oldCopy": { "const": true },
+    "stop": { "type": "integer", "minimum": 1 },
+    "arrivalChart": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "arrival": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "publicKey"],
+      "properties": { "generation": { "type": "integer", "minimum": 1 }, "publicKey": { "type": "string", "pattern": "^[A-Za-z0-9+/]+={0,2}$" } }
+    },
+    "copied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "generation", "stop"],
+      "properties": { "result": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "generation": { "type": "integer", "minimum": 1 }, "stop": { "type": "integer", "minimum": 1 } }
+    },
+    "accepting": { "const": true },
+    "rehearsal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stop"],
+      "properties": { "result": { "type": "string", "pattern": "^[0-9a-f]{64}$" }, "generation": { "type": "integer", "minimum": 1 }, "stop": { "type": "integer", "minimum": 1 } }
+    },
+    "encryptedColumns": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*){2}(,[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*){2})*$" },
     "databaseServer": { "type": "string", "pattern": "^tenant-[a-z][a-z0-9-]{1,28}[a-z0-9](--[a-z0-9]{1,11})?$" },
     "expectedId": { "type": "string" },
     "expectedCluster": { "type": "string" },
@@ -25,6 +48,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "part": { "enum": ["tenant", "rehearsal"] },
         "sharedDatabase": {
           "type": "object",
           "additionalProperties": false,
@@ -36,6 +60,9 @@
               "type": "string"
             },
             "host": {
+              "type": "string"
+            },
+            "caSecret": {
               "type": "string"
             }
           }
@@ -51,6 +78,59 @@
               "type": "string"
             },
             "image": {
+              "type": "string"
+            },
+            "moveDeadlineSeconds": {
+              "type": "integer"
+            },
+            "moveResources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    },
+                    "memory": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    }
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    },
+                    "memory": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "moveVolume": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "storageClass": { "type": "string", "minLength": 1 }, "size": { "type": "string" } }
+            },
+            "moveScratch": {
               "type": "string"
             },
             "resources": {
@@ -120,6 +200,9 @@
               "type": "string"
             },
             "credentialRole": {
+              "type": "string"
+            },
+            "moveRole": {
               "type": "string"
             }
           }

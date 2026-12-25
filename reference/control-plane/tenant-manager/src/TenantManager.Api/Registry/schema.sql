@@ -84,7 +84,36 @@ ALTER TABLE tenants ADD CONSTRAINT tenants_purge_held CHECK (
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS data_gone text;
 ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_data_gone;
 ALTER TABLE tenants ADD CONSTRAINT tenants_data_gone CHECK (
-    data_gone IS NULL OR (data_gone IN ('gone', 'unknown') AND state IN ('suspended', 'deleting', 'deleted')));
+    data_gone IS NULL OR (data_gone IN ('gone', 'unknown') AND state IN ('suspended', 'deleting', 'deleted', 'departing', 'departed', 'arriving', 'refused')));
+
+-- A move between hubs (ADR 0018): four more states, and what the row holds of the move (Domain/HubMove.cs).
+-- The checks keep the row from saying less than the state needs, whoever writes it: a departed tenant names its
+-- departure and stays an id that has departed, `taken` and `refused` are never both said, and a tenant that is
+-- in no move has no record left to sign.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hub_move jsonb;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_state_check;
+ALTER TABLE tenants ADD CONSTRAINT tenants_state_check CHECK (state IN ('provisioning', 'ready', 'migrating', 'suspended', 'deleting',
+    'deleted', 'failed', 'departing', 'departed', 'arriving', 'refused'));
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_hub_move;
+ALTER TABLE tenants ADD CONSTRAINT tenants_hub_move CHECK (COALESCE(CASE
+    WHEN state = 'departing' THEN (hub_move->>'Stop')::integer > 0 AND hub_move->>'ArrivalKey' IS NOT NULL AND hub_move->>'Paper' IS NULL AND NOT (hub_move->>'Rehearsing')::boolean
+    WHEN state = 'departed'  THEN hub_move->>'Paper' LIKE E'%\nkind: departure\n%' AND hub_move->>'Hub' IS NOT NULL
+                                  AND (hub_move->>'HubGeneration')::integer > 0 AND (hub_move->>'HasDeparted')::boolean
+    WHEN state = 'arriving'  THEN hub_move->>'Hub' IS NOT NULL AND hub_move->>'Build' IS NOT NULL
+                                  AND (hub_move->>'Accepted')::boolean = COALESCE(hub_move->>'Paper' LIKE E'%\nkind: taken\n%', false)
+                                  AND NOT ((hub_move->>'Accepted')::boolean AND ((hub_move->>'Stored')::boolean OR hub_move->>'Copied' IS NULL))
+    WHEN state = 'refused'   THEN hub_move->>'Hub' IS NOT NULL AND hub_move->>'Paper' LIKE E'%\nkind: refused\n%' AND NOT (hub_move->>'Accepted')::boolean
+    ELSE hub_move IS NULL OR ((state = 'ready' OR NOT (hub_move->>'Rehearsing')::boolean) AND hub_move->>'Paper' IS NULL AND NOT (hub_move->>'Accepted')::boolean AND NOT (hub_move->>'Taken')::boolean)
+END, false));
+
+-- The last list of ids that this hub signed: once it has, it onboards nobody until it is given another hub's.
+-- Always one row: an onboarding holds it, and whoever signs the list waits for that.
+CREATE TABLE IF NOT EXISTS onboarding_closing (
+    single boolean PRIMARY KEY DEFAULT true CHECK (single),
+    number integer NOT NULL CHECK (number >= 0),
+    paper  text    CHECK (paper IS NOT NULL OR number = 0)
+);
+INSERT INTO onboarding_closing (number) VALUES (0) ON CONFLICT (single) DO NOTHING;
 
 -- Which write of the row this is. What the observer or a recovery decided on a row is written only while
 -- the row is still the one that was read. The trigger raises it at every update, whoever writes and
@@ -124,6 +153,20 @@ ALTER TABLE tenant_events ADD COLUMN IF NOT EXISTS detail jsonb;
 CREATE INDEX IF NOT EXISTS tenant_events_tenant ON tenant_events (tenant_id, generation, id);
 CREATE INDEX IF NOT EXISTS tenant_events_commit ON tenant_events (commit_sha) WHERE commit_sha IS NOT NULL;
 
+-- The head of the record store of the moves that this registry saw last (Moves/MoveGuard.cs). The store only grows: one
+-- that does not have this head came back from an older copy.
+CREATE TABLE IF NOT EXISTS record_store_head (
+    single boolean PRIMARY KEY DEFAULT true CHECK (single),
+    head   text    NOT NULL
+);
+
+-- The signed files of this hub's own records, once more (Moves/MovePapers.cs): one that was never handed over is in no
+-- other place when the store comes back older.
+CREATE TABLE IF NOT EXISTS move_papers (
+    name text PRIMARY KEY,
+    file text NOT NULL
+);
+
 -- The head of the tenants repository that this registry recorded: the service writes on it and on no other
 -- (GitOps/RepositoryHeads.cs). `tables` holds the numbers that PostgreSQL gave to tenants and tenant_events: a
 -- dump restored over them makes new ones, and the row counts no more. No row, or an empty `tables`: not recorded.
@@ -162,14 +205,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id    text        NOT NULL REFERENCES tenants (id),
     generation   integer     NOT NULL,
-    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge')),
+    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'move')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     processed_at timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE processed_at IS NULL;
 
--- An outbox made before the ring knows one kind less.
+-- An outbox made before the ring, or before the moves between hubs, knows fewer kinds.
 ALTER TABLE outbox DROP CONSTRAINT IF EXISTS outbox_kind_check;
 ALTER TABLE outbox ADD CONSTRAINT outbox_kind_check
-    CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge'));
+    CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'move'));

@@ -223,6 +223,105 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
         Assert.Empty(_repo.Log());
         Assert.Single(_outbox.Pending);
     }
+
+    /// <summary>
+    /// The record store does not answer. The one file that closes a tenant is written, also behind an entry that has to wait;
+    /// nothing else is. That holds on a foreign head too, which stays a foreign one.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheRecordStoreIsAway_OnlyAnOrderThatCloses_IsWritten()
+    {
+        var store = new TenantManager.Tests.Moves.InMemoryRecordStore();
+        var guard = new TenantManager.Api.Moves.MoveGuard(_registry, null, store, new TenantManager.Api.Moves.MoveBook(TenantManager.Tests.Moves.HubInMemory.OptionsOf("site-a"), new TenantManager.Tests.Moves.WordSeal("x")));
+        OutboxProcessor Guarded(TenantManager.Api.Moves.MoveGuard by) => new(_registry, _outbox, new GitCliWriter(_repo.Options(), new FakePurgeLookup(), new TenantManager.Api.Moves.GuardedHeads(_registry, by)));
+        Tenant Row(string id, string state, string ring = "standard") => new(id, id, TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow) { Ring = ring };
+        foreach (var (id, n) in new[] { ("acme", 1), ("globex", 2) })
+        {
+            _registry.Seed(Row(id, TenantStates.Ready));
+            _outbox.Add(new OutboxItem(n, id, 1, OutboxKinds.Onboard));
+        }
+        Assert.Equal(2, await Guarded(guard).ProcessPendingAsync(CancellationToken.None));
+
+        store.FailReads = true;
+        var away = new TenantManager.Api.Moves.MoveGuard(_registry, null, store, new TenantManager.Api.Moves.MoveBook(TenantManager.Tests.Moves.HubInMemory.OptionsOf("site-a"), new TenantManager.Tests.Moves.WordSeal("x")));
+        _registry.Seed(Row("globex", TenantStates.Ready, "early"));
+        _outbox.Add(new OutboxItem(3, "globex", 1, OutboxKinds.ChangeRing));
+        _registry.Seed(Row("initech", TenantStates.Suspended));
+        _outbox.Add(new OutboxItem(4, "initech", 1, OutboxKinds.Suspend)); // it has no file: a new one is not only a closing
+        _registry.Seed(Row("acme", TenantStates.Suspended));
+        _outbox.Add(new OutboxItem(5, "acme", 1, OutboxKinds.Suspend));
+
+        await Assert.ThrowsAsync<UnknownHeadException>(() => Guarded(away).ProcessPendingAsync(CancellationToken.None));
+
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Contains("ring: \"standard\"", _repo.FileAtHead("tenants/globex.yaml"));
+        Assert.Null(_repo.FileAtHead("tenants/initech.yaml"));
+        Assert.Equal([3, 4], _outbox.Pending.Select(p => p.Id));
+
+        _registry.Seed(Row("acme", TenantStates.Provisioning));
+        _outbox.Add(new OutboxItem(6, "acme", 1, OutboxKinds.Resume));
+        await Assert.ThrowsAsync<UnknownHeadException>(() => Guarded(away).ProcessPendingAsync(CancellationToken.None));
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/acme.yaml")); // it opens nobody
+
+        _registry.Seed(Row("globex", TenantStates.Suspended));
+        _repo.PushFromOtherClone("tenants/x.txt", "x", _keys.Fingerprint);
+        await Assert.ThrowsAsync<UnknownHeadException>(() => Guarded(away).ProcessPendingAsync(CancellationToken.None));
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/globex.yaml"));
+        Assert.Contains("ring: \"standard\"", _repo.FileAtHead("tenants/globex.yaml")); // the ring waits
+        Assert.NotNull(await _registry.WhyNotAsync(_repo.Log()[0][..40], CancellationToken.None));
+
+        // Never on a commit of somebody else.
+        _registry.Seed(Row("acme", TenantStates.Ready));
+        _repo.PushFromOtherClone("tenants/acme.yaml", _repo.FileAtHead("tenants/acme.yaml")!.Replace("suspended", "active"), null);
+        _registry.Seed(Row("acme", TenantStates.Suspended));
+        await Assert.ThrowsAsync<UnsignedHeadException>(() => Guarded(away).ProcessPendingAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public void Closed_IsTheSameFile_AndNothingButClosed()
+    {
+        const string head = "id: \"acme\"\ngeneration: 3\nring: \"standard\"\n";
+        const string open = head + "lifecycle: \"active\"\n", closed = head + "lifecycle: \"suspended\"\n";
+        foreach (var (before, after) in new (string, string?)[]
+        {
+            (open, closed), (closed, closed), (head + "lifecycle: \"purge\"\n", null), (head, null),
+            (open + "arrival: {}\nrehearsal: {}\nencryptedColumns: \"a.b.c\"\n", closed), // an order ends a rehearsal
+            (open + "move: \"arriving\"\ncopied: {}\nrehearsal: {}\nencryptedColumns: \"a.b.c\"\n", closed + "move: \"arriving\"\ncopied: {}\nencryptedColumns: \"a.b.c\"\n"),
+            (open + "move: \"departing\"\nstop: 1\narrival: {}\n", closed + "move: \"departing\"\nstop: 1\narrival: {}\n"),
+        })
+        {
+            Assert.Equal(after, GitCliWriter.Closed(before));
+        }
+        // What removes data goes out. What only this file may know stays, until a comparison has written it down.
+        const string old = closed + "move: \"prepared\"\noldCopy: true\nstop: 7\n", refused = closed + "move: \"refused\"\noldCopy: true\narrivalChart: \"x\"\n";
+        Assert.Equal((closed + "move: \"prepared\"\nstop: 7\n", closed), (GitCliWriter.Closed(old), GitCliWriter.Closed(old, kept: true)));
+        Assert.Equal((closed + "move: \"refused\"\narrivalChart: \"x\"\n", closed), (GitCliWriter.Closed(refused), GitCliWriter.Closed(refused, kept: true)));
+        Assert.True(TenantManager.Api.Recovery.TenantFile.Parse("tenants/acme.yaml", GitCliWriter.Closed(old)!).OldCopy);
+    }
+
+    /// <summary>However many entries wait, an order that closes is read.</summary>
+    [Fact]
+    public async Task EntriesThatWait_KeepNoOrderThatClosesFromBeingRead()
+    {
+        var store = new TenantManager.Tests.Moves.InMemoryRecordStore();
+        TenantManager.Api.Moves.MoveGuard Guard() => new(_registry, null, store, new TenantManager.Api.Moves.MoveBook(TenantManager.Tests.Moves.HubInMemory.OptionsOf("site-a"), new TenantManager.Tests.Moves.WordSeal("x")));
+        OutboxProcessor Guarded() => new(_registry, _outbox, new GitCliWriter(_repo.Options(), new FakePurgeLookup(), new TenantManager.Api.Moves.GuardedHeads(_registry, Guard())));
+        Tenant Row(string id, string state) => new(id, id, TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow);
+        _registry.Seed(Row("acme", TenantStates.Ready));
+        _outbox.Add(new OutboxItem(1, "acme", 1, OutboxKinds.Onboard));
+        await Guarded().ProcessPendingAsync(CancellationToken.None);
+        for (var i = 0; i < 7; i++)
+        {
+            _registry.Seed(Row($"new{i}", TenantStates.Provisioning));
+            _outbox.Add(new OutboxItem(2 + i, $"new{i}", 1, OutboxKinds.Onboard));
+        }
+        _registry.Seed(Row("acme", TenantStates.Suspended));
+        _outbox.Add(new OutboxItem(20, "acme", 1, OutboxKinds.Suspend));
+        store.FailReads = true;
+        await Assert.ThrowsAsync<UnknownHeadException>(() => Guarded().ProcessPendingAsync(CancellationToken.None, max: 3));
+        Assert.Contains("lifecycle: \"suspended\"", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Equal(7, _outbox.Pending.Count);
+    }
 }
 
 internal sealed class FakeOutboxStore : IOutboxStore
@@ -237,8 +336,8 @@ internal sealed class FakeOutboxStore : IOutboxStore
 
     public void Add(OutboxItem item) => _pending.Add(item);
 
-    public Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<OutboxItem>>(_pending.OrderBy(i => i.Id).Take(max).ToList());
+    public Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct, long after = 0) =>
+        Task.FromResult<IReadOnlyList<OutboxItem>>(_pending.Where(i => i.Id > after).OrderBy(i => i.Id).Take(max).ToList());
 
     public Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct)
     {

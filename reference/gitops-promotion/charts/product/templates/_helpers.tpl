@@ -7,7 +7,17 @@
 {{- if ne .Values.release.build .Chart.Version }}{{ fail (printf "product: the release file names another build, %s" .Values.release.build) }}{{ end -}}
 {{- end -}}
 
-{{- define "product.active" -}}{{ if eq .Values.lifecycle "active" }}true{{ end }}{{- end -}}
+{{/*
+The product runs for an active tenant that is not in a state of a move to another hub (departing, departed,
+prepared, arriving, refused). Only the two words of a tier change leave it on: a word that this chart does not know
+switches it off.
+*/}}
+{{- define "product.active" -}}
+{{- if and (eq .Values.lifecycle "active") (has (.Values.move | default "") (list "" "standard-to-premium" "standard-to-premium-retire")) }}true{{ end }}
+{{- end -}}
+
+{{/* At the target of a move nothing is rendered before the tenant is accepted. At the source the workload is at zero. */}}
+{{- define "product.absent" -}}{{ if has (.Values.move | default "") (list "prepared" "arriving" "refused") }}true{{ end }}{{- end -}}
 
 {{- define "product.labels" -}}
 app.kubernetes.io/part-of: product

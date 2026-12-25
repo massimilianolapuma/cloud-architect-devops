@@ -82,7 +82,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await using var other = await OpenAsync(connect, credential.Username, credential.Password, "postgres", ct);
             throw new PostconditionException($"role {credential.Username} can open database postgres");
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InsufficientPrivilege))
         {
             report.Verified.Add($"role {credential.Username} cannot open database postgres ({e.SqlState})");
         }
@@ -94,7 +94,11 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         report.Verified.Add($"OpenBao: transit key and credential of {t.BaoName} as declared");
     }
 
-    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct)
+    /// <param name="keepKey">
+    /// On a return to a hub that still has the tenant's old copy (ADR 0018): the database and the credential go, and the
+    /// Transit key stays. The returned tenant uses it again, and this hub's older backups open only with it.
+    /// </param>
+    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct, bool keepKey = false)
     {
         var report = new Report();
 
@@ -103,7 +107,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await bao.DeleteAsync(KvMetadataPath(t), ct);
             report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db deleted, all versions");
         }
-        if (await bao.ReadAsync(KeyPath(t), ct) is not null)
+        if (!keepKey && await bao.ReadAsync(KeyPath(t), ct) is not null)
         {
             // A transit key can be deleted only once deletion_allowed is set.
             await bao.WriteAsync(KeyPath(t) + "/config", new { deletion_allowed = true }, ct);
@@ -111,14 +115,12 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             report.Changes.Add($"transit key {t.BaoName} deleted");
         }
 
-        foreach (var (path, what) in new[]
-        {
-            (KvMetadataPath(t), "credential"), (KeyPath(t), "transit key"),
-        })
-        {
-            Check(await bao.ReadAsync(path, ct) is null, $"{what} {path} still exists");
-        }
-        report.Verified.Add($"OpenBao: credential and transit key of {t.BaoName} absent");
+        Check(await bao.ReadAsync(KvMetadataPath(t), ct) is null, $"credential {KvMetadataPath(t)} still exists");
+        var key = await bao.ReadAsync(KeyPath(t), ct) is not null;
+        Check(key == keepKey, keepKey ? $"transit key {KeyPath(t)} should have been kept, and is not there" : $"transit key {KeyPath(t)} still exists");
+        report.Verified.Add(keepKey
+            ? $"OpenBao: credential of {t.BaoName} absent; transit key {t.BaoName} KEPT, for the return"
+            : $"OpenBao: credential and transit key of {t.BaoName} absent");
 
         if (t.Tier == "standard")
         {
@@ -145,7 +147,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             {
                 await using var c = await OpenAsync(connect, credential.Username, credential.Password, db, ct);
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InvalidCatalogName))
             {
                 report.Verified.Add($"database absent: {db} on {connect.Host} ({e.SqlState})");
                 return;
@@ -260,7 +262,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 report.Verified.Add($"role {credential.Username} has no other session");
                 return report;
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+            catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InvalidCatalogName))
             {
                 report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
                 return report;
@@ -308,14 +310,14 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         return report;
     }
 
-    private static async Task<NpgsqlConnection> OpenWhenReadyAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct)
+    internal static async Task<NpgsqlConnection> OpenWhenReadyAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct, string? options = null)
     {
         var end = DateTime.UtcNow + wait;
         while (true)
         {
             try
             {
-                return await OpenAsync(connect, credential.Username, credential.Password, db, ct);
+                return await OpenAsync(connect, credential.Username, credential.Password, db, ct, options);
             }
             catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))
             {
@@ -343,8 +345,9 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     /// <summary>
     /// What CloudNativePG has not applied yet: the database (3D000), the role or its password
     /// (28P01, 28000), or a connection that could not be made. Anything else fails at once.
+    /// This decides only to try again until the time is up. It is evidence of nothing.
     /// </summary>
-    private static bool NotYet(Exception e) => e switch
+    internal static bool NotYet(Exception e) => e switch
     {
         PostgresException p => p.SqlState is PostgresErrorCodes.InvalidCatalogName
             or PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification,
@@ -352,21 +355,17 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         _ => false,
     };
 
+    /// <summary>
+    /// First of the options of every session. A tenant may set the search path of its own database, and a function or an
+    /// operator of its own with the name of one of the server's would then answer the Job's questions in its place.
+    /// </summary>
+    private const string OwnNames = "-c search_path=pg_catalog";
+
     public static async Task<NpgsqlConnection> OpenAsync(DbEndpoint connect, string user, string password, string db, CancellationToken ct, string? options = null)
     {
-        var csb = new NpgsqlConnectionStringBuilder
-        {
-            Host = connect.Host,
-            Port = connect.Port,
-            Database = db,
-            Username = user,
-            Password = password,
-            // Encrypted; the server certificate is not verified in the proof (no CA distributed).
-            SslMode = connect.Encrypt ? SslMode.Require : SslMode.Disable,
-            Timeout = 10,
-            Pooling = false,
-            Options = options,
-        };
+        var csb = DbTls.Builder(connect, new DbCredential(user, password), db);
+        csb.Timeout = 10;
+        csb.Options = options is null ? OwnNames : $"{OwnNames} {options}";
         var c = new NpgsqlConnection(csb.ConnectionString);
         try
         {

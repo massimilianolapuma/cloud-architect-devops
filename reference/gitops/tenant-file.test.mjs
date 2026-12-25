@@ -5,7 +5,9 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STEPS, TENANTS, build, builds, cleanup, commit, keys, step, text, world, writesNothing } from '../gitops-promotion/writer/testkit.mjs';
 import { follow } from '../gitops-promotion/writer/release-writer.mjs';
-import { parseRelease } from '../gitops-promotion/writer/format.mjs';
+import { parseRelease, parseYaml, renderRelease } from '../gitops-promotion/writer/format.mjs';
+import { objects, renderChart } from '../gitops-promotion/writer/chart.mjs';
+import { readdirSync } from 'node:fs';
 
 after(cleanup);
 before(() => build('1.6.1'));
@@ -47,4 +49,27 @@ test('production: a tenant that chose the ring early gets the build at that step
 test('control: without the ring, which is how it was until 2026-12-23, production is refused', async () => {
   const w = platform((f) => ({ ...f, 'tenants/acme.yaml': example('standard').replace(/^ring:.*\n/m, '') }));
   await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /ring undefined/);
+});
+
+// The files of a move to another hub: one form, which tenant-manager writes byte for byte (tenants/README.md).
+const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'oldCopy', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
+const written = (v) => (v !== null && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')}}` : JSON.stringify(v));
+const moves = readdirSync(new URL('./tenants/examples/', import.meta.url)).map((f) => [f.replace('.yaml', ''), text(new URL(`./tenants/examples/${f}`, import.meta.url))]);
+test('the examples of a move are in the written form: the fields in their order, a map on one line', () => {
+  assert.ok(moves.length > 0);
+  for (const [name, file] of moves) {
+    const t = parseYaml(file);
+    assert.equal(file, FIELDS.filter((k) => k in t).map((k) => `${k}: ${written(t[k])}\n`).join(''), name);
+    assert.deepEqual(Object.keys(t).filter((k) => !FIELDS.includes(k)), [], name);
+  }
+});
+test('the product chart runs the product in the states of a move in which it may, and in no other', () => {
+  const COMMIT = 'c'.repeat(40);
+  const on = moves.filter(([, file]) => {
+    const t = parseYaml(file);
+    const release = { env: t.env, id: t.id, generation: t.generation, release: { number: '1.6', build: '1.6.1', commit: COMMIT, chart: builds['1.6.1'].chart, attempt: 1, config: { commit: COMMIT, values: {} } } };
+    const o = objects(renderChart(builds['1.6.1'].tgz, { tenantText: file, releaseText: renderRelease(release), expected: { expectedId: t.id, expectedEnv: t.env, expectedGeneration: String(t.generation), expectedChart: builds['1.6.1'].chart } }));
+    return o.some((x) => x.kind === 'Job' || (x.kind === 'Deployment' && x.spec.replicas > 0));
+  }).map(([name]) => name);
+  assert.deepEqual(on, ['accepted', 'accepting', 'called-off', 'rehearsal-source']);
 });

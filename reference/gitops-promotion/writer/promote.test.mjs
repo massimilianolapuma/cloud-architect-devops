@@ -14,6 +14,14 @@ before(() => {
   build('1.6.5', { as: 'claim', extra: { 'claim.yaml': 'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n' } });
   build('1.6.6', { as: 'elsewhere', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: data\n' } });
   build('1.6.7', { as: 'hook', asHook: true });
+  // Nothing when it is checked for the tenant as it is; the provisioner's Job, or a workload, later.
+  const job = 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: x\n  namespace: provisioning\n';
+  build('1.6.9', { as: 'later', extra: { 'later.yaml': `{{- if eq (.Values.move | default "") "departing" }}\n${job}{{- end }}\n` } });
+  build('1.6.10', { as: 'at-purge', extra: { 'later.yaml': `{{- if eq .Values.lifecycle "purge" }}\n${job}{{- end }}\n` } });
+  build('1.6.11', { as: 'clock', extra: { 'later.yaml': `{{- if gt (now | unixEpoch | int64) 1900000000 }}\n${job}{{- end }}\n` } });
+  build('1.6.12', { as: 'asks', extra: { 'later.yaml': `{{- if (lookup "v1" "Namespace" "" "x") }}\n${job}{{- end }}\n` } });
+  build('1.6.13', { as: 'random', extra: { '_x.tpl': '{{ define "x" }}{{ randInt 0 9 }}{{ end }}' } });
+  build('1.6.14', { as: 'words', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: words\ndata:\n  now: "{{ .Values.id }} lookup now"\n  a: {{ "now" | quote }}{{/* lookup */}}\n' } });
   build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
 });
 
@@ -48,6 +56,9 @@ test('F2 the checks read the objects, not their text', () => {
     [`${cm}metadata:\n  name: x\n  ? namespace\n  : data\n`, /namespace/],
     [`${cm}metadata:\n  name: x\n  annotations: {"argocd.argoproj\\u002eio/hook": PreSync}\n`, /hook/],
     [`${cm}metadata:\n  name: x\n  annotations:\n    helm.sh/hook: pre-install\n`, /hook/],
+    [`${cm}metadata:\n  name: x\n  annotations:\n    argocd.argoproj.io/sync-options: Replace=true,Force=true\n`, /sync-options/],
+    ['apiVersion: v1\nkind: Service\nmetadata:\n  name: x\nspec:\n  type: LoadBalancer\n', /outside the cluster/],
+    ['apiVersion: v1\nkind: Service\nmetadata:\n  name: x\nspec:\n  externalIPs: ["192.0.2.1"]\n', /outside the cluster/],
     [`{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "x"}}\n`, /RoleBinding/],
     [`${cm}kind: Secret\nmetadata:\n  name: x\n`, /twice|duplicate|read/],
     [`${cm}metadata: &m\n  name: x\ndata: *m\n`, /anchor|alias/],
@@ -70,6 +81,16 @@ test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or so
     w.record(as);
     await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
   }
+});
+
+test('F2 refuses a chart that renders something else later: in another state of the tenant, or by the clock, chance or the cluster', async () => {
+  const w = world();
+  for (const [as, v, why] of [['later', '1.6.9', /departing.*namespace/], ['at-purge', '1.6.10', /purge.*namespace/], ['clock', '1.6.11', /uses now/], ['asks', '1.6.12', /uses lookup/], ['random', '1.6.13', /uses randInt/]]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
+  }
+  w.record('words');
+  await step(w, 'test', '1.6.14', 'all'); // control: the same words as text
 });
 
 // --- F3 ----------------------------------------------------------------------------------------

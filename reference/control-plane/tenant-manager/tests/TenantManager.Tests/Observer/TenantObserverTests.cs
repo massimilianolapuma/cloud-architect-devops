@@ -1,3 +1,5 @@
+using TenantManager.Api.Moves;
+using TenantManager.Tests.Moves;
 using Microsoft.Extensions.Logging.Abstractions;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
@@ -24,9 +26,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer(IRepositoryHeads? heads = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+    private TenantObserver Observer(IRepositoryHeads? heads = null, MoveService? moves = null, MoveGuard? guard = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
-        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads);
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads, moves, guard);
 
     private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
     {
@@ -317,6 +319,93 @@ public sealed class TenantObserverTests
         Assert.Equal(TenantStates.Deleting, State());
     }
 
+    /// <summary>A return: nobody calls for it, the observer looks each round. An unknown answer, or none, leaves the field.</summary>
+    [Fact]
+    public async Task TheOldCopyOfAReturn_LeavesTheFile_OnceItIsSeenGone()
+    {
+        var hub = new HubInMemory("site-a", _registry);
+        _registry.Seed(Seed(TenantStates.Arriving) with { HubMove = new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), OldCopy = true, EncryptedColumns = "", Before = new DepartedBefore(1, "site-b", 2, "x", 7, ClosedMarks.None, null) } });
+        async Task<string> FileAfterARound()
+        {
+            await Observer(moves: hub.Moves).ObserveOnceAsync(CancellationToken.None);
+            return GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        }
+        foreach (var answer in new bool?[] { false, null })
+        {
+            hub.Cluster.OldCopyIsGone = answer;
+            Assert.EndsWith("oldCopy: true\nstop: 7\n", await FileAfterARound());
+        }
+        (hub.Cluster.OldCopyIsGone, hub.Cluster.Down) = (true, true);
+        Assert.EndsWith("oldCopy: true\nstop: 7\n", await FileAfterARound());
+        Assert.Empty(_registry.Outbox);
+        hub.Cluster.Down = false;
+        Assert.EndsWith("move: \"prepared\"\n", await FileAfterARound());
+        await FileAfterARound(); // once
+        Assert.Equal(OutboxKinds.Move, Assert.Single(_registry.Outbox).Kind);
+        Assert.Equal("tenant-manager", Assert.Single(_registry.Events, e => e.Kind == EventKinds.OldCopyGone).Subject);
+    }
+
+    /// <summary>A row from before a departure: the round changes nothing of it, not even what the cluster would allow, and goes on with the others.</summary>
+    [Fact]
+    public async Task WhileTheRecordsKnowMoreThanTheRow_ARoundChangesNothingOfIt()
+    {
+        Seed(TenantStates.Provisioning);
+        (_cluster.App, _cluster.Job) = (App(), Job());
+        var hub = new HubInMemory(Records.A);
+        foreach (var record in new[] { Records.Arrival(), Records.Copied(), Records.Departure() })
+        {
+            hub.Store.Files[record.Name] = WordSeal.Sign(record.Render(), HubInMemory.KeyOf(record.Signer));
+        }
+        var guard = new MoveGuard(_registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
+
+        await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Provisioning, State());
+
+        hub.Store.FailReads = true; // and nothing of anybody while the store was never read
+        hub.Store.Files.Clear();
+        await Observer(guard: new MoveGuard(_registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))))).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Provisioning, State());
+        hub.Store.FailReads = false;
+
+        hub.Store.Files.Clear();
+        await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Ready, State());
+    }
+
+    /// <summary>The Job of an acceptance: the field goes with its success, in the same step as the state, and stays while it fails.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Accepting_LeavesTheFile_OnlyWhenTheJobOfTheAcceptanceSucceeded(bool succeeded)
+    {
+        _registry.Seed(Seed(TenantStates.Provisioning) with { HubMove = new HubMove { Build = "sha256:" + new string('a', 64), Copied = "sha256:" + new string('b', 64), CopiedStop = 1, Left = 1, Accepting = true } });
+        _cluster.App = App();
+        _cluster.Job = Job(succeeded: succeeded, failed: !succeeded);
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal((succeeded ? TenantStates.Ready : TenantStates.Failed, !succeeded), (State(), OutboxProcessor.SpecOf(Row()).OfHubs!.Accepting));
+        Assert.Equal(succeeded ? 1 : 0, _registry.Outbox.Count(o => o.Kind == OutboxKinds.Move));
+    }
+
+    /// <summary>The file of this purge says `departed` too. A purge is applied only when its own Job has succeeded, never because the file is the wanted one.</summary>
+    [Fact]
+    public void ThePurgeOfACopy_IsAppliedOnlyWithItsJob_AndAMoveOnlyWithItsFile()
+    {
+        var left = Seed(TenantStates.Deleting) with { HubMove = new HubMove { Stop = 1, HasDeparted = true } };
+        var purge = OutboxProcessor.SpecOf(left);
+        Assert.Equal((Lifecycle.Purge, "departed"), (purge.Lifecycle, purge.Move));
+        ObservationKind Purge(params JobState[] jobs) => ObserverRules.Evaluate(left, purge, App(), jobs, GitCliWriter.Render(purge)).Kind;
+        Assert.Equal(ObservationKind.Pending, Purge());
+        Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "suspended", move: "departed")));
+        Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "purge", move: "departed", succeeded: false)));
+        Assert.Equal(ObservationKind.Applied, Purge(Job(lifecycle: "purge", move: "departed")));
+
+        var moving = new TenantSpec("acme", "prod", 1, "standard", "customer", "in-cluster", "standard", Lifecycle.Active, TenantRules.Prepared);
+        Assert.Equal(ObservationKind.Pending, ObserverRules.Evaluate(left, moving, App(), [Job(move: TenantRules.Prepared)], "another file").Kind);
+        Assert.Equal(ObservationKind.Applied, ObserverRules.Evaluate(left, moving, App(), [], GitCliWriter.Render(moving)).Kind);
+    }
+
     [Fact]
     public async Task Deleting_PurgeNotApplied_RemovesNothing()
     {
@@ -573,6 +662,32 @@ public sealed class TenantObserverTests
         _now = _now.AddMinutes(1);
         await Round();
         Assert.Equal(TenantStates.Deleting, State());
+    }
+
+    /// <summary>
+    /// The copy that a tenant left when it moved to another hub (ADR 0018): purged once two people have fixed the date
+    /// and the target has said `taken`. The mark `departed` alone deletes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true, "Synced", TenantStates.Deleting)]
+    [InlineData(false, true, "Synced", TenantStates.Departed)]
+    [InlineData(true, false, "Synced", TenantStates.Departed)]
+    [InlineData(true, true, "OutOfSync", TenantStates.Departed)]
+    public async Task TheCopyOfADepartedTenant_IsPurged_OnlyWithTakenAndADate(bool taken, bool date, string sync, string state)
+    {
+        var row = Seed(TenantStates.Departed) with
+        {
+            HubMove = new HubMove { Stop = 1, Hub = "site-b", HubGeneration = 2, Paper = "x", Stored = true, HasDeparted = true, Taken = taken, PurgeAfter = date ? T0 : null },
+        };
+        _registry.Seed(row);
+        _cluster.App = App(sync);
+        _files.At["t1"] = GitCliWriter.Render(OutboxProcessor.SpecOf(row));
+
+        await Observer().ObserveOnceAsync(CancellationToken.None);
+
+        Assert.Equal(state, State());
+        Assert.True(Row().HubMove!.HasDeparted);
+        Assert.Equal(state == TenantStates.Deleting ? 1 : 0, _registry.Outbox.Count(o => o.Kind == OutboxKinds.Purge));
     }
 
     /// <summary>Platform recovery: a purge that waits for a person does not start, whatever date the row has.</summary>

@@ -1,5 +1,18 @@
 # Restore of one tenant: results
 
+## 2026-12-25: with the CA of the database servers and the fence
+
+Commit `5ed9ea3`, on the bootstrap of the same day.
+
+| Command | When | Result |
+|---|---|---|
+| `task ref:tenant-recovery` | 11:04 to 11:24, 1190 s | **Exit 0**: `R1 to R10 passed in 752 s` |
+| `task ref:tenant-recovery-failures` | 11:24 to 11:41, 1018 s | **Exit 0**: `F1 to F4 passed in 666 s` |
+
+New since the runs below: every Job checks the certificate of its database server, also after F1 has rebuilt the shared server with another CA and after a switch to a new server of a premium tenant. While the piece runs, the fence lets `tenant-rec-*` through. So these runs show nothing of the fence. No tenant that has moved between hubs was restored.
+
+## 2026-12-24
+
 All runs on 2026-12-24, local time (CET), on one Mac. Times are single observations on 60,000 small rows. **None of them supports a recovery target.**
 
 | Command | When | Result |

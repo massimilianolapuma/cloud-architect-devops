@@ -67,12 +67,13 @@ const mine = (file, id) => {
   return s.failed ? refuse(`this try of step ${s.step} was called dead by ${s.dead?.by ?? s.by}: nothing of it counts`) : s;
 };
 /** It ends, on the file as it is NOW: what others wrote meanwhile stays, and if it changes what the step read, the
- *  step has to run again. `opened` is the archive of step 2, `clusters` are those of step 11. */
-export function finish(file, id, at, said, { opened, clusters } = {}) {
+ *  step has to run again. `opened` is the archive of step 2, `clusters` and
+ *  `moves`, who knows of the moves between hubs, are those of step 11. */
+export function finish(file, id, at, said, { opened, clusters, moves } = {}) {
   const s = mine(file, id), is = seen(file), other = INPUTS.filter((k) => s.saw?.[k] !== is[k]);
   if (other.length) refuse(`${other.join(', ')} changed while step ${s.step} ran: it has to run again`);
   let f = opened ? archive(file, opened, s.by, at) : file;
-  if (clusters) f = { ...f, clusters };
+  if (clusters) f = { ...f, clusters, moves: moveRecords(moves) };
   return change(f, id, { ended: at, said });
 }
 export const failed = (file, id, at) => (mine(file, id), change(file, id, { failed: at }));
@@ -166,11 +167,19 @@ export function extras(file, found, rows) {
   if (open.length) refuse(`no living tenant of the registry has ${open.map((n) => `${n} (${found.filter((f) => f.name === n).map((f) => f.kind).sort().join(', ')})`).join('; ')}. A person looks at each and says: rebuild.sh ${file.incident} extra <name> remove|stay <reason>`);
   return { remove: extra.filter((n) => said(n) === 'remove'), stay: extra.filter((n) => said(n) === 'stay'), missing: wanted.filter((n) => !names.includes(n)).sort() };
 }
+/** Which witness of the moves between hubs the comparison reads. Never guessed: an empty registry cannot know that a tenant has left. */
+export function moveRecords(said) {
+  const name = (n) => /^\p{L}[\p{L}\p{N} .'-]{0,60}$/u.test(n), [, how, who] = /^(store|none):(.*)$/u.exec(said ?? '') ?? [], two = (who ?? '').split(' and ');
+  if (said === 'store' || (how === 'none' && name(who))) return said;
+  // That a store which came back older has everything again is said by two people.
+  if (how === 'store' && two.length === 2 && two.every(name) && two[0].trim().toLowerCase() !== two[1].trim().toLowerCase()) return said;
+  return refuse(`--move-records is '${said ?? ''}', not store, 'store:<name> and <name>' or none:<name>: is there a hub to which a tenant moved, or from which one came?`);
+}
 /** What a person said of a tenant since the moment. It is in the next list, so the comparison is made again. */
 export function order(file, tenant, generation, said, by, at, from = '') {
   if (!TENANT.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
   if (!GENERATION.test(String(generation))) refuse(`'${generation}' is not a generation`);
-  if (!['suspend', 'purge', 'open', 'settings', 'data-there'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings or data-there`);
+  if (!['suspend', 'purge', 'open', 'settings', 'data-there', 'no-move'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings, data-there or no-move`);
   if (said === 'settings' ? !['registry', 'file', 'list', 'cluster'].includes(from) : from !== '') refuse('settings, and only settings, says from where: registry, file, list or cluster');
   if (file.steps.some((s) => s.step >= 14)) refuse('step 14 has begun, the list is closed: give the order to the service');
   return { ...file, orders: [...file.orders, { tenant, generation: Number(generation), order: said, by: who(by), at, ...(from ? { from } : {}) }], steps: takeBack(file, 11) };
@@ -229,7 +238,7 @@ export const times = (file) => file.steps.filter((s) => s.step > 1 && s.ended).m
 /** Rules that only read. Those that change the incident file go through incident.mjs. */
 if (process.argv[1]?.endsWith('/rebuild.mjs')) {
   try {
-    const f = { moment, reached, dataMoment, archive, extras, judge, times }[process.argv[2]] ?? refuse('no such rule');
+    const f = { moment, reached, dataMoment, archive, moveRecords, extras, judge, times }[process.argv[2]] ?? refuse('no such rule');
     console.log(JSON.stringify(f(...JSON.parse(readFileSync(0, 'utf8')))));
   } catch (e) { console.error(`REFUSED: ${e.message}`); process.exit(3); }
 }

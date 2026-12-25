@@ -34,7 +34,7 @@ trap restore_context EXIT
 kc() { kubectl --context "$CTX" "$@"; }
 
 echo "==> cluster: minikube profile ${PROFILE} with Calico (reference/testbed/profile.sh)"
-bash "${ROOT}/reference/testbed/profile.sh"
+CAD_PROFILE="$PROFILE" bash "${ROOT}/reference/testbed/profile.sh"
 restore_context
 kc get nodes -o wide
 

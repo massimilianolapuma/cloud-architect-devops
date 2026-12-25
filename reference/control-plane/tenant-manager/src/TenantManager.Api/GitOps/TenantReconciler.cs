@@ -52,7 +52,7 @@ public sealed partial class TenantReconciler(
             .ToList();
 
         var differing = new List<Tenant>();
-        foreach (var row in rows.Where(r => Restorable(r.State) && !pending.Contains(r.Id)))
+        foreach (var row in rows.Where(r => Restorable(r) && !pending.Contains(r.Id)))
         {
             var actual = head.Files.GetValueOrDefault(PathOf(row.Id));
             if (actual != GitCliWriter.Render(OutboxProcessor.SpecOf(row)))
@@ -89,7 +89,11 @@ public sealed partial class TenantReconciler(
         {
             foreach (var row in due)
             {
-                if (await RestoreAsync(row, head, ct) is { } file)
+                if (heads is not null && await heads.WhyNotAsync(head.Sha, row.Id, ct) is { } doubt)
+                {
+                    logger.LogWarning("reconciler: the file of {Tenant} stays as it is: {Reason}", row.Id, doubt);
+                }
+                else if (await RestoreAsync(row, head, ct) is { } file)
                 {
                     restored.Add(file);
                     _seen.Remove(row.Id);
@@ -116,7 +120,7 @@ public sealed partial class TenantReconciler(
         // The row and the outbox again, just before writing: a request may have changed them.
         var row = await registry.GetAsync(seen.Id, ct);
         if (row is null || row.State != seen.State || row.Generation != seen.Generation || row.MovePhase != seen.MovePhase
-            || row.Tier != seen.Tier || row.Ring != seen.Ring || (await store.TenantsWithPendingOutboxAsync(ct)).Contains(row.Id))
+            || row.Tier != seen.Tier || row.Ring != seen.Ring || row.HubMove != seen.HubMove || (await store.TenantsWithPendingOutboxAsync(ct)).Contains(row.Id))
         {
             return null;
         }
@@ -148,8 +152,10 @@ public sealed partial class TenantReconciler(
         return new RestoredFile(row.Id, sha, reason);
     }
 
-    private static bool Restorable(string state) => state is TenantStates.Provisioning or TenantStates.Ready
-        or TenantStates.Migrating or TenantStates.Suspended or TenantStates.Failed;
+    /// <summary>The states of a move between hubs too: a file that says `active` again would open a tenant that has left.</summary>
+    private static bool Restorable(Tenant row) => row.State is TenantStates.Provisioning or TenantStates.Ready
+        or TenantStates.Migrating or TenantStates.Suspended or TenantStates.Failed
+        || TenantStates.IsOfMove(row.State);
 
     private static string PathOf(string id) => $"tenants/{id}.yaml";
 

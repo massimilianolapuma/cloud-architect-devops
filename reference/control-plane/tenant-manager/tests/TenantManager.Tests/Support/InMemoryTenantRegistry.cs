@@ -10,7 +10,7 @@ namespace TenantManager.Tests.Support;
 /// <see cref="TenantRules"/> as the PostgreSQL registry; it does not prove the
 /// uniqueness constraint, which only the database tests do.
 /// </summary>
-public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease
+public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease, TenantManager.Api.Moves.IMovePapers
 {
     private int _processedOutbox;
     private readonly object _gate = new();
@@ -33,6 +33,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         lock (_gate)
         {
             var generation = 1;
+            if (TenantRules.WhyNotInsert(_tenants.GetValueOrDefault(tenant.Id), tenant.IdListsSeen, _closing.Number) is { } why)
+            {
+                return Task.FromResult(RegistryResult.Conflict(why));
+            }
             if (_tenants.TryGetValue(tenant.Id, out var existing))
             {
                 if (existing.State != TenantStates.Deleted)
@@ -42,12 +46,38 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
                 generation = existing.Generation + 1;
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
-                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring };
+                TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring, HubMove = HubMove.AfterOnboarding(existing?.HubMove) };
             Put(row);
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard, null, tenant.EventDetail);
             return Task.FromResult(RegistryResult.Accepted(row));
         }
     }
+
+    private OnboardingClosing _closing = new(0, null);
+
+    public Task<OnboardingClosing> ClosingAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_closing);
+        }
+    }
+
+    public Task<OnboardingClosing> CloseOnboardingAsync(int number, Func<IReadOnlyList<string>, string> paper, Audit audit, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_closing.Number < number)
+            {
+                _closing = new OnboardingClosing(number, paper(_tenants.Keys.Order(StringComparer.Ordinal).ToList()));
+                AddEventLocked("-", 0, EventKinds.OnboardingClosed, audit.Subject, null, new JsonObject { ["number"] = number });
+            }
+            return Task.FromResult(_closing);
+        }
+    }
+
+    public Task<RegistryResult> MoveAsync(string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide, CancellationToken ct) =>
+        Apply(id, audit, t => decide(t, History(t)), t => t);
 
     public Task<Tenant?> GetAsync(string id, CancellationToken ct)
     {
@@ -83,11 +113,11 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.RequestOffboarding(
-            t, TenantRules.OpenRequestSubject(History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
+            t, TenantRules.OpenRequestSubject(t, History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
         Apply(id, audit,
-            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
+            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(t, History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
             t => t);
 
     public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
@@ -263,6 +293,34 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         return Task.FromResult(confirmed);
     }
 
+    public string? RecordStoreHead { get; set; }
+
+    public Dictionary<string, string> Papers { get; } = [];
+
+    public Task KeepAsync(string name, string file, CancellationToken ct)
+    {
+        Papers.TryAdd(name, file);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlySet<string>> ClosedIdsAsync(CancellationToken ct) => Task.FromResult<IReadOnlySet<string>>(Events.Where(e => e.Kind == EventKinds.IdClosed).Select(e => e.TenantId).ToHashSet());
+
+    public Task CloseIdAsync(string id, Audit audit, CancellationToken ct)
+    {
+        AddEvent(id, 0, EventKinds.IdClosed, audit.Subject);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct) => Task.FromResult<IReadOnlyDictionary<string, string>>(Papers);
+
+    public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => Task.FromResult(RecordStoreHead);
+
+    public Task AcceptRecordStoreHeadAsync(string? head, CancellationToken ct)
+    {
+        RecordStoreHead = head;
+        return Task.CompletedTask;
+    }
+
     public Task AcceptHeadAsync(string? head, CancellationToken ct)
     {
         Recorded = new RecordedHead(head, []);
@@ -341,6 +399,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             }
             copy._events.AddRange(_events);
             copy.Recorded = Recorded;
+            copy._closing = _closing;
         }
         return copy;
     }
@@ -364,14 +423,18 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         {
             var current = _tenants.GetValueOrDefault(id);
             var decision = decide(current);
-            if (decision.Kind != ResultKind.Accepted)
+            if (!decision.Writes)
             {
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
-            var updated = TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
+            var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
+            if (HubMove.WouldDrop(current?.HubMove, updated.HubMove) is { } lost)
+            {
+                return Task.FromResult(RegistryResult.Conflict(lost));
+            }
             Put(updated);
             Record(updated, decision.EventKind!, audit, decision.OutboxKind, null, decision.Detail);
-            return Task.FromResult(RegistryResult.Accepted(updated));
+            return Task.FromResult(new RegistryResult(decision.Kind, updated, decision.Reason));
         }
     }
 

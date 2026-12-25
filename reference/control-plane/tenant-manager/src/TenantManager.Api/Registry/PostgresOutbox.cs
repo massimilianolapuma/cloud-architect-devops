@@ -10,11 +10,12 @@ public sealed class PostgresOutbox(NpgsqlDataSource dataSource) : IOutboxStore, 
     /// <summary>Test seam: runs inside the transaction of a completion, after the entry and before the event.</summary>
     internal Func<Task>? BetweenForTests { get; set; }
 
-    public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct)
+    public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct, long after = 0)
     {
         await using var command = dataSource.CreateCommand(
-            "SELECT id, tenant_id, generation, kind FROM outbox WHERE processed_at IS NULL ORDER BY id LIMIT @max");
+            "SELECT id, tenant_id, generation, kind FROM outbox WHERE processed_at IS NULL AND id > @after ORDER BY id LIMIT @max");
         command.Parameters.AddWithValue("max", max);
+        command.Parameters.AddWithValue("after", after);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var items = new List<OutboxItem>();
         while (await reader.ReadAsync(ct))

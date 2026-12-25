@@ -31,6 +31,16 @@ public static class KubernetesSecrets
 
     public static async Task<DbCredential> ReadCredentialAsync(string ns, string name, CancellationToken ct)
     {
+        using var doc = await GetAsync($"api/v1/namespaces/{ns}/secrets/{name}", $"Secret {ns}/{name}", ct);
+        var data = doc.RootElement.GetProperty("data");
+        string Field(string key) => Encoding.UTF8.GetString(Convert.FromBase64String(
+            data.TryGetProperty(key, out var v) ? v.GetString()! : throw new InvalidOperationException($"Secret {ns}/{name} has no {key}")));
+        return new DbCredential(Field("username"), Field("password"));
+    }
+
+    /// <summary>One GET at the API server, with the Pod's account.</summary>
+    internal static async Task<JsonDocument> GetAsync(string path, string what, CancellationToken ct)
+    {
         var host = Environment.GetEnvironmentVariable("KUBERNETES_SERVICE_HOST")
             ?? throw new InvalidOperationException("not running in a pod: KUBERNETES_SERVICE_HOST is not set");
         var port = Environment.GetEnvironmentVariable("KUBERNETES_SERVICE_PORT") ?? "443";
@@ -56,15 +66,11 @@ public static class KubernetesSecrets
         };
         using var http = new HttpClient(handler) { BaseAddress = new Uri($"https://{host}:{port}/") };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ServiceAccountToken());
-        using var response = await http.GetAsync($"api/v1/namespaces/{ns}/secrets/{name}", ct);
+        using var response = await http.GetAsync(path, ct);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException($"reading Secret {ns}/{name}: {(int)response.StatusCode}");
+            throw new InvalidOperationException($"reading {what}: {(int)response.StatusCode}");
         }
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        var data = doc.RootElement.GetProperty("data");
-        string Field(string key) => Encoding.UTF8.GetString(Convert.FromBase64String(
-            data.TryGetProperty(key, out var v) ? v.GetString()! : throw new InvalidOperationException($"Secret {ns}/{name} has no {key}")));
-        return new DbCredential(Field("username"), Field("password"));
+        return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
     }
 }

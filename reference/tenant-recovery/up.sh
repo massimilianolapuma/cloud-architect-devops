@@ -24,6 +24,7 @@ asked="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "Runni
 note "requests now ${asked} MiB, the piece 1776 MiB at most, node container ${limit:-?} MiB"
 [ $((asked + 1776)) -le "${limit:-0}" ] || setup_fail "the piece does not fit"
 
+fence_open "$FENCE"
 mkdir -m 700 "$STATE" "$GNUPGHOME"
 step "cert-manager ${CERT_MANAGER_VERSION} and the Barman Cloud plugin ${BARMAN_PLUGIN_VERSION}"
 sed "s|__GIT_SERVER_IMAGE__|${GIT_SERVER_IMAGE}|; s|__RUSTFS_IMAGE__|${RUSTFS_IMAGE}|; s|__SIDECAR_IMAGE__|${BARMAN_SIDECAR_IMAGE}|" "${REC}/manifests/base.yaml" > "${STATE}/base.yaml"
@@ -78,6 +79,7 @@ step "the shared server, with its archive"
 object_store rec-data backup shared backup-keys shared
 sed "s|__PG_IMAGE__|${PG_IMAGE}|" "${REC}/manifests/shared.yaml" | kc apply -f -
 until_ok 420 healthy rec-data shared || setup_fail "rec-data/shared is not healthy: $(kc -n rec-data get clusters.postgresql.cnpg.io shared -o jsonpath='{.status.phase}')"
+shared_ca
 
 step "tenants: rec-acme and rec-umbrella on the shared server, rec-globex on its own"
 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-generate-key "rec-tenants <rec-tenants@example.invalid>" ed25519 sign never 2>/dev/null
@@ -92,8 +94,8 @@ connect
 mkdir -p "${STATE}/platform/charts/tenant" "${STATE}/tenants/tenants"
 CH="${ROOT}/reference/charts/tenant"
 cp -R "${CH}/Chart.yaml" "${CH}/values.yaml" "${CH}/values.schema.json" "${CH}/templates" "${STATE}/platform/charts/tenant/"
-printf '# This cluster, for reference/tenant-recovery.\nplatform:\n  apiServer: {cidr: %s/32, port: %s}\n  sharedDatabase: {namespace: rec-data, cluster: shared, host: shared-rw.rec-data.svc.cluster.local.}\n  backup: {objectStore: backup, storeNamespace: rec-store, storePort: 9000}\n' \
-  "$api" "$api_port" > "${STATE}/platform/charts/tenant/values-cluster.yaml"
+printf '# This cluster, for reference/tenant-recovery.\nplatform:\n  apiServer: {cidr: %s/32, port: %s}\n  sharedDatabase: {namespace: rec-data, cluster: shared, host: shared-rw.rec-data.svc.cluster.local., caSecret: %s}\n  backup: {objectStore: backup, storeNamespace: rec-store, storePort: 9000}\n' \
+  "$api" "$api_port" "$REC_CA" > "${STATE}/platform/charts/tenant/values-cluster.yaml"
 push platform "the platform's tenant chart, with an archive for premium servers"
 for x in "rec-acme standard" "rec-umbrella standard" "rec-globex premium"; do
   read -r id tier <<<"$x"

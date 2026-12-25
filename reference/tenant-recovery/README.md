@@ -35,6 +35,12 @@ The tenant chart (`reference/charts/tenant`) has two optional parts for this, bo
 | `recovery_check` filled by the proof | One row a minute |
 | `kubectl exec` as the administrator | The elevated access of ADR 0008 |
 
+## A tenant that has moved
+
+`restore.sh` reads every form of the tenant file (`reference/gitops/tenants/README.md`), maps included, and changes one line of it: everything else stays byte for byte. So a tenant that arrived from another hub can be restored here, back to its acceptance and not before. It refuses with the reason, in step 2 and at every later commit, while the tenant changes its tier, moves (`move`), or is being accepted (`accepting`). `incident.test.mjs` runs over all example files; **no restore of such a tenant has run on a cluster**.
+
+While this piece is on the cluster the fence around tenants' Applications (`reference/gitops/fence`) lets `tenant-rec-*` through: `up.sh` opens it, `down.sh` closes it, also when it stops halfway.
+
 ## Before you copy it
 
 - **Not built**: the hold (step 1), the comparison of objects (step 10), the list for each receiver (step 11), the release (step 12), the Jobs that delete a copy after 72 hours and a damaged database after 30 days (only the dates are written), the way back of a switch, a restore of a whole server as steps of `restore.sh`.

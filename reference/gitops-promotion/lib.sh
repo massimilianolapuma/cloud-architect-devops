@@ -12,6 +12,7 @@ ROOT="$(cd "${GP}/../.." && pwd)"
 . "${GP}/versions.sh"
 
 NS=gitops-promotion
+FENCE=tenant-gp- # the piece's Applications, reference/database-releases/cluster included
 # Test keys, clones and packaged charts of one run, between up.sh, check.sh and down.sh.
 STATE="${TMPDIR:-/tmp}/cad-gitops-promotion"
 export GNUPGHOME="${STATE}/gpg"
@@ -23,7 +24,7 @@ GP_REQUESTS_MIB=$((16 + 32 + 8 + 5 * 16 * 2))
 # set (seen in this piece): a script that did not reach its last line fails.
 FINISHED=no
 finish() {
-  local rc=$?
+  local rc="${1:-$?}"
   cleanup
   if [ "$FINISHED" != yes ] && [ "$rc" = 0 ]; then echo "FAIL: the script stopped before its end" >&2; rc=1; fi
   exit "$rc"

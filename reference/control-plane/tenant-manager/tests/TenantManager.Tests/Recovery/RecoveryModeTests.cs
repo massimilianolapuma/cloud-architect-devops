@@ -57,6 +57,7 @@ public sealed class RecoveryModeTests
                 services.RemoveAll<ITenantRegistry>();
                 services.AddSingleton<ITenantRegistry>(Registry);
                 services.RemoveAll<IRecoveryStore>();
+                services.RemoveAll<TenantManager.Api.Moves.IRecordStoreHeads>();
                 services.AddSingleton<IRecoveryStore>(Registry);
                 if (services.Any(s => s.ServiceType == typeof(IRepositoryHeads))) // none in the recovery mode
                 {
@@ -120,6 +121,22 @@ public sealed class RecoveryModeTests
         { "POST", "/tenants/acme/data-restoration", "offboarder" },
         { "POST", "/data-restorations", "offboarder" },
         { "POST", "/repository-head/confirmation", "offboarder" },
+        { "DELETE", "/tenants/acme/offboarding", "offboarder" },
+        { "POST", "/tenants/acme/move/stop", "operator" },
+        { "DELETE", "/tenants/acme/move/stop", "operator" },
+        { "POST", "/tenants/acme/move/rehearsal", "operator" },
+        { "DELETE", "/tenants/acme/move/rehearsal", "operator" },
+        { "POST", "/tenants/acme/move/return", "operator" },
+        { "POST", "/tenants/acme/move/acceptance", "operator" },
+        { "POST", "/tenants/acme/move/refusal", "operator" },
+        { "POST", "/tenants/acme/move/copied", "operator" },
+        { "POST", "/tenants/acme/move/departure", "operator" },
+        { "POST", "/tenants/acme/move/arrival", "operator" },
+        { "POST", "/tenants/acme/move/arrival/record", "operator" },
+        { "POST", "/tenants/acme/move/arrival/agreement", "offboarder" },
+        { "POST", "/move-records", "operator" },
+        { "POST", "/id-lists", "operator" },
+        { "POST", "/id-lists/received", "operator" },
     };
 
     private static readonly Tenant Acme = new("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow) { Version = 1 };
