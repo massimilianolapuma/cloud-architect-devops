@@ -1167,6 +1167,20 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         Assert.Contains("close by hand, two people", note);
     }
 
+    /// <summary>The calls that name the tenant in their body, or that make a new row for an id: they are refused for a tenant in doubt too.</summary>
+    [Fact]
+    public async Task ATenantInDoubt_IsLeftAlone_AlsoByTheCallsThatNameItInTheirBody()
+    {
+        _a.Registry.Seed(Ready() with { State = TenantStates.Deleted, HubMove = new HubMove { HasDeparted = true, Doubt = "acme/*/departure left" } });
+        _a.Registry.Seed(Ready() with { Id = "globex", State = TenantStates.Suspended, DataGone = TenantData.Gone });
+        Assert.Contains("acme is in doubt", await Refused(_a.Post("/tenants", new { id = "acme", displayName = "New", env = "prod", tier = "standard" })));
+        Assert.Contains("acme is in doubt", await Refused(Bring(_a, _keys.Sign(Records.Arrival()))));
+        Assert.Empty(_a.Store.Files);
+        object Both(params string[] ids) => new { tenants = ids.Select(id => new { id, generation = 1 }) };
+        Assert.Contains("nothing was recorded. acme is in doubt", await Refused(_a.Post("/data-restorations", Both("globex", "acme"), role: "offboarder", who: "rita")));
+        await Ok(_a.Post("/data-restorations", Both("globex"), role: "offboarder", who: "rita"));
+    }
+
     /// <summary>The list of ids goes to the other hub, which onboards every id that is not on it. It has those that only the records know, and it waits while a row is missing.</summary>
     [Fact]
     public async Task TheListOfIds_HasEveryIdOfTheRecords_AndWaitsForAMissingRow()

@@ -209,6 +209,29 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         Assert.Equal(TenantStates.Departed, (await _registry.GetAsync("acme", CancellationToken.None))!.State);
     }
 
+    /// <summary>A tenant in doubt keeps the file that is there, and stops the repair of nobody else.</summary>
+    [Fact]
+    public async Task TheFileOfATenantInDoubt_IsLeftAlone_AndTheOthersAreRepaired()
+    {
+        foreach (var id in new[] { "acme", "globex" })
+        {
+            await Write(Seed(id, TenantStates.Ready));
+            _registry.Seed((await _registry.GetAsync(id, CancellationToken.None))! with { Ring = "early" });
+        }
+        var store = new TenantManager.Tests.Moves.InMemoryRecordStore();
+        store.Files["acme/2/departure"] = "not a record";
+        var guard = new TenantManager.Api.Moves.MoveGuard(_registry, null, store, new TenantManager.Api.Moves.MoveBook(TenantManager.Tests.Moves.HubInMemory.OptionsOf("site-a"), new TenantManager.Tests.Moves.WordSeal("x")));
+        _registry.Recorded = new RecordedHead(_repo.Log()[^1][..40], []);
+        var heads = new TenantManager.Api.Moves.GuardedHeads(_registry, guard);
+        var reconciler = new TenantReconciler(_registry, _registry, new GitTenantRepository(_repo.Options("r")), new GitCliWriter(_repo.Options("w"), new FakePurgeLookup(), heads),
+            new ReconcilerOptions { Confirmations = 1 }, _status, NullLogger<TenantReconciler>.Instance, heads);
+
+        var report = await reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Equal(["globex"], report.Restored.Select(r => r.TenantId));
+        Assert.Contains("ring: \"standard\"", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
     /// <summary>The file of a tenant names the cluster in its row: no setting takes part, so none can move it.</summary>
     [Fact]
     public async Task ATenantOnAClusterThatTheSettingsNoLongerName_KeepsItsFile()
