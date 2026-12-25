@@ -609,12 +609,13 @@ They go into one file, `target.json`. After it nobody should have to ask which p
 - **The product started on the copy before the point of no return**: decided not to build it. In a trial a small stand-in product started that way.
 - **How a product opens its own encrypted fields**: a question of ADR 0005.
 - **TLS to OpenBao**, a condition for the first tenant.
+- **Two leftovers that nothing reports.** A tenant that moves for more than a day raises no alert, so a move that somebody forgot keeps its files at the hub. After a refused arrival the tenant's key stays in the target's OpenBao, and no list names it. A person has to look for both.
 - **Tenants on SQL Server and MongoDB cannot move**: they have no Job that copies, loads or compares. Who may load there is open too, because a restore is a right of the server.
 - **A second person at the departure, held releases, images, evidence and backup**: [no service checks them](#what-no-service-checks). The script asks for all but the held releases.
 - **Effort**: which steps a script did, which need a person, how many lines differ between two targets. These numbers come with the full proof, and none is known today. Whether five people can run it is not known either.
 - **The other records say since 2026-12-25 what this one asks of them**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 and 0017. Two things in them are decided and not built: the product as an Application of its own (ADR 0012), and a second person at the departure (ADR 0008).
 
-**Open for the owner.** Q2 (OpenTofu, and a second local cluster for the proof) was answered by the owner, and Q7 (may the service, the charts and the release writer be changed) by the coordinator for him, both with yes on 2026-12-24. So the numbers have gaps.
+**Open for the owner.** Q2 (OpenTofu, and a second local cluster for the proof) was answered by the owner, and Q7 (may the service, the charts and the release writer be changed) by the coordinator on the owner's behalf, both with yes on 2026-12-24. So the numbers have gaps.
 
 | | Question | Recommended |
 |---|---|---|
