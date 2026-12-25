@@ -104,8 +104,6 @@ spec:
   {{- include "tenant.databaseJob" (dict "root" . "mode" "freeze") | nindent 2 }}
 {{- end }}
 {{- $endMove := include "tenant.endMove" . -}}
-{{- /* A premium tenant has a server, and a CA, of its own. */}}
-{{- $ca := and .Values.platform.sharedDatabase.caConfigMap (eq .Values.tier "standard") (not $endMove) -}}
 {{- $moveState := include "tenant.moveState" . -}}
 {{- if and (not $moveState) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
 {{- if or $endMove (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
@@ -203,9 +201,9 @@ spec:
             - --stop
             - {{ .Values.stop | quote }}
             {{- end }}
-            {{- if $ca }}
-            - --ca-file
-            - {{ include "tenant.caFile" . }}
+            {{- if not $endMove }}
+            - --db-ca-file
+            - /db-ca/ca.crt
             {{- end }}
             {{- if $hasSource }}
             - --move-phase
@@ -214,6 +212,8 @@ spec:
             - {{ $sourceSecret }}
             - --source-db-host
             - {{ .Values.platform.sharedDatabase.host }}
+            - --source-db-ca-file
+            - /source-db-ca/ca.crt
             {{- end }}
           resources:
             {{- toYaml $prov.resources | nindent 12 }}
@@ -223,13 +223,19 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
-            {{- if $ca }}
-            {{- include "tenant.caMount" . | nindent 12 }}
+            {{- if not $endMove }}
+            {{- include "tenant.caMount" "db-ca" | nindent 12 }}
+            {{- end }}
+            {{- if $hasSource }}
+            {{- include "tenant.caMount" "source-db-ca" | nindent 12 }}
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
-        {{- if $ca }}
-        {{- include "tenant.caVolume" . | nindent 8 }}
+        {{- if not $endMove }}
+        {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" .)) | nindent 8 }}
+        {{- end }}
+        {{- if $hasSource }}
+        {{- include "tenant.caVolume" (dict "name" "source-db-ca" "secret" .Values.platform.sharedDatabase.caSecret) | nindent 8 }}
         {{- end }}
 {{- end }}
 {{- end }}

@@ -13,9 +13,9 @@ platform:
     namespace: data
     cluster: shared
     host: shared-rw.data.svc.cluster.local.
-    # ConfigMap in the provisioning namespace with the key ca.crt: the CA of that server, without its private
-    # key. A move needs it. Empty: today's Jobs encrypt and do not check who answers.
-    caConfigMap: ""
+    # Secret in the provisioning namespace with ca.crt only: the certificate of that server's CA, without its
+    # private key. The platform makes it and names it here, per cluster. Required: nothing renders without it.
+    caSecret: ""
   # Namespace and identity of the provisioning Job (plan Task 10, D6 step 4).
   provisioning:
     namespace: provisioning

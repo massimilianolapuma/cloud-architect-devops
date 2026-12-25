@@ -159,8 +159,8 @@ spec:
             - {{ include "tenant.dbHost" $ }}
             - --db-name
             - {{ $db }}{{ if eq $mode "in" }}__move{{ else if eq $side "target" }}__rehearsal{{ end }}
-            - --ca-file
-            - {{ include "tenant.caFile" $ }}
+            - --db-ca-file
+            - /db-ca/ca.crt
             {{- end }}
             - --openbao-address
             - {{ $bao.address }}
@@ -199,12 +199,12 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             {{- if ne $mode "pair" }}
-            {{- include "tenant.caMount" $ | nindent 12 }}
+            {{- include "tenant.caMount" "db-ca" | nindent 12 }}
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: {{ $prov.moveScratch }}}}
         {{- if ne $mode "pair" }}
-        {{- include "tenant.caVolume" $ | nindent 8 }}
+        {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" $)) | nindent 8 }}
         {{- end }}
 {{- end }}
 {{- end }}

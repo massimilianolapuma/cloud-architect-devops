@@ -59,7 +59,7 @@
             "host": {
               "type": "string"
             },
-            "caConfigMap": {
+            "caSecret": {
               "type": "string"
             }
           }

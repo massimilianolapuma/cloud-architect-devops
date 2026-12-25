@@ -1,5 +1,7 @@
 # Per-cluster platform values for charts:check only. In the proof the bootstrap writes
 # the same key, read from the cluster, into the platform repository (values-cluster.yaml).
 platform:
+  sharedDatabase:
+    caSecret: shared-ca-cert
   apiServer:
     cidr: 192.0.2.10/32

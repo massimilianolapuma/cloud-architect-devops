@@ -61,10 +61,7 @@ for chart in tenant tenant-manager; do
     if [ "$chart" = "tenant" ]; then
       # The tenant file first and the platform's values after it, and the id and the cluster that
       # the generator read, as in reference/gitops/applicationset.yaml.
-      args+=(-f "$example" -f "${dir}/values.yaml" -f "${dir}/testdata/cluster.yaml")
-      # The CA of the shared server: a move needs it. The examples are rendered without, as clusters are today.
-      case "$example" in */testdata/move-*) args+=(-f "${dir}/testdata/ca.yaml") ;; esac
-      args+=(--set-string "expectedId=$(yq -r '.id' "$example"),expectedCluster=$(yq -r '.cluster' "$example")")
+      args+=(-f "$example" -f "${dir}/values.yaml" -f "${dir}/testdata/cluster.yaml" --set-string "expectedId=$(yq -r '.id' "$example"),expectedCluster=$(yq -r '.cluster' "$example")")
     else
       args+=(-f "$example")
     fi

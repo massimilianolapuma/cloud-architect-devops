@@ -10,6 +10,9 @@
 {{- fail (printf "move %q needs tier premium: only the move from standard to premium is built" .Values.move) -}}
 {{- end -}}
 {{- include "tenant.checkHubMove" . -}}
+{{- if not .Values.platform.sharedDatabase.caSecret -}}
+{{- fail "platform.sharedDatabase.caSecret is required: every Job checks who its database server is" -}}
+{{- end -}}
 {{- if and (eq .Values.tier "premium") (not .Values.platform.apiServer.cidr) -}}
 {{- fail "platform.apiServer.cidr is required for a premium tenant" -}}
 {{- end -}}
@@ -76,15 +79,20 @@ rehearses while the tenant is arriving.
 {{- if and (not $v.arrival) (or (eq $move "departing") (and $v.rehearsal (not $move))) -}}
 {{- fail "the source needs `arrival`: generation and public key out of the target's signed record" -}}
 {{- end -}}
-{{- if and (include "tenant.moveAccount" .) (ne $move "prepared") (not $v.platform.sharedDatabase.caConfigMap) -}}
-{{- fail "a move needs platform.sharedDatabase.caConfigMap: its Job checks who the database server is" -}}
-{{- end -}}
 {{- end -}}
 
-{{/* What the server's certificate is checked with. Only for connections to the shared server. */}}
-{{- define "tenant.caFile" -}}/etc/cad/database-ca/ca.crt{{- end -}}
-{{- define "tenant.caMount" -}}- {name: database-ca, mountPath: /etc/cad/database-ca, readOnly: true}{{- end -}}
-{{- define "tenant.caVolume" -}}- {name: database-ca, configMap: {name: {{ .Values.platform.sharedDatabase.caConfigMap }}, items: [{key: ca.crt, path: ca.crt}]}}{{- end -}}
+{{/*
+The certificate that a Job checks its database server with, never the CA's private key. Every Job that
+connects has it: without it an impostor could answer "this database does not exist" before the sign-in.
+Two servers can be in play, each with a CA of its own: the shared one, whose certificate the platform keeps
+in a Secret of the provisioning namespace, and a premium tenant's, which templates/premium-ca.yaml copies there.
+  ownCaSecret  the Secret with the CA of the server that holds the tenant's data
+*/}}
+{{- define "tenant.ownCaSecret" -}}
+{{- if eq .Values.tier "premium" }}ca-{{ include "tenant.server" . }}{{ else }}{{ .Values.platform.sharedDatabase.caSecret }}{{ end }}
+{{- end -}}
+{{- define "tenant.caMount" -}}- {name: {{ . }}, mountPath: /{{ . }}, readOnly: true}{{- end -}}
+{{- define "tenant.caVolume" -}}- {name: {{ .name }}, secret: {secretName: {{ .secret }}, items: [{key: ca.crt, path: ca.crt}]}}{{- end -}}
 
 {{/* The states in which the account of the move exists: departing, arriving (also only prepared), rehearsal. */}}
 {{- define "tenant.moveAccount" -}}
@@ -187,14 +195,14 @@ recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
 the provisioning Job again, which would find the password changed. A new stop is a new state, and so are
-the beginning and the end of a rehearsal at the target. What changes the Jobs' template has to be in here,
-because a Job cannot be changed: the file with the CA is.
+the beginning and the end of a rehearsal at the target. A Job cannot be changed, so a change of the
+Jobs' template needs a new word in here, or the sync of every tenant stops: `/ca` came with the CA.
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
 {{- $moving := include "tenant.moveState" . -}}
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
-{{- $step := printf "%s%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (not (empty .Values.stop))) (ternary "/ca" "" (not (empty .Values.platform.sharedDatabase.caConfigMap))) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
+{{- $step := printf "/ca%s%s" (ternary (printf "/stop-%v" .Values.stop) "" (not (empty .Values.stop))) (ternary "/rehearsal" "" (eq (include "tenant.copyHere" .) "true")) -}}
 {{- printf "%v/%s/%s/%s%s%s" .Values.generation .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
@@ -241,10 +249,8 @@ template:
           - {{ $v.platform.sharedDatabase.host }}
           - --db-name
           - {{ include "tenant.db" .root }}
-          {{- if $v.platform.sharedDatabase.caConfigMap }}
-          - --ca-file
-          - {{ include "tenant.caFile" .root }}
-          {{- end }}
+          - --db-ca-file
+          - /db-ca/ca.crt
         resources:
           {{- toYaml $prov.resources | nindent 10 }}
         securityContext:
@@ -253,12 +259,8 @@ template:
           capabilities: {drop: [ALL]}
         volumeMounts:
           - {name: tmp, mountPath: /tmp}
-          {{- if $v.platform.sharedDatabase.caConfigMap }}
-          {{- include "tenant.caMount" .root | nindent 10 }}
-          {{- end }}
+          {{- include "tenant.caMount" "db-ca" | nindent 10 }}
     volumes:
       - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
-      {{- if $v.platform.sharedDatabase.caConfigMap }}
-      {{- include "tenant.caVolume" .root | nindent 6 }}
-      {{- end }}
+      {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" $v.platform.sharedDatabase.caSecret) | nindent 6 }}
 {{- end -}}

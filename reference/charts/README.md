@@ -66,7 +66,18 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 - *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move`, which the bootstrap does not have yet.
 - *The Jobs of a move* are in wave 20 and have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
 - *The closed namespace* reaches the shared server, OpenBao and itself, without DNS. The chart starts no product in it.
-- *The CA of the shared server.* `platform.sharedDatabase.caConfigMap` names a ConfigMap in `provisioning` with the key `ca.crt`. A move is refused without it. When it is set, the other Jobs that connect to that server get `--ca-file` too, **which the provisioner does not know yet**: so it stays empty until it does. Nothing makes the ConfigMap yet. CloudNativePG keeps the certificate in a Secret beside the CA's private key, so that Secret is never mounted or copied, and no account in `provisioning` may read it. Setting the value gives every tenant's provisioning Job a new name, so each runs once more.
+
+**The CA of the database servers.** Every Job that connects checks who its server is; otherwise an impostor could answer "this database does not exist" before the sign-in. `platform.sharedDatabase.caSecret` names a Secret in `provisioning` that holds `ca.crt` of the shared server and nothing else. It is required, and **the bootstrap makes neither the Secret nor the value yet**: until it does, and until the provisioner knows the two arguments, this chart renders for no tenant on a cluster.
+
+| Job | `--db-ca-file /db-ca/ca.crt` | `--source-db-ca-file /source-db-ca/ca.crt` |
+|---|---|---|
+| `provision`, `deprovision`, standard tenant; the modes of a move | shared server | |
+| the same, premium tenant | its own server | in a tier change: shared server |
+| `freeze`, `end-sessions` | shared server, which in a tier change is the source | |
+
+- CloudNativePG keeps the certificate in the Secret `<server>-ca` beside the CA's private key, so no Job mounts that one. For a premium tenant the chart makes a copy, `ca-<server>` in `provisioning`, through External Secrets (`templates/premium-ca.yaml`), with a reader that may get that one Secret. It is in wave 2, after the server (wave 1) and before the Job (wave 4); in the copy phase of a tier change 6, after the server (5) and with the Job (6), whose Pod waits for it.
+- The copies are read again every hour. A Job that starts after a renewal with a new key, and before that, refuses the server and is tried again.
+- The provisioning Jobs got new names with this change, so each runs once more.
 
 What the chart does not do yet: the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
 
