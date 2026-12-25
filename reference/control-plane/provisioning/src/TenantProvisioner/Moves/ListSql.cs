@@ -42,11 +42,12 @@ public static class ListSql
 
     /// <summary>What was set for this database, for this role, or for the role in this database. Not what holds for the whole server.</summary>
     public const string DatabaseSettings = """
-        SELECT CASE WHEN s.setdatabase = 0 THEN 'role: ' WHEN s.setrole = 0 THEN 'database: ' ELSE 'role in database: ' END || c.setting
+        SELECT line FROM (
+        SELECT CASE WHEN s.setdatabase = 0 THEN 'role: ' WHEN s.setrole = 0 THEN 'database: ' ELSE 'role in database: ' END || c.setting AS line
           FROM pg_db_role_setting s, unnest(s.setconfig) AS c(setting)
          WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
            AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) AND (s.setdatabase, s.setrole) <> (0, 0)
-         ORDER BY 1 COLLATE "C"
+        ) AS said ORDER BY line COLLATE "C"
         """;
 
     /// <summary>The tenant's triggers of a table that are not switched off, and the words that give each its state back.</summary>
