@@ -1,5 +1,9 @@
 # gitops-promotion: results
 
+## On a hub with the fence
+
+`task ref:gitops-promotion`, commit `7f385b6`, 2026-12-25 13:28 to 14:30 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 3675 s`. The fence around tenants' Applications let `tenant-gp-*` through while the piece ran, because it has a tenant chart of its own, and `down.sh` closed it. So the run shows nothing of the fence.
+
 ## Second run, with the settings that are recommended now
 
 `task ref:gitops-promotion`, 2026-12-23 23:05 to 2026-12-24 00:19 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 4126 s`. 26 assertions passed. It ran with the fixes of the security review (below), with `retry.refresh: true` from the start, and without the slow cases of G5, which are now `task ref:gitops-promotion-failures`. That second task ran on 2026-12-24, with its own section below.

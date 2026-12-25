@@ -121,6 +121,8 @@ The Kubernetes node reports capacity and allocatable `16324240Ki`, the machine's
 
 The policy that `task e2e` ran had a hole, found by a review of the commit and reproduced on the same cluster. OpenBao created a service account `oa-bao-evil`, bound its own Role `oa-openbao-issuer` to it (Kubernetes lets an identity bind permissions it holds), and that account took a token of `default`. The policy now refuses OpenBao a RoleBinding to any Role but `oa-l1`.
 
+`task ref:operator-access`, commit `7f385b6`, 2026-12-25 14:30 to 14:42 local time: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 629 s.` The bootstrap writes the policies of this piece through another function now, with the same text.
+
 `task ref:operator-access` with the corrected policy: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` E7 shows seven refusals, the new one being the binding of `oa-openbao-issuer` to an `oa-bao-*` service account.
 
 ## Not exercised live
