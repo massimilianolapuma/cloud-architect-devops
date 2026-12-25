@@ -90,7 +90,7 @@ step "B21 the files of a move: a Pod with the label tenant.cad/network=none reac
 expect_eq "$(kc -n provisioning get networkpolicy no-network -o json | jq -c '[.spec.podSelector.matchLabels, (.spec.policyTypes | sort), .spec.ingress, .spec.egress]')" '[{"tenant.cad/network":"none"},["Egress","Ingress"],null,null]' "the policy no-network"
 # The right to `exec` into such a Pod is made for one step of a move and one person (reference/provider-migration/hub.mjs).
 left="$(kc -n provisioning get roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io -l cad.piece=provider-migration -o json | jq -r '[.items[] | "\(.kind)/\(.metadata.name)"] | join(" ")')" || fail "the rights in provisioning cannot be read"
-expect_eq "$left" "" "rights to the files of a move that a killed step has left (kubectl -n provisioning delete, or the next step of that move)"
+expect_eq "$left" "" "rights to the files of a move that a killed step has left: the next step of that move removes them (reference/provider-migration/RUNBOOK.md)"
 address() { kc -n "$1" get service "$2" -o jsonpath='{.spec.clusterIP}'; }
 bao_ip="$(address openbao openbao)"; db_ip="$(address data shared-rw)"; dns_ip="$(address kube-system kube-dns)"; api_ip="$(address default kubernetes)"
 for ip in "$bao_ip" "$db_ip" "$dns_ip" "$api_ip"; do case "$ip" in *[0-9].[0-9]*) ;; *) setup_fail "a Service has no address: '${ip}'" ;; esac; done
