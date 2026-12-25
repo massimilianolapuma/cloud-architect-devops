@@ -33,12 +33,27 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | | Say | Before |
 |---|---|---|
 | This hub has never taken part in a move | `none:<your name>` | It is refused if a row, a file, the list or the settings show one |
-| It has, and its record store answers | `store` | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
-| Its record store came back from an older copy | `store:<your name>` | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). Your name says that it is whole again |
+| It has, its record store answers, and nothing in it is missing | `store`, without a name | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
+| Something is missing in its record store: it came back from an older copy | `'store:<name> and <name>'`, two people | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). The two names say that it is whole again |
 
 *The order `no-move`*: only a living cluster knows a generation of a tenant, and the comparison stops there. Ask the other hub. If it has an `arrival` for it, bring that record. If not: `order <tenant> <generation> no-move`.
 
 **Why the sync stays off until step 14.** Registry, Git and archive can come back together from before a tenant left. Then all three agree that it is `active` here, and its file says so. Argo CD applies a file whatever the service says: the tenant would run at two hubs. So step 7 leaves the ApplicationSet controller at zero and the sync closed. Step 12 writes what the records say, `departed` among it. Only step 14 lets Argo CD read the files. **Do not start that controller by hand before**, not to look at something either.
+
+## A hub that lives, and its Git and registry come back from a snapshot
+
+Nothing is lost here but the last hours of the two: a snapshot of the volumes was put back, by hand or by a provider. **Not a case of `rebuild.sh`, and not tried as a whole.** The danger is Argo CD, which goes on running. If the two are from before a tenant left for another hub, or was closed, its file says `active` again. **Argo CD applies a restored file within half a minute, whatever the service says**: the service compares itself with the records and writes nothing, but it cannot hold back Argo CD. A tenant whose file is missing in the snapshot is deleted.
+
+| | Before or after the restore | Do | Look for |
+|---|---|---|---|
+| 1 | **Before. The first act of all** | Sync off: `kubectl --context <hub> -n argocd patch appproject tenants --type merge -p '{"spec":{"syncWindows":[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]}}'` | No Application has an operation in phase `Running`: a sync that has begun goes on |
+| 2 | Before | The ApplicationSet controller at zero: `kubectl --context <hub> -n argocd scale deployment/argocd-applicationset-controller --replicas=0`. A window stops syncs, not the deletion of a tenant whose file is missing | No Pod of it left |
+| 3 | Before | `tenant-manager` in recovery mode (`recovery.enabled`, with a contact) | A change through the API: 503 |
+| 4 | | Registry and Git come back, both to one moment. If the Git server could not be kept away until now, do 1 and 2 at once, and then look at every tenant that the records call departed: is it running? | |
+| 5 | After | The comparison with the record store: `recovery compare` with `--move-records store`, or `'store:<name> and <name>'` if records are missing there too, by two people; each cluster as a new file of `read-cluster.sh`; `--registry-at unknown --openbao-at living`, because OpenBao did not go back with them: two different moments are refused, and `unknown` puts onto the list which keys somebody has to look at. The orders since then come from the people who gave them | The list, then two signatures, then `recovery apply` |
+| 6 | After | Recovery mode off, the controller at one, `syncWindows` to `null`, in this order | Every tenant `Synced`; one that left stays `departed` |
+
+Do not run `task controlplane:up`, or whatever installs Argo CD here, between 1 and 6: it starts the controller again and takes the window away. If the snapshot is already in place when you are called, 1 and 2 are still first.
 
 **A clean registry is restored whole.** After any repair of it by hand, before the service starts: `DELETE FROM repository_head;`. Two offboarders then have to confirm the head.
 

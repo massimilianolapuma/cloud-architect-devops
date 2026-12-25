@@ -130,7 +130,8 @@ test('W1 the claim, the Pod and the Jobs of each run, new and living, with what 
 // By the documentation of Kubernetes; the controller's label is what the API server gives a new Job.
 function filledJob(x) {
   const o = structuredClone(x); const uid = { 'batch.kubernetes.io/controller-uid': '0f3c' };
-  Object.assign(o.spec, { parallelism: 1, completions: 1, completionMode: 'NonIndexed', suspend: false, podReplacementPolicy: 'TerminatingOrFailed', selector: { matchLabels: uid } });
+  // Seen on Kubernetes 1.37 on 2026-12-25: `manualSelector: false` is filled in too, and was missing here.
+  Object.assign(o.spec, { parallelism: 1, completions: 1, completionMode: 'NonIndexed', manualSelector: false, suspend: false, podReplacementPolicy: 'TerminatingOrFailed', selector: { matchLabels: uid } });
   Object.assign(o.spec.template.metadata.labels, uid, { 'batch.kubernetes.io/job-name': o.metadata.name, 'controller-uid': '0f3c', 'job-name': o.metadata.name });
   Object.assign(o.spec.template.spec, { dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', terminationGracePeriodSeconds: 30, serviceAccount: o.spec.template.spec.serviceAccountName });
   Object.assign(o.spec.template.spec.containers[0], { terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
@@ -391,7 +392,7 @@ const PASSES = [
   [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
   [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
-  [/^Job$/, /^\/spec\/(completionMode|completions|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
+  [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
   [/^PersistentVolumeClaim$/, /^\/metadata\/finalizers(\/| gone)$/, 'the API server sets it'],
   // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.

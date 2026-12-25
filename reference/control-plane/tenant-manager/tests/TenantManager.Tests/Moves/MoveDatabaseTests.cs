@@ -147,7 +147,8 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await CarryAsync(_b, _a, 2, "taken");
 
         Assert.Equal((TenantStates.Provisioning, 2), ((await _b.RowAsync()).State, (await _b.RowAsync()).Generation));
-        Assert.Null((await _b.RowAsync()).HubMove);
+        // The move is over; what the file of this generation goes on saying stays, and the acceptance waits for its Job.
+        Assert.Equal(new HubMove { Build = Records.Build, Copied = arriving.HubMove.Copied, CopiedStop = 1, Left = 1, Accepting = true }, (await _b.RowAsync()).HubMove);
         Assert.True((await _a.RowAsync()).HubMove!.Taken);
     }
 

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # B20 to B23 of reference/gitops/bootstrap/check.sh, which sources this file after B19: the fence at the cluster, and
 # what a move to another hub asks of the bootstrap. It uses kc, pf_start, fail, pass, step, expect_eq, wait_for,
-# setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. NOT RUN YET (2026-12-25).
+# setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. Results: reference/gitops/bootstrap/RESULTS.md.
 #
 # It asks as Argo CD's controller, with --dry-run=server, which runs admission and writes nothing. What only
 # the cluster can show: that the API server takes the policy, that the binding and its ConfigMap work, the
@@ -56,7 +56,7 @@ refused_object "a Job with a foreign OpenBao" "$job" "${c}.args |= map(if starts
 refused_object "a Job for another tenant" "$job" "${c}.args |= map(if . == \"fenceprobe\" then \"fenceprobe-two\" else . end)"
 refused_object "a Job with an environment variable" "$job" "${c}.env = [{name: \"X\", value: \"y\"}]"
 refused_object "a Job with a second container" "$job" ".spec.template.spec.containers += [${c} + {name: \"two\"}]"
-refused_object "a Job with another address for a name" "$job" '.spec.template.spec.hostAliases = [{ip: "192.0.2.1", hostnames: ["openbao.openbao.svc.cluster.local."]}]'
+refused_object "a Job with another address for a name" "$job" '.spec.template.spec.hostAliases = [{ip: "192.0.2.1", hostnames: ["openbao.openbao.svc.cluster.local"]}]'
 refused_object "a Role that opens another Secret" "$role" '.rules[0].resourceNames = ["shared-ca"]'
 refused_object "a login that is superuser" "$login" '.spec.superuser = true'
 refused_object "a copy of another database" "$database" '.spec.template = "tenant_other"'
@@ -90,7 +90,7 @@ step "B21 the files of a move: a Pod with the label tenant.cad/network=none reac
 expect_eq "$(kc -n provisioning get networkpolicy no-network -o json | jq -c '[.spec.podSelector.matchLabels, (.spec.policyTypes | sort), .spec.ingress, .spec.egress]')" '[{"tenant.cad/network":"none"},["Egress","Ingress"],null,null]' "the policy no-network"
 # The right to `exec` into such a Pod is made for one step of a move and one person (reference/provider-migration/hub.mjs).
 left="$(kc -n provisioning get roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io -l cad.piece=provider-migration -o json | jq -r '[.items[] | "\(.kind)/\(.metadata.name)"] | join(" ")')" || fail "the rights in provisioning cannot be read"
-expect_eq "$left" "" "rights to the files of a move that a killed step has left (kubectl -n provisioning delete, or the next step of that move)"
+expect_eq "$left" "" "rights to the files of a move that a killed step has left: the next step of that move removes them (reference/provider-migration/RUNBOOK.md)"
 address() { kc -n "$1" get service "$2" -o jsonpath='{.spec.clusterIP}'; }
 bao_ip="$(address openbao openbao)"; db_ip="$(address data shared-rw)"; dns_ip="$(address kube-system kube-dns)"; api_ip="$(address default kubernetes)"
 for ip in "$bao_ip" "$db_ip" "$dns_ip" "$api_ip"; do case "$ip" in *[0-9].[0-9]*) ;; *) setup_fail "a Service has no address: '${ip}'" ;; esac; done

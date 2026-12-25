@@ -2,6 +2,18 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-25: the tests on a real PostgreSQL, with the moves between hubs
+
+`task services:test:db`, local times. The tests of the moves had never met a PostgreSQL before.
+
+| Run | Commit | Result |
+|---|---|---|
+| 11:47 | `3a67868` | Exit 1: 71 of 72 tests of the registry. One test still expected that the row forgets the accepted files; they stay since the tenant file names them. The test was wrong, not the service |
+| 11:47 to 11:48 | `34cf5bc` | Exit 1: 72 of 72; of the provisioning Job 24 of 33 |
+| 11:48 to 11:49 | `6295e5a` | **Exit 0**: 72 of the registry, 33 of the provisioning Job |
+
+**The second run found a fault of the provisioner**: PostgreSQL refused the statement that reads the settings of a database (`ORDER BY 1 COLLATE "C"`: a collation on a number), so no run of a move could have made its lists. No test without a database could see it.
+
 ## 2026-12-24: the service writes only on a head that its registry recorded
 
 Commit `50d017b`, nothing uncommitted, on a profile made new: `check.sh` **exit 0** in 2250 s, 20:26 to 21:03 local time, `All 16 control-plane assertions passed.`

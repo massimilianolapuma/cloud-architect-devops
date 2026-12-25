@@ -18,12 +18,14 @@ in the tenant's namespace.
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
 | `fence.check.mjs`, `eval/` | W0 to W7, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
-| `check-live.sh` | B20 to B23 of `reference/gitops/bootstrap/check.sh`. **Not run yet** |
+| `check-live.sh` | B20 to B23 of `reference/gitops/bootstrap/check.sh`; results in its `RESULTS.md` |
 
 **After a change of the tenant chart**: `node reference/gitops/fence/generate.mjs`. Without it `task charts:check` fails
 (W0, W1). The Job in `provisioning` is written by hand, because its arguments are partly free.
 
 **After a new version of CloudNativePG** `task charts:check` fails too, and names the command: `bash reference/gitops/fence/fill-cnpg.sh`, then `generate.mjs`. Read what changed before you commit it: each new field is one that the fence will admit on a premium tenant's server.
+
+**What only the cluster knows** is what the API server writes into an object before admission. On 2026-12-25 it was one field more than the offline objects had, `manualSelector: false` in every Job, and the policy refused them all (`reference/gitops/bootstrap/RESULTS.md`). So after a new version of Kubernetes run B20 before a tenant is synced.
 
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
 out, one at a time (26,604 changes), and expects a refusal, but for a short list with the reason beside each.
@@ -47,11 +49,11 @@ Every message of this policy begins with `tenant-fence:`. The same text is in th
 | A premium tenant's `Cluster`, for all of them at once | A new version of the operator, or a changed value of the platform | Take the version or the value back; make the files again by day |
 | A platform object, for all tenants at once | The tenant chart was changed without `generate.mjs`, or a value in the ConfigMap is not this cluster's | Take the commit of the platform repository back |
 
-*What not to do.* Do not delete the binding, and do not add the tenant to `proofs`: either opens the way to the credentials of **all** tenants, for every chart, at the very moment when one is doing something odd. **Who may change the ConfigMap and the policies**: the cluster's administrators and the bootstrap, nobody else. A tenant's Application cannot, because the fence refuses it the namespace `argocd`. A change by hand needs a second person and is in the audit log of the API server, if that covers these objects. **`proofs` is empty outside a proof**; B20 of the bootstrap's check (`check-live.sh`) asserts it (not run yet).
+*What not to do.* Do not delete the binding, and do not add the tenant to `proofs`: either opens the way to the credentials of **all** tenants, for every chart, at the very moment when one is doing something odd. **Who may change the ConfigMap and the policies**: the cluster's administrators and the bootstrap, nobody else. A tenant's Application cannot, because the fence refuses it the namespace `argocd`. A change by hand needs a second person and is in the audit log of the API server, if that covers these objects. **`proofs` is empty outside a proof**; B20 of the bootstrap's check (`check-live.sh`) asserts it.
 
 ## Why the tracking id can be trusted
 
-Read in the source of Argo CD v3.6.7, the version of `versions.sh`; not tried on a cluster.
+Read in the source of Argo CD v3.6.7, the version of `versions.sh`. Of what follows no run has shown more than that the policy takes and refuses objects as B20 asks for them, as the controller's account.
 
 - The repo-server sets the annotation on every rendered object, over what the chart put there (`reposerver/repository/repository.go`, `SetAppInstance` in the loop over the targets; `util/kube/kube.go`, `SetAppInstanceAnnotation`: `annotations[key] = val`). Annotations that it cannot read are an error. Lists are taken apart first.
 - The controller sets it again when it fills in or removes a namespace (`controller/state.go`, `NormalizeTargetObjects`), and for hooks before a deletion (`controller/hook.go`).

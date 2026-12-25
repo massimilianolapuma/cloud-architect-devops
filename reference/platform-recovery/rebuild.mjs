@@ -169,8 +169,11 @@ export function extras(file, found, rows) {
 }
 /** Which witness of the moves between hubs the comparison reads. Never guessed: an empty registry cannot know that a tenant has left. */
 export function moveRecords(said) {
-  if (said === 'store' || /^(store|none):\p{L}[\p{L}\p{N} .'-]{0,60}$/u.test(said ?? '')) return said;
-  return refuse(`--move-records is '${said ?? ''}', not store, store:<name> or none:<name>: is there a hub to which a tenant moved, or from which one came?`);
+  const name = (n) => /^\p{L}[\p{L}\p{N} .'-]{0,60}$/u.test(n), [, how, who] = /^(store|none):(.*)$/u.exec(said ?? '') ?? [], two = (who ?? '').split(' and ');
+  if (said === 'store' || (how === 'none' && name(who))) return said;
+  // That a store which came back older has everything again is said by two people.
+  if (how === 'store' && two.length === 2 && two.every(name) && two[0].trim().toLowerCase() !== two[1].trim().toLowerCase()) return said;
+  return refuse(`--move-records is '${said ?? ''}', not store, 'store:<name> and <name>' or none:<name>: is there a hub to which a tenant moved, or from which one came?`);
 }
 /** What a person said of a tenant since the moment. It is in the next list, so the comparison is made again. */
 export function order(file, tenant, generation, said, by, at, from = '') {

@@ -708,6 +708,63 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         await NotOnboarded2();
     }
 
+    /// <summary>
+    /// A refusal that the row has and no record says yet, over a shared server from before the removal: what was seen gone
+    /// may be there again. Without this the refusal would be signed, and the copy would stay with nobody to name it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)] // a return that was only prepared: the copy of the life before
+    [InlineData(false, false)] // it never had a database: only the pair is looked for again
+    public async Task ARefusalThatIsNotSigned_HasItsDatabaseRemovedAgain(bool arrived, bool seenGone)
+    {
+        _hub = Records.B;
+        var before = !arrived && seenGone ? new DepartedBefore(1, Records.A, 2, "departure", 3, ClosedMarks.None, null) : null;
+        var generation = before is null ? 2 : 3;
+        _s.Tenant("acme", $"refused/{generation}", null);
+        if (arrived)
+        {
+            Store(Records.Arrival());
+        }
+        if (before is not null)
+        {
+            Store(FromHere(Records.Arrival()), FromHere(Records.Departure()));
+        }
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.A, HubGeneration = generation - 1, Paper = Records.Refused(generation).Render(), ArrivalGone = seenGone, Before = before } });
+
+        Assert.Equal(VerdictKind.Refused, (await Recovered()).Verdict.Kind);
+
+        var row = Acme.HubMove!;
+        Assert.Equal((false, arrived || before is not null, false, arrived ? Records.Build : null), (row.Stored, row.OldCopy, row.ArrivalGone, row.Build));
+        Assert.Equal(row.OldCopy, _s.FileOf("acme")!.Contains("move: \"refused\"\noldCopy: true\n"));
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        (hub.Cluster.OldCopyIsGone, hub.Cluster.ArrivalIsGone) = (false, false);
+        Assert.Equal(ResultKind.Conflict, (await hub.Moves.RefuseAsync("acme", new Audit("omar", "t"), CancellationToken.None)).Kind);
+        Assert.False(_store.Files.ContainsKey($"acme/{generation}/refused"));
+    }
+
+    /// <summary>The same for a return that waits to say its `arrival`: no database is made over the copy that came back with the server.</summary>
+    [Fact]
+    public async Task AReturnWhoseArrivalIsNotStored_LooksForItsOldCopyAgain()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "arriving/3", null);
+        Store(FromHere(Records.Arrival()), FromHere(Records.Departure()));
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.A, HubGeneration = 2, Build = Records.Build, EncryptedColumns = "", Paper = Records.Arrival(3).Render(), Before = new DepartedBefore(1, Records.A, 2, "departure", 3, ClosedMarks.None, null) } });
+
+        Assert.Equal(VerdictKind.Arriving, (await Recovered()).Verdict.Kind);
+        Assert.Equal((true, null), (Acme.HubMove!.OldCopy, Acme.HubMove.Paper));
+        Assert.Contains("move: \"prepared\"\noldCopy: true\nstop: 3\n", _s.FileOf("acme"));
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        hub.Cluster.OldCopyIsGone = false;
+        Assert.Contains("not gone", (await hub.Moves.SayArrivalAsync("acme", null, new Audit("omar", "t"), CancellationToken.None)).Reason);
+        Assert.False(_store.Files.ContainsKey("acme/3/arrival"));
+    }
+
+    /// <summary>The records of a move from this hub (B) to A, which came before the one that is tested.</summary>
+    private static MoveRecord FromHere(MoveRecord record) => record with { Source = Records.B, Target = Records.A };
+
     /// <summary>"A row that says departing, without its record: closed." Not one of a move any more: the next stop has a number of its own.</summary>
     [Fact]
     public async Task ADepartingRow_IsSuspended()

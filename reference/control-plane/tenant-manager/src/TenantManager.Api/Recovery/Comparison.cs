@@ -269,7 +269,17 @@ public sealed class Comparison
         string Mark(string said) => ClosedMarks.Highest(ClosedMarks.Highest(ClosedMarks.Highest(row?.HubMove?.Mark ?? ClosedMarks.None, said), move?.Closed ?? ClosedMarks.None), ClosedMarks.Suspended);
         if (unsaid is not null)
         {
-            return unsaid.HubMove! with { Mark = Mark(ClosedMarks.None) };
+            var waits = unsaid.HubMove! with { Mark = Mark(ClosedMarks.None) };
+            // Nothing that was seen gone counts: the shared server and OpenBao may be from before it went. So it is removed, and seen
+            // gone, again, before `refused` or `arrival` is signed. An `arrival` in the store says that a database was made for it.
+            var made = move is { To: MovedTo.Arriving } && move.Generation == unsaid.Generation ? move.Build : null;
+            return unsaid.State switch
+            {
+                TenantStates.Refused => waits with { Build = made ?? waits.Build, OldCopy = made is not null || waits.OldCopy || waits.Build is not null || waits.Before is not null, ArrivalGone = false },
+                // Its `arrival` is not stored: it is said again once the copy of the life before is seen gone.
+                TenantStates.Arriving when waits is { Accepted: false, Before: not null } => waits with { OldCopy = true, Paper = null },
+                _ => waits,
+            };
         }
         // The numbers and the build of a generation belong to that one. That the id has departed does not.
         var sameLife = row?.Generation == verdict.Generation;

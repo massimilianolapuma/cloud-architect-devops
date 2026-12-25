@@ -82,7 +82,7 @@ A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, 
 |---|---|---|---|
 | Every tenant's `SecretStore`: role `tenant-credential` | Service account `tenant-secrets` in a namespace `tenant-*` | Read `secret/tenants/<its own namespace>/db`. One policy serves all: OpenBao fills the path in from the namespace that signed in | Another tenant's path, `platform/*`, every write (B18) |
 | `provisioner` | The provisioning Job | Write, read and delete `secret/tenants/<namespace>/db` and the Transit keys `tenant-*`; make, read and delete the entry of a stop, `secret/moves/tenant-<id>`, and not change it | Policies, roles, `platform/*`, an exportable or imported key (B5, B18) |
-| `tenant-move`: the runs of a move to another hub | Service account `tenant-<id>` in `provisioning`, there only while the tenant moves; 120 seconds | One policy (`openbao/tenant-move.hcl`): encrypt and decrypt with the key of the tenant that the account is named after; make and use its pair `tenant-<id>--move-*` (`rsa-4096` only); read and change its entry `secret/moves/tenant-<id>`, not make it | The other tenant's key, pair and entry, also of `acme-move` for `acme`; credentials; policies; an account of that name in another namespace (B23, not run yet) |
+| `tenant-move`: the runs of a move to another hub | Service account `tenant-<id>` in `provisioning`, there only while the tenant moves; 120 seconds | One policy (`openbao/tenant-move.hcl`): encrypt and decrypt with the key of the tenant that the account is named after; make and use its pair `tenant-<id>--move-*` (`rsa-4096` only); read and change its entry `secret/moves/tenant-<id>`, not make it | The other tenant's key, pair and entry, also of `acme-move` for `acme`; credentials; policies; an account of that name in another namespace (B23) |
 | `platform-tenant-manager-gpg` | `control-plane/platform-secrets` | Read the service's signing key | Everything else (B17) |
 | `platform-archiver` | `control-plane/platform-archiver` | Read versions and public keys of Transit, and the list of mounts | Values, exports, decryption (B17) |
 | `operator-access-admin` | `operator-access/operator-access-admin` | The run-time paths of `oa-*`, listed above | Policies, attachments, OpenBao's own database (B14) |
@@ -154,7 +154,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B22:** `provisioning` has the CA certificate of the shared server, and nobody there reads its key.
 - **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
 
-B1 to B19 passed on 2026-12-24 and 2026-12-25: `RESULTS.md`. **B20 to B23, and the lines on `moves` and `move-files` in B5 and B11, have not run on a cluster yet.**
+All twenty-three passed on 2026-12-25: `RESULTS.md`.
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
 
