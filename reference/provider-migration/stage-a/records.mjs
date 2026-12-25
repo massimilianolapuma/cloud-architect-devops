@@ -535,21 +535,24 @@ async function cases() {
     for (const h of [a, b]) { await h.kill(); h.registry.save('before'); await h.start(); }
     const { g } = await upToAcceptance(id);
     await finish(a, b, id, g);
+    for (const h of [a, b]) { await h.kill(); h.registry.save('after'); await h.start(); }
     // The source alone.
     await a.kill(); a.registry.restore('before');
     await a.start({ Recovery__Enabled: 'true', Recovery__Contact: 'on-call' });
     is((await a.row(id)).state, 'ready', 'the row is older than the departure');
     is((await a.ask('POST', `/tenants/${id}/suspension`)).status, 503, 'the recovery mode takes no change');
     await a.restart(); // forgotten: the ordinary service on an old registry
-    is((await a.post(id, 'stop', { generation: g, encryptedColumns: COLUMNS })).status, 409, 'it does not depart a second time');
-    is((await a.post(id, 'rehearsal', { generation: g, encryptedColumns: COLUMNS })).status, 409, 'nor rehearse for that arrival');
-    // Both.
+    const older = async (h, step, body, what) => { const r = await h.post(id, step, body); is(r.status, 503, what); is(r.detail.includes('older than the record store'), true, `${what}: the reason`); };
+    await older(a, 'stop', { generation: g, encryptedColumns: COLUMNS }, 'it does not depart a second time');
+    await older(a, 'rehearsal', { generation: g, encryptedColumns: COLUMNS }, 'nor rehearse for that arrival');
+    // Both. Here too only a comparison is the way on: case C, and the service's own tests.
     await b.kill(); b.registry.restore('before'); await b.start();
     is(await b.row(id), null, 'the target does not know the tenant');
-    is((await b.ask('POST', '/tenants', { id, displayName: 'New', env: 'prod', tier: 'standard' })).status, 409, 'the id is not onboarded as new at the target');
-    const again = await b.post(id, 'arrival', await plan(a, id));
-    is([again.status, again.json?.generation], [202, g + 1], 'another arrival gets a number above every record');
-    is((await b.receive(await a.record(id, g, 'departure'))).status === 409, true, 'the departure of the move that ended opens nothing');
+    is((await b.ask('POST', '/tenants', { id, displayName: 'New', env: 'prod', tier: 'standard' })).status, 503, 'the id is not onboarded as new at the target');
+    is((await b.post(id, 'arrival', await plan(a, id))).status, 503, 'nor prepared for another arrival');
+    is((await b.receive(await a.record(id, g, 'departure'))).status, 503, 'the departure of the move that ended opens nothing');
+    for (const h of [a, b]) { await h.kill(); h.registry.restore('after'); await h.start(); } // for the cases after this one
+    is([(await a.row(id)).state, (await b.row(id)).state], ['departed', 'ready'], 'with their own registries both go on');
   });
 
   await test('I after the list of ids only the target onboards, and no id of the list', async () => {
