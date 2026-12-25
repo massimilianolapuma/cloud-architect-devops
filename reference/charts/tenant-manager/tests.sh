@@ -65,6 +65,17 @@ if helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/pr
 expect "recovery mode without a contact" "$got" "refused"
 helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" > "$OUT"
 expect "no recovery mode unless it is asked for" "$(q "${dep} | .spec.template.spec.containers[0].env[].name" | grep -c Recovery__ || true)" "0"
+expect "no moves between hubs unless a hub has a name" "$(q "${dep} | .spec.template.spec.containers[0].env[].name" | grep -c Moves__ || true) $(q "${dep} | .spec.template.spec.initContainers | length") $(q "${dep} | .spec.template.spec.volumes[] | select(.name == \"peers\")")" "0 1 "
+F="$(printf 'A%.0s' $(seq 40))"; E="$(printf 'B%.0s' $(seq 40))"
+moves="moves.hub=site-a,moves.onboardsFirst=site-a,moves.peer.name=site-b,moves.peer.fingerprint=${F},moves.emergencyKey=${E},moves.keysConfigMap=move-keys,moves.storeSecret=move-store"
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set "$moves" > "$OUT"
+expect "moves: this hub, its peer, both keys, its own record store" "$(for v in Hub OnboardsFirst Peers__0__Name Peers__0__Fingerprint EmergencyKey StoreRemote StoreWorkDir; do env "Moves__${v}"; done | tr '\n' ' ')" "site-a site-a site-b ${F} ${E} move-store/remote /work/records "
+expect "moves: only public keys, by name, from a ConfigMap" "$(q "${dep} | .spec.template.spec.initContainers[1] | .name + \" \" + (.command | join(\" \"))") $(q "${dep} | .spec.template.spec.volumes[] | select(.name == \"peers\") | .configMap.name")" "import-keys-of-moves gpg --batch --quiet --import /peers/peer.asc /peers/emergency.asc move-keys"
+for part in moves.onboardsFirst moves.peer.name moves.peer.fingerprint moves.emergencyKey moves.keysConfigMap moves.storeSecret; do
+  if helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set "$moves" --set "${part}=" >/dev/null 2>&1; then got=rendered; else got=refused; fi
+  expect "moves without ${part}" "$got" "refused"
+done
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" > "$OUT"
 expect "no Secret rendered by the chart" "$(q 'select(.kind == "Secret") | .metadata.name')" ""
 
 if [ "$fails" -ne 0 ]; then
