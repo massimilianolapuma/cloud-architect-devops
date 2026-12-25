@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-09
-source_sha256: 6a725705e75243e200e1d2070561722d74a6308289ed6d62086fabb05b46cd3b
+source_sha256: 05af885cefb252f9c25c49b343dad40c8f9609dd35a612b982c3eb2b42095183
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -521,9 +521,9 @@ Durante un'interruzione di Entra, il sistema di autenticazione di backup di Micr
 
 | Diritto | Per chi, per quanto | Stato |
 |---|---|---|
-| Cifrare e decifrare con la chiave di un solo tenant, per un solo spostamento | Il Job, tramite un service account che esiste solo finché il file firmato dice che il tenant si sposta | Costruito. Altre 15 richieste rifiutate in container (`reference/provider-migration/RESULTS.md`), accessi reali sul cluster locale (`reference/gitops/bootstrap/RESULTS.md`) |
+| Cifrare e decifrare con la chiave di un solo tenant, per un solo spostamento | Il Job, tramite un service account che esiste solo finché il file firmato dice che il tenant si sposta | Costruito. Altre 15 richieste rifiutate in container (`reference/provider-migration/RESULTS.md`), accessi reali (`reference/gitops/bootstrap/RESULTS.md`) e Job reali di uno spostamento [sul cluster locale](/04-business-continuity/provider-migration.mdx#stato-di-verifica) |
 | `exec` in un solo Pod, indicato per nome, che contiene solo i file dello spostamento | La persona che li porta, per un passo | Costruito; solo con sostituti |
-| Fare il purge della copia rimasta indietro; riportare un tenant sopra la sua vecchia copia; confermare una head sconosciuta del repository dei tenant | Due `offboarder` diversi, chiesti dal servizio | Costruito |
+| Fare il purge della copia rimasta indietro; riportare un tenant sopra la sua vecchia copia; confermare una head sconosciuta del repository dei tenant | Due `offboarder` diversi, chiesti dal servizio | Costruito. I primi due visti sul cluster locale, con uno solo script al posto di entrambe le persone |
 | Chiudere un dubbio su un tenant; rifiutare per una destinazione perduta | Due nomi, che sono solo confrontati. Il rifiuto richiede anche la chiave di emergenza | Costruito |
 | **Firmare la partenza** | **Al servizio basta un operatore**; solo lo script chiede una persona diversa da chi ha detto di procedere ([l'elenco](/04-business-continuity/provider-migration.mdx#che-cosa-nessun-servizio-controlla)) | Una seconda persona chiesta dal servizio è decisa, prima che si sposti il primo tenant reale, e non costruita |
 

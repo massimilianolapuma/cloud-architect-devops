@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 34b4c9a911d236a462541f7876fd3b79d4c1babea661ceb103ea3c82ea188fd5
+source_sha256: b8c07086c623556ea66902124a2a4a2c4e1ad0bb671d6f52d81a479dd6a635ec
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -701,7 +701,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; la release del passo 12; il confronto degli oggetti; la lista per ciascun ricevente.
   - La pianificazione giornaliera dei backup di base; una riga al minuto in `recovery_check`; gli allarmi; i Job che cancellano copie e database danneggiati; la riscrittura settimanale, le sue cancellazioni nei database danneggiati che sono conservati, e il suo lock su una tabella in uso.
   - La via di ritorno di uno switch; un ripristino rifiutato dal passo 6 al passo 14 sul cluster (la regola è testata offline); un tenant che ha cambiato fascia dopo l'istante; un tenant sospeso prima del passo 7.
-  - Dimensioni reali; più di un'istanza; SQL Server e MongoDB; gli snapshot dei volumi; i backup di OpenBao.
+  - Dimensioni reali; più di un'istanza; SQL Server e MongoDB; gli snapshot dei volumi. I backup di OpenBao non facevano parte di queste esecuzioni; li contiene [il ripristino della piattaforma](/04-business-continuity/platform-recovery.mdx#stato-di-verifica).
 
 ### Le prove prima del pezzo eseguibile
 

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 1abeb6ed69382a369a4d859d73121a5ac28fb0bead772a7f6262a40229f65036
+source_sha256: e73920aae4d243eaf2473b411d25bfcb6580f52c445aa71c801423a51f4b0e7c
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -299,7 +299,7 @@ Decidono tre ragioni:
 
 **Il writer lavora con un elenco di ciò che è permesso**, quindi anche tutto il resto è rifiutato: passano solo ConfigMap, CronJob, Deployment, HorizontalPodAutoscaler, Job, PodDisruptionBudget, Service e ServiceAccount. Uno StatefulSet, un Ingress, una HTTPRoute, un Secret o un Role no. Il progetto Argo CD dell'esempio è ancora più ristretto: per il prodotto elenca ConfigMap, Deployment e Job. Amplia i due elenchi insieme.
 
-**Il writer non è l'unica guardia.** Vede il chart quando scrive il file di release; Argo CD lo renderizza di nuovo a ogni stato successivo del tenant, ed entrambi i chart sono applicati con un solo account. Perciò presso l'API server c'è **un recinto** (`reference/gitops/fence/`): due policy di ammissione su ciò che Argo CD crea, modifica e cancella per un tenant. Un oggetto di un tipo della piattaforma deve essere, campo per campo, ciò che crea il chart del tenant. `FailOnSharedResource=true` fa fallire una sync prima che scriva sopra un oggetto di un'altra Application (letto nel sorgente di Argo CD, non visto in un'esecuzione), e la policy sulle cancellazioni risparmia i database dei tenant e tutto ciò che Argo CD non ha creato. Il 2026-12-25 ha accettato e rifiutato oggetti sul cluster locale, chiesti come account di Argo CD (`reference/gitops/bootstrap/RESULTS.md`); una cancellazione da parte di Argo CD non è stata esercitata.
+**Il writer non è l'unica guardia.** Vede il chart quando scrive il file di release; Argo CD lo renderizza di nuovo a ogni stato successivo del tenant, ed entrambi i chart sono applicati con un solo account. Perciò presso l'API server c'è **un recinto** (`reference/gitops/fence/`): due policy di ammissione su ciò che Argo CD crea, modifica e cancella per un tenant. Un oggetto di un tipo della piattaforma deve essere, campo per campo, ciò che crea il chart del tenant. `FailOnSharedResource=true` fa fallire una sync prima che scriva sopra un oggetto di un'altra Application (letto nel sorgente di Argo CD, non visto in un'esecuzione), e la policy sulle cancellazioni risparmia i database dei tenant e tutto ciò che Argo CD non ha creato. Il 2026-12-25 ha accettato e rifiutato oggetti sul cluster locale, chiesti come account di Argo CD (`reference/gitops/bootstrap/RESULTS.md`), e lo stesso giorno dei tenant hanno lasciato quell'hub e vi sono entrati sotto il recinto, con Argo CD che rimuoveva i Job e le cartelle dello spostamento.
 
 - *Non ferma* un prodotto che danneggia il proprio tenant, né gli operatori, gli amministratori o chi può modificare il repository della piattaforma. È legato ai campi che una sola versione di CloudNativePG compila.
 - *Deciso come passo successivo, non costruito*: il prodotto come Application propria, applicata con un account del proprio namespace ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)).
@@ -363,7 +363,7 @@ release:
 - **Hub.** Ogni `tenant-manager` ha un proprio repository dei tenant, e un hub legge solo quello.
 - **Cluster.** Lo nomina il campo `cluster` del file del tenant, e il progetto (l'elenco di Argo CD di ciò che una Application può usare) consente solo i cluster dell'hub. Un tenant su un cluster fuori dall'elenco non è stato distribuito (G10).
 
-**Un tenant che cambia cluster dentro un hub non è progettato**, e non c'è modo di aggirare il problema a mano. **Il costo: nessun passaggio a premium su un cluster dedicato, e nessuno spostamento tra due cluster condivisi di un hub.** Un tenant standard può passare [a un altro hub](/04-business-continuity/provider-migration.mdx), con la build che ha: costruito, non ancora eseguito su un cluster.
+**Un tenant che cambia cluster dentro un hub non è progettato**, e non c'è modo di aggirare il problema a mano. **Il costo: nessun passaggio a premium su un cluster dedicato, e nessuno spostamento tra due cluster condivisi di un hub.** Un tenant standard può passare [a un altro hub](/04-business-continuity/provider-migration.mdx), con la build che ha: costruito, ed eseguito su un hub alla volta, non tra due cluster.
 
 ### Primo, ultimo e file persi
 
