@@ -266,5 +266,6 @@ test('a leftover is named with its tenant, its generation and a reason, and take
 test('who knows of the moves between hubs is said, in one of three forms', () => {
   for (const good of ['store', 'store:Anna and Bert', 'none:Anna Maria', "none:Niccolò D'Este"]) assert.equal(moveRecords(good), good);
   for (const bad of ['', undefined, 'none', 'none:', 'none: x', 'store:', 'store:Anna', 'store:Anna and Anna', 'store:Anna and ', 'store:a and b and c', 'all', 'none:x\ny', 'none:--out', 'store;x', 'in-cluster=lost']) assert.throws(() => moveRecords(bad), /--move-records/, String(bad));
-  assert.equal(order(until(11), 'acme', 2, 'no-move', 'Cleo', at).orders[0].order, 'no-move'); assert.throws(() => order(until(11), 'acme', 2, 'no-move', 'Cleo', at, 'file'), /from where/);
+  for (const o of ['no-move', 'never-here']) assert.equal(order(until(11), 'acme', 2, o, 'Cleo', at).orders[0].order, o);
+  assert.throws(() => order(until(11), 'acme', 2, 'no-move', 'Cleo', at, 'file'), /from where/);
 });
