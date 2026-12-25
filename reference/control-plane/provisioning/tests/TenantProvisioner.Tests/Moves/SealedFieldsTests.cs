@@ -149,7 +149,7 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     [InlineData("public.orders; DROP TABLE public.orders", "secret")]
     [InlineData("public.orders", "secret = 'x' --")]
     public async Task AFieldOfAColumnThatIsNotDeclared_IsRefused(string table, string column) =>
-        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("10", table: table, column: column)));
+        await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("10"), Field("10", table: table, column: column)));
 
     [Fact]
     public async Task AFieldTwice_IsRefused() => await AssertRefusedAsync(await FileOfAsync(Field("1"), Field("2"), Field("2", "another")));
