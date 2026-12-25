@@ -180,7 +180,7 @@ step_9() {
   step "OpenBao, with a second listener for two holders of a share"
   # Taken before anything of it changes; in a new cluster, as soon as it is there: its Pod waits for a key.
   bao_take "$TRY"
-  bao_install "$K" root; bao_take "$TRY"; still; bao_restart "$K"
+  bao_install "$K" root; bao_take "$TRY" new; bao_mine "$TRY"; bao_restart "$K"
   [ "$(bao_status initialized)" = true ] || refuse "the database holds no OpenBao"
   bao_open "$K"
   root_token "$K"
@@ -195,14 +195,14 @@ step_9() {
     bao_stop "$TRY" || fail "this copy of OpenBao is not whole, and its Pod does not stop"
     refuse "this copy of OpenBao is not whole, and was stopped: $(jq -r 'join("; ")' <<<"$wrong"). Take another backup"
   fi
-  still
+  bao_mine "$TRY"
   revoked="$(copy revoke-others | jq -r '"\(.revoked) old tokens revoked, \(.left) left"')"
   case "$revoked" in *" 0 left") ;; *) fail "$revoked" ;; esac
   echo '{}' | bao_root POST auth/token/revoke-self
   code="$(curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self")"; unset BAO_ROOT_TOKEN
   [ "$code" = 403 ] || fail "the root token still answers: ${code}"
   step "OpenBao, without that listener"
-  still; bao_install "$K"; still; bao_restart "$K"; bao_open "$K"
+  bao_mine "$TRY"; bao_install "$K"; bao_mine "$TRY"; bao_restart "$K"; bao_open "$K"
   no_second_listener || fail "the second listener is still there"
   part_service_key
   same "$(secret_field control-plane tenant-manager-gpg public-key)" "$(cat "${AR}/keys/tenant-manager-gpg.asc")" || refuse "the service's key is not the one whose public key was kept outside"
@@ -210,7 +210,7 @@ step_9() {
   # No credential of the repository yet: nobody writes before step 12.
   if ! secret_exists control-plane tenant-manager-git; then printf 'http://%s/git/tenants.git' "$GIT_SVC" | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin >/dev/null; fi
   PLACEHOLDER="$(cat "${AR}/placeholder")"
-  still
+  bao_mine "$TRY"
   part_tenant_manager --set recovery.enabled=true --set-string "recovery.contact=${RECOVERING}"
   pf_start control-plane svc/tenant-manager 80
   code="$(echo '{}' | curl -s -o /dev/null -w '%{http_code}' -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(mint operator rebuild)") -H 'content-type: application/json' --data-binary @- "http://127.0.0.1:${PF_PORT}/tenants")"
@@ -360,7 +360,7 @@ step_15() {
   folder="$(tr '[:upper:]' '[:lower:]' <<<"$INC")"
   for s in $SERVERS; do of_server "$s"
     # The base backup that ended says that a server is done, not the plugin: a try may have stopped between them.
-    if [ "$(backup_phase "$NS" "${SRV}-${folder}")" != completed ]; then still; beat "$s"; archive_on "$s" "$folder"; fi
+    if [ "$(backup_phase "$NS" "${SRV}-${folder}")" != completed ]; then still; archive_on "$s" "$folder"; fi
   done
   pf_start control-plane svc/tenant-manager 80
   curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(mint reader rebuild)") "http://127.0.0.1:${PF_PORT}/known-list" > "${WORK}/list.json" || refuse "the service gives no last known list"

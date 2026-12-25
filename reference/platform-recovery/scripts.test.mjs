@@ -98,6 +98,15 @@ test('a server taken over while it is not healthy gets the secret of today, a he
     kc() { printf at; }\nn=0; healthy() { n=$((n + 1)); ${healthy ? 'true' : '[ $n -gt 1 ]'}; }\nobject_store() { cat >/dev/null; echo "secret for $1/$2"; }\nrecover control-plane/registry g1 at`).out;
   assert.match(s(false), /secret for control-plane\/rebuild-registry/); assert.doesNotMatch(s(true), /secret for/);
 });
+test('a server that restarts for its sidecar is waited for before anything is asked of it', () => {
+  const r = bash(`echo 0 > "$TMPDIR/n"; mkdir -p "$STORE_DIR"; echo '{}' > "$STORE_DIR/registry.json"; sleep() { :; }; object_store() { cat >/dev/null; }; healthy() { true; }
+up() { [ "$(cat "$TMPDIR/n")" -ge 3 ]; }
+kc() { case "$*" in *"get pod"*) echo $(($(cat "$TMPDIR/n") + 1)) > "$TMPDIR/n"; if up; then echo '{"spec":{"containers":[{"name":"plugin-barman-cloud"}]}}'; else echo '{"spec":{"containers":[]}}'; fi ;; esac; }
+sql() { local q; q="$(cat)"; up || { echo 'the database system is shutting down' >&2; return 2; }; case "$q" in *INSERT*) echo BEAT ;; *pg_switch_wal*) echo t ;; *) echo 1 ;; esac; }
+backup() { echo BACKUP; }
+archive_on control-plane/registry x`);
+  assert.equal(r.code, 0, r.err); assert.equal(r.out, 'BEAT\nBACKUP');
+});
 test('a base backup that failed is made again; one that ended is not', () => {
   const s = (first) => bash(`echo ${first} > "$TMPDIR/phase"\nkc() { case "$*" in *delete*) echo DELETED; : > "$TMPDIR/phase" ;; *apply*) cat >/dev/null; echo completed > "$TMPDIR/phase"; echo MADE >&2 ;; *) cat "$TMPDIR/phase" ;; esac; }\nbackup ns srv x`);
   assert.equal(s('failed').code, 0); assert.match(s('failed').err, /MADE/);
@@ -137,6 +146,15 @@ test('OpenBao is taken by one try, also when two of them reach for it', () => {
   const other = bash(`${sts('old')}\necho 'mark other' > "$TMPDIR/after-read"; (bao_take mine) || echo refused; state`);
   assert.equal(other.out, 'refused\nother 1', other.err); assert.match(other.err, /another try has taken OpenBao/);
   assert.notEqual(bash('kc() { return 1; }\nbao_take mine').code, 0);
+});
+test('an OpenBao that has just been installed is taken only while nobody has it', () => {
+  assert.equal(bash(`${sts('')}\nbao_take mine new; state`).out, 'mine 1'); assert.equal(bash(`${sts('mine')}\nbao_take mine new; state`).out, 'mine 1');
+  const r = bash(`${sts('other')}\n(bao_take mine new) || echo refused; state`); assert.equal(r.out, 'refused\nother 1'); assert.match(r.err, /another try has taken OpenBao/);
+});
+test('an act on OpenBao needs the mark of this try', () => {
+  assert.equal(bash(`${sts('mine')}\nbao_mine mine; echo on`).out, 'on');
+  for (const s of [`${sts('other')}`, `${sts('')}`, `${sts(null)}`, 'kc() { return 1; }']) assert.notEqual(bash(`${s}\nbao_mine mine; echo on`).code, 0);
+  assert.equal(bash(`${sts('mine')}\nstill() { exit 3; }\nbao_mine mine; echo on`).code, 3); // called dead
 });
 test('a try stops the OpenBao that it has, and no other one', () => {
   const mine = bash(`${sts('mine')}\nbao_stop mine; state`); assert.equal(mine.out, 'mine 0', mine.err); assert.match(mine.err, /OpenBao was stopped/);

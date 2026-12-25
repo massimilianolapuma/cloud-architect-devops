@@ -117,6 +117,8 @@ archive_on() {
   kc -n "$NS" patch clusters.postgresql.cnpg.io "$SRV" --type merge -p "$(jq -n --arg p "$PLUGIN" --arg f "$2" '{spec: {plugins: [{name: $p, isWALArchiver: true, parameters: {barmanObjectName: "platform-backup", serverName: $f}}]}}')" >/dev/null
   with_sidecar() { kc -n "$NS" get pod "${SRV}-1" -o json | jq -e '[.spec.initContainers[]?.name, .spec.containers[].name] | index("plugin-barman-cloud") != null' >/dev/null && healthy "$NS" "$SRV"; }
   until_ok 420 with_sidecar || fail "$1 does not archive: $(kc -n "$NS" get clusters.postgresql.cnpg.io "$SRV" -o jsonpath='{.status.phase}: {.status.phaseReason}')"
+  # Now, not before: a server that restarts for its sidecar takes no session, also when an earlier try asked for it.
+  beat "$1"; of_server "$1"
   archives() { [ "$(sql "$NS" "$SRV" postgres <<<"SELECT pg_walfile_name(pg_switch_wal()) IS NOT NULL AND coalesce(last_archived_time > coalesce(last_failed_time, '-infinity'), false) FROM pg_stat_archiver")" = t ]; }
   until_ok 180 archives || fail "$1: no log file reaches the store"
   backup "$NS" "$SRV" "$2"
@@ -228,8 +230,9 @@ no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'BA
 # version of the object that was read (--resource-version), so no try takes or stops what has become another one's.
 bao_sts() { kc -n openbao get statefulset openbao --ignore-not-found -o json; }
 bao_mark() { jq -r '.metadata.annotations["cad.recovery/try"] // empty' <<<"$1"; }
-bao_take() { # bao_take <try>: nothing if there is no OpenBao yet
+bao_take() { # bao_take <try> [new]: nothing if there is no OpenBao yet. With `new` only one that nobody has
   local now was="" first=yes n
+  if [ "${2:-}" = new ]; then first=no; fi
   for n in 1 2 3 4 5 6 7 8 9 10; do
     now="$(bao_sts)" || fail "OpenBao cannot be read"
     if [ -z "$now" ] || [ "$(bao_mark "$now")" = "$1" ]; then return 0; fi
@@ -239,6 +242,11 @@ bao_take() { # bao_take <try>: nothing if there is no OpenBao yet
     if kc -n openbao annotate statefulset openbao "cad.recovery/try=$1" --overwrite --resource-version="$(jq -r .metadata.resourceVersion <<<"$now")" >/dev/null 2>&1; then return 0; fi
   done
   fail "OpenBao changes all the time, and was not taken"
+}
+# bao_mine <try>: in front of each act on OpenBao: the incident file has this try as the one that runs, and OpenBao too
+bao_mine() {
+  local now; still; now="$(bao_sts)" || fail "OpenBao cannot be read"
+  [ -n "$now" ] && [ "$(bao_mark "$now")" = "$1" ] || refuse "another try has taken OpenBao, or it is gone"
 }
 # bao_stop <try>: no copy that was not found whole stays open, nor one with a root token. Only this try's own. It is
 # called while the shell leaves, so it says what it could not do and goes on.

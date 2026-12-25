@@ -19,7 +19,7 @@ step "the store, a container outside the profile"
 store_up
 store_in_cluster
 install_plugin
-for s in $SERVERS; do step "archive of ${s}"; beat "$s"; archive_on "$s" g1; note "$(s3n root newest "${s#*/}")"; done
+for s in $SERVERS; do step "archive of ${s}"; archive_on "$s" g1; note "$(s3n root newest "${s#*/}")"; done
 step "envelopes and the keys of people"
 archive_people
 disk "the proof"
