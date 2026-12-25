@@ -2,16 +2,18 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Recovery;
 
 /// <summary>
 /// Where the sources are. <paramref name="KnownListFile"/> null and a cluster without a file are said by a
-/// person ("none", "lost"), never guessed; so is an empty repository.
+/// person ("none", "lost"), never guessed; so is an empty repository. <paramref name="NoMovesBy"/>: who says that this
+/// hub has taken part in no move between hubs; null: its record store is read, and has to be.
 /// </summary>
 public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, IReadOnlyDictionary<string, string?> Clusters, bool AcceptEmptyRepository,
-    RestoredTo Restored);
+    RestoredTo Restored, string? NoMovesBy);
 
 /// <summary>What was written, and by whose signatures.</summary>
 public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
@@ -21,7 +23,8 @@ public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy
 /// again from the sources as they are now and goes on only if it is the signed one, byte for byte. Rows
 /// first, then the files in one push. Killed at any point, the way on is a new comparison.
 /// </summary>
-public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock)
+public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock,
+    Func<CancellationToken, Task<MovesRead>>? records = null)
 {
     /// <summary>Test seam: runs after each row, before the push and after it, to kill the run or to move a source.</summary>
     internal Func<string, Task>? StepForTests { get; set; }
@@ -124,6 +127,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             }
             clusters[name] = file is null ? null : ClusterSnapshot.Parse(name, await TextAsync(file, $"cluster {name}", ct));
         }
+        var moves = await MovesAsync(inputs.NoMovesBy, ct);
         var repository = new GitTenantRepository(gitOps);
         var head = await repository.ReadHeadAsync(ct);
         if (head.Sha is null && !inputs.AcceptEmptyRepository)
@@ -131,7 +135,32 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList());
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>
+    /// The records of the moves. An empty registry cannot know that its hub took part in one, so this is always asked:
+    /// the store, or a person who says that there is none, by name, on the list that two people sign.
+    /// </summary>
+    private async Task<MovesRead?> MovesAsync(string? noneBy, CancellationToken ct)
+    {
+        if (noneBy is not null)
+        {
+            return records is null ? null
+                : throw new RecoveryRefusedException($"{noneBy} says that this hub has taken part in no move, and its settings have a record store (Moves:Hub): the store is read");
+        }
+        if (records is null)
+        {
+            throw new RecoveryRefusedException("no record store is configured (Moves:Hub): set it, or say by name that this hub has taken part in no move");
+        }
+        try
+        {
+            return await records(ct);
+        }
+        catch (Exception e) when (e is RecordStoreException or MoveRefusedException)
+        {
+            throw new RecoveryRefusedException($"the records of the moves are not read: {e.Message}. Without them nobody can tell which tenants have left");
+        }
     }
 
     private static async Task<string> TextAsync(string file, string what, CancellationToken ct) =>

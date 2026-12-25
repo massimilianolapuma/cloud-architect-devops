@@ -362,6 +362,7 @@ pass "A14: asked, then applied with no Pod, no session and logins refused; resum
 step "A6 tier change of acme to premium with a writer running: offline import into acme's own cluster"
 # Some data to move, written as acme's role: 200 000 rows in a table of its own.
 expect_eq "$(probe tenant-acme probe exec --db tenant_acme --sql "CREATE TABLE IF NOT EXISTS bulk (id bigint PRIMARY KEY, payload text NOT NULL); INSERT INTO bulk SELECT g, md5(g::text) FROM generate_series(1, 200000) g ON CONFLICT DO NOTHING; SELECT count(*) FROM bulk")" "200000" "bulk rows on the source"
+db_ca tenant-acme
 cat <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Pod
@@ -374,12 +375,13 @@ spec:
     - name: writer
       image: ${PROBE_IMAGE}
       imagePullPolicy: Never
-      command: [dotnet, /app/TenantProvisioner.dll, probe, write-loop, --credential-dir, /credential, --interval-ms, "200"]
+      command: [dotnet, /app/TenantProvisioner.dll, probe, write-loop, --credential-dir, /credential, --db-ca-file, /db-ca/ca.crt, --interval-ms, "200"]
       resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 160Mi}}
       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-      volumeMounts: [{name: credential, mountPath: /credential, readOnly: true}, {name: tmp, mountPath: /tmp}]
+      volumeMounts: [{name: credential, mountPath: /credential, readOnly: true}, {name: db-ca, mountPath: /db-ca, readOnly: true}, {name: tmp, mountPath: /tmp}]
   volumes:
     - {name: credential, secret: {secretName: db-credentials}}
+    - {name: db-ca, configMap: {name: probe-db-ca}}
     - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
 YAML
 kc -n tenant-acme wait --for=condition=Ready pod/a6-writer --timeout=180s >/dev/null || setup_fail "writer pod not ready"
@@ -395,6 +397,12 @@ api PUT /tenants/acme/tier "$T_OPERATOR" '{"tier":"premium"}'
 T6="$(date +%s)"
 expect_eq "$CODE" 202 "PUT /tenants/acme/tier premium"
 expect_eq "$(printf '%s' "$BODY" | jq -r .state)" "migrating" "acme after the 202"
+# The new server has a CA of its own, made before the copy. The writer needs it when the credential changes.
+for _ in $(seq 1 60); do
+  kc -n tenant-acme get secret tenant-acme-ca >/dev/null 2>&1 && break
+  guard; sleep 5
+done
+db_ca tenant-acme
 wait_state acme ready $(( T6 + FAILED_AFTER )) "A6"
 T6R="$(date +%s)"
 sleep 90   # let the writer pick up the delivered Secret if it has not yet, and write a while on the destination

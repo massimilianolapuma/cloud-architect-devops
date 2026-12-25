@@ -2,6 +2,7 @@ using Npgsql;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Endpoints;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
@@ -83,6 +84,21 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     }
 }
 
+// The moves between hubs (ADR 0018): only where this hub has a name, its peers and a record store. No reader of the
+// cluster is here yet, so the steps that need a Job's result answer 503.
+if (MoveOptions.From(builder.Configuration) is { } moveOptions)
+{
+    if (string.IsNullOrEmpty(moveOptions.StoreRemote) || string.IsNullOrEmpty(moveOptions.StoreWorkDir))
+    {
+        throw new InvalidOperationException("Moves:Hub needs Moves:StoreRemote and Moves:StoreWorkDir");
+    }
+    builder.Services.AddSingleton(moveOptions);
+    builder.Services.AddSingleton<IMoveSeal>(_ => new GnupgSeal(moveOptions.SigningKey, moveOptions.GnupgHome));
+    builder.Services.AddSingleton<IRecordStore>(_ => new GitRecordStore(moveOptions.Hub, moveOptions.StoreRemote, moveOptions.StoreWorkDir));
+    builder.Services.AddSingleton<MoveBook>();
+    builder.Services.AddSingleton<MoveService>();
+}
+
 var app = builder.Build();
 
 if (!string.IsNullOrEmpty(connectionString) && app.Configuration.GetValue("Registry:ApplySchema", false))
@@ -98,6 +114,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRecoveryMode(recovery);
 app.MapTenantEndpoints();
+app.MapMoveEndpoints();
 
 app.Run();
 return 0;

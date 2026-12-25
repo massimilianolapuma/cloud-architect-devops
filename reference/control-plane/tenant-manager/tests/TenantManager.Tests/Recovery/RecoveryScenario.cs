@@ -89,6 +89,12 @@ internal sealed class RecoveryScenario : IDisposable
         ["metadata"] = new JsonObject { ["name"] = $"tenant-{id}", ["namespace"] = "data", ["labels"] = new JsonObject { ["tenant.cad/id"] = id } },
     };
 
+    /// <summary>Who says that this hub has taken part in no move; null: its record store is read.</summary>
+    public string? NoMovesBy { get; set; } = "Bruno";
+
+    /// <summary>Reads the record store; null when none is configured.</summary>
+    public Func<CancellationToken, Task<TenantManager.Api.Moves.MovesRead>>? Records { get; set; }
+
     public RestoredTo Restored { get; set; } = new("2026-12-24T02:55:00Z", "2026-12-24T02:55:00Z");
 
     public bool ListMissing { get; set; }
@@ -226,13 +232,13 @@ internal sealed class RecoveryScenario : IDisposable
                 ["madeAt"] = ListMadeAt.ToString("O"), ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
             }),
             new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster, ["pool-b"] = Write("pool-b.json", ListOf(_onPoolB)) },
-            acceptEmpty, Restored);
+            acceptEmpty, Restored, NoMovesBy);
     }
 
     private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions
     {
         Enabled = true, Contact = "x", Signers = [new() { Name = "Rita", Fingerprint = _people.Rita }, new() { Name = "Sara", Fingerprint = _people.Sara }],
-    }, TimeProvider.System) { StepForTests = Step };
+    }, TimeProvider.System, Records) { StepForTests = Step };
 
     public Task<Comparison> Compare() => Run().CompareAsync(Inputs(), CancellationToken.None);
 

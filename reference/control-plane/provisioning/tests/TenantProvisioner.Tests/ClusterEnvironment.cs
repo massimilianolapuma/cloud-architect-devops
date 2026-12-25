@@ -171,7 +171,7 @@ public sealed class ClusterEnvironment
     }
 
     private Task<NpgsqlConnection> OpenAsync(DbCredential credential, CancellationToken ct) =>
-        Provisioner.OpenAsync(Connect, credential.Username, credential.Password, credential.Username, ct);
+        Provisioner.OpenAsync(Connect, credential.Username, credential.Password, credential.Username, ct, "-c search_path=public");
 
     private static async Task WaitAppliedAsync(string kind, string id, CancellationToken ct)
     {

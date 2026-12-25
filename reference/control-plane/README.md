@@ -72,9 +72,12 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 | `POST /tenants/{id}/held-purge/confirmation` `{ generation }` | `offboarder` | `202`: a purge that waits after a recovery may run, at the later of now and the date that its approval had fixed, or after a whole grace period if no copy knew that date. `409` for another generation, or while a withdrawal is open |
 | `POST /tenants/{id}/data-restoration` `{ generation }` | `offboarder` | `202`: records that the data of a tenant marked `dataGone` was restored (ADR 0016). Until then its resume gives `409`, and afterwards too for the person who recorded it, until the tenant was `ready` again |
 | `POST /data-restorations` `{ tenants: [{ id, generation }] }` | `offboarder` | `202`: the same for up to 500 tenants in one step, all or none; there is no "all" |
+| `DELETE /tenants/{id}/offboarding` | `offboarder`, any | `202`: takes back an offboarding request that nobody has approved. Nothing is deleted by it. A tenant with an open request does not move to another hub |
 | `POST /tenants/{id}/held-purge/withdrawal` `{ generation }`, then `.../withdrawal/approval` or `.../withdrawal/refusal` | `offboarder`, then another subject | `202`: withdrawn, an ordinary suspension is left. While it is open no purge starts, also one already confirmed |
 
 No token gives `401`, a token without the role `403`. During a recovery every call but the reads gives `503`.
+
+The calls of a move between hubs are in "Moves between hubs", below.
 
 What a tenant looks like:
 
@@ -116,6 +119,11 @@ What a tenant looks like:
     - The API goes on accepting requests meanwhile. They wait in the outbox.
     - Normal instances hold a lock in the registry's database together; `recovery compare` and `apply` need it alone, and refuse while one runs. An instance on another copy of the database is not seen.
   - `dotnet TenantManager.Api.dll recovery compare` reads the registry, the tenants repository with its history, the last known list, what each living cluster has, and the incident file; it writes a list for people, with every verdict, its reason, the date of each held purge, the old keys, the number of objects that were read of each kind, and who may sign, with their fingerprints. `recovery apply` writes it: it needs detached GnuPG signatures over that file by two different people of `Recovery:Signers`, makes the list again, and goes on only if it is the same byte for byte. Rows first, each only if it is as it was read, with its event; then the files, in one push on the commit that the list names. Each row's event names the keys that signed. After any refusal, or a kill, the way on is a new comparison.
+  - *The records of the moves between hubs* are a source like the others, and **always asked for**: `--move-records store` reads the hub's own store with the settings `Moves:*`, `--move-records none:<name>` is a person who says that this hub has taken part in no move. The list that two people sign has that line. An empty registry cannot know it by itself, so nothing is guessed. Refused: a store that does not answer, a record that is not signed by a pinned key or stands under another name, `none` where the settings have a store or any row, file or known list shows a move, and a store that lacks what one of these knows to be stored.
+  - The records decide before the table. A stored `departure` closes the id at this hub (`departed`), whatever generation the registry, Git, the list or the cluster have, and no opening by name counts; after a purge the row stays `deleted` with the mark that the id has left. With `refused` the tenant is suspended until a person resumes it. At a target: `arriving` and closed, `refused` with its copy still to be seen gone, or, after `taken`, as the table says. A `copied` changes nothing.
+  - **What is later is never read from the numbers of other hubs**: a move that was refused may have a higher one than the move after it. A tenant's lives at this hub are counted by this hub's own numbers. Within one life a departure without a `refused` means that the tenant left. A return counts only if the tenant came from where it had gone, by the generations that the records carry. Where the records do not show it, the comparison is refused.
+  - An order to close that `departure`, `taken` or `refused` carries comes back with the tenant: `suspended` stays a suspension, and an offboarding is a held purge, with its date if the row has it, else with a whole grace period from the confirmation. It comes back also if a person had lifted it since and no copy can show that. The list names the record.
+  - The last known list says in `departed` which ids have left. It can only close. A list from before it said so is no "no", and the comparison says that to those who sign.
   - A living cluster is read with `reference/platform-recovery/read-cluster.sh <kube context>`, new for every `compare` and every `apply`. A file that does not say that all five kinds were asked for is refused, because a kind that is missing looks like a tenant that was purged.
   - What a restored row says was *seen applied* is as old as its backup. A suspension keeps it only where its file stays and the living cluster says it too; otherwise it is `asked` again. A `ready` tenant whose file has to be written goes back to `provisioning`.
   - The comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
@@ -137,6 +145,9 @@ What a tenant looks like:
   - A *held* purge is a mark in the row (`purge_held_*`, `purge_not_before`). The table's checks refuse any change of state that would lose it.
   - *Known limit*: a tenant suspended while a tier change copied its data keeps its SecretStore, which its move needs. If its OpenBao role is gone after a recovery, its sync does not end. Such a tenant blocks the list until a person decides, and the case was not exercised.
   - `reference/platform-recovery/t2.sh` is the trial. It passed on 2026-12-24 on commit `65293e7`, and again on `50d017b` after the changes that a review asked for; `RESULTS.md` next to it says what each run saw.
+- **Moves between hubs** (`Moves/`, `Domain/TenantRules.Moves.cs`; ADR 0018, proposed). Built: the signed records, the store, the
+  rules, the API, and the reading of the records after a recovery. **Not built: the reader of the cluster (`IMoveCluster`), so on a cluster
+  every step that needs a Job's result answers `503`.** Seen in tests with a stand-in cluster only. See "Moves between hubs" below.
 - **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read. The outbox worker and the reconciler push a file only while its row is at the version it was made from, and hold the row meanwhile: a request for that tenant waits for the push, at most 20 s, so a closing always lands after an older opening.
 - **The password in `GitOps:Remote`** reaches `git` as a header in its environment. The address without it is what arguments and clones hold.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
@@ -302,14 +313,95 @@ What a tenant looks like:
   - a deadline for `deleting`;
   - Argo CD's notification webhooks as a faster signal for the observer (D7).
 
+## Moves between hubs
+
+Two hubs that never talk give a tenant from one to the other with small signed files that a person carries. What must not
+happen is refused by the services, for whoever calls them. Off unless `Moves:Hub` is set; **do not set it before the tenant
+chart, the product charts and the release writer know the fields of `reference/gitops/tenants/README.md`**.
+
+**The records.** One text of `name: value` lines, then one armored GnuPG signature. A line that is missing, unknown, doubled or
+in another place refuses the whole file. `<generation>` is always the target's.
+
+| Record | Signed by | Name in the store | Says also |
+|---|---|---|---|
+| `arrival` | Target | `<id>/<generation>/arrival` | `build`, `key` |
+| `copied` | Source | `<id>/<generation>/copied-<stop>`, `copied-rehearsal-<n>` | `left`, `made-in`, `result`. It gives no right: it names the files that the target may open |
+| `departure` | Source | `<id>/<generation>/departure` | `left`, `tier`, `class`, `ring`, `build`, `lists`, `result` |
+| `taken` | Target | `<id>/<generation>/taken` | `departure`: the hash of the departure's text |
+| `refused` | Target, or two people with the emergency key | `<id>/<generation>/refused` | `departure`, or `none`; by two people also `shut-out-by`, `shut-out-by-second`, `shut-out-proof` |
+| List of ids | The hub that stops onboarding | `_ids/<number>` | Every id of its registry, deleted ones included |
+
+`result` is the hash of the one line that the Job at the source ends with (`move-result/1 ...`). It has to name lists, sealed
+fields **and dump**, each once. The erasures of the source travel in the sealed file, so the same hash covers them; a line may name them too.
+
+**The calls** (`operator`, unless it says otherwise). Each step may be called again: it goes on where it stopped.
+
+| Call | At | What it does |
+|---|---|---|
+| `POST /tenants/{id}/move/arrival` | Target | Gives the generation. Every field is required: `from`, `sourceGeneration`, `build`, `displayName`, `env`, `tier`, `class`, `ring`, `encryptedColumns` (a list of `schema.table.column`, empty if there are none). After a recovery the same call says the columns again, which no record has |
+| `POST /tenants/{id}/move/arrival/record` `{ publicKey? }` | Target | Takes the public key from the Job that made the pair, then signs and stores `arrival`. A key in the call is only compared |
+| `POST /tenants/{id}/move/rehearsal` `{ generation, encryptedColumns }`, `DELETE` | Source | Begins and ends a rehearsal, for the stored `arrival` of that generation. The state does not change. Only a tenant that is `ready` |
+| `POST /tenants/{id}/move/stop` `{ generation, encryptedColumns }`, `DELETE` | Source | Stops the tenant for the stored `arrival` of that generation, whose key the Job seals for; calls that off |
+| `POST /tenants/{id}/move/copied` `{ to, generation, stop }` or `{ ..., rehearsal }` | Source | Signs which files the Job of that very stop or rehearsal made |
+| `POST /tenants/{id}/move/departure` `{ to, generation }` | Source | Signs `departure`. From here only `refused` brings the tenant back |
+| `POST /tenants/{id}/move/acceptance` | Target | Accepts, stores `taken`, and only then opens. **No way back but a second move** |
+| `POST /tenants/{id}/move/refusal` | Target | Gives the tenant back, once its copy and key pair are seen gone |
+| `POST /tenants/{id}/move/return` | Source | Takes it back with the stored `refused`: suspended, until a person resumes it |
+| `POST /move-records` `{ record }` | Both | Takes a file from the other hub: stored first, then acted on. Only one that this hub waits for |
+| `GET /move-records/{id}/{generation}/{record}` | Both, any role | The signed file, to carry |
+| `POST /tenants/{id}/move/arrival/agreement` `{ from, sourceGeneration }`, called twice | The hub that it left, two `offboarder`s | Two people agree to one arrival back, whose preparation removes the copy that is still here. They are told that it is lost even if the return is refused |
+| `GET /tenants/{id}/move/highest-generation` | Source, any role | The highest generation that this hub has used or seen for the id, whoever gave it. The target gives it as `sourceGeneration`: the source takes no `arrival` that is not above it |
+| `GET /tenants/{id}/move/jobs` | Both, any role | The Jobs of the tenant's moves, and why one of them refused. Only shown: the service tries nothing again. A refused acceptance leaves the product off |
+| `POST /id-lists` `{ to }`, `POST /id-lists/received` `{ record }`, `GET /id-lists/{number}` | Both | Hands the right to onboard to the other hub |
+
+`409`: refused, with the reason. `503`: the store, the cluster or the head of the tenants repository cannot be read, so nothing was decided.
+
+- **An order to close** is written down in every state. In `departing`, `prepared` and `arriving` it is accepted, and the move carries it.
+  Where the tenant is at the other hub the answer is `409` and names that hub; the API shows it as `move.notInForce`, and the event kind ends
+  in `-not-in-force`. An offboarding at a hub whose tenant was taken is of the copy that is left there, and the answer says so.
+- **What does not move.** A tenant is not stopped for a move while this hub knows something that no record carries: data gone or unknown, a
+  restore that nobody else has confirmed by a resume, an open offboarding request, a purge that waits or has a date, a change of tier.
+- **An order ends a rehearsal** in the same decision. The tenant file of a closed tenant never has one.
+- **A return** needs the name of the database that is still here. If two offboarders agreed to that very arrival, its preparation removes the
+  old database and its credential, and `arrival` is signed only when both are seen gone. This hub's Transit key of the tenant stays, and so do
+  the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
+  return is refused, the tenant is `departed` again, with its old purge date and without the copy.
+- **After the acceptance** the tenant file says `accepting` until the provisioning Job of the acceptance is seen to succeed; for a tenant
+  accepted while closed that is at its first resume. A Job that failed or refused leaves the field, and `move/jobs` shows why. Until then the
+  tenant is not stopped for another move.
+- **The target accepts with two results** of its Jobs for this very stop: `in`, equal lists and every field open; `erasures`, every erasure
+  of the source is on the list of this hub. Both name the same `source` and the same file of erasures, by its hash.
+- **The emergency refusal** is put into the target's store **first**, by hand, and brought to the source only if that store took it: a store
+  that has `taken` refuses it.
+- **Numbers that another hub or a person chooses** are bounded, because a number is stored for good and the next one has to be above it. A
+  generation is at most 1,001 above the highest that the source knows, and a typed `sourceGeneration` at most 1,000 above the highest at the
+  target. *If a target is really that far ahead*, the source refuses its `arrival` and stores nothing. Then two people read
+  `highest-generation` and the events of the id at both hubs. A mistake of the target cannot be taken back there: the tenant goes to another
+  hub, or waits. If the number is right, `MaxStep` is raised for this case in a reviewed change of the code at both hubs, and put back
+  after the move. That the target has such a number is no reason by itself. The number of a stop counts for one arrival only: after a bad one
+  the target refuses the arrival and prepares another.
+- **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
+  onboarded either, whatever the registry says.
+- **The numbers of stops and rehearsals** come from the clock (seconds since 2026-01-01), and are always above the last. So a registry that
+  was brought back never gives a number twice, and the lists of a stop that it forgot never count again.
+- **Two hubs at a time.** `Moves:Peers` has one entry; the service does not start with two. The next pair begins when everything with the first
+  hub is closed. Then that hub goes to `Moves:Former:<n>`, with `ClosedBy`: two names. The service looks too: it refuses a move or a list with
+  the new hub while an arrival with a former one has no answer, or while its full list of ids, and with it the right to onboard, is not here.
+  The next list that this hub signs has the ids of both. Of a former hub only an answer is still taken.
+- **Settings:** `Moves:Hub`, `Moves:Peers:0:Name` and `:Fingerprint`, `Moves:Former:<n>:Name`, `:Fingerprint` and `:ClosedBy:<n>`,
+  `Moves:OnboardsFirst` (the same value at both hubs; for a later pair the hub that has the right then),
+  `Moves:EmergencyKey`, `Moves:StoreRemote`, `Moves:StoreWorkDir`; `Moves:SigningKey` and `Moves:GnupgHome` are those of `GitOps` if not set.
+  A peer's key never goes where Argo CD looks for the key of commits.
+- **The store** is a Git repository with a hook that only takes new records: `reference/provider-migration/store/`.
+
 ## Tests
 
 Two levels:
 
 | Task | What | Where it runs |
 |---|---|---|
-| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, the release ring and its refusals, the example tenant files against the service's own output, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository | Mac and CI; part of `task verify` |
-| `task services:test:db` | The Job step that ends a tenant's sessions: a running statement, a frozen database, an attempt killed halfway, a product that keeps connecting, a database already gone. Registry on a real PostgreSQL 17: the values given to the rows of an old registry, class and ring, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
+| `task services:test` | HTTP contract with a fake registry: validation, roles, `401`/`403`, lifecycle rules, outbox entries, events, the reconciliation report. The GitOps writer and worker on a bare repository made with `git init --bare` and a GnuPG key generated per test class: signed commits, no-op rewrite, rejected push retried once (twice is an error), refusal on a head unsigned or signed by another key, removal only after a verified purge, crash between push and completion, restore. The observer against a fake cluster (readiness, the Job of another tenant file, the deadline, the phases of a tier change, a suspension asked and applied, the order of suspension, grace period and purge, a tenant held by a window, which sync may start, the product, the release ring and its refusals, the example tenant files against the service's own output, purge verification and deletion evidence); the request that starts a sync; the evaluation of sync windows; the Application and Job parsing; the reconciler and the repository reader on a bare repository. The comparison with the records of the moves: every row of annex H, and each copy that is lost, older or newer. The moves between hubs: records with real signatures, the store with its real hook, the rules in every state, two services over HTTP with a stand-in cluster, and the sequences of the model of `reference/provider-migration/model/` | Mac and CI; part of `task verify` |
+| `task services:test:db` | The Job step that ends a tenant's sessions: a running statement, a frozen database, an attempt killed halfway, a product that keeps connecting, a database already gone. Registry on a real PostgreSQL 17: the values given to the rows of an old registry, class and ring, an applied suspension written only on the suspension it was seen for, held and its end, the purge date; `409` on a duplicate, two parallel requests for a new id and for a deleted id (one `202`, one `409`, one outbox entry), append-only events, offboarding with two subjects, outbox completion recorded once, the purge lookup. From `POST /tenants` to one signed commit with its SHA in the events. The observer's transitions: applied only to the row as read, the move phase, re-onboarding clears it, events with detail, tenants with a pending outbox entry. The registry of a move (`Moves/MoveDatabaseTests.cs`, written on 2026-12-25 and **not run yet**) | Machine `cad` only; part of `task e2e`, not of `verify` or CI |
 
 `services:test:db` runs `task machine:status` first. It then starts
 `cad-control-plane-registry-test`, from `docker.io/library/postgres:17`, in

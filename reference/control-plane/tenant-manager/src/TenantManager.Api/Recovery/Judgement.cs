@@ -34,6 +34,15 @@ public enum VerdictKind
     /// <summary>A purge that waits for a person: the tenant is closed and nothing of it is removed.</summary>
     Held,
     Deleted,
+
+    /// <summary>It left for another hub (ADR 0018). Closed here, and opened by nobody: the tenant may be open there.</summary>
+    Departed,
+
+    /// <summary>It was coming from another hub. Closed: that one may have it, and may have it open.</summary>
+    Arriving,
+
+    /// <summary>Its arrival here has ended.</summary>
+    Refused,
 }
 
 public sealed record Verdict(VerdictKind Kind, int Generation, IReadOnlyList<string> Reasons);

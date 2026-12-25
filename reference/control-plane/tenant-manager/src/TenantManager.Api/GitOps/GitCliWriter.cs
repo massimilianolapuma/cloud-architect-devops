@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Domain;
+using TenantManager.Api.Moves;
 
 namespace TenantManager.Api.GitOps;
 
@@ -158,9 +160,14 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             throw new ArgumentException($"invalid ring {spec.Ring}", nameof(spec));
         }
         // Only the move from standard to premium is built (design D10): its copy and retire phases.
-        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire"))
+        // The other words are the states of a move between hubs (ADR 0018).
+        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire") && !TenantRules.IsFileWord(spec.Move))
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
+        }
+        if (WhyNotWritten(spec) is { } unfit)
+        {
+            throw new ArgumentException($"the fields of a move between hubs do not fit together: {unfit}", nameof(spec));
         }
 
         var sb = new StringBuilder();
@@ -176,7 +183,54 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append($"move: \"{spec.Move}\"\n");
         }
+        if (spec.OfHubs is { } move)
+        {
+            static string Files(SourceFiles f) => f.Result is null ? $"{{\"stop\": {f.Stop}}}" : $"{{\"result\": \"{f.Result}\", \"generation\": {f.Generation}, \"stop\": {f.Stop}}}";
+            void Line(string name, string? value)
+            {
+                if (value is not null)
+                {
+                    sb.Append(name).Append(": ").Append(value).Append('\n');
+                }
+            }
+            Line("stop", move.Stop?.ToString(CultureInfo.InvariantCulture));
+            Line("arrival", move.Arrival is { } arrival ? $"{{\"generation\": {arrival.Generation}, \"publicKey\": \"{arrival.PublicKey}\"}}" : null);
+            Line("arrivalChart", move.ArrivalChart is null ? null : $"\"{move.ArrivalChart}\"");
+            Line("copied", move.Copied is null ? null : Files(move.Copied));
+            Line("accepting", move.Accepting ? "true" : null);
+            Line("rehearsal", move.Rehearsal is null ? null : Files(move.Rehearsal));
+            Line("encryptedColumns", move.EncryptedColumns is null ? null : $"\"{move.EncryptedColumns}\"");
+        }
         return sb.ToString();
+    }
+
+    /// <summary>One line without the frame. Whether it is a key that may be used was looked at in the signed <c>arrival</c>.</summary>
+    [GeneratedRegex(@"^[A-Za-z0-9+/]+={0,2}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Base64Pattern();
+
+    /// <summary>What the tenant chart would refuse, so that no file is written that nobody can render.</summary>
+    private static string? WhyNotWritten(TenantSpec spec)
+    {
+        var (of, word) = (spec.OfHubs ?? new HubFields(), TenantRules.IsFileWord(spec.Move) ? spec.Move : null);
+        static bool Whole(SourceFiles f) => f.Result?.Length == 64 && MoveText.IsHash("sha256:" + f.Result) && f is { Generation: > 0, Stop: > 0 };
+        var atSource = of.Rehearsal is { Result: null };
+        var rehearsalFits = of.Rehearsal is not { } run || (atSource
+            ? spec is { Move: null, Lifecycle: Lifecycle.Active } && run is { Generation: null, Stop: > 0 }
+            : word == TenantStates.Arriving && Whole(run) && run.Result != of.Copied?.Result);
+        var arrivalFits = (of.Arrival is not null) == (word == TenantStates.Departing || atSource) && (of.Arrival is not { } a || (a.Generation > 0 && Base64Pattern().IsMatch(a.PublicKey)));
+        return new (bool Wrong, string Why)[]
+        {
+            ((word is not null || of.Rehearsal is not null) && spec.Tier != Tiers.Standard, "only a standard tenant moves"),
+            (word is TenantStates.Departed or TenantStates.Refused && spec.Lifecycle == Lifecycle.Active, "it is not here, and its file is closed"),
+            (word is TenantRules.Prepared or TenantStates.Arriving or TenantStates.Departing && spec.Lifecycle == Lifecycle.Purge, "no purge before the move ends"),
+            (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
+            (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
+            (of.Copied is { } copied && (word is TenantRules.Prepared or TenantStates.Refused || of.ArrivalChart is null || !Whole(copied)), "copied is of a tenant that arrived with a chart, and is whole"),
+            (of.Accepting && (of.Copied is null || spec.Move is not null || spec.Lifecycle == Lifecycle.Purge), "accepting is of a tenant that is accepted, and not purged"),
+            (!rehearsalFits, "a rehearsal is of a tenant that is active, or of an arrival, and never of the files of a stop"),
+            (!arrivalFits, "the source names the arrival in a stop and in a rehearsal"),
+            (of.EncryptedColumns is { } columns && (columns.Length == 0 || !TenantRules.IsColumns(columns)), "encryptedColumns"),
+        }.FirstOrDefault(c => c.Wrong).Why;
     }
 
     private static string LifecycleValue(Lifecycle lifecycle) => LifecycleNames.Of(lifecycle);
@@ -184,7 +238,8 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// <summary>
     /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|change ring to &lt;ring&gt;|suspend|resume|purge</c>,
     /// from what changes against the file on the head; <c>offboard</c> is the
-    /// removal. A change outside these is <c>update</c>.
+    /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs. A change
+    /// outside these is <c>update</c>.
     /// </summary>
     private static string Message(TenantSpec spec, string? old) => Message(spec.Id, Render(spec), old);
 
@@ -192,7 +247,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
+        string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantRules.IsFileWord(move) ? move : null;
         var verb = content is null ? "offboard"
+            : HubMoveIn(content) is { } now && (old is null || now != HubMoveIn(old)) ? $"move {now}"
+            : old is not null && HubMoveIn(old) is not null && HubMoveIn(content) is null && Field(content, "lifecycle") != "purge" ? "move ended"
             : old is null
             ? "onboard"
             : Becomes("suspended") ? "suspend"
