@@ -147,7 +147,7 @@ public static class MoveJobReader
         {
             ("provision", "accepted") => (MoveJobModes.Accepted, null),
             ("end-move", "refused") => (MoveJobModes.EndMove, null),
-            ("deprovision", _) when args.Contains("--keep-key") => (MoveJobModes.RemoveCopy, null),
+            ("deprovision", _) when Arg("--keep-key") == "true" => (MoveJobModes.RemoveCopy, null),
             _ => null,
         };
     }

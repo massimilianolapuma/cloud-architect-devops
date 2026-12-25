@@ -373,7 +373,7 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   failed: no result. The observer reads the provisioning Jobs by the same rule. *Limit*: whoever may make Jobs in `provisioning` can write the
   annotation too; only the right to do so and the fence keep them out.
 - **A return, step by step:** the file says `prepared` and `oldCopy: true` until the Job that removes the old copy has succeeded and Argo CD is
-  synced and healthy at that very file. The observer takes the field out, and only then the key pair is made. Until then the preparation is not given up.
+  synced and healthy at that very file. The observer takes the field out, and only then the key pair is made. A preparation that is given up before is `refused` with the same field, and the removal goes on.
 - **After the acceptance** the tenant file says `accepting` until the provisioning Job of the acceptance is seen to succeed; for a tenant
   accepted while closed that is at its first resume. A Job that failed or refused leaves the field, and `move/jobs` shows why. Until then the
   tenant is not stopped for another move.

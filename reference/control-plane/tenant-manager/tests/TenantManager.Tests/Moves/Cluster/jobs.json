@@ -48,6 +48,108 @@
    }
   }
  ],
+ "prepared-old-copy": [
+  {
+   "metadata": {
+    "name": "end-sessions-acme-dc0a3ac8",
+    "namespace": "provisioning",
+    "labels": {
+     "tenant.cad/id": "acme",
+     "tenant.cad/tier": "standard",
+     "app.kubernetes.io/part-of": "tenant",
+     "tenant.cad/generation": "5",
+     "tenant.cad/lifecycle": "active",
+     "tenant.cad/move": "prepared",
+     "tenant.cad/stop": "123456789",
+     "app.kubernetes.io/component": "end-sessions"
+    }
+   },
+   "spec": {
+    "template": {
+     "spec": {
+      "containers": [
+       {
+        "name": "end-sessions",
+        "args": [
+         "--mode",
+         "end-sessions",
+         "--tenant",
+         "acme",
+         "--credential-secret",
+         "data/tenant-acme-db",
+         "--db-host",
+         "shared-rw.data.svc.cluster.local.",
+         "--db-name",
+         "tenant_acme",
+         "--db-ca-file",
+         "/db-ca/ca.crt"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "provision-acme-dc0a3ac8",
+    "namespace": "provisioning",
+    "labels": {
+     "tenant.cad/id": "acme",
+     "tenant.cad/tier": "standard",
+     "app.kubernetes.io/part-of": "tenant",
+     "tenant.cad/generation": "5",
+     "tenant.cad/lifecycle": "active",
+     "tenant.cad/move": "prepared",
+     "tenant.cad/stop": "123456789",
+     "app.kubernetes.io/component": "provision"
+    }
+   },
+   "spec": {
+    "template": {
+     "spec": {
+      "containers": [
+       {
+        "name": "provision",
+        "args": [
+         "--mode",
+         "deprovision",
+         "--tenant",
+         "acme",
+         "--tier",
+         "standard",
+         "--credential-secret",
+         "data/tenant-acme-db",
+         "--db-host",
+         "shared-rw.data.svc.cluster.local.",
+         "--db-name",
+         "tenant_acme",
+         "--tenant-namespace",
+         "tenant-acme",
+         "--openbao-address",
+         "http://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-auth-mount",
+         "kubernetes",
+         "--openbao-role",
+         "provisioner",
+         "--kv-mount",
+         "secret",
+         "--transit-mount",
+         "transit",
+         "--stop",
+         "123456789",
+         "--keep-key",
+         "true",
+         "--db-ca-file",
+         "/db-ca/ca.crt"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ ],
  "departing": [
   {
    "metadata": {
@@ -624,54 +726,6 @@
   }
  ],
  "refused": [
-  {
-   "metadata": {
-    "name": "provision-acme-8333c017",
-    "namespace": "provisioning",
-    "labels": {
-     "tenant.cad/id": "acme",
-     "tenant.cad/tier": "standard",
-     "app.kubernetes.io/part-of": "tenant",
-     "tenant.cad/generation": "5",
-     "tenant.cad/lifecycle": "suspended",
-     "tenant.cad/move": "refused",
-     "app.kubernetes.io/component": "provision"
-    }
-   },
-   "spec": {
-    "template": {
-     "spec": {
-      "containers": [
-       {
-        "name": "provision",
-        "args": [
-         "--mode",
-         "end-move",
-         "--tenant",
-         "acme",
-         "--move-state",
-         "refused",
-         "--generation",
-         "5",
-         "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
-         "--openbao-auth-mount",
-         "kubernetes",
-         "--openbao-role",
-         "provisioner",
-         "--kv-mount",
-         "secret",
-         "--transit-mount",
-         "transit"
-        ]
-       }
-      ]
-     }
-    }
-   }
-  }
- ],
- "refused-prepared": [
   {
    "metadata": {
     "name": "provision-acme-8333c017",

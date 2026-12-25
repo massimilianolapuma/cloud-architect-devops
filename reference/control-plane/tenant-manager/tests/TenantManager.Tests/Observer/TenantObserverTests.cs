@@ -324,7 +324,7 @@ public sealed class TenantObserverTests
     public async Task TheOldCopyOfAReturn_LeavesTheFile_OnceItIsSeenGone()
     {
         var hub = new HubInMemory("site-a", _registry);
-        _registry.Seed(Seed(TenantStates.Arriving) with { HubMove = new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), OldCopy = true, EncryptedColumns = "" } });
+        _registry.Seed(Seed(TenantStates.Arriving) with { HubMove = new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), OldCopy = true, EncryptedColumns = "", Before = new DepartedBefore(1, "site-b", 2, "x", 7, ClosedMarks.None, null) } });
         async Task<string> FileAfterARound()
         {
             await Observer(moves: hub.Moves).ObserveOnceAsync(CancellationToken.None);
@@ -333,10 +333,10 @@ public sealed class TenantObserverTests
         foreach (var answer in new bool?[] { false, null })
         {
             hub.Cluster.OldCopyIsGone = answer;
-            Assert.EndsWith("oldCopy: true\n", await FileAfterARound());
+            Assert.EndsWith("oldCopy: true\nstop: 7\n", await FileAfterARound());
         }
         (hub.Cluster.OldCopyIsGone, hub.Cluster.Down) = (true, true);
-        Assert.EndsWith("oldCopy: true\n", await FileAfterARound());
+        Assert.EndsWith("oldCopy: true\nstop: 7\n", await FileAfterARound());
         Assert.Empty(_registry.Outbox);
         hub.Cluster.Down = false;
         Assert.EndsWith("move: \"prepared\"\n", await FileAfterARound());

@@ -562,8 +562,16 @@ public sealed class MoveRulesTests
         Assert.Contains("the old copy is not seen gone", Refused(TenantRules.GiveArrivalKey(prepared, [PairJob(3)], null, Records.A)));
         Refused(TenantRules.OldCopySeenGone(prepared, false));
         Refused(TenantRules.OldCopySeenGone(prepared, null));
-        Assert.EndsWith("move: \"prepared\"\noldCopy: true\n", GitCliWriter.Render(OutboxProcessor.SpecOf(prepared)));
-        Assert.Contains("goes on until it is seen gone", Refused(TenantRules.Refuse(prepared, null, Records.A)));
+        Assert.EndsWith("move: \"prepared\"\noldCopy: true\nstop: 1\n", GitCliWriter.Render(OutboxProcessor.SpecOf(prepared)));
+        // Given up before: the removal goes on in the refused row, and nothing of the rest counts before it.
+        var given = Do(prepared, TenantRules.Refuse(prepared, null, Records.A));
+        Assert.EndsWith("move: \"refused\"\noldCopy: true\nstop: 1\n", GitCliWriter.Render(OutboxProcessor.SpecOf(given)));
+        Assert.Contains("goes on until it is seen gone", Refused(TenantRules.ArrivalSeenGone(given, true)));
+        given = Do(given, TenantRules.OldCopySeenGone(given, true));
+        Assert.EndsWith("move: \"refused\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(given)));
+        given = Do(given, TenantRules.ArrivalSeenGone(given, true));
+        given = Do(given, TenantRules.RecordStored(given, given.HubMove!.Paper!, Now));
+        Assert.Equal((TenantStates.Departed, true), (given.State, given.HubMove!.CopyGone));
         Assert.Equal(OutboxKinds.Move, TenantRules.OldCopySeenGone(prepared, true).OutboxKind); // the file changes in the same step
         var free = Do(prepared, TenantRules.OldCopySeenGone(prepared, true));
         Assert.EndsWith("move: \"prepared\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(free)));
@@ -1028,7 +1036,7 @@ public sealed class MoveRulesTests
         var hex = new string('c', 64);
         foreach (var bad in new[]
         {
-            files with { OfHubs = files.OfHubs! with { OldCopy = true } }, stop with { Move = null, OfHubs = new(OldCopy: true) }, stop with { Move = TenantRules.Prepared, OfHubs = new(Stop: 1, OldCopy: true) },
+            files with { OfHubs = files.OfHubs! with { OldCopy = true } }, stop with { Move = null, OfHubs = new(OldCopy: true) }, stop with { Move = TenantRules.Prepared, OfHubs = new(OldCopy: true) },
             stop with { Lifecycle = Lifecycle.Purge }, stop with { OfHubs = null }, stop with { OfHubs = stop.OfHubs! with { Stop = 0 } }, stop with { OfHubs = stop.OfHubs! with { Arrival = null } },
             stop with { OfHubs = stop.OfHubs! with { Copied = new(hex, 1, 1) } }, stop with { OfHubs = stop.OfHubs! with { Rehearsal = new(null, null, 1) } }, stop with { OfHubs = stop.OfHubs! with { EncryptedColumns = "x" } },
             stop with { Tier = "premium", Ring = "premium" }, OutboxProcessor.SpecOf(Departed()) with { Lifecycle = Lifecycle.Active },

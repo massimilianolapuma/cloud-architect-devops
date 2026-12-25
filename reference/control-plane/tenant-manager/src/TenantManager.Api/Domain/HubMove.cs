@@ -116,7 +116,7 @@ public sealed record HubMove
     /// <summary>While arriving over a departed tenant: what the row said before. If the arrival is refused, the tenant is departed again, with its old purge date.</summary>
     public DepartedBefore? Before { get; init; }
 
-    /// <summary>While prepared: that old database and credential are here still. No <c>arrival</c> is signed before they are seen gone.</summary>
+    /// <summary>While prepared, and once that preparation was given up: that old database and credential are here still. No <c>arrival</c> is signed before they are seen gone.</summary>
     public bool OldCopy { get; init; }
 
     /// <summary>

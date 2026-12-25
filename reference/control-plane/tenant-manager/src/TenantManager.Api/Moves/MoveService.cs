@@ -267,6 +267,16 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     /// <summary>Sees the copy and the key pair gone, and only then signs the refusal, if nobody else has.</summary>
     private async Task<RegistryResult> FinishRefusalAsync(Tenant row, Audit audit, CancellationToken ct)
     {
+        // Of a return that was only prepared the old copy goes first. The end of the pair has a Job of its own, after that.
+        if (row.HubMove is { OldCopy: true })
+        {
+            var looked = await LookForOldCopyAsync(row, audit, ct);
+            if (looked.Kind != ResultKind.Accepted)
+            {
+                return looked;
+            }
+            row = looked.Tenant!;
+        }
         if (row.HubMove is { ArrivalGone: false })
         {
             var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row, ct));

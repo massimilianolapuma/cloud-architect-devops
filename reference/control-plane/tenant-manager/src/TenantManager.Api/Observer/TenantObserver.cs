@@ -156,7 +156,7 @@ public sealed class TenantObserver(
                     case TenantStates.Departed:
                         await ObserveCopyAsync(tenant, ct);
                         break;
-                    case TenantStates.Arriving when moves is not null && tenant.HubMove is { OldCopy: true }:
+                    case TenantStates.Arriving or TenantStates.Refused when moves is not null && tenant.HubMove is { OldCopy: true }:
                         await moves.LookForOldCopyAsync(tenant, new Audit("tenant-manager", "observer"), ct);
                         break;
                     case TenantStates.Deleting:

@@ -445,7 +445,7 @@ public static partial class TenantRules
     /// <summary>Somebody looked, and nothing of the old copy's database and credential is left. Null is no answer.</summary>
     public static Decision OldCopySeenGone(Tenant? tenant, bool? gone) =>
         tenant is null ? Decision.NotFound()
-            : tenant.State != TenantStates.Arriving || !MoveOf(tenant).OldCopy ? Decision.Conflict($"no old copy to look for: the tenant is {tenant.State}")
+            : tenant.State is not (TenantStates.Arriving or TenantStates.Refused) || !MoveOf(tenant).OldCopy ? Decision.Conflict($"no old copy to look for: the tenant is {tenant.State}")
             : gone != true ? Decision.Conflict($"the database and the credential of the old copy are {(gone is null ? "not known to be" : "not")} gone. Ask again")
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OutboxKind: OutboxKinds.Move, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false } });
 
@@ -710,10 +710,6 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the departure is accepted: from here only a second move brings the tenant back");
         }
-        if (move.OldCopy)
-        {
-            return Decision.Conflict("the removal of the old copy goes on until it is seen gone: then this preparation can be given up");
-        }
         if (departure is not null && NotThisMove(departure, RecordKinds.Departure, tenant, move.Hub, hub, tenant.Generation) is { } other)
         {
             return Decision.Conflict(other);
@@ -730,6 +726,7 @@ public static partial class TenantRules
     public static Decision ArrivalSeenGone(Tenant? tenant, bool? gone) =>
         tenant is null ? Decision.NotFound()
             : tenant.State != TenantStates.Refused || MoveOf(tenant).ArrivalGone ? Decision.Conflict($"no ended arrival to look for: the tenant is {tenant.State}")
+            : MoveOf(tenant).OldCopy ? Decision.Conflict("the removal of the old copy goes on until it is seen gone, and only then the rest is looked for")
             : gone != true ? Decision.Conflict($"the copy and the key pair of generation {tenant.Generation} are {(gone is null ? "not known to be" : "not")} gone. Ask again")
             : MoveOf(tenant) is { Stored: true, Before: { } before } ? DepartedAgain(tenant, before, new JsonObject { ["refused"] = tenant.Generation })
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalGone, OnRow: t => t with { HubMove = MoveOf(t) with { ArrivalGone = true } });

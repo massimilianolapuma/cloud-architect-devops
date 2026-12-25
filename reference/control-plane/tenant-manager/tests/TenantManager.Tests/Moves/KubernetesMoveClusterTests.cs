@@ -15,7 +15,7 @@ namespace TenantManager.Tests.Moves;
 
 /// <summary>
 /// The Jobs of a move out of the answers of the API. `Cluster/jobs.json` has the Jobs that the tenant chart renders
-/// from the example files (metadata and arguments, chart at 8140729); uid, tracking id, status and Pods are put on here
+/// from the example files (metadata and arguments, chart at 6b0d1a6); uid, tracking id, status and Pods are put on here
 /// in the form of the API. **Nothing was recorded from a cluster.**
 /// </summary>
 public sealed class KubernetesMoveClusterTests
@@ -303,21 +303,16 @@ public sealed class KubernetesMoveClusterTests
     {
         var row = new Tenant("acme", "A", "prod", "standard", "in-cluster", prepared ? TenantStates.Arriving : TenantStates.Refused, 5, DateTimeOffset.UtcNow)
         {
-            HubMove = new HubMove { Hub = Records.B, HubGeneration = 4, Build = prepared ? Records.Build : null, OldCopy = prepared, EncryptedColumns = "" },
+            HubMove = new HubMove { Hub = Records.B, HubGeneration = 4, Build = prepared ? Records.Build : null, OldCopy = prepared, EncryptedColumns = "", Before = new DepartedBefore(1, Records.B, 4, "x", 7, ClosedMarks.None, null) },
         };
         _files.Text = GitCliWriter.Render(OutboxProcessor.SpecOf(row));
         return row;
     }
 
-    /// <summary>The form that D5c gives the Job. The chart does not render it yet: it is made here from the one of a purge.</summary>
     private void RemovalJob(int generation = 5, bool keepsTheKey = true, bool succeeded = true)
     {
-        var job = Add("departed-purge", "provision-", null, succeeded);
+        var job = Add(keepsTheKey ? "prepared-old-copy" : "departed-purge", "provision-", null, succeeded);
         job["metadata"]!["labels"]!["tenant.cad/generation"] = $"{generation}";
-        if (keepsTheKey)
-        {
-            job["spec"]!["template"]!["spec"]!["containers"]![0]!["args"]!.AsArray().Add("--keep-key");
-        }
     }
 
     [Fact]
