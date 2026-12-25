@@ -41,6 +41,16 @@ public sealed class OpenBaoClient(HttpClient http)
         await EnsureAsync(response, path, ct);
     }
 
+    /// <summary>A request whose answer matters, such as a batch of fields to decrypt.</summary>
+    public async Task<JsonElement> PostAsync(string path, object body, CancellationToken ct)
+    {
+        using var request = Request(HttpMethod.Post, path);
+        request.Content = JsonContent.Create(body);
+        using var response = await http.SendAsync(request, ct);
+        await EnsureAsync(response, path, ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+    }
+
     public async Task DeleteAsync(string path, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Delete, path);
