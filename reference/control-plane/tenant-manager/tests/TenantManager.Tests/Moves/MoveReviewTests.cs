@@ -351,6 +351,34 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         Assert.Equal((ResultKind.Accepted, ResultKind.Accepted, 4), (r.Kind, again.Kind, a.Row!.Generation));
     }
 
+    /// <summary>The other way round: the store is the older one. What the row knows to be stored is not there.</summary>
+    [Fact]
+    public async Task AStoreThatLacksWhatTheRowKnows_StopsEveryWrite()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Move(a, b);
+        foreach (var (hub, lost, says) in new[] { (a, "acme/2/taken", "`taken` is stored"), (b, "acme/2/taken", "`taken` of this hub is not there"), (a, "acme/2/departure", "`departure` is stored") })
+        {
+            hub.Store.Files.Remove(lost);
+            var why = await new MoveGuard(hub.Registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(hub.Name), new WordSeal(HubInMemory.KeyOf(hub.Name)))).WhyNotAsync(No);
+            Assert.Contains($"the record store of {hub.Name} lacks what the registry knows: acme: ", why);
+            Assert.Contains(says, why);
+            Assert.Contains("recovery add-record", why);
+        }
+    }
+
+    /// <summary>It came back, with an order to close. A row from before the departure is of the same generation, and does not know the order: its stop shows it.</summary>
+    [Fact]
+    public void ARowFromBeforeADepartureThatWasGivenBack_IsBehind()
+    {
+        var state = MoveHistory.Of("acme", [Records.Arrival(), Records.Copied(), Records.Departure(), Records.Refused() with { Closed = ClosedMarks.Suspended }], Records.A);
+        Assert.Equal(MovedTo.Back, state!.To);
+        Assert.Contains("gave it back", MoveWitness.IsBehind(Ready(), state));
+        Assert.Null(MoveWitness.IsBehind(Ready() with { HubMove = new HubMove { Stop = 1 } }, state));
+        Assert.Null(MoveWitness.IsBehind(Ready(2), state)); // a later life of its own
+    }
+
     /// <summary>An old refusal is a signed record for ever, and anybody can bring it again. It closes no later stop, and turns no move into an offboarding.</summary>
     [Fact]
     public async Task TheOrderOfAnEarlierRefusal_MarksNoLaterStop()
