@@ -116,20 +116,23 @@ public class MoveOptionsTests
         static void Refused(string example, params string[] more) => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. Args(example, "move-"), .. more]));
     }
 
-    /// <summary>The chart does not say yet which result was accepted. The arguments for it are here.</summary>
+    /// <summary>Which result was accepted: all three arguments or none, with or without the folder.</summary>
     [Fact]
     public void Accepted_CanSayWhichResult()
     {
         string[] result = ["--source-result", new string('b', 64), "--source-stop", "7", "--source-generation", "3"];
 
-        var o = JobOptions.Parse([.. Args("accepted", "provision-"), .. result, "--move-folder", "/move"]);
+        // The fixture's Job without them, whether the chart that made the fixture gives them or not.
+        string[] job = [.. Args("accepted", "provision-").Chunk(2).Where(a => !result.Append("--move-folder").Contains(a[0])).SelectMany(a => a)];
+
+        var o = JobOptions.Parse([.. job, .. result, "--move-folder", "/move"]);
 
         Assert.Equal((new LoadMark(false, 7, new string('b', 64)), 3L, "/move"), (o.Accepted, o.SourceGeneration, o.MoveFolder));
-        Assert.Null(JobOptions.Parse(Args("accepted", "provision-")).Accepted);
-        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), .. result[..4]]));
-        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--move-folder", "/move"]));
+        Assert.Null(JobOptions.Parse(job).Accepted);
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. job, .. result[..4]]));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. job, "--move-folder", "/move"]));
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("arriving", "provision-"), .. result]));
-        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("accepted", "provision-"), "--source-result", "x", .. result[2..]]));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. job, "--source-result", "x", .. result[2..]]));
     }
 
     /// <summary>It has no login and no key, so it takes no argument that would name one.</summary>
