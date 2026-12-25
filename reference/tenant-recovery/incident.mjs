@@ -50,6 +50,9 @@ export function decideAct(then, now) {
   if (!then) refuse('the tenant did not exist at that moment');
   if (!now) refuse('the tenant has no file today: a purged tenant is not restored by this runbook');
   if (then.generation !== now.generation) refuse(`the moment is in generation ${then.generation}, the tenant is in generation ${now.generation}`);
+  const why = whyNotNow(now);
+  if (why) refuse(why);
+  if (['prepared', 'arriving', 'refused'].includes(then.move)) refuse(`at that moment the tenant had not arrived here yet (${then.move}): choose a later one, or restore at the hub that it came from`);
   return serverOf(then) && serverOf(then) === serverOf(now) ? 'switch' : 'copy';
 }
 
@@ -134,23 +137,47 @@ export function purgedSince(list, moment) {
   return list.lines.filter((l) => instant(l.at) >= instant(moment)).map((l) => tenantId(l.id));
 }
 
-// ---- the tenant file (reference/gitops/tenants/README.md): flat, one field a line ----
-export function tenantFile(text) {
-  return Object.fromEntries(text.split('\n').filter(Boolean).map((l) => {
-    const m = /^([a-zA-Z]+): (?:"([^"\\]*)"|(\d+))$/.exec(l);
-    return m ? [m[1], m[3] === undefined ? m[2] : Number(m[3])] : refuse(`not a line of a tenant file: ${JSON.stringify(l)}`);
-  }));
+// ---- the tenant file (reference/gitops/tenants/README.md) ----
+// One field a line: a text, a number, `true`, or a map of texts and numbers as JSON on that line, in the one written form.
+const written = (map) => `{${Object.entries(map).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}}`;
+function valueOf(text) {
+  if (/^("[^"\\]*"|0|[1-9][0-9]{0,14}|true)$/.test(text)) return JSON.parse(text);
+  if (!text.startsWith('{')) return undefined;
+  let map; try { map = JSON.parse(text); } catch { return undefined; }
+  const flat = Object.values(map).every((v) => (typeof v === 'string' ? !/["\\]/.test(v) : Number.isSafeInteger(v)));
+  return flat && written(map) === text ? map : undefined; // the same text again: no field twice, no other spelling
 }
+export function tenantFile(text) {
+  const file = new Map();
+  for (const l of text.split('\n').filter(Boolean)) {
+    const m = /^([a-zA-Z]+): (.*)$/.exec(l), value = m && valueOf(m[2]);
+    if (!m || value === undefined || file.has(m[1])) refuse(`not a line of a tenant file: ${JSON.stringify(l)}`);
+    file.set(m[1], value);
+  }
+  return Object.fromEntries(file);
+}
+// While data of the tenant are on their way, a restore would work on a copy that somebody else is reading, loading or
+// removing, and its commits would go between those of the move.
+export function whyNotNow(file) {
+  if (['standard-to-premium', 'standard-to-premium-retire'].includes(file.move)) return `the tenant changes its tier (${file.move}): let that end first`;
+  if (file.move === 'departed') return 'the tenant has departed to another hub: its data of today are there, and so is the restore';
+  if (file.move) return `the tenant moves to another hub (${file.move}): the move ends first, or is called off`;
+  if (file.accepting) return 'the acceptance of the tenant is not finished (accepting): its provisioning Job has to succeed first; a tenant accepted while closed needs its first resume';
+  return null;
+}
+/** The file with one field changed, and every other byte as it was. */
 export function setField(text, field, value) {
   if (!['lifecycle', 'databaseServer'].includes(field)) refuse(`a restore does not change the field ${field}`);
-  if (!/^[a-z0-9-]*$/.test(value)) refuse(`not a value: ${JSON.stringify(value)}`);
-  const rest = text.split('\n').filter((l) => l && !(field === 'databaseServer' && l.startsWith('databaseServer:')));
-  const lines = field === 'databaseServer' ? [...rest, ...(value ? [`databaseServer: "${value}"`] : [])] : rest.map((l) => (l.startsWith(`${field}:`) ? `${field}: "${value}"` : l));
-  return `${lines.join('\n')}\n`;
+  if (!/^[a-z0-9-]*$/.test(value) || (field === 'lifecycle' && !value)) refuse(`not a value: ${JSON.stringify(value)}`);
+  const file = tenantFile(text), why = whyNotNow(file), line = value && `${field}: "${value}"\n`;
+  if (why) refuse(why);
+  if (!text.endsWith('\n')) refuse('the tenant file does not end with a line feed');
+  if (field in file) return text.replace(new RegExp(`^${field}: .*\\n`, 'm'), () => line);
+  return field === 'databaseServer' ? text + line : refuse(`the tenant file has no ${field}`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const fns = { names, parseMoment, decideAct, open, start, done, sign, eraseSql, purgedSince, tenantFile, setField };
+  const fns = { names, parseMoment, decideAct, open, start, done, sign, eraseSql, purgedSince, tenantFile, setField, whyNotNow };
   try {
     const fn = fns[process.argv[2]] ?? refuse(`no function ${process.argv[2]}`);
     const out = fn(...JSON.parse(readFileSync(0, 'utf8')));
