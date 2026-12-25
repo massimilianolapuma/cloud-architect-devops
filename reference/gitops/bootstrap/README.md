@@ -140,6 +140,8 @@ All nineteen passed on 2026-12-24 and 2026-12-25: `RESULTS.md`.
 
 **What a release writer's key reaches.** Tenant and product share one project, so a product chart can name any object of the kinds above in any of its destinations, `provisioning` and `data` included, where a Job could run as the provisioner. What refuses such a chart is the release writer (`checkObjects` in `reference/gitops-promotion/writer/chart.mjs`: no namespace, no other kind), not Argo CD. Whoever holds a writer's key, its credential and a place in the registry is therefore inside the trust boundary of the hub, as ADR 0012 says.
 
+**The writer's check sees a chart at one moment** (found by review on 2026-12-25). Argo CD renders the chart again whenever the tenant file changes, so a template that depends on such a value can pass the check and render something else later. A product chart is therefore trusted code too, whoever holds the key: its templates are read in review. A check at the API server, on what Argo CD really sends, is being built and is not here yet.
+
 Facts observed: `RESULTS.md`.
 
 ## For Task 11

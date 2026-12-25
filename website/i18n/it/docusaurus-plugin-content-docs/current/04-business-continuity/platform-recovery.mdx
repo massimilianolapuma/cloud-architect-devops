@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 30250afee7be1b55c1fcd755c5a6a6d12085fb1255c9b86dbe6de9b1babe11e7
+source_sha256: 0172be72826d8731617c33efd81aaedc057e3e30e4a804562e57e988fd4ad624
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -320,7 +320,7 @@ Due coppie, in luoghi diversi. Una coppia basta.
 
 **Chi ha l'archivio e una coppia ha tutto ciò che c'è in OpenBao. Servono due persone.** Un backup del solo suo database non apre nulla, perché OpenBao [cifra prima di scrivere](https://openbao.org/docs/internals/architecture/).
 
-**Ciò che è stato aperto dalle buste va distrutto** sul computer che lo ha aperto, alla fine del ripristino e a ogni rifiuto. Il pezzo eseguibile [non lo fa ancora](#quattro-regole-che-il-pezzo-non-ha-ancora): fino ad allora lo fa una persona. Dopo, le buste sono sigillate di nuovo.
+**Ciò che è stato aperto dalle buste va distrutto** sul computer che lo ha aperto, alla fine del ripristino e a ogni rifiuto. Il pezzo eseguibile lo fa (visto, P1c e P3d), e ha un comando, `close`, per chi passa le consegne a metà strada (provato solo offline). **Un computer che nel frattempo è stato isolato le conserva**: lì le cancella una persona. Dopo, le buste sono sigillate di nuovo.
 
 **Cinque persone possono farlo funzionare?** Sì, con **tre persone nominate esterne alle cinque**: il custode, la persona della sicurezza, il custode della cassaforte. Senza di loro nulla qui protegge da un operatore.
 
@@ -343,7 +343,7 @@ Una chiave Transit è una chiave che OpenBao usa per altri e non consegna mai: l
 
 - **Dopo ogni rotazione**, versione e chiave pubblica sono messe fuori, e il log viene visto nello store, *prima* che la nuova versione sia usata. Una versione creata dopo il backup è persa, con ogni campo che ha cifrato (prova preliminare).
 - **Dopo un ripristino nessuno ruota prima che le versioni siano confrontate.** Lo stesso numero significherebbe un'altra chiave (prova preliminare). Una chiave rimasta indietro prende un nuovo nome (proposto).
-- **Una chiave può mancare solo per un tenant che il registro ripristinato chiama cancellato.** Ogni altra chiave mancante ferma il passo 9. Il pezzo eseguibile [non interroga ancora il registro](#quattro-regole-che-il-pezzo-non-ha-ancora), quindi lì ogni chiave mancante lo ferma.
+- **Una chiave può mancare solo per un tenant che il registro ripristinato chiama cancellato.** Ogni altra chiave mancante ferma il passo 9. Ogni altra chiave mancante ferma il passo 9 (visto, P2d). Si ferma anche nel caso opposto: un tenant cancellato la cui chiave c'è ancora mostra che OpenBao è più vecchio del registro, perché un purge svuota prima OpenBao.
 
 ## Che cosa deve esistere prima di che cosa
 
@@ -431,16 +431,19 @@ Due persone: una agisce, una legge ad alta voce. Ogni passo è un comando la cui
 | | Un offboarder guarda ogni database ripristinato e lo registra. **Qualcun altro** riprende ogni tenant, uno per uno | `ready` |
 | 15 | **CI, alert, Rancher; di nuovo i backup; un nuovo archivio.** Sospendere e riprendere un tenant. Fermare il cronometro | Un alert di prova per un percorso fuori dal provider; il tempo di ogni passo |
 
-### Quattro regole che il pezzo non ha ancora
+### Quando due persone lavorano insieme, o una resta isolata
 
-Una revisione del 2026-12-25 ha chiesto queste regole. **Sono decise. In quel giorno né gli script né `RUNBOOK.md` le hanno**, e la prima è l'opposto di ciò che fa lo script.
+Una revisione del 2026-12-25 ha trovato che la prima versione del pezzo perdeva ordini e si fidava di ciò che era rimasto da prima. Ne sono uscite queste regole, che da allora sono state eseguite (P1c, P3d e simili sono parti di P1 e P3, distinte in `reference/platform-recovery/RESULTS.md`):
 
-| Regola | Che cosa fa oggi il pezzo | Finché non ha la regola |
+| Regola | Che cosa impedisce | Visto |
 |---|---|---|
-| **Un ordine dato mentre un passo è in esecuzione impedisce a quel passo di concludersi**, per esempio un tenant da chiudere subito. Il confronto è poi rifatto con l'ordine incluso | Alla fine il passo riscrive la copia del file dell'incidente che aveva letto all'inizio. **L'ordine è perso, e nessuno viene avvisato** | Chiudere subito il tenant a mano. Scrivere l'ordine solo quando nessun passo è in esecuzione, poi cercarlo con `show` |
-| **Prima del primo sync di uno stamp perso i database sul suo server condiviso sono confrontati con il registro.** Uno che non appartiene a nessun tenant vivo richiede una decisione per nome: può essere il dato di un tenant sottoposto a purge | Il passo 14 stampa i nomi dei database e prosegue con il sync | Confrontare i nomi stampati con l'elenco firmato prima che qualcuno sia ripreso |
-| **Ciò che è stato aperto dalle buste viene distrutto**, alla fine e a ogni rifiuto | Il passo 15 non cancella nulla. Una firma non valida lascia tutto ciò che è stato aperto; un rifiuto per le regole del passo 2 lascia la chiave che apre l'archivio | Cancellare a mano la cartella `opened`, dopo il passo 15 e dopo ogni rifiuto |
-| **Una chiave Transit può mancare solo per un tenant che il registro ripristinato chiama cancellato** | Ogni chiave mancante ferma il passo 9, anche quella di un tenant cancellato | Scoprire a mano di chi è la chiave. Il pezzo non ha modo di superarlo |
+| **Un ordine dato mentre un passo è in esecuzione impedisce a quel passo di concludersi.** Ogni modifica del file dell'incidente è un nuovo oggetto numerato, scritto solo se il suo numero è libero | Un tenant che deve essere chiuso subito viene dimenticato, anche se l'ordine era stato confermato | P1c, P2c |
+| **Si esegue un passo alla volta.** Se il suo computer non c'è più, una persona nominata dichiara morto il tentativo, e solo allora comincia qualcun altro | Due persone cambiano lo stesso cluster | P2c, P3d |
+| **Un tentativo dichiarato morto lascia in pace ciò che altri hanno rilevato, e ferma l'OpenBao che è ancora suo** | Un vecchio tentativo mette fine al lavoro di quello nuovo; una copia che nessuno ha controllato resta aperta | P2d |
+| **Prima del primo sync di uno stamp perso i database sul suo server condiviso sono confrontati con il registro.** Uno che non appartiene a nessun tenant vivo richiede una decisione per nome | I dati di un tenant sottoposto a purge ritornano, e nessuno lo sa | P3 |
+| **Un secondo tentativo dell'ultimo passo conta un server come fatto solo quando il suo base backup è terminato** | Una piattaforma senza backup che dice OK | P3d |
+
+**Due limiti.** `dead` non ferma un computer che funziona ancora: un tentativo del genere conclude l'azione in cui si trova. Quindi prima raggiungi la persona, o isola quel computer. E un tentativo che è stato interrotto non ferma nulla: OpenBao può allora restare aperto con un root token finché il passo 9 non è stato rieseguito.
 
 ### Perché i passi fanno quello che fanno
 
@@ -526,7 +529,7 @@ Un offboarder riporta i dati con [l'ordine di ADR 0016 per un server perso](/04-
 - **I cluster vivi sono letti da un file**, prodotto dove stanno le loro credenziali, nuovo per ogni confronto. Un cluster che una copia nomina viene letto, oppure una persona lo dichiara perso.
 - **Vecchie chiavi.** I nomi che OpenBao usa per un tenant non portano la generazione. Le chiavi di una generazione precedente, o di un tenant cancellato, sono elencate e cancellate per nome prima che si faccia qualsiasi provisioning. Quelle di un purge trattenuto se ne vanno con il purge.
 
-**Una sospensione urgente mentre gli scrittori sono fermi**: un operatore chiude il tenant a mano sul suo cluster, come break-glass, e scrive tenant, generazione, nome e ora nel file dell'incidente, [quando nessun passo è in esecuzione](#quattro-regole-che-il-pezzo-non-ha-ancora). Poi si rifà il passo 11, anche dopo le firme.
+**Una sospensione urgente mentre gli scrittori sono fermi**: un operatore chiude il tenant a mano sul suo cluster, come break-glass, e scrive tenant, generazione, nome e ora nel file dell'incidente. Un passo in esecuzione in quel momento si rifiuta allora di concludersi. Poi si rifà il passo 11, anche dopo le firme.
 
 ### La rete sottostante
 
@@ -721,7 +724,7 @@ export REBUILD_BY=ada
 ./rebuild.sh INC-7 15
 ```
 
-`OK` all'inizio dell'ultima riga: fatto. `REFUSED`: il passo dice perché, e si è fermato lì. `./rebuild.sh INC-7 show` stampa il file dell'incidente e il tempo di ogni passo.
+`OK` all'inizio dell'ultima riga: fatto. `REFUSED`: il passo dice perché, e si è fermato lì. `./rebuild.sh INC-7 show` stampa il file dell'incidente e il tempo di ogni passo. `dead <step> <reason>` libera un passo il cui computer non c'è più; `close` rimuove le buste aperte quando qualcuno passa le consegne; `extra <database> remove|stay <reason>` decide su un database che non appartiene a nessun tenant.
 
 **Da cambiare prima dell'uso:**
 
@@ -730,7 +733,7 @@ export REBUILD_BY=ada
 - **L'archivio è creato dai server vivi**, e contiene solo [una parte di ciò che dovrebbe](#il-solo-archivio). Dovrebbe venire da server recuperati dal backup più recente, sul cluster di recupero.
 - **Nessun passo legge i dump dell'archivio.** La via di ritorno senza i backup è da scrivere e provare a cura vostra.
 - **Il blocco dello store è di un giorno.** In un'installazione è lungo quanto quello dei backup.
-- **Il file dell'incidente non è firmato.** Chi detiene la sua credenziale può cambiarlo; ogni versione resta nello store sotto il blocco.
+- **Il file dell'incidente non è firmato.** Chi detiene la sua credenziale può aggiungervi una modifica falsa; ogni versione resta nello store sotto il blocco.
 - **I passi 3, 5 e 13 sono da scrivere a cura vostra**, e così una ricostruzione dopo un furto.
 
 ### Checklist di adozione
@@ -769,24 +772,24 @@ export REBUILD_BY=ada
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24. I totali delle tre matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: il pezzo è in correzione dopo le esecuzioni qui sotto, ed entrambi i task `ref:` devono essere rieseguiti.** Una seconda revisione di quel giorno vi ha trovato difetti. Le esecuzioni mostrano che cosa faceva il pezzo ai commit indicati, non che cosa farà quello corretto. Quattro regole di questo capitolo [non sono ancora nel codice](#quattro-regole-che-il-pezzo-non-ha-ancora).
+**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
-  - `task platform-recovery:check`, 2026-12-25, commit `38298b4`: **exit 0, 46 test superati**. Offline.
+  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 test superati**. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 test superati**. Offline. Le ricerche più ampie del 2026-12-24, con un nome usato fino a tre volte, hanno attraversato 14.959.400 stati e sono tutte terminate. Dei 37 difetti inseriti di proposito nelle regole ne sono stati trovati 27. **Gli altri dieci non sono stati notati**: secondo le note di quelle esecuzioni richiedono una persona che sbaglia o un evento che il modello non ha, finiscono in un limite già elencato, oppure non fanno differenza. Perciò il modello non dice nulla a favore o contro quelle dieci regole.
   - `tsort` sull'elenco delle necessità qui sopra, con il file dell'incidente per primo, 2026-12-25: exit 0, nessun cerchio.
-  - `task ref:platform-recovery`, 2026-12-25, commit `23b5230`: **exit 0**, dalle 02:43 alle 03:22, di cui la prova 1575 s.
-  - `task ref:platform-recovery-failures`, 2026-12-25, commit `f11c402`: **exit 0**, dalle 04:01 alle 04:42, di cui F1-F3 1658 s.
+  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:11 alle 09:53, di cui la prova 1756 s.
+  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, dalle 09:54 alle 10:33, di cui F1-F3 1615 s.
 
     | Id | Che cosa si è visto |
     |---|---|
-    | P1 | Tre tenant con dati; una sospensione e una password cambiata successive all'istante della ricostruzione. La credenziale dell'archiviatore poteva aggiungere un archivio, non leggerne né rimuoverne uno. Rifiutati, ciascuno accanto a un archivio onesto che si è aperto: un vecchio archivio riproposto, date successive alla perdita o ad adesso, uno più vecchio del distacco accettato, un altro archivio nello stesso incidente, un byte cambiato, un altro firmatario. Con l'inizio di un'intrusione registrato: un archivio e un istante successivi ad esso, un istante *nominato* per i dati dei tenant successivo ad esso, e il passo 9. La scelta `latest` per quei dati è ammessa, con un motivo |
+    | P1 | Tre tenant con dati; una sospensione e una password cambiata successive all'istante della ricostruzione. La credenziale dell'archiviatore poteva aggiungere un archivio, non leggerne né rimuoverne uno. Otto ordini dati nello stesso momento sono stati tutti conservati. Rifiutati, ciascuno accanto a un archivio onesto che si è aperto: un vecchio archivio riproposto, date successive alla perdita o ad adesso, uno più vecchio del distacco accettato, un altro archivio nello stesso incidente, un byte cambiato, un altro firmatario. Con l'inizio di un'intrusione registrato: un archivio e un istante successivi ad esso, un istante *nominato* per i dati dei tenant successivo ad esso, e il passo 9. La scelta `latest` per quei dati è ammessa, con un motivo |
     | T3 | Il profilo è stato cancellato; lo store esterno ha risposto con gli stessi oggetti |
     | P2a, P2b | Un falso archivio più recente rifiutato, quello giusto preso per nome. Un nuovo cluster, quattro repository, un push di prova rifiutato, nulla da sincronizzare |
-    | P2c | Registro e OpenBao a un solo istante, da backup fatti dal plugin Barman Cloud su S3, ciascuno in un `Cluster` CloudNativePG. Prima: un distacco troppo grande rifiutato, una persona con due fallimenti rifiutata, il passo interrotto e concluso da qualcun altro |
-    | P2d | Una copia lacerata di OpenBao si è aperta senza errori ed è stata rifiutata dai controlli. Quella intera li ha superati; vecchi token e root token revocati, secondo listener sparito |
+    | P2c | Registro e OpenBao a un solo istante, da backup fatti dal plugin Barman Cloud su S3, ciascuno in un `Cluster` CloudNativePG. Prima: un distacco troppo grande rifiutato, una persona con due fallimenti rifiutata, il passo interrotto, dichiarato morto e concluso da qualcun altro. Un ordine dato mentre il passo era in esecuzione è stato conservato, e il passo si è rifiutato di concludersi sul file vecchio |
+    | P2d | Una copia lacerata di OpenBao si è aperta senza errori ed è stata rifiutata dai controlli. Quella intera li ha superati, anche accanto a un archivio che aveva ancora la chiave di un tenant sottoposto a purge nel frattempo; vecchi token e root token revocati, secondo listener sparito. Un tentativo ha lasciato in pace l'OpenBao di un altro, e ha fermato il proprio quando è stato dichiarato morto |
     | P2e | Esattamente l'elenco atteso. Rifiutato su una testa che si era mossa e con le firme di un altro elenco; poi scritto |
-    | P3 | Ogni tenant chiuso dopo il primo sync; due aperti, ciascuno dopo che il suo ripristino era stato registrato e da qualcun altro. Righe e checksum come prima della perdita. Il tenant sospeso solo in Git è rimasto chiuso. Una sospensione e una ripresa sulla piattaforma ricostruita, e backup in nuove cartelle |
+    | P3 | Un database che non appartiene a nessun tenant ha fermato il passo 14 finché una persona nominata non ne ha ordinato la rimozione. Ogni tenant chiuso dopo il primo sync; due aperti, ciascuno dopo che il suo ripristino era stato registrato e da qualcun altro. Righe e checksum come prima della perdita. Il tenant sospeso solo in Git è rimasto chiuso. Una sospensione e una ripresa sulla piattaforma ricostruita. Il passo 15 è stato interrotto e concluso da un secondo tentativo: backup in nuove cartelle, un nuovo archivio riletto dallo store, nulla delle buste rimasto sul computer |
     | F1 | Senza un confronto il servizio non ha scritto nulla per 330 s. Dopo che due persone hanno confermato la testa senza confrontare, il tenant chiuso è stato aperto |
     | F2 | Un Secret vivo è tornato alla vecchia password senza errori; con l'ordine del passo 14 il valore più recente è stato trovato, riscritto e lasciato intatto per 150 s |
     | F3 | L'id della chiave rubata è stato prima sostituito nel progetto Argo CD. Dopo di che un commit con la chiave rubata è stato rifiutato e non ha aperto nessuno, e ha fermato ogni sospensione; dopo il sigillo con la nuova chiave quella in attesa è stata applicata |
@@ -809,7 +812,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - Una chiave delle immagini sostituita mentre un prodotto è in esecuzione.
   - Tenant premium, spostamenti tra hub, Rancher, RKE2, Ceph, un host Git reale, comprato o nostro, DNS, dimensioni reali.
   - Le esercitazioni, gli alert, il Job giornaliero su un cluster di recupero.
-  - [Le quattro regole](#quattro-regole-che-il-pezzo-non-ha-ancora) decise e non presenti nel pezzo: un ordine che ferma un passo in esecuzione, i database confrontati con il registro, la distruzione di ciò che è stato aperto, una chiave Transit mancante per un tenant cancellato. Nessuna esecuzione poteva mostrarle.
+  - Un passo rilevato **su un altro computer**: entrambe le persone hanno lavorato su un solo Mac.
 
 ### Le prove prima del pezzo eseguibile
 

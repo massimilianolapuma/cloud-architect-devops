@@ -480,8 +480,8 @@
         "it": "14. Collega i tenant"
       },
       "body": {
-        "en": "Needs: everything above, one cluster at a time. On a lost cluster the tenants' server is restored before the sync. Its databases then have to be compared with the registry: this is decided, and the script only prints their names today. Every tenant there stays closed until one person records its restore and somebody else resumes it. On a living cluster External Secrets stops first and newer passwords are written back to OpenBao; otherwise an old password replaces the good one without an error.",
-        "it": "Serve: tutto ciò che precede, un cluster alla volta. Su un cluster perso il server dei tenant si ripristina prima del sync. I suoi database vanno poi confrontati con il registro: è deciso, ma oggi lo script ne stampa solo i nomi. Ogni tenant di quel cluster resta chiuso finché una persona non registra il suo ripristino e un'altra non lo riattiva. Su un cluster vivo si ferma prima External Secrets e si riscrivono in OpenBao le password più recenti; altrimenti una vecchia password sostituisce quella buona senza un errore."
+        "en": "Needs: everything above, one cluster at a time. On a lost cluster the tenants' server is restored before the sync. Its databases are compared with the registry: one that no living tenant has stops the step until a named person decides. Every tenant there stays closed until one person records its restore and somebody else resumes it. On a living cluster External Secrets stops first and newer passwords are written back to OpenBao; otherwise an old password replaces the good one without an error.",
+        "it": "Serve: tutto ciò che precede, un cluster alla volta. Su un cluster perso il server dei tenant si ripristina prima del sync. I suoi database si confrontano con il registro: se uno non appartiene a nessun tenant attivo, il passo si ferma finché una persona non decide e lo scrive a suo nome. Ogni tenant di quel cluster resta chiuso finché una persona non registra il suo ripristino e un'altra non lo riattiva. Su un cluster vivo si ferma prima External Secrets e si riscrivono in OpenBao le password più recenti; altrimenti una vecchia password sostituisce quella buona senza un errore."
       },
       "highlight": [
         "ten"
@@ -493,8 +493,8 @@
         "it": "15. Prova e ferma l'orologio"
       },
       "body": {
-        "en": "Needs: connected tenants, CI and alerts. A synthetic tenant is suspended and resumed, a test alert arrives by a path outside the platform, and each purge on hold is confirmed or withdrawn by name. Backups start in new folders and a new archive is made. What was opened from the envelopes has to be destroyed, today by hand because the script does not do it, and new envelopes are sealed.",
-        "it": "Serve: i tenant collegati, la CI e gli allarmi. Un tenant sintetico viene sospeso e riattivato, un allarme di prova arriva per una via esterna alla piattaforma, e ogni purge in attesa viene confermata o ritirata per nome. I backup ripartono in cartelle nuove e si crea un nuovo archivio. Ciò che è stato aperto dalle buste va distrutto, oggi a mano perché lo script non lo fa, e si sigillano buste nuove."
+        "en": "Needs: connected tenants, CI and alerts. A synthetic tenant is suspended and resumed, a test alert arrives by a path outside the platform, and each purge on hold is confirmed or withdrawn by name. Backups start in new folders and a new archive is made. What was opened from the envelopes is destroyed, and new envelopes are sealed.",
+        "it": "Serve: i tenant collegati, la CI e gli allarmi. Un tenant sintetico viene sospeso e riattivato, un allarme di prova arriva per una via esterna alla piattaforma, e ogni purge in attesa viene confermata o ritirata per nome. I backup ripartono in cartelle nuove e si crea un nuovo archivio. Ciò che è stato aperto dalle buste viene distrutto, e si sigillano buste nuove."
       },
       "highlight": [
         "try"

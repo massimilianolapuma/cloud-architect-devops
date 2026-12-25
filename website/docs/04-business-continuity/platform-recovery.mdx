@@ -319,7 +319,7 @@ Two pairs, in different places. One pair is enough.
 
 **Whoever has the archive and one pair has everything in OpenBao. That takes two people.** A backup of its database alone opens nothing, because OpenBao [encrypts before it writes](https://openbao.org/docs/internals/architecture/).
 
-**What was opened from the envelopes has to be destroyed** on the computer that opened it, at the end of the recovery and at each refusal. The piece [does not do it yet](#four-rules-that-the-piece-does-not-have-yet): until then a person does. Afterwards the envelopes are sealed again.
+**What was opened from the envelopes has to be destroyed** on the computer that opened it, at the end of the recovery and at each refusal. The piece does so (seen, P1c and P3d), and has a command, `close`, for whoever hands over halfway (tested offline only). **A computer that was cut off in between keeps them**: a person deletes them there. Afterwards the envelopes are sealed again.
 
 **Can five people run this?** Yes, with **three named people outside the five**: the custodian, the person of security, the keeper of the safe. Without them nothing here protects from an operator.
 
@@ -342,7 +342,7 @@ A Transit key is one that OpenBao uses for others and never gives out: a tenant'
 
 - **After each rotation**, version and public key are put outside, and the log is seen in the store, *before* the new version is used. A version made after the backup is lost, with every field it encrypted (trial).
 - **After a recovery nobody rotates before the versions are compared.** The same number would mean another key (trial). A key that lags gets a new name (proposed).
-- **A key may be missing only for a tenant that the restored registry calls deleted.** Any other missing key stops step 9. The piece [does not ask the registry yet](#four-rules-that-the-piece-does-not-have-yet), so there every missing key stops it.
+- **A key may be missing only for a tenant that the restored registry calls deleted.** Any other missing key stops step 9 (seen, P2d). The other way round it stops too: a deleted tenant whose key is still there shows that OpenBao is older than the registry, because a purge empties OpenBao first.
 
 ## What must exist before what
 
@@ -430,16 +430,19 @@ Two people: one acts, one reads aloud. Each step is one command whose last line 
 | | An offboarder looks at each restored database and records it. **Somebody else** resumes each tenant, one by one | `ready` |
 | 15 | **CI, alerts, Rancher; backups again; a new archive.** Suspend and resume one tenant. Stop the clock | A test alert by a path outside the provider; the time of each step |
 
-### Four rules that the piece does not have yet
+### When two people work at once, or one is cut off
 
-A review on 2026-12-25 asked for these rules. **They are decided. On that day neither the scripts nor `RUNBOOK.md` have them**, and the first one is the opposite of what the script does.
+A review on 2026-12-25 found that the first version of the piece lost orders and trusted leftovers. These rules came out of it, and have run since (P1c, P3d and the like are parts of P1 and P3, told apart in `reference/platform-recovery/RESULTS.md`):
 
-| Rule | What the piece does today | Until it has the rule |
+| Rule | What it prevents | Seen |
 |---|---|---|
-| **An order given while a step runs stops that step from ending**, for example a tenant that has to be closed at once. The comparison is then made again with the order in it | At its end the step writes back the copy of the incident file that it read at its start. **The order is lost, and nobody is told** | Close the tenant by hand at once. Write the order only when no step runs, then look for it with `show` |
-| **Before the first sync of a lost stamp the databases on its shared server are compared with the registry.** One that belongs to no living tenant needs a decision by name: it may be the data of a tenant that was purged | Step 14 prints the names of the databases and goes on to the sync | Compare the printed names with the signed list before anybody is resumed |
-| **What was opened from the envelopes is destroyed**, at the end and at each refusal | Step 15 deletes nothing. A bad signature leaves all that was opened; a refusal by the rules of step 2 leaves the key that opens the archive | Delete the folder `opened` by hand, after step 15 and after each refusal |
-| **A Transit key may be missing only for a tenant that the restored registry calls deleted** | Every missing key stops step 9, also that of a deleted tenant | Find out by hand whose key it is. The piece has no way past it |
+| **An order given while a step runs stops that step from ending.** Each change of the incident file is a new numbered object, written only if its number is free | A tenant that has to be closed at once is forgotten, although the order was confirmed | P1c, P2c |
+| **One step runs at a time.** If its computer is gone, a named person calls the try dead, and only then somebody else begins | Two people change the same cluster | P2c, P3d |
+| **A try called dead leaves what others took over alone, and stops the OpenBao that is still its own** | An old try ends the work of the new one; a copy that nobody checked stays open | P2d |
+| **Before the first sync of a lost stamp the databases on its shared server are compared with the registry.** One that belongs to no living tenant needs a decision by name | The data of a purged tenant come back, and nobody knows | P3 |
+| **A second try of the last step counts a server as done only when its base backup has ended** | A platform without backups that says OK | P3d |
+
+**Two limits.** `dead` does not stop a computer that still works: such a try finishes the act that it is in. So reach the person, or cut that computer off, first. And a try that was killed stops nothing: OpenBao may then stay open with a root token until step 9 has run again.
 
 ### Why the steps do what they do
 
@@ -525,7 +528,7 @@ An offboarder brings the data back with [ADR 0016's order for a lost server](/04
 - **Living clusters are read from a file**, made where their credentials are, new for each comparison. A cluster that a copy names is read, or a person declares it lost.
 - **Old keys.** OpenBao's names for a tenant carry no generation. Keys of an earlier generation, or of a deleted tenant, are listed and deleted by name before anything is provisioned. Those of a held purge go with the purge.
 
-**An urgent suspension while the writers are stopped**: an operator closes the tenant by hand on its cluster, as break-glass, and writes tenant, generation, name and hour in the incident file, [when no step runs](#four-rules-that-the-piece-does-not-have-yet). Then step 11 again, even after the signatures.
+**An urgent suspension while the writers are stopped**: an operator closes the tenant by hand on its cluster, as break-glass, and writes tenant, generation, name and hour in the incident file. A step that runs at that moment then refuses to end. Then step 11 again, even after the signatures.
 
 ### The net under it
 
@@ -720,7 +723,7 @@ export REBUILD_BY=ada
 ./rebuild.sh INC-7 15
 ```
 
-`OK` at the start of the last line: done. `REFUSED`: the step says why, and stopped there. `./rebuild.sh INC-7 show` prints the incident file and the time of each step.
+`OK` at the start of the last line: done. `REFUSED`: the step says why, and stopped there. `./rebuild.sh INC-7 show` prints the incident file and the time of each step. `dead <step> <reason>` frees a step whose computer is gone; `close` removes the opened envelopes when somebody hands over; `extra <database> remove|stay <reason>` decides on a database that no tenant has.
 
 **Change before use:**
 
@@ -729,7 +732,7 @@ export REBUILD_BY=ada
 - **The archive is made from the living servers**, and holds only [a part of what it should](#the-archive-alone). It should come from servers recovered from the newest backup, on the recovery cluster.
 - **No step reads the archive's dumps.** The way back without the backups is yours to write and to try.
 - **The lock of the store is one day.** In an installation it is as long as that of the backups.
-- **The incident file is not signed.** Whoever holds its credential can change it; every version stays in the store under the lock.
+- **The incident file is not signed.** Whoever holds its credential can add a false change; every version stays in the store under the lock.
 - **Steps 3, 5 and 13 are yours to write**, and so is a rebuild after a theft.
 
 ### Adoption checklist
@@ -768,24 +771,24 @@ export REBUILD_BY=ada
 
 Statements about products were read from their documentation on 2026-12-24. The totals of the three matrices and their changes of weight were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: the piece is being corrected after the runs below, and both `ref:` tasks have to run again.** A second review of that day found faults in it. The runs show what the piece did at the commits named, not what the corrected one will do. Four rules of this chapter are [not in the code yet](#four-rules-that-the-piece-does-not-have-yet).
+**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
-  - `task platform-recovery:check`, 2026-12-25, commit `38298b4`: **exit 0, 46 tests passed**. Offline.
+  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 tests passed**. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 tests passed**. Offline. The larger searches of 2026-12-24, with a name used up to three times, went through 14,959,400 states and all ended. Of 37 faults put into the rules on purpose 27 were found. **The other ten were not noticed**: by the notes of those runs they need a person who errs or an event that the model does not have, end in a limit that is already listed, or make no difference. So the model says nothing for or against those ten rules.
   - `tsort` on the list of needs above, with the incident file first, 2026-12-25: exit 0, no circle.
-  - `task ref:platform-recovery`, 2026-12-25, commit `23b5230`: **exit 0**, from 02:43 to 03:22, of which the proof 1575 s.
-  - `task ref:platform-recovery-failures`, 2026-12-25, commit `f11c402`: **exit 0**, from 04:01 to 04:42, of which F1 to F3 1658 s.
+  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:11 to 09:53, of which the proof 1756 s.
+  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:54 to 10:33, of which F1 to F3 1615 s.
 
     | Id | What was seen |
     |---|---|
-    | P1 | Three tenants with data; a suspension and a changed password later than the moment of the rebuild. The archiver's credential could add an archive, not read or remove one. Refused, each beside an honest archive that opened: a replayed old archive, dates later than the loss or than now, one older than the accepted gap, another archive in the same incident, one changed byte, another signer. With the start of an intrusion recorded: an archive and a moment from after it, a *named* moment for the tenants' data from after it, and step 9. The choice `latest` for that data is allowed, with a reason |
+    | P1 | Three tenants with data; a suspension and a changed password later than the moment of the rebuild. The archiver's credential could add an archive, not read or remove one. Eight orders given at the same time were all kept. Refused, each beside an honest archive that opened: a replayed old archive, dates later than the loss or than now, one older than the accepted gap, another archive in the same incident, one changed byte, another signer. With the start of an intrusion recorded: an archive and a moment from after it, a *named* moment for the tenants' data from after it, and step 9. The choice `latest` for that data is allowed, with a reason |
     | T3 | The profile was deleted; the store outside it answered with the same objects |
     | P2a, P2b | A false newest archive refused, the right one taken by name. A new cluster, four repositories, a test push refused, nothing to sync |
-    | P2c | Registry and OpenBao at one moment, from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`. Before that: a gap too large refused, a person with two failures refused, the step killed and ended by somebody else |
-    | P2d | A torn copy of OpenBao opened without an error and was refused by the checks. The whole one passed; old tokens and root token revoked, second listener gone |
+    | P2c | Registry and OpenBao at one moment, from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`. Before that: a gap too large refused, a person with two failures refused, the step killed, called dead and ended by somebody else. An order given while the step ran was kept, and the step refused to end on the old file |
+    | P2d | A torn copy of OpenBao opened without an error and was refused by the checks. The whole one passed, also beside an archive that still had the key of a tenant purged since; old tokens and root token revoked, second listener gone. A try left another one's OpenBao alone, and stopped its own when it was called dead |
     | P2e | Exactly the expected list. Refused on a head that moved and with the signatures of another list; then written |
-    | P3 | Every tenant closed after the first sync; two opened, each after its restore was recorded and by somebody else. Rows and checksums as before the loss. The tenant suspended in Git only stayed closed. A suspension and a resume on the rebuilt platform, and backups into new folders |
+    | P3 | A database that no tenant has stopped step 14 until a named person ordered its removal. Every tenant closed after the first sync; two opened, each after its restore was recorded and by somebody else. Rows and checksums as before the loss. The tenant suspended in Git only stayed closed. A suspension and a resume on the rebuilt platform. Step 15 was killed and ended by a second try: backups into new folders, a new archive read back from the store, nothing of the envelopes left on the computer |
     | F1 | Without a comparison the service wrote nothing for 330 s. After two people confirmed the head without comparing, the closed tenant was opened |
     | F2 | A living Secret went back to the old password with no error; in the order of step 14 the newer value was found, written back and left alone for 150 s |
     | F3 | The stolen key's id was first replaced in the Argo CD project. After that a commit by the stolen key was refused and opened nobody, and it stopped every suspension; after the seal by the new key the waiting one was applied |
@@ -808,7 +811,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - An image key replaced while a product runs.
   - Premium tenants, moves between hubs, Rancher, RKE2, Ceph, a real Git host, bought or our own, DNS, real sizes.
   - The exercises, the alerts, the daily Job on a recovery cluster.
-  - [The four rules](#four-rules-that-the-piece-does-not-have-yet) that are decided and not in the piece: an order that stops a running step, the databases compared with the registry, the destruction of what was opened, a Transit key missing for a deleted tenant. No run could show them.
+  - A step taken over **on another computer**: both people worked on one Mac.
 
 ### The trials before the piece
 
