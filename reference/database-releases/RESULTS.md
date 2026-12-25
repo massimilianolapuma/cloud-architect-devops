@@ -17,6 +17,7 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 | `task db-releases:check` | 2026-12-24, exit 0 in 7.3 s: 85 tests, 31 of them of the model, 4 of the rule of the connection (L6) and 7 of the names (L7); its quick mode finds nothing in 8 scenarios and finds the 15 seeded faults |
 | `task ref:database-releases` | 2026-12-24, exit 0 in 16 min 31 s, builds included: 25 checks of the drivers' TLS and 134 cases, on PostgreSQL 62 (31 for each stack), SQL Server 36, MongoDB 36 |
 | `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 20 min 18 s, 12 PASS (K1 to K3), on a profile made new |
+| The same, commit `6295e5a` | 2026-12-25, 11:49 to 12:09, exit 0 in 1227 s, 12 PASS, on a hub with the fence, which let `tenant-gp-*` through while the piece ran; `down.sh` closed it |
 | `task ref:database-releases-cluster-failures` | **Not run as a task.** Its one measure was taken by hand, see K2 |
 | `task db-releases:model` | exit 0 in 313.7 s on 2026-12-24: 11 scenarios, each 'complete, nothing found' (5,549 to 6,302,385 states). With one rule off at a time, four show no violation: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone` |
 
