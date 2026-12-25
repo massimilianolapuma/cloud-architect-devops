@@ -151,6 +151,10 @@ public static class RecoveryCommand
     private static async Task<int> ApplyAsync(RecoveryRun run, Call call, TextWriter output, CancellationToken ct)
     {
         var applied = await run.ApplyAsync(call.List!, call.Signatures, call.Inputs, ct);
+        foreach (var file in applied.HandedOut)
+        {
+            await output.WriteLineAsync($"FOR THE OTHER HUB: {file}. Once it has taken it, `recovery add-record` with the file as the other hub gives it back");
+        }
         await output.WriteLineAsync($"OK {applied.Rows} rows and {applied.Files} files written, 0 differences; signed by {string.Join(" and ", applied.SignedBy)}");
         return 0;
     }

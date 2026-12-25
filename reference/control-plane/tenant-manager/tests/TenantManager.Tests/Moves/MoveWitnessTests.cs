@@ -20,7 +20,7 @@ namespace TenantManager.Tests.Moves;
 /// <item>(b) nothing is deleted or set to a purge without an order, and nothing can be deleted that was accepted here;</item>
 /// <item>(c) an order to close is never lost: a suspension given on the restored registry holds whatever wins;</item>
 /// <item>(d) the list never stops, the hub writes for every tenant that is not in doubt, and a second comparison changes nothing;</item>
-/// <item>(e) a doubt ends with what exists at that moment: the store of the other hub, or two people.</item>
+/// <item>(e) a doubt ends with what exists at that moment: the store of the other hub, or two people after it has turned away, or taken, what may still be on its way.</item>
 /// </list>
 /// </summary>
 public sealed class MoveWitnessTests(ITestOutputHelper output)
@@ -426,8 +426,22 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
                 }
                 Interlocked.Increment(ref people);
                 var generation = int.Parse(still.Doubt.Split("The generation to name is ")[1].Split(';')[0]);
-                world.Order(IncidentOrder.NoMove, generation, "Bruno").Order(IncidentOrder.NoMove, generation, "Carla");
-                if (await Recover(who + ", then the other hub's records and two people", world, seen, ordered, brought: true) is { Doubt: { } stuck })
+                // The other hub refuses what waits there for a departure, so that one which is still on its way is turned away.
+                var theirs = now.Other.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))).ToList();
+                var other = hub == Records.A ? Records.B : Records.A;
+                world.Bring(theirs.Where(r => r.Kind == RecordKinds.Arrival && r.Source == hub && !theirs.Any(d => d.Generation == r.Generation && d.Kind is RecordKinds.Departure or RecordKinds.Refused))
+                    .Select(r => new MoveRecord(RecordKinds.Refused, r.Source, r.Target, r.Env, r.Tenant, r.Generation, ClosedMarks.None) { Departure = MoveRecord.NoDeparture })
+                    .ToDictionary(r => r.Name, r => WordSeal.Sign(r.Render(), HubInMemory.KeyOf(other))));
+                var order = still.Doubt.Contains("that generation is here", StringComparison.Ordinal) ? IncidentOrder.NeverHere : IncidentOrder.NoMove;
+                world.Order(order, generation, "Bruno").Order(order, generation, "Carla");
+                var end = await Recover(who + ", then the other hub's records and two people", world, seen, ordered, brought: true);
+                if (end is { Doubt: not null, HandOut: { } taken })
+                {
+                    // The other hub takes it, and gives it back.
+                    world.Bring(new Dictionary<string, string> { [taken.Name] = await taken.FileAsync(No) });
+                    end = await Recover(who + ", then the other hub's records and two people, and the other hub took it", world, seen, ordered, brought: true);
+                }
+                if (end is { Doubt: { } stuck })
                 {
                     Fault("(e)", who, $"no way out: {stuck}");
                 }
@@ -470,14 +484,18 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
                 {
                     Fault("(b)", who, $"{what}, and it was more than prepared");
                 }
-                if (wanted.State == TenantStates.Refused && before?.State != TenantStates.Refused && !world.Store.Files.ContainsKey($"acme/{wanted.Generation}/refused"))
+                if (wanted.State == TenantStates.Refused && before?.State != TenantStates.Refused && !world.Store.Files.ContainsKey($"acme/{wanted.Generation}/refused") && !seen.Any(i => moments[i].Row is { State: TenantStates.Refused } r && r.Generation == wanted.Generation))
                 {
                     Fault("(b)", who, $"{what}, and nobody refused it");
                 }
                 if (entry.Doubt is not null && ((world.File is null) != (fileBefore is null) && world.File is null
-                    || (world.File is { } f && (f.Contains("oldCopy:", StringComparison.Ordinal) || f.Contains("\"refused\"", StringComparison.Ordinal) || f.Contains("\"purge\"", StringComparison.Ordinal)) && f != fileBefore && !(fileBefore ?? "").Contains("oldCopy:", StringComparison.Ordinal) && !(fileBefore ?? "").Contains("\"refused\"", StringComparison.Ordinal))))
+                    || (world.File is { } f && new[] { "oldCopy:", "rehearsal:", "\"refused\"", "\"prepared\"", "\"purge\"" }.Any(asks => f.Contains(asks, StringComparison.Ordinal)))))
                 {
-                    Fault("(b)", who, $"{what}: a removal starts");
+                    Fault("(b)", who, $"{what}: its file asks for a removal");
+                }
+                if (world.File != fileBefore && world.File?.Contains("oldCopy:", StringComparison.Ordinal) == true)
+                {
+                    Fault("(b)", who, $"{what}: the list begins a removal");
                 }
                 if ((entry.Doubt is not null || ordered) && (IsOpen(wanted) || (world.File is { } open && !open.Contains("lifecycle: \"suspended\"", StringComparison.Ordinal) && !open.Contains("lifecycle: \"purge\"", StringComparison.Ordinal))))
                 {
@@ -525,6 +543,13 @@ public sealed class MoveWitnessTests(ITestOutputHelper output)
                 if (CanOpen(wanted) && (brought ? IsAway(hub, said, true) : moments[seen.Max()].Away))
                 {
                     Fault("(a)", who, $"{what} can be opened, and {(brought ? "by all that is there" : $"at `{Of(seen.Max())}`")} it is away");
+                }
+                // Nor can anybody accept what was refused: the refusal may be at the other hub, or on its way there. One that is in this store ends the arrival at the call.
+                if (wanted is { State: TenantStates.Arriving, HubMove.Accepted: false } && !who.StartsWith("normal", StringComparison.Ordinal)
+                    && !records.Any(r => r.Kind == RecordKinds.Refused && r.Generation == wanted.Generation)
+                    && seen.Any(i => moments[i].Row is { State: TenantStates.Refused } r && r.Generation == wanted.Generation))
+                {
+                    Fault("(a)", who, $"{what} can be accepted, and it was refused");
                 }
                 foreach (var g in seen.Select(i => moments[i].Accepted).OfType<int>().Concat(records.Where(r => r.Kind == RecordKinds.Taken && r.Target == hub).Select(r => r.Generation)).Distinct())
                 {

@@ -402,7 +402,7 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **An order to close always passes**, `POST /tenants/{id}/suspension`, also for a tenant in doubt and while the hub stops. The file that is there is written with
   `lifecycle: suspended` and without a rehearsal, whatever else waits for this tenant; the rest waits. It is written also on a head that the registry does not know, and does not make it
   a known one. **It is never refused because it cannot take effect yet**: Git away, a head without the service's signature, or no file of the tenant there. Row, event and outbox entry are written, `202` says in `note` that
-  the order is not in force yet, why, and how to close by hand meanwhile; it goes out by itself once the file can be written. The comparison counts the order for the id, not for a generation.
+  the order is not in force yet, why, and how to close by hand meanwhile; it goes out by itself once the file can be written. For an id without a row, while the hub or that id is in doubt, the order is written down for the id, and closes the tenant when a comparison finds it. The comparison counts the order for the id, not for a generation.
   A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
   seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
   that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
@@ -413,9 +413,9 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 - **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then
   `recovery add-record <file>...` here. Only the signature counts. A record that this hub signed
   and never handed over is in no other hub: the registry keeps every signed file of its own (`move_papers`). A comparison writes none of them: its list names
-  what the store lacks, and the writing of the signed list puts it back. `taken` only once two people have asked the other hub whether a `refused` for it exists. If one does, it is
+  what the store lacks, and the writing of the signed list puts it back. `taken` never: only the other hub can tell whether a `refused` for it exists. If one does, it is
   brought here, and the arrival ends, also for a row that was accepted: its copy is deleted with everything that was written here since. If the head
-  of the store is not the one that others saw, two people say by name that it is whole again: `--move-records "store:<name> and <name>"`.
+  of the store is not the one that others saw, two people say by name that it is whole again, and that no signed file is on its way with a person: `--move-records "store:<name> and <name>"`.
 - **What the comparison makes of the witnesses**, each older, lost or of now. `MoveWitnessTests.cs` plays twelve moves, lets the disaster come at every moment of each, and tries every
   combination; *in doubt* means: on the list with `DOUBT`, written as closed, with nothing of it deleted, and the list goes on.
 
@@ -426,13 +426,23 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   | Came back | The later record counts | In doubt, as for *Came* | As for *Came* |
   | Was refused | `refused`, or `departed` again with its old purge date | In doubt: a file `refused` with a chart, without the `arrival` | As for *Came* |
 
-- **How a doubt ends**, and nothing else ends it. *Its record comes back* from the other hub, or from this registry. *Or two people say that the other hub has none*: each asks there, and gives the
-  order `no-move` with their own name for the tenant and the generation that the list says. Then a tenant that was seen to live here is written as accepted and closed, and
-  `POST .../move/acceptance` signs `taken` again; an arrival that no other hub knows is given up, held if its cluster has something of it; a departure that no other hub knows did not happen. In every case a
-  person resumes the tenant afterwards. The row keeps every reason in between, the names of the missing records too (`hub_move.Doubt`), and so does the last known list, because the witness itself may be gone by then.
-  *No way by name*: a file in the store that cannot be believed. The store is made again with the records of the other hub, and two people say that it is whole.
-- **Where this could lead to a tenant that is open at two hubs.** Two people say that no `refused` exists, and it does: this hub puts `taken` back, and the other one takes its tenant back. The stores then
-  refuse each other's answer. So **bring `taken` to the other hub before anybody resumes the tenant**: if that store takes it, no `refused` is there.
+- **How a doubt ends**, and nothing else ends it. *Its record comes back* from the other hub, or from this registry. *Or two people say that the other hub has none, and that none is on its way*: each gives the
+  order `no-move` with their own name for the tenant and the generation that the list says. That is a statement about now, and a signed file may still be in somebody's pocket. So it is enough only where a file that comes late does no harm:
+
+  | Missing | Late, it could | So |
+  |---|---|---|
+  | `departure` of this hub | be accepted there, while the tenant is opened here again | The other hub **refuses that arrival first**, and its `refused` is brought here. Every arrival there that waits for a departure needs one. Then `no-move`; the late file is turned away |
+  | `taken` of this hub | meet a `refused` that comes late there, and the tenant is open at both | `no-move` ends nothing yet: the writing of the list hands out a signed `taken`, `<list>.<id>-<generation>-taken`. **The other hub takes it**, and the file comes back from there with `add-record`. If that hub turns it away, it has a `refused`: that comes here, and the arrival ends |
+  | `refused` of this hub | be used there, while the arrival is accepted here | This hub refuses again, and never accepts. A file or a list that says `refused` is such a witness, unless the row itself still waits to store it |
+  | `arrival` of this hub | stop the tenant at the source, which waits for a hub that gave the arrival up | Nobody opens anything. The arrival is given up here, held if a cluster has something of it. The source ends it with the emergency refusal |
+  | `copied` | name files | It gives no right |
+
+  *Only a cluster has the generation*: `no-move` says besides that the other hub has never used or seen the id. If it has, and has no `arrival` of it, two people order `never-here`: the generation is given up, and held.
+  *Nothing but a file in the store that cannot be believed speaks of an id*: two people order `never-here` for generation 1. The id is barred for ever, and nobody else waits for it. For any other tenant a file in the store that cannot be believed has no way by name: the store is made again
+  with the records of the other hub, and two people say that it is whole. In every case a person resumes the tenant afterwards.
+- **What is kept meanwhile.** The row keeps every reason, the names of the missing records too (`hub_move.Doubt`), and so does the last known list, because the witness itself may be gone by then.
+- **No list and no order to close begins a removal.** For a tenant in doubt the comparison writes the file closed and without `oldCopy`, its stop, a rehearsal, and the words `prepared` and `refused`. For the others it leaves `oldCopy` out, unless the file has it already: the reconciler
+  writes it once the service is back to normal. An order to close in normal mode takes `oldCopy` and a rehearsal out, and leaves the rest, because that file may be the only witness.
 
 - **After a recovery** the records are the witness: "After a disaster", above. An id whose record says that it left, or is arriving, is not
   onboarded either, whatever the registry says.

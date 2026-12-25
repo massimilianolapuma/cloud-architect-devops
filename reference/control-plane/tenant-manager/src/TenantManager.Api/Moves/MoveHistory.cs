@@ -160,8 +160,8 @@ public static class MoveHistory
     }
 }
 
-/// <summary>A signed file of this hub that its registry kept and its store lacks. <paramref name="PutBackAsync"/> writes it into the store; nobody calls that before two people have signed the list that names it.</summary>
-public sealed record KeptRecord(MoveRecord Record, Func<CancellationToken, Task> PutBackAsync);
+/// <summary>A signed file of this hub that its registry kept and its store lacks: <paramref name="File"/>. <paramref name="PutBackAsync"/> writes it into the store; nobody calls that before two people have signed the list that names it.</summary>
+public sealed record KeptRecord(MoveRecord Record, string File, Func<CancellationToken, Task> PutBackAsync);
 
 /// <summary>
 /// The whole store: every record signed by the key of the hub that may say it, under its own name. A file of one tenant that
@@ -185,6 +185,9 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
 
     /// <summary>Files that the registry kept, that the store lacks, and that cannot be believed. They count for nothing, and each is a doubt.</summary>
     public IReadOnlyList<(string Tenant, string Record, string Why)> BadPapers { get; init; } = [];
+
+    /// <summary>Signs a record of this hub that is handed out and not put into the store.</summary>
+    public Func<string, CancellationToken, Task<string>>? SignAsync { get; init; }
 
     /// <summary>Every tenant of which the store has something, or should have.</summary>
     public IEnumerable<string> Tenants => _byTenant.Select(g => g.Key).Concat(Unbelieved.Keys).Concat(BadPapers.Select(b => b.Tenant)).Concat(Kept.Select(k => k.Record.Tenant)).Distinct(StringComparer.Ordinal);
@@ -232,14 +235,14 @@ public sealed record MovesRead(string Hub, IReadOnlyList<MoveRecord> Records, st
             try
             {
                 var record = await BelieveAsync(name, file, book, ct);
-                kept.Add(record?.Signer == book.Hub ? new KeptRecord(record, c => store.PutAsync(name, file, c)) : throw new MoveRefusedException("it is not a record of this hub"));
+                kept.Add(record?.Signer == book.Hub ? new KeptRecord(record, file, c => store.PutAsync(name, file, c)) : throw new MoveRefusedException("it is not a record of this hub"));
             }
             catch (MoveRefusedException e)
             {
                 bad.Add((TenantOf(name) ?? throw new RecordStoreException($"the registry keeps {name}, which is no record"), name, $"the registry keeps {name}, the store lacks it, and it cannot be believed: {e.Message}"));
             }
         }
-        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads, Unbelieved = unbelieved, Kept = kept, BadPapers = bad };
+        return new MovesRead(book.Hub, records, MoveText.Digest(string.Join('\n', lines)), placement) { Head = all.Head, Heads = all.Heads, Unbelieved = unbelieved, Kept = kept, BadPapers = bad, SignAsync = book.SignAsync };
     }
 
     private static string? TenantOf(string name) => name.Split('/') is [var id, _, _] && TenantIds.IsValid(id) ? id : null;

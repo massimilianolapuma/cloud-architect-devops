@@ -94,9 +94,9 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
     /// <summary>An id that left lives here again only as an arrival. A copy that knows such a life shows that records are lost: where did it go then?</summary>
     [Theory]
-    [InlineData("ready/1", "active/5", "ready/1", "active/1", "acme/5/taken is not in the store")]
-    [InlineData(null, "active/5", null, null, "acme/5/taken is not in the store")]
-    [InlineData("ready/1", "active/1", "ready/1", "active/5", "acme/5/arrival is not in the store, and that generation is on a cluster")]
+    [InlineData("ready/1", "active/5", "ready/1", "active/1", "acme/5/arrival is not in the store, and that generation is here")]
+    [InlineData(null, "active/5", null, null, "acme/5/arrival is not in the store, and that generation is here")]
+    [InlineData("ready/1", "active/1", "ready/1", "active/5", "acme/5/arrival is not in the store, and that generation is here")]
     [InlineData("ready/7", "active/7", "ready/7", "active/7", "acme/7/taken is not in the store")]
     [InlineData(null, null, "ready/3", null, "acme/3/taken is not in the store")]
     public async Task ALaterLifeWithoutAnArrival_IsInDoubt(string? row, string? file, string? list, string? cluster, string who)
@@ -764,7 +764,9 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
         var row = Acme.HubMove!;
         Assert.Equal((false, arrived || before is not null, false, arrived ? Records.Build : null), (row.Stored, row.OldCopy, row.ArrivalGone, row.Build));
-        Assert.Equal(row.OldCopy, _s.FileOf("acme")!.Contains("move: \"refused\"\noldCopy: true\n"));
+        Assert.Contains("move: \"refused\"\n", _s.FileOf("acme"));
+        Assert.DoesNotContain("oldCopy", _s.FileOf("acme")); // the service itself begins the removal, not a list
+        Assert.Equal(row.OldCopy, GitCliWriter.Render(OutboxProcessor.SpecOf(Acme)).Contains("move: \"refused\"\noldCopy: true\n"));
         var hub = new HubInMemory(_hub, _s.Registry, _store);
         (hub.Cluster.OldCopyIsGone, hub.Cluster.ArrivalIsGone) = (false, false);
         Assert.Equal(ResultKind.Conflict, (await hub.Moves.RefuseAsync("acme", new Audit("omar", "t"), CancellationToken.None)).Kind);
@@ -782,7 +784,8 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
         Assert.Equal(VerdictKind.Arriving, (await Recovered()).Verdict.Kind);
         Assert.Equal((true, null), (Acme.HubMove!.OldCopy, Acme.HubMove.Paper));
-        Assert.Contains("move: \"prepared\"\noldCopy: true\nstop: 3\n", _s.FileOf("acme"));
+        Assert.EndsWith("move: \"prepared\"\n", _s.FileOf("acme"));
+        Assert.EndsWith("move: \"prepared\"\noldCopy: true\nstop: 3\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Acme))); // the service itself begins the removal, not a list
         var hub = new HubInMemory(_hub, _s.Registry, _store);
         hub.Cluster.OldCopyIsGone = false;
         Assert.Contains("not gone", (await hub.Moves.SayArrivalAsync("acme", null, new Audit("omar", "t"), CancellationToken.None)).Reason);
@@ -815,6 +818,13 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         var row = new Tenant("acme", "Acme", "prod", "standard", "pool-a", word == "prepared" ? TenantStates.Arriving : TenantStates.Refused, 2, DateTimeOffset.UtcNow) { HubMove = new HubMove { Hub = Records.A, Build = word == "prepared" ? Records.Build : null } };
         _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
 
+        if (word == "refused")
+        {
+            // Its `refused` may be at the other hub, or on its way. Two people look.
+            await InDoubt("acme/2/refused is not in the store");
+            _s.Order("acme", 2, "no-move");
+            _s.Order("acme", 2, "no-move", by: "Carla");
+        }
         Assert.Equal((VerdictKind.Deleted, 2), ((await Recovered()).Verdict.Kind, Acme.Generation));
         Assert.Null(_s.FileOf("acme"));
     }

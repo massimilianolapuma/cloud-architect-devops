@@ -1181,6 +1181,22 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Ok(_a.Post("/data-restorations", Both("globex"), role: "offboarder", who: "rita"));
     }
 
+    /// <summary>The records know the id and no row does: an order to close it is written down for the id, and the answer says so. An id that nobody knows, in a whole hub, is not found.</summary>
+    [Fact]
+    public async Task AnOrderToCloseAnIdWithoutARow_IsWrittenDown_WhileItIsInDoubt()
+    {
+        Assert.Equal(HttpStatusCode.NotFound, (await _a.Post("/tenants/acme/suspension")).StatusCode);
+        Assert.Empty(await _a.Registry.ClosedIdsAsync(CancellationToken.None));
+        _a.Store.Files["acme/2/departure"] = _keys.Sign(Records.Departure());
+
+        var note = (await Ok(_a.Post("/tenants/acme/suspension"))).GetProperty("note").GetString();
+
+        Assert.Contains("written down for the id", note);
+        Assert.Contains("NOT IN FORCE YET", note);
+        Assert.Equal(["acme"], await _a.Registry.ClosedIdsAsync(CancellationToken.None));
+        Assert.Equal(HttpStatusCode.NotFound, (await _a.Post("/tenants/globex/suspension")).StatusCode);
+    }
+
     /// <summary>The list of ids goes to the other hub, which onboards every id that is not on it. It has those that only the records know, and it waits while a row is missing.</summary>
     [Fact]
     public async Task TheListOfIds_HasEveryIdOfTheRecords_AndWaitsForAMissingRow()

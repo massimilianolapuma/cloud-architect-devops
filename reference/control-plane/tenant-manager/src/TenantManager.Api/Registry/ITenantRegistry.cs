@@ -64,6 +64,9 @@ public interface ITenantRegistry
 
     Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct);
 
+    /// <summary>An order to close an id that has no row, while nobody can tell whether it lost one: only the event. The comparison that finds the tenant closes it.</summary>
+    Task CloseIdAsync(string id, Audit audit, CancellationToken ct);
+
     Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct);
 
     /// <summary>Confirms a purge that waits after a recovery, for this generation only.</summary>

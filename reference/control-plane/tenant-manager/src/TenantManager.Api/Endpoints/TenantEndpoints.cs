@@ -230,6 +230,11 @@ public static partial class TenantEndpoints
         {
             // Never refused because it cannot take effect yet: row, event and outbox entry first, and then the answer says what is in the way.
             var result = await registry.SuspendAsync(id, AuditOf(http), ct);
+            if (result.Kind == ResultKind.NotFound && TenantIds.IsValid(id) && MoveGuardMiddleware.Objection(http) is { } doubt)
+            {
+                await registry.CloseIdAsync(id, AuditOf(http), ct);
+                return Results.Accepted(value: new { id, note = $"no row of {id} is here, and nobody can tell whether one is lost: the order is written down for the id and closes the tenant when a comparison finds it. NOT IN FORCE YET: if it runs, close it by hand. {doubt}" });
+            }
             if (result.Kind != ResultKind.Accepted)
             {
                 return ToHttp(result);

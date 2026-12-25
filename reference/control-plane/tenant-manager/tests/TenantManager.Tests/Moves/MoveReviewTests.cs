@@ -71,17 +71,18 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         var entry = (await _s.Recover()).Entries.Single(e => e.Id == "acme");
         Assert.Contains("acme/2/taken is not in the store, and the tenant was seen to live here", entry.Doubt);
         Assert.Equal((TenantStates.Suspended, 2), (Acme.State, Acme.Generation));
-        Assert.Contains("only an arrival is refused", (await new HubInMemory(_hub, _s.Registry, _store).Moves.RefuseAsync("acme", Omar, No)).Reason); // and the API asks the guard before that
+        Assert.Contains("only a comparison ends that", (await new HubInMemory(_hub, _s.Registry, _store).Moves.RefuseAsync("acme", Omar, No)).Reason);
 
-        // Two people have asked the source: it has nothing more. The acceptance goes on, signs `taken` again, and a refusal is no way back.
+        // Two people have asked the source: it has nothing more. The list hands out a `taken` that is signed again, and the source takes it.
         _s.Order("acme", 2, "no-move");
         _s.Order("acme", 2, "no-move", by: "Carla");
         entry = (await _s.Recover()).Entries.Single(e => e.Id == "acme");
-        Assert.Equal((VerdictKind.Arriving, null, true, false), (entry.Verdict.Kind, entry.Doubt, Acme.HubMove!.Accepted, Acme.HubMove.Stored));
-        Assert.All((await _s.Compare()).Entries, e => Assert.True(e.Row is null && e.File is null, $"{e.Row} {e.File}"));
+        Assert.NotNull(entry.Doubt);
         var hub = new HubInMemory(_hub, _s.Registry, _store);
-        Assert.Equal(ResultKind.Conflict, (await hub.Moves.RefuseAsync("acme", Omar, No)).Kind);
-        await Must(hub.Moves.AcceptAsync("acme", Omar, No));
+        Assert.Contains("only a comparison ends that", (await hub.Moves.RefuseAsync("acme", Omar, No)).Reason);
+        _store.Files["acme/2/taken"] = await entry.HandOut!.FileAsync(No); // the other hub took it, and gives it back
+        Assert.Null((await _s.Recover()).Entries.Single(e => e.Id == "acme").Doubt);
+        Assert.All((await _s.Compare()).Entries, e => Assert.True(e.Row is null && e.File is null, $"{e.Row} {e.File}"));
         Assert.Equal(TenantStates.Suspended, Acme.State);
         Assert.Equal(MovedTo.Here, MoveHistory.Of("acme", _store.Files.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))), _hub)!.To);
         await Must(_s.Registry.ResumeAsync("acme", Rita, No));

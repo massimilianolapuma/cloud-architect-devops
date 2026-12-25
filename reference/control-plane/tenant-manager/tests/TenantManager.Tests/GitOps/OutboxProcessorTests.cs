@@ -292,6 +292,11 @@ public sealed class OutboxProcessorTests : IClassFixture<SigningKeyFixture>, IDi
         {
             Assert.Equal(after, GitCliWriter.Closed(before));
         }
+        // What removes data goes out. What only this file may know stays, until a comparison has written it down.
+        const string old = closed + "move: \"prepared\"\noldCopy: true\nstop: 7\n", refused = closed + "move: \"refused\"\noldCopy: true\narrivalChart: \"x\"\n";
+        Assert.Equal((closed + "move: \"prepared\"\nstop: 7\n", closed), (GitCliWriter.Closed(old), GitCliWriter.Closed(old, kept: true)));
+        Assert.Equal((closed + "move: \"refused\"\narrivalChart: \"x\"\n", closed), (GitCliWriter.Closed(refused), GitCliWriter.Closed(refused, kept: true)));
+        Assert.True(TenantManager.Api.Recovery.TenantFile.Parse("tenants/acme.yaml", GitCliWriter.Closed(old)!).OldCopy);
     }
 
     /// <summary>However many entries wait, an order that closes is read.</summary>

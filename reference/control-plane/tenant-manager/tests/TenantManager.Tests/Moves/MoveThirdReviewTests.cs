@@ -51,6 +51,9 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
     private Tenant Accepted() => new("acme", "Tenant acme", "prod", "standard", "pool-a", TenantStates.Ready, 2, DateTimeOffset.UtcNow.AddHours(-1))
     { HubMove = new HubMove { Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1 } };
 
+    /// <summary>The other hub took what the list handed out, and gives it back.</summary>
+    private async Task TheOtherHubTook(Entry entry) => _store.Files[entry.HandOut!.Name] = await entry.HandOut.FileAsync(No);
+
     // R1: the store lost `taken`, which the registry kept, and two people may have refused in the hub's place, by the README: into the target's store first.
     [Theory]
     [InlineData(true)]
@@ -66,7 +69,7 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
 
         var first = await Recovered();
         Assert.Contains("acme/2/taken is not in the store", first.Doubt);
-        Assert.Contains(first.Notes, n => n.StartsWith("only the registry kept acme/2/taken. It is not put back before two people", StringComparison.Ordinal));
+        Assert.Contains(first.Notes, n => n.StartsWith("only the registry kept acme/2/taken, and it is not put back by itself. Two people ask the other hub", StringComparison.Ordinal));
         Assert.DoesNotContain("acme/2/taken", _store.Files.Keys);
         Assert.Equal(ResultKind.Conflict, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind);
 
@@ -82,6 +85,11 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
         }
         _s.Order("acme", 2, "no-move");
         _s.Order("acme", 2, "no-move", by: "Carla");
+        var asked = await Recovered();
+        Assert.NotNull(asked.Doubt); // it is handed out, and counts once the other hub has taken it
+        Assert.DoesNotContain("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(_s.Registry.Papers["acme/2/taken"], await File.ReadAllTextAsync(Directory.GetFiles(_s.Repo.Root, "list-2*.acme-2-taken").Single()));
+        await TheOtherHubTook(asked);
         var settled = await Recovered();
         Assert.Equal((null, TenantStates.Suspended), (settled.Doubt, Acme.State));
         Assert.Contains("acme/2/taken", _store.Files.Keys);
@@ -107,6 +115,7 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
             _s.Order("acme", 2, "open");
         }
 
+        await TheOtherHubTook(await Recovered());
         Assert.Null((await Recovered()).Doubt);
 
         Assert.Equal(TenantStates.Suspended, Acme.State);
@@ -122,6 +131,8 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
         Assert.NotNull((await Recovered()).Doubt);
         _s.Order("acme", 1, "no-move");
         _s.Order("acme", 1, "no-move", by: "Carla");
+        Assert.NotNull((await Recovered()).Doubt); // the file may be on its way: the other hub refuses the arrival first
+        Store(Records.Arrival(), Records.Refused() with { Departure = MoveRecord.NoDeparture });
 
         Assert.Null((await Recovered()).Doubt);
 
@@ -184,9 +195,10 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
 
         _s.Order("acme", 2, "no-move");
         _s.Order("acme", 2, "no-move", by: "Carla");
+        var signed = await Recovered();
+        Assert.Contains("only a comparison ends that", (await new HubInMemory(_hub, _s.Registry, _store).Moves.RefuseAsync("acme", Omar, No)).Reason);
+        await TheOtherHubTook(signed);
         Assert.Null((await Recovered()).Doubt);
-        Assert.Contains("only a second move", TenantRules.Refuse(Acme, null, Records.B).Reason);
-        Assert.Equal(ResultKind.Accepted, (await new HubInMemory(_hub, _s.Registry, _store).Moves.AcceptAsync("acme", Omar, No)).Kind);
         Assert.Contains("acme/2/taken", _store.Files.Keys);
         Assert.Equal(TenantStates.Suspended, Acme.State);
         Assert.Null(await Guard());

@@ -16,7 +16,7 @@ public sealed record Need(string Record, string Seen)
     /// <summary>The records of an id did not say where it is. That ends once they do, and only a comparison sees it.</summary>
     public static Need OfContradiction(string id) => new($"{id}/*/records", MoveWitness.Contradicted);
 
-    public string Text => Seen == MoveWitness.Contradicted ? MoveWitness.Saw(Seen) : $"{Record} is not in the store, and {MoveWitness.Saw(Seen)}";
+    public string Text => Seen is MoveWitness.Contradicted or MoveWitness.Barred ? MoveWitness.Saw(Seen) : $"{Record} is not in the store, and {MoveWitness.Saw(Seen)}";
 }
 
 /// <summary>
@@ -27,11 +27,12 @@ public sealed record Need(string Record, string Seen)
 /// </summary>
 public static class MoveWitness
 {
-    public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found", Kept = "kept", Contradicted = "contradicted";
+    public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found", Kept = "kept", Contradicted = "contradicted", Barred = "barred";
 
     /// <summary>How a doubt ends. No way opens anything: a record only says again what was signed.</summary>
     public const string WayOut = "Ask the other hub: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. "
-        + "If the other hub does not have it, two people say so, each with the order `no-move` for this tenant and generation in the incident file. Then the comparison";
+        + "If the other hub does not have it and no file is on its way with a person, two people say so, each with the order `no-move` for this tenant and generation in the incident file. "
+        + "For a `departure` the other hub refuses that arrival first, and its `refused` is brought here: then it turns away a file that comes late. For a `taken` the comparison then signs one, which counts only once the other hub has taken it. Then the comparison";
 
     internal static string Saw(string seen) => seen.Split(' ')[0] switch
     {
@@ -43,7 +44,8 @@ public static class MoveWitness
         Files => "its files were seen in use",
         Kept => "the registry kept a file of that name that cannot be believed",
         Contradicted => "the records of this id contradicted each other, or one of them could not be believed",
-        _ => "that generation is on a cluster: nobody can tell whether it came from another hub",
+        Barred => "two people said that this id was never used here: it is barred for ever",
+        _ => "that generation is here: nobody can tell whether it came from another hub. `no-move` says besides that the other hub has never used or seen this id (GET /tenants/<id>/move/highest-generation answers 404 there). If it has, and has no `arrival` of it, two people order `never-here`",
     };
 
     private static Need Of(string id, int? generation, string kind, string seen) => new(generation is { } g ? MoveRecord.NameOf(id, g, kind) : $"{id}/*/{kind}", seen);
@@ -102,6 +104,12 @@ public static class MoveWitness
     /// </summary>
     public static Need LivedAs(string id, int generation) => Of(id, generation, RecordKinds.Taken, Lived);
 
+    /// <summary>
+    /// The arrival was refused, and the refusal may be at the other hub or on its way there. Whoever accepts it meanwhile opens the tenant at two
+    /// hubs. Only a row that still waits to store it knows that nobody has it.
+    /// </summary>
+    public static Need RefusedAs(string id, int generation) => Of(id, generation, RecordKinds.Refused, Said);
+
     /// <summary>What a tenant file says of a move is written after the record is stored.</summary>
     public static IEnumerable<Need> Of(Recovery.TenantFile f)
     {
@@ -113,6 +121,10 @@ public static class MoveWitness
         if (f.OfHubs == TenantStates.Arriving || (f.OfHubs == TenantStates.Refused && f.CameHere))
         {
             yield return Of(id, g, RecordKinds.Arrival, Arriving);
+        }
+        if (f.OfHubs == TenantStates.Refused)
+        {
+            yield return RefusedAs(id, g);
         }
         if (f.CopiedStop is { } stop)
         {
@@ -141,6 +153,10 @@ public static class MoveWitness
         {
             yield return Of(k.Id, null, RecordKinds.Departure, k.State == TenantStates.Departed || k.State == TenantStates.Deleting ? $"{Left} {k.Voice.Generation}" : Left);
         }
+        if (k.State == TenantStates.Refused)
+        {
+            yield return RefusedAs(k.Id, k.Voice.Generation);
+        }
         if (k.State == TenantStates.Departing)
         {
             yield return Of(k.Id, null, RecordKinds.Arrival, Stopped);
@@ -149,8 +165,35 @@ public static class MoveWitness
 
     public static bool LivesHere(Recovery.KnownTenant k) => k.State is not (TenantStates.Arriving or TenantStates.Refused) && k.Doubt is null;
 
+    /// <summary>
+    /// Whether it is good enough that two people say the other hub does not have it. That is about now, and a signed file may still be on its way
+    /// with a person. So it is good only where a file that comes late does no harm:
+    /// <list type="bullet">
+    /// <item>`departure`: the other hub could accept it. Only when every arrival there to which it could belong has its `refused` here, so that it is turned away.</item>
+    /// <item>`taken` of this hub: a `refused` that comes late there would open the tenant there. Never; the other hub takes a `taken` first.</item>
+    /// <item>`arrival`: the source stops for it, and departs to nobody; it stays closed there until the emergency refusal. `copied` gives no right.
+    /// `refused`: this hub refuses again, and never accepts.</item>
+    /// </list>
+    /// </summary>
+    public static bool IsHarmlessLate(Need need, MovesRead moves)
+    {
+        var parts = need.Record.Split('/');
+        if (parts[2] == RecordKinds.Departure)
+        {
+            bool Has(int g, string kind) => moves.Of(parts[0]).Any(r => r.Generation == g && r.Kind == kind);
+            var waiting = moves.Of(parts[0]).Where(r => r.Kind == RecordKinds.Arrival && r.Source == moves.Hub && !Has(r.Generation, RecordKinds.Departure)).Select(r => r.Generation).ToList();
+            return waiting.Count > 0 && waiting.All(g => Has(g, RecordKinds.Refused)) && (!int.TryParse(parts[1], out var named) || waiting.Contains(named));
+        }
+        // A `taken` that this hub knows as stored after its own departure is of the other hub.
+        return parts[2] != RecordKinds.Taken || need.Seen == Said;
+    }
+
     public static bool IsThere(Need need, MovesRead moves)
     {
+        if (need.Seen == Barred)
+        {
+            return false;
+        }
         if (need.Seen == Contradicted)
         {
             return moves.StateOf(need.Record.Split('/')[0]).Contradiction is null;

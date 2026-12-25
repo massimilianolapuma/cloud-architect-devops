@@ -331,10 +331,12 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     }
 
     /// <summary>
-    /// The same file, `suspended`, without a rehearsal and what only its Job needs. It opens and deletes nothing, whatever the row says
-    /// besides. Null for a file that is being purged: that one is closed.
+    /// The same file, `suspended`, and without what removes data: `oldCopy`, and a rehearsal with what only its Job needs. A tenant may live here all the
+    /// same: the file can be older than that. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
+    /// The rest stays, also `prepared` and `refused` and the stop of an old copy: the file may be the only witness of them. <paramref name="kept"/>: a comparison has
+    /// written down what the file says, so these go too, and the tenant chart sees an ordinary tenant that is closed. Null for a file that is being purged: that one is closed.
     /// </summary>
-    internal static string? Closed(string file)
+    internal static string? Closed(string file, bool kept = false)
     {
         var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         bool Has(string field) => lines.Any(l => l.StartsWith(field + ":", StringComparison.Ordinal));
@@ -342,8 +344,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             return null;
         }
-        var ofARehearsal = Has("rehearsal") && !Has("move") ? new[] { "rehearsal", "arrival", "encryptedColumns" } : ["rehearsal"];
-        return string.Concat(lines.Where(l => !ofARehearsal.Any(f => l.StartsWith(f + ":", StringComparison.Ordinal))).Select(l => (l.StartsWith("lifecycle:", StringComparison.Ordinal) ? "lifecycle: \"suspended\"" : l) + "\n"));
+        var absent = lines.Any(l => l is "move: \"prepared\"" or "move: \"refused\"");
+        string[] leaves = ["oldCopy", "rehearsal", .. Has("rehearsal") && !Has("move") ? ["arrival", "encryptedColumns"] : Array.Empty<string>(),
+            .. kept && absent ? ["move", "stop", "arrivalChart", "copied", "encryptedColumns"] : Array.Empty<string>()];
+        return string.Concat(lines.Where(l => !leaves.Any(f => l.StartsWith(f + ":", StringComparison.Ordinal))).Select(l => (l.StartsWith("lifecycle:", StringComparison.Ordinal) ? "lifecycle: \"suspended\"" : l) + "\n"));
     }
 
     private async Task VerifyHeadAsync(CancellationToken ct)

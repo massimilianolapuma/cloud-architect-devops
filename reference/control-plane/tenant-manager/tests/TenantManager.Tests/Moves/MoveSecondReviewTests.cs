@@ -209,6 +209,9 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
             Assert.False(_store.Files.ContainsKey("acme/2/taken")); // two people have to ask first
             _s.Order("acme", 2, "no-move");
             _s.Order("acme", 2, "no-move", by: "Carla");
+            var asked = Acme((await _s.Recover()));
+            Assert.False(_store.Files.ContainsKey("acme/2/taken"));
+            _store.Files["acme/2/taken"] = await asked.HandOut!.FileAsync(No); // the other hub took it, and gives it back
         }
         await _s.Recover();
         Assert.True(_store.Files.ContainsKey($"acme/2/{lost}"));
@@ -218,7 +221,7 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
         _store.Files.Remove($"acme/2/{lost}");
         _s.Registry.Papers[$"acme/2/{lost}"] = WordSeal.Sign(WordSeal.TextOf(_s.Registry.Papers[$"acme/2/{lost}"]), HubInMemory.KeyOf(Records.C));
         var doubt = Acme(await _s.Compare()).Doubt;
-        Assert.True(lost == "taken" ? doubt is null : doubt!.Contains("cannot be believed")); // for `taken` two people have said by now what is true
+        Assert.Contains("cannot be believed", doubt);
         await _s.Recover();
         Assert.DoesNotContain($"acme/2/{lost}", _store.Files.Keys);
         // And only a record of this hub: the one of the other hub is not for its registry to say.
@@ -226,7 +229,7 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
         _store.Files.Remove(theirs.Name);
         _s.Registry.Papers.Remove($"acme/2/{lost}");
         _s.Registry.Papers[theirs.Name] = WordSeal.Sign(theirs.Render(), HubInMemory.KeyOf(theirs.Signer));
-        Assert.True(lost == "taken" || Acme(await _s.Compare()).Doubt!.Contains("the registry keeps"));
+        Assert.Contains("the registry keeps", Acme(await _s.Compare()).Doubt);
         await _s.Recover();
         Assert.DoesNotContain(theirs.Name, _store.Files.Keys);
     }
