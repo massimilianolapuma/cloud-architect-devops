@@ -88,6 +88,48 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
         Assert.Equal(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind); // a person opens it
     }
 
+    /// <summary>Two people have asked before the first comparison, and somebody opened it by name: it comes out closed all the same, and a person resumes it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTwoPeopleSettled_IsClosed_UntilAPersonResumesIt(bool openedByName)
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "ready/2", null, list: null, cluster: "active/2");
+        _s.Registry.Seed(Accepted());
+        _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(Accepted())));
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+        _s.Registry.Papers["acme/2/taken"] = Sign(Records.Taken());
+        _s.Order("acme", 2, "no-move");
+        _s.Order("acme", 2, "no-move", by: "Carla");
+        if (openedByName)
+        {
+            _s.Order("acme", 2, "open");
+        }
+
+        Assert.Null((await Recovered()).Doubt);
+
+        Assert.Equal(TenantStates.Suspended, Acme.State);
+        Assert.Contains("acme/2/taken", _store.Files.Keys);
+    }
+
+    /// <summary>A departure that no store has any more. Two people say that the other hub does not have it either: it did not happen, and the service goes on.</summary>
+    [Fact]
+    public async Task ADepartureThatNobodyHas_DidNotHappen_WhenTwoPeopleSaySo()
+    {
+        _s.Tenant("acme", "suspended/1", "suspended/1", list: "suspended/1", cluster: "suspended/1");
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 1, HasDeparted = true } });
+        Assert.NotNull((await Recovered()).Doubt);
+        _s.Order("acme", 1, "no-move");
+        _s.Order("acme", 1, "no-move", by: "Carla");
+
+        Assert.Null((await Recovered()).Doubt);
+
+        Assert.Equal((TenantStates.Suspended, new HubMove { Stop = 1 }), (Acme.State, Acme.HubMove));
+        Assert.Null(await Guard());
+        Assert.Equal(ResultKind.Accepted, (await _s.Registry.ResumeAsync("acme", Rita, No)).Kind);
+    }
+
     // R2: what a comparison alone writes into a store that only grows: nothing.
     [Fact]
     public async Task R2_CompareAlone_WritesNothing_AndTheListNamesWhatWasKept()
@@ -287,6 +329,19 @@ public sealed class MoveThirdReviewTests : IClassFixture<SignersFixture>, IDispo
         Assert.Null(Acme.HubMove?.Doubt);
         Assert.NotEqual(TenantStates.Ready, Acme.State);
         Assert.Null(await Guard());
+    }
+
+    /// <summary>Its offboarding is committed, the registry is of before, and a departure is missing: nothing of it is deleted while nobody knows where it is.</summary>
+    [Fact]
+    public async Task ADeletedTenantInDoubt_IsHeld()
+    {
+        _s.Tenant("acme", "suspended/1", offboard: 1);
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Stop = 1, HasDeparted = true } });
+
+        Assert.Equal((VerdictKind.Held, true), ((await Recovered()) is var entry ? entry.Verdict.Kind : default, entry.Doubt is not null));
+
+        Assert.Equal((TenantStates.Suspended, 1), (Acme.State, Acme.HeldPurge?.Generation));
+        Assert.Null(_s.FileOf("acme") is { } file && file.Contains("purge") ? file : null);
     }
 
     /// <summary>Everything of a tenant is lost but a record: it gets a row, closed and without data, so that this hub knows its ids again.</summary>
