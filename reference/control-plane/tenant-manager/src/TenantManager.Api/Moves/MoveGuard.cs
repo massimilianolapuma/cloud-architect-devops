@@ -68,7 +68,7 @@ public sealed class MoveGuard(ITenantRegistry registry, IRecordStoreHeads? heads
                 var behind = false;
                 if ((moves is null ? row?.HubMove?.Doubt : MoveWitness.Doubt(id, row, moves, out behind)) is { } doubt)
                 {
-                    doubts[id] = ($"{id} is in doubt: {(behind ? "this registry is older than the record store: " : "")}{doubt}. Nothing of it is written but what closes it, and the other tenants go on. {MoveWitness.WayOut}", behind);
+                    doubts[id] = ($"{id} is in doubt: {(behind ? "this registry is older than the record store: " : "")}{doubt}", behind);
                 }
             }
             if (again || (why is null && doubts.Count == 0))

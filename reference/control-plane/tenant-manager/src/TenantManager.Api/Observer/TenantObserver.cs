@@ -364,7 +364,8 @@ public sealed class TenantObserver(
                 MovePhases.Copy => (TenantStates.Migrating, MovePhases.Retire, EventKinds.MoveCopied, OutboxKinds.ChangeTier),
                 MovePhases.Retire => (TenantStates.Migrating, (string?)null, EventKinds.MoveRetired, OutboxKinds.ChangeTier),
                 // The Job of an acceptance has succeeded: the file stops saying `accepting`.
-                _ => (TenantStates.Ready, (string?)null, EventKinds.Ready, tenant.HubMove is { Accepting: true } ? OutboxKinds.Move : null),
+                null => (TenantStates.Ready, (string?)null, EventKinds.Ready, tenant.HubMove is { Accepting: true } ? OutboxKinds.Move : null),
+                _ => throw new InvalidOperationException($"unknown phase {tenant.MovePhase}"),
             };
             if (await store.TransitionAsync(tenant, state, phase, kind, outbox, null, Detail(seen, app, job), ct))
             {

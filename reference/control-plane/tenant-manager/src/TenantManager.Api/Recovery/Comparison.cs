@@ -120,6 +120,7 @@ public sealed class Comparison
             .Concat(sources.Removals.Select(r => r.TenantId))
             .Concat(moves.Keys)
             .Concat(sources.Incident.Orders.Select(o => o.Tenant))
+            .Concat(sources.ClosedIds)
             .Concat(sources.Clusters.Values.OfType<ClusterSnapshot>().SelectMany(c => c.Tenants.Keys))
             .Distinct(StringComparer.Ordinal)
             .ToDictionary(id => id, id => CopiesOf(rows.GetValueOrDefault(id), files.GetValueOrDefault(id), offboards.GetValueOrDefault(id), known.GetValueOrDefault(id), moves.GetValueOrDefault(id), sources.Moves), StringComparer.Ordinal);
@@ -253,6 +254,7 @@ public sealed class Comparison
         {
             lacks.Add(new Need($"{id}/*/records", MoveWitness.Barred));
         }
+        barred = MoveWitness.IsBarred(lacks);
         var neverHere = never is not null && lacks.Any(n => n.Seen == MoveWitness.Found);
         if (never is not null)
         {
@@ -276,9 +278,11 @@ public sealed class Comparison
         {
             notes.Add($"{settled} say that they asked the other hub, that it has no record of this tenant that is missing here, and that none is on its way");
         }
+        string BarWay() => copies == 0 && onClusters.Count == 0 && !moves.Of(id).Any() ? $". Nothing else speaks of this id: if it was never used here, two people order `{IncidentOrder.NeverHere}` for generation {generation}, which bars it for ever" : "";
         return new Standing(state, lacks, doubt is null || barred ? doubt
+            : contradiction is not null ? $"{doubt}. {MoveWitness.WayOutOf(contradiction, false)}{BarWay()}"
             : $"{doubt}. {MoveWitness.WayOut}. The generation to name is {generation}{(asked.Count == 1 ? $"; {asked[0]} said so, and a second person has to" : "")}"
-                + (copies == 0 && onClusters.Count == 0 && !moves.Of(id).Any() ? $". Nothing else speaks of this id: if it was never used here, two people order `{IncidentOrder.NeverHere}`, which bars it for ever" : ""), settled, generation, back, notes)
+                + BarWay(), settled, generation, back, notes)
         {
             RefusedAgain = settled is not null && (state is { To: MovedTo.Arriving } ? state.Generation : row?.Tenant is { State: TenantStates.Arriving } prepared && state?.Generation != prepared.Generation ? prepared.Generation : 0) is > 0 and var ended
                 && lacks.Contains(MoveWitness.RefusedAs(id, ended)),
@@ -341,16 +345,18 @@ public sealed class Comparison
             MovedTo.Back or MovedTo.Here when move.Closed != ClosedMarks.None && verdict.Kind is VerdictKind.Suspended or VerdictKind.Held && verdict.Generation == move.Here =>
                 Is(verdict.Kind, verdict.Generation, $"{(move.To == MovedTo.Back ? $"it came back from {move.Hub}" : $"it came from {move.Hub}")}, and {Marks(move)}"),
             MovedTo.Back when verdict.Kind == VerdictKind.Suspended && verdict.Generation == move.Here => Is(verdict.Kind, verdict.Generation, $"it came back from {move.Hub} with a refusal: suspended until a person resumes it"),
-            _ => verdict,
+            null or MovedTo.Here or MovedTo.Back => verdict,
+            _ => throw new InvalidOperationException($"unknown end of a move: {move.To}"),
         };
     }
 
     /// <summary>Nobody can tell where the tenant is: closed, and nothing of it is deleted, whatever a copy says.</summary>
     private static Verdict InDoubt(Verdict verdict, bool nothingLeft) => verdict.Kind switch
     {
+        VerdictKind.Suspended or VerdictKind.Held or VerdictKind.Deleted or VerdictKind.Unknown when verdict.Kind != VerdictKind.Deleted || nothingLeft => verdict,
         VerdictKind.Open => verdict with { Kind = VerdictKind.Suspended, Reasons = [.. verdict.Reasons, "in doubt: closed until that ends, and then until a person resumes it"] },
-        VerdictKind.Deleted when !nothingLeft => verdict with { Kind = VerdictKind.Held, Reasons = [.. verdict.Reasons, "in doubt: nothing of it is deleted"] },
-        _ => verdict,
+        VerdictKind.Deleted => verdict with { Kind = VerdictKind.Held, Reasons = [.. verdict.Reasons, "in doubt: nothing of it is deleted"] },
+        _ => throw new InvalidOperationException($"unknown verdict {verdict.Kind}"),
     };
 
     /// <summary>The row of a tenant in doubt keeps what it knew of its moves, and which records are missing.</summary>
@@ -581,14 +587,19 @@ public sealed class Comparison
             notes.Add($"only {trace.Name} shows that this tenant was here: its generation is at most {standing.Generation}, and everything else of it is lost");
         }
         var generations = voices.Select(v => v.Generation).Concat(onCluster?.Generation is { } onIt ? [onIt] : []).ToHashSet();
+        // An order for an id that had no row, whether or not it ever moved: it closes whatever is found.
+        if (row is null && sources.ClosedIds.Contains(id))
+        {
+            if (generations.Count > 0)
+            {
+                voices.Add(new Voice("registry, an order for the id", generations.Max(), Closedness.Suspended));
+            }
+            notes.Add($"somebody ordered this id closed while it had no row{(generations.Count > 0 ? "" : ", and no source knows a generation of it: is the id right? If it runs somewhere, it is closed by hand")}");
+        }
         if (generations.Count > 0 && (move ?? (object?)doubt) is not null)
         {
             // The lives of a tenant that moves are one tenant. An order that a restored registry took for an earlier one closes the one that counts.
             incident = incident.ForTheId(id, generations.Max(), doubt is not null);
-            if (row is null && sources.ClosedIds.Contains(id))
-            {
-                voices.Add(new Voice("registry, an order for the id", generations.Max(), Closedness.Suspended));
-            }
             if (row is { Tenant: { } old } && old.Generation < generations.Max() && (old.State == TenantStates.Suspended || (old.HubMove?.Mark ?? ClosedMarks.None) != ClosedMarks.None))
             {
                 voices.Add(new Voice("registry, an order for the id", generations.Max(), Closedness.Suspended));
@@ -768,7 +779,8 @@ public sealed class Comparison
     {
         TenantData.Gone => $"gone, only the restore of ADR 0016 brings it back ({evidence}); a database that is there now may be an empty one",
         TenantData.Unknown => $"not known ({evidence}): it counts as gone until a person has looked at the database and says so by name, order `data-there` in the incident file",
-        _ => $"there ({evidence})",
+        null => $"there ({evidence})",
+        _ => throw new InvalidOperationException($"unknown mark {data} of the data"),
     };
 
     /// <summary>
@@ -943,7 +955,8 @@ public sealed class Comparison
             VerdictKind.Departed => TenantStates.Departed,
             VerdictKind.Arriving => TenantStates.Arriving,
             VerdictKind.Refused => TenantStates.Refused,
-            _ => s.Move is null ? TenantStates.Provisioning : TenantStates.Migrating,
+            VerdictKind.Open => s.Move is null ? TenantStates.Provisioning : TenantStates.Migrating,
+            _ => throw new InvalidOperationException($"no row for the verdict {verdict.Kind}"),
         };
         var wanted = new Tenant(id, displayName, s.Env!, s.Tier!, s.Cluster!, state, verdict.Generation, madeAt, s.Move)
         {

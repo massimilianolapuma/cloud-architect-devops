@@ -141,6 +141,9 @@ public sealed class MoveFourthReviewTests : IClassFixture<SignersFixture>, IDisp
     [InlineData("acme/2/taken", "kept", false)]
     [InlineData("acme/2/departure", "left 1", false)]
     [InlineData("acme/*/departure", "left", false)]
+    [InlineData("acme/*/records", "barred", false)]
+    [InlineData("acme/*/records", "contradicted", false)]
+    [InlineData("acme/2/of-a-later-version", "said", false)]
     public async Task WhatMayStillBeOnItsWay(string record, string seen, bool harmless)
     {
         Store(Records.Arrival());
@@ -212,6 +215,15 @@ public sealed class MoveFourthReviewTests : IClassFixture<SignersFixture>, IDisp
         Assert.Contains("barred for ever", (await Recovered()).Doubt);
         Assert.Contains("barred for ever", await Guard());
         Assert.Null(await EveryId());
+
+        // Nor does the word of two people end it, and nobody is told that it does.
+        _store.Files.Clear();
+        TwoPeople(1);
+        var still = (await Recovered()).Doubt;
+        Assert.Contains("barred for ever", still);
+        Assert.Contains("barred for ever", await Guard());
+        Assert.DoesNotContain("no-move", still + await Guard());
+        Assert.Contains("barred", Acme.HubMove!.Doubt);
     }
 
     /// <summary>For an id of which more is known, the same order bars nothing.</summary>
@@ -237,6 +249,25 @@ public sealed class MoveFourthReviewTests : IClassFixture<SignersFixture>, IDisp
         TwoPeople(2, "never-here");
         var entry = await Recovered();
         Assert.Equal((null, VerdictKind.Held), (entry.Doubt, entry.Verdict.Kind));
+    }
+
+    /// <summary>The same for a tenant that never moved: Git, the list or the cluster still has it. An id that nobody knows is named on the list.</summary>
+    [Theory]
+    [InlineData("active/1", "ready/1", "active/1")]
+    [InlineData("active/1", null, "active/1")]
+    [InlineData(null, "ready/1", "active/1")]
+    [InlineData(null, null, "active/1")]
+    [InlineData(null, null, null)]
+    public async Task AnOrderForAnIdWithoutARow_HoldsForATenantThatNeverMoved(string? file, string? list, string? cluster)
+    {
+        _s.Tenant("acme", null, file, list: list, cluster: cluster);
+        await _s.Registry.CloseIdAsync("acme", Omar, No);
+
+        var entry = await Recovered();
+
+        Assert.Contains(entry.Notes, n => n.StartsWith("somebody ordered this id closed while it had no row", StringComparison.Ordinal));
+        Assert.Equal(cluster is null ? null : TenantStates.Suspended, _s.RowOf("acme")?.State);
+        Assert.DoesNotContain("active", _s.FileOf("acme") ?? "");
     }
 
     /// <summary>Somebody closed the id while it had no row. The comparison that finds the tenant closes it.</summary>

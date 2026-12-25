@@ -29,10 +29,19 @@ public static class MoveWitness
 {
     public const string Lived = "lived", Arriving = "arriving", Left = "left", Stopped = "stopped", Said = "said", Files = "files", Found = "found", Kept = "kept", Contradicted = "contradicted", Barred = "barred";
 
+    private const string ByRecord = "Ask the other hub: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. ";
+
     /// <summary>How a doubt ends. No way opens anything: a record only says again what was signed.</summary>
-    public const string WayOut = "Ask the other hub: GET /move-records/<id>/<generation>/<record> there gives the signed file, and `recovery add-record <file>` puts it into this store, if its signature is right. "
+    public const string WayOut = ByRecord
         + "If the other hub does not have it and no file is on its way with a person, two people say so, each with the order `no-move` for this tenant and generation in the incident file. "
         + "For a `departure` the other hub refuses that arrival first, and its `refused` is brought here: then it turns away a file that comes late. For a `taken` the comparison then signs one, which counts only once the other hub has taken it. Then the comparison";
+
+    /// <summary>The same, where nothing that people say is enough: only records end a contradiction, and nothing ends a bar.</summary>
+    internal static string WayOutOf(string? contradiction, bool barred) => barred ? "That does not end"
+        : contradiction is not null ? ByRecord + "No order by name ends this: the records have to say one thing, or the store is made again with those of the other hub, and two people say that it is whole. Then the comparison"
+        : WayOut;
+
+    public static bool IsBarred(IEnumerable<Need> needs) => needs.Any(n => n.Seen == Barred);
 
     internal static string Saw(string seen) => seen.Split(' ')[0] switch
     {
@@ -45,7 +54,8 @@ public static class MoveWitness
         Kept => "the registry kept a file of that name that cannot be believed",
         Contradicted => "the records of this id contradicted each other, or one of them could not be believed",
         Barred => "two people said that this id was never used here: it is barred for ever",
-        _ => "that generation is here: nobody can tell whether it came from another hub. `no-move` says besides that the other hub has never used or seen this id (GET /tenants/<id>/move/highest-generation answers 404 there). If it has, and has no `arrival` of it, two people order `never-here`",
+        Found => "that generation is here: nobody can tell whether it came from another hub. `no-move` says besides that the other hub has never used or seen this id (GET /tenants/<id>/move/highest-generation answers 404 there). If it has, and has no `arrival` of it, two people order `never-here`",
+        _ => $"it was seen ({seen})",
     };
 
     private static Need Of(string id, int? generation, string kind, string seen) => new(generation is { } g ? MoveRecord.NameOf(id, g, kind) : $"{id}/*/{kind}", seen);
@@ -184,8 +194,10 @@ public static class MoveWitness
             var waiting = moves.Of(parts[0]).Where(r => r.Kind == RecordKinds.Arrival && r.Source == moves.Hub && !Has(r.Generation, RecordKinds.Departure)).Select(r => r.Generation).ToList();
             return waiting.Count > 0 && waiting.All(g => Has(g, RecordKinds.Refused)) && (!int.TryParse(parts[1], out var named) || waiting.Contains(named));
         }
-        // A `taken` that this hub knows as stored after its own departure is of the other hub.
-        return parts[2] != RecordKinds.Taken || need.Seen == Said;
+        // Named one by one, and nothing else: no word of people ends a bar or a contradiction, nor a need that this version does not know.
+        return parts[2] is RecordKinds.Arrival or RecordKinds.Refused || parts[2].StartsWith(RecordKinds.Copied + "-", StringComparison.Ordinal)
+            // A `taken` that this hub knows as stored after its own departure is of the other hub.
+            || (parts[2] == RecordKinds.Taken && need.Seen == Said);
     }
 
     public static bool IsThere(Need need, MovesRead moves)
@@ -207,7 +219,8 @@ public static class MoveWitness
                 Left => r.Source == moves.Hub && (seen.Length == 1 || r.Left?.ToString(System.Globalization.CultureInfo.InvariantCulture) == seen[1]),
                 Stopped => r.Source == moves.Hub,
                 Files => seen.Length == 1 || r.Result == seen[1],
-                _ => true,
+                Lived or Arriving or Said or Found or Kept => true,
+                _ => false,
             }));
     }
 
@@ -227,7 +240,9 @@ public static class MoveWitness
         var lacks = needs.Distinct().Where(n => !IsThere(n, moves)).Select(n => n.Text).ToList();
         // A row of now that knows more than its store does not fit it either: that store is the older one.
         behind = old is not null && (row is null || lacks.Count == 0 || row.Generation < state!.Here);
-        return contradiction ?? (lacks.Count > 0 ? string.Join("; ", lacks) : kept ? "its records are here now, and the comparison has not decided on them yet" : old);
+        var barred = row is not null && IsBarred(Of(row));
+        var why = barred ? Saw(Barred) : contradiction ?? (lacks.Count > 0 ? string.Join("; ", lacks) : kept ? "its records are here now, and the comparison has not decided on them yet" : old);
+        return why is null ? null : $"{why}. Nothing of it is written but what closes it, and the other tenants go on. {WayOutOf(contradiction, barred)}";
     }
 
     /// <summary>
@@ -257,8 +272,8 @@ public static class MoveWitness
             ? move.To switch
             {
                 MovedTo.Elsewhere or MovedTo.Taken => (row.State == TenantStates.Arriving && TenantRules.FileWord(row) == TenantRules.Prepared) || row.State == TenantStates.Refused || (row.State == TenantStates.Deleted && m is { HasDeparted: true }),
-                MovedTo.Arriving => false,
-                _ => true,
+                MovedTo.Back or MovedTo.Here or MovedTo.Refused => true,
+                _ => false,
             }
             : move.To switch
             {
