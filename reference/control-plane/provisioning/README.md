@@ -49,11 +49,27 @@ A test tool in the same image, for `reference/control-plane/check.sh`. It runs i
 | `probe exec --credential-dir D --db NAME --sql SQL` | the first column of the first row of the last result set with rows, or `sqlstate XXXXX` |
 | `probe write-loop --credential-dir D --interval-ms N` | the writer of A6: creates `writes(seq, at, host)` once, then one `INSERT` per interval with the credential read again from the files; one line per attempt, `ok <seq> <unix ms> <host>` or `err <seq> <unix ms> <host> <sqlstate or connect>` |
 
+## The library for a move between two hubs (`src/TenantProvisioner/Moves`)
+
+Piece N7 of the provider migration. **It is a library: no mode of the Job calls it yet**, and it ran on fakes only, never on a PostgreSQL, an OpenBao or a cluster.
+
+| Part | What it does |
+|---|---|
+| `ListBuilder`, `ListSql`, `TenantLists` | The lists of one side in one text: rows and SHA-256 of each table's ordered export, sequences, large objects by content, the schema, and a keyed hash (HMAC-SHA-256) of each encrypted column. Refuses an encrypted column that nobody declared |
+| `ListComparison` | Names every difference. Lists of two purposes, and a list that is empty, cut or changed, are refused |
+| `SourceResult` | One line with the hashes of lists and sealed file. **The source's service has to sign its hash, and the target's service has to check that signature: this program does neither** |
+| `SealedWriter`, `SealedReader`, `MovePair` | The encrypted fields, sealed for the target's key pair. Anybody with the public half can make such a file, so it is opened only with the hash of the signed result; the fields are written in one transaction, only into declared columns, and the number of rows is checked |
+| `TransitFields` | At most 400 fields in one request to OpenBao |
+| `StopPassword` | The one login of the tenant: closed at a stop, set back by every later Job |
+| `OutJob`, `InJob`, `RehearsalJob` | The three modes, behind interfaces. A rehearsal's result carries a mark and serves no departure |
+
+Not checked here, and to be guaranteed by the caller: that the public half given to `OutJob` is the one of the signed `arrival`, that `FromSource.SignedHash` comes out of a record whose signature was checked, and the dump itself.
+
 ## Tests
 
 | Command | What | Where |
 |---|---|---|
-| `task services:test` (second command) | Arguments (move phase and source, when the source has to be gone, freeze, end-sessions), identifier rule, derived names, the exact text of the tenant policy, the probe's arguments, credential files and output (`Category!=Cluster&Category!=Database`) | Mac and CI, in `task verify` |
+| `task services:test` (second command) | Arguments (move phase and source, when the source has to be gone, freeze, end-sessions), identifier rule, derived names, the exact text of the tenant policy, the probe's arguments, credential files and output; the library for a move, on fakes (`Category!=Cluster&Category!=Database`) | Mac and CI, in `task verify` |
 | `task provisioning:test` | `Provision_Twice_SecondIsNoOp`, `Provision_AfterDeprovision_StartsEmpty`, `Deprovision_WhileDatabaseExists_FailsVerification`; the freeze (other sessions ended, new sessions read-only with SQLSTATE 25006 on a write, reads go on, a second run changes nothing) and the copy check (passes on equal tables, fails on a missing row or an unfrozen source); the end of a running statement of one role while another tenant's session lives on (`Category=Cluster`) | Machine `cad` only, after `task controlplane:up`; part of `task ref:gitops-bootstrap` and `task e2e` |
 
 The cluster tests create the tenant's role and database the way the chart does: a `basic-auth` Secret, a `DatabaseRole` and a `Database` in namespace `data`, applied with `kubectl --context cad`. Each test uses a fresh id `jt<6 hex>` and removes what it made.
