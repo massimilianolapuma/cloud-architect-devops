@@ -447,7 +447,7 @@ public static partial class TenantRules
         tenant is null ? Decision.NotFound()
             : tenant.State != TenantStates.Arriving || !MoveOf(tenant).OldCopy ? Decision.Conflict($"no old copy to look for: the tenant is {tenant.State}")
             : gone != true ? Decision.Conflict($"the database and the credential of the old copy are {(gone is null ? "not known to be" : "not")} gone. Ask again")
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false } });
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OutboxKind: OutboxKinds.Move, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false } });
 
     /// <summary>
     /// A return that ended with a refusal, stored and with its own copy seen gone: the tenant is where it was, departed,
@@ -463,7 +463,7 @@ public static partial class TenantRules
             HubMove = new HubMove
             {
                 Stop = before.Stop, Mark = before.Mark, Hub = before.Hub, HubGeneration = before.HubGeneration, Paper = before.Paper, Stored = true, Taken = true, HasDeparted = true,
-                PurgeAfter = before.PurgeAfter, CopyGone = true,
+                PurgeAfter = before.PurgeAfter, CopyGone = !MoveOf(tenant).OldCopy,
             },
         });
     }
@@ -679,7 +679,7 @@ public static partial class TenantRules
         {
             return Decision.Conflict($"the departure names other files than the `copied` of stop {move.CopiedStop}, the last one that came here");
         }
-        var (lists, why) = LoadedLists(jobs, tenant, move.Copied);
+        var (lists, why) = LoadedLists(jobs, tenant, move.Copied, move.CopiedStop);
         if (lists is null)
         {
             return Decision.Conflict(why!);
@@ -709,6 +709,10 @@ public static partial class TenantRules
         if (move.Accepted)
         {
             return Decision.Conflict("the departure is accepted: from here only a second move brings the tenant back");
+        }
+        if (move.OldCopy)
+        {
+            return Decision.Conflict("the removal of the old copy goes on until it is seen gone: then this preparation can be given up");
         }
         if (departure is not null && NotThisMove(departure, RecordKinds.Departure, tenant, move.Hub, hub, tenant.Generation) is { } other)
         {
@@ -973,9 +977,9 @@ public static partial class TenantRules
             .Select(j => $"{j.Name}: {j.Result!.Refused}").ToList() is { Count: > 0 } said ? $". Refused by {string.Join("; ", said)}" : "";
 
     /// <summary>The hash of the lists that the Job here made of the files with this signed hash, and of no others.</summary>
-    private static (string? Lists, string? Why) LoadedLists(IReadOnlyList<MoveJob> jobs, Tenant tenant, string copied)
+    private static (string? Lists, string? Why) LoadedLists(IReadOnlyList<MoveJob> jobs, Tenant tenant, string copied, int? stop)
     {
-        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.In && j.Counts && j.Result?.Source == copied).ToList();
+        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.In && j.Number == stop && j.Counts && j.Result?.Source == copied).ToList();
         if (ended.Count == 0)
         {
             return (null, $"no lists: no Job of mode `{MoveJobModes.In}` for generation {tenant.Generation} says that it loaded the files of the last `copied`{WhyJobsRefused(jobs, tenant, MoveJobModes.In)}");
@@ -986,7 +990,7 @@ public static partial class TenantRules
         {
             return (null, $"Job {silent.Name} does not say which erasures it wrote out");
         }
-        if (!jobs.Any(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Erasures && j.Counts && j.Result is { ErasuresAdded: true } said && said.Source == copied
+        if (!jobs.Any(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Erasures && j.Number == stop && j.Counts && j.Result is { ErasuresAdded: true } said && said.Source == copied
             && ended.Any(e => e.Result!.Erasures == said.Erasures)))
         {
             return (null, $"no Job of mode `{MoveJobModes.Erasures}` says that the erasures that `in` wrote out, of this very stop, are on the list of this hub: a restore here would bring erased people back{WhyJobsRefused(jobs, tenant, MoveJobModes.Erasures)}");

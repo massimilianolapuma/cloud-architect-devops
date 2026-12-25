@@ -32,8 +32,8 @@ public sealed class MoveRulesTests
     private static MoveJob OutJob(int stop = 1, int generation = 1, string data = "data", string mode = MoveJobModes.Out, bool succeeded = true, string tenant = "acme") =>
         new($"move-{tenant}--{mode}-{stop}", tenant, generation, mode, stop, succeeded, new(Line: Records.Line(data, mode == MoveJobModes.Rehearsal ? null : stop, generation, tenant)));
 
-    private static MoveJob InJob(int generation = 2, string data = "data", bool? open = true, string mode = MoveJobModes.In, string? source = null) =>
-        new($"move-acme--{mode}-{generation}", "acme", generation, mode, null, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
+    private static MoveJob InJob(int generation = 2, string data = "data", bool? open = true, string mode = MoveJobModes.In, string? source = null, int? stop = 1) =>
+        new($"move-acme--{mode}-{generation}", "acme", generation, mode, stop, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
 
     private static MoveJob PairJob(int generation = 2, string? key = null) => new("move-acme--pair", "acme", generation, MoveJobModes.Pair, null, true, new(PublicKey: key ?? Records.Key));
 
@@ -130,8 +130,8 @@ public sealed class MoveRulesTests
     private static Decision Accept(Tenant row, MoveRecord? departure = null, MoveRecord? refusal = null, MoveJob[]? jobs = null, MoveJob[]? erasures = null) =>
         TenantRules.Accept(row, departure ?? DepartureOf(Departed()), refusal, [.. jobs ?? [InJob()], .. erasures ?? [Listed(), Listed(Records.Copied(2).Result)]], Records.B);
 
-    private static MoveJob Listed(string? source = null, bool? added = true, int generation = 2, string? erased = "") =>
-        new("move-acme--erasures-1", "acme", generation, MoveJobModes.Erasures, null, true, new(Source: source ?? Records.Copied().Result, Erasures: erased is "" ? Records.Erased : erased, ErasuresAdded: added));
+    private static MoveJob Listed(string? source = null, bool? added = true, int generation = 2, string? erased = "", int? stop = null) =>
+        new("move-acme--erasures-1", "acme", generation, MoveJobModes.Erasures, stop ?? (source == Records.Copied(2).Result ? 2 : 1), true, new(Source: source ?? Records.Copied().Result, Erasures: erased is "" ? Records.Erased : erased, ErasuresAdded: added));
 
     private static Tenant Accepted(Tenant? arriving = null) => Do(WithFiles(arriving), Accept(WithFiles(arriving)));
 
@@ -454,12 +454,14 @@ public sealed class MoveRulesTests
     {
         Assert.Contains("no `copied` of a stop", Refused(Accept(Arriving())));
         Assert.Contains("no Job", Refused(Accept(WithFiles(), jobs: [InJob(source: Records.Hash)])));
+        Assert.Contains("no Job", Refused(Accept(WithFiles(), jobs: [InJob(stop: 2)]))); // the same files, and the Job of another stop
+        Assert.Contains("no Job", Refused(Accept(WithFiles(), jobs: [InJob(stop: null)])));
         Assert.Contains("no Job", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = new(Lists: Records.ListsOf(), FieldsOpen: true) }])));
         var later = WithFiles(WithFiles(), Records.Copied(2));
         Assert.Contains("names other files", Refused(Accept(later))); // the departure of stop 1, and the files of stop 2
         var departure = DepartureOf(Departed()) with { Result = Records.Copied(2).Result };
         Assert.Contains("no Job", Refused(Accept(later, departure))); // the Job here still speaks of the files of stop 1
-        Do(later, Accept(later, departure, jobs: [InJob(), InJob(source: Records.Copied(2).Result)]));
+        Do(later, Accept(later, departure, jobs: [InJob(), InJob(source: Records.Copied(2).Result, stop: 2)]));
     }
 
     // ---- "No product before `taken` is stored: until then the file says `arriving`"
@@ -560,7 +562,12 @@ public sealed class MoveRulesTests
         Assert.Contains("the old copy is not seen gone", Refused(TenantRules.GiveArrivalKey(prepared, [PairJob(3)], null, Records.A)));
         Refused(TenantRules.OldCopySeenGone(prepared, false));
         Refused(TenantRules.OldCopySeenGone(prepared, null));
+        Assert.EndsWith("move: \"prepared\"\noldCopy: true\n", GitCliWriter.Render(OutboxProcessor.SpecOf(prepared)));
+        Assert.Contains("goes on until it is seen gone", Refused(TenantRules.Refuse(prepared, null, Records.A)));
+        Assert.Equal(OutboxKinds.Move, TenantRules.OldCopySeenGone(prepared, true).OutboxKind); // the file changes in the same step
         var free = Do(prepared, TenantRules.OldCopySeenGone(prepared, true));
+        Assert.EndsWith("move: \"prepared\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(free)));
+        Do(free, TenantRules.Refuse(free, null, Records.A));
         Do(free, TenantRules.GiveArrivalKey(free, [PairJob(3)], null, Records.A));
         Refused(TenantRules.OldCopySeenGone(free, true));
         // Once the ordinary purge is over nobody has to agree.
@@ -578,6 +585,7 @@ public sealed class MoveRulesTests
         row = Do(row, TenantRules.AgreeToReturn(row, Records.B, 2, "rita"));
         row = Do(row, TenantRules.AgreeToReturn(row, Records.B, 2, "ada"));
         var arriving = Do(null, TenantRules.Arrive(row, Plan with { From = Records.B, SourceGeneration = 2 }, Records.A, Now));
+        arriving = Do(arriving, TenantRules.OldCopySeenGone(arriving, true));
         Tenant refused;
         if (own)
         {
@@ -665,7 +673,7 @@ public sealed class MoveRulesTests
     public void AcceptanceNeedsTheErasuresOfTheSource_AndAStopItsArrivalAndItsColumns()
     {
         // Two results, of this very stop: the load alone is not enough, nor is what the load says of erasures.
-        foreach (var said in new MoveJob[][] { [], [Listed(added: null)], [Listed(added: false)], [Listed(Records.Copied(2).Result)], [Listed(generation: 3)], [Listed() with { Succeeded = false }], [Listed(erased: null)], [Listed(erased: Records.Hash)], [Listed(erased: "x")], [Listed() with { Result = Listed().Result! with { Source = null } }], [InJob() with { Result = InJob().Result! with { ErasuresAdded = true } }] })
+        foreach (var said in new MoveJob[][] { [], [Listed(added: null)], [Listed(added: false)], [Listed(Records.Copied(2).Result)], [Listed(generation: 3)], [Listed(stop: 2)], [Listed() with { Succeeded = false }], [Listed(erased: null)], [Listed(erased: Records.Hash)], [Listed(erased: "x")], [Listed() with { Result = Listed().Result! with { Source = null } }], [InJob() with { Result = InJob().Result! with { ErasuresAdded = true } }] })
         {
             Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), erasures: said)));
         }
@@ -1020,6 +1028,7 @@ public sealed class MoveRulesTests
         var hex = new string('c', 64);
         foreach (var bad in new[]
         {
+            files with { OfHubs = files.OfHubs! with { OldCopy = true } }, stop with { Move = null, OfHubs = new(OldCopy: true) }, stop with { Move = TenantRules.Prepared, OfHubs = new(Stop: 1, OldCopy: true) },
             stop with { Lifecycle = Lifecycle.Purge }, stop with { OfHubs = null }, stop with { OfHubs = stop.OfHubs! with { Stop = 0 } }, stop with { OfHubs = stop.OfHubs! with { Arrival = null } },
             stop with { OfHubs = stop.OfHubs! with { Copied = new(hex, 1, 1) } }, stop with { OfHubs = stop.OfHubs! with { Rehearsal = new(null, null, 1) } }, stop with { OfHubs = stop.OfHubs! with { EncryptedColumns = "x" } },
             stop with { Tier = "premium", Ring = "premium" }, OutboxProcessor.SpecOf(Departed()) with { Lifecycle = Lifecycle.Active },

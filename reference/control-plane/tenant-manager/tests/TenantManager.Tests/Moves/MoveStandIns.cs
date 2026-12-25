@@ -59,9 +59,9 @@ internal sealed class StandInCluster : IMoveCluster
 
     public Task<string?> BuildAsync(string tenantId, CancellationToken ct) => Answer(Build);
 
-    public Task<bool?> ArrivalIsGoneAsync(string tenantId, int generation, CancellationToken ct) => Answer(ArrivalIsGone);
+    public Task<bool?> ArrivalIsGoneAsync(Tenant tenant, CancellationToken ct) => Answer(ArrivalIsGone);
 
-    public Task<bool?> OldCopyIsGoneAsync(string tenantId, CancellationToken ct) => Answer(OldCopyIsGone);
+    public Task<bool?> OldCopyIsGoneAsync(Tenant tenant, CancellationToken ct) => Answer(OldCopyIsGone);
 
     private Task<T> Answer<T>(T value) => Down ? throw new HttpRequestException("no route to the API server") : Task.FromResult(value);
 
@@ -78,13 +78,13 @@ internal sealed class StandInCluster : IMoveCluster
     /// <summary><paramref name="source"/>: the hash of the files that it opened; what the tenant file names, if not given.</summary>
     public void Loaded(Tenant row, string data, bool open = true, string? source = null)
     {
-        Add(row, MoveJobModes.In, null, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
+        Add(row, MoveJobModes.In, row.HubMove?.CopiedStop, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open, Erasures: Records.Erased));
         ErasuresAreListed(row, source);
     }
 
     /// <summary>The run that looks at the list of erasures, for the files that were loaded.</summary>
     public void ErasuresAreListed(Tenant row, string? source = null) =>
-        Add(row, MoveJobModes.Erasures, null, true, new(Source: source ?? row.HubMove?.Copied, Erasures: Records.Erased, ErasuresAdded: true));
+        Add(row, MoveJobModes.Erasures, row.HubMove?.CopiedStop, true, new(Source: source ?? row.HubMove?.Copied, Erasures: Records.Erased, ErasuresAdded: true));
 
     private void Add(Tenant row, string mode, int? number, bool succeeded, MoveJobResult? result) =>
         Jobs.Add(new MoveJob($"move-{row.Id}--{mode}-{Jobs.Count}", row.Id, row.Generation, mode, number, succeeded, result));

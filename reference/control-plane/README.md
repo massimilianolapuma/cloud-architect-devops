@@ -146,8 +146,9 @@ What a tenant looks like:
   - *Known limit*: a tenant suspended while a tier change copied its data keeps its SecretStore, which its move needs. If its OpenBao role is gone after a recovery, its sync does not end. Such a tenant blocks the list until a person decides, and the case was not exercised.
   - `reference/platform-recovery/t2.sh` is the trial. It passed on 2026-12-24 on commit `65293e7`, and again on `50d017b` after the changes that a review asked for; `RESULTS.md` next to it says what each run saw.
 - **Moves between hubs** (`Moves/`, `Domain/TenantRules.Moves.cs`; ADR 0018, proposed). Built: the signed records, the store, the
-  rules, the API, and the reading of the records after a recovery. **Not built: the reader of the cluster (`IMoveCluster`), so on a cluster
-  every step that needs a Job's result answers `503`.** Seen in tests with a stand-in cluster only. See "Moves between hubs" below.
+  rules, the API, and the reading of the records after a recovery. The reader of the cluster
+  (`KubernetesMoveCluster`) runs with the observer; without it every step that needs a Job's result answers `503`. **Tried on answers
+  made for the tests, in the form of the API, and never on a cluster.** See "Moves between hubs" below.
 - **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read. The outbox worker and the reconciler push a file only while its row is at the version it was made from, and hold the row meanwhile: a request for that tenant waits for the push, at most 20 s, so a closing always lands after an older opening.
 - **The password in `GitOps:Remote`** reaches `git` as a header in its environment. The address without it is what arguments and clones hold.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.
@@ -366,6 +367,13 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   old database and its credential, and `arrival` is signed only when both are seen gone. This hub's Transit key of the tenant stays, and so do
   the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
   return is refused, the tenant is `departed` again, with its old purge date and without the copy.
+- **What a Job said** is read with the service's own account: `list` on Jobs and Pods in `provisioning`, `get` on the Application. A Job counts
+  only with Argo CD's tracking id of `tenant-<id>` (of `tenant-<id>--rehearsal` for the source's half of a rehearsal), and its result only from the one Pod of that very Job that
+  succeeded: one whole line of JSON in the termination message. Missing, cut, with an unknown field, of another generation or stop, or from a Job that
+  failed: no result. The observer reads the provisioning Jobs by the same rule. *Limit*: whoever may make Jobs in `provisioning` can write the
+  annotation too; only the right to do so and the fence keep them out.
+- **A return, step by step:** the file says `prepared` and `oldCopy: true` until the Job that removes the old copy has succeeded and Argo CD is
+  synced and healthy at that very file. The observer takes the field out, and only then the key pair is made. Until then the preparation is not given up.
 - **After the acceptance** the tenant file says `accepting` until the provisioning Job of the acceptance is seen to succeed; for a tenant
   accepted while closed that is at its first resume. A Job that failed or refused leaves the field, and `move/jobs` shows why. Until then the
   tenant is not stopped for another move.

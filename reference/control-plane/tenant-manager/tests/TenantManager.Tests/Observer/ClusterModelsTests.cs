@@ -180,4 +180,20 @@ public sealed class ClusterModelsTests
 
         Assert.Equal(["pv-1"], names);
     }
+
+    /// <summary>The provisioning Jobs decide that a tenant opens and that a purge is done. One that Argo CD did not make for the tenant is not among them.</summary>
+    [Fact]
+    public async Task AProvisioningJobThatSomebodyElseMade_IsNotRead()
+    {
+        static string Job(string name, string owner) => $$$"""{"metadata": {"name": "{{{name}}}", "namespace": "provisioning", "uid": "u", "annotations": {"argocd.argoproj.io/tracking-id": "{{{owner}}}"} } }""";
+        var list = $$"""{"items": [{{Job("provision-acme-1", "tenant-acme:batch/Job:provisioning/provision-acme-1")}}, {{Job("provision-acme-2", "tenant-globex:batch/Job:provisioning/provision-acme-2")}}, {{Job("provision-acme-3", "")}}]}""";
+        var api = new KubernetesApi(new HttpClient(new Fixed(list)) { BaseAddress = new Uri("https://api/") }, _ => Task.FromResult("t"));
+
+        Assert.Equal("provision-acme-1", Assert.Single(await new KubernetesClusterReader(api, new ObserverOptions()).ProvisioningJobsAsync("acme", CancellationToken.None)).Name);
+    }
+
+    private sealed class Fixed(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(new HttpResponseMessage { Content = new StringContent(body) });
+    }
 }

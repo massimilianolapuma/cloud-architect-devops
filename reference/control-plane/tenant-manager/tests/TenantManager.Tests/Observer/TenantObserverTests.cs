@@ -1,3 +1,5 @@
+using TenantManager.Api.Moves;
+using TenantManager.Tests.Moves;
 using Microsoft.Extensions.Logging.Abstractions;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
@@ -24,9 +26,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    private TenantObserver Observer(IRepositoryHeads? heads = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
+    private TenantObserver Observer(IRepositoryHeads? heads = null, MoveService? moves = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
-        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads);
+        new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads, moves);
 
     private sealed class Clock(Func<DateTimeOffset> now) : TimeProvider
     {
@@ -315,6 +317,32 @@ public sealed class TenantObserverTests
         Assert.Equal(("acme", verified.Id), (id, proof.EventId));
         Assert.Equal("removed-sha", Assert.Single(_registry.Events, e => e.Kind == EventKinds.FileRemoved).CommitSha);
         Assert.Equal(TenantStates.Deleting, State());
+    }
+
+    /// <summary>A return: nobody calls for it, the observer looks each round. An unknown answer, or none, leaves the field.</summary>
+    [Fact]
+    public async Task TheOldCopyOfAReturn_LeavesTheFile_OnceItIsSeenGone()
+    {
+        var hub = new HubInMemory("site-a", _registry);
+        _registry.Seed(Seed(TenantStates.Arriving) with { HubMove = new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), OldCopy = true, EncryptedColumns = "" } });
+        async Task<string> FileAfterARound()
+        {
+            await Observer(moves: hub.Moves).ObserveOnceAsync(CancellationToken.None);
+            return GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+        }
+        foreach (var answer in new bool?[] { false, null })
+        {
+            hub.Cluster.OldCopyIsGone = answer;
+            Assert.EndsWith("oldCopy: true\n", await FileAfterARound());
+        }
+        (hub.Cluster.OldCopyIsGone, hub.Cluster.Down) = (true, true);
+        Assert.EndsWith("oldCopy: true\n", await FileAfterARound());
+        Assert.Empty(_registry.Outbox);
+        hub.Cluster.Down = false;
+        Assert.EndsWith("move: \"prepared\"\n", await FileAfterARound());
+        await FileAfterARound(); // once
+        Assert.Equal(OutboxKinds.Move, Assert.Single(_registry.Outbox).Kind);
+        Assert.Equal("tenant-manager", Assert.Single(_registry.Events, e => e.Kind == EventKinds.OldCopyGone).Subject);
     }
 
     /// <summary>The Job of an acceptance: the field goes with its success, in the same step as the state, and stays while it fails.</summary>

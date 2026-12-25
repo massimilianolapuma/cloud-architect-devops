@@ -130,7 +130,7 @@ internal static class Read
 /// <summary>A file of the tenants repository. The chart and the service know more fields than an old file has.</summary>
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
-    private static readonly string[] MoveFields = ["stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
+    private static readonly string[] MoveFields = ["oldCopy", "stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
     private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", .. MoveFields];
 
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>

@@ -1,3 +1,5 @@
+using TenantManager.Api.Domain;
+
 namespace TenantManager.Api.Moves;
 
 public static class MoveJobModes
@@ -17,8 +19,17 @@ public static class MoveJobModes
     /// <summary>The same as <see cref="Out"/> of one snapshot, while the tenant works. It never serves a departure or an acceptance.</summary>
     public const string Rehearsal = "rehearsal";
 
+    /// <summary>The target's half of a rehearsal. It is only shown.</summary>
+    public const string RehearsalIn = "rehearsal-in";
+
     /// <summary>At the target, after the acceptance: the provisioning Job that deletes the pair and takes the mark of the load away. If it refuses, the product does not start.</summary>
     public const string Accepted = "accepted";
+
+    /// <summary>At the target, of a refused arrival: the provisioning Job that deletes the key pair and sees it gone.</summary>
+    public const string EndMove = "end-move";
+
+    /// <summary>The provisioning Job of a purge that leaves this hub's key of the tenant: it removes a copy, and sees database and credential gone.</summary>
+    public const string RemoveCopy = "deprovision-keep-key";
 }
 
 /// <summary>
@@ -57,11 +68,11 @@ public interface IMoveCluster
     /// Whether the database and the credential that a departed tenant left here are gone. Not its key in OpenBao: that
     /// stays, and opens the backups of this hub. Null when nobody can tell.
     /// </summary>
-    Task<bool?> OldCopyIsGoneAsync(string tenantId, CancellationToken ct);
+    Task<bool?> OldCopyIsGoneAsync(Tenant tenant, CancellationToken ct);
 
     /// <summary>
     /// Whether nothing is left of an arrival that ended: neither its database, half or whole, nor the key pair of its
     /// generation. Null when nobody can tell.
     /// </summary>
-    Task<bool?> ArrivalIsGoneAsync(string tenantId, int generation, CancellationToken ct);
+    Task<bool?> ArrivalIsGoneAsync(Tenant tenant, CancellationToken ct);
 }

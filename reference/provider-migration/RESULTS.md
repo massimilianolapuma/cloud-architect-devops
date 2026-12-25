@@ -13,5 +13,4 @@ move are stand-ins in every test of the service.
 | Tenant files of a move | `reference/gitops/tenants/examples/`: the writer gives exactly these |
 
 **Not run:** the tests of the registry on PostgreSQL (`MoveDatabaseTests.cs`: the checks of the table, two calls at once);
-a move with real Jobs; a reader of the cluster for the service, which does not exist yet (each call that needs one
-answers `503`); a store served from a container; a kill of a real service between a record and its row.
+a move with real Jobs; the service's reader of the cluster, which was only tried on answers made for the tests; a store served from a container; a kill of a real service between a record and its row.

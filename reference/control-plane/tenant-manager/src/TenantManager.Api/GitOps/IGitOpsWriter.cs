@@ -44,9 +44,10 @@ public sealed record TenantSpec(
 /// <param name="ArrivalChart">At the target, from the arrival on and for the life of the generation.</param>
 /// <param name="Copied">At the target: the files of the stop that the Job may open. It stays like the chart: the acceptance names the load that it accepts.</param>
 /// <param name="Accepting">Until the Job of the acceptance has succeeded: it needs the files. In the file it comes after <c>copied</c>.</param>
+/// <param name="OldCopy">Of a return that is only prepared: the copy of the earlier life is here still, and the chart renders its removal and nothing else.</param>
 /// <param name="Rehearsal">At the source a number only; at the target the files of the rehearsal.</param>
 /// <param name="EncryptedColumns">Wherever a Job works on them.</param>
-public sealed record HubFields(int? Stop = null, ArrivalKey? Arrival = null, string? ArrivalChart = null, SourceFiles? Copied = null, SourceFiles? Rehearsal = null, string? EncryptedColumns = null, bool Accepting = false);
+public sealed record HubFields(int? Stop = null, ArrivalKey? Arrival = null, string? ArrivalChart = null, SourceFiles? Copied = null, SourceFiles? Rehearsal = null, string? EncryptedColumns = null, bool Accepting = false, bool OldCopy = false);
 
 public sealed record ArrivalKey(int Generation, string PublicKey);
 

@@ -191,6 +191,17 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         return await registry.MoveAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow(), highest), ct);
     }
 
+    /// <summary>
+    /// Asked by the observer every round, for a return whose old copy is being removed. Once it is seen gone the file
+    /// stops saying <c>oldCopy</c>, and only then the key pair is made.
+    /// </summary>
+    public async Task<RegistryResult> LookForOldCopyAsync(Tenant row, Audit audit, CancellationToken ct)
+    {
+        var gone = await AskAsync(c => c.OldCopyIsGoneAsync(row, ct));
+        // What was seen is of this very row.
+        return await registry.MoveAsync(row.Id, audit, (t, _) => t?.Version == row.Version && t.Generation == row.Generation ? TenantRules.OldCopySeenGone(t, gone) : Decision.Conflict("the row changed while the cluster was looked at"), ct);
+    }
+
     /// <summary>With the key of this move the <c>arrival</c> is complete: it is signed and stored, and only then is a database made for the tenant.</summary>
     public async Task<RegistryResult> SayArrivalAsync(string id, string? key, Audit audit, CancellationToken ct)
     {
@@ -199,14 +210,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (!again)
         {
             // The database of a tenant that had departed from here goes first: the new one needs its name.
-            if (row is { State: TenantStates.Arriving, HubMove.OldCopy: true })
+            if (row is { State: TenantStates.Arriving, HubMove.OldCopy: true } && await LookForOldCopyAsync(row, audit, ct) is { Kind: not ResultKind.Accepted } still)
             {
-                var gone = await AskAsync(c => c.OldCopyIsGoneAsync(id, ct));
-                var seen = await registry.MoveAsync(id, audit, (t, _) => TenantRules.OldCopySeenGone(t, gone), ct);
-                if (seen.Kind != ResultKind.Accepted)
-                {
-                    return seen;
-                }
+                return still;
             }
             var jobs = await AskAsync(c => c.JobsAsync(id, ct));
             var given = await registry.MoveAsync(id, audit, (t, _) => TenantRules.GiveArrivalKey(t, jobs, key, Hub), ct);
@@ -263,7 +269,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     {
         if (row.HubMove is { ArrivalGone: false })
         {
-            var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row.Id, row.Generation, ct));
+            var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row, ct));
             var seen = await registry.MoveAsync(row.Id, audit, (t, _) => TenantRules.ArrivalSeenGone(t, gone), ct);
             if (seen.Kind != ResultKind.Accepted || seen.Tenant!.State != TenantStates.Refused)
             {

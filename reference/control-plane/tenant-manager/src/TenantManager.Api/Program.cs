@@ -84,8 +84,8 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     }
 }
 
-// The moves between hubs (ADR 0018): only where this hub has a name, its peers and a record store. No reader of the
-// cluster is here yet, so the steps that need a Job's result answer 503.
+// The moves between hubs (ADR 0018): only where this hub has a name, its peers and a record store. Without
+// the observer nothing reads the cluster, and the steps that need a Job's result answer 503.
 if (MoveOptions.From(builder.Configuration) is { } moveOptions)
 {
     if (string.IsNullOrEmpty(moveOptions.StoreRemote) || string.IsNullOrEmpty(moveOptions.StoreWorkDir))
@@ -97,6 +97,10 @@ if (MoveOptions.From(builder.Configuration) is { } moveOptions)
     builder.Services.AddSingleton<IRecordStore>(_ => new GitRecordStore(moveOptions.Hub, moveOptions.StoreRemote, moveOptions.StoreWorkDir));
     builder.Services.AddSingleton<MoveBook>();
     builder.Services.AddSingleton<MoveService>();
+    if (builder.Services.Any(s => s.ServiceType == typeof(IClusterReader)))
+    {
+        builder.Services.AddSingleton<IMoveCluster, KubernetesMoveCluster>();
+    }
 }
 
 var app = builder.Build();

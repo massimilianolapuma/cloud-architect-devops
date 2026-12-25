@@ -110,7 +110,7 @@ public sealed class OutboxProcessor(
             Rehearsal: arriving && move is { RehearsalCopied: { } rehearsed, Left: { } from, RehearsalRun: { } run } ? new SourceFiles(Hex(rehearsed), from, run)
                 : rehearsing ? new SourceFiles(null, null, move.Rehearsal) : null,
             EncryptedColumns: (word is TenantStates.Departing or TenantStates.Arriving || rehearsing) && move.EncryptedColumns is { Length: > 0 } columns ? columns : null);
-        fields = fields with { Accepting = move.Accepting && word is null && fields.Copied is not null && tenant.State != TenantStates.Deleting };
+        fields = fields with { OldCopy = move.OldCopy && word == TenantRules.Prepared, Accepting = move.Accepting && word is null && fields.Copied is not null && tenant.State != TenantStates.Deleting };
         return fields == new HubFields() ? null : fields;
     }
 }

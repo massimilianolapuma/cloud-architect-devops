@@ -23,4 +23,8 @@
     <ProjectReference Include="..\..\src\TenantManager.Api\TenantManager.Api.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Moves/Cluster/jobs.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
