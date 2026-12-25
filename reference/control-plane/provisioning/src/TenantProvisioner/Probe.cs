@@ -4,10 +4,10 @@ using Npgsql;
 namespace TenantProvisioner;
 
 /// <summary>The probe's arguments: a command and flags given as pairs.</summary>
-public sealed record ProbeArgs(string Command, string CredentialDir, string? Db, string? Sql, int IntervalMs)
+public sealed record ProbeArgs(string Command, string CredentialDir, string? Db, string? Sql, int IntervalMs, string? CaFile = null)
 {
     private static readonly string[] Commands = ["connect", "exec", "write-loop"];
-    private static readonly string[] Flags = ["--credential-dir", "--db", "--sql", "--interval-ms"];
+    private static readonly string[] Flags = ["--credential-dir", "--db", "--sql", "--interval-ms", "--db-ca-file"];
 
     public static ProbeArgs Parse(IReadOnlyList<string> args)
     {
@@ -18,7 +18,7 @@ public sealed record ProbeArgs(string Command, string CredentialDir, string? Db,
         var values = JobOptions.Read(args.Skip(1).ToList(), Flags);
         var dir = values.GetValueOrDefault("--credential-dir") ?? throw new ArgumentException("missing --credential-dir");
         var interval = values.TryGetValue("--interval-ms", out var ms) ? int.Parse(ms, CultureInfo.InvariantCulture) : 200;
-        return new ProbeArgs(args[0], dir, values.GetValueOrDefault("--db"), values.GetValueOrDefault("--sql"), interval);
+        return new ProbeArgs(args[0], dir, values.GetValueOrDefault("--db"), values.GetValueOrDefault("--sql"), interval, values.GetValueOrDefault("--db-ca-file"));
     }
 }
 
@@ -69,7 +69,7 @@ public static class Probe
                 var c = ReadCredential(a.CredentialDir);
                 try
                 {
-                    await using var conn = await OpenAsync(c, a.Db ?? c.Db, CancellationToken.None);
+                    await using var conn = await OpenAsync(c, a.Db ?? c.Db, a.CaFile, CancellationToken.None);
                     Console.WriteLine(Outcome(null));
                 }
                 catch (Exception e) when (e is PostgresException or NpgsqlException or TimeoutException)
@@ -83,7 +83,7 @@ public static class Probe
                 var c = ReadCredential(a.CredentialDir);
                 try
                 {
-                    await using var conn = await OpenAsync(c, a.Db ?? c.Db, CancellationToken.None);
+                    await using var conn = await OpenAsync(c, a.Db ?? c.Db, a.CaFile, CancellationToken.None);
                     Console.WriteLine(await LastScalarAsync(conn, a.Sql ?? throw new ArgumentException("missing --sql")));
                 }
                 catch (PostgresException e)
@@ -93,7 +93,7 @@ public static class Probe
                 return 0;
             }
             default:
-                await WriteLoopAsync(a.CredentialDir, a.IntervalMs);
+                await WriteLoopAsync(a.CredentialDir, a.IntervalMs, a.CaFile);
                 return 0;
         }
     }
@@ -120,7 +120,7 @@ public static class Probe
     /// read again from the mounted Secret, so that a switched credential is picked up as soon
     /// as the kubelet updates the volume. One line per attempt.
     /// </summary>
-    private static async Task WriteLoopAsync(string dir, int intervalMs)
+    private static async Task WriteLoopAsync(string dir, int intervalMs, string? caFile)
     {
         NpgsqlConnection? conn = null;
         ProbeCredential? used = null;
@@ -138,7 +138,7 @@ public static class Probe
                         await conn.DisposeAsync();
                     }
                     conn = null;
-                    conn = await OpenAsync(c, c.Db, CancellationToken.None, timeoutSeconds: 3);
+                    conn = await OpenAsync(c, c.Db, caFile, CancellationToken.None, timeoutSeconds: 3);
                     used = c;
                 }
                 if (!tableReady)
@@ -167,20 +167,11 @@ public static class Probe
         }
     }
 
-    private static async Task<NpgsqlConnection> OpenAsync(ProbeCredential c, string db, CancellationToken ct, int timeoutSeconds = 10)
+    private static async Task<NpgsqlConnection> OpenAsync(ProbeCredential c, string db, string? caFile, CancellationToken ct, int timeoutSeconds = 10)
     {
-        var csb = new NpgsqlConnectionStringBuilder
-        {
-            Host = c.Host,
-            Port = c.Port,
-            Database = db,
-            Username = c.Username,
-            Password = c.Password,
-            SslMode = SslMode.Require,
-            Timeout = timeoutSeconds,
-            CommandTimeout = 10,
-            Pooling = false,
-        };
+        var csb = DbTls.Builder(new DbEndpoint(c.Host, c.Port, CaFile: caFile), new DbCredential(c.Username, c.Password), db);
+        csb.Timeout = timeoutSeconds;
+        csb.CommandTimeout = 10;
         var conn = new NpgsqlConnection(csb.ConnectionString);
         try
         {

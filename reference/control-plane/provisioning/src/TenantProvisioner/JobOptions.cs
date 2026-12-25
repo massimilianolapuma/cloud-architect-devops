@@ -32,8 +32,16 @@ public sealed record JobOptions(
     string OpenBaoRole,
     BaoSettings Bao,
     MovePhase? Move = null,
-    SourceRef? Source = null)
+    SourceRef? Source = null,
+    string? DbCaFile = null,
+    string? SourceDbCaFile = null)
 {
+    /// <summary>The tenant's server. A CA argument that is empty stays one, and is refused when it is used.</summary>
+    public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
+
+    /// <summary>The source of a tier change: another server, with a CA of its own.</summary>
+    public DbEndpoint? SourceDatabase => Source is null ? null : new(Source.Host, 5432, CaFile: SourceDbCaFile);
+
     /// <summary>
     /// The source of a tier change was dropped before this Job ran: in the retire phase, and at a purge
     /// whatever the phase was.
@@ -45,6 +53,7 @@ public sealed record JobOptions(
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
         "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
+        "--db-ca-file", "--source-db-ca-file",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -82,7 +91,7 @@ public sealed record JobOptions(
             mode, target, secret[0], secret[1],
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
             new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
-            move, source);
+            move, source, values.GetValueOrDefault("--db-ca-file"), values.GetValueOrDefault("--source-db-ca-file"));
     }
 
     internal static Dictionary<string, string> Read(IReadOnlyList<string> args, IReadOnlyCollection<string> flags)
@@ -119,9 +128,11 @@ public sealed record JobOptions(
 /// OpenBao login: <c>freeze</c>, in the copy phase of a tier change, and <c>end-sessions</c>, before a
 /// purge drops the database.
 /// </summary>
-public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName)
+public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName, string? DbCaFile = null)
 {
-    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name"];
+    public DbEndpoint Database => new(DbHost, 5432, CaFile: DbCaFile);
+
+    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name", "--db-ca-file"];
 
     public static DatabaseJobOptions Parse(IReadOnlyList<string> args)
     {
@@ -145,7 +156,7 @@ public sealed record DatabaseJobOptions(string Mode, string TenantId, string Sec
             throw new ArgumentException($"database {db} is not tenant {id}'s");
         }
         var secret = JobOptions.SecretRef(Get("--credential-secret"), "--credential-secret");
-        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db);
+        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db, values.GetValueOrDefault("--db-ca-file"));
     }
 
     public override string ToString() => $"{Mode} tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";

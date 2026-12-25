@@ -100,15 +100,41 @@ public class AdaptersTests
     }
 
     [Fact]
-    public void PgDump_GetsTheFixedKeyAndTheSnapshot_AndThePasswordInItsEnvironment()
+    public void PgDump_ProvesWhoAnswers_AndGetsThePasswordInItsEnvironment()
     {
-        var start = PgDump.Schema(new DbEndpoint("db.", 5432), new DbCredential("tenant_acme", "hidden"), "tenant_acme", "0003-1");
+        using var ca = new TestCa();
+        var server = new DbEndpoint("shared-rw.data.svc.cluster.local.", 5432, CaFile: ca.File);
+        var tenant = new DbCredential("tenant_acme", "hidden");
+        Environment.SetEnvironmentVariable("PGHOSTADDR", "192.0.2.1"); // of the Job's own surroundings: it would lead elsewhere
+        try
+        {
+            var start = PgDump.Schema(server, tenant, "tenant_acme", "0003-1");
 
-        Assert.Equal(["--host=db.", "--port=5432", "--username=tenant_acme", "--dbname=tenant_acme", "--no-password", "--no-owner", "--no-acl",
-            "--snapshot=0003-1", "--schema-only", "--restrict-key=tenantlists"], start.ArgumentList);
-        Assert.Equal("hidden", start.Environment["PGPASSWORD"]);
-        Assert.Equal("require", start.Environment["PGSSLMODE"]);
-        Assert.Contains("--format=custom", PgDump.Data(new DbEndpoint("db.", 5432), new DbCredential("u", "hidden"), "d", "s", "/dump/d").ArgumentList);
-        Assert.DoesNotContain(PgDump.Data(new DbEndpoint("db.", 5432), new DbCredential("u", "hidden"), "d", "s", "/dump/d").ArgumentList, a => a.Contains("hidden", StringComparison.Ordinal));
+            Assert.Equal(["--host=shared-rw.data", "--port=5432", "--username=tenant_acme", "--dbname=tenant_acme", "--no-password", "--no-owner", "--no-acl",
+                "--snapshot=0003-1", "--schema-only", "--restrict-key=tenantlists"], start.ArgumentList);
+            Assert.Equal(new Dictionary<string, string?>
+            {
+                ["PGCHANNELBINDING"] = "require", ["PGGSSENCMODE"] = "disable", ["PGPASSWORD"] = "hidden", ["PGREQUIREAUTH"] = "scram-sha-256",
+                ["PGSSLMODE"] = "verify-full", ["PGSSLROOTCERT"] = ca.File,
+            }, start.Environment.Where(e => e.Key.StartsWith("PG", StringComparison.Ordinal)).ToDictionary());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PGHOSTADDR", null);
+        }
+        var data = PgDump.Data(server, tenant, "d", "s", "/dump/d");
+        Assert.Contains("--format=custom", data.ArgumentList);
+        Assert.DoesNotContain(data.ArgumentList, a => a.Contains("hidden", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheModesOfAMove_AcceptNoServerWithoutACa()
+    {
+        var server = new DbEndpoint("shared-rw.data", 5432);
+
+        Assert.Throws<ArgumentException>(() => new PostgresLogin(server, "u", "d"));
+        Assert.Throws<ArgumentException>(() => new PostgresData(server, "u", "d", "f"));
+        Assert.Throws<ArgumentException>(() => new PostgresFields(server, new DbCredential("u", "p"), "d"));
+        Assert.Throws<ArgumentException>(() => PgDump.Schema(server, new DbCredential("u", "p"), "d", "s"));
     }
 }

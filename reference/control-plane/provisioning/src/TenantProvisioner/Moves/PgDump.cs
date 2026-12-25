@@ -5,7 +5,7 @@ namespace TenantProvisioner.Moves;
 
 /// <summary>
 /// pg_dump, which has to be in the Job's image: today it is not. Both sides need the same version, 17.12 or later of
-/// that line, for <c>--restrict-key</c>. The password goes into its environment, not on its command line.
+/// that line, for <c>--restrict-key</c>. The password and the demands on the server (<see cref="DbTls"/>) go into its environment, not on its command line.
 /// </summary>
 public static class PgDump
 {
@@ -36,17 +36,16 @@ public static class PgDump
     private static ProcessStartInfo Start(DbEndpoint server, DbCredential credential, string db, string snapshot, params string[] more)
     {
         var start = new ProcessStartInfo("pg_dump") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        var host = DbTls.LibpqEnvironment(start.Environment, DbTls.ForMove(server), credential);
         string[] arguments =
         [
-            $"--host={server.Host}", string.Create(CultureInfo.InvariantCulture, $"--port={server.Port}"), $"--username={credential.Username}", $"--dbname={db}",
+            $"--host={host}", string.Create(CultureInfo.InvariantCulture, $"--port={server.Port}"), $"--username={credential.Username}", $"--dbname={db}",
             "--no-password", "--no-owner", "--no-acl", $"--snapshot={snapshot}", .. more,
         ];
         foreach (var argument in arguments)
         {
             start.ArgumentList.Add(argument);
         }
-        start.Environment["PGPASSWORD"] = credential.Password;
-        start.Environment["PGSSLMODE"] = server.Encrypt ? "require" : "disable";
         return start;
     }
 }

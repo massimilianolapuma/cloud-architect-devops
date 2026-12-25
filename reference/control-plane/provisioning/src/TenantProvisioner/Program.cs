@@ -28,7 +28,7 @@ try
         var job = DatabaseJobOptions.Parse(args);
         Console.WriteLine($"tenant-provisioner: {job}");
         var owner = await KubernetesSecrets.ReadCredentialAsync(job.SecretNamespace, job.SecretName, ct);
-        var database = new DbEndpoint(job.DbHost, 5432);
+        var database = job.Database;
         report = mode == "freeze"
             ? await Provisioner.FreezeAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct)
             : await Provisioner.EndSessionsAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct);
@@ -43,7 +43,7 @@ try
         await bao.LoginKubernetesAsync(options.OpenBaoAuthMount, options.OpenBaoRole, KubernetesSecrets.ServiceAccountToken(), ct);
 
         var provisioner = new Provisioner(bao, options.Bao, TimeSpan.FromMinutes(3));
-        var connect = new DbEndpoint(options.Target.DbHost, options.Target.DbPort);
+        var connect = options.Database;
         var first = new Report();
         DbCredential? sourceCredential = null;
         if (options.Source is { } src)
@@ -53,7 +53,7 @@ try
         if (options.Mode == JobMode.Provision && options.Move == MovePhase.Copy)
         {
             // The copy is verified before the credential in OpenBao is switched to the new cluster.
-            first = await Provisioner.VerifyCopyAsync(new DbEndpoint(options.Source!.Host, 5432), sourceCredential!, options.Target.DbName,
+            first = await Provisioner.VerifyCopyAsync(options.SourceDatabase!, sourceCredential!, options.Target.DbName,
                 connect, credential, options.Target.DbName, ct, TimeSpan.FromMinutes(5));
         }
         report = options.Mode == JobMode.Provision
@@ -62,7 +62,7 @@ try
         report.Verified.InsertRange(0, first.Verified);
         if (options.SourceMustBeGone)
         {
-            await Provisioner.VerifyAbsentAsync(new DbEndpoint(options.Source!.Host, 5432), sourceCredential!, options.Target.DbName,
+            await Provisioner.VerifyAbsentAsync(options.SourceDatabase!, sourceCredential!, options.Target.DbName,
                 TimeSpan.FromMinutes(3), report, ct);
         }
     }

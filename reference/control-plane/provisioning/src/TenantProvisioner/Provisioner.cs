@@ -354,19 +354,9 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
 
     public static async Task<NpgsqlConnection> OpenAsync(DbEndpoint connect, string user, string password, string db, CancellationToken ct, string? options = null)
     {
-        var csb = new NpgsqlConnectionStringBuilder
-        {
-            Host = connect.Host,
-            Port = connect.Port,
-            Database = db,
-            Username = user,
-            Password = password,
-            // Encrypted; the server certificate is not verified in the proof (no CA distributed).
-            SslMode = connect.Encrypt ? SslMode.Require : SslMode.Disable,
-            Timeout = 10,
-            Pooling = false,
-            Options = options,
-        };
+        var csb = DbTls.Builder(connect, new DbCredential(user, password), db);
+        csb.Timeout = 10;
+        csb.Options = options;
         var c = new NpgsqlConnection(csb.ConnectionString);
         try
         {
