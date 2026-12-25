@@ -25,6 +25,7 @@ peer_up() { # peer_up [containers]: with real files from containers, or without
   B_URL="$(jq -r .url "${PEER}/ports.json")"
 }
 SIDE_UP=no
+peer_gone() { ! kill -0 "$PEER_PID" 2>/dev/null; }
 ANSWERS=1
 said() { [ "$(wc -l < "${PEER}/out")" -gt "$ANSWERS" ]; }
 peer() { # peer <command as JSON> [seconds]: sets PEER_SAID
@@ -43,8 +44,10 @@ b_api() { # b_api <expected status> <method> <path> [body]: sets B_BODY
 }
 finish_all() { # nothing of this run stays on this computer; the cluster keeps its tenants for a look
   local rc=$?
-  exec 8>&- || true
-  if [ -n "$PEER_PID" ]; then wait "$PEER_PID" 2>/dev/null || true; fi
+  if [ -n "$PEER_PID" ]; then
+    if kill -0 "$PEER_PID" 2>/dev/null; then echo end >&8; wait_for 30 "the other hub to end" peer_gone || kill "$PEER_PID" 2>/dev/null || true; fi
+    wait "$PEER_PID" 2>/dev/null || true
+  fi
   if [ "$SIDE_UP" = yes ]; then bash "${PM}/one-hub/side.sh" down >/dev/null || rc=1; fi
   finish
   exit "$rc"
@@ -55,8 +58,10 @@ trap finish_all EXIT
 request() { # request <expected status> <method> <path> <token> [body]
   api "$2" "$3" "$4" "${5:-}"; expect_eq "$CODE" "$1" "$2 $3 ($(printf '%s' "$BODY" | jq -r '.detail // ""' 2>/dev/null || true))"
 }
-carry_to_b() { request 200 GET "/move-records/${ID}/$1" "$T_READER"; b_api 202 POST /move-records "$(jq -n --arg r "$BODY" '{record: $r}')"; }
-carry_to_a() { b_api 200 GET "/move-records/${ID}/$1"; request 202 POST /move-records "$T_OPERATOR" "$(jq -n --arg r "$B_BODY" '{record: $r}')"; }
+# A record is carried byte for byte: the line feed at its end belongs to it, and $(...) would take it away.
+record_in() { jq -n --rawfile r "$1" '{record: $r}'; }
+carry_to_b() { request 200 GET "/move-records/${ID}/$1" "$T_READER"; b_api 202 POST /move-records "$(record_in "${WORK}/api.out")"; }
+carry_to_a() { b_api 200 GET "/move-records/${ID}/$1"; request 202 POST /move-records "$T_OPERATOR" "$(record_in "${WORK}/b.out")"; }
 app_is() { # app_is <Application>: at the head of the tenants repository, synced and healthy
   kc -n argocd get application "$1" -o json 2>/dev/null | jq -e --arg h "$(head_sha)" '.status.sync.status == "Synced" and .status.health.status == "Healthy" and (.status.sync.revisions | index($h)) != null and .status.operationState.phase == "Succeeded"' >/dev/null
 }

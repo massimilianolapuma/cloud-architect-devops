@@ -71,7 +71,7 @@ set_up containers
 step "two tenants at cad, then the right to onboard goes to the other hub"
 tenants_up "$NEAR"
 request 202 POST /id-lists "$T_OPERATOR" "{\"to\":\"${B}\"}"
-request 200 GET /id-lists/1 "$T_READER"; b_api 202 POST /id-lists/received "$(jq -n --arg r "$BODY" '{record: $r}')"
+request 200 GET /id-lists/1 "$T_READER"; b_api 202 POST /id-lists/received "$(record_in "${WORK}/api.out")"
 api POST /tenants "$T_OPERATOR" "$(onboard_body mv-late standard test)"; expect_eq "$CODE" 409 "a new tenant at cad after its list of ids"
 peer "{\"do\":\"build\",\"digest\":\"${CHART}\"}"
 for id in "$ID" "$NO"; do peer "{\"do\":\"onboard\",\"id\":\"${id}\"}" 120; done

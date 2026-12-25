@@ -109,7 +109,10 @@ shown R2 "files made from the working tenant and signed; a rehearsal gives no ri
 order_stop() {
   request 202 POST "/tenants/${ID}/move/stop" "$T_OPERATOR" "{\"generation\":${TO},\"encryptedColumns\":[]}"; STOP="$(jq .move.stop <<<"$BODY")"; OUT="move-${ID}--out-${STOP}"
   wait_for 600 "the product at zero" no_pods_of_product || fail "the product runs in a stop: $(why_not "tenant-${ID}")"
+  # The last wave: the entry of the stop and the account of the move are there before it.
+  wait_for 600 "the Job ${OUT}" out_there || fail "no Job out: $(why_not "tenant-${ID}")"
 }
+out_there() { kc -n provisioning get job "$OUT" >/dev/null 2>&1; }
 no_pods_of_product() { [ "$(app_pods "$ID")" = 0 ]; }
 # The operator puts a password back whenever it applies the role. So it is made to look, twice.
 operator_looks() {

@@ -84,6 +84,8 @@ UPDATE orders o SET card = c.card FROM c WHERE o.id = c.id;`, { id });
 writeFileSync(ports, JSON.stringify({ url: hub.url, fingerprint: w.keys.of['site-b'], publicKey: w.keys.publicKey('site-b'), emergency: { fingerprint: w.keys.of.emergency, publicKey: w.keys.publicKey('emergency') }, operator: w.jwt('operator', 'omar-b'), reader: w.jwt('reader', 'rob-b') }), { mode: 0o600 });
 console.log(JSON.stringify({ ok: 'ready' }));
 for await (const line of createInterface({ input: process.stdin })) {
+  if (line === 'end') break; // the pipe itself stays open: the script's port-forwards have it too
   try { const c = JSON.parse(line); const r = await (does[c.do] ?? (() => { throw new Error(`no command ${c.do}`); }))(c); console.log(JSON.stringify({ ok: c.do, ...(r ?? {}) })); } catch (e) { console.log(JSON.stringify({ error: e.message })); }
 }
 await w.down();
+process.exit(0);
