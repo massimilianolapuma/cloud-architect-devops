@@ -231,7 +231,7 @@ test('an order goes into the next list: it takes the comparison back, and comes 
   assert.throws(() => order(run(until(14), 14, 'Ada'), 'acme', 1, 'purge', 'Cleo', at), /step 14 has begun/);
 });
 test('an archive without its hash is not recorded', () => { for (const sha256 of [undefined, '', 'abc']) assert.throws(() => archive(inc(), { ...A, sha256 }, 'Ada', now), /SHA-256/); });
-const rows = [{ id: 'acme', state: 'ready' }, { id: 'big-co', state: 'suspended' }, { id: 'gone', state: 'deleted' }];
+const R = (id, state, tier = 'standard', movePhase = null) => ({ id, state, tier, movePhase }), rows = [R('acme', 'ready'), R('big-co', 'suspended'), R('gone', 'deleted')];
 const db = (...names) => names.flatMap((name) => [{ kind: 'database', name }, { kind: 'role', name }]);
 test('a database that no living tenant of the registry has: refused by name, until a person says what becomes of it', () => {
   assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_big_co'), rows), { remove: [], stay: [], missing: [] });
@@ -243,4 +243,11 @@ test('a database that no living tenant of the registry has: refused by name, unt
   assert.deepEqual(extras(chooseExtra(f, 'tenant_acme', 'remove', 'by mistake', 'Cleo', at), db('tenant_acme'), rows).remove, []); // a living tenant is not an extra
   for (const [name, say, why, by] of [['postgres', 'remove', 'x', 'C'], ['tenant_x"; DROP', 'remove', 'x', 'C'], ['tenant_x', 'drop', 'x', 'C'], ['tenant_x', 'stay', ' ', 'C'], ['tenant_x', 'stay', 'x', '']]) assert.throws(() => chooseExtra(inc(), name, say, why, by, at));
   for (const bad of [null, {}, undefined]) { assert.throws(() => extras(inc(), bad, rows), /not a list/); assert.throws(() => extras(inc(), db('tenant_acme'), bad), /not a list/); }
+});
+test('a premium tenant has its data elsewhere: a copy of it on the shared server is an extra, but not while it moves', () => {
+  const premium = (...x) => [...rows, R('gold', ...x)];
+  assert.throws(() => extras(inc(), db('tenant_acme', 'tenant_gold'), premium('ready', 'premium')), /tenant_gold \(database, role\)/);
+  assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_big_co'), premium('ready', 'premium')).missing, []);
+  for (const x of [['migrating', 'premium'], ['migrating', 'standard'], ['suspended', 'premium', 'retire'], ['ready', 'standard']]) assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_gold'), premium(...x)).remove, [], x.join());
+  assert.throws(() => extras(inc(), db('tenant_acme'), premium('ready', undefined, null).map(({ tier, ...r }) => r)), /does not say the tier of acme/);
 });

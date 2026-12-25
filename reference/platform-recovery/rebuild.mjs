@@ -144,7 +144,7 @@ export function reached(file, what, rows) {
     return [server, gap];
   }));
 }
-/** A database or role of a tenant that no living row of the registry has. A person orders its end, or says why it stays. */
+/** A database or role on the shared server that no living tenant of the registry should have there. A person orders its end, or says why it stays. */
 export function chooseExtra(file, name, say, reason, by, at) {
   if (!/^tenant_[a-z0-9_]{1,59}$/.test(name ?? '')) refuse(`'${name}' is not the name of a tenant's database`);
   if (!['remove', 'stay'].includes(say)) refuse(`remove or stay, not '${say}'`);
@@ -154,7 +154,9 @@ export function chooseExtra(file, name, say, reason, by, at) {
 /** `found` are the databases and roles tenant_* of the shared server, `rows` those of the registry. */
 export function extras(file, found, rows) {
   for (const [what, list] of Object.entries({ 'the databases': found, 'the registry': rows })) if (!Array.isArray(list)) refuse(`${what}: not a list, so nothing was compared`);
-  const wanted = rows.filter((r) => r.state !== 'deleted').map((r) => `tenant_${r.id.replaceAll('-', '_')}`);
+  for (const r of rows) if (!['standard', 'premium'].includes(r.tier)) refuse(`the registry does not say the tier of ${r.id}`);
+  // A premium tenant has a server of its own. Only while it moves its data is on the shared one too.
+  const wanted = rows.filter((r) => r.state !== 'deleted' && (r.tier === 'standard' || r.state === 'migrating' || r.movePhase)).map((r) => `tenant_${r.id.replaceAll('-', '_')}`);
   const names = [...new Set(found.map((f) => f.name))], said = (n) => (file.extras ?? []).find((e) => e.name === n)?.say;
   const extra = names.filter((n) => !wanted.includes(n)).sort(), open = extra.filter((n) => !said(n));
   if (open.length) refuse(`no living tenant of the registry has ${open.map((n) => `${n} (${found.filter((f) => f.name === n).map((f) => f.kind).sort().join(', ')})`).join('; ')}. A person looks at each and says: rebuild.sh ${file.incident} extra <name> remove|stay <reason>`);

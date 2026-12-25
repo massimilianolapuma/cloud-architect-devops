@@ -163,8 +163,8 @@ bao_stop() {
   bao_gone() { left="$(kc -n openbao get pod openbao-0 --ignore-not-found -o name)" && [ -z "$left" ]; }
   if until_ok 120 bao_gone; then echo "OpenBao was stopped" >&2; else echo "OpenBao STILL RUNS: scale the StatefulSet openbao/openbao to 0" >&2; return 1; fi
 }
-# the registry's tenants, as JSON: [{id, state, generation, dataGone}]
-registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
+# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone}]
+registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
 step_9() {
   local report wrong stored code revoked
   healthy openbao openbao-db || refuse "step 8 has not brought OpenBao's database back"
@@ -293,7 +293,8 @@ all_synced() { # as many Applications as tenants with a file, each Synced with n
   kc -n argocd get applications -l tenant.cad/id -o json | jq -e --argjson n "$want" '(.items | length) == $n and all(.items[];
     .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded") and ([.status.conditions[]? | select(.type == "ComparisonError")] | length) == 0)' >/dev/null
 }
-# strangers: databases and roles tenant_* of the shared server that no living tenant of the registry has. Argo CD
+# strangers: databases and roles tenant_* of the shared server that no living tenant of the registry
+# should have there: a purged one, or a premium one, whose data has moved. Argo CD
 # would never look at them, and nobody would know of their data. Refused until a person has said what becomes of each.
 strangers() {
   local found rows said n

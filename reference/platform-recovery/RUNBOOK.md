@@ -24,7 +24,7 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
 | 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **Refused because something moved: back to 11** |
 | 13 | **Not here.** Keycloak cleaned, then opened | |
-| 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant has, and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login | Every tenant Synced, and closed |
+| 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant should have there (a purged one, or a premium one after its move), and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login | Every tenant Synced, and closed |
 | | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
 | 15 | `15`: backups into new folders, a new archive. Suspend and resume one tenant. Stop the clock | The new archive |
 
