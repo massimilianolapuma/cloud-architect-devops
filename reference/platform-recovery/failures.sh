@@ -30,7 +30,8 @@ back_to() {
   s3n root newest "$SRV" > "${WORK}/newest"
   kc -n "$NS" delete clusters.postgresql.cnpg.io "$SRV" --wait=true --timeout=180s >/dev/null
   gone() { [ -z "$(kc -n "$NS" get pvc -l "cnpg.io/cluster=${SRV}" -o name)" ]; }
-  wait_for 120 "the volume of ${SRV} to go" gone || fail "the volume of ${SRV} is still there"
+  # It waits for its open sessions, three minutes at most.
+  wait_for 420 "the volume of ${SRV} to go" gone || fail "the volume of ${SRV} is still there"
   recover "$1" "$(jq -r .folder "${WORK}/newest")" "$2"
   stand_alone "$1"
 }
