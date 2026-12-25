@@ -303,6 +303,14 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlySet<string>> ClosedIdsAsync(CancellationToken ct) => Task.FromResult<IReadOnlySet<string>>(Events.Where(e => e.Kind == EventKinds.IdClosed).Select(e => e.TenantId).ToHashSet());
+
+    public Task CloseIdAsync(string id, Audit audit, CancellationToken ct)
+    {
+        AddEvent(id, 0, EventKinds.IdClosed, audit.Subject);
+        return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct) => Task.FromResult<IReadOnlyDictionary<string, string>>(Papers);
 
     public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => Task.FromResult(RecordStoreHead);

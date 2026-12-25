@@ -19,6 +19,10 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
 
     private string Hub => options.Hub;
 
+    /// <summary>Every step of a move goes through here. Whoever calls it, a row that a comparison closed in doubt takes none.</summary>
+    private Task<RegistryResult> ChangeAsync(string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide, CancellationToken ct) =>
+        registry.MoveAsync(id, audit, (t, h) => t?.HubMove?.Doubt is { } doubt ? Decision.Conflict($"{id} is in doubt ({doubt}): only a comparison ends that") : decide(t, h), ct);
+
     /// <summary>Nine digits last for 31 years. A clock that goes back is no danger while the registry is whole: a number is always above the last.</summary>
     private int SecondsNow() => (int)Math.Clamp((clock.GetUtcNow() - NumbersFrom).TotalSeconds, 1, MoveText.MadeInLimit);
 
@@ -32,7 +36,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             return RegistryResult.Conflict(why);
         }
-        var stopped = await registry.MoveAsync(id, audit, (t, h) => TenantRules.StopForMove(t, h, arrival, encryptedColumns, Hub, SecondsNow()), ct);
+        var stopped = await ChangeAsync(id, audit, (t, h) => TenantRules.StopForMove(t, h, arrival, encryptedColumns, Hub, SecondsNow()), ct);
         return stopped.Kind != ResultKind.Accepted || await RefusedMeanwhileAsync(id, audit, ct) is not { } refused ? stopped
             : refused with { Reason = $"the arrival was refused while the stop began: call it off. {refused.Reason}".TrimEnd() };
     }
@@ -90,7 +94,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     {
         // The last moment at which an order of the target can still keep the tenant closed.
         return await RefusedMeanwhileAsync(id, audit, ct) is { Kind: not ResultKind.Accepted } first ? first
-            : await registry.MoveAsync(id, audit, (t, _) => TenantRules.CallOffMove(t), ct);
+            : await ChangeAsync(id, audit, (t, _) => TenantRules.CallOffMove(t), ct);
     }
 
 
@@ -98,10 +102,10 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     {
         var (arrival, why) = await FreeArrivalAsync(id, generation, ct);
         return why is not null ? RegistryResult.Conflict(why)
-            : await registry.MoveAsync(id, audit, (t, _) => TenantRules.StartRehearsal(t, arrival, encryptedColumns, Hub, SecondsNow()), ct);
+            : await ChangeAsync(id, audit, (t, _) => TenantRules.StartRehearsal(t, arrival, encryptedColumns, Hub, SecondsNow()), ct);
     }
 
-    public Task<RegistryResult> EndRehearsalAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, _) => TenantRules.EndRehearsal(t), ct);
+    public Task<RegistryResult> EndRehearsalAsync(string id, Audit audit, CancellationToken ct) => ChangeAsync(id, audit, (t, _) => TenantRules.EndRehearsal(t), ct);
 
     /// <summary>
     /// Signs which files a stop or a rehearsal made, once, and stores that. The row does not change: a <c>copied</c>
@@ -164,7 +168,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         var copied = row.HubMove is { Stop: > 0 and var stop } ? await FindAsync(id, generation, MadeIn.Stop(stop).Name, ct) : null;
         var jobs = await AskAsync(c => c.JobsAsync(id, ct));
         var build = await AskAsync(c => c.BuildAsync(id, ct));
-        var departed = await registry.MoveAsync(id, audit, (t, h) => TenantRules.Depart(t, h, arrival?.Record, copied?.Record, jobs, build, Hub), ct);
+        var departed = await ChangeAsync(id, audit, (t, h) => TenantRules.Depart(t, h, arrival?.Record, copied?.Record, jobs, build, Hub), ct);
         return departed.Kind == ResultKind.Accepted ? await SayAsync(id, audit, ct) : departed;
     }
 
@@ -173,12 +177,12 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         var (refusal, taken) = await registry.GetAsync(id, ct) is { State: TenantStates.Departed, HubMove.HubGeneration: { } generation }
             ? (await FindAsync(id, generation, RecordKinds.Refused, ct), await FindAsync(id, generation, RecordKinds.Taken, ct))
             : (null, null);
-        return await registry.MoveAsync(id, audit, (t, _) => TenantRules.TakeBack(t, refusal?.Record, taken?.Record, Hub, clock.GetUtcNow()), ct);
+        return await ChangeAsync(id, audit, (t, _) => TenantRules.TakeBack(t, refusal?.Record, taken?.Record, Hub, clock.GetUtcNow()), ct);
     }
 
     /// <summary>Called by two offboarders, one after the other, with the same hub and generation: the arrival back removes the copy that is here.</summary>
     public Task<RegistryResult> AgreeToReturnAsync(string id, string from, int sourceGeneration, Audit audit, CancellationToken ct) =>
-        registry.MoveAsync(id, audit, (t, _) => NotThePeer(from) is { } why ? Decision.Conflict(why) : TenantRules.AgreeToReturn(t, from, sourceGeneration, audit.Subject), ct);
+        ChangeAsync(id, audit, (t, _) => NotThePeer(from) is { } why ? Decision.Conflict(why) : TenantRules.AgreeToReturn(t, from, sourceGeneration, audit.Subject), ct);
 
     // ---- at the target
 
@@ -205,7 +209,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
             return unfinished;
         }
         var highest = await HighestAsync(plan.Id, ct);
-        return await registry.MoveAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow(), highest), ct);
+        return await ChangeAsync(plan.Id, audit, (t, _) => TenantRules.Arrive(t, plan, Hub, clock.GetUtcNow(), highest), ct);
     }
 
     /// <summary>
@@ -216,7 +220,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     {
         var gone = await AskAsync(c => c.OldCopyIsGoneAsync(row, ct));
         // What was seen is of this very row.
-        return await registry.MoveAsync(row.Id, audit, (t, _) => t?.Version == row.Version && t.Generation == row.Generation ? TenantRules.OldCopySeenGone(t, gone) : Decision.Conflict("the row changed while the cluster was looked at"), ct);
+        return await ChangeAsync(row.Id, audit, (t, _) => t?.Version == row.Version && t.Generation == row.Generation ? TenantRules.OldCopySeenGone(t, gone) : Decision.Conflict("the row changed while the cluster was looked at"), ct);
     }
 
     /// <summary>With the key of this move the <c>arrival</c> is complete: it is signed and stored, and only then is a database made for the tenant.</summary>
@@ -232,7 +236,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
                 return still;
             }
             var jobs = await AskAsync(c => c.JobsAsync(id, ct));
-            var given = await registry.MoveAsync(id, audit, (t, _) => TenantRules.GiveArrivalKey(t, jobs, key, Hub), ct);
+            var given = await ChangeAsync(id, audit, (t, _) => TenantRules.GiveArrivalKey(t, jobs, key, Hub), ct);
             if (given.Kind != ResultKind.Accepted)
             {
                 return given;
@@ -245,7 +249,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     {
         if (await registry.GetAsync(id, ct) is not { State: TenantStates.Arriving, HubMove: { } move } row)
         {
-            return await registry.MoveAsync(id, audit, (t, _) => TenantRules.Accept(t, null, null, [], Hub), ct);
+            return await ChangeAsync(id, audit, (t, _) => TenantRules.Accept(t, null, null, [], Hub), ct);
         }
         // The store is read before anything else: two people may have given the tenant back while this hub was cut off.
         if (await FindAsync(id, row.Generation, RecordKinds.Refused, ct) is { } refusal)
@@ -256,7 +260,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             var departure = await FindAsync(id, row.Generation, RecordKinds.Departure, ct);
             var jobs = await AskAsync(c => c.JobsAsync(id, ct));
-            var accepted = await registry.MoveAsync(id, audit, (t, _) => TenantRules.Accept(t, departure?.Record, null, jobs, Hub), ct);
+            var accepted = await ChangeAsync(id, audit, (t, _) => TenantRules.Accept(t, departure?.Record, null, jobs, Hub), ct);
             if (accepted.Kind != ResultKind.Accepted)
             {
                 return accepted;
@@ -271,7 +275,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (row is not { State: TenantStates.Refused, HubMove: { } last } || (last.Stored && last.ArrivalGone && last.Before is null))
         {
             var departure = row is { State: TenantStates.Arriving } ? await FindAsync(id, row.Generation, RecordKinds.Departure, ct) : null;
-            var refused = await registry.MoveAsync(id, audit, (t, _) => TenantRules.Refuse(t, departure?.Record, Hub), ct);
+            var refused = await ChangeAsync(id, audit, (t, _) => TenantRules.Refuse(t, departure?.Record, Hub), ct);
             if (refused.Kind != ResultKind.Accepted)
             {
                 return refused;
@@ -297,7 +301,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         if (row.HubMove is { ArrivalGone: false })
         {
             var gone = await AskAsync(c => c.ArrivalIsGoneAsync(row, ct));
-            var seen = await registry.MoveAsync(row.Id, audit, (t, _) => TenantRules.ArrivalSeenGone(t, gone), ct);
+            var seen = await ChangeAsync(row.Id, audit, (t, _) => TenantRules.ArrivalSeenGone(t, gone), ct);
             if (seen.Kind != ResultKind.Accepted || seen.Tenant!.State != TenantStates.Refused)
             {
                 return seen; // or a return that is over: the tenant is departed again
@@ -312,9 +316,14 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     /// Takes a record that a person brought from the other hub. It has to be one that this hub waits for: a name in
     /// the store is given once, and a record of another move would take the place of the right one.
     /// </summary>
-    public async Task<RegistryResult> ReceiveAsync(string file, Audit audit, CancellationToken ct)
+    /// <param name="whyNot">Asked for the tenant of the record, once that is believed: nothing changes for one that is in doubt.</param>
+    public async Task<RegistryResult> ReceiveAsync(string file, Audit audit, CancellationToken ct, Func<string, CancellationToken, Task<string?>>? whyNot = null)
     {
         var record = (await book.OpenAsync(file, ct)).Record;
+        if (whyNot is not null && await whyNot(record.Tenant, ct) is { } doubt)
+        {
+            return RegistryResult.Conflict(doubt);
+        }
         var row = await registry.GetAsync(record.Tenant, ct);
         var here = record.Target == Hub;
         if (NotThePeer(here ? record.Source : record.Target) is { } former && await store.ReadAsync(record.Name, ct) != file && !await AnswersAsync(record, ct))
@@ -350,13 +359,13 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         switch (record.Kind)
         {
             case RecordKinds.Copied when !IsInUse(row, record):
-                return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.TakeCopied(t, record, Hub), ct);
+                return await ChangeAsync(record.Tenant, audit, (t, _) => TenantRules.TakeCopied(t, record, Hub), ct);
             case RecordKinds.Taken when row!.HubMove is not { Taken: true }:
                 return await TakenAsync(record, audit, ct);
             case RecordKinds.Refused when !here:
                 return await OrderOfARefusalAsync(record, audit, ct);
             case RecordKinds.Refused when here && row is not null && TenantRules.EndArrival(row, record, Hub).Kind == ResultKind.Accepted:
-                return await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.EndArrival(t, record, Hub), ct);
+                return await ChangeAsync(record.Tenant, audit, (t, _) => TenantRules.EndArrival(t, record, Hub), ct);
             default:
                 return row is null ? new RegistryResult(ResultKind.Accepted) : RegistryResult.Accepted(row);
         }
@@ -376,7 +385,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         {
             return new RegistryResult(ResultKind.Accepted, row, says);
         }
-        var done = await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.OrderOfARefusal(t, record, arrival, written).Change ?? Decision.Conflict("the row changed meanwhile: the same call again"), ct);
+        var done = await ChangeAsync(record.Tenant, audit, (t, _) => TenantRules.OrderOfARefusal(t, record, arrival, written).Change ?? Decision.Conflict("the row changed meanwhile: the same call again"), ct);
         if (done.Kind == ResultKind.Accepted)
         {
             logger.LogError("moves: ALERT: {Tenant}: {Reason}", record.Tenant, done.Reason);
@@ -397,7 +406,7 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     private async Task<RegistryResult> TakenAsync(MoveRecord record, Audit audit, CancellationToken ct)
     {
         var refusal = await FindAsync(record.Tenant, record.Generation, RecordKinds.Refused, ct);
-        var taken = await registry.MoveAsync(record.Tenant, audit, (t, _) => TenantRules.TakenArrived(t, record, refusal?.Record, Hub), ct);
+        var taken = await ChangeAsync(record.Tenant, audit, (t, _) => TenantRules.TakenArrived(t, record, refusal?.Record, Hub), ct);
         if (taken.Kind == ResultKind.Accepted && ClosedMarks.Rank(taken.Tenant!.HubMove!.Mark) > ClosedMarks.Rank(record.Closed))
         {
             logger.LogError("moves: ALERT: {Tenant} is ordered closed here ({Here}), and {Target} took it as closed `{There}`: the order has to be given there",
@@ -482,14 +491,14 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
                 return Ended(await EndAsync(id, came, audit, ct), came);
             }
         }
-        return await registry.MoveAsync(id, audit, (t, _) => TenantRules.RecordStored(t, paper, clock.GetUtcNow()), ct);
+        return await ChangeAsync(id, audit, (t, _) => TenantRules.RecordStored(t, paper, clock.GetUtcNow()), ct);
     }
 
     /// <summary>Once the store has it, before the row says so: a record of this hub that nobody else has is in the registry too.</summary>
     private Task KeepAsync(SignedRecord record, CancellationToken ct) => papers is null ? Task.CompletedTask : papers.KeepAsync(record.Record.Name, record.File, ct);
 
     private Task<RegistryResult> EndAsync(string id, SignedRecord refusal, Audit audit, CancellationToken ct) =>
-        registry.MoveAsync(id, audit, (t, _) => TenantRules.EndArrival(t, refusal.Record, Hub), ct);
+        ChangeAsync(id, audit, (t, _) => TenantRules.EndArrival(t, refusal.Record, Hub), ct);
 
     /// <summary>The answer to a caller who wanted something else than the end of the arrival.</summary>
     private static RegistryResult Ended(RegistryResult ended, SignedRecord refusal) => ended.Kind != ResultKind.Accepted ? ended
@@ -587,6 +596,8 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         var number = (lists.LastOrDefault()?.List.Number ?? 0) + 1;
         // With every id that this hub was told of: the next hub must not take one that is still at a hub before this one.
         var told = lists.SelectMany(l => l.List.Ids).ToList();
+        // And every id of the store: a registry may have lost the row, and the records still know it.
+        told.AddRange((await store.ListAsync(ct)).Where(n => !n.StartsWith(IdList.Folder + "/", StringComparison.Ordinal)).Select(n => n.Split('/')[0]));
         var closing = await registry.CloseOnboardingAsync(number, ids => new IdList(number, Hub, to, ids.Concat(told).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()).Render(), audit, ct);
         if (closing.Number != number || closing.Paper is null || IdList.Parse(closing.Paper).Target != to)
         {

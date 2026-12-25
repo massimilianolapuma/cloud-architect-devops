@@ -49,12 +49,12 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s.Tenant("acme", row, null, list: "ready/1", cluster: "active/1");
         _s.Push("acme", RecoveryScenario.File("acme", "suspended", 1, move: "departed"));
         if (arrivalInStore) Store(Records.Arrival());
-        Comparison c;
-        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { Assert.Contains("acme: its file says `departed`, which is written after the `departure` is stored", e.Message); return; }
-        var entry = c.Entries.Single(e => e.Id == "acme");
+        var entry = (await _s.Recover()).Entries.Single(e => e.Id == "acme");
+        Assert.Contains("acme/*/departure is not in the store, and it was seen that the id had left", entry.Doubt);
+        Assert.Contains("move: \"departed\"\n", _s.FileOf("acme"));
         _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}\nnotes: {string.Join(" | ", entry.Notes)}");
         var resumed = await _s.Registry.ResumeAsync("acme", Omar, No);
-        _out.WriteLine($"resume by one operator: {resumed.Kind}, row {Acme.State}, file {OutboxProcessor.SpecOf(Acme).Lifecycle} move={OutboxProcessor.SpecOf(Acme).Move}");
+        _out.WriteLine($"resume by one operator: {resumed.Kind}, row {Acme.State}, file {OutboxProcessor.SpecOf(Acme).Lifecycle}");
         Assert.NotEqual(ResultKind.Accepted, resumed.Kind);
     }
 
@@ -68,22 +68,25 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s.Registry.Seed(living);
         _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(living)));
         Store(Records.Arrival(), Records.Copied(), Records.Departure());
-        Comparison c;
-        try { c = await _s.Recover(); } catch (RecoveryRefusedException e) { Assert.Contains("acme: the row says ready: it lives here as generation 2, which came from another hub, and `taken` of this hub is not there", e.Message); return; }
-        var entry = c.Entries.Single(e => e.Id == "acme");
-        _out.WriteLine($"{entry.Verdict.Kind}: {string.Join(" | ", entry.Verdict.Reasons)}; copies {string.Join(" | ", entry.Copies)}; row {Acme.State}");
+        var entry = (await _s.Recover()).Entries.Single(e => e.Id == "acme");
+        Assert.Contains("acme/2/taken is not in the store, and the tenant was seen to live here", entry.Doubt);
+        Assert.Equal((TenantStates.Suspended, 2), (Acme.State, Acme.Generation));
+        Assert.Contains("only a comparison ends that", (await new HubInMemory(_hub, _s.Registry, _store).Moves.RefuseAsync("acme", Omar, No)).Reason);
+
+        // Two people have asked the source: it has nothing more. The list hands out a `taken` that is signed again, and the source takes it.
+        _s.Order("acme", 2, "no-move");
+        _s.Order("acme", 2, "no-move", by: "Carla");
+        entry = (await _s.Recover()).Entries.Single(e => e.Id == "acme");
+        Assert.NotNull(entry.Doubt);
         var hub = new HubInMemory(_hub, _s.Registry, _store);
-        var refused = await hub.Moves.RefuseAsync("acme", Omar, No); // what the list offers: "or ended with a refusal"
-        _out.WriteLine($"refusal: {refused.Kind} {refused.Reason}; row {Acme.State}; store: {string.Join(", ", _store.Files.Keys)}");
-        // `taken` had not been carried yet: the source takes the tenant back, with the data from before the move.
-        var a = new HubInMemory(Records.A);
-        foreach (var r in new[] { Records.Arrival(), Records.Copied(), Records.Departure() }) a.Store.Files[r.Name] = WordSeal.Sign(r.Render(), HubInMemory.KeyOf(r.Signer));
-        a.Registry.Seed(new Tenant("acme", "Acme", "prod", "standard", "pool-a", TenantStates.Departed, 1, DateTimeOffset.UtcNow) { HubMove = new HubMove { Stop = 1, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), Stored = true, HasDeparted = true } });
-        await a.Moves.ReceiveAsync(_store.Files["acme/2/refused"], Omar, No);
-        var back = await a.Moves.TakeBackAsync("acme", Omar, No);
-        var open = await a.Registry.ResumeAsync("acme", Omar, No);
-        _out.WriteLine($"at the source: return {back.Kind}, resume {open.Kind}, row {a.Row!.State}: what was written at the target since the acceptance is lost");
-        Assert.Equal(TenantStates.Ready, Acme.State);
+        Assert.Contains("only a comparison ends that", (await hub.Moves.RefuseAsync("acme", Omar, No)).Reason);
+        _store.Files["acme/2/taken"] = await entry.HandOut!.FileAsync(No); // the other hub took it, and gives it back
+        Assert.Null((await _s.Recover()).Entries.Single(e => e.Id == "acme").Doubt);
+        Assert.All((await _s.Compare()).Entries, e => Assert.True(e.Row is null && e.File is null, $"{e.Row} {e.File}"));
+        Assert.Equal(TenantStates.Suspended, Acme.State);
+        Assert.Equal(MovedTo.Here, MoveHistory.Of("acme", _store.Files.Values.Select(f => MoveRecord.Parse(WordSeal.TextOf(f))), _hub)!.To);
+        await Must(_s.Registry.ResumeAsync("acme", Rita, No));
+        Assert.Contains("accepting: true\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Acme)));
     }
 
     // T3: only prepared at B, registry lost; then onboarding of an id that is on A's list.
@@ -231,11 +234,11 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         // The registry alone does not read the store, and is not asked alone: the guard stands before every write of the service.
         // MoveApiTests has the same over HTTP, with the outbox, the reconciler and the observer.
         var guard = new MoveGuard(restored.Registry, null, restored.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
-        var why = await guard.WhyNotAsync(No);
+        var why = await guard.WhyNotAsync("acme", No);
         _out.WriteLine(why ?? "nothing in the way");
-        Assert.Contains("this registry is older than the record store of site-a: acme: acme/2/departure is in this hub's store (it is at site-b), and the row says ready, generation 1", why);
+        Assert.Contains("this registry is older than the record store: acme/2/departure is in this hub's store (it is at site-b), and the row says ready, generation 1", why);
         var whole = new MoveGuard(a.Registry, null, a.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))));
-        Assert.Null(await whole.WhyNotAsync(No));
+        Assert.Null(await whole.WhyNotAsync("acme", No));
     }
 
     // T8: a second order at the hub that was left, when the first mark travelled and was lifted there.
@@ -353,16 +356,16 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
 
     /// <summary>The other way round: the store is the older one. What the row knows to be stored is not there.</summary>
     [Fact]
-    public async Task AStoreThatLacksWhatTheRowKnows_StopsEveryWrite()
+    public async Task AStoreThatLacksWhatTheRowKnows_IsADoubtAboutThatTenant()
     {
         var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
         a.Registry.Seed(Ready());
         await Move(a, b);
-        foreach (var (hub, lost, says) in new[] { (a, "acme/2/taken", "`taken` is stored"), (b, "acme/2/taken", "`taken` of this hub is not there"), (a, "acme/2/departure", "`departure` is stored") })
+        foreach (var (hub, lost, says) in new[] { (a, "acme/2/taken", "it was seen as stored"), (b, "acme/2/taken", "the tenant was seen to live here"), (a, "acme/2/departure", "it was seen that the id had left") })
         {
             hub.Store.Files.Remove(lost);
-            var why = await new MoveGuard(hub.Registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(hub.Name), new WordSeal(HubInMemory.KeyOf(hub.Name)))).WhyNotAsync(No);
-            Assert.Contains($"the record store of {hub.Name} lacks what the registry knows: acme: ", why);
+            var why = await new MoveGuard(hub.Registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(hub.Name), new WordSeal(HubInMemory.KeyOf(hub.Name)))).WhyNotAsync("acme", No);
+            Assert.Contains($"acme is in doubt: {lost} is not in the store", why);
             Assert.Contains(says, why);
             Assert.Contains("recovery add-record", why);
         }

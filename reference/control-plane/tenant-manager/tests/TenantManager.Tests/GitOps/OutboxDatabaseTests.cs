@@ -60,7 +60,7 @@ public sealed class OutboxDatabaseTests : IClassFixture<SigningKeyFixture>, IDis
     /// <summary>The test database is shared: the worker here sees only this test's tenant.</summary>
     private sealed class OnlyTenant(IOutboxStore inner, string tenantId) : IOutboxStore
     {
-        public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct) =>
+        public async Task<IReadOnlyList<OutboxItem>> PendingAsync(int max, CancellationToken ct, long after = 0) =>
             (await inner.PendingAsync(10_000, ct)).Where(i => i.TenantId == tenantId).Take(max).ToList();
 
         public Task CompleteAsync(OutboxItem item, string? commitSha, CancellationToken ct) =>

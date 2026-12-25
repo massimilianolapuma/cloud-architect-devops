@@ -247,6 +247,8 @@ public static class EventKinds
     public const string HeadConfirmationAsked = "head-confirmation-asked";
 
     /// <summary>A second person named the same head: it is the recorded one.</summary>
+    /// <summary>An order to close an id that had no row.</summary>
+    public const string IdClosed = "id-closed";
     public const string HeadConfirmed = "head-confirmed";
 
     /// <summary>The observer saw the suspension applied: synced at the suspended tenant file, and healthy.</summary>

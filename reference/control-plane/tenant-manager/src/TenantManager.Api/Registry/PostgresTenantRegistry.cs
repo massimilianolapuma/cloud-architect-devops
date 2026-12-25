@@ -122,6 +122,17 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
     public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, _) => TenantRules.Suspend(t), null, ct);
 
+    public async Task CloseIdAsync(string id, Audit audit, CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand(
+            "INSERT INTO tenant_events (tenant_id, generation, kind, subject, request_id, outcome) VALUES (@id, 0, @kind, @subject, @request, 'accepted')");
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("kind", EventKinds.IdClosed);
+        command.Parameters.AddWithValue("subject", audit.Subject);
+        command.Parameters.AddWithValue("request", audit.RequestId);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, (t, h) => TenantRules.Resume(t, h, audit.Subject), null, ct);
 

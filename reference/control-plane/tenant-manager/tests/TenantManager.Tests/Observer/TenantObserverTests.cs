@@ -345,9 +345,9 @@ public sealed class TenantObserverTests
         Assert.Equal("tenant-manager", Assert.Single(_registry.Events, e => e.Kind == EventKinds.OldCopyGone).Subject);
     }
 
-    /// <summary>A registry from before a departure: the round changes nothing, not even what the cluster would allow.</summary>
+    /// <summary>A row from before a departure: the round changes nothing of it, not even what the cluster would allow, and goes on with the others.</summary>
     [Fact]
-    public async Task WhileTheRecordsKnowMoreThanTheRegistry_ARoundChangesNothing()
+    public async Task WhileTheRecordsKnowMoreThanTheRow_ARoundChangesNothingOfIt()
     {
         Seed(TenantStates.Provisioning);
         (_cluster.App, _cluster.Job) = (App(), Job());
@@ -360,6 +360,12 @@ public sealed class TenantObserverTests
 
         await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);
         Assert.Equal(TenantStates.Provisioning, State());
+
+        hub.Store.FailReads = true; // and nothing of anybody while the store was never read
+        hub.Store.Files.Clear();
+        await Observer(guard: new MoveGuard(_registry, null, hub.Store, new MoveBook(HubInMemory.OptionsOf(Records.A), new WordSeal(HubInMemory.KeyOf(Records.A))))).ObserveOnceAsync(CancellationToken.None);
+        Assert.Equal(TenantStates.Provisioning, State());
+        hub.Store.FailReads = false;
 
         hub.Store.Files.Clear();
         await Observer(guard: guard).ObserveOnceAsync(CancellationToken.None);

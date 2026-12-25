@@ -90,6 +90,19 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
 
     public Task AcceptHeadAsync(string? head, CancellationToken ct) => new PostgresRepositoryHeads(dataSource).AcceptAsync(head, ct);
 
+    public async Task<IReadOnlySet<string>> ClosedIdsAsync(CancellationToken ct)
+    {
+        await using var command = dataSource.CreateCommand("SELECT DISTINCT tenant_id FROM tenant_events WHERE kind = @kind");
+        command.Parameters.AddWithValue("kind", EventKinds.IdClosed);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetString(0));
+        }
+        return ids;
+    }
+
     public Task<IReadOnlyDictionary<string, string>> PapersAsync(CancellationToken ct) => new PostgresMovePapers(dataSource).AllAsync(ct);
 
     public Task<string?> RecordStoreHeadAsync(CancellationToken ct) => new PostgresRecordStoreHeads(dataSource).LastAsync(ct);

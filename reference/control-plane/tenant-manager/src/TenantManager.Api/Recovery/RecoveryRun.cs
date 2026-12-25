@@ -23,7 +23,11 @@ public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, 
 }
 
 /// <summary>What was written, and by whose signatures.</summary>
-public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy);
+public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy)
+{
+    /// <summary>The files, beside the list, of the records that go to the other hub.</summary>
+    public IReadOnlyList<string> HandedOut { get; init; } = [];
+}
 
 /// <summary>
 /// Steps 11 and 12 of the runbook: makes the list, and writes a signed one. The writing makes the list
@@ -73,6 +77,11 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         }
 
         var digest = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(bytes))}";
+        // Stored first, and only then acted on: the kept records that the signed list names.
+        foreach (var kept in now.Entries.SelectMany(e => e.PutBack))
+        {
+            await kept.PutBackAsync(ct);
+        }
         var rows = 0;
         foreach (var entry in now.Entries)
         {
@@ -114,7 +123,14 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
         }
         await store.AcceptHeadAsync(readBack.Head.Sha, ct);
         await store.AcceptRecordStoreHeadAsync(readBack.Moves?.Head, ct);
-        return new Applied(rows, files.Count, signedBy);
+        var handed = new List<string>();
+        foreach (var record in after.Entries.Select(e => e.HandOut).OfType<HandedOut>())
+        {
+            var path = $"{listFile}.{record.Name.Replace('/', '-')}";
+            await File.WriteAllTextAsync(path, await record.FileAsync(ct), new UTF8Encoding(false), ct);
+            handed.Add(path);
+        }
+        return new Applied(rows, files.Count, signedBy) { HandedOut = handed };
     }
 
     private async Task<IAsyncDisposable> AloneAsync(CancellationToken ct) => await store.WithoutWritersAsync(ct)
@@ -143,7 +159,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy);
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct) };
     }
 
     /// <summary>
@@ -178,7 +194,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             }
             var by = inputs.StoreBy.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             return by.Count >= 2 ? (moves, string.Join(" and ", by))
-                : throw new RecoveryRefusedException($"the record store of {moves.Hub} came back from an older copy: {string.Join(", ", lost)}, and it does not have that. {MoveWitness.WayOut}. Once every record of the other hub is here, two people say so by name: --move-records store:<name> and <name>");
+                : throw new RecoveryRefusedException($"the record store of {moves.Hub} came back from an older copy: {string.Join(", ", lost)}, and it does not have that. {MoveWitness.WayOut}. Once every record of the other hub is here, and none is on its way with a person, two people say so by name: --move-records store:<name> and <name>");
         }
         catch (Exception e) when (e is RecordStoreException or MoveRefusedException)
         {

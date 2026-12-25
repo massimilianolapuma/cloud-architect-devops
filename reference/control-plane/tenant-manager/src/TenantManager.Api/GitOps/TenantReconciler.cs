@@ -89,7 +89,11 @@ public sealed partial class TenantReconciler(
         {
             foreach (var row in due)
             {
-                if (await RestoreAsync(row, head, ct) is { } file)
+                if (heads is not null && await heads.WhyNotAsync(head.Sha, row.Id, ct) is { } doubt)
+                {
+                    logger.LogWarning("reconciler: the file of {Tenant} stays as it is: {Reason}", row.Id, doubt);
+                }
+                else if (await RestoreAsync(row, head, ct) is { } file)
                 {
                     restored.Add(file);
                     _seen.Remove(row.Id);

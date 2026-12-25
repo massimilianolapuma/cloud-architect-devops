@@ -141,7 +141,8 @@ public sealed class TenantObserver(
 
     public async Task ObserveOnceAsync(CancellationToken ct)
     {
-        if (guard is not null && await guard.WhyNotAsync(ct) is { } why)
+        var (why, doubts) = guard is null ? default : await guard.LookAsync(ct);
+        if (why is not null)
         {
             logger.LogError("observer: ALERT: this round changes nothing: {Reason}", why);
             return;
@@ -149,6 +150,11 @@ public sealed class TenantObserver(
         var tenants = await registry.ListAsync(ct);
         foreach (var tenant in tenants)
         {
+            if (doubts?.TryGetValue(tenant.Id, out var doubt) == true)
+            {
+                logger.LogError("observer: ALERT: this round changes nothing of {Tenant}: {Reason}", tenant.Id, doubt.Why);
+                continue;
+            }
             try
             {
                 switch (tenant.State)
@@ -180,7 +186,7 @@ public sealed class TenantObserver(
 
     private async Task<bool> MayStartAsync(string what, Tenant tenant, CancellationToken ct)
     {
-        if (heads is null || await heads.WhyNotAsync((await repository.ReadHeadAsync(ct)).Sha, ct) is not { } why)
+        if (heads is null || await heads.WhyNotAsync((await repository.ReadHeadAsync(ct)).Sha, tenant.Id, ct) is not { } why)
         {
             return true;
         }
@@ -358,7 +364,8 @@ public sealed class TenantObserver(
                 MovePhases.Copy => (TenantStates.Migrating, MovePhases.Retire, EventKinds.MoveCopied, OutboxKinds.ChangeTier),
                 MovePhases.Retire => (TenantStates.Migrating, (string?)null, EventKinds.MoveRetired, OutboxKinds.ChangeTier),
                 // The Job of an acceptance has succeeded: the file stops saying `accepting`.
-                _ => (TenantStates.Ready, (string?)null, EventKinds.Ready, tenant.HubMove is { Accepting: true } ? OutboxKinds.Move : null),
+                null => (TenantStates.Ready, (string?)null, EventKinds.Ready, tenant.HubMove is { Accepting: true } ? OutboxKinds.Move : null),
+                _ => throw new InvalidOperationException($"unknown phase {tenant.MovePhase}"),
             };
             if (await store.TransitionAsync(tenant, state, phase, kind, outbox, null, Detail(seen, app, job), ct))
             {

@@ -234,6 +234,10 @@ public static partial class TenantRules
         {
             return Decision.Conflict(HeldText(held));
         }
+        if (tenant.HubMove?.Doubt is { } doubt)
+        {
+            return Decision.Conflict($"nobody can tell whether this tenant is at another hub ({doubt}): only a comparison ends that");
+        }
         if (tenant.DataGone is { } data)
         {
             return Decision.Conflict($"{DataText(data, tenant.Generation)}: restore it first (ADR 0016), and record the restore");
