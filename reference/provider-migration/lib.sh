@@ -109,7 +109,7 @@ finish() { # bash 3.2 can end with 0 when a trap is set and the script stopped e
   give_lock
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
   if [ "$FINISHED" != yes ] && [ "$rc" = 0 ]; then rc=1; fi
-  [ "$rc" = 0 ] || echo "FAIL: stopped at: ${STEP}" >&2
+  case "$rc" in 0 | 3) ;; *) echo "FAIL: stopped at: ${STEP}" >&2 ;; esac # 3: refused, and it said why
   exit "$rc"
 }
 begin() { # begin <what runs> <MiB it may take>

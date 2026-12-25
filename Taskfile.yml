@@ -94,7 +94,7 @@ tasks:
   provider-migration:check:
     desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer), and the stand-in of a cluster for K2 to K4 (Node, Git and OpenSSL only); no network, no machine
     cmds:
-      - node --test "reference/provider-migration/store/*.test.mjs" "reference/provider-migration/jobs/*.test.mjs"
+      - node --test "reference/provider-migration/store/*.test.mjs" "reference/provider-migration/jobs/*.test.mjs" "reference/provider-migration/*.test.mjs"
 
   provider-migration:records:
     desc: Run the cases of stage A and the twelve steps of move.sh with two real services and registries in memory; about 3 minutes, needs .NET, Git and GnuPG; no machine. It is not the proof, which is ref:provider-migration-records
