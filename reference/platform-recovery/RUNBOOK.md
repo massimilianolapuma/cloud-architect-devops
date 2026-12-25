@@ -2,12 +2,12 @@
 
 Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuild.sh <incident> <step>`; its last line begins with `OK`, or it says `REFUSED` and why. A step that ended without `OK` can be run again; after two failures of one person, somebody else goes on. `./rebuild.sh <incident> show` prints the incident file and what each step took.
 
-**Loss, or attack? If nobody knows, attack.** Then an archive from before the first intrusion is taken (`2 <name of the archive>`), OpenBao starts new and empty, and the keys are replaced first ("Keys after a theft", ADR 0017). This piece covers the plain loss.
+**Loss, or attack? If nobody knows, attack.** Then step 1 gets the start of the first intrusion as its last argument, and step 2 refuses every archive from after it; OpenBao starts new and empty, and the keys are replaced first ("Keys after a theft", ADR 0017). This piece covers the plain loss.
 
 | Step | Do | `OK` says |
 |---|---|---|
-| 1 | `1 <time of the loss> <minutes of data that may be lost>` | The incident is open, in the store |
-| 2 | `2`: envelope, then archive. If the newest one is refused, name the one before it | Signature good, the archive's hour |
+| 1 | `1 <time of the loss> <minutes of data that may be lost> [<start of the intrusion>]` | The incident is open, in the store |
+| 2 | `2`: envelope, then the newest archive. It is never exchanged for an older one in silence. If it is refused, or is older than the minutes of step 1, look with the custodian at what the store holds, then `archive <name> <reason>` and `2` again | Signature good, the archive's name and hour, minutes before the loss |
 | 3 | **Not here.** Shut the old hub out: Git, store, secret store, the tenants' clusters | |
 | 4 | `4`: a new cluster and its images | A node ready, no tenant on it |
 | 5 | **Not here.** The cluster's identity at the provider | |

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # One step of the runbook (RUNBOOK.md, ADR 0017). REBUILD_BY is the name of who acts.
-#   rebuild.sh <incident> 1 <time of the loss> <minutes that may be lost>     opens the incident
+#   rebuild.sh <incident> 1 <time of the loss> <minutes that may be lost> [<start of the intrusion>]
+#   rebuild.sh <incident> archive <name> <reason>                             the archive that step 2 opens, by name
 #   rebuild.sh <incident> moment <time>                                       the moment to come back to
 #   rebuild.sh <incident> accept <minutes>                                    somebody accepts a larger gap, by name
 #   rebuild.sh <incident> order <tenant> <generation> <order>                 what a person said of a tenant
 #   rebuild.sh <incident> <step> [arguments]                                  2 4 6 7 8 9 10 11 12 14 15
+#     2 [name of an archive]; without it the recorded one, or the newest
 #     11 <cluster>=lost|<file of read-cluster.sh>...     12 <list> <signature> <signature>
 #   rebuild.sh <incident> show                                                the file, and the time of each step
 # A step reads the incident file, refuses a state that it does not expect, ends with a line that begins with OK,
@@ -17,12 +19,23 @@ trap finish EXIT
 INC="${1:?usage: rebuild.sh <incident> <step> [arguments]}" STEP="${2:?which step?}"; shift 2
 BY="${REBUILD_BY:-}"
 if ! store_there || ! store_answers; then refuse "the store outside the platform does not answer"; fi
-file() { s3n incidents get evidence "incidents/${INC}.json" || refuse "there is no incident ${INC}: open it with step 1"; }
+file() { # the incident file, which has to be the one of this incident
+  local f; f="$(s3n incidents get evidence "incidents/${INC}.json")" || refuse "there is no incident ${INC}: open it with step 1"
+  [ "$(jq -r .incident <<<"$f")" = "$INC" ] || refuse "the file of ${INC} in the store is the one of $(jq -r .incident <<<"$f")"
+  printf '%s\n' "$f"
+}
 save() { local a; a="$(s3 incidents replace evidence "incidents/${INC}.json")"; case "$a" in ACCEPTED*) ;; *) fail "the incident file was not written: ${a}" ;; esac; }
 K="${OPENED}/stick/openbao" AR="${OPENED}/archive"
 RECOVERING="platform recovery ${INC}"
 
-step_2() { archive_open "$@"; SAID="signature good, archive of ${ARCHIVE_AT} (${ARCHIVE})"; }
+step_2() {
+  local name; name="${1:-$(jq -r '.chosen.name // .archive.name // empty' <<<"$FILE")}"
+  name="${name:-$(archive_newest)}"; [ -n "$name" ] || refuse "there is no archive in the store"
+  archive_unseal "$name"
+  FILE="$(rules archive "$FILE" "$ARCHIVE_SAYS" "$(j "$BY")" "$(j "$(now)")")" || { rm -rf "$OPENED/archive.tar" "$OPENED/stick"; exit 3; }
+  archive_unpack
+  SAID="$(jq -r '.archive | "signature good, \(.name), made at \(.madeAt), \(.minutes) minutes before the loss" + (if .reason then "; taken by its name by \(.chosenBy): \(.reason)" else "" end)' <<<"$FILE")"
+}
 
 step_4() {
   bash "${ROOT}/reference/testbed/profile.sh"; restore_context
@@ -78,6 +91,10 @@ step_7() {
   part_operators
   for n in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do kc apply --server-side --force-conflicts -f - < "${OPENED}/stick/${n}.json" >/dev/null; done
   archive_key_ids
+  # The keys on the stick are those whose public halves the archive holds: an envelope of another year is not.
+  for n in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do
+    [ "$(jq -r '.data["public-key"] | @base64d' "${OPENED}/stick/${n}.json")" = "$(cat "${AR}/keys/${n}.asc")" ] || refuse "the envelope's ${n} is not the key that the archive knows"
+  done
   # The controller that makes Applications stays at zero: a window stops syncs, not the deletion of a tenant
   # whose file is missing.
   part_argocd --set applicationSet.replicas=0
@@ -94,7 +111,7 @@ step_7() {
 }
 
 step_8() {
-  local at gap s logs="{}" said=""
+  local at gap s beat_ logs="{}" said=""
   disk "the databases" 2500
   install_plugin
   store_in_cluster
@@ -106,7 +123,11 @@ step_8() {
   # PostgreSQL refused the moment with a Z (trial T1).
   at="$(jq -r .moment <<<"$at" | sed 's/Z$/+00:00/; s/T/ /')"
   for s in control-plane/registry openbao/openbao-db; do of_server "$s"; recover "$s" "$(jq -r .folder "${WORK}/newest-${SRV}")" "$at"; done
-  for s in control-plane/registry openbao/openbao-db; do stand_alone "$s"; said="${said}${SRV} $(last_beat "$NS" "$SRV"), "; done
+  # What came back is as old as its last row, not as the hour of a file in the store.
+  logs="{}"
+  for s in control-plane/registry openbao/openbao-db; do of_server "$s"; beat_="$(last_beat "$NS" "$SRV")"; said="${said}${SRV} ${beat_}, "; logs="$(jq --arg s "$SRV" --arg b "$beat_" '.[$s] = (if $b == "" then null else $b end)' <<<"$logs")"; done
+  rules reached "$FILE" "$logs" true >/dev/null
+  for s in control-plane/registry openbao/openbao-db; do stand_alone "$s"; done
   SAID="the moment is ${gap} minutes before the loss, accepted $(jq -r '[.accepted, .gapAccepted // 0] | max' <<<"$FILE"); last rows: ${said%, }"
 }
 
@@ -232,7 +253,9 @@ step_14() {
   local folder
   # The lost stamp: its shared server first, or the sync would make empty databases under the same names.
   lend shared; folder="$(s3n rebuild-shared newest shared | jq -r .folder)"
-  recover data/shared "$folder" latest; stand_alone data/shared
+  recover data/shared "$folder" latest
+  rules reached "$FILE" "$(jq -n --arg b "$(last_beat data shared)" '{shared: (if $b == "" then null else $b end)}')" >/dev/null
+  stand_alone data/shared
   note "shared server back, last row $(last_beat data shared): $(sql data shared postgres <<<"SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname LIKE 'tenant\\_%'")"
   part_platform_repository
   PLACEHOLDER="$(cat "${AR}/placeholder")"
@@ -258,9 +281,10 @@ step_15() {
 case "$STEP" in
   1)
     if s3n incidents get evidence "incidents/${INC}.json" >/dev/null 2>&1; then refuse "the incident ${INC} is open already"; fi
-    rules open "$(jq -n --arg i "$INC" --arg l "${1:-}" --arg a "${2:-}" --arg b "$BY" --arg n "$(now)" '{incident: $i, lostAt: $l, accepted: $a, by: $b, at: $n}')" > "${WORK}/inc"
+    rules open "$(jq -n --arg i "$INC" --arg l "${1:-}" --arg a "${2:-}" --arg b "$BY" --arg n "$(now)" --arg x "${3:-}" '{incident: $i, lostAt: $l, accepted: $a, by: $b, at: $n, intrusionAt: $x}')" > "${WORK}/inc"
     s3 incidents put evidence "incidents/${INC}.json" < "${WORK}/inc"
     FINISHED=yes; echo "OK step 1: ${INC} opened by ${BY}, loss at $1, at most $2 minutes of data"; exit 0 ;;
+  archive) rules chooseArchive "$(file)" "$(j "${1:-}")" "$(j "${2:-}")" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK step 2 opens $1, by ${BY}: $2"; exit 0 ;;
   moment) rules setMoment "$(file)" "$(j "${1:-}")" "$(j "$BY")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK moment $1, by ${BY}"; exit 0 ;;
   accept) rules acceptGap "$(file)" "$(j "${1:-}")" "$(j "$BY")" > "${WORK}/inc"; save < "${WORK}/inc"; FINISHED=yes; echo "OK a gap of $1 minutes, accepted by ${BY}"; exit 0 ;;
   order)
@@ -272,7 +296,10 @@ case "$STEP" in
 esac
 rules begin "$(file)" "$STEP" "$(j "$BY")" "$(j "$(now)")" > "${WORK}/inc"; save < "${WORK}/inc"; FILE="$(cat "${WORK}/inc")"
 MOMENT="$(jq -r '.moment // "unknown"' <<<"$FILE")" SAID=""
-if [ "$STEP" -gt 2 ]; then [ -s "${AR}/made-at" ] || refuse "the archive is not open on this computer: step 2 first"; fi
+if [ "$STEP" -gt 2 ]; then
+  [ -s "${OPENED}/which" ] || refuse "the archive is not open on this computer: step 2 first"
+  [ "$(cat "${OPENED}/which")" = "$(jq -r '"\(.archive.name) \(.archive.sha256)"' <<<"$FILE")" ] || refuse "the archive that is open here is not the one that ${INC} recorded: step 2 first"
+fi
 step "step ${STEP} of ${INC}, ${BY}"
 "step_${STEP}" "$@"
 rules end "$FILE" "$STEP" "$(j "$(now)")" "$(j "$SAID")" > "${WORK}/inc"; save < "${WORK}/inc"

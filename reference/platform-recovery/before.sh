@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # P1, on the stage of up.sh: three tenants with data, what changes after the moment that a rebuild will come back
-# to, the two archives, and what the archive's credential may not do. What P2 and P3 compare with goes to
-# ${STATE}/expect, outside the repository.
+# to, and the two archives. What P2 and P3 compare with goes to ${STATE}/expect, outside the repository.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -57,47 +56,8 @@ wait_for 420 "the new password in OpenBao" delivered || fail "the new password o
 for s in $SERVERS; do beat "$s"; done
 # shellcheck disable=SC2086 # three servers
 close_log $SERVERS
-now > "${E}/lost"
 archive_make "${WORK}/list-2.json" > "${E}/archive"
+sleep 1; now > "${E}/lost"
 fresh_clone; git -C "${WORK}/tenants" log -1 --format=%H main > "${E}/head"
 note "the loss: $(cat "${E}/lost"); archive $(cat "${E}/archive")"
 pass "P1b after the moment: pr-initech suspended in Git only, a new password for pr-acme; every log file is in the store"
-
-step "P1 the archive's credential, and a changed archive"
-A="$(cat "${E}/archive")"
-if echo x | s3 archiver put archive "$A" 2> "${WORK}/refused"; then fail "an archive was written over by its own credential"; fi
-note "the same name again: $(cat "${WORK}/refused")"
-note "the same name again, without asking whether it is taken: $(echo x | s3 archiver replace archive "$A")"
-V="$(s3n opener versions archive "$A" | jq -r .version | head -n 1)"
-expect_eq "$(s3n archiver remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the archiver removes the archive"
-expect_eq "$(s3n root remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the store's administrator removes the archive"
-if s3n archiver get archive "$A" >/dev/null 2>&1; then fail "the archiver can read an archive"; fi
-# Control: where there is no lock, the same call removes the file.
-echo x | s3 root put scratch control; CV="$(s3n root versions scratch control | jq -r .version | head -n 1)"
-expect_eq "$(s3n root remove scratch control "$CV")" ACCEPTED "control: a file without a lock is removed"
-expect_eq "$(s3n root list scratch control)" "" "control: the file is gone"
-archive_open "$A"
-expect_eq "$(cat "${OPENED}/archive/placeholder")" "$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')" "what the archive holds"
-# Two false ones, with names of tomorrow: one byte changed, and one whole and signed by somebody else.
-s3n opener get archive "$A" "$V" > "${WORK}/real"
-node -e 'const fs = require("fs"), b = fs.readFileSync(process.argv[1]); b[b.length >> 1] ^= 1; process.stdout.write(b);' "${WORK}/real" | s3 archiver put archive platform-29990101T000000Z.tar.gpg
-(
-  umask 077; mkdir "${WORK}/thief"
-  person_key "${WORK}/thief" archive >/dev/null
-  # Its public half is in the stick's key.
-  gpg --homedir "${OPENED}/gpg" --batch --armor --export opener@cad.local | GNUPGHOME="${WORK}/thief" gpg --batch --quiet --import 2>/dev/null
-  tar -C "${OPENED}/archive" -cf - . | GNUPGHOME="${WORK}/thief" gpg --batch --quiet --trust-model always --sign --local-user archive@cad.local --encrypt --recipient opener@cad.local --output "${WORK}/false"
-  gpgconf --homedir "${WORK}/thief" --kill all >/dev/null 2>&1 || true
-)
-s3 archiver put archive platform-29990102T000000Z.tar.gpg < "${WORK}/false"
-for f in platform-29990101T000000Z.tar.gpg platform-29990102T000000Z.tar.gpg; do
-  if out="$( (archive_open "$f") 2>&1)"; then fail "the false archive ${f} was opened"; fi
-  case "$out" in *"no good signature by the key on paper"*) note "$out" ;; *) fail "${f} was refused for another reason: ${out}" ;; esac
-  [ ! -e "${OPENED}/archive/made-at" ] || fail "something of ${f} was unpacked"
-done
-gpg_down; rm -rf "$OPENED"
-pass "P1c the archiver can add, not read, replace or remove; an archive with a changed byte and one signed by another key are refused, and nothing of them is unpacked"
-s3n root list backup > "${E}/objects"; s3n root list archive >> "${E}/objects"
-note "objects in the store: $(wc -l < "${E}/objects" | tr -d ' ')"
-memory="$(podman --connection "$MACHINE" stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$PROFILE" "$STORE" | paste -sd ';' -)"
-note "memory: ${memory}"

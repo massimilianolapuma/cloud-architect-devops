@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# P1, last part: what the credential of the archive may not do, and the archives that step 2 has to refuse. Each
+# refusal has the honest one as its control. It leaves the false ones in the store: P2 meets them.
+set -euo pipefail
+# shellcheck source=lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+require_machine "$ROOT"
+trap finish EXIT
+E="${STATE}/expect"
+pass() { echo "PASS $*"; }
+expect_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
+[ -s "${E}/lost" ] || setup_fail "there is no archive to compare with: run before.sh"
+
+step "P1 the archive's credential, and a changed archive"
+A="$(cat "${E}/archive")"
+if echo x | s3 archiver put archive "$A" 2> "${WORK}/refused"; then fail "an archive was written over by its own credential"; fi
+note "the same name again: $(cat "${WORK}/refused")"
+note "the same name again, without asking whether it is taken: $(echo x | s3 archiver replace archive "$A")"
+V="$(s3n opener versions archive "$A" | jq -r .version | head -n 1)"
+expect_eq "$(s3n archiver remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the archiver removes the archive"
+expect_eq "$(s3n root remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the store's administrator removes the archive"
+if s3n archiver get archive "$A" >/dev/null 2>&1; then fail "the archiver can read an archive"; fi
+# Control: where there is no lock, the same call removes the file.
+echo x | s3 root put scratch control; CV="$(s3n root versions scratch control | jq -r .version | head -n 1)"
+expect_eq "$(s3n root remove scratch control "$CV")" ACCEPTED "control: a file without a lock is removed"
+expect_eq "$(s3n root list scratch control)" "" "control: the file is gone"
+archive_unseal "$A"; archive_unpack
+expect_eq "$(cat "${OPENED}/archive/placeholder")" "$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')" "what the archive holds"
+cp -R "${OPENED}/archive" "${WORK}/honest"
+# step2 <incident> [arguments]: one try of step 2. good and bad say what has to come of it.
+LOG="${WORK}/log" WHO=Ada
+rebuild() { REBUILD_BY="$WHO" bash "${PR}/rebuild.sh" "$@" > "$LOG" 2>&1; }
+good() { rebuild "$@" || { tail -n 5 "$LOG" >&2; fail "refused: rebuild.sh $*"; }; note "$(tail -n 1 "$LOG" | cut -c1-230)"; }
+bad() { # bad <pattern> <arguments>
+  local why="$1"; shift
+  if rebuild "$@"; then fail "accepted: rebuild.sh $*"; fi
+  grep -E "$why" "$LOG" >/dev/null || { tail -n 5 "$LOG" >&2; fail "refused for another reason: rebuild.sh $*"; }
+  [ ! -e "${OPENED}/archive/made-at" ] || fail "something of a refused archive was unpacked: rebuild.sh $*"
+  note "$(grep -E "$why" "$LOG" | tail -n 1 | cut -c1-260)"
+}
+LOST="$(cat "${E}/lost")" OLD="$(cat "${E}/archive-old")"
+good INC-P1 1 "$LOST" 15
+good INC-P1 2 # the control: the honest one, which is the newest now
+expect_eq "$(cut -d' ' -f1 "${OPENED}/which")" "$A" "the archive that was opened"
+# As whoever holds the archiver's credential. Yesterday's file, truly signed, under a newer name.
+later() { node -e 'console.log(new Date(Date.parse(process.argv[1]) + Number(process.argv[2]) * 1000).toISOString().replace(".000", ""))' "$LOST" "$1"; }
+s3n opener get archive "$OLD" > "${WORK}/old.gpg"
+REPLAY="$(archive_name "$(later 1)")"; s3 archiver put archive "$REPLAY" < "${WORK}/old.gpg"
+good INC-P1R 1 "$LOST" 15
+bad "${REPLAY} is signed as ${OLD}: an older archive under a newer name" INC-P1R 2
+grep "rebuild.sh INC-P1R archive <name> <reason>" "$LOG" >/dev/null || fail "the refusal does not say how to go on"
+# Dated after the loss, and tomorrow, signed by the true key: a clock that was wrong, or a stolen key.
+LATE="$(archive_seal "${WORK}/honest" "$(later 2)")"; s3 archiver put archive "$LATE" < "${WORK}/${LATE}"
+bad "${LATE} was made after the loss" INC-P1R 2
+TOMORROW="$(archive_seal "${WORK}/honest" "$(later 86400)")"; s3 archiver put archive "$TOMORROW" < "${WORK}/${TOMORROW}"
+WHO=Bea # Ada has failed twice
+bad "${TOMORROW} is dated later than now" INC-P1R 2
+bad "is dated later than now" INC-P1R 2 "$TOMORROW"
+# The way on: by name, with a reason, never in silence.
+WHO=Cleo; good INC-P1R archive "$A" "the three newer ones are false: a replay and two wrong dates"
+good INC-P1R 2
+# An old honest one, all that is visible when somebody hides the newer files.
+WHO=Ada; good INC-P1G 1 "$LOST" 0
+bad "${OLD} was made [0-9]+ minutes before the loss, accepted 0: are newer ones hidden" INC-P1G 2 "$OLD"
+WHO=Cleo; good INC-P1G archive "$OLD" "the newer files are gone from the store, seen with the custodian"
+good INC-P1G 2
+# A second step 2 with another archive.
+WHO=Bea; good INC-P1 2 # on another computer: the recorded one, although newer names are there now
+bad "INC-P1 was opened with ${A}" INC-P1 2 "$OLD"
+expect_eq "$(s3n incidents get evidence incidents/INC-P1.json | jq -r .archive.name)" "$A" "the archive on record after the refusal"
+bad "step 2 has not ended" INC-P1 4
+# Two whose signature is not good: one byte changed, and one whole, signed by somebody else.
+s3n opener get archive "$A" "$V" > "${WORK}/real"
+node -e 'const fs = require("fs"), b = fs.readFileSync(process.argv[1]); b[b.length >> 1] ^= 1; process.stdout.write(b);' "${WORK}/real" | s3 archiver put archive platform-29990101T000000Z.tar.gpg
+(
+  umask 077; mkdir "${WORK}/thief"
+  person_key "${WORK}/thief" archive >/dev/null
+  gpg --homedir "${STATE}/hub-archive" --batch --armor --export opener@cad.local | GNUPGHOME="${WORK}/thief" gpg --batch --quiet --import 2>/dev/null
+  tar -C "${WORK}/honest" -cf - . | GNUPGHOME="${WORK}/thief" gpg --batch --quiet --trust-model always --sign --local-user archive@cad.local --encrypt --recipient opener@cad.local --output "${WORK}/false"
+  gpgconf --homedir "${WORK}/thief" --kill all >/dev/null 2>&1 || true
+)
+s3 archiver put archive platform-29990102T000000Z.tar.gpg < "${WORK}/false"
+WHO=Ada; good INC-P1S 1 "$LOST" 15
+bad "platform-29990101T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 platform-29990101T000000Z.tar.gpg
+bad "platform-29990102T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 # the newest name of all
+gpg_down; rm -rf "$OPENED" "${WORK}/honest"
+pass "P1c the archiver can add, not read, replace or remove; refused, with nothing unpacked: an old archive under a newer name, one dated after the loss or later than now, one older than the accepted gap, another one than the recorded, one with a changed byte, one signed by another key; a person goes on by name and with a reason"
+s3n root list backup > "${E}/objects"; s3n root list archive >> "${E}/objects"
+note "objects in the store: $(wc -l < "${E}/objects" | tr -d ' ')"
+memory="$(podman --connection "$MACHINE" stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$PROFILE" "$STORE" | paste -sd ';' -)"
+note "memory: ${memory}"
+FINISHED=yes

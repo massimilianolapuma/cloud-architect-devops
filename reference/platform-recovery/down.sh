@@ -13,6 +13,7 @@ if kc get namespace platform-store >/dev/null 2>&1; then
   restore_context
 fi
 store_down
+store_leaves_profile
 gpg_down
 for k in "$KEYS_ROOT"/openbao-*/keep; do [ ! -e "$k" ] || rm -f "$k"; done
 rm -rf "${STATE:?}"

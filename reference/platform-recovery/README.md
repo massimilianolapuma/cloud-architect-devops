@@ -21,13 +21,13 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client |
 | `lib.sh` | Archives of the servers, recovery to a moment, living Secrets compared with OpenBao |
 | `read-cluster.sh` | What a living cluster has of its tenants, for the comparison |
-| `up.sh`, `before.sh`, `check.sh`, `after.sh`, `failures.sh`, `down.sh` | The stage, the proof, the clean-up |
+| `up.sh`, `before.sh`, `archives.sh`, `check.sh`, `after.sh`, `failures.sh`, `down.sh` | The stage, the proof, the clean-up |
 
 The parts of the platform are installed by the functions of `reference/gitops/bootstrap/parts.sh`, the same that `up.sh` of the bootstrap calls for a new one. The list of tenants is made and written by `tenant-manager` itself (`reference/control-plane/README.md`, "After a disaster").
 
 ## Who holds what
 
-On this computer everything is in one folder of mode 700, `$TMPDIR/cad-platform-recovery`, removed by `down.sh`. It stands for several people and places.
+On this computer everything is in one folder of mode 700, `$TMPDIR/cad-pr`, removed by `down.sh`. It stands for several people and places.
 
 | In the folder | In an installation |
 |---|---|
@@ -39,6 +39,20 @@ On this computer everything is in one folder of mode 700, `$TMPDIR/cad-platform-
 | `people`: the keys of Rita and Sara | Their own hardware keys |
 
 A rebuild gets a user of the store that reads the folder of one server, and gives it back when that server stands alone.
+
+## What a signature does not say
+
+A signature says who made a file, not that the file is the one that its name or place claims, nor that it is the newest. Where this piece reads something from the store, this is what ties it down:
+
+| What is read | What ties it to its name, its hour and this incident |
+|---|---|
+| The archive | Its name and hour are inside the signature and have to be those of the object. It is refused if it is later than now, than the loss, or than the start of an intrusion, and if it is older than the accepted gap, unless a person takes it by name with a reason. Name and SHA-256 go into the incident file; every later step compares them |
+| What the archive holds (list, bundles, public keys, digests, Transit versions) | The archive |
+| The envelope's keys | Their public halves are in the archive (step 7); OpenBao does not open with a key of another id |
+| The signed list of step 11 | It names the incident, the head of the repository, the digests of registry, incident file and clusters, and both moments. `tenant-manager` makes it again from the sources and writes only if it is the same byte for byte |
+| The database backups | **Not signed.** Each server has an encryption key of its own, so a file of another server does not open. "The newest" and the hour of a file are the store's word: so the moment is named by a person, and the last row that came back has to be within the accepted gap (steps 8 and 14) |
+| The incident file | **Not signed.** It names its incident. Whoever holds its credential can change it; every version stays in the store under the lock |
+| A living cluster's file | **Not signed, and it does not say which cluster it is of**: the person who runs `read-cluster.sh` names it |
 
 ## Not to copy
 

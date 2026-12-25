@@ -13,6 +13,7 @@ expect_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
 [ -d "$STORE_DIR" ] || setup_fail "there is no stage: run up.sh"
 
 bash "${PR}/before.sh"
+bash "${PR}/archives.sh"
 
 step "P2 the profile is deleted; the store outside it stays (T3)"
 task -d "$ROOT" testbed:down >/dev/null 2>&1
@@ -20,6 +21,8 @@ if kc get nodes >/dev/null 2>&1; then fail "the profile still answers"; fi
 expect_eq "$(pm ps -a --filter 'name=^cad$' --format '{{.Names}}')" "" "the node's container"
 store_answers || fail "the store went with the profile"
 expect_eq "$({ s3n root list backup; s3n root list archive; } | shasum)" "$(shasum < "${E}/objects")" "names in the store, before and after"
+store_leaves_profile
+store_answers || fail "the store does not answer on its own network"
 pass "T3 the profile is gone, the store answers with the same $(wc -l < "${E}/objects" | tr -d ' ') objects"
 
 # r <name> <step> [arguments]: a step that has to end well. no <name> <pattern> <step>...: one that has to refuse.
@@ -34,11 +37,12 @@ no() { local by="$1" why="$2" rc=0; shift 2; REBUILD_BY="$by" bash "${PR}/rebuil
 
 step "P2 steps 1 and 2"
 r Ada 1 "$(cat "${E}/lost")" 0
-no Ada "no good signature by the key on paper" 2
-r Ada 2 "$(cat "${E}/archive")"
+no Ada "platform-29990102T000000Z.tar.gpg has no good signature by the key on paper" 2
+r Cleo archive "$(cat "${E}/archive")" "the newer names are false: signatures, dates and a replay"
+r Ada 2
 no Ada "cannot be run here: the old hub" 3
 no Ada "step 4 has not ended" 6
-pass "P2a the newest file in the archive was false and was refused; the one before it opened"
+pass "P2a the newest file in the archive was false and was refused; a person named the right one, with a reason"
 
 step "P2 steps 4, 6, 7: a new cluster, the repositories, Argo CD with nothing to sync"
 r Ada 4
@@ -70,8 +74,9 @@ step "P2 step 9: a torn copy of OpenBao is found, the whole one opens"
 bao_sql() { sql openbao openbao-db "$1"; }
 bao_sql postgres <<<"CREATE DATABASE older"
 kc -n openbao exec -i openbao-db-1 -c postgres -- sh -c 'tar -xf - -O > /var/lib/postgresql/data/older.dump && pg_restore --no-owner --no-privileges -d older /var/lib/postgresql/data/older.dump && rm /var/lib/postgresql/data/older.dump' \
-  < <( (archive_open "$(cat "${E}/archive-old")" >/dev/null; tar -C "${OPENED}/archive/db" -cf - openbao-db.dump) )
-r Ada 2 "$(cat "${E}/archive")" # the archive of the rebuild again on this computer
+  < <( (archive_unseal "$(cat "${E}/archive-old")" >/dev/null; archive_unpack; tar -C "${OPENED}/archive/db" -cf - openbao-db.dump) )
+no Ada "not the one that INC-P2 recorded" 9 # the archive that is open here now is the old one
+r Bea 2 # the recorded one again
 bao_sql openbao <<<"CREATE TABLE whole AS TABLE openbao_kv_store"
 bao_sql openbao <<<"DELETE FROM openbao_kv_store WHERE abs(hashtext(path || key)) % 2 = 0"
 bao_sql older <<<"COPY (SELECT * FROM openbao_kv_store WHERE abs(hashtext(path || key)) % 2 = 0) TO STDOUT" | kc -n openbao exec -i openbao-db-1 -c postgres -- psql -X -v ON_ERROR_STOP=1 -q -d openbao -c "COPY openbao_kv_store FROM STDIN"

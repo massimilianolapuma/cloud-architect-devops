@@ -13,7 +13,17 @@ s3() { STORE_URL="https://127.0.0.1:$(cat "${STORE_DIR}/port")" STORE_DIR="$STOR
 s3n() { s3 "$@" </dev/null; }
 store_there() { pm container exists "$STORE"; }
 store_answers() { s3n incidents list evidence incidents/ >/dev/null 2>&1; }
-store_ip() { pm inspect "$STORE" --format "{{(index .NetworkSettings.Networks \"${STORE_NET}\").IPAddress}}"; }
+# On this machine Podman lets no packet pass between two of its networks, so the container joins the profile's
+# network too when the cluster needs it. It survives the deletion of the profile in that state (T3).
+store_joins_profile() {
+  if [ -z "$(store_ip)" ]; then pm network connect "$PROFILE" "$STORE"; fi
+  [ -n "$(store_ip)" ] || setup_fail "the store is not on the network of the profile"
+}
+store_ip() { pm inspect "$STORE" --format json | jq -r --arg n "$PROFILE" '.[0].NetworkSettings.Networks[$n].IPAddress // empty'; }
+store_leaves_profile() { # after the profile is gone. Its network could not be removed while the store was on it
+  if store_there && [ -n "$(store_ip)" ]; then pm network disconnect "$PROFILE" "$STORE"; fi
+  if ! pm container exists "$PROFILE" && pm network exists "$PROFILE"; then pm network rm "$PROFILE" >/dev/null; fi
+}
 store_port() { pm port "$STORE" 9000/tcp | head -n 1 | sed 's/.*://' > "${STORE_DIR}/port"; }
 
 store_files() { # certificates, users and backup keys of this run; none of them enters the repository
@@ -63,6 +73,7 @@ store_down() {
 }
 # store_in_cluster: the name of the store inside the profile, a Service without Pods that points at the container.
 store_in_cluster() {
+  store_joins_profile
   kc apply -f - >/dev/null <<EOF_SERVICE
 apiVersion: v1
 kind: Namespace

@@ -18,7 +18,8 @@ PR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # What is outside the profile, between up.sh and down.sh: the store's certificates and users, the envelopes, the
 # signers' keys. Mode 700, outside the repository. In an installation it is in several people's hands.
-STATE="${TMPDIR:-/tmp}/cad-platform-recovery"
+# A short name: the sockets of the GnuPG homes in it have to fit in about 100 characters.
+STATE="${TMPDIR:-/tmp}"; STATE="${STATE%/}/cad-pr"
 STORE_DIR="${STATE}/store"
 ENVELOPES="${STATE}/envelopes"
 OPENED="${STATE}/opened" # what step 2 of a rebuild took out of the envelope and the archive
@@ -228,8 +229,9 @@ living_secrets() {
 # --- people, their keys ----------------------------------------------------------------------------------------
 # person_key <folder> <name>: a GnuPG home with one key; prints its fingerprint
 person_key() {
+  local out
   (umask 077; mkdir -p "$1")
-  GNUPGHOME="$1" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$2 <$2@cad.local>" ed25519 sign never 2>/dev/null
+  out="$(GNUPGHOME="$1" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$2 <$2@cad.local>" ed25519 sign never 2>&1)" || fail "no key for $2: ${out}"
   GNUPGHOME="$1" gpg --batch --with-colons --list-secret-keys "$2@cad.local" 2>/dev/null | awk -F: '/^fpr:/ { print $10; exit }'
 }
 gpg_down() { local d; for d in "$STATE"/people/* "$OPENED"/gpg "$STATE"/hub-archive; do [ ! -d "$d" ] || gpgconf --homedir "$d" --kill all >/dev/null 2>&1 || true; done; }

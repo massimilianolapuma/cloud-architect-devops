@@ -44,6 +44,7 @@ export function grant(rules) {
   for (const { bucket, prefix = '', rights, list } of rules) {
     const arn = `arn:aws:s3:::${bucket}`;
     if (list === 'bucket') Statement.push({ Effect: 'Allow', Action: ['s3:ListBucket', 's3:GetBucketLocation', 's3:ListBucketMultipartUploads'], Resource: [arn] });
+    if (list === 'versions') Statement.push({ Effect: 'Allow', Action: ['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketLocation'], Resource: [arn] });
     if (list === 'prefix') {
       Statement.push({ Effect: 'Allow', Action: ['s3:GetBucketLocation'], Resource: [arn] });
       Statement.push({ Effect: 'Allow', Action: ['s3:ListBucket'], Resource: [arn], Condition: { StringLike: { 's3:prefix': [`${prefix}*`] } } });
@@ -58,7 +59,8 @@ const LOCK_DAYS = 1; // the shortest that a bucket's rule takes; the store goes 
 export const USERS = {
   ...Object.fromEntries(SERVERS.map((s) => [s, [{ bucket: 'backup', prefix: `${s}/`, rights: WRITE, list: 'bucket' }]])),
   archiver: [{ bucket: 'archive', rights: ['s3:PutObject'] }],
-  opener: [{ bucket: 'archive', rights: ['s3:GetObject', 's3:GetObjectVersion'], list: 'bucket' }],
+  // Of a name it has to see every version: the first one counts.
+  opener: [{ bucket: 'archive', rights: ['s3:GetObject', 's3:GetObjectVersion', 's3:GetObjectRetention'], list: 'versions' }],
   incidents: [{ bucket: 'evidence', prefix: 'incidents/', rights: ['s3:GetObject', 's3:PutObject'], list: 'prefix' }],
 };
 
@@ -155,7 +157,7 @@ export const commands = {
       const f = (n) => text.match(new RegExp(`^${n}=(.*)$`, 'm'))?.[1].replace(/^['"]|['"]$/g, '');
       if (f('status') === 'DONE' && (!base || f('end_time') > base.end)) base = { folder: Key.split('/')[1], id: Key.split('/').at(-2), end: f('end_time') };
     }
-    const logs = files.filter((o) => base && o.Key.startsWith(`${server}/${base.folder}/wals/`)).sort((a, b) => a.LastModified.localeCompare(b.LastModified));
+    const logs = files.filter((o) => base && o.Key.startsWith(`${server}/${base.folder}/wals/`) && /\/[0-9A-F]{24}(\.gz)?$/.test(o.Key)).sort((a, b) => a.LastModified.localeCompare(b.LastModified));
     console.log(JSON.stringify({ folder: base?.folder ?? null, base, log: logs.length ? { file: logs.at(-1).Key.split('/').at(-1), at: logs.at(-1).LastModified } : null, files: files.length }));
   },
   async lend(_, name, server) {

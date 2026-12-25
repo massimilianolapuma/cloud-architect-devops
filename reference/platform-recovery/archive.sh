@@ -2,7 +2,11 @@
 # The daily archive and the envelopes (PR-D2). Sourced by lib.sh's callers.
 #   archive_people     the keys: who signs the archive, who can open it, who signs the list, and the envelopes
 #   archive_make       one signed and encrypted file, with everything that a rebuild takes from outside
-#   archive_open       envelope, then archive: refuses what is not signed by the key on paper
+#   archive_seal       signs and encrypts a folder under a name that is inside it too
+#   archive_unseal     envelope, then one archive: refuses what is not signed by the key on paper
+#   archive_unpack     what was unsealed, once the rules have accepted it (rebuild.mjs, archive)
+# A signature says who made a file, not that it is the file its name in the store claims. So the name and the hour
+# are inside, and are compared before anything else of it is read.
 # In an installation a Job on the recovery cluster makes it, from servers recovered from the newest backup. Here
 # it is made from the living servers, by this script (RESULTS.md).
 archive_people() {
@@ -36,6 +40,13 @@ archive_people() {
   done
   note "envelopes: a stick that opens only with the passphrase on paper; archive signed by ${a: -16}"
 }
+archive_name() { echo "platform-$(tr -d ':-' <<<"$1").tar.gpg"; } # archive_name <hour>: 2026-12-24T03:00:00Z
+archive_seal() { # archive_seal <folder> <hour>: writes ${WORK}/<name>, prints the name
+  local n; n="$(archive_name "$2")"
+  echo "$n" > "$1/name"; echo "$2" > "$1/made-at"
+  tar -C "$1" -cf - . | GNUPGHOME="${STATE}/hub-archive" gpg --batch --quiet --trust-model always --sign --local-user archive@cad.local --encrypt --recipient opener@cad.local --output "${WORK}/${n}"
+  echo "$n"
+}
 archive_make() { # archive_make <file with the last known list>: prints the archive's name
   local d="${WORK}/archive" r n token s
   rm -rf "$d"; mkdir -p "$d/git" "$d/db" "$d/keys"
@@ -62,30 +73,34 @@ archive_make() { # archive_make <file with the last known list>: prints the arch
   printf '%s\n' "$token" | BAO="$BAO" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
   kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | "\(.image) \(.imageID)"' | sort -u > "$d/images.txt"
   cat "${BOOT}/versions.sh" "${PR}/../tenant-recovery/versions.sh" > "$d/versions.sh"
-  now > "$d/made-at"
-  n="platform-$(date -u +%Y%m%dT%H%M%SZ).tar.gpg"
-  tar -C "$d" -cf - . | GNUPGHOME="${STATE}/hub-archive" gpg --batch --quiet --trust-model always --sign --local-user archive@cad.local --encrypt --recipient opener@cad.local --output "${WORK}/${n}"
+  n="$(archive_seal "$d" "$(now)")"
   s3 archiver put archive "$n" < "${WORK}/${n}"
   rm -rf "$d" "${WORK:?}/${n}"
   echo "$n"
 }
-archive_open() { # archive_open [name]: into OPENED. Sets ARCHIVE and ARCHIVE_AT
-  local version signed
+archive_newest() { s3n opener list archive platform- | tail -n 1; }
+archive_unseal() { # archive_unseal <name>: leaves the tar, not unpacked. Sets ARCHIVE_SAYS, for the rule `archive`
+  local version signed sha
   gpg_down; rm -rf "$OPENED"; (umask 077; mkdir -p "$OPENED/gpg" "$OPENED/stick" "$OPENED/archive")
   gpg --homedir "$OPENED/gpg" --batch --quiet --pinentry-mode loopback --passphrase-file "${ENVELOPES}/B/passphrase" --decrypt "${ENVELOPES}/A/stick.gpg" 2>/dev/null | tar -C "$OPENED/stick" -xf - \
     || refuse "the envelope does not open: the stick and the passphrase are not of one pair"
   GNUPGHOME="$OPENED/gpg" gpg --batch --quiet --import "$OPENED/stick/opener.asc" 2>/dev/null
   GNUPGHOME="$OPENED/gpg" gpg --batch --quiet --import "${ENVELOPES}/B/archive-signer.asc" 2>/dev/null
-  ARCHIVE="${1:-$(s3n opener list archive platform- | tail -n 1)}"
-  [ -n "$ARCHIVE" ] || refuse "there is no archive in the store"
   # Of a name the first version: whoever may write can add another one under it, and cannot take the first away.
-  version="$(s3n opener versions archive "$ARCHIVE" | jq -r 'select(.kind == "Version") | .version' | head -n 1)"
-  s3n opener get archive "$ARCHIVE" "$version" > "$OPENED/archive.gpg"
+  version="$(s3n opener versions archive "$1" | jq -r --arg n "$1" 'select(.kind == "Version" and .key == $n) | .version' | head -n 1)"
+  [ -n "$version" ] || refuse "there is no archive $1 in the store"
+  s3n opener get archive "$1" "$version" > "$OPENED/archive.gpg"
+  sha="$(shasum -a 256 "$OPENED/archive.gpg" | cut -d' ' -f1)"
   signed="$(GNUPGHOME="$OPENED/gpg" gpg --batch --status-fd 3 --trust-model always --output "$OPENED/archive.tar" --decrypt "$OPENED/archive.gpg" 3>&1 >/dev/null 2>/dev/null)" || true
+  rm -f "$OPENED/archive.gpg"
   # A good signature by the key on paper, and by no other.
   if ! awk -v f="$(cat "${ENVELOPES}/B/archive-signer")" '$2 == "GOODSIG" { good++ } $2 == "VALIDSIG" && $NF == f { ours++ } $2 == "DECRYPTION_OKAY" { open++ } END { exit !(good == 1 && ours == 1 && open == 1) }' <<<"$signed"; then
-    rm -f "$OPENED/archive.tar"; refuse "the archive ${ARCHIVE} has no good signature by the key on paper: nothing of it is used"
+    rm -f "$OPENED/archive.tar"
+    refuse "the archive $1 has no good signature by the key on paper: nothing of it is used. To take another one by its name: rebuild.sh <incident> archive <name> <reason>, then step 2 again. In the store: $(s3n opener list archive platform- | tail -n 5 | paste -sd ' ' -)"
   fi
-  tar -C "$OPENED/archive" -xf "$OPENED/archive.tar"; rm -f "$OPENED/archive.tar" "$OPENED/archive.gpg"
-  ARCHIVE_AT="$(cat "$OPENED/archive/made-at")"
+  ARCHIVE_SAYS="$(jq -n --arg n "$1" --arg s "$sha" --arg i "$(tar -xOf "$OPENED/archive.tar" ./name 2>/dev/null || true)" --arg m "$(tar -xOf "$OPENED/archive.tar" ./made-at 2>/dev/null || true)" '{name: $n, inner: $i, madeAt: $m, sha256: $s}')"
+}
+archive_unpack() { # says which archive this is, for the steps that come later
+  tar -C "$OPENED/archive" -xf "$OPENED/archive.tar"; rm -f "$OPENED/archive.tar"
+  jq -r '"\(.name) \(.sha256)"' <<<"$ARCHIVE_SAYS" > "$OPENED/which"
 }
