@@ -10,7 +10,7 @@
 #   rebuild.sh <incident> order <tenant> <generation> <order> [<from>]        what a person said of a tenant
 #   rebuild.sh <incident> <step> [arguments]                                  2 4 6 7 8 9 10 11 12 14 15
 #     2 [name of an archive]; without it the recorded one, or the newest
-#     11 <cluster>=lost|<file of read-cluster.sh>...     12 <list> <signature> <signature>
+#     11 --move-records store|store:<name>|none:<name> <cluster>=lost|<file of read-cluster.sh>...     12 <list> <signature> <signature>
 #   rebuild.sh <incident> dead <step> <reason>                                its try was killed: somebody else may begin
 #   rebuild.sh <incident> close                                               the opened envelopes go from this computer
 #   rebuild.sh <incident> show                                                the file, and the time of each step
@@ -276,9 +276,12 @@ recovery() { # recovery compare|apply <arguments>
 }
 step_11() {
   local n list args=() c
+  [ "${1:-}" = --move-records ] || refuse "say first who knows of the moves between hubs: --move-records store, store:<name> or none:<name> (RUNBOOK.md, step 11)"
+  rules moveRecords "$(j "${2:-}")" >/dev/null || exit 3
+  MOVES="$2"; args=(--move-records "$MOVES"); shift 2
   [ "$#" -gt 0 ] || refuse "name each cluster: <name>=lost, or =<file made by read-cluster.sh>"
   for c in "$@"; do args+=(--cluster "$c"); done
-  MADE="$(jq -n '{clusters: $ARGS.positional}' --args "$@")"
+  MADE="$(jq -n --arg m "$MOVES" '{moves: $m, clusters: $ARGS.positional}' --args "$@")"
   mkdir -p "${STATE}/lists"; n="$(find "${STATE}/lists" -name "${INC}-*.txt" | wc -l | tr -d ' ')"; list="${STATE}/lists/${INC}-$((n + 1)).txt"
   recovery compare "${args[@]}" --out "$list" || refuse "the comparison did not make a list that can be signed"
   SAID="list ${list}, to be signed by two people, after asking who gave orders since ${MOMENT}"
@@ -286,6 +289,7 @@ step_11() {
 step_12() {
   local c args=()
   [ "$#" = 3 ] || refuse "name the list and the two signatures"
+  args=(--move-records "$(jq -er .moves <<<"$FILE")") || refuse "step 11 did not record who knows of the moves between hubs: run it again"
   while read -r c; do args+=(--cluster "$c"); done < <(jq -r '.clusters[]' <<<"$FILE")
   # From here on the writers of the repositories have a password, new ones; the service still writes nothing.
   # A try killed between the two Secrets, or before the restart, is brought to its end.

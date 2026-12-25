@@ -133,7 +133,7 @@ pass "P2d a tenant purged between the archive and the loss does not make a whole
 step "P2 steps 10 to 12: the list, a head that moved, the list again"
 r Bea 10
 LIST=""
-compare() { r Bea 11 in-cluster=lost; LIST="$(sed -n 's/^OK step 11: list \([^,]*\),.*/\1/p' "$LOG")"; }
+compare() { r Bea 11 --move-records none:Bea in-cluster=lost; LIST="$(sed -n 's/^OK step 11: list \([^,]*\),.*/\1/p' "$LOG")"; }
 sign() { local w; for w in rita sara; do GNUPGHOME="${STATE}/people/${w}" gpg --batch --quiet --yes --armor --local-user "${w}@cad.local" --output "${LIST}.${w}.asc" --detach-sign "$LIST"; done; }
 verdicts() { awk '/^pr-/ { v = v (v ? " " : "") $1 ":" $4 "/" $3 } END { print v }' "$LIST"; }
 WANT="pr-acme:SUSPENDED/1 pr-globex:SUSPENDED/1 pr-initech:SUSPENDED/1"

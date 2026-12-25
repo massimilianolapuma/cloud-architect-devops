@@ -20,13 +20,25 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
 | 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong, how many tenants were purged since the archive; a test change: 503. Every other end stops the OpenBao that this try has taken, also without the store, and leaves another try's alone; if it cannot, it prints the command. **A try that was killed stops nothing**: OpenBao may then be open, with a root token, until the next `9` ends. If keys of a deleted tenant are found, OpenBao is older than the registry, or an earlier recovery left them: only then `leftover <tenant> <generation> <reason>` |
 | 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
-| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there`, or `settings <registry\|file\|list\|cluster>`. Then `11 <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
+| 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there\|no-move`, or `settings <registry\|file\|list\|cluster>`. Then `11 --move-records <who> <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
 | 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **Refused because something moved: back to 11** |
 | 13 | **Not here.** Keycloak cleaned, then opened | |
 | 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant should have there (a purged one, or a premium one after its move), and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login | Every tenant Synced, and closed |
 | | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
 | 15 | `15`: backups into new folders, a new archive. Suspend and resume one tenant. Stop the clock | The new archive |
+
+**`--move-records` in step 11: has a tenant ever moved from or to another hub?** An empty registry cannot know, so a person says it, and the list that two people sign has it.
+
+| | Say | Before |
+|---|---|---|
+| This hub has never taken part in a move | `none:<your name>` | It is refused if a row, a file, the list or the settings show one |
+| It has, and its record store answers | `store` | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
+| Its record store came back from an older copy | `store:<your name>` | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). Your name says that it is whole again |
+
+*The order `no-move`*: only a living cluster knows a generation of a tenant, and the comparison stops there. Ask the other hub. If it has an `arrival` for it, bring that record. If not: `order <tenant> <generation> no-move`.
+
+**Why the sync stays off until step 14.** Registry, Git and archive can come back together from before a tenant left. Then all three agree that it is `active` here, and its file says so. Argo CD applies a file whatever the service says: the tenant would run at two hubs. So step 7 leaves the ApplicationSet controller at zero and the sync closed. Step 12 writes what the records say, `departed` among it. Only step 14 lets Argo CD read the files. **Do not start that controller by hand before**, not to look at something either.
 
 **A clean registry is restored whole.** After any repair of it by hand, before the service starts: `DELETE FROM repository_head;`. Two offboarders then have to confirm the head.
 

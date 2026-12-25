@@ -168,3 +168,12 @@ test('the root token of a try is revoked before the stop, or its owner is told',
   const ok = s('case "$*" in *revoke-self*) echo "revoked at $(jq .spec.replicas "$sts")" >&2 ;; *lookup-self*) printf 403 ;; esac'); assert.equal(ok.out, '[none]\nmine 0', ok.err); assert.match(ok.err, /revoked at 1/); assert.doesNotMatch(ok.err, /could not be revoked/);
   for (const bad of ['return 7', 'case "$*" in *lookup-self*) printf 200 ;; esac']) { const r = s(bad); assert.equal(r.out, '[none]\nmine 0', r.err); assert.match(r.err, /root token of this try could not be revoked/); assert.doesNotMatch(r.err, /s\.x/); }
 });
+test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparison, and to the writing', () => {
+  const text = readFileSync(join(here, 'rebuild.sh'), 'utf8'), part = (n) => new RegExp(`^step_${n}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)[0];
+  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${part(11)}\n${part(12)}\n`;
+  let r = bash(`${start}step_11 --move-records "none:Bea" a=lost b=f; echo "$MADE" | jq -c .`); assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /SAID compare --move-records none:Bea --cluster a=lost --cluster b=f --out /); assert.match(r.out, /\{"moves":"none:Bea","clusters":\["a=lost","b=f"\]\}/);
+  for (const args of ['', 'a=lost', '--move-records', '--move-records none a=lost', '--move-records none:Bea', '--move-records a=lost b=lost']) { r = bash(`${start}step_11 ${args}`); assert.notEqual(r.code, 0, args); assert.doesNotMatch(r.err, /SAID/, args); }
+  r = bash(`${start}recovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "OK x"; }\nstep_12 l s t`); assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
+});

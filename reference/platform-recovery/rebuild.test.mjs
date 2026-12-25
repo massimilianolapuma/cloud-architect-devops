@@ -1,7 +1,7 @@
 // The rules of the rebuild, without a cluster.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, begin, finish, failed, dead, still, chooseLeftover, chooseExtra, extras, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
+import { open, begin, finish, failed, dead, still, chooseLeftover, chooseExtra, extras, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, moveRecords, judge, times, STEPS } from './rebuild.mjs';
 const inc = () => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 15, by: 'Ada', at: '2026-12-24T10:20:00Z' });
 const t0 = '2026-12-24T11:00:00Z';
 let tries = 0;
@@ -41,7 +41,8 @@ test('a step ends only on what it began with', () => {
   }
 });
 test('the end writes what the step made: the clusters of the comparison, the archive that was opened', () => {
-  const f = run(until(11), 11, 'Ada'); assert.deepEqual(finish(f, last(f).id, t0, 'OK', { clusters: ['a=lost'] }).clusters, ['a=lost']);
+  const f = run(until(11), 11, 'Ada'); assert.deepEqual(finish(f, last(f).id, t0, 'OK', { clusters: ['a=lost'], moves: 'none:Ada' }).clusters, ['a=lost']);
+  assert.equal(finish(f, last(f).id, t0, 'OK', { clusters: ['a=lost'], moves: 'store' }).moves, 'store'); assert.throws(() => finish(f, last(f).id, t0, 'OK', { clusters: ['a=lost'] }), /--move-records/);
   const g = run(inc(), 2, 'Ada'), h = finish(g, last(g).id, '2026-12-24T10:30:00Z', 'OK', { opened: A });
   assert.equal(h.archive.sha256, A.sha256); assert.ok(last(h).ended);
   assert.throws(() => finish(g, last(g).id, '2026-12-24T10:30:00Z', 'OK', { opened: older }), /accepted 15/);
@@ -261,4 +262,9 @@ test('a leftover is named with its tenant, its generation and a reason, and take
   const f = chooseLeftover(until(11), 'acme', '2', 'the recovery of March left them', 'Cleo', t0);
   assert.deepEqual(f.leftovers, [{ tenant: 'acme', generation: 2, reason: 'the recovery of March left them', by: 'Cleo', at: t0 }]); assert.equal(last(f).step, 8);
   for (const [t, g, why, by] of [['A!', 1, 'x', 'C'], ['acme', 0, 'x', 'C'], ['acme', 1, ' ', 'C'], ['acme', 1, 'x', '']]) assert.throws(() => chooseLeftover(until(11), t, g, why, by, t0));
+});
+test('who knows of the moves between hubs is said, in one of three forms', () => {
+  for (const good of ['store', 'store:Anna', 'none:Anna Maria', "none:Niccolò D'Este"]) assert.equal(moveRecords(good), good);
+  for (const bad of ['', undefined, 'none', 'none:', 'none: x', 'store:', 'all', 'none:x\ny', 'none:--out', 'store;x', 'in-cluster=lost']) assert.throws(() => moveRecords(bad), /--move-records/, String(bad));
+  assert.equal(order(until(11), 'acme', 2, 'no-move', 'Cleo', at).orders[0].order, 'no-move'); assert.throws(() => order(until(11), 'acme', 2, 'no-move', 'Cleo', at, 'file'), /from where/);
 });
