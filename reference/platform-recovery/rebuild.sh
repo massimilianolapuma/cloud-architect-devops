@@ -23,23 +23,17 @@ set -euo pipefail
 require_machine "$ROOT"
 TRY="" # the id of this try, once the incident file has it
 leave() { # an end without OK: nothing that this try opened stays open, and the incident file says that it failed
-  local rc=$? mark=0 what=failed
+  local rc=$? mark=0
   set +e
   if [ "$FINISHED" != yes ] && [ -n "$TRY" ]; then
-    unset BAO_ROOT_TOKEN
+    # OpenBao carries the mark of the try that has it. That decides, whatever the store or the incident file says.
+    if [ "$STEP" = 9 ]; then bao_stop "$TRY"; fi
     if [ "$STEP" = 2 ]; then (archive_close); fi
-    # First the file, then the cluster: whoever was called dead has a successor, and what runs there is his. While
-    # it says `closing`, nobody can begin.
-    if [ "$STEP" = 9 ]; then what=closing; fi
-    incident "$what" "$(j "$TRY")" "$(j "$(now)")" >/dev/null; mark=$?
-    if [ "$mark" = 0 ] && [ "$STEP" = 9 ]; then
-      bao_stop; incident failed "$(j "$TRY")" "$(j "$(now)")" >/dev/null; mark=$?
-    fi
+    incident failed "$(j "$TRY")" "$(j "$(now)")" >/dev/null; mark=$?
     case "$mark" in
       0) ;;
-      3) (archive_close); echo "this try of step ${STEP} does not count any more: the cluster is left alone, and the envelopes on this computer are closed" >&2 ;;
-      *) echo "the store cannot say whether this try of step ${STEP} still counts: the cluster is left alone. When it answers: rebuild.sh ${INC} dead ${STEP} <reason>" >&2
-        if [ "$STEP" = 9 ]; then echo "OpenBao may be open. If nobody else has gone on: kubectl --context ${CTX} -n openbao scale statefulset openbao --replicas=0" >&2; fi ;;
+      3) (archive_close); echo "this try of step ${STEP} does not count any more: the envelopes on this computer are closed" >&2 ;;
+      *) echo "the incident file still says that step ${STEP} runs. When the store answers: rebuild.sh ${INC} dead ${STEP} <reason>" >&2 ;;
     esac
   fi
   (exit "$rc"); finish
@@ -174,13 +168,6 @@ step_8() {
 }
 
 copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" node "${PR}/openbao-copy.mjs" "$@"; }
-# bao_stop: no copy of OpenBao stays open that was not found whole, and no root token of a try that broke off is of use
-bao_stop() {
-  local left
-  kc -n openbao scale statefulset openbao --replicas=0 >/dev/null 2>&1
-  bao_gone() { left="$(kc -n openbao get pod openbao-0 --ignore-not-found -o name)" && [ -z "$left" ]; }
-  if until_ok 120 bao_gone; then echo "OpenBao was stopped" >&2; else echo "OpenBao STILL RUNS: scale the StatefulSet openbao/openbao to 0" >&2; return 1; fi
-}
 # the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone}]
 registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
 step_9() {
@@ -191,7 +178,9 @@ step_9() {
   kc annotate namespace openbao "cad.bootstrap/keys=$(cat "${K}/name")" "cad.bootstrap/configured-" --overwrite >/dev/null
   bao_keys_owner "$(cat "${K}/name")"
   step "OpenBao, with a second listener for two holders of a share"
-  bao_install "$K" root; still; bao_restart "$K"
+  # Taken before anything of it changes; in a new cluster, as soon as it is there: its Pod waits for a key.
+  bao_take "$TRY"
+  bao_install "$K" root; bao_take "$TRY"; still; bao_restart "$K"
   [ "$(bao_status initialized)" = true ] || refuse "the database holds no OpenBao"
   bao_open "$K"
   root_token "$K"
@@ -203,7 +192,7 @@ step_9() {
   note "read: $(jq -c 'del(.tenantsWrong, .transit)' <<<"$report")"
   wrong="$(rules judge "$report" "$FILE")"
   if [ "$(jq length <<<"$wrong")" != 0 ]; then
-    unset BAO_ROOT_TOKEN; bao_stop || fail "this copy of OpenBao is not whole, and its Pod does not stop"
+    bao_stop "$TRY" || fail "this copy of OpenBao is not whole, and its Pod does not stop"
     refuse "this copy of OpenBao is not whole, and was stopped: $(jq -r 'join("; ")' <<<"$wrong"). Take another backup"
   fi
   still

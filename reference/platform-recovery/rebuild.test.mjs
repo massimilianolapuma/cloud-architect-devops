@@ -1,7 +1,7 @@
 // The rules of the rebuild, without a cluster.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, begin, finish, failed, dead, closing, still, chooseLeftover, chooseExtra, extras, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
+import { open, begin, finish, failed, dead, still, chooseLeftover, chooseExtra, extras, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
 const inc = () => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 15, by: 'Ada', at: '2026-12-24T10:20:00Z' });
 const t0 = '2026-12-24T11:00:00Z';
 let tries = 0;
@@ -251,14 +251,11 @@ test('a premium tenant has its data elsewhere: a copy of it on the shared server
   for (const x of [['migrating', 'premium'], ['migrating', 'standard'], ['suspended', 'premium', 'retire'], ['ready', 'standard']]) assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_gold'), premium(...x)).remove, [], x.join());
   assert.throws(() => extras(inc(), db('tenant_acme'), premium('ready', undefined, null).map(({ tier, ...r }) => r)), /does not say the tier of acme/);
 });
-test('a try knows whether it is still the one that runs, also while it closes', () => {
-  const f = run(until(9), 9, 'Bea'), id = last(f).id;
-  assert.equal(still(f, id), f); assert.equal(still(closing(f, id, t0), id).steps.length, f.steps.length);
-  assert.throws(() => run(closing(f, id, t0), 9, 'Cleo'), /has not ended/); // nobody begins while it stops what it started
-  const g = dead(f, 9, 'no answer', 'Cleo', t0), h = run(g, 9, 'Cleo');
-  for (const x of [g, h]) for (const rule of [still, closing, failed]) assert.throws(() => rule(x, id, t0), /was called dead by Cleo/);
+test('a try knows whether it is still the one that runs', () => {
+  const f = run(until(9), 9, 'Bea'), id = last(f).id, g = dead(f, 9, 'no answer', 'Cleo', t0), h = run(g, 9, 'Cleo');
+  assert.equal(still(f, id), f);
+  for (const x of [g, h]) for (const rule of [still, failed]) assert.throws(() => rule(x, id, t0), /was called dead by Cleo/);
   assert.throws(() => still(until(9), id), /not in the incident file any more/); assert.equal(still(h, last(h).id), h);
-  assert.equal(last(run(failed(closing(f, id, t0), id, t0), 9, 'Cleo')).by, 'Cleo');
 });
 test('a leftover is named with its tenant, its generation and a reason, and takes step 9 back', () => {
   const f = chooseLeftover(until(11), 'acme', '2', 'the recovery of March left them', 'Cleo', t0);

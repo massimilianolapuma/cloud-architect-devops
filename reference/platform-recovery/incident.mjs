@@ -35,7 +35,7 @@ export async function change(store, incident, rule) {
   }
   throw new Error('the incident file changes all the time: nothing was written');
 }
-const CHANGES = ['begin', 'finish', 'closing', 'failed', 'dead', 'chooseLeftover', 'setMoment', 'acceptGap', 'chooseData', 'chooseArchive', 'chooseExtra', 'order'];
+const CHANGES = ['begin', 'finish', 'failed', 'dead', 'chooseLeftover', 'setMoment', 'acceptGap', 'chooseData', 'chooseArchive', 'chooseExtra', 'order'];
 if (process.argv[1]?.endsWith('/incident.mjs')) {
   const [incident, what] = process.argv.slice(2), args = () => JSON.parse(readFileSync(0, 'utf8'));
   const run = async () => {

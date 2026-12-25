@@ -110,3 +110,43 @@ test('a try that was called dead does not begin another act on a database', () =
     const dead = s(act, 3), alive = s(act, 0); assert.equal(dead.code, 3); assert.doesNotMatch(dead.out + dead.err, /ACT/, act); assert.equal(alive.code, 0, alive.err); assert.match(alive.err, /ACT/, act);
   }
 });
+
+/** A StatefulSet in a file, with the version that every write raises and a conditional write has to name. What stands
+ *  in $TMPDIR/after-read happens once, right after somebody has read it. */
+const FAKE = String.raw`
+sts="$TMPDIR/sts"
+write() { jq "$@" "$sts" | jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' > "$sts.new"; mv "$sts.new" "$sts"; }
+mark() { write --arg m "$1" '.metadata.annotations["cad.recovery/try"] = $m'; }
+kc() {
+  local all="$*" v; v="${'$'}{all##*--resource-version=}"
+  case "$all" in
+    *"get statefulset"*) [ ! -e "$sts" ] || cat "$sts"; if [ -e "$TMPDIR/after-read" ]; then . "$TMPDIR/after-read"; rm -f "$TMPDIR/after-read"; fi ;;
+    *"get pod"*) [ "$(jq .spec.replicas "$sts")" = 0 ] || echo pod/openbao-0 ;;
+    *annotate*|*scale*)
+      [ "$v" = "$(jq -r .metadata.resourceVersion "$sts")" ] || { echo Conflict >&2; return 1; }
+      case "$all" in *annotate*) v="${'$'}{all##*cad.recovery/try=}"; mark "${'$'}{v%% *}" ;; *) write '.spec.replicas = 0' ;; esac ;;
+  esac
+}
+state() { jq -r '"\(.metadata.annotations["cad.recovery/try"]) \(.spec.replicas)"' "$sts"; }
+BAO=http://x
+`;
+const sts = (mark, curl = 'return 7') => `${mark === null ? '' : `echo '${JSON.stringify({ metadata: { resourceVersion: '7', annotations: mark ? { 'cad.recovery/try': mark } : {} }, spec: { replicas: 1 } })}' > "$TMPDIR/sts"`}\n${FAKE}\ncurl() { ${curl}; }`;
+test('OpenBao is taken by one try, also when two of them reach for it', () => {
+  assert.equal(bash(`${sts('old')}\nbao_take mine; state`).out, 'mine 1'); assert.equal(bash(`${sts('')}\nbao_take mine; state`).out, 'mine 1');
+  const status = bash(`${sts('old')}\necho 'write .status=1' > "$TMPDIR/after-read"; bao_take mine; state`); assert.equal(status.out, 'mine 1', status.err); // only its status moved
+  const other = bash(`${sts('old')}\necho 'mark other' > "$TMPDIR/after-read"; (bao_take mine) || echo refused; state`);
+  assert.equal(other.out, 'refused\nother 1', other.err); assert.match(other.err, /another try has taken OpenBao/);
+  assert.notEqual(bash('kc() { return 1; }\nbao_take mine').code, 0);
+});
+test('a try stops the OpenBao that it has, and no other one', () => {
+  const mine = bash(`${sts('mine')}\nbao_stop mine; state`); assert.equal(mine.out, 'mine 0', mine.err); assert.match(mine.err, /OpenBao was stopped/);
+  const other = bash(`${sts('other')}\nbao_stop mine; state`); assert.equal(other.out, 'other 1'); assert.match(other.err, /belongs to another try.*left alone/);
+  const between = bash(`${sts('mine')}\necho 'mark other' > "$TMPDIR/after-read"; bao_stop mine; state`); assert.equal(between.out, 'other 1', between.err); // taken after the look
+  assert.equal(bash(`${sts(null)}\nbao_stop mine`).code, 0); // never installed
+  const away = bash('kc() { return 1; }\nuntil_ok() { return 1; }\nbao_stop mine'); assert.notEqual(away.code, 0); assert.match(away.err, /OpenBao may be open.*scale statefulset openbao --replicas=0/s);
+});
+test('the root token of a try is revoked before the stop, or its owner is told', () => {
+  const s = (curl) => bash(`${sts('mine', curl)}\nBAO_ROOT_TOKEN=s.x; bao_stop mine; echo "[\${BAO_ROOT_TOKEN:-none}]"; state`);
+  const ok = s('case "$*" in *revoke-self*) echo "revoked at $(jq .spec.replicas "$sts")" >&2 ;; *lookup-self*) printf 403 ;; esac'); assert.equal(ok.out, '[none]\nmine 0', ok.err); assert.match(ok.err, /revoked at 1/); assert.doesNotMatch(ok.err, /could not be revoked/);
+  for (const bad of ['return 7', 'case "$*" in *lookup-self*) printf 200 ;; esac']) { const r = s(bad); assert.equal(r.out, '[none]\nmine 0', r.err); assert.match(r.err, /root token of this try could not be revoked/); assert.doesNotMatch(r.err, /s\.x/); }
+});

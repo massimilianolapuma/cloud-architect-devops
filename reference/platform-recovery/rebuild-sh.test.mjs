@@ -26,7 +26,12 @@ before(async () => {
   writeFileSync(join(state, 'store/port'), String(server.address().port)); for (const u of ['incidents', 'opener']) writeFileSync(join(state, `store/${u}.json`), '{"ak":"a","sk":"s"}');
   for (const [name, text] of Object.entries({
     podman: 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; esac; exit 0',
-    kubectl: 'echo "$*" >> "$TMPDIR/kubectl"; case "$*" in *current-context*) echo none ;; *"get pod openbao-0"*) exit 0 ;; *scale*) exit 0 ;; *) if [ -e "$TMPDIR/hold" ]; then touch "$TMPDIR/held"; while [ -e "$TMPDIR/hold" ]; do sleep 0.1; done; fi; exit 1 ;; esac', helm: 'exit 1', minikube: 'exit 1',
+    // One StatefulSet, in a file, and servers that are healthy; helm waits while the test has something to do.
+    kubectl: String.raw`echo "$*" >> "$TMPDIR/kubectl"; sts="$TMPDIR/sts"; write() { jq "$1 | .metadata.resourceVersion |= (tonumber + 1 | tostring)" "$sts" > "$sts.$$"; mv "$sts.$$" "$sts"; }
+case "$*" in *current-context*) echo none ;; *"get clusters"*) [ -e "$TMPDIR/healthy" ] && printf "Cluster in healthy state/1" ;; *kube-system*) printf uid ;; *"annotate namespace"*) ;;
+  *"get statefulset"*) cat "$sts" ;; *"get pod openbao-0"*) [ "$(jq .spec.replicas "$sts")" = 0 ] || echo pod/openbao-0 ;;
+  *annotate*) write ".metadata.annotations[\"cad.recovery/try\"] = \"$(sed -E 's/.*try=([0-9a-z]*).*/\1/' <<<"$*")\"" ;; *scale*) write ".spec.replicas = 0" ;; *) exit 1 ;; esac`,
+    helm: 'touch "$TMPDIR/held"; for i in $(seq 1 200); do [ -e "$TMPDIR/hold" ] || break; sleep 0.1; done; exit 1', minikube: 'exit 1',
   })) { writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${text}\n`); chmodSync(join(dir, 'bin', name), 0o755); }
 });
 after(() => server.close());
@@ -59,30 +64,37 @@ test('a step that is refused is on record as failed, and leaves nothing of the e
   const s = file('INC-1').steps.at(-1); assert.equal(s.step, 2); assert.ok(s.failed); assert.ok(!existsSync(join(state, 'opened')));
   no(await run('Ada', 'INC-1', '4'), /step 2 has not ended/);
 });
-test('a step 9 that breaks off stops OpenBao', async () => {
-  const f = file('INC-1'); f.steps = [1, 2, 4, 6, 7, 8].map((step) => ({ step, by: 'Ada', at: lost, ended: lost })); f.archive = { name: 'a', sha256: 'b' };
-  objects.set('incidents/INC-1/000900.json', JSON.stringify(f)); mkdirSync(join(state, 'opened'), { recursive: true }); writeFileSync(join(state, 'opened/which'), 'a b\n'); writeFileSync(join(dir, 'kubectl'), '');
-  no(await run('Ada', 'INC-1', '9'), /step 8 has not brought/); assert.match(readFileSync(join(dir, 'kubectl'), 'utf8'), /-n openbao scale statefulset openbao --replicas=0/); assert.ok(file('INC-1').steps.at(-1).failed);
-});
-/** Step 9 begins, stops at its first look at the cluster, `then` happens, and it breaks off. */
-async function step9(then) {
-  const f = file('INC-1'); f.steps = [1, 2, 4, 6, 7, 8].map((step) => ({ step, by: 'Ada', at: lost, ended: lost })); objects.set([...objects.keys()].filter((k) => k.startsWith('incidents/INC-1/')).sort().at(-1), JSON.stringify(f));
-  mkdirSync(join(state, 'opened'), { recursive: true }); writeFileSync(join(state, 'opened/which'), 'a b\n'); writeFileSync(join(dir, 'kubectl'), ''); writeFileSync(join(dir, 'hold'), ''); rmSync(join(dir, 'held'), { force: true });
-  const step = run('Bea', 'INC-1', '9'); for (let i = 0; !existsSync(join(dir, 'held')); i++) { assert.ok(i < 200, 'the step did not reach the cluster'); await new Promise((r) => setTimeout(r, 50)); }
-  await then(); rmSync(join(dir, 'hold')); return { ...(await step), scaled: /scale statefulset openbao --replicas=0/.test(readFileSync(join(dir, 'kubectl'), 'utf8')) };
-}
-test('a try that was called dead leaves the OpenBao of whoever went on alone, and closes its own envelopes', async () => {
-  const r = await step9(async () => ok(await run('Cleo', 'INC-1', 'dead', '9', 'no answer')));
-  assert.notEqual(r.code, 0); assert.equal(r.scaled, false, r.out); assert.match(r.out, /called dead by Cleo.*the cluster is left alone/s); assert.ok(!existsSync(join(state, 'opened')));
-});
-test('the same try that nobody called dead stops OpenBao, and then is on record as failed', async () => {
-  const r = await step9(async () => {}); assert.equal(r.scaled, true, r.out); assert.ok(last9().closing); assert.ok(last9().failed);
-});
+const setMark = (mark, replicas = 1) => writeFileSync(join(dir, 'sts'), JSON.stringify({ metadata: { resourceVersion: '1', annotations: { 'cad.recovery/try': mark } }, spec: { replicas } }));
+const openbao = () => { const s = JSON.parse(readFileSync(join(dir, 'sts'), 'utf8')); return { mark: s.metadata.annotations['cad.recovery/try'], replicas: s.spec.replicas }; };
+const put = (f) => objects.set([...objects.keys()].filter((k) => k.startsWith('incidents/INC-1/')).sort().at(-1), JSON.stringify(f));
 const last9 = () => file('INC-1').steps.at(-1);
-test('a store that does not answer: the cluster is left alone, and the command is named', async () => {
+/** Bea's step 9 takes OpenBao and gets as far as helm; `then` happens; then helm fails and the step breaks off. */
+async function step9(then) {
+  put({ ...file('INC-1'), archive: { name: 'a', sha256: 'b' }, steps: [1, 2, 4, 6, 7, 8].map((step) => ({ step, by: 'Ada', at: lost, ended: lost })) });
+  mkdirSync(join(state, 'opened/stick/openbao'), { recursive: true }); writeFileSync(join(state, 'opened/which'), 'a b\n');
+  for (const [f, t] of [['name', 'openbao-1'], ['seal', 'static'], ['key-id', '1']]) writeFileSync(join(state, 'opened/stick/openbao', f), t);
+  setMark('before'); writeFileSync(join(dir, 'healthy'), ''); writeFileSync(join(dir, 'hold'), ''); rmSync(join(dir, 'held'), { force: true });
+  const step = run('Bea', 'INC-1', '9'); for (let i = 0; !existsSync(join(dir, 'held')); i++) { assert.ok(i < 200, 'the step did not reach helm'); await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(openbao().mark, last9().id, 'the mark names the try'); await then(last9().id); rmSync(join(dir, 'hold')); const r = await step; assert.notEqual(r.code, 0, r.out); return r;
+}
+test('a step 9 that breaks off stops OpenBao, and is on record as failed', async () => {
+  const r = await step9(async () => {}); assert.equal(openbao().replicas, 0, r.out); assert.ok(last9().failed);
+});
+test('a store that does not answer changes nothing of that: OpenBao is stopped', async () => {
   const r = await step9(async () => { down = true; }); down = false;
-  assert.equal(r.scaled, false, r.out); assert.match(r.out, /cannot say whether.*kubectl --context cad -n openbao scale statefulset openbao --replicas=0/s); assert.match(r.out, /rebuild\.sh INC-1 dead 9/);
-  assert.ok(!last9().failed); ok(await run('Cleo', 'INC-1', 'dead', '9', 'the store was away'));
+  assert.equal(openbao().replicas, 0, r.out); assert.match(r.out, /rebuild\.sh INC-1 dead 9/); assert.ok(!last9().failed); ok(await run('Cleo', 'INC-1', 'dead', '9', 'the store was away'));
+});
+test('called dead, and nobody has gone on: it still stops what it opened, and closes its envelopes', async () => {
+  const r = await step9(async () => ok(await run('Cleo', 'INC-1', 'dead', '9', 'no answer')));
+  assert.equal(openbao().replicas, 0, r.out); assert.match(r.out, /called dead by Cleo/); assert.ok(!existsSync(join(state, 'opened')));
+});
+for (const [what, more] of [['runs', {}], ['has ended', { ended: lost }]]) test(`called dead, and another try ${what}: its OpenBao is left alone`, async () => {
+  const r = await step9(async () => { ok(await run('Cleo', 'INC-1', 'dead', '9', 'no answer')); const f = file('INC-1'); f.steps.push({ step: 9, by: 'Cleo', at: lost, id: 'cleo', saw: {}, ...more }); put(f); setMark('cleo'); });
+  assert.deepEqual(openbao(), { mark: 'cleo', replicas: 1 }, r.out); assert.match(r.out, /belongs to another try/); assert.ok(!existsSync(join(state, 'opened')));
+});
+test('a step 9 that is refused before it takes OpenBao leaves the one that runs there alone', async () => {
+  put({ ...file('INC-1'), steps: [1, 2, 4, 6, 7, 8].map((step) => ({ step, by: 'Ada', at: lost, ended: lost })) }); setMark('before');
+  no(await run('Ada', 'INC-1', '9'), /not open on this computer/); assert.deepEqual(openbao(), { mark: 'before', replicas: 1 });
 });
 test('while a step runs nobody else begins, until somebody says that it is dead; handing over closes the envelopes', async () => {
   const f = file('INC-1'); f.steps.push({ step: 9, by: 'Bea', at: lost, id: 'x', saw: {} }); objects.set('incidents/INC-1/000950.json', JSON.stringify(f));

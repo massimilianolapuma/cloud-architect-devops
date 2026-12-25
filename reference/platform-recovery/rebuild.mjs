@@ -76,8 +76,6 @@ export function finish(file, id, at, said, { opened, clusters } = {}) {
   return change(f, id, { ended: at, said });
 }
 export const failed = (file, id, at) => (mine(file, id), change(file, id, { failed: at }));
-/** It stops what it has started. It still counts as running, so nobody begins beside it. */
-export const closing = (file, id, at) => (mine(file, id), change(file, id, { closing: at }));
 /** Reads only: is this try still the one that runs? */
 export const still = (file, id) => (mine(file, id), file);
 /** A person says that a try is dead: killed, or its computer is gone. Only then somebody else begins. */

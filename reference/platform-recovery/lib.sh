@@ -224,6 +224,44 @@ root_token() {
 }
 # `bao status` ends with 1 when nobody answers, with 0 or 2 when somebody does. A kubectl that fails is neither.
 no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status >/dev/null 2>&1; echo "ended $?"' </dev/null)" = "ended 1" ]; }
+# Which try of step 9 has OpenBao: an annotation of its StatefulSet. It is written, and OpenBao is stopped, only on the
+# version of the object that was read (--resource-version), so no try takes or stops what has become another one's.
+bao_sts() { kc -n openbao get statefulset openbao --ignore-not-found -o json; }
+bao_mark() { jq -r '.metadata.annotations["cad.recovery/try"] // empty' <<<"$1"; }
+bao_take() { # bao_take <try>: nothing if there is no OpenBao yet
+  local now was="" first=yes n
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    now="$(bao_sts)" || fail "OpenBao cannot be read"
+    if [ -z "$now" ] || [ "$(bao_mark "$now")" = "$1" ]; then return 0; fi
+    [ "$first" = yes ] || [ "$(bao_mark "$now")" = "$was" ] || refuse "another try has taken OpenBao: $(bao_mark "$now")"
+    was="$(bao_mark "$now")" first=no
+    still
+    if kc -n openbao annotate statefulset openbao "cad.recovery/try=$1" --overwrite --resource-version="$(jq -r .metadata.resourceVersion <<<"$now")" >/dev/null 2>&1; then return 0; fi
+  done
+  fail "OpenBao changes all the time, and was not taken"
+}
+# bao_stop <try>: no copy that was not found whole stays open, nor one with a root token. Only this try's own. It is
+# called while the shell leaves, so it says what it could not do and goes on.
+bao_stop() {
+  local now="" pod n stopped=no
+  if [ -n "${BAO_ROOT_TOKEN:-}" ]; then
+    # Its own token, whoever has OpenBao now. That it is gone, OpenBao has to say itself.
+    echo '{}' | curl -fsS --max-time 10 -X POST -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") --data-binary @- "${BAO}/v1/auth/token/revoke-self" >/dev/null || true
+    [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self" || true)" = 403 ] \
+      || echo "the root token of this try could not be revoked. Nobody has it any more; the next step 9 that finds the copy whole revokes it with every other token" >&2
+    unset BAO_ROOT_TOKEN
+  fi
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    if ! now="$(bao_sts)"; then sleep 1; continue; fi
+    if [ -z "$now" ]; then return 0; fi
+    if [ "$(bao_mark "$now")" != "$1" ]; then echo "OpenBao belongs to another try, or this one never took it: it is left alone" >&2; return 0; fi
+    if kc -n openbao scale statefulset openbao --replicas=0 --resource-version="$(jq -r .metadata.resourceVersion <<<"$now")" >/dev/null 2>&1; then stopped=yes; break; fi
+  done
+  bao_gone() { pod="$(kc -n openbao get pod openbao-0 --ignore-not-found -o name)" && [ -z "$pod" ]; }
+  if [ "$stopped" = yes ] && until_ok 120 bao_gone; then echo "OpenBao was stopped" >&2; return 0; fi
+  echo "OpenBao may be open: it could not be stopped. kubectl --context ${CTX} -n openbao scale statefulset openbao --replicas=0" >&2
+  return 1
+}
 # living_secrets: step 14 on a stamp that lives, while its External Secrets is stopped. Of each tenant the credential
 # in the cluster is compared with OpenBao; where they differ, the one that opens the database wins and is written
 # back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Sets LIVING_SAID. A
