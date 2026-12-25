@@ -2,7 +2,7 @@
 
 Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuild.sh <incident> <step>`; its last line begins with `OK`, or it says `REFUSED` and why. A step that ended without `OK` can be run again; after two failures of one person, somebody else goes on. `./rebuild.sh <incident> show` prints the incident file and what each step took.
 
-**One step runs at a time.** If somebody's step has not ended, ask that person. If it was killed, or its computer is gone: `dead <step> <reason>`, then the next one begins. An order, a moment or a decision can be given while a step runs; the step then ends with `REFUSED` and runs again on the new file.
+**One step runs at a time.** If somebody's step has not ended, ask that person. If it was killed, or its computer is gone: `dead <step> <reason>`, then the next one begins. **`dead` does not stop a computer that still works.** That try looks at the incident file before each act that cannot be taken back, and stops there; the act that it is in, it still ends. So reach the person, or cut that computer off, before the next one begins. An order, a moment or a decision can be given while a step runs; the step then ends with `REFUSED` and runs again on the new file.
 
 **What step 2 opens is in clear on that computer**, OpenBao's key or shares and the key of every archive among it: `$TMPDIR/cad-pr/opened`. A refused step 2 and the end of step 15 remove it. **Whoever hands over halfway runs `./rebuild.sh <incident> close` first**; the next person opens the envelopes with step 2.
 
@@ -18,7 +18,7 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | 6 | `6`: the repositories, from the bundles | The last commit and its hour; a test push refused |
 | 7 | `7`: operators and Argo CD, sync off, the ApplicationSet controller at zero | 0 tenants, 0 automatic syncs |
 | 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
-| 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong, how many tenants were purged since the archive; a test change: 503. Every other end leaves OpenBao stopped |
+| 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong, how many tenants were purged since the archive; a test change: 503. Every other end stops OpenBao, unless the try was called dead, or the store does not answer: then it prints the command. If keys of a deleted tenant are found, OpenBao is older than the registry, or an earlier recovery left them: only then `leftover <tenant> <generation> <reason>` |
 | 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
 | 11 | **Ask those who gave orders since the moment**: `order <tenant> <generation> suspend\|purge\|open\|data-there`, or `settings <registry\|file\|list\|cluster>`. Then `11 <cluster>=lost`, or `=<file>` from `read-cluster.sh`, for each cluster | The list, to be signed |
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |

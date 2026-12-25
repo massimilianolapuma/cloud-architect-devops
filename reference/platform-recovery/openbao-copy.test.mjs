@@ -71,6 +71,19 @@ test('a tenant purged between the archive and the loss: its key is missing right
   assert.deepEqual(judge(r), []); assert.equal(r.purgedSince, 1);
   assert.match(await verdict(without('globex'), { versionsStored: 3 }), /globex: no key, no credential.*tenant-globex: version 1 is missing/); // the registry calls it ready
 });
+test('a tenant that the registry calls deleted has nothing left in OpenBao: a purge empties it first', async () => {
+  const gone = { registry: [T('acme'), T('globex', 'deleted', 3)] }, halves = [[() => {}, 4, /globex: deleted in the registry, and its key and credential are still in OpenBao.*older than the registry/s], [(s) => { delete s.keys['tenant-globex']; }, 4, /and its credential is still/], [(s) => { delete s.kv['tenants/tenant-globex/db']; }, 3, /and its key is still/]];
+  for (const [change, versionsStored, said] of halves) {
+    assert.match(await verdict(change, { ...gone, versionsStored }), said);
+    assert.match(await verdict(change, { ...gone, versionsStored, known: [T('acme')], transit: { 'transit/tenant-acme': { 1: 1700000001 } } }), said); // not in the archive either
+    assert.equal((await check(server(change).bao, await world({ ...gone, versionsStored }))).purgedSince, 0);
+  }
+});
+test('old keys that an earlier recovery left: only a named person lets them pass, for that tenant and generation', async () => {
+  const r = await check(server().bao, await world({ registry: [T('acme'), T('globex', 'deleted', 3)] }));
+  assert.deepEqual(judge(r, { leftovers: [{ tenant: 'globex', generation: 3, reason: 'x', by: 'Cleo' }] }), []);
+  for (const leftovers of [[], undefined, [{ tenant: 'globex', generation: 2 }], [{ tenant: 'acme', generation: 3 }]]) assert.match(judge(r, { incident: 'INC-1', leftovers })[0], /rebuild\.sh INC-1 leftover globex 3 <reason>/);
+});
 test('a tenant of the archive that the registry does not know is refused', async () => {
   assert.match(await verdict(without('globex'), { versionsStored: 3, registry: [T('acme')] }), /tenant-globex: .*not in the registry/);
   assert.match(await verdict(() => {}, { registry: [T('acme')] }), /globex: in OpenBao and not in the registry/);

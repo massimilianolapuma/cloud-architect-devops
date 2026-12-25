@@ -34,7 +34,7 @@ const whole = (row) => LIVING.includes(row.state) && !['gone', 'unknown'].includ
 export async function check(bao, { versionsStored, transit: outside, known, registry }) {
   for (const [what, list] of Object.entries({ "the archive's list": known, 'the registry': registry })) if (!Array.isArray(list)) throw new Error(`${what} was not read`);
   if (typeof outside !== 'object' || !outside) throw new Error("the archive's table of Transit keys was not read");
-  const r = { listed: 0, read: 0, tokens: 0, tokensBroken: 0, tenants: 0, tenantsWrong: [], versionsNamed: 0, versionsStored, transit: [], transitCompared: 0, living: 0, purgedSince: 0, otherGeneration: 0 };
+  const r = { listed: 0, read: 0, tokens: 0, tokensBroken: 0, tenants: 0, tenantsWrong: [], versionsNamed: 0, versionsStored, transit: [], transitCompared: 0, living: 0, purgedSince: 0, otherGeneration: 0, leftovers: [] };
   const rows = new Map(registry.map((t) => [t.id, t])), before = new Map(known.map((t) => [t.id, t]));
   const paths = [];
   // 1 and 4: every key that is listed is read, in every version that its metadata names.
@@ -61,6 +61,9 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
   for (const t of [...tenants].sort()) if (!rows.has(t)) r.tenantsWrong.push(`${t}: in OpenBao and not in the registry of the same moment`);
   for (const row of registry) {
     if (![...LIVING, ...UNSETTLED, 'deleted'].includes(row.state)) r.tenantsWrong.push(`${row.id}: the registry calls it '${row.state}'`);
+    // A purge takes both parts out of OpenBao before the registry says deleted. The judge decides what one that is left means.
+    const left = Object.entries(parts).filter(([, has]) => has.has(row.id)).map(([part]) => part);
+    if (row.state === 'deleted' && left.length) r.leftovers.push({ tenant: row.id, generation: row.generation, parts: left });
     if (!whole(row)) continue;
     r.living++;
     const missing = Object.entries(parts).filter(([, has]) => !has.has(row.id)).map(([part]) => `no ${part}`);
@@ -78,7 +81,8 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
     if (id !== null) {
       const row = rows.get(id), was = before.get(id);
       if (!row) { r.transit.push(`${key}: in the archive, and the tenant is not in the registry. If the archive is younger than the moment, name a later moment or an older archive`); continue; }
-      if (row.state === 'deleted' || (row.state === 'deleting' && now[name] === undefined)) { r.purgedSince++; continue; }
+      if (row.state === 'deleted') { if (!parts.key.has(id) && !parts.credential.has(id)) r.purgedSince++; continue; }
+      if (row.state === 'deleting' && now[name] === undefined) continue;
       if (!Number.isInteger(was?.generation) || !Number.isInteger(row.generation)) { r.transit.push(`${key}: the archive's list does not say of which generation its key is`); continue; }
       // The id was used again: the archive holds the key of the other one. That the current one is there: check 3.
       if (was.generation !== row.generation) { r.otherGeneration++; continue; }

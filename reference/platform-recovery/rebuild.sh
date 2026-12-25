@@ -6,6 +6,7 @@
 #   rebuild.sh <incident> data latest|<time> <reason>                         the same for the tenants' data; after an intrusion somebody has to
 #   rebuild.sh <incident> accept <minutes>                                    somebody accepts a larger gap, by name
 #   rebuild.sh <incident> extra <database> remove|stay <reason>               a database that no living tenant has (step 14)
+#   rebuild.sh <incident> leftover <tenant> <generation> <reason>             old keys that an earlier recovery left (step 9)
 #   rebuild.sh <incident> order <tenant> <generation> <order> [<from>]        what a person said of a tenant
 #   rebuild.sh <incident> <step> [arguments]                                  2 4 6 7 8 9 10 11 12 14 15
 #     2 [name of an archive]; without it the recorded one, or the newest
@@ -21,16 +22,31 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_machine "$ROOT"
 TRY="" # the id of this try, once the incident file has it
-leave() { # an end without OK: nothing is left open, and the incident file says that this try failed
-  local rc=$?
+leave() { # an end without OK: nothing that this try opened stays open, and the incident file says that it failed
+  local rc=$? mark=0 what=failed
   set +e
   if [ "$FINISHED" != yes ] && [ -n "$TRY" ]; then
     unset BAO_ROOT_TOKEN
-    case "$STEP" in 2) (archive_close) ;; 9) bao_stop ;; esac
-    incident failed "$(j "$TRY")" "$(j "$(now)")" >/dev/null || echo "the incident file still says that step ${STEP} runs: rebuild.sh ${INC} dead ${STEP} <reason>" >&2
+    if [ "$STEP" = 2 ]; then (archive_close); fi
+    # First the file, then the cluster: whoever was called dead has a successor, and what runs there is his. While
+    # it says `closing`, nobody can begin.
+    if [ "$STEP" = 9 ]; then what=closing; fi
+    incident "$what" "$(j "$TRY")" "$(j "$(now)")" >/dev/null; mark=$?
+    if [ "$mark" = 0 ] && [ "$STEP" = 9 ]; then
+      bao_stop; incident failed "$(j "$TRY")" "$(j "$(now)")" >/dev/null; mark=$?
+    fi
+    case "$mark" in
+      0) ;;
+      3) (archive_close); echo "this try of step ${STEP} does not count any more: the cluster is left alone, and the envelopes on this computer are closed" >&2 ;;
+      *) echo "the store cannot say whether this try of step ${STEP} still counts: the cluster is left alone. When it answers: rebuild.sh ${INC} dead ${STEP} <reason>" >&2
+        if [ "$STEP" = 9 ]; then echo "OpenBao may be open. If nobody else has gone on: kubectl --context ${CTX} -n openbao scale statefulset openbao --replicas=0" >&2; fi ;;
+    esac
   fi
   (exit "$rc"); finish
 }
+# In front of each act that cannot be taken back. What is left: a try that is called dead after this look still does
+# the act that follows, to its end. Never call it in $(...): there it could not end the step.
+still() { [ -z "$TRY" ] || incident still "$(j "$TRY")" >/dev/null || exit $?; }
 trap leave EXIT
 trap 'exit 130' INT HUP
 trap 'exit 143' TERM
@@ -74,6 +90,7 @@ step_6() {
   for r in platform tenants releases releases-prod; do
     pf_start gitops svc/git 8080
     if [ -z "$(git_head "$r")" ]; then
+      still
       tar -C "${AR}/git" -cf - "${r}.bundle" | kc -n gitops exec -i deploy/git -- tar -C /tmp -xf -
       size="$(kc -n gitops exec deploy/git -- sh -c "wc -c < /tmp/${r}.bundle" </dev/null | tr -d ' ')"
       [ "$size" = "$(wc -c < "${AR}/git/${r}.bundle" | tr -d ' ')" ] || fail "${r}.bundle arrived cut short"
@@ -115,6 +132,7 @@ step_7() {
   done
   # The controller that makes Applications stays at zero: a window stops syncs, not the deletion of a tenant
   # whose file is missing.
+  still
   part_argocd --set applicationSet.replicas=0
   part_registry_secret
   part_project
@@ -169,10 +187,11 @@ step_9() {
   local report wrong stored code revoked
   healthy openbao openbao-db || refuse "step 8 has not brought OpenBao's database back"
   healthy control-plane registry || refuse "step 8 has not brought the registry back"
+  still
   kc annotate namespace openbao "cad.bootstrap/keys=$(cat "${K}/name")" "cad.bootstrap/configured-" --overwrite >/dev/null
   bao_keys_owner "$(cat "${K}/name")"
   step "OpenBao, with a second listener for two holders of a share"
-  bao_install "$K" root; bao_restart "$K"
+  bao_install "$K" root; still; bao_restart "$K"
   [ "$(bao_status initialized)" = true ] || refuse "the database holds no OpenBao"
   bao_open "$K"
   root_token "$K"
@@ -182,18 +201,19 @@ step_9() {
   registry_rows > "${WORK}/registry.json" || fail "the registry cannot be read"
   report="$(copy check "$stored" "$AR" "${WORK}/registry.json")" || fail "OpenBao cannot be read whole"
   note "read: $(jq -c 'del(.tenantsWrong, .transit)' <<<"$report")"
-  wrong="$(rules judge "$report")"
+  wrong="$(rules judge "$report" "$FILE")"
   if [ "$(jq length <<<"$wrong")" != 0 ]; then
     unset BAO_ROOT_TOKEN; bao_stop || fail "this copy of OpenBao is not whole, and its Pod does not stop"
     refuse "this copy of OpenBao is not whole, and was stopped: $(jq -r 'join("; ")' <<<"$wrong"). Take another backup"
   fi
+  still
   revoked="$(copy revoke-others | jq -r '"\(.revoked) old tokens revoked, \(.left) left"')"
   case "$revoked" in *" 0 left") ;; *) fail "$revoked" ;; esac
   echo '{}' | bao_root POST auth/token/revoke-self
   code="$(curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self")"; unset BAO_ROOT_TOKEN
   [ "$code" = 403 ] || fail "the root token still answers: ${code}"
   step "OpenBao, without that listener"
-  bao_install "$K"; bao_restart "$K"; bao_open "$K"
+  still; bao_install "$K"; still; bao_restart "$K"; bao_open "$K"
   no_second_listener || fail "the second listener is still there"
   part_service_key
   same "$(secret_field control-plane tenant-manager-gpg public-key)" "$(cat "${AR}/keys/tenant-manager-gpg.asc")" || refuse "the service's key is not the one whose public key was kept outside"
@@ -201,6 +221,7 @@ step_9() {
   # No credential of the repository yet: nobody writes before step 12.
   if ! secret_exists control-plane tenant-manager-git; then printf 'http://%s/git/tenants.git' "$GIT_SVC" | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin >/dev/null; fi
   PLACEHOLDER="$(cat "${AR}/placeholder")"
+  still
   part_tenant_manager --set recovery.enabled=true --set-string "recovery.contact=${RECOVERING}"
   pf_start control-plane svc/tenant-manager 80
   code="$(echo '{}' | curl -s -o /dev/null -w '%{http_code}' -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(mint operator rebuild)") -H 'content-type: application/json' --data-binary @- "http://127.0.0.1:${PF_PORT}/tenants")"
@@ -222,6 +243,7 @@ step_10() {
   step "the registry of charts, from the archive"
   manifest() { curl -fsS -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/${digest}"; }
   # Always, also in a second try: one manifest that answers does not say that every chart arrived.
+  still
   kc -n gitops exec -i deploy/registry -- tar -C /var/lib/registry -xf - < "${AR}/registry.tar"
   kc -n gitops rollout restart deployment/registry >/dev/null; kc -n gitops rollout status deployment/registry --timeout=180s
   pf_start gitops svc/registry 5000 # not inside $(...): nobody would end it
@@ -279,11 +301,13 @@ step_12() {
   # From here on the writers of the repositories have a password, new ones; the service still writes nothing.
   # A try killed between the two Secrets, or before the restart, is brought to its end.
   if ! git_writers_agree; then
+    still
     kc -n gitops delete secret git-server-users --ignore-not-found >/dev/null; kc -n control-plane delete secret tenant-manager-git --ignore-not-found >/dev/null
     part_git_users
     git_writers_agree || fail "the writers' passwords and tenant-manager's do not agree"
   fi
   kc -n gitops rollout restart deployment/git >/dev/null; kc -n gitops rollout status deployment/git --timeout=180s
+  still
   recovery apply "${args[@]}" --list "$1" --signature "$2" --signature "$3" > "${WORK}/apply" 2>&1 || { tail -n 3 "${WORK}/apply" >&2; refuse "back to step 11"; }
   SAID="$(tail -n 1 "${WORK}/apply" | sed 's/^OK //')"
 }
@@ -304,6 +328,7 @@ strangers() {
   said="$(rules extras "$FILE" "$found" "$rows")" || exit 3
   # The names have passed the rule: tenant_, letters, digits, underscores.
   for n in $(jq -r '.remove[]' <<<"$said"); do
+    still
     sql data shared postgres <<<"DROP DATABASE IF EXISTS \"${n}\" WITH (FORCE)"; sql data shared postgres <<<"DROP ROLE IF EXISTS \"${n}\""
     note "removed, by order: ${n}"
   done
@@ -325,11 +350,14 @@ step_14() {
   stand_alone data/shared
   note "shared server back, last row $(last_beat data shared): $(sql data shared postgres <<<"SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname LIKE 'tenant\\_%'")"
   strangers
+  still
   part_platform_repository
   PLACEHOLDER="$(cat "${AR}/placeholder")"
   # Recovery mode off, once, before the first sync.
+  still
   part_tenant_manager
   pf_start gitops svc/git 8080; git clone --quiet "http://127.0.0.1:${PF_PORT}/git/tenants.git" "${WORK}/t"
+  still
   kc -n argocd scale deployment/argocd-applicationset-controller --replicas=1 >/dev/null
   window null
   until_ok 900 all_synced || fail "the first sync did not end: $(kc -n argocd get applications -o json | jq -r '[.items[] | "\(.metadata.name) \(.status.sync.status) \(.status.operationState.phase // "-") \(.status.operationState.message // "" | .[0:160])"] | join("; ")')"
@@ -340,10 +368,11 @@ step_15() {
   folder="$(tr '[:upper:]' '[:lower:]' <<<"$INC")"
   for s in $SERVERS; do of_server "$s"
     # The base backup that ended says that a server is done, not the plugin: a try may have stopped between them.
-    if [ "$(backup_phase "$NS" "${SRV}-${folder}")" != completed ]; then beat "$s"; archive_on "$s" "$folder"; fi
+    if [ "$(backup_phase "$NS" "${SRV}-${folder}")" != completed ]; then still; beat "$s"; archive_on "$s" "$folder"; fi
   done
   pf_start control-plane svc/tenant-manager 80
   curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(mint reader rebuild)") "http://127.0.0.1:${PF_PORT}/known-list" > "${WORK}/list.json" || refuse "the service gives no last known list"
+  still
   archive_make "${WORK}/list.json"
   SAID="the three servers archive again, new archive ${ARCHIVE_NAME}, read back from the store; the opened envelopes are gone from this computer"
 }
@@ -361,6 +390,7 @@ case "$STEP" in
   accept) incident acceptGap "$(j "${1:-}")" "$me" >/dev/null; said "a gap of $1 minutes, accepted by ${BY}" ;;
   extra) incident chooseExtra "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$me" "$on" >/dev/null; said "$1: $2, by ${BY}: $3" ;;
   dead) incident dead "$(j "${1:-}")" "$(j "${2:-}")" "$me" "$on" >/dev/null; said "step $1 is not running any more, by ${BY}: $2" ;;
+  leftover) incident chooseLeftover "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$me" "$on" >/dev/null; said "what is left of $1/$2 in OpenBao may pass, by ${BY}: $3" ;;
   order) incident order "$(j "${1:-}")" "$(j "${2:-}")" "$(j "${3:-}")" "$me" "$on" "$(j "${4:-}")" >/dev/null; said "order $3 for $1/$2, by ${BY}: back to step 11" ;;
   close) archive_close; said "nothing of the envelopes is open on this computer; step 2 opens them again" ;;
   show) FILE="$(incident read)"; jq . <<<"$FILE"; rules times "$FILE" | jq -r '.[] | "step \(.step): \(.seconds) s, \(.by): \(.said)"'; FINISHED=yes; exit 0 ;;

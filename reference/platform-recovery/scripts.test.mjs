@@ -103,3 +103,10 @@ test('a base backup that failed is made again; one that ended is not', () => {
   assert.equal(s('failed').code, 0); assert.match(s('failed').err, /MADE/);
   const never = bash('kc() { case "$*" in *apply*) cat >/dev/null ;; *delete*) : ;; *) echo failed ;; esac; }\nbackup ns srv x'); assert.notEqual(never.code, 0);
 });
+test('a try that was called dead does not begin another act on a database', () => {
+  const s = (act, rc) => bash(`mkdir -p "$STORE_DIR"; echo '{}' > "$STORE_DIR/rebuild-registry.json"; still() { [ ${rc} = 0 ] || exit ${rc}; }\ns3n() { echo ACT; }\nobject_store() { cat >/dev/null; echo ACT; }\nhealthy() { true; }\n`
+    + `kc() { case "$*" in *apply*) cat >/dev/null; echo ACT >&2 ;; *patch*|*delete*) echo ACT >&2 ;; *annotations*) : ;; *) return 1 ;; esac; }\n${act}`);
+  for (const act of ['recover control-plane/registry g1 at', 'stand_alone control-plane/registry']) {
+    const dead = s(act, 3), alive = s(act, 0); assert.equal(dead.code, 3); assert.doesNotMatch(dead.out + dead.err, /ACT/, act); assert.equal(alive.code, 0, alive.err); assert.match(alive.err, /ACT/, act);
+  }
+});

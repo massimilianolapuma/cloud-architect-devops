@@ -49,6 +49,8 @@ rules() { local fn="$1"; shift; printf '%s\n' "$@" | jq -sc . | node "${PR}/rebu
 # incident read, or incident <rule> <argument as JSON>...: prints the file as it is then
 incident() { local what="$1"; shift
   printf '%s\n' "$@" | jq -sc . | STORE_URL="https://127.0.0.1:$(cat "${STORE_DIR}/port")" STORE_DIR="$STORE_DIR" node "${PR}/incident.mjs" "$INC" "$what"; }
+# still: before an act that cannot be taken back. rebuild.sh asks there whether its try is still the one that runs.
+still() { :; }
 # same <a> <b>: the two are equal, and there is something to compare: two reads that both failed are not a match
 same() { [ -n "$1" ] && [ "$1" != null ] && [ "$1" = "$2" ]; }
 j() { jq -n --arg v "$1" '$v'; } # a text as JSON
@@ -168,9 +170,10 @@ recover() {
     [ "$at" = "$3" ] || refuse "$1 is there, of the moment ${at}, not $3: somebody decides which one goes"
     note "$1 is there, of the moment ${at}: an earlier try made it"
     # Taken over on another computer, `lend` has given the store's user a new secret: the cluster still has the old one.
-    if ! healthy "$NS" "$SRV"; then lend "$SRV"; object_store "$NS" "rebuild-${SRV}" "$SRV" < "${STORE_DIR}/rebuild-${SRV}.json"; fi
+    if ! healthy "$NS" "$SRV"; then still; lend "$SRV"; object_store "$NS" "rebuild-${SRV}" "$SRV" < "${STORE_DIR}/rebuild-${SRV}.json"; fi
   else
     ! kc -n "$NS" get clusters.postgresql.cnpg.io "$SRV" >/dev/null 2>&1 || refuse "$1 is there and does not come from a recovery"
+    still
     lent="rebuild-${SRV}"
     lend "$SRV"; object_store "$NS" "$lent" "$SRV" < "${STORE_DIR}/${lent}.json"
     spec="$(N="$SRV" yq -o json 'select(.metadata.name == strenv(N))' "${BOOT}/manifests/postgres.yaml")"
@@ -187,7 +190,7 @@ recover() {
 # As long as it names that ObjectStore, its Pod mounts the store's Secrets (reference/tenant-recovery).
 stand_alone() {
   local spec
-  of_server "$1"
+  of_server "$1"; still
   spec="$(N="$SRV" yq -o json 'select(.metadata.name == strenv(N)) | .spec.bootstrap' "${BOOT}/manifests/postgres.yaml")"
   kc -n "$NS" patch clusters.postgresql.cnpg.io "$SRV" --type merge -p "$(jq -n --argjson b "$spec" '{spec: {externalClusters: null, bootstrap: ($b + {recovery: null})}}')" >/dev/null
   kc -n "$NS" delete objectstores.barmancloud.cnpg.io "rebuild-${SRV}" --ignore-not-found >/dev/null
