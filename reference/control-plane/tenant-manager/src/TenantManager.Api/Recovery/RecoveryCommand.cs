@@ -1,5 +1,6 @@
 using System.Text;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Recovery;
@@ -25,6 +26,8 @@ public static class RecoveryCommand
           --openbao-at  <moment>|living|unknown
                                             the moment that each was brought back to, with its offset; two known
                                             moments that differ are refused
+          --move-records store|none:<name>  the signed records of the moves between hubs, from the store of the settings
+                                            (Moves:*), or the person who says that this hub has taken part in no move
           --accept-empty-repository         a person says that an empty tenants repository is right
         """;
 
@@ -49,7 +52,9 @@ public static class RecoveryCommand
             {
                 throw new RecoveryRefusedException("GitOps:Remote, GitOps:WorkDir and GitOps:SigningKey are needed");
             }
-            var run = new RecoveryRun(openRegistry(config.GetConnectionString("Registry") ?? ""), gitOps, options, TimeProvider.System);
+            using var store = MoveOptions.From(config) is { } m ? new GitRecordStore(m.Hub, m.StoreRemote, m.StoreWorkDir.TrimEnd(Path.DirectorySeparatorChar) + "-recovery") : null;
+            var records = store is null ? null : Records(MoveOptions.From(config)!, store, config);
+            var run = new RecoveryRun(openRegistry(config.GetConnectionString("Registry") ?? ""), gitOps, options, TimeProvider.System, records);
             return call.Out is { } file ? await CompareAsync(run, call.Inputs, file, output, ct) : await ApplyAsync(run, call, output, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -57,6 +62,13 @@ public static class RecoveryCommand
             await output.WriteLineAsync($"REFUSED {GitCliWriter.Redact(ex.Message)}");
             return 1;
         }
+    }
+
+    private static Func<CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config)
+    {
+        var book = new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome));
+        var placement = config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions();
+        return ct => MovesRead.ReadAsync(store, book, placement, ct);
     }
 
     private static async Task<int> CompareAsync(RecoveryRun run, RecoveryInputs inputs, string file, TextWriter output, CancellationToken ct)
@@ -97,7 +109,7 @@ public static class RecoveryCommand
         {
             return null;
         }
-        string? incident = null, known = null, file = null, list = null, registryAt = null, openBaoAt = null;
+        string? incident = null, known = null, file = null, list = null, registryAt = null, openBaoAt = null, moves = null;
         var clusters = new Dictionary<string, string?>(StringComparer.Ordinal);
         var signatures = new List<string>();
         var acceptEmpty = false;
@@ -119,6 +131,7 @@ public static class RecoveryCommand
                 "--known-list" => Once(ref known, value),
                 "--registry-at" => Once(ref registryAt, value),
                 "--openbao-at" => Once(ref openBaoAt, value),
+                "--move-records" => (value == "store" || (value.StartsWith("none:", StringComparison.Ordinal) && value["none:".Length..] is var who && !string.IsNullOrWhiteSpace(who) && who == Read.Printable(who))) && Once(ref moves, value),
                 "--out" => Once(ref file, value),
                 "--list" => Once(ref list, value),
                 "--signature" => Add(signatures, value),
@@ -132,9 +145,9 @@ public static class RecoveryCommand
             i++;
         }
         var compare = args[1] == "compare";
-        return incident is null || known is null || registryAt is null || openBaoAt is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
+        return incident is null || known is null || registryAt is null || openBaoAt is null || moves is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
             ? null
-            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt)), file, list, signatures);
+            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt), moves == "store" ? null : moves["none:".Length..].Trim()), file, list, signatures);
     }
 
     private static bool Once(ref string? target, string value)

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using TenantManager.Api.Auth;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
 using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
@@ -63,11 +64,19 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DataGone { get; init; }
 
+    /// <summary>A move between hubs, or what one left; left out for a tenant that was never in one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MoveView? Move { get; init; }
+
+    /// <summary>What an accepted answer has to add in words; left out when there is nothing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Note { get; init; }
+
     public static TenantView From(Tenant t, ProductStatus products) => new(t.Id, t.DisplayName, t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.State, t.Generation,
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t) };
 }
 
 public static partial class TenantEndpoints
@@ -167,14 +176,22 @@ public static partial class TenantEndpoints
                 return BadRequest(refusal);
             }
             var displayName = body.DisplayName?.Trim();
-            if (string.IsNullOrEmpty(displayName) || displayName.Length > MaxDisplayName || displayName.Any(char.IsControl))
+            if (!IsDisplayName(displayName))
             {
                 return BadRequest($"displayName must be 1 to {MaxDisplayName} printable characters");
             }
 
-            var result = await registry.OnboardAsync(
-                new NewTenant(body.Id!, displayName, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), tenantClass, ring), AuditOf(http), ct);
-            return ToHttp(result);
+            var tenant = new NewTenant(body.Id!, displayName!, body.Env!, body.Tier!, placement.ClusterFor(body.Tier!, body.Id!), tenantClass, ring);
+            if (http.RequestServices.GetService<MoveService>() is null)
+            {
+                return ToHttp(await registry.OnboardAsync(tenant, AuditOf(http), ct));
+            }
+            // Between two hubs one of them onboards, and never an id of the other (ADR 0018).
+            return await MoveEndpoints.WithMoves(http, async moves =>
+            {
+                var (why, seen) = await moves.WhyNotOnboardAsync(tenant.Id, ct);
+                return ToHttp(why is null ? await registry.OnboardAsync(tenant with { IdListsSeen = seen }, AuditOf(http), ct) : RegistryResult.Conflict(why));
+            });
         }).RequireAuthorization(AuthSetup.Operate);
 
         tenants.MapPut("/{id}/tier", async (string id, PutTierRequest body, HttpContext http, ITenantRegistry registry, PlacementOptions placement, CancellationToken ct) =>
@@ -220,6 +237,11 @@ public static partial class TenantEndpoints
             return ToHttp(await registry.ApproveOffboardingAsync(id, AuditOf(http), GraceDays(config), ct));
         }).RequireAuthorization(AuthSetup.Offboard);
 
+        // A request that nobody has approved, taken back by any offboarder. Nothing is deleted by it.
+        tenants.MapDelete("/{id}/offboarding", async (string id, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+            ToHttp(await registry.MoveAsync(id, AuditOf(http), TenantRules.WithdrawOffboardingRequest, ct)))
+            .RequireAuthorization(AuthSetup.Offboard);
+
         // A purge that waits after a recovery of the platform: confirmed by one offboarder, or withdrawn by two.
         var graceDays = GraceDays(app.ServiceProvider.GetRequiredService<IConfiguration>());
         void MapAnswer(string path, Func<ITenantRegistry, string, int, Audit, CancellationToken, Task<RegistryResult>> answer) =>
@@ -251,7 +273,7 @@ public static partial class TenantEndpoints
     }
 
     /// <summary>Why the registry may be older than the tenants repository, read now; null when its head is recorded, or none is configured.</summary>
-    private static async Task<string?> UnrecordedAsync(IServiceProvider services, CancellationToken ct)
+    internal static async Task<string?> UnrecordedAsync(IServiceProvider services, CancellationToken ct)
     {
         if (services.GetService<IRepositoryHeads>() is not { } heads)
         {
@@ -269,19 +291,21 @@ public static partial class TenantEndpoints
 
     private static int GraceDays(IConfiguration config) => config.GetValue("Offboarding:GraceDays", 30);
 
-    private static IResult BadRequest(string detail) =>
+    internal static bool IsDisplayName(string? name) => !string.IsNullOrEmpty(name) && name.Length <= MaxDisplayName && !name.Any(char.IsControl);
+
+    internal static IResult BadRequest(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: detail);
 
-    private static IResult ToHttp(RegistryResult result, ProductStatus products) => result.Kind switch
+    internal static IResult ToHttp(RegistryResult result, ProductStatus products) => result.Kind switch
     {
-        ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant, products)),
+        ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant, products) with { Note = result.Reason }),
         ResultKind.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: result.Reason),
-        ResultKind.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: result.Reason),
+        ResultKind.Conflict or ResultKind.NotInForce => Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: result.Reason),
         ResultKind.SameSubject => Results.Problem(statusCode: StatusCodes.Status403Forbidden, detail: result.Reason),
         _ => throw new InvalidOperationException($"unknown result {result.Kind}"),
     };
 
-    private static Audit AuditOf(HttpContext http)
+    internal static Audit AuditOf(HttpContext http)
     {
         var subject = http.User.FindFirstValue("sub")
             ?? throw new InvalidOperationException("authenticated request without subject");

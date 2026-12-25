@@ -32,7 +32,7 @@ public sealed class RecoveryCommandTests : IClassFixture<SignersFixture>, IDispo
     private string[] Sources()
     {
         var inputs = _s.Inputs();
-        return ["--incident-file", inputs.IncidentFile, "--known-list", inputs.KnownListFile!, "--cluster", $"pool-a={inputs.Clusters["pool-a"]}", "--registry-at", "unknown", "--openbao-at", "unknown"];
+        return ["--incident-file", inputs.IncidentFile, "--known-list", inputs.KnownListFile!, "--cluster", $"pool-a={inputs.Clusters["pool-a"]}", "--registry-at", "unknown", "--openbao-at", "unknown", "--move-records", "none:Bruno"];
     }
 
     private async Task<(int Code, string Out)> Run(params string[] args)
@@ -115,15 +115,18 @@ public sealed class RecoveryCommandTests : IClassFixture<SignersFixture>, IDispo
         "recovery",
         "recovery write",
         "recovery compare",
-        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --out o", // no cluster read or declared lost
-        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster pool-a --out o",
+        "recovery compare --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --out o", // no cluster read or declared lost
+        "recovery compare --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --cluster pool-a --out o",
         "recovery compare --incident-file i --cluster pool-a=lost --out o", // nothing said of the list
-        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --cluster a=f --out o",
-        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --out o --force",
-        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --out",
-        "recovery compare --incident-file i --known-list none --cluster a=lost --out o", // nothing said of the two moments
+        "recovery compare --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --cluster a=lost --cluster a=f --out o",
+        "recovery compare --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --cluster a=lost --out o --force",
+        "recovery compare --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --cluster a=lost --out",
+        "recovery compare --incident-file i --known-list none --cluster a=lost --move-records store --out o", // nothing said of the two moments
+        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --out o", // nothing said of the moves
+        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --move-records none --out o", // and nobody named
+        "recovery compare --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost --move-records none: --out o",
         "recovery compare --incident-file i --known-list none --cluster a=lost --registry-at living --out o",
-        "recovery apply --incident-file i --registry-at living --openbao-at living --known-list none --cluster a=lost",
+        "recovery apply --incident-file i --registry-at living --openbao-at living --move-records none:Bruno --known-list none --cluster a=lost",
     ];
 
     [Theory]

@@ -64,6 +64,14 @@ public sealed class OutboxProcessor(
     /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006). A deleted tenant has none.</summary>
     public static TenantSpec SpecOf(Tenant tenant)
     {
+        if (TenantStates.IsOfMove(tenant.State))
+        {
+            var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
+            // Every one of these words closes the tenant by itself. `suspended` besides says that it is to stay closed.
+            var closed = move.Mark != ClosedMarks.None || tenant.State is TenantStates.Departed or TenantStates.Refused;
+            return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring,
+                closed ? Lifecycle.Suspended : Lifecycle.Active, TenantRules.FileWord(tenant), OfHubs(tenant, move));
+        }
         var lifecycle = tenant.State switch
         {
             TenantStates.Suspended => Lifecycle.Suspended,
@@ -73,13 +81,36 @@ public sealed class OutboxProcessor(
         };
         // During a tier change the row already holds the target tier, and the phase says
         // which commit of the move the file is (design D10). Only standard to premium is built.
-        var move = tenant.MovePhase switch
+        var tierMove = tenant.MovePhase switch
         {
             MovePhases.Copy => "standard-to-premium",
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, move);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle,
+            // The ordinary purge of a tenant that is at the other hub: the file goes on saying so.
+            tierMove ?? (lifecycle == Lifecycle.Purge && tenant.HubMove is { HasDeparted: true } ? TenantStates.Departed : null),
+            tenant.HubMove is { } rest ? OfHubs(tenant, rest) : null);
+    }
+
+    private static HubFields? OfHubs(Tenant tenant, HubMove move)
+    {
+        // Only a tenant that works is rehearsed at the source; an order has ended it in the same decision.
+        var rehearsing = move.Rehearsing && tenant is { State: TenantStates.Ready, MovePhase: null };
+        var word = TenantStates.IsOfMove(tenant.State) ? TenantRules.FileWord(tenant) : null;
+        var arriving = word == TenantStates.Arriving;
+        // The files with which this generation came stay, like the build: the acceptance names them, and it may run late.
+        var named = word is null or TenantStates.Arriving or TenantStates.Departing or TenantStates.Departed;
+        static string Hex(string hash) => hash["sha256:".Length..];
+        var fields = new HubFields(
+            Stop: move.Stop > 0 ? move.Stop : null,
+            Arrival: (word == TenantStates.Departing || rehearsing) && move is { ArrivalGeneration: { } generation, ArrivalKey: { } key } ? new ArrivalKey(generation, key) : null,
+            ArrivalChart: word == TenantRules.Prepared ? null : move.Build,
+            Copied: named && move is { Copied: { } copied, Left: { } left, CopiedStop: { } stop } ? new SourceFiles(Hex(copied), left, stop) : null,
+            Rehearsal: arriving && move is { RehearsalCopied: { } rehearsed, Left: { } from, RehearsalRun: { } run } ? new SourceFiles(Hex(rehearsed), from, run)
+                : rehearsing ? new SourceFiles(null, null, move.Rehearsal) : null,
+            EncryptedColumns: (word is TenantStates.Departing or TenantStates.Arriving || rehearsing) && move.EncryptedColumns is { Length: > 0 } columns ? columns : null);
+        return fields == new HubFields() ? null : fields;
     }
 }
 
