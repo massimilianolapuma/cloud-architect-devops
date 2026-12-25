@@ -17,13 +17,37 @@ in the tenant's namespace.
 | `generate.mjs` | Writes the middle part of the policy from the tenant chart, rendered in every state: for each object, the whole forms that it may have |
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
 | `fence.check.mjs`, `eval/` | W0 to W6, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
+| `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
 | `check-live.sh` | The cases for the cluster, for `reference/gitops/bootstrap/check.sh`. **Not run yet** |
 
 **After a change of the tenant chart**: `node reference/gitops/fence/generate.mjs`. Without it `task charts:check` fails
 (W0, W1). The Job in `provisioning` is written by hand, because its arguments are partly free.
 
+**After a new version of CloudNativePG** `task charts:check` fails too, and names the command: `bash reference/gitops/fence/fill-cnpg.sh`, then `generate.mjs`. Read what changed before you commit it: each new field is one that the fence will admit on a premium tenant's server.
+
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
 out, one at a time (18,470 changes), and expects a refusal, but for a short list with the reason beside each.
+
+## When the fence refuses a sync in the night
+
+*What a person sees.* The tenant's Application is `OutOfSync` and its last sync `Failed`. The refusal names the rule, and Argo CD names the object:
+
+    kubectl --context <hub> -n argocd get application tenant-<id> -o json \
+      | jq '.status.operationState | .phase, .message, (.syncResult.resources[]? | select(.status == "SyncFailed") | {kind, namespace, name, message})'
+
+Every message of this policy begins with `tenant-fence:`. The same text is in the log of Argo CD's controller (`kubectl --context <hub> -n argocd logs statefulset/argocd-application-controller | grep tenant-fence`). If **all** tenants are refused and the message speaks of a missing parameter, the ConfigMap `argocd/tenant-fence` is gone: the bootstrap's `kc apply` brings it back.
+
+*What it means.* The refused object is as it was, and so is what comes after it in the order of the waves; what comes before it has been applied. The tenant usually goes on running. **But no later change arrives either, a suspension included**, if it needs what is behind the refused object. Look at that first if the tenant has to be closed now. If it does not close, that is a case for the emergency access of ADR 0008, not for this policy.
+
+*What to do*, by the object:
+
+| The object is | Most likely | Do |
+|---|---|---|
+| Of a product, or a platform object that the tenant chart does not make so | The product chart of this release. **Treat it as an attack until somebody has read the chart** | Keep the release file and the chart's digest. Bring the tenant back to the build before, as an emergency release (ADR 0009). Tell security |
+| A premium tenant's `Cluster`, for all of them at once | A new version of the operator, or a changed value of the platform | Take the version or the value back; make the files again by day |
+| A platform object, for all tenants at once | The tenant chart was changed without `generate.mjs`, or a value in the ConfigMap is not this cluster's | Take the commit of the platform repository back |
+
+*What not to do.* Do not delete the binding, and do not add the tenant to `proofs`: either opens the way to the credentials of **all** tenants, for every chart, at the very moment when one is doing something odd. **Who may change the ConfigMap and the policies**: the cluster's administrators and the bootstrap, nobody else. A tenant's Application cannot, because the fence refuses it the namespace `argocd`. A change by hand needs a second person and is in the audit log of the API server, if that covers these objects. **`proofs` is empty outside a proof**; B20 of the bootstrap's check (`check-live.sh`) asserts it, once it is part of that check and has run.
 
 ## Why the tracking id can be trusted
 
@@ -50,7 +74,7 @@ A deletion does not say for which Application it is asked. Read in the same sour
 ## Limits
 
 - *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 31,000 of 10,000,000 for the policy, 30,000 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
-- **The premium tenant's `Cluster` ties this policy to one version of CloudNativePG.** Its webhook fills in fields before admission. When a Cluster is made, all of it has to be equal to the chart's with exactly those fields (`cnpg-filled.json`, made with the operator's own code). When it is changed, these are only compared with the old object: `bootstrap`, `externalClusters`, `affinity`, `logLevel`, `monitoring`, `probes`, `replicationSlots`, the fields with a default in the CRD, everything under `postgresql` but the chart's own parameters, and `plugins` if they are not the chart's. **A new version of the operator that fills in one field more makes Argo CD's changes of premium servers fail** until the file is made again.
+- **The premium tenant's `Cluster` ties this policy to one version of CloudNativePG.** Its webhook fills in fields before admission. When a Cluster is made, all of it has to be equal to the chart's with exactly those fields (`cnpg-filled.json`, see above). When it is changed, these are only compared with the old object: `bootstrap`, `externalClusters`, `affinity`, `logLevel`, `monitoring`, `probes`, `replicationSlots`, the fields with a default in the CRD, everything under `postgresql` but the chart's own parameters, and `plugins` if they are not the chart's. **A new version of the operator that fills in one field more makes Argo CD's changes of premium servers fail** until the file is made again.
 - *A recovered server*: Argo CD can make only the inert form, which CloudNativePG refuses. The recovery makes the server itself, with another account.
 - *Extensions* of a database: none, because the chart declares none.
 - The volumes and the Pod that will carry the files of a move are not made by the tenant chart yet, and the policy refuses them until they are.

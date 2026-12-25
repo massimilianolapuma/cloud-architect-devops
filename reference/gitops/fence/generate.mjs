@@ -51,8 +51,8 @@ function forms() {
 const WHERE = { '': "variables.ns == ''", here: 'variables.here', data: 'variables.inData', provisioning: 'variables.inJobs' };
 const rule = (expression, message) => `    - expression: >-\n        ${expression.replaceAll('\n', '\n        ')}\n      reason: Forbidden\n      message: "tenant-fence: ${message}"\n`;
 
-export function generated() {
-  if (FILLED.version !== version('CNPG_VERSION')) throw new Error(`cnpg-filled.json is of ${FILLED.version}: make it again for ${version('CNPG_VERSION')}`);
+export function generated(operator = version('CNPG_VERSION')) {
+  if (FILLED.version !== operator) throw new Error(`cnpg-filled.json is of CloudNativePG ${FILLED.version} and versions.sh says ${operator}: on the cluster the fence could refuse every change of a premium server. Make it again: bash reference/gitops/fence/fill-cnpg.sh, then node reference/gitops/fence/generate.mjs, and read what changed`);
   const out = [];
   for (const [key, names] of [...forms()].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const [place, kind] = key.split('|');

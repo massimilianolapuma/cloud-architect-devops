@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generated } from './generate.mjs';
 import { BACKUP, CHART, applied, at, examples, file, group, isCustom, made, schemaOf, states, tenant, yaml } from './lib.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'fence-'));
@@ -54,6 +55,9 @@ function refuses(right, cases, more) {
 // --- W0, W1: the tenant chart passes in every state ----------------------------------------------
 test('W0 the generated part is what the tenant chart asks for now', () => {
   execFileSync(process.execPath, [at('./generate.mjs'), '--check'], { stdio: ['ignore', 'ignore', 'inherit'] });
+});
+test('W0 another version of CloudNativePG fails here, with the command that helps, and not on the cluster', () => {
+  assert.throws(() => generated('v9.9.9'), /versions\.sh says v9\.9\.9.*fill-cnpg\.sh.*generate\.mjs/);
 });
 test('W1 everything that the tenant chart renders passes, made and changed, in every state', () => {
   let count = 0;
