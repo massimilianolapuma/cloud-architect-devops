@@ -46,7 +46,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
                 Hub = name, OnboardsFirst = Records.A, SigningKey = HubInMemory.KeyOf(name), EmergencyKey = HubInMemory.EmergencyKey,
                 Peers = [new MovePeer { Name = name == Records.A ? Records.B : Records.A, Fingerprint = HubInMemory.KeyOf(name == Records.A ? Records.B : Records.A) }],
             };
-            Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, TimeProvider.System, NullLogger<MoveService>.Instance, Cluster);
+            Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, new HubInMemory.FirstDay(), NullLogger<MoveService>.Instance, Cluster);
         }
 
         public string Name { get; }
@@ -203,7 +203,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         foreach (var sql in new[]
         {
             "UPDATE tenants SET hub_move = NULL", "UPDATE tenants SET state = 'ready'", "UPDATE tenants SET state = 'refused'", "UPDATE tenants SET state = 'arriving'",
-            "UPDATE tenants SET hub_move = hub_move - 'Paper'", "UPDATE tenants SET hub_move = jsonb_set(hub_move, '{HasDeparted}', 'false')", "UPDATE tenants SET hub_move = jsonb_set(hub_move, '{HubGeneration}', '1')",
+            "UPDATE tenants SET hub_move = hub_move - 'Paper'", "UPDATE tenants SET hub_move = jsonb_set(hub_move, '{HasDeparted}', 'false')", "UPDATE tenants SET hub_move = jsonb_set(hub_move, '{HubGeneration}', '0')",
         })
         {
             Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => _a.SqlAsync(sql))).SqlState);

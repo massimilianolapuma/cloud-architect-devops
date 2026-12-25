@@ -102,25 +102,35 @@ internal sealed class HubInMemory
     private static readonly string[] Names = [Records.A, Records.B, Records.C];
     public static readonly string EmergencyKey = new('E', 40);
 
+    public static MoveOptions OptionsOf(string name) => new()
+    {
+        Hub = name, OnboardsFirst = Records.A, SigningKey = KeyOf(name), EmergencyKey = EmergencyKey,
+        Peers = Names.Where(n => n != name).Select(n => new MovePeer { Name = n, Fingerprint = KeyOf(n) }).ToList(),
+    };
+
     public static string KeyOf(string hub) => new((char)('A' + Array.IndexOf(Names, hub)), 40);
 
-    public HubInMemory(string name)
+    /// <summary>The numbers of stops then begin with 1, which a test can read.</summary>
+    public sealed class FirstDay : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    public HubInMemory(string name, InMemoryTenantRegistry? registry = null, InMemoryRecordStore? store = null, TimeProvider? clock = null)
     {
         Name = name;
-        var options = new MoveOptions
-        {
-            Hub = name, OnboardsFirst = Records.A, SigningKey = KeyOf(name), EmergencyKey = EmergencyKey,
-            Peers = Names.Where(n => n != name).Select(n => new MovePeer { Name = n, Fingerprint = KeyOf(n) }).ToList(),
-        };
+        Registry = registry ?? new();
+        Store = store ?? new();
+        var options = OptionsOf(name);
         options.Validate();
-        Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, TimeProvider.System, NullLogger<MoveService>.Instance, Cluster);
+        Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, clock ?? new FirstDay(), NullLogger<MoveService>.Instance, Cluster);
     }
 
     public string Name { get; }
 
-    public InMemoryTenantRegistry Registry { get; } = new();
+    public InMemoryTenantRegistry Registry { get; }
 
-    public InMemoryRecordStore Store { get; } = new();
+    public InMemoryRecordStore Store { get; }
 
     public StandInCluster Cluster { get; } = new();
 

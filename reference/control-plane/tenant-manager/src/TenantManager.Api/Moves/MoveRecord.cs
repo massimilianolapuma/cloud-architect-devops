@@ -117,7 +117,7 @@ public sealed partial record MoveRecord(string Kind, string Source, string Targe
 
     public static bool IsLastPart(string? name) => name is not null && LastPart().IsMatch(name);
 
-    [GeneratedRegex("^(arrival|departure|taken|refused|copied-(rehearsal-)?[1-9][0-9]{0,5})\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^(arrival|departure|taken|refused|copied-(rehearsal-)?[1-9][0-9]{0,8})\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LastPart();
 
     public string Render()
@@ -274,6 +274,7 @@ public sealed record IdList(int Number, string Source, string Target, IReadOnlyL
 /// <summary>Reads <c>name: value</c> lines in the order in which they have to come.</summary>
 internal sealed partial class MoveText
 {
+    public const int MadeInLimit = 999_999_999;
     private readonly string _what;
     private readonly string[] _lines;
     private int _at = 1;
@@ -318,7 +319,7 @@ internal sealed partial class MoveText
     public string Hash(string name) => Next(name) is var hash && IsHash(hash) ? hash : throw Refused($"{name} is not a SHA-256");
 
     public MadeIn MadeIn(string name) => Next(name).Split(' ') is ["stop" or "rehearsal", var number] words
-        && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and < 1_000_000
+        && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and <= MadeInLimit
         ? new MadeIn(words[0] == "rehearsal", n) : throw Refused($"{name} is neither a stop nor a rehearsal with its number");
 
     public string HashOr(string name, string word) => Next(name) is var hash && (hash == word || IsHash(hash)) ? hash : throw Refused($"{name} is neither a SHA-256 nor `{word}`");

@@ -30,8 +30,12 @@ public static partial class TenantRules
     /// What a rule of this hub reads in the row or in the events, and no record carries, would be forgotten at the
     /// target. So a tenant for which there is such a thing does not move until it is settled here.
     /// </para>
+    /// <para>
+    /// <paramref name="atLeast"/>: the service gives the seconds since a fixed day. A registry that was brought back
+    /// has forgotten its last stops, and a number that was used before would make the lists of that stop count again.
+    /// </para>
     /// </summary>
-    public static Decision StopForMove(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst)
+    public static Decision StopForMove(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, int atLeast = 1)
     {
         if (tenant is null)
         {
@@ -62,7 +66,7 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the tenant is being offboarded: it does not move");
         }
-        var stop = (tenant.HubMove?.Stop ?? 0) + 1;
+        var stop = Math.Max((tenant.HubMove?.Stop ?? 0) + 1, atLeast);
         var mark = tenant.State == TenantStates.Suspended ? ClosedMarks.Suspended : ClosedMarks.None;
         return new Decision(ResultKind.Accepted, TenantStates.Departing, EventKinds.MoveStopped, OutboxKinds.Move,
             Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove { Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Mark = mark } });
@@ -87,15 +91,15 @@ public static partial class TenantRules
 
     /// <summary>
     /// Asks for a rehearsal: a Job makes lists and files from one snapshot while the tenant works. It changes no
-    /// state and stops nothing. Rehearsals have a counter of their own.
+    /// state and stops nothing. Rehearsals have a counter of their own, which never goes back either.
     /// </summary>
-    public static Decision StartRehearsal(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst)
+    public static Decision StartRehearsal(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, int atLeast = 1)
     {
         if (WhyNoRehearsal(tenant, newestFirst) is { } refused)
         {
             return refused;
         }
-        var number = (tenant!.HubMove?.Rehearsal ?? 0) + 1;
+        var number = Math.Max((tenant!.HubMove?.Rehearsal ?? 0) + 1, atLeast);
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.RehearsalAsked, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["rehearsal"] = number },
             OnRow: t => t with { HubMove = (t.HubMove ?? new HubMove()) with { Rehearsal = number, Rehearsing = true } });
     }

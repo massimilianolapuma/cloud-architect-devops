@@ -84,7 +84,7 @@ public static class MoveEndpoints
 
         app.MapPost("/tenants/{id}/move/copied", (string id, CopiedRequest body, HttpContext http, CancellationToken ct) =>
             WithMoves(http, async moves => !TenantIds.IsValid(id) || body.To is null || body.Generation is not > 0
-                    || (body.Stop ?? body.Rehearsal) is not (> 0 and < 1_000_000) || body is { Stop: not null, Rehearsal: not null }
+                    || (body.Stop ?? body.Rehearsal) is not (> 0 and <= MoveText.MadeInLimit) || body is { Stop: not null, Rehearsal: not null }
                 ? TenantEndpoints.BadRequest("to, generation, and either stop or rehearsal with its number are required")
                 : TenantEndpoints.ToHttp(await moves.SayCopiedAsync(id, body.To, body.Generation.Value,
                     body.Stop is { } stop ? MadeIn.Stop(stop) : MadeIn.RehearsalRun(body.Rehearsal!.Value), ct), products)))

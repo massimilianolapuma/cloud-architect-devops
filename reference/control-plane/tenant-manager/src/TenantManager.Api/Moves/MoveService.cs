@@ -15,15 +15,20 @@ namespace TenantManager.Api.Moves;
 public sealed class MoveService(ITenantRegistry registry, IRecordStore store, MoveBook book, MoveOptions options, TimeProvider clock,
     ILogger<MoveService> logger, IMoveCluster? cluster = null)
 {
+    private static readonly DateTimeOffset NumbersFrom = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private string Hub => options.Hub;
+
+    /// <summary>Nine digits last for 31 years. A clock that goes back is no danger while the registry is whole: a number is always above the last.</summary>
+    private int SecondsNow() => (int)Math.Clamp((clock.GetUtcNow() - NumbersFrom).TotalSeconds, 1, MoveText.MadeInLimit);
 
     // ---- at the source
 
-    public Task<RegistryResult> StopAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, TenantRules.StopForMove, ct);
+    public Task<RegistryResult> StopAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, h) => TenantRules.StopForMove(t, h, SecondsNow()), ct);
 
     public Task<RegistryResult> CallOffAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, _) => TenantRules.CallOffMove(t), ct);
 
-    public Task<RegistryResult> StartRehearsalAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, TenantRules.StartRehearsal, ct);
+    public Task<RegistryResult> StartRehearsalAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, h) => TenantRules.StartRehearsal(t, h, SecondsNow()), ct);
 
     public Task<RegistryResult> EndRehearsalAsync(string id, Audit audit, CancellationToken ct) => registry.MoveAsync(id, audit, (t, _) => TenantRules.EndRehearsal(t), ct);
 
@@ -354,7 +359,29 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
     public async Task<(string? Why, int ListsSeen)> WhyNotOnboardAsync(string id, CancellationToken ct)
     {
         var lists = await ListsAsync(ct);
-        return (TenantRules.WhyNotOnboard(await registry.GetAsync(id, ct), id, lists.Select(l => l.List).ToList(), Hub, options.OnboardsFirst), lists.Count);
+        var row = await registry.GetAsync(id, ct);
+        var why = TenantRules.WhyNotOnboard(row, id, lists.Select(l => l.List).ToList(), Hub, options.OnboardsFirst);
+        // The row may be the thing that was lost. The hub's own records are the witness: whatever the registry says,
+        // an id that left is not new here, nor is one that a record places here and no row knows.
+        if (why is null && await LastMoveAsync(id, ct) is { } move)
+        {
+            why = move.IsNotHere ? $"the records of this hub say that this id is not new: {move.Said.Name}, with {move.Hub}. It comes back only as an arrival"
+                : row is null ? $"the records of this hub say that the tenant is here ({move.Said.Name}), and the registry does not know it: the comparison comes first (ADR 0017)"
+                : null;
+        }
+        return (why, lists.Count);
+    }
+
+    private async Task<MoveState?> LastMoveAsync(string id, CancellationToken ct)
+    {
+        var records = new List<MoveRecord>();
+        foreach (var name in (await store.ListAsync(ct)).Where(n => n.StartsWith(id + "/", StringComparison.Ordinal)))
+        {
+            var parts = name.Split('/');
+            records.Add(int.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out var generation) && await FindAsync(id, generation, parts[^1], ct) is { } signed
+                ? signed.Record : throw new RecordStoreException($"{name} in the store cannot be read"));
+        }
+        return MoveHistory.Of(id, records, Hub);
     }
 
     /// <summary>Signs the list of every id of this hub, which closes the onboarding here and opens it at the other hub once that has it.</summary>

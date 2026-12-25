@@ -98,7 +98,7 @@ ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_hub_move;
 ALTER TABLE tenants ADD CONSTRAINT tenants_hub_move CHECK (COALESCE(CASE
     WHEN state = 'departing' THEN (hub_move->>'Stop')::integer > 0 AND hub_move->>'Paper' IS NULL AND NOT (hub_move->>'Rehearsing')::boolean
     WHEN state = 'departed'  THEN hub_move->>'Paper' LIKE E'%\nkind: departure\n%' AND hub_move->>'Hub' IS NOT NULL
-                                  AND (hub_move->>'HubGeneration')::integer > generation AND (hub_move->>'HasDeparted')::boolean
+                                  AND (hub_move->>'HubGeneration')::integer > 0 AND (hub_move->>'HasDeparted')::boolean
     WHEN state = 'arriving'  THEN hub_move->>'Hub' IS NOT NULL AND hub_move->>'Build' IS NOT NULL
                                   AND (hub_move->>'Accepted')::boolean = COALESCE(hub_move->>'Paper' LIKE E'%\nkind: taken\n%', false)
                                   AND NOT ((hub_move->>'Accepted')::boolean AND ((hub_move->>'Stored')::boolean OR hub_move->>'Copied' IS NULL))

@@ -404,24 +404,6 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     }
 
     /// <summary>
-    /// The records of a move between hubs are not read yet (ADR 0018): a registry with a tenant in a move is refused
-    /// whole, never taken for something else. What a move leaves in a row outlives its rewriting.
-    /// </summary>
-    [Fact]
-    public async Task ATenantInAMove_StopsTheComparison_AndADepartedIdStaysOne()
-    {
-        _s.Tenant("acme", "ready/1", "suspended/1", list: "ready/1", cluster: "active/1");
-        var left = new HubMove { Stop = 3, HasDeparted = true };
-        _s.Registry.Seed(_s.RowOf("acme")! with { HubMove = left });
-
-        await Recover();
-        Assert.Equal((TenantStates.Suspended, left), (_s.RowOf("acme")!.State, _s.RowOf("acme")!.HubMove));
-
-        _s.Registry.Seed(_s.RowOf("acme")! with { State = TenantStates.Departing });
-        Assert.Contains("unknown state", (await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Compare())).Message);
-    }
-
-    /// <summary>
     /// The cluster is lost, and the databases with it: a new one has empty databases under the same names.
     /// Whatever a tenant's state is, it is closed and marked, and the list says it of each and counts them.
     /// </summary>

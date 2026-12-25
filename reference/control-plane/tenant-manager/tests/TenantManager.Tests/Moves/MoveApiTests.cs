@@ -76,7 +76,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
     // ---- the tools of the tests
 
     /// <summary>One hub: the whole service, its registry, its store and what its cluster says.</summary>
-    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false) : WebApplicationFactory<Program>
+    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false, TimeProvider? clock = null) : WebApplicationFactory<Program>
     {
         private readonly TestTokens _tokens = new();
 
@@ -115,6 +115,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
             {
                 services.RemoveAll<ITenantRegistry>();
                 services.AddSingleton<ITenantRegistry>(Registry);
+                services.AddSingleton(clock ?? new HubInMemory.FirstDay());
                 if (gitStore is null)
                 {
                     services.RemoveAll<IRecordStore>();
@@ -810,6 +811,42 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Ok(Bring(_b, _keys.Sign(Records.Copied())));
         Assert.Equal(Records.Copied().Result, OutboxProcessor.SpecOf(_b.Row()!).Files!.Copied);
         Assert.Equal(TenantStates.Arriving, _b.Row()!.State);
+    }
+
+    /// <summary>A registry that is brought back has forgotten its last stops. Their numbers do not come again, so their lists never count again.</summary>
+    [Fact]
+    public async Task ANumberOfAStop_DoesNotComeAgain_AfterARestoreOfTheRegistry()
+    {
+        using var real = new Site(_keys, Records.A, clock: TimeProvider.System);
+        real.Registry.Seed(Ready());
+        await Ok(real.Post("/tenants/acme/move/stop"));
+        var first = real.Row()!.HubMove!.Stop;
+        await Ok(real.As().DeleteAsync("/tenants/acme/move/stop"));
+
+        real.Registry.Seed(Ready()); // from before that stop
+        await Task.Delay(1100);
+        await Ok(real.Post("/tenants/acme/move/stop"));
+
+        Assert.True(real.Row()!.HubMove!.Stop > first, $"{real.Row()!.HubMove!.Stop} after {first}");
+        Assert.True(first > 30_000_000);
+        Assert.Equal(first, MoveRecord.Parse(Records.Copied(first).Render()).MadeIn!.Number); // a record can hold it
+    }
+
+    /// <summary>The hub's own records are the witness: a registry that lost the row, or has an older one, does not onboard an id that left.</summary>
+    [Fact]
+    public async Task AnIdThatLeft_IsNotOnboarded_WhateverTheRegistrySays()
+    {
+        _a.Registry.Seed(Ready());
+        await Move(_a, _b);
+        object body = new { id = "acme", displayName = "New", env = "prod", tier = "standard" };
+        await PurgeTheCopy(_a);
+        Assert.Contains("departed", await Refused(_a.Post("/tenants", body)));
+        _a.Registry.Seed(Ready() with { State = TenantStates.Deleted, HubMove = null });
+        Assert.Contains("this id is not new: acme/2/departure", await Refused(_a.Post("/tenants", body)));
+        _a.Registry.Forget("acme");
+        Assert.Contains("this id is not new: acme/2/departure", await Refused(_a.Post("/tenants", body)));
+        await Ok(_a.Post("/tenants", new { id = "globex", displayName = "New", env = "prod", tier = "standard" }));
+        await Ok(_a.Post("/tenants/acme/move/arrival", Plan(Records.B, 2))); // it comes back as an arrival
     }
 
     // ---- who may, and a service without moves
