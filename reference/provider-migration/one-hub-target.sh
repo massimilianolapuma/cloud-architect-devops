@@ -239,11 +239,14 @@ expect_eq "$(shared "$(db_of "$ID")" "$SAME")" "$SAME_AS" "the rows, the sequenc
 # Every encrypted field is opened with the key of cad. Nobody may do that now, so an administrator makes the account of a move for this look.
 kc -n provisioning create serviceaccount "tenant-${ID}" >/dev/null; account_token "tenant-${ID}"
 expect_eq "$(sign_in "${WORK}/sa.token")" 200 "the sign-in for the look"
-shared "$(db_of "$ID")" "SELECT json_build_object('batch_input', json_agg(json_build_object('ciphertext', card) ORDER BY id)) FROM orders WHERE card IS NOT NULL" > "${WORK}/fields.json"
-expect_eq "$(bao_may POST "transit/decrypt/tenant-${ID}" "@${WORK}/fields.json")" 200 "opening the fields"
-expect_eq "$(jq -r '[.data.batch_results[].plaintext | @base64d] | join("\n")' "${WORK}/bao.said" | shasum -a 256)" "$(for i in $(seq 1 1001); do echo "card ${i} é"; done | shasum -a 256)" "the 1,001 fields, opened"
+for part in 0 1 2 3 4; do # OpenBao takes about a thousand strings in one request
+  shared "$(db_of "$ID")" "SELECT json_build_object('batch_input', json_agg(json_build_object('ciphertext', card) ORDER BY id)) FROM orders WHERE card IS NOT NULL AND id > $((part * 250)) AND id <= $((part * 250 + 250))" > "${WORK}/fields.json"
+  expect_eq "$(bao_may POST "transit/decrypt/tenant-${ID}" "@${WORK}/fields.json")" 200 "opening the fields: $(jq -c .errors "${WORK}/bao.said")"
+  jq -r '.data.batch_results[].plaintext | @base64d' "${WORK}/bao.said"
+done > "${WORK}/opened"
+expect_eq "$(shasum -a 256 < "${WORK}/opened")" "$(for i in $(seq 1 1001); do echo "card ${i} é"; done | shasum -a 256)" "the 1,001 fields, opened"
 expect_eq "$(bao_may POST "transit/decrypt/tenant-${ID}" "$(jq -c '{ciphertext: .field}' "${PEER}/traces.json")")" 400 "a field as the source had it, under the key of cad"
-rm -f "${WORK}/bao.said" "${WORK}/fields.json"; kc -n provisioning delete serviceaccount "tenant-${ID}" >/dev/null
+rm -f "${WORK}/bao.said" "${WORK}/fields.json" "${WORK}/opened"; kc -n provisioning delete serviceaccount "tenant-${ID}" >/dev/null
 # What cad holds of the tenant: its file, all that is in its namespace, its objects elsewhere, OpenBao, the settings in the server.
 fresh_clone
 { cat "${WORK}/tenants/tenants/${ID}.yaml"
