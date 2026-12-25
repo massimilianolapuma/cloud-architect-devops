@@ -52,6 +52,10 @@ export function checkObjects(rendered, { suspended, allowHooks }) {
     if (!KINDS.has(kind)) throw new Error(`the chart renders a ${kind}, which a product chart may not hold`);
     if (Object.hasOwn(metadata, 'namespace')) throw new Error(`the chart names a namespace for a ${kind}: objects go to the tenant's namespace`);
     if (!allowHooks && Object.keys(metadata.annotations ?? {}).some((k) => /^(argocd\.argoproj\.io|helm\.sh)\/hook/.test(k))) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);
+    // With these Argo CD deletes an object before it makes the new one, whoever's it is.
+    const option = Object.keys(metadata.annotations ?? {}).find((k) => k.startsWith('argocd.argoproj.io/') && k !== 'argocd.argoproj.io/sync-wave' && !/^argocd\.argoproj\.io\/hook/.test(k));
+    if (option) throw new Error(`the chart gives a ${kind} the annotation ${option}: of Argo CD's own a product has the wave only`);
+    if (kind === 'Service' && ((spec?.type ?? 'ClusterIP') !== 'ClusterIP' || ['externalIPs', 'externalName', 'loadBalancerIP'].some((k) => Object.hasOwn(spec ?? {}, k)))) throw new Error('the chart renders a Service that is reached from outside the cluster');
     if (suspended && (OFF_WHEN_SUSPENDED.has(kind) || (kind === 'Deployment' && spec?.replicas !== 0))) throw new Error(`the chart leaves a ${kind} on when the tenant is suspended`);
   }
 }
