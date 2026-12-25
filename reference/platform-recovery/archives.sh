@@ -27,6 +27,7 @@ expect_eq "$(s3n root list scratch control)" "" "control: the file is gone"
 archive_unseal "$A"; archive_unpack
 expect_eq "$(cat "${OPENED}/archive/placeholder")" "$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')" "what the archive holds"
 cp -R "${OPENED}/archive" "${WORK}/honest"
+BEGAN="$(cat "${WORK}/honest/made-at")" # before archive_seal writes other hours into that folder
 # step2 <incident> [arguments]: one try of step 2. good and bad say what has to come of it.
 LOG="${WORK}/log" WHO=Ada
 rebuild() { REBUILD_BY="$WHO" bash "${PR}/rebuild.sh" "$@" > "$LOG" 2>&1; }
@@ -70,7 +71,6 @@ bad "INC-P1 was opened with ${A}" INC-P1 2 "$OLD"
 expect_eq "$(s3n incidents get evidence incidents/INC-P1.json | jq -r .archive.name)" "$A" "the archive on record after the refusal"
 bad "step 2 has not ended" INC-P1 4
 # After an intrusion nothing comes back from the time of the intruder. Here it began in the second of the archive.
-BEGAN="$(cat "${WORK}/honest/made-at")"
 WHO=Ada; bad "'' is not a date" INC-P1I 1 "$LOST" 60 ""
 bad "whole minutes" INC-P1I 1 "$LOST" Infinity
 good INC-P1I 1 "$LOST" 60 "$BEGAN"
