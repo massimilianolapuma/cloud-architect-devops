@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stage A only: the store's own hook, unchanged (pre-receive.real), and then what a test wants of this one write.
+#   refuse   the store takes no write
+#   hold     the write waits here: the file `held` says so, and the writer can be killed. Taking `hold` away lets it go on
+set -eu
+"$(dirname "$0")/pre-receive.real"
+[ ! -e refuse ] || { echo "refused: the store takes no write (test)" >&2; exit 1; }
+if [ -e hold ]; then
+  : > held
+  i=0; while [ -e hold ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+  rm -f held
+  exit 1 # its writer is dead: a write that nobody waits for any more must not land later
+fi
