@@ -191,7 +191,7 @@ public sealed class Comparison
         TenantStates.Arriving when !moves.Has(f.Id, f.Voice.Generation, RecordKinds.Arrival) => "its file says `arriving`, which is written after the `arrival` is stored",
         TenantStates.Arriving when f.CopiedStop is { } stop && !moves.Records.Any(r => r.Tenant == f.Id && r.Generation == f.Voice.Generation && r.MadeIn == MadeIn.Stop(stop)) => $"its file names the files of stop {stop}, and their `copied` is not there",
         TenantStates.Refused when f.CameHere && !moves.Has(f.Id, f.Voice.Generation, RecordKinds.Arrival) => "its file says `refused` with a chart, which only an arrival has whose `arrival` was stored",
-        _ when f.OldCopy && !MoveWitness.HasLeft(f.Id, moves) => "its file says that an old copy is here, and no `departure` of it is there",
+        _ when f.OldCopy && !f.CameHere && !MoveWitness.HasLeft(f.Id, moves) => "its file says that an old copy is here, and no `departure` of it is there",
         _ when f.Arrival is { } arrival && !moves.Has(f.Id, arrival, RecordKinds.Arrival) => $"its file names the `arrival` for generation {arrival}",
         _ => MoveWitness.LivesWithoutTaken(f.Id, f.Voice.Generation, f.OfHubs is TenantStates.Arriving or TenantStates.Refused or TenantRules.Prepared, f.CameHere, moves) is { } lives ? $"its file: {lives}" : null,
     };
@@ -297,7 +297,9 @@ public sealed class Comparison
                     CopyGone = row is { State: TenantStates.Departed, HubMove: { CopyGone: true } gone } && gone.HubGeneration == move.Generation,
                 };
             case VerdictKind.Refused:
-                return rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Build, Paper = move.Said.Render(), Stored = true, Mark = Mark(move.Said.Closed) };
+                return rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Build, Paper = move.Said.Render(), Stored = true, Mark = Mark(move.Said.Closed),
+                    // The shared server may be from before its removal, so it is removed again.
+                    OldCopy = move.Build is not null };
             case VerdictKind.Arriving:
                 // A row of this arrival knows more than its record: the files that it uses. Whether it was accepted does not count without `taken`.
                 var arriving = row is { State: TenantStates.Arriving } && row.Generation == move!.Generation ? row.HubMove! : rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Said.Build };

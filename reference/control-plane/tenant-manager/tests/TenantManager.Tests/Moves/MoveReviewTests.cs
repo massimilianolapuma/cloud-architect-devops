@@ -338,7 +338,7 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         await Must(a.Moves.ArriveAsync(new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", Records.B, 2, Records.Build, ""), Omar, No));
         _out.WriteLine("prepared:\n" + GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row!)));
         (a.Cluster.OldCopyIsGone, a.Cluster.ArrivalIsGone) = (false, false); // the old database has the name of the new one, and is there
-        Assert.Contains("old copy are not gone", (await a.Moves.RefuseAsync("acme", Omar, No)).Reason);
+        Assert.Contains("that are to go are not gone", (await a.Moves.RefuseAsync("acme", Omar, No)).Reason);
         Assert.Contains("move: \"refused\"\noldCopy: true\nstop: 1\n", GitCliWriter.Render(OutboxProcessor.SpecOf(a.Row!))); // the removal goes on
         a.Cluster.OldCopyIsGone = true;
         Assert.Contains("key pair of generation 3 are not gone", (await a.Moves.RefuseAsync("acme", Omar, No)).Reason);

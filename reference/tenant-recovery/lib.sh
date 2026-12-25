@@ -15,12 +15,14 @@ ROOT="$(cd "${REC}/../.." && pwd)"
 STATE="${TMPDIR:-/tmp}/cad-tenant-recovery"
 export GNUPGHOME="${STATE}/gpg"
 L=cad.piece=tenant-recovery
+FENCE=tenant-rec- # the piece's Applications
+REC_CA=rec-shared-ca-cert # in `provisioning`: the CA of the piece's shared server
 PLUGIN=barman-cloud.cloudnative-pg.io
 WINDOW_COPY_HOURS=72 DAMAGED_DAYS=30
 
 FINISHED=no
 finish() { # bash 3.2 can end with 0 when a trap is set and the script stopped early: say so
-  local rc=$?
+  local rc="${1:-$?}"
   cleanup
   if [ "$FINISHED" != yes ] && [ "$rc" = 0 ]; then echo "FAIL: the script stopped before its end" >&2; rc=1; fi
   exit "$rc"
@@ -79,6 +81,13 @@ mark_of() { # mark_of <namespace> <server> <database>
   sql "$1" "$2" postgres <<<"SELECT coalesce(shobj_description(oid, 'pg_database'), 'no mark') FROM pg_database WHERE datname = '$3'"; }
 free_kb() { kc -n "$1" exec "$2-1" -c postgres -- df -Pk /var/lib/postgresql/data </dev/null | awk 'END {print $4}'; }
 size_kb() { sql "$1" "$2" postgres <<<"SELECT pg_database_size('$3') / 1024"; }
+# After the server was made, and again after it was made anew, with another CA. In an installation: the copies of
+# reference/gitops/bootstrap/manifests/shared-ca.yaml. The certificate only: the Secret holds the private key too.
+shared_ca() {
+  kc -n rec-data get secret shared-ca -o json | jq -e --arg n "$REC_CA" '.data["ca.crt"] | select(. != null and . != "")
+    | {apiVersion: "v1", kind: "Secret", metadata: {name: $n, namespace: "provisioning", labels: {"cad.piece": "tenant-recovery"}}, data: {"ca.crt": .}}' | kc apply -f - >/dev/null \
+    || fail "the CA of rec-data/shared did not reach provisioning"
+}
 healthy() { [ "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}/{.status.readyInstances}')" = "Cluster in healthy state/1" ]; }
 # archive_path <namespace> <server>: the server's folder in the store
 archive_path() { kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o json | jq -r --arg p "$PLUGIN" '[.spec.plugins[]? | select(.name == $p) | .parameters.serverName][0] // .metadata.name'; }

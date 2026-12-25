@@ -37,7 +37,7 @@ public class UnitTests
         var job = new Provisioner(new OpenBaoClient(http), new BaoSettings(), TimeSpan.Zero);
 
         // Ends at the database, which is not there; everything that it does in OpenBao comes before.
-        await Assert.ThrowsAnyAsync<Exception>(() => job.DeprovisionAsync(Target("acme"), new DbCredential("u", "p"), new DbEndpoint("127.0.0.1", 1), CancellationToken.None));
+        await Assert.ThrowsAnyAsync<Exception>(() => job.DeprovisionAsync(Target("acme"), new DbCredential("u", "p"), new DbEndpoint("127.0.0.1", 1, Encrypt: false), CancellationToken.None));
 
         Assert.Equal(["/v1/secret/metadata/tenants/tenant-acme/db", "/v1/transit/keys/tenant-acme"], asked.Distinct());
     }
@@ -59,7 +59,7 @@ public class UnitTests
             "--credential-secret", "data/tenant-acme-db", "--db-host", "shared-rw.data.svc.cluster.local.",
             "--db-name", "tenant_acme", "--tenant-namespace", "tenant-acme",
             "--openbao-address", "http://openbao:8200", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
-            "--kv-mount", "secret", "--transit-mount", "transit",
+            "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/db-ca/ca.crt",
         ]);
         Assert.Equal(JobMode.Provision, o.Mode);
         Assert.Equal(("data", "tenant-acme-db"), (o.SecretNamespace, o.SecretName));

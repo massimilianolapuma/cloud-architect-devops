@@ -797,6 +797,10 @@ public sealed class MoveRulesTests
                 Assert.Equal((TenantStates.Refused, true, false), (ended.State, ended.HubMove!.Stored, ended.HubMove.Accepted));
                 // Its copy may be there still, also when somebody else signed the refusal.
                 Assert.Contains("nobody has seen yet", Refused(TenantRules.Arrive(ended, Plan, Records.B, Now)));
+                if (ended.HubMove.OldCopy)
+                {
+                    ended = Do(ended, TenantRules.OldCopySeenGone(ended, true));
+                }
                 Refused(TenantRules.ArrivalSeenGone(ended, null));
                 Refused(TenantRules.ArrivalSeenGone(ended, false));
                 Do(null, TenantRules.Arrive(Do(ended, TenantRules.ArrivalSeenGone(ended, true)), Plan, Records.B, Now));
@@ -807,6 +811,35 @@ public sealed class MoveRulesTests
         Refused(TenantRules.EndArrival(Ready(2), Records.Emergency(), Records.B));
     }
 
+    /// <summary>
+    /// D5d. A refused arrival that had a database: the file has it removed, says so until that is seen, and names no chart
+    /// afterwards, or the chart would make an empty one. Only then the end of the pair counts.
+    /// </summary>
+    [Fact]
+    public void ARefusedArrival_WithADatabase_HasItRemovedFirst()
+    {
+        static string File(Tenant row) => GitCliWriter.Render(OutboxProcessor.SpecOf(row));
+        foreach (var refuse in new Func<Tenant, Decision>[] { t => TenantRules.Refuse(t, null, Records.B), t => TenantRules.EndArrival(t, Records.Emergency(), Records.B) })
+        {
+            var given = Do(WithFiles(), refuse(WithFiles()));
+            Assert.EndsWith($"move: \"refused\"\noldCopy: true\nstop: 1\narrivalChart: \"{Records.Build}\"\n", File(given));
+            Assert.Contains("removal of the database goes on", Refused(TenantRules.ArrivalSeenGone(given, true)));
+            Refused(TenantRules.OldCopySeenGone(given, false));
+            Refused(TenantRules.OldCopySeenGone(given, null));
+            // The refusal comes back from the store while the removal runs: nothing is forgotten.
+            Assert.True(Do(given, TenantRules.EndArrival(given with { HubMove = given.HubMove! with { Stored = false } }, Records.Refused(), Records.B)).HubMove!.OldCopy);
+            var gone = Do(given, TenantRules.OldCopySeenGone(given, true));
+            Assert.Equal(OutboxKinds.Move, TenantRules.OldCopySeenGone(given, true).OutboxKind);
+            Assert.EndsWith("move: \"refused\"\n", File(gone));
+            Assert.True(Do(gone, TenantRules.ArrivalSeenGone(gone, true)).HubMove!.ArrivalGone);
+            // Brought again after that: it does not begin once more.
+            Assert.False(Do(gone, TenantRules.EndArrival(gone with { HubMove = gone.HubMove! with { Stored = false } }, Records.Refused(), Records.B)).HubMove!.OldCopy);
+        }
+        var prepared = Do(Prepared(), TenantRules.Refuse(Prepared(), null, Records.B));
+        Assert.False(prepared.HubMove!.OldCopy); // it had none
+        Assert.EndsWith("move: \"refused\"\n", File(prepared));
+    }
+
     // ---- "The answer to one move is stored before the next move of that tenant begins"
 
     [Fact]
@@ -815,6 +848,7 @@ public sealed class MoveRulesTests
         Assert.Contains("not in the store yet", Refused(TenantRules.Arrive(RefusedRow(), Plan, Records.B, Now)));
         var refused = Stored(RefusedRow());
         Refused(TenantRules.Arrive(refused, Plan, Records.B, Now));
+        refused = Do(refused, TenantRules.OldCopySeenGone(refused, true));
         Assert.Equal(3, Do(null, TenantRules.Arrive(Do(refused, TenantRules.ArrivalSeenGone(refused, true)), Plan, Records.B, Now)).Generation);
         Refused(TenantRules.ArrivalSeenGone(Arriving(), true));
         Assert.Contains("no answer", Refused(TenantRules.Arrive(Departed(), Plan with { From = Records.B }, Records.A, Now)));
@@ -1043,7 +1077,7 @@ public sealed class MoveRulesTests
         Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"departing\"\nstop: 1\n{arrival}", File(Departing(ClosedMarks.Suspended)));
         Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"departed\"\nstop: 1\n", File(Stored(Departed())));
         Assert.Equal(File(Departing()), File(Departed())); // until the departure is stored nobody reads that it left
-        Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"refused\"\narrivalChart: \"{Records.Build}\"\n", File(RefusedRow()));
+        Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"refused\"\noldCopy: true\narrivalChart: \"{Records.Build}\"\n", File(RefusedRow()));
         Assert.EndsWith("lifecycle: \"active\"\nstop: 1\n", File(Do(Departing(), TenantRules.CallOffMove(Departing())))); // the password of that stop is still to be taken back
         Assert.Equal("tenant(acme): move departing", GitCliWriter.Message("acme", File(Departing()), File(Ready())));
         Assert.Equal("tenant(acme): move departed", GitCliWriter.Message("acme", File(Stored(Departed())), File(Departed())));
@@ -1056,6 +1090,7 @@ public sealed class MoveRulesTests
         var hex = new string('c', 64);
         foreach (var bad in new[]
         {
+            OutboxProcessor.SpecOf(RefusedRow()) with { OfHubs = new(OldCopy: true) }, OutboxProcessor.SpecOf(RefusedRow()) with { Move = TenantRules.Prepared },
             files with { OfHubs = files.OfHubs! with { OldCopy = true } }, stop with { Move = null, OfHubs = new(OldCopy: true) }, stop with { Move = TenantRules.Prepared, OfHubs = new(OldCopy: true) },
             stop with { Lifecycle = Lifecycle.Purge }, stop with { OfHubs = null }, stop with { OfHubs = stop.OfHubs! with { Stop = 0 } }, stop with { OfHubs = stop.OfHubs! with { Arrival = null } },
             stop with { OfHubs = stop.OfHubs! with { Copied = new(hex, 1, 1) } }, stop with { OfHubs = stop.OfHubs! with { Rehearsal = new(null, null, 1) } }, stop with { OfHubs = stop.OfHubs! with { EncryptedColumns = "x" } },

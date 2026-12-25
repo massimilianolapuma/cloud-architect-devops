@@ -2,7 +2,8 @@
 // The release writer: the only program that writes the release files (ADR 0012).
 //
 //   promote   opens a step of a build in an environment; needs a person's approval, or --emergency
-//   follow    without a person: writes only what a step already allows
+//   follow    without a person: writes only what a step already allows, and the first file of a tenant
+//             that arrived from another hub, with the digest that it had there
 //   snapshot  puts a build of main in dev, for the tenant kept for snapshots
 //   approve   records the later approval, or refusal, of an emergency promotion
 //   seal      after an untrusted commit: restores the last trusted content, with the emergency key
@@ -11,12 +12,12 @@
 // Every command starts from the remote head, checks everything, writes one signed commit and pushes
 // it; if somebody else pushed first, it starts again. Not checked here: the slot, the waits, the gate
 // on the hub's state, holds, the train. The output of `promote` says so.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { RELEASE_BUILD, SNAPSHOT_BUILD, RELEASE_PATH, checkTree, numberOf, parseRelease, parseWaves, parseYaml, renderRelease, renderWaves } from './format.mjs';
-import { checkIdentity, checkRender } from './chart.mjs';
+import { DIGEST, RELEASE_BUILD, SNAPSHOT_BUILD, RELEASE_PATH, checkTree, numberOf, parseRelease, parseWaves, parseYaml, renderRelease, renderWaves } from './format.mjs';
+import { checkIdentity, checkRender, checkTemplates } from './chart.mjs';
 import { readChart } from './oci.mjs';
 import { Repo } from './repo.mjs';
 
@@ -60,6 +61,10 @@ function liveTenants({ o }) {
   }
   return all;
 }
+// A tenant that moves to another hub (departing, departed, prepared, arriving, refused) keeps the build that it has:
+// nothing is written for it. A word that is not known here counts as such a state.
+const TIER_CHANGE = new Set(['standard-to-premium', 'standard-to-premium-retire']);
+const moving = (t) => (t.move && !TIER_CHANGE.has(t.move) ? t.move : null);
 const fileOf = (t) => `${t.env}/releases/${t.target}/${t.id}.yaml`;
 
 export function assertLive(live, f, target) {
@@ -96,10 +101,25 @@ async function buildOf({ o }, version) {
   if (record.build !== version) stop(`build ${version}: the record is of build ${record.build}`);
   const tgz = await readChart(o.charts, record.chart);
   checkIdentity(tgz, record);
+  checkTemplates(tgz);
   return { record, tgz };
 }
 
+// The build with this chart, by the pipeline's records.
+function buildWith({ o }, chart, id) {
+  if (!DIGEST.test(chart)) stop(`${id}: arrivalChart ${chart} is not a digest`);
+  const found = readdirSync(o.evidence).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(o.evidence, f), 'utf8'))).find((r) => r.chart === chart);
+  return found?.build ?? stop(`${id}: it arrived with ${chart}, and there is no record of that chart in the evidence`);
+}
+// A tenant accepted from another hub ran one build there, and its data were compared under it: its first
+// file here, in this generation, has that chart.
+function checkArrival(ctx, t, chart) {
+  if (!t.arrivalChart) return;
+  if (chart !== t.arrivalChart && ![...history(ctx, t)].some(({ f }) => f.release.chart === t.arrivalChart)) stop(`${t.id}: it arrived with ${t.arrivalChart}, its first file cannot have ${chart}: run follow first`);
+}
+
 function releaseText({ rules }, live, t, { record, tgz }, config, attempt) {
+  if (moving(t)) stop(`${t.id} is ${moving(t)}: nothing is written during a move to another hub`);
   const f = {
     env: t.env, id: t.id, generation: t.generation,
     release: { number: numberOf(record.build), build: record.build, commit: record.commit, chart: record.chart, attempt, config: { commit: config.commit, values: config.values(t.id) } },
@@ -217,7 +237,10 @@ export const promote = (o) => again(o, async () => {
   // A change of configuration during a rollout is not designed: every step uses that of the first.
   const config = configuration(ctx, order.first?.config);
   const live = liveTenants(ctx);
-  const wave = live.filter((t) => t.lifecycle !== 'purge' && stepOf(ctx, t, config.clusters) === o.step && (!o.again || t.id === o.again));
+  const atStep = live.filter((t) => t.lifecycle !== 'purge' && stepOf(ctx, t, config.clusters) === o.step && (!o.again || t.id === o.again));
+  const wave = atStep.filter((t) => !moving(t));
+  if (o.again && atStep.length && !wave.length) stop(`${o.again} is ${moving(atStep[0])}: nothing is written during a move to another hub`);
+  for (const t of atStep.filter(moving)) log(`  ${t.id}: ${moving(t)}, it moves to another hub: passed over`);
   if (o.again && !wave.length) stop(`${o.again}: no such tenant at step ${o.step}`);
   const changes = {};
   for (const t of wave) {
@@ -225,6 +248,7 @@ export const promote = (o) => again(o, async () => {
     const now = old && parseRelease(fileOf(t), old).release;
     if (now && RELEASE_BUILD.test(now.build) && compare(now.build, o.build) > 0 && !o.emergency) stop(`${t.id} runs ${now.build}: going back to ${o.build} is an emergency`);
     if (o.again && now?.build !== o.build) stop(`${t.id} does not run ${o.build}`);
+    checkArrival(ctx, t, built.record.chart);
     changes[fileOf(t)] = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
   }
   waves.steps.push({ step: o.step, build: o.build, commit: built.record.commit, chart: built.record.chart, config: config.commit, at: new Date(o.now ?? Date.now()).toISOString(), again: o.again ?? null, approval });
@@ -240,7 +264,7 @@ export const follow = (o) => again(o, async () => {
   requireOwnHead(ctx);
   const waves = readWaves(ctx);
   const live = liveTenants(ctx);
-  const { clusters } = configuration(ctx);
+  const { clusters, commit: headConfig } = configuration(ctx);
   // What `follow` may bring by itself: no step of a build that was refused, or whose approval is overdue;
   // to a premium tenant, which waits for a complete release, also nothing that still waits for one.
   const now = new Date(o.now ?? Date.now());
@@ -255,7 +279,7 @@ export const follow = (o) => again(o, async () => {
     allowed.add(entry.step);
   };
 
-  for (const t of live.filter((x) => x.lifecycle !== 'purge')) {
+  for (const t of live.filter((x) => x.lifecycle !== 'purge' && !moving(x))) {
     const text = releases.read(fileOf(t));
     const file = text === null ? null : parseRelease(fileOf(t), text);
     const present = file?.generation === t.generation;
@@ -270,6 +294,12 @@ export const follow = (o) => again(o, async () => {
     }
     const entry = t.ring === 'premium' ? completed.at(-1) : good.filter((s) => s.step === step).at(-1);
     const old = history(ctx, t).next().value;
+    if (t.arrivalChart && !old) {
+      const build = buildWith(ctx, t.arrivalChart, t.id);
+      if (barred.has(build)) stop(`${t.id}: it arrived with ${build}, which was refused here or whose approval is overdue`);
+      await write(t, { build, step: 'arrival', config: waves.steps.filter((s) => s.build === build).at(-1)?.config ?? headConfig });
+      continue;
+    }
     // A lost file comes back as it was. Only a newer build may take its place: never an earlier one.
     if (old && (!entry || step === null || compare(entry.build, old.f.release.build) <= 0)) {
       const { tgz } = await buildOf(ctx, old.f.release.build);
@@ -303,7 +333,10 @@ export const snapshot = (o) => again(o, async () => {
   try { product.git('merge-base', '--is-ancestor', built.record.commit, 'HEAD'); } catch { stop(`build ${o.build}: commit ${built.record.commit} is not on main`); }
   const live = liveTenants(ctx); const config = configuration(ctx);
   const changes = {};
-  for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle !== 'purge')) changes[fileOf(t)] = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+  for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle !== 'purge' && !moving(x))) {
+    checkArrival(ctx, t, built.record.chart);
+    changes[fileOf(t)] = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+  }
   if (!Object.keys(changes).length) stop('dev has no tenant kept for snapshots');
   log(`  ${Object.keys(changes).join(', ')}: ${o.build}`);
   return releases.commit(changes, `release(dev): snapshot ${o.build}\n`, o.key, o.beforePush) && { files: Object.keys(changes) };
@@ -352,7 +385,9 @@ export const adopt = (o) => again(o, async () => {
       const { record, tgz } = await buildOf(ctx, f.release.build);
       if (f.release.chart !== record.chart || f.release.commit !== record.commit) stop(`${path}: chart or commit differ from the record of ${f.release.build}`);
       if (!waves.steps.some((s) => s.build === f.release.build && s.approval.state === 'pending')) stop(`${path}: ${f.release.build} is not recorded as an emergency`);
-      checkedText(rules, live, assertLive(live, f, RELEASE_PATH.exec(path)[2]), tgz, text);
+      const t = assertLive(live, f, RELEASE_PATH.exec(path)[2]);
+      checkArrival(ctx, t, f.release.chart);
+      checkedText(rules, live, t, tgz, text);
     }
   }
   log(`  ${t.head.sha} adopted, ${changed.length} files differ from the writer's last commit`);

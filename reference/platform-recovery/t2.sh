@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Trial T2 of the platform recovery (design revision 5): the comparison after a disaster, on living tenants.
-# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7. The cases that
-# were added after it (M1, M2, M3 below), and the service as it is since then, have not run on the cluster.
+# Results, and what it does not cover: RESULTS.md. It passed on 2026-12-24, on commit 65293e7, and with
+# the cases that were added after it (M1, M2, M3 below) on the same day, on commit 50d017b.
 #
 #   t2.sh        the trial, then its clean-up
 #   t2.sh down   the clean-up alone, after a run that stopped halfway
@@ -218,7 +218,7 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
     GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
     Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
     dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
-    --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
+    --move-records none:Bruno --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
 }
 L=0
 compare() { # compare <expected verdicts>: a new list in LIST

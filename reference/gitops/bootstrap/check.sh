@@ -112,6 +112,9 @@ expect_eq "$(cap sys/policies/acl/tenant-acme)" "deny" "provisioner on a policy 
 expect_eq "$(cap auth/kubernetes/role/tenant-acme)" "deny" "provisioner on a role named after a tenant"
 expect_eq "$(cap secret/data/tenants/tenant-acme/db)" "create,read,update" "provisioner on tenant credential"
 expect_eq "$(cap secret/data/tenants/tenant-acme/x)" "deny" "provisioner on another entry of a tenant"
+expect_eq "$(cap secret/data/moves/tenant-acme)" "create,read" "provisioner on the entry of a stop"
+expect_eq "$(cap secret/metadata/moves/tenant-acme)" "delete,read" "provisioner on the end of that entry"
+expect_eq "$(cap auth/kubernetes/role/tenant-move)" "deny" "provisioner on the role of the moves"
 expect_eq "$(cap sys/policies/acl/provisioner)" "deny" "provisioner on its own policy"
 expect_eq "$(cap sys/mounts/secret)" "deny" "provisioner on mounts"
 expect_eq "$(cap secret/data/platform/x)" "deny" "provisioner outside tenants/"
@@ -227,12 +230,13 @@ for c in "data shared-1" "control-plane registry-1" "openbao openbao-db-1"; do
 done
 pass "REVOKE CONNECT ... FROM PUBLIC holds on postgres, template1 and the initdb database of the three clusters"
 
-step "B11 StorageClass tenant-data-retain"
+step "B11 StorageClasses tenant-data-retain and move-files"
 sc="$(kc get storageclass tenant-data-retain -o json)"
-default_provisioner="$(kc get storageclass -o json | jq -r '.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .provisioner' | head -n1)"
+default_provisioner="$(kc get storageclass -o json | jq -r '.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | "\(.provisioner) \(.volumeBindingMode)"' | head -n1)"
 expect_eq "$(printf '%s' "$sc" | jq -r .reclaimPolicy)" "Retain" "reclaimPolicy"
-expect_eq "$(printf '%s' "$sc" | jq -r .provisioner)" "$default_provisioner" "provisioner"
-pass "tenant-data-retain: Retain, provisioner ${default_provisioner} (the default StorageClass's)"
+expect_eq "$(printf '%s' "$sc" | jq -r '"\(.provisioner) \(.volumeBindingMode)"')" "$default_provisioner" "provisioner and binding"
+expect_eq "$(kc get storageclass move-files -o json | jq -r '"\(.reclaimPolicy) \(.provisioner) \(.volumeBindingMode)"')" "Delete ${default_provisioner}" "move-files"
+pass "tenant-data-retain keeps a volume, move-files deletes it; both as the default StorageClass: ${default_provisioner}"
 
 step "B12 tenant-manager answers, refuses a request without a token, and on Argo CD may read and start a sync, nothing else"
 pf_start control-plane svc/tenant-manager 80
@@ -548,6 +552,10 @@ expect_eq "$(try_tls require)" "t" "control: the right password over TLS"
 answer="$(try_tls disable)"
 case "$answer" in *"pg_hba.conf rejects connection"*"no encryption"*) ;; *) fail "a login without TLS: expected a refusal by pg_hba, got '$(cut -c1-200 <<<"$answer")'" ;; esac
 pass "${all} sessions of OpenBao, all with TLS and a checked certificate; a login without TLS is refused by the server, the same one with TLS is not"
+
+# B20 to B23: the fence, the network of a move's files, the CA, the right of a move.
+# shellcheck source=../fence/check-live.sh
+. "${ROOT}/reference/gitops/fence/check-live.sh"
 
 echo
 echo "All ${N} bootstrap assertions passed."

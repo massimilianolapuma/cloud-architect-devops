@@ -5,9 +5,13 @@ set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 require_machine "$ROOT"
-trap finish EXIT
+# On every way out, also halfway: the fence looks at this piece's Applications again.
+CLUSTER=no
+closed() { local rc=$?; if [ "$CLUSTER" = yes ]; then fence_close "$FENCE" || [ "$rc" != 0 ] || rc=1; fi; finish "$rc"; }
+trap closed EXIT
 L=cad.piece=gitops-promotion
 if ! kc get nodes >/dev/null 2>&1; then echo "profile cad is not running: nothing to remove on it"; else
+  CLUSTER=yes
   step "Applications"
   kc -n argocd delete applicationset -l "$L" --cascade=orphan --ignore-not-found
   # The tenants' data is protected against deletion with the Application, so it is removed below; the

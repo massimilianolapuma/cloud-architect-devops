@@ -82,6 +82,19 @@ spec:
         - {protocol: TCP, port: 8000}
         - {protocol: TCP, port: 5432}
 ---
+# What only holds or reads the files of a move, the Pod `carry` and the run `erasures`, reaches nothing and is
+# reached by nothing. The tenant chart sets the label; `task charts:check` fails if no policy here selects it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: no-network
+  namespace: provisioning
+spec:
+  podSelector:
+    matchLabels:
+      tenant.cad/network: none
+  policyTypes: [Ingress, Egress]
+---
 # The provisioning Jobs: one service account, bound in OpenBao to the role `provisioner`
 # and in Kubernetes, per tenant, to a Role that reads that tenant's credential Secret.
 apiVersion: v1

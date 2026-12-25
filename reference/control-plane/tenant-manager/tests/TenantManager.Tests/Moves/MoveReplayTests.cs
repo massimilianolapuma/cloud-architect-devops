@@ -33,7 +33,7 @@ public sealed partial class MoveReplayTests
         ["answerFirst"] = ("B: arrival prepared from A, typed 1", "takes no write"),
         ["newIds"] = ("B: id onboarded as new", "on the list of site-a"),
         ["liveIds"] = ("A: arrival prepared from B, typed 2", "a tenant with this id is provisioning here"),
-        ["copyGone"] = ("A: hands out arrival", "the old copy are not gone"),
+        ["copyGone"] = ("A: hands out arrival", "that are to go are not gone"),
         ["sealClosed"] = ("A: departs to B as 2", "no Job of mode `out` has succeeded"), // the Job fails, and there are no lists
         ["sealBound"] = ("A: departs to B as 2", "for stop 2"),
         ["needSeal"] = ("A: departs to B as 2", "no Job of mode `out`"),
@@ -329,7 +329,7 @@ public sealed partial class MoveReplayTests
                     }
                     break;
                 case "refuses":
-                    hub.Cluster.ArrivalIsGone = true;
+                    hub.Cluster.ArrivalIsGone = hub.Cluster.OldCopyIsGone = true;
                     await KilledBeforeTheStoreAsync(hub, () => hub.Moves.RefuseAsync("acme", Omar, ct));
                     _data[who] = null;
                     break;

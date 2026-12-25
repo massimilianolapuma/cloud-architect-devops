@@ -11,7 +11,7 @@ public class MoveAndProbeUnitTests
         "--credential-secret", "tenant-acme/tenant-acme-app", "--db-host", "tenant-acme-rw.tenant-acme.svc.cluster.local.",
         "--db-name", "tenant_acme", "--tenant-namespace", "tenant-acme",
         "--openbao-address", "http://openbao:8200", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
-        "--kv-mount", "secret", "--transit-mount", "transit",
+        "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/db-ca/ca.crt",
     ];
 
     [Fact]
@@ -29,7 +29,7 @@ public class MoveAndProbeUnitTests
     public void Options_MovePhase_ReadsTheSource(string phase, MovePhase expected)
     {
         var o = JobOptions.Parse([.. Provision, "--move-phase", phase,
-            "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "shared-rw.data.svc.cluster.local."]);
+            "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "shared-rw.data.svc.cluster.local.", "--source-db-ca-file", "/source-db-ca/ca.crt"]);
 
         Assert.Equal(expected, o.Move);
         Assert.Equal(new SourceRef("data", "tenant-acme-db", "shared-rw.data.svc.cluster.local."), o.Source);
@@ -43,7 +43,7 @@ public class MoveAndProbeUnitTests
     [InlineData("deprovision", "retire", true)]
     public void Options_SayWhenTheSourceHasToBeGone(string mode, string phase, bool gone)
     {
-        string[] args = [.. Provision, "--move-phase", phase, "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h."];
+        string[] args = [.. Provision, "--move-phase", phase, "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h.", "--source-db-ca-file", "/s.crt"];
         args[1] = mode;
 
         Assert.Equal(gone, JobOptions.Parse(args).SourceMustBeGone);
@@ -59,14 +59,14 @@ public class MoveAndProbeUnitTests
     public void Options_UnknownMovePhase_Fails()
     {
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Provision, "--move-phase", "swap",
-            "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h."]));
+            "--source-credential-secret", "data/tenant-acme-db", "--source-db-host", "h.", "--source-db-ca-file", "/s.crt"]));
     }
 
     [Fact]
     public void DatabaseJobOptions_NeedOnlyTheSource()
     {
         var o = DatabaseJobOptions.Parse(["--mode", "freeze", "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
-            "--db-host", "shared-rw.data.svc.cluster.local.", "--db-name", "tenant_acme"]);
+            "--db-host", "shared-rw.data.svc.cluster.local.", "--db-name", "tenant_acme", "--db-ca-file", "/db-ca/ca.crt"]);
 
         Assert.Equal(("data", "tenant-acme-db", "tenant_acme"), (o.SecretNamespace, o.SecretName, o.DbName));
         Assert.Equal("shared-rw.data.svc.cluster.local.", o.DbHost);
@@ -76,7 +76,7 @@ public class MoveAndProbeUnitTests
     public void DatabaseJobOptions_DatabaseOfAnotherTenant_Fails()
     {
         Assert.Throws<ArgumentException>(() => DatabaseJobOptions.Parse(["--mode", "freeze", "--tenant", "acme",
-            "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_globex"]));
+            "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_globex", "--db-ca-file", "/db-ca/ca.crt"]));
     }
 
     [Theory]
@@ -85,7 +85,7 @@ public class MoveAndProbeUnitTests
     public void DatabaseJobOptions_KnowTheirMode(string mode)
     {
         var o = DatabaseJobOptions.Parse(["--mode", mode, "--tenant", "acme", "--credential-secret", "data/tenant-acme-db",
-            "--db-host", "h.", "--db-name", "tenant_acme"]);
+            "--db-host", "h.", "--db-name", "tenant_acme", "--db-ca-file", "/db-ca/ca.crt"]);
 
         Assert.Equal(mode, o.Mode);
         Assert.StartsWith(mode, o.ToString(), StringComparison.Ordinal);
@@ -94,7 +94,7 @@ public class MoveAndProbeUnitTests
     [Fact]
     public void DatabaseJobOptions_AnotherMode_Fails() =>
         Assert.Throws<ArgumentException>(() => DatabaseJobOptions.Parse(["--mode", "provision", "--tenant", "acme",
-            "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_acme"]));
+            "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_acme", "--db-ca-file", "/db-ca/ca.crt"]));
 
     [Fact]
     public void Probe_Credential_ReadsTheFilesOfTheMountedSecret()
@@ -140,7 +140,7 @@ public class MoveAndProbeUnitTests
     [InlineData("write-loop")]
     public void Probe_Args_KnowTheThreeCommands(string command)
     {
-        var a = ProbeArgs.Parse([command, "--credential-dir", "/credential", "--db", "tenant_acme", "--sql", "SELECT 1", "--interval-ms", "200"]);
+        var a = ProbeArgs.Parse([command, "--credential-dir", "/credential", "--db", "tenant_acme", "--sql", "SELECT 1", "--interval-ms", "200", "--db-ca-file", "/db-ca/ca.crt"]);
 
         Assert.Equal(command, a.Command);
         Assert.Equal("/credential", a.CredentialDir);

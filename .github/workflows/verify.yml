@@ -64,9 +64,9 @@ jobs:
       - name: 'Gate: service tests (no database)'
         run: task services:test
 
-      # helm, kubeconform, yq and actionlint at the versions used on the workstation, each checked
+      # helm, kubeconform, yq, actionlint and OpenTofu at the versions used on the workstation, each checked
       # against the SHA-256 its release publishes (no third-party action).
-      - name: Install helm, kubeconform, yq and actionlint
+      - name: Install helm, kubeconform, yq, actionlint and OpenTofu
         env:
           HELM_VERSION: v4.3.2
           HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
@@ -76,6 +76,8 @@ jobs:
           YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          TOFU_VERSION: 1.13.12
+          TOFU_SHA256: febcebe26ebe2929634b30af516666aa37ca41a96d327c05282180e3f135eaa7
         run: |
           set -euo pipefail
           bin="${RUNNER_TEMP}/bin"
@@ -93,13 +95,16 @@ jobs:
           curl -fsSLo actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
           tar -xzf actionlint.tgz actionlint && mv actionlint "$bin/actionlint"
+          curl -fsSLo tofu.tgz "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          echo "${TOFU_SHA256}  tofu.tgz" | sha256sum -c -
+          tar -xzf tofu.tgz tofu && mv tofu "$bin/tofu"
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: 'Gate: multi-repo sample (M1 to M5)'
         run: task multirepo:check:ci
 
       # Git, GnuPG and Helm; the runner image brings the first two.
-      - name: 'Gate: release writer and release files (F1 to F9)'
+      - name: 'Gate: release writer and release files (F1 to F10)'
         run: task release-files:check
 
       - name: 'Gate: pipelines of the sample product (C1 to C8)'
@@ -124,8 +129,12 @@ jobs:
       - name: 'Gate: model of a move between two hubs'
         run: task provider-migration:model
 
+      # Go, for the policy reference/gitops/fence, is on the runner image; it fetches the version of go.mod.
       - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
         run: task charts:check
+
+      - name: 'Gate: infrastructure interface (I1 to I5)'
+        run: task infra:check
 
       - name: 'Gate: content lint'
         run: task content:lint

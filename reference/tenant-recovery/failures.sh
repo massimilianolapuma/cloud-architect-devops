@@ -37,6 +37,7 @@ until_ok 120 no_volume || fail "the old volume is still there"
 object_store rec-data recovery--server lent:shared custodian-keys shared
 recovered_server "$spec" rec-data shared shared recovery--server latest | kc create -f -
 until_ok 600 healthy rec-data shared || fail "the rebuilt server is not healthy"
+shared_ca
 ip="$(pod_ip rec-data shared)"
 on_itself rec-data shared "$ip" || fail "control: the server does not listen"
 ! from_tenant "$ip" || fail "a tenant reaches the server before it is clean"

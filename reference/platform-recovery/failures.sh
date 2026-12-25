@@ -35,14 +35,14 @@ back_to() {
   recover "$1" "$(jq -r .folder "${WORK}/newest")" "$2"
   stand_alone "$1"
 }
-moment() { local m; beat "$@"; sleep 3; m="$(date -u '+%Y-%m-%d %H:%M:%S+00:00')"; sleep 3; echo "$m"; }
+moment() { beat "$@"; sleep 3; AT="$(date -u '+%Y-%m-%d %H:%M:%S+00:00')"; sleep 3; } # sets AT; in $(...) a beat that fails would not be seen
 
 step "two tenants"
 for id in "$A" "$B"; do api POST /tenants "$T_OPERATOR" "$(onboard_body "$id" standard test)"; expect_eq "$CODE" 202 "POST /tenants ${id}"; done
 for id in "$A" "$B"; do wait_state "$id" ready $(($(date +%s) + 900)) "onboarding"; done
 
 step "F1 the registry comes back older than Git, and nobody compares"
-M1="$(moment control-plane/registry)"
+moment control-plane/registry; M1="$AT"
 suspend "$A"; wait_for 600 "the suspension of ${A}" suspension_applied "$A" || fail "F1: the suspension was not applied"
 expect_eq "$(may_login "$A") $(file_says "$A")" "f suspended" "${A}, closed"
 beat control-plane/registry; close_log control-plane/registry
@@ -61,14 +61,14 @@ expect_eq "$(file_says "$A")" active "the file of ${A}"
 pass "F1b two people confirmed the head without a comparison, and the closed tenant was opened: this is what step 11 is for"
 
 step "F2 OpenBao comes back older, and a living stamp is let in at once"
-M2="$(moment openbao/openbao-db)"
+moment openbao/openbao-db; M2="$AT"
 OLD_SUM="$(secret_field data "tenant-${B}-db" password | shasum)"
 kc -n data delete secret "tenant-${B}-db" >/dev/null
 new_password() { [ "$(secret_field data "tenant-${B}-db" password | shasum)" != "$OLD_SUM" ] && echo "SELECT 1" | tenant_sql "$B"; }
 wait_for 300 "a new password for ${B}" new_password || fail "F2: no new password"
 kc -n provisioning delete job -l "tenant.cad/id=${B}" --wait=true >/dev/null
 living_sum() { secret_field "tenant-${B}" db-credentials password | shasum; }
-is_good() { [ "$(living_sum)" = "$(secret_field data "tenant-${B}-db" password | shasum)" ]; }
+is_good() { same "$(secret_field "tenant-${B}" db-credentials password)" "$(secret_field data "tenant-${B}-db" password)"; }
 wait_for 420 "the new password at the tenant" is_good || fail "F2: the new password did not arrive"
 beat openbao/openbao-db; close_log openbao/openbao-db
 older_openbao() { kc -n openbao scale statefulset openbao --replicas=0 >/dev/null; kc -n openbao wait --for=delete pod/openbao-0 --timeout=120s >/dev/null 2>&1 || true; }
@@ -85,7 +85,7 @@ kc -n external-secrets scale deployment/external-secrets --replicas=0 >/dev/null
 secret_field data "tenant-${B}-db" password | jq -R '{data: {password: (. | @base64)}}' > "${WORK}/living" # the living stamp still has the good one
 kc -n "tenant-${B}" patch secret db-credentials --type merge --patch-file "${WORK}/living" >/dev/null; rm -f "${WORK}/living"
 is_good || setup_fail "F2: the living Secret could not be set for the second half"
-expect_eq "$(living_secrets)" "1 living values newer than OpenBao, written back; 0 left" "step 14 on a living stamp"
+living_secrets; expect_eq "$LIVING_SAID" "2 living values compared, 1 newer than OpenBao and written back, 0 left" "step 14 on a living stamp"
 kc -n external-secrets scale deployment/external-secrets --replicas=1 >/dev/null; kc -n external-secrets rollout status deployment/external-secrets --timeout=180s >/dev/null
 end=$((SECONDS + 150)); while [ "$SECONDS" -lt "$end" ]; do nudge; is_good || fail "F2: the good password was overwritten after the comparison"; sleep 10; done
 synced() { [ "$(kc -n "tenant-${B}" get externalsecret db-credentials -o json | jq -r '.status.conditions[] | select(.type == "Ready") | .status')" = True ]; }
@@ -100,7 +100,7 @@ bao_install "$K" root >/dev/null; bao_restart "$K"; bao_open "$K" >/dev/null; ro
 gpg_key 'tenant-manager <tenant-manager@cad.local>' | jq '{data: .}' | bao_root POST secret/data/platform/tenant-manager-gpg >/dev/null
 echo '{}' | bao_root POST auth/token/revoke-self; unset BAO_ROOT_TOKEN
 bao_install "$K" >/dev/null; bao_restart "$K"; bao_open "$K" >/dev/null
-if second_listener; then fail "F3: the second listener is still there"; fi
+no_second_listener || fail "F3: the second listener is still there"
 new_key() { kc -n control-plane annotate secretstore/platform externalsecret/tenant-manager-gpg "cad.recovery/nudge=$(date +%s)" --overwrite >/dev/null; [ "$(secret_field control-plane tenant-manager-gpg fingerprint)" != "$OLD_FPR" ]; }
 wait_for 300 "the new key" new_key || fail "F3: the new key did not arrive"
 NEW_FPR="$(secret_field control-plane tenant-manager-gpg fingerprint)"

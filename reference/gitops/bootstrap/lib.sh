@@ -1,14 +1,14 @@
 # shellcheck shell=bash
 # Helpers of the control-plane bootstrap (up.sh, check.sh) and of the provisioning tests.
-# Sourced, never run. Every kubectl call names context cad, every helm call
-# --kube-context cad, every minikube call profile cad; minikube reaches the Podman
+# Sourced, never run. Every kubectl call names the context, every helm call
+# --kube-context, every minikube call the profile: cad, or cad-b for the proof of the provider
+# migration, and no other (reference/testbed/which-profile.sh). minikube reaches the Podman
 # machine cad only through CONTAINER_CONNECTION=cad. Per-run secrets live in shell
 # variables only: they are handed to kubectl and curl on standard input or through
 # process substitution, never as command-line arguments, and never printed.
 
-CTX="cad"
-PROFILE="cad"
-MACHINE="cad"
+# shellcheck source=../../testbed/which-profile.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../testbed/which-profile.sh"
 
 kc() { kubectl --context "$CTX" "$@"; }
 hc() { helm --kube-context "$CTX" "$@"; }
@@ -28,7 +28,7 @@ require_machine() {
 }
 
 # Saves the current kube context once; restore_context puts it back (minikube start
-# switches it to cad).
+# switches it).
 ORIG_CTX="${ORIG_CTX:-$(kubectl config current-context 2>/dev/null || true)}"
 restore_context() {
   if [ -n "$ORIG_CTX" ] && [ "$(kubectl config current-context 2>/dev/null || true)" != "$ORIG_CTX" ]; then
@@ -84,4 +84,31 @@ secret_exists() { kc -n "$1" get secret "$2" >/dev/null 2>&1; }
 
 cluster_ready() { # cluster_ready <namespace> <name>: CloudNativePG cluster healthy
   [ "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}' 2>/dev/null)" = "Cluster in healthy state" ]
+}
+
+# --- the fence around a tenant's Application (reference/gitops/fence), for the proofs that share this Argo CD ---
+# Such a proof has charts or servers of its own, which the fence would refuse. It names the beginning of its own
+# Applications while it runs. Its down.sh takes the name out again, also when it stops before its end: until then
+# the fence does not look at them.
+fence_proofs() { # what is let through now; a ConfigMap that is not there, or a kubectl that fails, is a failure
+  local all; all="$(kc -n argocd get configmap tenant-fence -o json)" || return 1
+  jq -r '.data.proofs // ""' <<<"$all"
+}
+fence_set_proofs() { kc -n argocd patch configmap tenant-fence --type merge -p "$(jq -nc --arg p "$1" '{data: {proofs: $p}}')" >/dev/null; }
+fence_open() { # fence_open <beginning of its Applications>
+  local now
+  now="$(fence_proofs)" || setup_fail "the fence is not on this cluster: run task ref:gitops-bootstrap"
+  case "$now" in
+    "" | "$1") fence_set_proofs "$1" || setup_fail "the fence was not told of $1" ;;
+    *) setup_fail "the fence lets '${now}' through: another proof runs, or stopped halfway. Run its down.sh" ;;
+  esac
+  echo "  the fence lets ${1}* through until down.sh"
+}
+fence_close() { # fence_close <beginning>: only this one, never another proof's
+  local all now
+  all="$(kc -n argocd get configmap tenant-fence -o json --ignore-not-found)" || { echo "NOT CLOSED: the fence cannot be read, and may still let ${1}* through. Run down.sh again" >&2; return 1; }
+  if [ -z "$all" ]; then return 0; fi # a cluster without a fence
+  if [ "$(jq -r '.data.proofs // ""' <<<"$all")" != "$1" ]; then return 0; fi
+  if fence_set_proofs "" && now="$(fence_proofs)" && [ -z "$now" ]; then echo "  the fence lets no proof through any more"; return 0; fi
+  echo "NOT CLOSED: the fence still lets ${1}* through. Run down.sh again" >&2; return 1
 }

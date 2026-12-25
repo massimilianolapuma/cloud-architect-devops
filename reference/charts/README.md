@@ -5,7 +5,7 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 | Chart | What it installs | Example values |
 |---|---|---|
 | `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/internal.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
-| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
+| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs and their Pods, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
 
 ## `tenant/`
 
@@ -50,6 +50,43 @@ With a `move` and a `lifecycle` that is not `active`, no freeze is rendered; sus
 
 A tenant file with a `move` and tier `standard`, or with `move: premium-to-standard`, is refused: only the move from standard to premium is built. The ApplicationSet tells Argo CD to ignore the Cluster's `spec.bootstrap` and `spec.externalClusters` after creation (`RespectIgnoreDifferences`), so a migrated tenant's cluster is never asked to change how it was bootstrapped.
 
+**Move to another hub** (design of `04-business-continuity/provider-migration`; the fields are in `reference/gitops/tenants/README.md`, an example for each state beside it; standard tenants only). Checked by rendering; no cluster has run it.
+
+| State | Product and delivered credential | Login of the role | Account `tenant-<id>` in `provisioning` | Jobs |
+|---|---|---|---|---|
+| `departing` | off | open: the role is as it was, or the operator would set the old password again | yes | `provision` with the number of the stop; `move-<id>--out-<stop>` |
+| `departed` | off | closed | no | none |
+| `prepared` | no namespace, database, login or Secret at all | none | yes | `move-<id>--pair-<generation>` |
+| `prepared` or `refused`, with `oldCopy` | no namespace, no Secret in one | open, to end its own sessions, as at a purge | no | `end-sessions` and `provision` in mode `deprovision` with `--keep-key true`; the database of the old copy is dropped, its credential and the entry of its last stop go |
+| `arriving` | off | open, for the Job | yes | `provision`; with `copied`, `move-<id>--in-<generation>-<digest>` and `move-<id>--erasures-<number>`; with `rehearsal` alone, the same as `move-<id>--rehearsal-in-...` |
+| `refused`, once that is gone | no namespace, database, login or Secret at all | none | no | `provision` in mode `end-move`, without a login: it deletes the pair |
+| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`, which ends the load before the product's waves; if the tenant is suspended, at its first resume |
+| `rehearsal`, source | unchanged | unchanged | yes | `move-<id>--rehearsal-<number>`, in a second Application |
+
+- *Where it loads*: into the empty `tenant_<id>` that the arriving tenant has, a rehearsal too. There is no second database, no key of a copy and no closed namespace, and the product does not run on a copy.
+- *The acceptance*: the provisioning Job gets the accepted result, `--source-result`, `--source-stop` and `--source-generation`, from `copied`, which stays in the file. With `accepting: true` in the file it also gets the folder of the move, read-only. Without that field, once the acceptance has been reported, the folder goes and the Job runs once more without it.
+- *The folder of a move*, `/move`: for each run one claim `move-<id>--<run>-<number>` (`out`, `in`, `rehearsal`, `rehearsal-in`) and the Pod `carry-<id>--<run>-<number>`, both in wave 3, both in `provisioning`. `carry` only waits: no token, no Secret, no other volume, and no network by its label `tenant.cad/network: none` and the bootstrap's policy `no-network`. The Jobs prefer the node of `carry`, for a volume of one node. The class is `platform.provisioning.moveVolume.storageClass`; it has to delete the volume with its claim, because the lists of erasures are personal data.
+- *The run `erasures`* has no account of its own, no token, no login, no CA and no network: the folder, and what was accepted.
+- **Who may use `carry`** (X4, ADR 0008) is not in this chart: the name of a person does not belong in a tenant's file, and Argo CD must not give rights to people. Whoever runs the move makes, for this one Pod and its time, a Role in `provisioning` with `get` on `pods` and `create` on `pods/exec`, both with `resourceNames: [carry-<id>--<run>-<number>]`, and a RoleBinding to the persons of the move file; and deletes both when the run has ended. The proof does it with two invented users and `kubectl --as`, and shows that the same user is refused the next Pod and every Job.
+- *Memory and room* of a Job of a move are `platform.provisioning.moveResources` and `moveScratch`: proposals, not measured.
+- *The rehearsal at the source* is the Application `tenant-<id>--rehearsal` (`reference/gitops/rehearsals.yaml`), from this chart with `platform.part=rehearsal`: a sync waits for its Jobs, and would hold back a suspension.
+- *A file that closes a tenant always renders*: `rehearsal` is ignored where it does not belong, and a suspended tenant misses no field of a move.
+- *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move` of the bootstrap (`reference/gitops/bootstrap/openbao/tenant-move.hcl`).
+- *The Jobs of a move* are in wave 8, `erasures` in 9: before the product's first wave (10), so that at the acceptance account, Pod and Jobs are pruned before the product starts. They have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
+- *What Argo CD may apply for a tenant* is fixed at the API server too: `reference/gitops/fence`. A change of this chart changes that policy.
+
+**The CA of the database servers.** Every Job that connects checks who its server is; otherwise an impostor could answer "this database does not exist" before the sign-in. `platform.sharedDatabase.caSecret` names a Secret in `provisioning` that holds `ca.crt` of the shared server and nothing else. It is required. The bootstrap makes the Secret (`manifests/shared-ca.yaml`) and writes its name into the values of the cluster.
+
+| Job | `--db-ca-file /db-ca/ca.crt` | `--source-db-ca-file /source-db-ca/ca.crt` |
+|---|---|---|
+| `provision`, `deprovision`, standard tenant; the modes of a move | shared server | |
+| the same, premium tenant | its own server | in a tier change: shared server |
+| `freeze`, `end-sessions` | shared server, which in a tier change is the source | |
+
+- CloudNativePG keeps the certificate in the Secret `<server>-ca` beside the CA's private key, so no Job mounts that one. For a premium tenant the chart makes a copy, `ca-<server>` in `provisioning`, through External Secrets (`templates/premium-ca.yaml`), with a reader that may get that one Secret. It is in wave 2, after the server (wave 1) and before the Job (wave 4); in the copy phase of a tier change 6, after the server (5) and with the Job (6), whose Pod waits for it.
+- The copies are read again every hour. A Job that starts after a renewal with a new key, and before that, refuses the server and is tried again.
+- The provisioning Jobs got new names with this change, so each runs once more.
+
 What the chart does not do yet: the identity objects of `identity-routing`; Kyverno's `require-limits` policy of ADR 0004. The bootstrap does not install Kyverno.
 
 ## `tenant-manager/`
@@ -58,7 +95,7 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 - **Signing key:** an init container imports it from Secret `tenant-manager-gpg` into a GnuPG home on an `emptyDir`.
 - **Registry connection string:** assembled from the CloudNativePG Secret `registry-app`, with the absolute host name `registry-rw.control-plane.svc.cluster.local.`.
 - **Other Secrets:** `tenant-manager-auth` (token signing key) and `tenant-manager-git` (remote URL with the write credential). `reference/gitops/bootstrap/up.sh` creates both per run; the chart renders no Secret.
-- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s, `placeholderChart`, the digest that the ApplicationSets give to a tenant without a release file) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, read: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`; list on Jobs in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole).
+- **Observer and reconciler:** `observer.*` (enabled, the 30-minute `failed` deadline, poll 10 s, `placeholderChart`, the digest that the ApplicationSets give to a tenant without a release file) and `reconciler.*` (period 150 s in the proof, two confirmations). RBAC, read: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`; list on Jobs and, for the result of a move, on Pods in `provisioning`; get on namespaces and list on PersistentVolumes (a ClusterRole).
 - **One write:** `patch` on Applications, to start a sync for a suspension or a purge in a closed window (PG-D11). RBAC cannot say less, so the chart also installs the `ValidatingAdmissionPolicy` `tenant-manager-start-sync`, for this service account only: it leaves the start of a sync of the revisions that Argo CD has compared. What is left to whoever takes over the service: `reference/control-plane/README.md`, "What the right to start a sync allows". `tests.sh` checks that `patch` is the only write verb of the chart. It needs Kubernetes 1.30 or later.
 - **Old registry:** `registry.migration.*`, only for rows without an environment and a cluster.
 
@@ -68,7 +105,7 @@ What the chart does not do yet: the identity objects of `identity-routing`; Kyve
 task charts:check
 ```
 
-For each chart and each example values file, the task runs:
+For each chart and each example values file, and the tenant files of a move in `reference/gitops/tenants/examples/`, the task runs:
 
 1. `helm lint --strict`;
 2. `helm template`, then `kubeconform -strict` against Kubernetes 1.37.0 and the CRDs of the pinned CloudNativePG, External Secrets and Argo CD (JSON schemas made by `tools/crd-schemas.mjs`);

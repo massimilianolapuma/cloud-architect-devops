@@ -37,9 +37,8 @@ public sealed class KubernetesMoveCluster(KubernetesApi api, IClusterReader read
         {
             return not;
         }
-        var jobs = await JobsAsync(tenant.Id, ct);
-        // Without a chart in its file nothing but the pair was made. With one there is a database, and its removal has a Job too.
-        return Succeeded(jobs, tenant, MoveJobModes.EndMove) && (OutboxProcessor.SpecOf(tenant).OfHubs?.ArrivalChart is null || Succeeded(jobs, tenant, MoveJobModes.RemoveCopy));
+        // With a chart in its file there is a database, whose removal comes first (`oldCopy`) and takes the chart out of the file.
+        return OutboxProcessor.SpecOf(tenant).OfHubs?.ArrivalChart is null && Succeeded(await JobsAsync(tenant.Id, ct), tenant, MoveJobModes.EndMove);
     }
 
     private static bool Succeeded(IReadOnlyList<MoveJob> jobs, Tenant tenant, string mode) => jobs.Any(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == mode && j.Counts);

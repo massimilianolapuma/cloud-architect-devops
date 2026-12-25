@@ -45,6 +45,12 @@ disk() { # disk <what comes next> [least]: the machine is shared, and a full dis
   [ "$free" -ge "${2:-3000}" ] || setup_fail "less than ${2:-3000} MB free: not started: $1"
 }
 rules() { local fn="$1"; shift; printf '%s\n' "$@" | jq -sc . | node "${PR}/rebuild.mjs" "$fn"; }
+# INC is the incident.
+# incident read, or incident <rule> <argument as JSON>...: prints the file as it is then
+incident() { local what="$1"; shift
+  printf '%s\n' "$@" | jq -sc . | STORE_URL="https://127.0.0.1:$(cat "${STORE_DIR}/port")" STORE_DIR="$STORE_DIR" node "${PR}/incident.mjs" "$INC" "$what"; }
+# still: before an act that cannot be taken back. rebuild.sh asks there whether its try is still the one that runs.
+still() { :; }
 # same <a> <b>: the two are equal, and there is something to compare: two reads that both failed are not a match
 same() { [ -n "$1" ] && [ "$1" != null ] && [ "$1" = "$2" ]; }
 j() { jq -n --arg v "$1" '$v'; } # a text as JSON
@@ -111,20 +117,24 @@ archive_on() {
   kc -n "$NS" patch clusters.postgresql.cnpg.io "$SRV" --type merge -p "$(jq -n --arg p "$PLUGIN" --arg f "$2" '{spec: {plugins: [{name: $p, isWALArchiver: true, parameters: {barmanObjectName: "platform-backup", serverName: $f}}]}}')" >/dev/null
   with_sidecar() { kc -n "$NS" get pod "${SRV}-1" -o json | jq -e '[.spec.initContainers[]?.name, .spec.containers[].name] | index("plugin-barman-cloud") != null' >/dev/null && healthy "$NS" "$SRV"; }
   until_ok 420 with_sidecar || fail "$1 does not archive: $(kc -n "$NS" get clusters.postgresql.cnpg.io "$SRV" -o jsonpath='{.status.phase}: {.status.phaseReason}')"
+  # Now, not before: a server that restarts for its sidecar takes no session, also when an earlier try asked for it.
+  beat "$1"; of_server "$1"
   archives() { [ "$(sql "$NS" "$SRV" postgres <<<"SELECT pg_walfile_name(pg_switch_wal()) IS NOT NULL AND coalesce(last_archived_time > coalesce(last_failed_time, '-infinity'), false) FROM pg_stat_archiver")" = t ]; }
   until_ok 180 archives || fail "$1: no log file reaches the store"
   backup "$NS" "$SRV" "$2"
 }
-backup() { # backup <namespace> <server> <name>
+backup_phase() { kc -n "$1" get backups.postgresql.cnpg.io "$2" --ignore-not-found -o jsonpath='{.status.phase}'; } # nothing if there is none
+backup() { # backup <namespace> <server> <name>: one that failed is made again, one that runs is waited for
+  if [ "$(backup_phase "$1" "$2-$3")" = failed ]; then kc -n "$1" delete backups.postgresql.cnpg.io "$2-$3" --wait=true >/dev/null; fi
   kc -n "$1" apply -f - >/dev/null <<EOF_BACKUP
 apiVersion: postgresql.cnpg.io/v1
 kind: Backup
 metadata: {name: $2-$3, labels: {cad.piece: platform-recovery}}
 spec: {cluster: {name: $2}, method: plugin, pluginConfiguration: {name: ${PLUGIN}}}
 EOF_BACKUP
-  backup_ended() { case "$(kc -n "$1" get backups.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}')" in completed | failed) ;; *) return 1 ;; esac; }
+  backup_ended() { case "$(backup_phase "$1" "$2")" in completed | failed) ;; *) return 1 ;; esac; }
   until_ok 300 backup_ended "$1" "$2-$3" || fail "base backup $1/$2-$3 did not end within 300 s"
-  [ "$(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase}')" = completed ] || fail "base backup $1/$2-$3: $(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase} {.status.error}')"
+  [ "$(backup_phase "$1" "$2-$3")" = completed ] || fail "base backup $1/$2-$3: $(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase} {.status.error}')"
 }
 # beat <namespace/server>...: one row with the time, in a database of its own. It gives the log a last commit to
 # come back to when nobody writes, and after a recovery it says how far the server got. In an installation: a job,
@@ -161,8 +171,11 @@ recover() {
   if [ -n "$at" ]; then
     [ "$at" = "$3" ] || refuse "$1 is there, of the moment ${at}, not $3: somebody decides which one goes"
     note "$1 is there, of the moment ${at}: an earlier try made it"
+    # Taken over on another computer, `lend` has given the store's user a new secret: the cluster still has the old one.
+    if ! healthy "$NS" "$SRV"; then still; lend "$SRV"; object_store "$NS" "rebuild-${SRV}" "$SRV" < "${STORE_DIR}/rebuild-${SRV}.json"; fi
   else
     ! kc -n "$NS" get clusters.postgresql.cnpg.io "$SRV" >/dev/null 2>&1 || refuse "$1 is there and does not come from a recovery"
+    still
     lent="rebuild-${SRV}"
     lend "$SRV"; object_store "$NS" "$lent" "$SRV" < "${STORE_DIR}/${lent}.json"
     spec="$(N="$SRV" yq -o json 'select(.metadata.name == strenv(N))' "${BOOT}/manifests/postgres.yaml")"
@@ -179,7 +192,7 @@ recover() {
 # As long as it names that ObjectStore, its Pod mounts the store's Secrets (reference/tenant-recovery).
 stand_alone() {
   local spec
-  of_server "$1"
+  of_server "$1"; still
   spec="$(N="$SRV" yq -o json 'select(.metadata.name == strenv(N)) | .spec.bootstrap' "${BOOT}/manifests/postgres.yaml")"
   kc -n "$NS" patch clusters.postgresql.cnpg.io "$SRV" --type merge -p "$(jq -n --argjson b "$spec" '{spec: {externalClusters: null, bootstrap: ($b + {recovery: null})}}')" >/dev/null
   kc -n "$NS" delete objectstores.barmancloud.cnpg.io "rebuild-${SRV}" --ignore-not-found >/dev/null
@@ -211,26 +224,78 @@ root_token() {
     process.stdout.write(Buffer.from(Buffer.from(e, "base64").map((b, i) => b ^ k[i])).toString());')"
   rm -f "${WORK}/root"
 }
-second_listener() { kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status' </dev/null >/dev/null 2>&1; }
+# `bao status` ends with 1 when nobody answers, with 0 or 2 when somebody does. A kubectl that fails is neither.
+no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status >/dev/null 2>&1; echo "ended $?"' </dev/null)" = "ended 1" ]; }
+# Which try of step 9 has OpenBao: an annotation of its StatefulSet. It is written, and OpenBao is stopped, only on the
+# version of the object that was read (--resource-version), so no try takes or stops what has become another one's.
+bao_sts() { kc -n openbao get statefulset openbao --ignore-not-found -o json; }
+bao_mark() { jq -r '.metadata.annotations["cad.recovery/try"] // empty' <<<"$1"; }
+bao_take() { # bao_take <try> [new]: nothing if there is no OpenBao yet. With `new` only one that nobody has
+  local now was="" first=yes n
+  if [ "${2:-}" = new ]; then first=no; fi
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    now="$(bao_sts)" || fail "OpenBao cannot be read"
+    if [ -z "$now" ] || [ "$(bao_mark "$now")" = "$1" ]; then return 0; fi
+    [ "$first" = yes ] || [ "$(bao_mark "$now")" = "$was" ] || refuse "another try has taken OpenBao: $(bao_mark "$now")"
+    was="$(bao_mark "$now")" first=no
+    still
+    if kc -n openbao annotate statefulset openbao "cad.recovery/try=$1" --overwrite --resource-version="$(jq -r .metadata.resourceVersion <<<"$now")" >/dev/null 2>&1; then return 0; fi
+  done
+  fail "OpenBao changes all the time, and was not taken"
+}
+# bao_mine <try>: in front of each act on OpenBao: the incident file has this try as the one that runs, and OpenBao too
+bao_mine() {
+  local now; still; now="$(bao_sts)" || fail "OpenBao cannot be read"
+  [ -n "$now" ] && [ "$(bao_mark "$now")" = "$1" ] || refuse "another try has taken OpenBao, or it is gone"
+}
+# bao_stop <try>: no copy that was not found whole stays open, nor one with a root token. Only this try's own. It is
+# called while the shell leaves, so it says what it could not do and goes on.
+bao_stop() {
+  local now="" pod n stopped=no
+  if [ -n "${BAO_ROOT_TOKEN:-}" ]; then
+    # Its own token, whoever has OpenBao now. That it is gone, OpenBao has to say itself.
+    echo '{}' | curl -fsS --max-time 10 -X POST -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") --data-binary @- "${BAO}/v1/auth/token/revoke-self" >/dev/null || true
+    [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self" || true)" = 403 ] \
+      || echo "the root token of this try could not be revoked. Nobody has it any more; the next step 9 that finds the copy whole revokes it with every other token" >&2
+    unset BAO_ROOT_TOKEN
+  fi
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    if ! now="$(bao_sts)"; then sleep 1; continue; fi
+    if [ -z "$now" ]; then return 0; fi
+    if [ "$(bao_mark "$now")" != "$1" ]; then echo "OpenBao belongs to another try, or this one never took it: it is left alone" >&2; return 0; fi
+    if kc -n openbao scale statefulset openbao --replicas=0 --resource-version="$(jq -r .metadata.resourceVersion <<<"$now")" >/dev/null 2>&1; then stopped=yes; break; fi
+  done
+  bao_gone() { pod="$(kc -n openbao get pod openbao-0 --ignore-not-found -o name)" && [ -z "$pod" ]; }
+  if [ "$stopped" = yes ] && until_ok 120 bao_gone; then echo "OpenBao was stopped" >&2; return 0; fi
+  echo "OpenBao may be open: it could not be stopped. kubectl --context ${CTX} -n openbao scale statefulset openbao --replicas=0" >&2
+  return 1
+}
 # living_secrets: step 14 on a stamp that lives, while its External Secrets is stopped. Of each tenant the credential
 # in the cluster is compared with OpenBao; where they differ, the one that opens the database wins and is written
-# back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Prints two numbers.
+# back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Sets LIVING_SAID. A
+# value that could not be read is not one that is equal: each read is checked.
 living_secrets() {
-  local id token there now newer=0 left=0 round
+  local ids id token there now own newer=0 left=0 compared=0 round
+  LIVING_SAID=""
+  ids="$(kc get secrets -A --field-selector metadata.name=db-credentials -o json | jq -r '.items[].metadata.namespace | select(startswith("tenant-")) | ltrimstr("tenant-")')" || fail "the living Secrets cannot be read"
+  [ -n "$ids" ] || fail "no living Secret was found: nothing was compared"
   bao_connect
-  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$(kc -n provisioning create token provisioner --duration=10m)" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
+  token="$(kc -n provisioning create token provisioner --duration=10m)" || fail "no token for the provisioner"
+  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$token" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the provisioner's sign-in"
   held() { curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/db"; }
   for round in write look; do
-    for id in $(kc get secrets -A --field-selector metadata.name=db-credentials -o json | jq -r '.items[].metadata.namespace | select(startswith("tenant-")) | ltrimstr("tenant-")'); do
-      now="$(held "$id" | jq -r .data.data.password)"; there="$(secret_field "tenant-${id}" db-credentials password)"
-      [ "$now" != "$there" ] || continue
+    for id in $ids; do
+      now="$(held "$id" | jq -er '.data.data.password | strings | select(. != "")')" || fail "${id}: OpenBao gives no credential"
+      there="$(secret_field "tenant-${id}" db-credentials password)" && [ -n "$there" ] || fail "${id}: its living Secret cannot be read"
+      [ "$round" = look ] || compared=$((compared + 1))
+      if [ "$now" = "$there" ]; then continue; fi
       if [ "$round" = look ]; then left=$((left + 1)); continue; fi
-      [ "$there" = "$(secret_field data "tenant-${id}-db" password)" ] && echo "SELECT 1" | tenant_sql "$id" >/dev/null || fail "${id}: neither value is known to open its database: a person decides"
-      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null
+      own="$(secret_field data "tenant-${id}-db" password)" && same "$there" "$own" && [ "$(echo "SELECT 1" | tenant_sql "$id")" = 1 ] || fail "${id}: neither value is known to open its database: a person decides"
+      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null || fail "${id}: the living value was not written back"
       newer=$((newer + 1))
     done
   done
-  echo "${newer} living values newer than OpenBao, written back; ${left} left"
+  LIVING_SAID="${compared} living values compared, ${newer} newer than OpenBao and written back, ${left} left"
 }
 
 # --- people, their keys ----------------------------------------------------------------------------------------
@@ -239,6 +304,8 @@ person_key() {
   local out
   (umask 077; mkdir -p "$1")
   out="$(GNUPGHOME="$1" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$2 <$2@cad.local>" ed25519 sign never 2>&1)" || fail "no key for $2: ${out}"
-  GNUPGHOME="$1" gpg --batch --with-colons --list-secret-keys "$2@cad.local" 2>/dev/null | awk -F: '/^fpr:/ { print $10; exit }'
+  out="$(GNUPGHOME="$1" gpg --batch --with-colons --list-secret-keys "$2@cad.local" 2>/dev/null | awk -F: '/^fpr:/ && !n++ { print $10 }')"
+  [ "${#out}" = 40 ] || fail "no fingerprint of the key of $2"
+  echo "$out"
 }
 gpg_down() { local d; for d in "$STATE"/people/* "$OPENED"/gpg "$STATE"/hub-archive; do [ ! -d "$d" ] || gpgconf --homedir "$d" --kill all >/dev/null 2>&1 || true; done; }

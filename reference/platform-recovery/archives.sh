@@ -15,7 +15,9 @@ step "P1 the archive's credential, and a changed archive"
 A="$(cat "${E}/archive")"
 if echo x | s3 archiver put archive "$A" 2> "${WORK}/refused"; then fail "an archive was written over by its own credential"; fi
 note "the same name again: $(cat "${WORK}/refused")"
-note "the same name again, without asking whether it is taken: $(echo x | s3 archiver replace archive "$A")"
+# The store does take a second version under the name. It cannot take the first away, and the first is the one that is read.
+AGAIN="$(echo x | s3 archiver replace archive "$A")"; note "the same name again, without asking whether it is taken: ${AGAIN}"
+case "$AGAIN" in "ACCEPTED as version "*) ;; *) fail "expected a second version under the name: ${AGAIN}" ;; esac
 V="$(s3n opener versions archive "$A" | jq -r .version | head -n 1)"
 expect_eq "$(s3n archiver remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the archiver removes the archive"
 expect_eq "$(s3n root remove archive "$A" "$V" | cut -d' ' -f1)" REFUSED "the store's administrator removes the archive"
@@ -24,7 +26,7 @@ if s3n archiver get archive "$A" >/dev/null 2>&1; then fail "the archiver can re
 echo x | s3 root put scratch control; CV="$(s3n root versions scratch control | jq -r .version | head -n 1)"
 expect_eq "$(s3n root remove scratch control "$CV")" ACCEPTED "control: a file without a lock is removed"
 expect_eq "$(s3n root list scratch control)" "" "control: the file is gone"
-archive_unseal "$A"; archive_unpack
+archive_unseal "$A"; archive_unpack # with the second version in the store
 expect_eq "$(cat "${OPENED}/archive/placeholder")" "$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')" "what the archive holds"
 cp -R "${OPENED}/archive" "${WORK}/honest"
 BEGAN="$(cat "${WORK}/honest/made-at")" # before archive_seal writes other hours into that folder
@@ -36,7 +38,7 @@ bad() { # bad <pattern> <arguments>
   local why="$1"; shift
   if rebuild "$@"; then fail "accepted: rebuild.sh $*"; fi
   grep -E "$why" "$LOG" >/dev/null || { tail -n 5 "$LOG" >&2; fail "refused for another reason: rebuild.sh $*"; }
-  [ ! -e "${OPENED}/archive/made-at" ] || fail "something of a refused archive was unpacked: rebuild.sh $*"
+  [ ! -e "$OPENED" ] || fail "something of the envelopes is open after a refusal: rebuild.sh $*"
   note "$(grep -E "$why" "$LOG" | tail -n 1 | cut -c1-260)"
 }
 LOST="$(cat "${E}/lost")" OLD="$(cat "${E}/archive-old")"
@@ -68,8 +70,14 @@ good INC-P1G 2
 # A second step 2 with another archive.
 WHO=Bea; good INC-P1 2 # on another computer: the recorded one, although newer names are there now
 bad "INC-P1 was opened with ${A}" INC-P1 2 "$OLD"
-expect_eq "$(s3n incidents get evidence incidents/INC-P1.json | jq -r .archive.name)" "$A" "the archive on record after the refusal"
+expect_eq "$(INC="INC-P1"; incident read | jq -r .archive.name)" "$A" "the archive on record after the refusal"
 bad "step 2 has not ended" INC-P1 4
+# Eight people give an order in the same moment: the real store has to refuse a number that is taken, eight times over.
+JOBS=()
+for n in 1 2 3 4 5 6 7 8; do REBUILD_BY="Person ${n}" bash "${PR}/rebuild.sh" INC-P1G order pr-acme "$n" suspend > "${WORK}/order-${n}" 2>&1 & JOBS+=("$!"); done
+for n in "${JOBS[@]}"; do wait "$n" || { cat "${WORK}"/order-* >&2; fail "an order given at the same time as others was not taken"; }; done
+expect_eq "$(INC="INC-P1G"; incident read | jq -r '[.orders[].by] | sort | unique | length')" 8 "orders in the file, of eight given at once"
+note "eight orders at the same time: all eight are in the incident file"
 # After an intrusion nothing comes back from the time of the intruder. Here it began in the second of the archive.
 WHO=Ada; bad "'' is not a date" INC-P1I 1 "$LOST" 60 ""
 bad "whole minutes" INC-P1I 1 "$LOST" Infinity
@@ -99,7 +107,7 @@ WHO=Ada; good INC-P1S 1 "$LOST" 15
 bad "platform-29990101T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 platform-29990101T000000Z.tar.gpg
 bad "platform-29990102T000000Z.tar.gpg has no good signature by the key on paper" INC-P1S 2 # the newest name of all
 gpg_down; rm -rf "$OPENED" "${WORK}/honest"
-pass "P1c the archiver can add, not read, replace or remove; refused, with nothing unpacked: an old archive under a newer name, one dated after the loss or later than now, one older than the accepted gap, another one than the recorded, one with a changed byte, one signed by another key; after an intrusion an archive, a moment and OpenBao itself from its time; a person goes on by name and with a reason"
+pass "P1c the archiver can add an archive, not read or remove one; a second version under a name is taken by the store, and the first is still the one that opens; refused, with nothing left open: an old archive under a newer name, one dated after the loss or later than now, one older than the accepted gap, another one than the recorded, one with a changed byte, one signed by another key; after an intrusion an archive, a moment and OpenBao itself from its time; a person goes on by name and with a reason"
 s3n root list backup > "${E}/objects"; s3n root list archive >> "${E}/objects"
 note "objects in the store: $(wc -l < "${E}/objects" | tr -d ' ')"
 memory="$(podman --connection "$MACHINE" stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$PROFILE" "$STORE" | paste -sd ';' -)"

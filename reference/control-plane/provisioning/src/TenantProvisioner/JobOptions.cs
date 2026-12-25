@@ -18,6 +18,19 @@ public enum MovePhase
     Retire,
 }
 
+/// <summary>The state of a move to another hub in which the provisioning Job runs.</summary>
+public enum MoveState
+{
+    /// <summary>At the source: a stop begins, and its entry is made.</summary>
+    Departing,
+
+    /// <summary>At the target: the empty database is made ready for the load.</summary>
+    Arriving,
+
+    /// <summary>At the target, after the acceptance and for the life of this generation: the load is closed for good.</summary>
+    Accepted,
+}
+
 /// <summary>Where the source of a tier change is: its credential Secret and its host.</summary>
 public sealed record SourceRef(string SecretNamespace, string SecretName, string Host);
 
@@ -31,9 +44,24 @@ public sealed record JobOptions(
     string OpenBaoAuthMount,
     string OpenBaoRole,
     BaoSettings Bao,
+    string DbCaFile,
     MovePhase? Move = null,
-    SourceRef? Source = null)
+    SourceRef? Source = null,
+    string? SourceDbCaFile = null,
+    MoveState? MoveState = null,
+    long? Generation = null,
+    long? Stop = null,
+    Moves.LoadMark? Accepted = null,
+    long? SourceGeneration = null,
+    string? MoveFolder = null,
+    bool KeepKey = false)
 {
+    /// <summary>The tenant's server, with its CA.</summary>
+    public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
+
+    /// <summary>The source of a tier change: another server, with a CA of its own.</summary>
+    public DbEndpoint? SourceDatabase => Source is null ? null : new(Source.Host, 5432, CaFile: SourceDbCaFile);
+
     /// <summary>
     /// The source of a tier change was dropped before this Job ran: in the retire phase, and at a purge
     /// whatever the phase was.
@@ -45,6 +73,8 @@ public sealed record JobOptions(
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
         "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
+        "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
+        "--source-result", "--source-stop", "--source-generation", "--move-folder", "--keep-key",
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -75,6 +105,36 @@ public sealed record JobOptions(
             var s = SecretRef(Get("--source-credential-secret"), "--source-credential-secret");
             source = new SourceRef(s[0], s[1], Get("--source-db-host"));
         }
+        MoveState? state = values.ContainsKey("--move-state")
+            ? Get("--move-state") switch
+            {
+                "departing" => TenantProvisioner.MoveState.Departing,
+                "arriving" => TenantProvisioner.MoveState.Arriving,
+                "accepted" => TenantProvisioner.MoveState.Accepted,
+                var s => throw new ArgumentException($"--mode {Get("--mode")} knows no move state {s}"),
+            }
+            : null;
+        long? generation = values.ContainsKey("--generation") ? Number("--generation", Get("--generation")) : null;
+        long? stop = values.ContainsKey("--stop") ? Number("--stop", Get("--stop")) : null;
+        if (state is null != generation is null || (state == TenantProvisioner.MoveState.Departing && stop is null))
+        {
+            throw new ArgumentException("--move-state and --generation belong together, and departing needs --stop");
+        }
+        if (state is not null && (mode != JobMode.Provision || move is not null))
+        {
+            throw new ArgumentException("--move-state is for --mode provision, without a tier change");
+        }
+        // Which result was accepted. The chart does not say it yet; the acceptance refuses an open load without it.
+        string[] accepted = ["--source-result", "--source-stop", "--source-generation"];
+        if (accepted.Append("--move-folder").Any(values.ContainsKey) && (state != TenantProvisioner.MoveState.Accepted || !accepted.All(values.ContainsKey)))
+        {
+            throw new ArgumentException("--source-result, --source-stop and --source-generation belong together, to --move-state accepted");
+        }
+        // Every argument has a value: the fence at the API server counts them in pairs.
+        if (values.TryGetValue("--keep-key", out var keep) && (keep != "true" || mode != JobMode.Deprovision || Get("--tier") != "standard" || move is not null))
+        {
+            throw new ArgumentException("--keep-key true is for --mode deprovision of a standard tenant, without a tier change");
+        }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
@@ -82,8 +142,18 @@ public sealed record JobOptions(
             mode, target, secret[0], secret[1],
             Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
             new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
-            move, source);
+            Get("--db-ca-file"), move, source, move is null ? null : Get("--source-db-ca-file"),
+            state, generation, stop,
+            values.ContainsKey("--source-result") ? new Moves.LoadMark(false, Number("--source-stop", Get("--source-stop")), Moves.MoveOptions.ResultHash(Get("--source-result"))) : null,
+            values.ContainsKey("--source-generation") ? Number("--source-generation", Get("--source-generation")) : null,
+            values.ContainsKey("--move-folder") ? Get("--move-folder") : null, keep is not null);
     }
+
+    /// <summary>A generation or the number of a stop: from 1 up, written in one way only.</summary>
+    internal static long Number(string flag, string text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 && n.ToString(CultureInfo.InvariantCulture) == text
+            ? n
+            : throw new ArgumentException($"{flag} {text} is not a number from 1 up");
 
     internal static Dictionary<string, string> Read(IReadOnlyList<string> args, IReadOnlyCollection<string> flags)
     {
@@ -94,7 +164,10 @@ public sealed record JobOptions(
             {
                 throw new ArgumentException($"unknown or incomplete argument {args[i]}");
             }
-            values[args[i]] = args[i + 1];
+            if (!values.TryAdd(args[i], args[i + 1]))
+            {
+                throw new ArgumentException($"argument {args[i]} is there twice");
+            }
         }
         return values;
     }
@@ -111,7 +184,8 @@ public sealed record JobOptions(
 
     public override string ToString() =>
         string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}")
-        + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "");
+        + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "")
+        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "") + (KeepKey ? ", the transit key stays" : "");
 }
 
 /// <summary>
@@ -119,9 +193,11 @@ public sealed record JobOptions(
 /// OpenBao login: <c>freeze</c>, in the copy phase of a tier change, and <c>end-sessions</c>, before a
 /// purge drops the database.
 /// </summary>
-public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName)
+public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName, string DbCaFile)
 {
-    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name"];
+    public DbEndpoint Database => new(DbHost, 5432, CaFile: DbCaFile);
+
+    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name", "--db-ca-file"];
 
     public static DatabaseJobOptions Parse(IReadOnlyList<string> args)
     {
@@ -145,7 +221,7 @@ public sealed record DatabaseJobOptions(string Mode, string TenantId, string Sec
             throw new ArgumentException($"database {db} is not tenant {id}'s");
         }
         var secret = JobOptions.SecretRef(Get("--credential-secret"), "--credential-secret");
-        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db);
+        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db, Get("--db-ca-file"));
     }
 
     public override string ToString() => $"{Mode} tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";
