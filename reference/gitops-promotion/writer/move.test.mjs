@@ -16,12 +16,12 @@ const rollout = async (w, version, steps = STEPS) => { for (const s of steps) aw
 const put = (w, t) => commit(w.tenants, keys['tenant-manager'], `tenant(${t.id})`, { [`tenants/${t.id}.yaml`]: tenantFile({ env: 'prod', ...t }) });
 const chart = (v) => builds[v].chart;
 const ready = async (...versions) => { const w = world(); for (const v of ['1.6.1', '1.6.2', '1.7.0']) w.record(v); for (const v of versions) await rollout(w, v); return w; };
-const STATES = { departing: { move: 'departing', stop: 1 }, departed: { move: 'departed' }, arriving: { move: 'arriving' }, refused: { move: 'refused' } };
+const STATES = { departing: { move: 'departing', stop: 1 }, departed: { move: 'departed' }, prepared: { move: 'prepared' }, arriving: { move: 'arriving' }, refused: { move: 'refused' } };
 
 const states = Object.entries(STATES);
 const ringOf = { ring: 'internal' };
 
-test('F10 follow writes no first file and restores no lost one in the four states, and goes on with the others', async () => {
+test('F10 follow writes no first file and restores no lost one in the five states, and goes on with the others', async () => {
   const w = await ready();
   for (const [state] of states) put(w, { id: state, ...ringOf });
   await rollout(w, '1.6.1', ['internal']);
@@ -31,7 +31,7 @@ test('F10 follow writes no first file and restores no lost one in the four state
   await follow(w.opts('prod'));
   assert.deepEqual(w.changed('prod', from), [pathOf('hq')], 'control: the lost file of another tenant is back');
 });
-test('F10 a promotion passes over a tenant in one of the four states, and says so', async () => {
+test('F10 a promotion passes over a tenant in one of the five states, and says so', async () => {
   const w = await ready();
   for (const [state] of states) put(w, { id: state });
   await rollout(w, '1.6.1');
@@ -46,7 +46,7 @@ test('F10 a promotion passes over a tenant in one of the four states, and says s
     await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.2', 'standard-1', { again: state }), new RegExp(`is ${state}`));
   }
 });
-test('F10 a premium tenant in one of the four states is not moved, although its window is open', async () => {
+test('F10 a premium tenant in one of the five states is not moved, although its window is open', async () => {
   const w = await ready('1.6.1');
   const premium = (id) => ({ id, tier: 'premium', ring: 'premium', cluster: 'prem-1' });
   for (const [state] of states) put(w, premium(state));
@@ -62,7 +62,7 @@ test('F10 a state that the writer does not know counts as a move; a tier change 
   await step(w, 'prod', '1.6.1', 'internal');
   put(w, { id: 'one', ...ringOf, move: 'leaving' });
   put(w, { id: 'two', ...ringOf, move: 'standard-to-premium' });
-  put(w, { id: 'three', ...ringOf, rehearsal: true });
+  put(w, { id: 'three', ...ringOf, rehearsal: { stop: 1 } });
   await follow(w.opts('prod'));
   assert.deepEqual(['one', 'two', 'three'].map((id) => releaseOf(w, id)?.build), [undefined, '1.6.1', '1.6.1']);
 });

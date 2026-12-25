@@ -38,7 +38,7 @@ file and gives each tenant its own chart. Names are invented.
 
 **What it does not check**: the weekly slot, the waits, the gate on the state of the hub, holds, the train, a tenant's own approval, public holidays in the deadline of an emergency. `promote` prints the first four at each run. Nor images other than `images.app`: with several images in a build the others are neither compared nor reported. Extend `checkIdentity` in `writer/chart.mjs` and `charts/build.mjs` first.
 
-**A tenant that moves to another hub** (`move` is `departing`, `departed`, `arriving` or `refused`, or a word that the writer does not know): nothing is written for it, by no command. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion.
+**A tenant that moves to another hub** (`move` is `departing`, `departed`, `prepared`, `arriving` or `refused`, or a word that the writer does not know): nothing is written for it, by no command. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion.
 
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 

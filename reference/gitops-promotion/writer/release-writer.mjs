@@ -61,7 +61,7 @@ function liveTenants({ o }) {
   }
   return all;
 }
-// A tenant that moves to another hub (departing, departed, arriving, refused) keeps the build that it has:
+// A tenant that moves to another hub (departing, departed, prepared, arriving, refused) keeps the build that it has:
 // nothing is written for it. A word that is not known here counts as such a state.
 const TIER_CHANGE = new Set(['standard-to-premium', 'standard-to-premium-retire']);
 const moving = (t) => (t.move && !TIER_CHANGE.has(t.move) ? t.move : null);
