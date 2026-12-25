@@ -6,35 +6,38 @@ The trial T2, the comparison with living tenants in four disasters, has its own 
 
 ## The proof: P1 to P3 and T3
 
-`task ref:platform-recovery`, commit `23b5230`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 02:43 to 03:22. The proof itself took 1575 s; the rest is the bootstrap and the first backups. Lowest free disk of the machine 7477 MB. Log: `.work/platform-recovery/build/25-full.log`, on this Mac only.
+`task ref:platform-recovery`, commit `5e87465`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 09:11 to 09:53. The proof itself took 1756 s; the rest is the bootstrap and the first backups. Lowest free disk of the machine 7305 MB. Log: `.work/platform-recovery/build/38-full.log`, on this Mac only.
 
 | Assertion | What was seen |
 |---|---|
-| P1a, P1b | Three tenants with rows of their own. After the moment that the rebuild comes back to, `pr-initech` was suspended (so the registry of that moment does not know it, and Git does) and `pr-acme` got a new password |
-| P1c | The archiver's credential could add an archive, not read or remove one. Under a name that was there the store refused a write that asked for a free name, and **took one that did not ask**, as a second version; the first version stays and is the one that a rebuild reads. Refused, with nothing unpacked: see "Archives that were refused" |
+| P1a, P1b | Three tenants with rows of their own, and a fourth, `gone-pr`, purged after the first archive. After the moment that the rebuild comes back to, `pr-initech` was suspended (so the registry of that moment does not know it, and Git does) `pr-acme` got a new password, and a database that no tenant has was made on the shared server |
+| P1c | The archiver's credential could add an archive, not read or remove one. Under a name that was there the store refused a write that asked for a free name, and **took one that did not ask**, as a second version; the first version stays and is the one that a rebuild reads. Eight orders given at the same moment were all in the incident file. Refused, with nothing of the envelopes left open: see "Archives that were refused" |
 | T3 | The profile was deleted. The store, a container outside it, answered with the same objects as before |
 | P2a | The newest file in the archive was false and was refused; a person named the right one, with a reason |
 | P2b | A new cluster, four repositories from the bundles with the head from before the loss, a test push refused, Argo CD with nothing to sync |
-| P2c | **The registry and OpenBao came back to one moment from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`.** Before that: a gap larger than accepted was refused, one person with two failures was refused, and the step was killed after the first database and ended by somebody else |
-| P2d | A copy of OpenBao with half of its rows from an older backup **opened without an error** and was refused by what the checks read; OpenBao was stopped. The whole copy passed; old tokens and the root token were revoked, the second listener was gone |
+| P2c | **The registry and OpenBao came back to one moment from backups made by the Barman Cloud plugin over S3, each into a CloudNativePG `Cluster`.** Before that: a gap larger than accepted was refused, one person with two failures was refused, and the step was killed after the first database. Nobody could begin before a person had called that try dead. An order given while the next try ran was kept, and that try was refused at its end; the one after it ended |
+| P2d | A copy of OpenBao with half of its rows from an older backup **opened without an error** and was refused by what the checks read; OpenBao was stopped. The whole copy passed beside the older archive too, which still had the key of `gone-pr`: the registry says that this tenant is deleted. For that case the test put the older archive's list and Transit table in place. Old tokens and the root token were revoked, the second listener was gone. A try that found another try's mark on OpenBao left it running; one that was called dead and had no successor stopped it and closed its envelopes |
 | P2e | Exactly the expected list. Refused on a head that moved after the signature, and with the signatures of another list; then written |
+| Step 14 | It stopped before the first sync and named the database that no tenant has. A named person ordered its removal, and it was gone |
 | P3a | After the first sync every tenant was closed. Two were opened, each after its restore was recorded and by somebody else than who recorded it |
 | P3b | Rows and checksums as before the loss. The products' credentials open their databases, the two passwords from before the loss do not. `pr-initech`, suspended in Git only, stayed closed |
 | P3c | A tenant suspended and resumed on the rebuilt platform; every commit of `tenants.git` is signed by the key that came back with OpenBao |
-| P3d | The three servers archive into new folders and the old ones are whole; the 19 assertions of the bootstrap hold on the rebuilt platform |
+| P3d | Step 15 was killed when the registry had its plugin and no base backup; the second try made all three. The servers archive into new folders and the old ones are whole; nothing of the envelopes was open at the end; the 19 assertions of the bootstrap hold on the rebuilt platform |
 
 Time of each step in that run, for the order of size only:
 
-| Step | Seconds | Step | Seconds |
+| Step, last try | Seconds | Step, last try | Seconds |
 |---|---|---|---|
-| 2, the archive | 3 | 10, the charts | 2 |
-| 4, a new cluster and its images | 114 | 11, the comparison | 2 |
-| 6, the repositories | 9 | 12, the list written | 3 |
-| 7, operators and Argo CD | 50 | 14, the tenants' server and the first sync | 69 |
-| 8, registry and OpenBao, second try | 114 | 15, backups again and a new archive | 451 |
-| 9, OpenBao read whole, the service in recovery mode | 45 | | |
+| 2, the archive | 1 | 10, the charts | 3 |
+| 4, a new cluster and its images | 112 | 11, the comparison | 3 |
+| 6, the repositories | 10 | 12, the list written | 4 |
+| 7, operators and Argo CD | 49 | 14, the first sync | 25 |
+| 8, registry and OpenBao | 2 | 15, backups again and a new archive | 449 |
+| 9, OpenBao read whole, the service in recovery mode | 49 | | |
 
-Most of step 15 is the restart of the servers with the plugin's sidecar, one after the other. The log gives the step's total only. When the same was done on the stage of that run, the base backup of `openbao-db` ended 210 s after the registry's, and that of `shared` 26 s after `openbao-db`'s: a server with open sessions waits for them, about three minutes, and one without does not.
+**Steps 8 and 14 are short here because an earlier, refused try had already brought the servers back.** Without such a try step 14 took 69 s, and step 8, after one that was killed at its first server, 114 s (`23b5230`).
+
+Most of step 15 is the restart of the servers with the plugin's sidecar, one after the other; the log gives the step's total only. When the same was done on the stage of the run on `23b5230`, the base backup of `openbao-db` ended 210 s after the registry's, and that of `shared` 26 s after `openbao-db`'s: a server with open sessions waits for them, about three minutes, and one without does not.
 
 ### Archives that were refused
 
@@ -49,25 +52,27 @@ Each with an honest archive as the control, which opened.
 | One byte changed; one signed by another key | No good signature by the key on paper |
 | With the start of an intrusion in step 1: an archive from after it, a moment after it, the tenants' data at a moment after it, and step 9 | From the time of the intruder; and a new, empty OpenBao is not built. The archive and the moment from before the intrusion were accepted |
 
-## Changed after these runs, not run on the cluster yet
+## What two reviews by reading found
 
-A review by reading found faults that the runs above had not met. The corrections have offline tests; **none of them has run on the cluster**, and neither have the cases that `check.sh`, `before.sh` and `archives.sh` have for them now.
+They found faults that the first runs had not met. Each correction has an offline test; the third column says what the runs above showed of it.
 
-| Fault | Now |
-|---|---|
-| A step wrote back the incident file of its start: an order given meanwhile was lost after its `OK` | Each change is a new numbered object, written only if the number is free. A step ends on the file as it is then, and is refused if what it read has changed. One step runs at a time |
-| A tenant purged between the archive and the loss made a whole copy of OpenBao refused | The registry of the same moment says which keys are missing rightly |
-| A failed upload or a dump cut short could still give an archive's name | Every part is read whole, and the stored archive is read back |
-| A second try of step 15 passed over a server without a base backup | The completed backup decides |
-| Key folders of OpenBao that another profile needs could be deleted | A folder names its profile and cluster |
-| A database that no tenant has was not noticed before the first sync | Step 14 stops and names it |
-| The comparison of living Secrets passed when it had read nothing | Each read is checked, and the number compared is printed |
-| The opened envelopes stayed on the computer | They go at the end of step 15, at a refused step 2, and with `close` |
-| A step taken over on another computer left the store's old secret in the cluster | It is written again while the server is not healthy |
+| Fault | Now | On the cluster |
+|---|---|---|
+| A step wrote back the incident file of its start: an order given meanwhile was lost after its `OK` | Each change is a new numbered object, written only if the number is free. A step ends on the file as it is then, and is refused if what it read has changed. One step runs at a time | Seen |
+| A tenant purged between the archive and the loss made a whole copy of OpenBao refused | The registry of the same moment says which keys are missing rightly | Seen |
+| A purged tenant whose key is still in OpenBao passed without a word | Refused: a purge empties OpenBao before the registry says deleted. Keys that an earlier recovery left pass by name (`leftover`) | Refused in the torn copy. `leftover` not exercised |
+| A try that was called dead could stop the OpenBao of the one that had gone on | OpenBao carries the mark of the try that has it, and that mark decides | Seen, with a mark written by the test in place of a second person |
+| A failed upload or a dump cut short could still give an archive's name | Every part is read whole, and the stored archive is read back | The good case only |
+| A second try of step 15 passed over a server without a base backup | The completed backup decides | Seen |
+| Key folders of OpenBao that another profile needs could be deleted | A folder names its profile and cluster | One profile only |
+| A database that no tenant has was not noticed before the first sync | Step 14 stops and names it, also a premium tenant's old copy | Seen, not for a premium tenant |
+| The comparison of living Secrets passed when it had read nothing | Each read is checked, and the number compared is printed | F2b |
+| The opened envelopes stayed on the computer | They go at the end of step 15, at a refused step 2, when a try was called dead, and with `close` | Seen, except `close` |
+| A step taken over on another computer left the store's old secret in the cluster | It is written again while the server is not healthy | Not exercised: one computer |
 
 ## What goes wrong when the order is left
 
-`task ref:platform-recovery-failures`, commit `f11c402`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 04:01 to 04:42. F1 to F3 took 1658 s. Lowest free disk 7504 MB. Log: `.work/platform-recovery/build/28-failures.log`, on this Mac only.
+`task ref:platform-recovery-failures`, commit `5e87465`, nothing uncommitted, a profile made new for it, on 2026-12-25: **exit 0**, from 09:54 to 10:33. F1 to F3 took 1615 s. Lowest free disk 7408 MB. Log: `.work/platform-recovery/build/39-failures.log`, on this Mac only.
 
 | Assertion | What was seen (one observation each) |
 |---|---|
@@ -82,7 +87,7 @@ F3 replaces one key in a living OpenBao. It is not the new, empty OpenBao that a
 
 ## What the runs found
 
-Faults of this piece, corrected before the run above:
+Faults of this piece, corrected before the runs above:
 
 | Seen | Now |
 |---|---|
@@ -92,14 +97,26 @@ Faults of this piece, corrected before the run above:
 | Step 9 said that the torn OpenBao was stopped while its Pod was still ending | It says so when the Pod is gone |
 | The end of a server that still has open sessions takes up to three minutes; the script of F1 waited two | It waits seven |
 | Naming a moment also took away the record that somebody had failed the step, so the same person could go on (from the correction below) | A failed try stays on record |
+| Whoever took step 15 over at once asked a server for a row while it restarted for its sidecar, and failed | The server is waited for first |
+| The second look at who has OpenBao, meant for a new cluster, would also have taken it from another try | It takes only an OpenBao that nobody has; each act looks at the mark |
 | The wait for the last log file waited for an empty one, when PostgreSQL had switched by itself a moment before. One whole run stopped on it | It waits for the file that holds the last record |
 | An older archive, truly signed, passed under a newer name; the start of an intrusion held for the archive only; a date or a number that cannot be read let everything pass (found by review) | The rules in `rebuild.mjs`, each with a test beside an accepted value, and the live cases above |
+
+## The runs before
+
+| Task | Commit | Result |
+|---|---|---|
+| `ref:platform-recovery` | `23b5230` | exit 0, 02:43 to 03:22 on 2026-12-25: the first whole run, before the reviews |
+| `ref:platform-recovery-failures` | `f11c402` | exit 0, 04:01 to 04:42 on 2026-12-25 |
+| `ref:platform-recovery` | `ea050eb` | Stopped after 30 minutes, exit 1, in P2d: the test wanted what the rule does not say, and it showed the second look described above |
+| `ref:gitops-bootstrap`, OpenBao opened by shares | `78177a1` | exit 0, 19 assertions, 08:18 to 08:25 on 2026-12-25. The commits after it change nothing of the bootstrap |
 
 ## Not exercised
 
 - **After an intrusion**: a new, empty OpenBao with every secret replaced is not built, so step 9 is refused. Step 14 with a choice for the tenants' data was tried as a rule, not on a cluster; every rebuild here took the newest.
 - Any cloud: the cluster's identity (step 5), a provider's secret store, a store at a provider.
 - Step 3, the old hub shut out, and step 13, Keycloak.
+- A key left by an earlier recovery (`leftover`); a try called dead on another computer: everything ran on one.
 - A second cluster, and a rebuild with a stamp that lives through all steps. F2 shows the order for its secrets only.
 - An image key replaced while a Pod runs.
 - Premium tenants, moves, Rancher, RKE2, Ceph, a real Git host, DNS, real sizes.
@@ -111,7 +128,7 @@ Faults of this piece, corrected before the run above:
 
 `t2.sh` on the minikube profile `cad`, Podman machine `cad`, on 2026-12-24. Local times. Only what was seen in these runs is recorded.
 
-**There are two complete runs.** The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
+**There are three complete runs.** The latest is on commit `16f1508`, on 2026-12-25, on a profile made new for it: **exit 0**, 15 assertions passed, 2588 s, with 902 looks of the watcher, none of which failed to read the cluster. OpenBao was then already on PostgreSQL, and the tenants had one common role in it. Its log: `.work/platform-recovery/rerun/t2.log`, on this Mac only. The first, on commit `65293e7`, is described in "The run that passed". The code was then changed after a review, and the whole script ran again on commit `50d017b`: see "The run on the changed code".
 
 ### The run that passed
 
