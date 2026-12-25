@@ -10,6 +10,7 @@ move are stand-ins in every test of the service.
 | Service (`task services:test`) | Two services on two stores, signatures by a real GnuPG; one test with two Git repositories and their hook |
 | Sequences of `model/faults.log` against the service | Each stops at the step where the service keeps the rule. Those of the one login's password are the Job's, and are not played |
 | Random orders | `MoveOrdersTests.cs`: 12 seeds, three hubs that all know each other, restores of a registry with the whole comparison |
+| Sources of different ages after a disaster | `MoveWitnessTests.cs`: ten moves, every moment of registry, Git, record store and last known list against each other, or lost: 98,740 combinations. None opened a tenant that the newest source knew to be at the other hub, and none led to a refusal that deletes an accepted copy. It knows only what a source holds: what happened after the newest of them nobody can tell |
 | Tenant files of a move | `reference/gitops/tenants/examples/`: the writer gives exactly these |
 
 **Not run:** the tests of the registry on PostgreSQL (`MoveDatabaseTests.cs`: the checks of the table, two calls at once);

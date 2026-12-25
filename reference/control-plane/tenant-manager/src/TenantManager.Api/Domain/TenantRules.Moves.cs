@@ -769,26 +769,28 @@ public static partial class TenantRules
     // ---- at both
 
     /// <summary>
-    /// What a refusal carries to a source that the tenant never left. Stopped for that move, it is marked as closed as the
-    /// target had it: called off, it stays closed. A tenant that works on is not closed by another hub's record; that is
-    /// written down, and a person gives the order here. Null when there is nothing to say.
+    /// What a refusal carries to a source that the tenant never left for that arrival. Only the refusal of the very arrival for
+    /// which the tenant is stopped now marks the row, as closed as the target had it: called off, it stays closed. Any other, an
+    /// old one that is shown again too, changes no row: it is written down as not in force here, and a person gives the order.
+    /// Null when it carries no order, or answers the departure that waits for it: then <see cref="TakeBack"/> takes the mark.
     /// </summary>
-    public static Decision? OrderOfARefusal(Tenant? tenant, MoveRecord refusal)
+    public static Decision? OrderOfARefusal(Tenant? tenant, MoveRecord refusal, MoveRecord? arrival)
     {
-        if (tenant is null || refusal.Closed == ClosedMarks.None)
+        if (tenant is null || refusal.Kind != RecordKinds.Refused || refusal.Closed == ClosedMarks.None || (tenant.State == TenantStates.Departed && MoveOf(tenant).HubGeneration == refusal.Generation))
         {
             return null;
         }
-        var detail = DetailOf(refusal);
-        if (tenant.State != TenantStates.Departing)
+        var ordered = $"{refusal.Target} refused generation {refusal.Generation} with `closed: {refusal.Closed}`";
+        var ofThisStop = tenant.State == TenantStates.Departing && arrival is { Kind: RecordKinds.Arrival }
+            && NotThisMove(refusal, RecordKinds.Refused, tenant, arrival.Source, arrival.Target, MoveOf(tenant).ArrivalGeneration) is null
+            && NotThisMove(arrival, RecordKinds.Arrival, tenant, refusal.Source, refusal.Target, refusal.Generation) is null && arrival.Key == MoveOf(tenant).ArrivalKey;
+        if (!ofThisStop)
         {
-            return new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, Detail: detail,
-                Reason: $"{refusal.Target} refused it with `closed: {refusal.Closed}`. The tenant is {tenant.State} here, and that order is not in force: give it here");
+            return new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, Detail: DetailOf(refusal), Reason: $"{ordered}. The tenant is {tenant.State} here, and that order is not in force: give it here");
         }
-        var move = MoveOf(tenant);
-        return ClosedMarks.Rank(refusal.Closed) <= ClosedMarks.Rank(move.Mark) ? null
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, OutboxKind: OutboxKinds.Move, Reason: $"{refusal.Target} refused it with `closed: {refusal.Closed}`: it stays closed when the move is called off", Detail: detail,
-                OnRow: t => t with { HubMove = move with { Mark = refusal.Closed } });
+        var mark = ClosedMarks.Highest(MoveOf(tenant).Mark, refusal.Closed);
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.RefusedWithOrder, OutboxKind: OutboxKinds.Move, Detail: DetailOf(refusal), Reason: $"{ordered}: it stays closed when the move is called off",
+            OnRow: t => t with { HubMove = MoveOf(t) with { Mark = mark } });
     }
 
     /// <summary>

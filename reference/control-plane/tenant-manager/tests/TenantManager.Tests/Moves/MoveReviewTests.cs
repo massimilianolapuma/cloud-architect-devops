@@ -350,4 +350,135 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _out.WriteLine($"another arrival: {again.Kind} {again.Reason}");
         Assert.Equal((ResultKind.Accepted, ResultKind.Accepted, 4), (r.Kind, again.Kind, a.Row!.Generation));
     }
+
+    /// <summary>An old refusal is a signed record for ever, and anybody can bring it again. It closes no later stop, and turns no move into an offboarding.</summary>
+    [Fact]
+    public async Task TheOrderOfAnEarlierRefusal_MarksNoLaterStop()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        var first = await Prepare(a, b);
+        await Must(b.Registry.SuspendAsync("acme", Rita, No));
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        var old = b.Store.Files[$"acme/{first}/refused"];
+        var second = await Prepare(a, b);
+        await Must(a.Moves.StopAsync("acme", second, "", Omar, No));
+
+        for (var i = 0; i < 2; i++)
+        {
+            var got = await a.Moves.ReceiveAsync(old, Omar, No);
+            Assert.Equal(ResultKind.Accepted, got.Kind);
+            Assert.Contains("not in force: give it here", got.Reason); // named each time
+        }
+        Assert.Equal((TenantStates.Departing, ClosedMarks.None), (a.Row!.State, a.Row.HubMove!.Mark));
+        Assert.Single(await a.Registry.EventsAsync("acme", No), e => e.Kind == EventKinds.RefusedWithOrder);
+
+        // The refusal of this very arrival does mark it.
+        await Must(b.Registry.SuspendAsync("acme", Rita, No));
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        await Must(a.Moves.ReceiveAsync(b.Store.Files[$"acme/{second}/refused"], Omar, No));
+        Assert.Equal(ClosedMarks.Suspended, a.Row!.HubMove!.Mark);
+    }
+
+    /// <summary>Everything but one thing is right: then the row is not marked.</summary>
+    [Fact]
+    public void OnlyTheRefusalOfThisArrival_MarksTheRow()
+    {
+        var arrival = Records.Arrival();
+        var row = Ready() with { State = TenantStates.Departing, HubMove = new HubMove { Stop = 1, ArrivalGeneration = 2, ArrivalKey = arrival.Key, EncryptedColumns = "" } };
+        var refusal = Records.Refused() with { Closed = ClosedMarks.Offboarding, Departure = MoveRecord.NoDeparture };
+        string? Mark(Tenant t, MoveRecord r, MoveRecord? of) => TenantRules.OrderOfARefusal(t, r, of) is { } d && d.OnRow is { } change ? change(t).HubMove!.Mark : null;
+        Assert.Equal(ClosedMarks.Offboarding, Mark(row, refusal, arrival));
+        Assert.Null(Mark(row, refusal with { Generation = 3 }, arrival with { Generation = 3 }));
+        Assert.Null(Mark(row, refusal with { Target = Records.C }, arrival));
+        Assert.Null(Mark(row, refusal with { Target = Records.C }, arrival with { Target = Records.C, Key = "another" }));
+        Assert.Null(Mark(row, refusal with { Source = Records.C }, arrival));
+        Assert.Null(Mark(row, refusal with { Env = "test" }, arrival));
+        Assert.Null(Mark(row, refusal with { Tenant = "globex" }, arrival));
+        Assert.Null(Mark(row, refusal, null));
+        Assert.Null(Mark(row with { State = TenantStates.Ready }, refusal, arrival));
+        Assert.Null(TenantRules.OrderOfARefusal(row, refusal with { Closed = ClosedMarks.None }, arrival));
+    }
+
+    public static TheoryData<string> Killed => ["says arrival", "takes arrival", "says copied", "takes copied", "says departure", "takes departure", "says taken", "takes taken", "says refused", "takes refused", "takes refused, never left", "says refused, of a return", "takes the refusal of two people"];
+
+    /// <summary>
+    /// Each record, said and taken: the store has it, and the service is killed before the row. The same call again ends exactly as
+    /// if nothing had happened: the same row, the same events, the same store.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Killed))]
+    public async Task KilledBetweenTheStoreAndTheRow_TheSameCallEndsAsIfNothingHadHappened(string step)
+    {
+        async Task<(string Row, string Events, string Store, string? Reason)> Play(bool kill)
+        {
+            var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+            a.Registry.Seed(Ready());
+            (HubInMemory Hub, Func<Task<RegistryResult>> Call) at = default;
+            Func<Task<RegistryResult>> Bring(HubInMemory from, HubInMemory to, string name) => () => to.Moves.ReceiveAsync(from.Store.Files[name], Omar, No);
+            async Task Until(string what)
+            {
+                await Must(b.Moves.ArriveAsync(new ArrivalPlan("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-x", Records.A, 1, Records.Build, ""), Omar, No));
+                b.Cluster.MadeThePair(b.Row!);
+                if (what == "arrival") return;
+                await Must(b.Moves.SayArrivalAsync("acme", null, Omar, No));
+                if (what == "arrival said") return;
+                await Carry(b, a, "acme/2/arrival");
+                await Must(a.Moves.StopAsync("acme", 2, "", Omar, No));
+                a.Cluster.RanAtTheSource(a.Row!, "data");
+                if (what == "copied") return;
+                await Must(a.Moves.SayCopiedAsync("acme", Records.B, 2, MadeIn.Stop(a.Row!.HubMove!.Stop), No));
+                if (what == "copied said") return;
+                await Carry(a, b, "acme/2/copied-1");
+                b.Cluster.Loaded(b.Row!, "data");
+                if (what == "departure") return;
+                await Must(a.Moves.DepartAsync("acme", Records.B, 2, Omar, No));
+                if (what == "departure said") return;
+                await Carry(a, b, "acme/2/departure");
+            }
+            switch (step)
+            {
+                case "says arrival": await Until("arrival"); at = (b, () => b.Moves.SayArrivalAsync("acme", null, Omar, No)); break;
+                case "takes arrival": await Until("arrival said"); at = (a, Bring(b, a, "acme/2/arrival")); break;
+                case "says copied": await Until("copied"); at = (a, () => a.Moves.SayCopiedAsync("acme", Records.B, 2, MadeIn.Stop(1), No)); break;
+                case "takes copied": await Until("copied said"); at = (b, Bring(a, b, "acme/2/copied-1")); break;
+                case "says departure": await Until("departure"); at = (a, () => a.Moves.DepartAsync("acme", Records.B, 2, Omar, No)); break;
+                case "takes departure": await Until("departure said"); at = (b, Bring(a, b, "acme/2/departure")); break;
+                case "says taken": await Until(""); at = (b, () => b.Moves.AcceptAsync("acme", Omar, No)); break;
+                case "takes taken": await Until(""); await Must(b.Moves.AcceptAsync("acme", Omar, No)); at = (a, Bring(b, a, "acme/2/taken")); break;
+                case "says refused": await Until(""); at = (b, () => b.Moves.RefuseAsync("acme", Omar, No)); break;
+                case "takes refused": await Until(""); await Must(b.Moves.RefuseAsync("acme", Omar, No)); at = (a, Bring(b, a, "acme/2/refused")); break;
+                case "takes refused, never left":
+                    await Until("departure");
+                    await Must(b.Registry.SuspendAsync("acme", Rita, No));
+                    await Must(b.Moves.RefuseAsync("acme", Omar, No));
+                    at = (a, Bring(b, a, "acme/2/refused"));
+                    break;
+                case "says refused, of a return":
+                    await Move(a, b);
+                    await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Rita, No));
+                    await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Ada, No));
+                    await Prepare(b, a);
+                    at = (a, () => a.Moves.RefuseAsync("acme", Omar, No));
+                    break;
+                default:
+                    await Until("");
+                    at = (b, () => b.Moves.ReceiveAsync(WordSeal.Sign(Records.Emergency().Render(), HubInMemory.EmergencyKey), Omar, No));
+                    break;
+            }
+            if (kill)
+            {
+                at.Hub.Store.LoseTheAnswer = true;
+                await Assert.ThrowsAsync<RecordStoreException>(at.Call);
+                at.Hub.Store.LoseTheAnswer = false;
+            }
+            var last = await at.Call();
+            Assert.True(last.Kind == ResultKind.Accepted, $"{step}, killed {kill}: {last.Reason}");
+            var row = at.Hub.Row!;
+            return ($"{row.State}/{row.Generation} {System.Text.Json.JsonSerializer.Serialize(row.HubMove is { } m ? m with { ArrivalKey = null } : null)}", string.Join(", ", (await at.Hub.Registry.EventsAsync("acme", No)).Select(e => e.Kind)),
+                string.Join(", ", at.Hub.Store.Files.Keys), last.Reason);
+        }
+
+        Assert.Equal(await Play(false), await Play(true));
+    }
 }
