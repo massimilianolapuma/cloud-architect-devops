@@ -239,7 +239,7 @@ See [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) (s
 
 ## Tenant registry and identifier
 
-![The seven tenant states, provisioning, ready, migrating, suspended, deleting, deleted and failed, with the API call or event on each transition, the second approval before an offboarding starts, and the commit each transition writes](pathname:///diagrams/01-multi-tenant/tenant-lifecycle-states.svg)
+![Seven tenant states, provisioning, ready, migrating, suspended, deleting, deleted and failed, with the API call or event on each transition, the second approval before an offboarding starts, and the commit each transition writes; and, in a box without arrows, the four states of a move to another hub: departing, departed, arriving and refused](pathname:///diagrams/01-multi-tenant/tenant-lifecycle-states.svg)
 
 **Source of truth.** The registry is the source of truth for which tenants exist, their tier, placement and state; Git is the desired state of the clusters, derived from the registry, one file per tenant. This follows Microsoft's catalog, ["usually stored in a database"](https://learn.microsoft.com/azure/architecture/guide/multitenant/approaches/control-planes). The registry has its own CloudNativePG cluster, separate from tenant databases, because Microsoft asks the control plane to have ["separate database servers, application servers, and other components"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes). A tenant's placement reaches the workloads as configuration through GitOps; how a request finds its tenant is decided in [ADR 0007](/adr/0007-tenant-identity-and-routing.md).
 
@@ -505,7 +505,7 @@ The offboardings now suspend first, so they take longer: `deleted` 229 s after t
 - [ ] Configure the AppProject with `sourceIntegrity` in mode `strict`, a fixed project, and the tenants source verified (`path: .`, no `ref`-only source).
 - [ ] Put the protection marks and `retain` policies on every data-bearing object, and `Retain` on premium volumes; test that a lost tenant file deletes nothing.
 - [ ] Give the API three roles, require a second `offboarder` for offboarding, and let an `operator` suspend alone.
-- [ ] Build the move from `suspended` to `deleting` at the end of the grace period and the cancellation of an offboarding, which `reference/control-plane/` does not contain; only then set the grace period to 30 days (with the piece as it is, any value above 0 leaves an approved tenant `suspended` for good).
+- [ ] Set the grace period to 30 days, and try its end once with a short period before you rely on it: in `reference/control-plane/` a period longer than 0 has run in the service's tests only. Build the cancellation of an approved offboarding, which the piece does not contain.
 - [ ] Set the `failed` deadline (30 minutes for the standard tier); set the premium deadline from measured creation times.
 - [ ] Fill in the availability, RTO and RPO of the control plane for the installation.
 - [ ] Record `deleted_at` and `backups_expire_at` for every deletion, and keep the evidence 24 months (public administration, healthcare) or at least 12 months; check the backup policy for enforced retention before promising a date.

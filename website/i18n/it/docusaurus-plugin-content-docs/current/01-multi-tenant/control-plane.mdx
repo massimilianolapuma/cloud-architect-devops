@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-08
-source_sha256: 3fb5d9740129f93e5a8bcadc0027b513c8eff3accfe122a5fea732c43a637f0b
+source_sha256: 94dc71cd08ed2f3cdc536d66935c9bb4230bc647a51eb787ec08219f584cff54
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -240,7 +240,7 @@ Vedi [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) (
 
 ## Registro dei tenant e identificatore
 
-![I sette stati del tenant, provisioning, ready, migrating, suspended, deleting, deleted e failed, con la chiamata API o l'evento su ogni transizione, la seconda approvazione prima dell'avvio di un offboarding e il commit che ogni transizione scrive](pathname:///diagrams/01-multi-tenant/tenant-lifecycle-states.svg)
+![Sette stati del tenant, provisioning, ready, migrating, suspended, deleting, deleted e failed, con la chiamata API o l'evento su ogni transizione, la seconda approvazione prima dell'avvio di un offboarding e il commit che ogni transizione scrive; e, in un riquadro senza frecce, i quattro stati di uno spostamento verso un altro hub: departing, departed, arriving e refused](pathname:///diagrams/01-multi-tenant/tenant-lifecycle-states.svg)
 
 **Fonte di verità.** Il registro è la fonte di verità per quali tenant esistono, il loro livello, posizionamento e stato; Git è lo stato desiderato dei cluster, derivato dal registro, un file per tenant. Segue il catalogo di Microsoft, ["usually stored in a database"](https://learn.microsoft.com/azure/architecture/guide/multitenant/approaches/control-planes). Il registro ha un proprio cluster CloudNativePG, separato dai database dei tenant, perché Microsoft chiede al control plane di avere ["separate database servers, application servers, and other components"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/control-planes). Il posizionamento di un tenant arriva ai workload come configurazione tramite GitOps; come una richiesta trovi il suo tenant è deciso in [ADR 0007](/adr/0007-tenant-identity-and-routing.md).
 
@@ -506,7 +506,7 @@ Gli offboarding ora sospendono prima, quindi durano di più: `deleted` 229 s dop
 - [ ] Configurare l'AppProject con `sourceIntegrity` in modalità `strict`, un progetto fisso e la sorgente dei tenant verificata (`path: .`, nessuna sorgente solo `ref`).
 - [ ] Mettere le marcature di protezione e le policy `retain` su ogni oggetto che contiene dati, e `Retain` sui volumi premium; verificare che un file di tenant perso non cancelli nulla.
 - [ ] Dare alla API tre ruoli, richiedere un secondo `offboarder` per l'offboarding e lasciare che un `operator` sospenda da solo.
-- [ ] Costruire il passaggio da `suspended` a `deleting` alla fine del periodo di grazia e l'annullamento di un offboarding, che `reference/control-plane/` non contiene; solo allora impostare il periodo di grazia a 30 giorni (con il pezzo così com'è, qualunque valore sopra 0 lascia un tenant approvato `suspended` per sempre).
+- [ ] Impostare il periodo di grazia a 30 giorni, e provarne una volta la fine con un periodo breve prima di farci affidamento: in `reference/control-plane/` un periodo superiore a 0 è stato eseguito solo nei test del servizio. Costruire l'annullamento di un offboarding approvato, che il pezzo non contiene.
 - [ ] Impostare la scadenza `failed` (30 minuti per il livello standard); impostare la scadenza premium a partire dai tempi di creazione misurati.
 - [ ] Compilare disponibilità, RTO e RPO del control plane per l'installazione.
 - [ ] Registrare `deleted_at` e `backups_expire_at` per ogni cancellazione, e conservare l'evidenza 24 mesi (pubblica amministrazione, sanità) o almeno 12 mesi; controllare la policy dei backup per la enforced retention prima di promettere una data.

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-11-20
-source_sha256: 2c26c0e7a105e8825c8c27e98a9f72e4dfc87820919c9c8a6d99e76738e609a3
+source_sha256: eb5543bcf5a0bbb374334553a9c33beb1941138c0b68d270c1d6d3da1c9ad191
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -57,7 +57,7 @@ Far girare un componente aperto su un cluster gestito non ne fa un problema del 
 - **Gate**: un controllo sì o no applicato prima di qualsiasi punteggio; un candidato che non supera un gate non viene valutato.
 - **Registro del lock-in**: l'elenco di ogni dipendenza specifica di un provider usata dalla piattaforma, ciascuna con la sua via d'uscita e la data dell'ultima prova di uscita, che è ciò che chiedono le linee guida di Microsoft sulla sovranità quando dicono di [documentare le dipendenze proprietarie e provare le uscite](https://learn.microsoft.com/azure/azure-sovereign-clouds/sovereignty-implementation).
 
-![Mappa delle capability: per ciascuna capability da C1 a C13, la sua interfaccia aperta e il verdetto su Azure, Google Cloud e on-prem Rancher/RKE2, colorato come nativo, componente aperto, pareggio deciso da un topic o fuori dal substrato](pathname:///diagrams/01-multi-tenant/capability-map.svg)
+![Mappa delle capability: per ciascuna capability da C1 a C13, e per l'infrastruttura fuori da Kubernetes, la sua interfaccia aperta e il verdetto su Azure, Google Cloud e on-prem Rancher/RKE2, colorato come nativo, componente aperto, pareggio deciso da un topic o fuori dal substrato](pathname:///diagrams/01-multi-tenant/capability-map.svg)
 
 ## Decidere
 
