@@ -323,6 +323,7 @@ export class Move {
     await target.job(tenant, ['erasures'], { generation, number: stop, seconds: this.wait });
     await target.withFolder(tenant, `in-${stop}`, { seconds: this.wait }, (pod) => pod.remove('erasures.json', 'erasures-of-the-source.json'));
     await rm(folder, { recursive: true, force: true });
+    this.m.loaded = stop;
     return `both lists equal, every encrypted field opens with the key of ${target.name}, and its list of erasures has every line of ${source.name}`;
   }
 
@@ -349,8 +350,24 @@ export class Move {
     const by = person(o, 'by');
     if (!!o.go === !!o.back) throw new Usage('--go or --back');
     if (o.back) return this.back(o);
-    this.m.decision = { go: true, by, subject: await this.source.subject(), at: this.now().toISOString() };
-    return `${by} says go, ${this.m.decision.at}. Somebody else runs step 9`;
+    const { tenant, generation, stop, build } = this.m;
+    if (!stop || this.m.loaded !== stop) throw new Usage('nothing is loaded: step 7');
+    const { target } = this;
+    if (Object.hasOwn(o, 'no-backup')) { need(o, 'no-backup'); if (!/\S/.test(o['no-backup'])) throw new Usage('--no-backup needs its reason'); }
+    delete this.m.decision; // an earlier go does not outlive a check that fails now
+    const release = await target.evidenceOf(build);
+    const backup = o['no-backup'] ? { none: o['no-backup'].trim(), by } : await target.backupAfterLoad(tenant, generation, stop);
+    this.m.decision = { go: true, by, subject: await this.source.subject(), at: this.now().toISOString(), stop, backup, release };
+    return `${by} says go, ${this.m.decision.at}; ${backup.none ? `NO BACKUP was looked for at ${target.name}, says ${by}: ${backup.none}` : `the first backup at ${target.name} is ${backup.name}, begun ${backup.begun}`}; the evidence of ${release} is there. Somebody else runs step 9`;
+  }
+
+  /** The go of step 8 was for one stop, and with a backup, or with a reason for none. */
+  decided() {
+    const { decision, stop } = this.m;
+    if (!decision?.go) throw new Usage('nobody has said go: step 8');
+    if (decision.stop !== stop) throw new Usage(`the go of ${decision.by} was for another stop: step 8 again`);
+    if (!decision.backup?.name && !decision.backup?.none) throw new Usage('step 8 has neither a backup at the target nor a reason for none: step 8 again');
+    return decision;
   }
 
   /** The way back, until the acceptance. A person resumes the tenant at the source afterwards. */
@@ -382,8 +399,8 @@ export class Move {
 
   /** 9. */
   async depart() {
-    if (!this.m.decision?.go) throw new Usage('nobody has said go: step 8');
-    const { tenant, generation, to, was, decision } = this.m;
+    const decision = this.decided();
+    const { tenant, generation, to, was } = this.m;
     // No service knows of the decision, so this is a check of the script: two tokens, in two runs.
     if ((await this.source.subject()) === decision.subject) throw new Refused(`${decision.by} said go and cannot be the one who signs the departure too: another person runs step 9`);
     await this.source.post(tenant, 'departure', { to, generation });
@@ -395,7 +412,7 @@ export class Move {
   async accept() {
     const { tenant, generation, to, build } = this.m;
     const { target } = this;
-    if ((await target.tenant(tenant))?.state === 'arriving') await target.call('POST', `/tenants/${tenant}/move/acceptance`);
+    if ((await target.tenant(tenant))?.state === 'arriving') { this.decided(); await target.call('POST', `/tenants/${tenant}/move/acceptance`); }
     const end = Date.now() + this.wait * 1000;
     for (;;) {
       const row = await target.tenant(tenant);

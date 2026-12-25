@@ -5,6 +5,8 @@
 //   kubectl     the program and its first arguments, for example ["kubectl", "--context", "cad"]
 //   exec        the user of the cluster who gets the right to `exec` into one Pod, for the time of one step
 //   impersonate true: the calls of `exec` are made as that user, so that they have that right and no other
+//   evidence    { "get": [...], "from": "..." }: the program that prints this hub's evidence record of a build, after it has
+//               checked the signature; `{build}` in an argument is the chart's digest. `from`: who brings a missing one
 //   erasures    { "get": [...], "put": [...] }: the programs that read and write this hub's list of erasures in its
 //               store. `{id}` in an argument is the tenant. The list goes through standard output and input only
 // No token is in it. MOVE_ME names the file of the one person who runs this step, of mode 600: { "site-a": "<file of
@@ -171,6 +173,45 @@ export class Hub {
     const gone = await run([...this.kubectl, '-n', this.namespace, 'delete', 'rolebindings.rbac.authorization.k8s.io,roles.rbac.authorization.k8s.io', '-l', `cad.piece=provider-migration,tenant.cad/id=${id}`, '-o', 'name']);
     if (gone.code !== 0) throw new NotYet(`${this.name}: NOBODY KNOWS WHETHER A RIGHT TO \`exec\` IS LEFT: ${firstLine(gone.errors)}`);
     return gone.text.split('\n').filter(Boolean);
+  }
+
+  // ---- what the target needs before a person says go
+
+  async objects(what, ...where) {
+    const got = await run([...this.kubectl, 'get', what, ...where, '-o', 'json']);
+    if (got.code !== 0) throw new NotYet(`${this.name}: ${what} cannot be read: ${firstLine(got.errors)}`);
+    try { return JSON.parse(got.text).items; } catch { throw new NotYet(`${this.name}: the answer about ${what} cannot be read`); }
+  }
+
+  /**
+   * A completed base backup of the server that holds the tenant's database, begun after the load had ended. Both
+   * times are the cluster's: that of the Job `in` of this very stop, and that of the backup.
+   */
+  async backupAfterLoad(id, generation, stop) {
+    const name = `tenant_${id.replaceAll('-', '_')}`;
+    const jobs = await this.objects('jobs.batch', '-n', this.namespace, '-l', `tenant.cad/id=${id},tenant.cad/mode=in,tenant.cad/generation=${generation},tenant.cad/stop=${stop}`);
+    const loaded = jobs.map((j) => Date.parse(j.status?.completionTime)).filter((t) => !Number.isNaN(t)).sort((x, y) => y - x)[0];
+    if (loaded === undefined) throw new NotYet(`${this.name}: nobody knows when the load of stop ${stop} ended: its Job is not there, or has not ended well`);
+    const shared = (await this.objects('databases.postgresql.cnpg.io', '-A')).filter((d) => d.spec.name === name && d.spec.ensure !== 'absent').map((d) => [d.metadata.namespace, d.spec.cluster.name]);
+    const own = (await this.objects('clusters.postgresql.cnpg.io', '-n', `tenant-${id}`)).filter((c) => c.spec.bootstrap?.initdb?.database === name).map((c) => [c.metadata.namespace, c.metadata.name]);
+    const servers = [...shared, ...own];
+    if (servers.length !== 1) throw new NotYet(`${this.name}: ${servers.length ? `${servers.map((s) => s.join('/')).join(' and ')} each say that they hold ${name}` : `no server says that it holds ${name}`}`);
+    const [[namespace, server]] = servers;
+    const good = (await this.objects('backups.postgresql.cnpg.io', '-n', namespace))
+      .filter((b) => b.spec.cluster?.name === server && b.status?.phase === 'completed' && Date.parse(b.status.startedAt) > loaded)
+      .sort((x, y) => Date.parse(x.status.startedAt) - Date.parse(y.status.startedAt))[0];
+    if (!good) throw new NotYet(`${this.name}: no completed base backup of ${namespace}/${server} was begun after the load, which ended at ${new Date(loaded).toISOString()}. Make one and wait for it, or --no-backup "<reason>" if this installation backs up otherwise`);
+    return { name: `${namespace}/${good.metadata.name}`, server: `${namespace}/${server}`, begun: good.status.startedAt, ended: good.status.stoppedAt };
+  }
+
+  /** The writer of releases reads this record. Without it the accepted tenant gets no product. */
+  async evidenceOf(build) {
+    if (!Array.isArray(this.evidence?.get) || !this.evidence.from) throw new Usage(`hub ${this.name}: evidence (get, from) is missing in the file of the hubs`);
+    const got = await run(this.evidence.get.map((a) => a.replaceAll('{build}', build)));
+    let record;
+    try { record = JSON.parse(got.text); } catch { /* said below */ }
+    if (got.code !== 0 || record?.chart !== build || !record.build) throw new NotYet(`${this.name} has no signed evidence record of ${build}, and without it the tenant gets no product. ${this.evidence.from} brings it`);
+    return record.build;
   }
 
   // ---- the list of erasures in this hub's store

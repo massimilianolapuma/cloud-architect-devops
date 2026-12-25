@@ -12,7 +12,7 @@ const argv = process.argv.slice(2);
 const take = (flag) => { const i = argv.indexOf(flag); if (i < 0) return null; const [, v] = argv.splice(i, 2); return v; };
 const end = argv.indexOf('--');
 const command = end < 0 ? [] : argv.splice(end).slice(1);
-const context = take('--context'); const as = take('--as'); take('-n'); take('-c'); const label = take('-l'); take('-o');
+const context = take('--context'); const as = take('--as'); const space = take('-n'); take('-c'); const label = take('-l'); take('-o');
 const root = join(process.env.KUBE_ROOT ?? die('no KUBE_ROOT'), context ?? die('no --context'));
 const [pods, rights] = ['pods', 'rights'].map((d) => join(root, d));
 mkdirSync(rights, { recursive: true });
@@ -34,6 +34,12 @@ if (verb === 'wait') {
   }
 } else if (verb === 'delete') {
   for (const a of argv.filter((x) => x.includes('/'))) { const [kind, name] = a.split('/'); rmSync(join(rights, `${kind.startsWith('rolebinding') ? 'RoleBinding' : 'Role'}.${name}`), { force: true }); }
+} else if (verb === 'get') {
+  // What the stand-in of the Jobs and the test have put there: { "<resource>": [objects] }
+  const file = join(root, 'objects.json');
+  const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const items = (all[argv[0]] ?? []).filter((o) => (argv.includes('-A') || o.metadata.namespace === space) && (!label || label.split(',').every((l) => { const [k, v] = l.split('='); return o.metadata.labels?.[k] === v; })));
+  console.log(JSON.stringify({ kind: 'List', items }));
 } else if (verb === 'exec') {
   const stdin = argv[0] === '-i' && argv.shift();
   const pod = argv.shift();
