@@ -33,8 +33,8 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | | Say | Before |
 |---|---|---|
 | This hub has never taken part in a move | `none:<your name>` | It is refused if a row, a file, the list or the settings show one |
-| It has, and its record store answers | `store` | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
-| Its record store came back from an older copy | `store:<your name>` | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). Your name says that it is whole again |
+| It has, its record store answers, and nothing in it is missing | `store`, without a name | Set the service's settings `Moves__*` in this shell, for steps 11 and 12 |
+| Something is missing in its record store: it came back from an older copy | `'store:<name> and <name>'`, two people | First bring every record back from the other hub (`GET /move-records/<id>/<generation>/<record>` there, `recovery add-record <file>` here). The two names say that it is whole again |
 
 *The order `no-move`*: only a living cluster knows a generation of a tenant, and the comparison stops there. Ask the other hub. If it has an `arrival` for it, bring that record. If not: `order <tenant> <generation> no-move`.
 
@@ -50,7 +50,7 @@ Nothing is lost here but the last hours of the two: a snapshot of the volumes wa
 | 2 | Before | The ApplicationSet controller at zero: `kubectl --context <hub> -n argocd scale deployment/argocd-applicationset-controller --replicas=0`. A window stops syncs, not the deletion of a tenant whose file is missing | No Pod of it left |
 | 3 | Before | `tenant-manager` in recovery mode (`recovery.enabled`, with a contact) | A change through the API: 503 |
 | 4 | | Registry and Git come back, both to one moment. If the Git server could not be kept away until now, do 1 and 2 at once, and then look at every tenant that the records call departed: is it running? | |
-| 5 | After | The comparison with the record store, by a person who gives their name: `recovery compare` with `--move-records store`, or `store:<name>` if the store came back too; each cluster as a new file of `read-cluster.sh`; `--registry-at unknown --openbao-at living`, because OpenBao did not go back with them: two different moments are refused, and `unknown` puts onto the list which keys somebody has to look at. The orders since then come from the people who gave them | The list, then two signatures, then `recovery apply` |
+| 5 | After | The comparison with the record store: `recovery compare` with `--move-records store`, or `'store:<name> and <name>'` if records are missing there too, by two people; each cluster as a new file of `read-cluster.sh`; `--registry-at unknown --openbao-at living`, because OpenBao did not go back with them: two different moments are refused, and `unknown` puts onto the list which keys somebody has to look at. The orders since then come from the people who gave them | The list, then two signatures, then `recovery apply` |
 | 6 | After | Recovery mode off, the controller at one, `syncWindows` to `null`, in this order | Every tenant `Synced`; one that left stays `departed` |
 
 Do not run `task controlplane:up`, or whatever installs Argo CD here, between 1 and 6: it starts the controller again and takes the window away. If the snapshot is already in place when you are called, 1 and 2 are still first.

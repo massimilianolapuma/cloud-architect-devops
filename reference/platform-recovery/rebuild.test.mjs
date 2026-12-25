@@ -264,7 +264,7 @@ test('a leftover is named with its tenant, its generation and a reason, and take
   for (const [t, g, why, by] of [['A!', 1, 'x', 'C'], ['acme', 0, 'x', 'C'], ['acme', 1, ' ', 'C'], ['acme', 1, 'x', '']]) assert.throws(() => chooseLeftover(until(11), t, g, why, by, t0));
 });
 test('who knows of the moves between hubs is said, in one of three forms', () => {
-  for (const good of ['store', 'store:Anna', 'none:Anna Maria', "none:Niccolò D'Este"]) assert.equal(moveRecords(good), good);
-  for (const bad of ['', undefined, 'none', 'none:', 'none: x', 'store:', 'all', 'none:x\ny', 'none:--out', 'store;x', 'in-cluster=lost']) assert.throws(() => moveRecords(bad), /--move-records/, String(bad));
+  for (const good of ['store', 'store:Anna and Bert', 'none:Anna Maria', "none:Niccolò D'Este"]) assert.equal(moveRecords(good), good);
+  for (const bad of ['', undefined, 'none', 'none:', 'none: x', 'store:', 'store:Anna', 'store:Anna and Anna', 'store:Anna and ', 'store:a and b and c', 'all', 'none:x\ny', 'none:--out', 'store;x', 'in-cluster=lost']) assert.throws(() => moveRecords(bad), /--move-records/, String(bad));
   assert.equal(order(until(11), 'acme', 2, 'no-move', 'Cleo', at).orders[0].order, 'no-move'); assert.throws(() => order(until(11), 'acme', 2, 'no-move', 'Cleo', at, 'file'), /from where/);
 });
