@@ -147,7 +147,8 @@ EOF_SQL
   wait_for 180 "the writer of ${STAY}" writes 25 || setup_fail "${STAY} does not write"
 }
 writes() { [ "$(kc -n "tenant-${STAY}" logs writer 2>/dev/null | grep -c '^ok ')" -ge "$1" ]; }
-near_is() { as_tenant "$NEAR" <<<"SELECT count(*) || ' ' || md5(string_agg(id || who || body, ',' ORDER BY id)) FROM orders"; kc -n "tenant-${NEAR}" get pods -o json | jq -r '[.items[].metadata.uid] | sort | join(",")'; }
+# Its rows, and the Pods of its product: the Pod of a migration comes and goes with each release.
+near_is() { as_tenant "$NEAR" <<<"SELECT count(*) || ' ' || md5(string_agg(id || who || body, ',' ORDER BY id)) FROM orders"; kc -n "tenant-${NEAR}" get pods -l app.kubernetes.io/name=app -o json | jq -r '[.items[].metadata.uid] | sort | join(",")'; }
 
 others_are_well() {
   local ok bad last lost

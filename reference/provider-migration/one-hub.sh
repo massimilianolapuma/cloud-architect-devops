@@ -176,7 +176,8 @@ done
 operator_looks
 shut "$ID" || fail "after the kills and the operator the old password opens"
 shared postgres "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'tenant_mv_acme' AND query = 'SELECT pg_sleep(900)'" >/dev/null; wait "$BUSY" 2>/dev/null || true
-if ! wait_for 1200 "the Job out" job_done "$OUT"; then fail "the Job out: failed $(job_failed "$OUT" && echo yes || echo no); $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"; fi
+# The session of a killed Pod, and the lock with it, is given up by the server after 30 s. Nobody helps.
+if ! wait_for 300 "the Job out" job_done "$OUT"; then fail "the Job out: failed $(job_failed "$OUT" && echo yes || echo no); $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"; fi
 operator_looks
 stays 60 "the operator put the old password back in a stop" shut "$ID"
 expect_eq "$(sessions "$ID") $(app_pods "$ID")" "0 0" "sessions and Pods in the stop"
