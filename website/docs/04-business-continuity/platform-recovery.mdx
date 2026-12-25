@@ -772,14 +772,14 @@ export REBUILD_BY=ada
 
 Statements about products were read from their documentation on 2026-12-24. The totals of the three matrices and their changes of weight were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md.
+**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
-  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 tests passed**. Offline.
+  - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 tests passed**, and 105 at `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 tests passed**. Offline. The larger searches of 2026-12-24, with a name used up to three times, went through 14,959,400 states and all ended. Of 37 faults put into the rules on purpose 27 were found. **The other ten were not noticed**: by the notes of those runs they need a person who errs or an event that the model does not have, end in a limit that is already listed, or make no difference. So the model says nothing for or against those ten rules.
   - `tsort` on the list of needs above, with the incident file first, 2026-12-25: exit 0, no circle.
-  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:11 to 09:53, of which the proof 1756 s.
-  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:54 to 10:33, of which F1 to F3 1615 s.
+  - `task ref:platform-recovery`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:11 to 09:53, of which the proof 1756 s. Again on commit `edcf920`: **exit 0**, from 21:46 to 22:27, of which the proof 1743 s.
+  - `task ref:platform-recovery-failures`, 2026-12-25, commit `5e87465`: **exit 0**, from 09:54 to 10:33, of which F1 to F3 1615 s. Again on commit `edcf920`: **exit 0**, from 22:27 to 23:06, of which F1 to F3 1545 s. The table holds for both pairs of runs. In none of them had a tenant moved between hubs: a person said so in step 11 of the rebuild (`--move-records none:<name>`).
 
     | Id | What was seen |
     |---|---|
