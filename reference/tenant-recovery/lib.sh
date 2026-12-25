@@ -82,7 +82,8 @@ size_kb() { sql "$1" "$2" postgres <<<"SELECT pg_database_size('$3') / 1024"; }
 healthy() { [ "$(kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}/{.status.readyInstances}')" = "Cluster in healthy state/1" ]; }
 # archive_path <namespace> <server>: the server's folder in the store
 archive_path() { kc -n "$1" get clusters.postgresql.cnpg.io "$2" -o json | jq -r --arg p "$PLUGIN" '[.spec.plugins[]? | select(.name == $p) | .parameters.serverName][0] // .metadata.name'; }
-new_log() { sql "$1" "$2" postgres <<<"SELECT pg_walfile_name(pg_switch_wal())"; } # closes the log file, prints its name
+# Closes the log file, prints its name. One byte back: right after a switch PostgreSQL 17 names the next file, still empty.
+new_log() { sql "$1" "$2" postgres <<<"SELECT pg_walfile_name(pg_switch_wal() - 1)"; }
 archived() { # everything up to that log file is in the store
   [ "$(sql "$1" "$2" postgres <<<"SELECT coalesce(last_archived_wal >= '$3', false) FROM pg_stat_archiver")" = t ]; }
 backup() { # backup <namespace> <server> <name>

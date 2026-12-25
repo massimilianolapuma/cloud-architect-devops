@@ -88,7 +88,7 @@ archive_key_ids() {
 DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
 window() { kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null; }
 step_7() {
-  local n other image id compared=0 unknown=""
+  local n image id compared=0 other="" unknown=""
   part_operators
   for n in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do kc apply --server-side --force-conflicts -f - < "${OPENED}/stick/${n}.json" >/dev/null; done
   archive_key_ids
