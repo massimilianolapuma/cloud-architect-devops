@@ -284,4 +284,30 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         Assert.Equal((2, new HubMove { LivedHere = true }), (again.Generation, again.HubMove));
         Assert.Null(Ok(await _a.Registry.OnboardAsync(new NewTenant("globex", "Test", "prod", "standard", "pool-a", "customer", "standard"), Omar, None)).HubMove);
     }
+
+    /// <summary>An order to close an id without a row: the event stands alone, twice too, and makes no tenant and no work for the writer.</summary>
+    [Fact]
+    public async Task AnOrderForAnIdWithoutARow_IsWrittenDown()
+    {
+        await _a.Registry.CloseIdAsync("acme", Omar, None);
+        await _a.Registry.CloseIdAsync("acme", new Audit("carla", "k2"), None);
+
+        Assert.Null(await _a.Registry.GetAsync("acme", None));
+        await using var read = _a.Data.CreateCommand("SELECT string_agg(concat_ws(' ', tenant_id, generation, kind, subject, request_id, outcome), ', ' ORDER BY request_id) || '; ' || (SELECT count(*) FROM outbox) FROM tenant_events");
+        Assert.Equal("acme 0 id-closed omar k1 accepted, acme 0 id-closed carla k2 accepted; 0", await read.ExecuteScalarAsync());
+    }
+
+    /// <summary>What the comparison reads of them: each id once, and no id that has only other events.</summary>
+    [Fact]
+    public async Task TheClosedIds_AreReadOnce_AndNoOthers()
+    {
+        var store = new PostgresRecoveryStore(_a.Data, TimeProvider.System);
+        await _a.ReadyAsync("globex");
+        Assert.Empty(await store.ClosedIdsAsync(None));
+
+        await _a.Registry.CloseIdAsync("acme", Omar, None);
+        await _a.Registry.CloseIdAsync("acme", Omar, None);
+        await _a.Registry.CloseIdAsync("initech", Omar, None);
+        Assert.Equal(["acme", "initech"], (await store.ClosedIdsAsync(None)).Order(StringComparer.Ordinal));
+    }
 }
