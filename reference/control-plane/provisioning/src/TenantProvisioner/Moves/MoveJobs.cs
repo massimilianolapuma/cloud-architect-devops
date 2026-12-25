@@ -40,9 +40,10 @@ public sealed class OutJob(StopPassword password, ITenantPods pods, ITenantData 
     {
         var stop = task.Header.Stop ?? throw new MoveRefusedException("mode out needs a stop: a rehearsal has a mode of its own");
         files.Begin();
+        var erasures = await SourceFiles.ErasuresAsync(files, ct); // before the login is closed: a person brings it
         await using var login = await password.CloseAsync(stop, ct); // holds the lock until the end
         await CheckNothingRunsAsync(task, login.Session, ct);
-        var (lists, result) = await SourceFiles.MakeAsync(task, target, login.Password, data, cipher, files, ct);
+        var (lists, result) = await SourceFiles.MakeAsync(task, target, login.Password, erasures, data, cipher, files, ct);
         await CheckNothingRunsAsync(task, login.Session, ct);
         await password.CheckOldIsRefusedAsync(ct);
         await files.FinishAsync(lists, result.ToString(), ct);
@@ -85,7 +86,7 @@ public sealed class RehearsalJob(ITenantData data, IFieldCipher cipher, ISourceF
             throw new MoveRefusedException("mode rehearsal makes no lists for a stop");
         }
         files.Begin();
-        var (lists, result) = await SourceFiles.MakeAsync(task, target, password, data, cipher, files, ct);
+        var (lists, result) = await SourceFiles.MakeAsync(task, target, password, await SourceFiles.ErasuresAsync(files, ct), data, cipher, files, ct);
         await files.FinishAsync(lists, result.ToString(), ct);
         return result;
     }
@@ -93,15 +94,20 @@ public sealed class RehearsalJob(ITenantData data, IFieldCipher cipher, ISourceF
 
 internal static class SourceFiles
 {
+    public static async Task<byte[]> ErasuresAsync(ISourceFiles files, CancellationToken ct)
+    {
+        var erasures = await files.ErasuresAsync(ct);
+        _ = Erasures.Count(erasures); // readable, or nothing is made
+        return erasures;
+    }
+
     /// <summary>
     /// Lists, sealed fields and dump, all from one snapshot. One pass over the encrypted columns gives both the second
     /// list and the sealed file.
     /// </summary>
-    public static async Task<(string Lists, SourceResult Result)> MakeAsync(MoveTask task, TargetKey target, string password,
+    public static async Task<(string Lists, SourceResult Result)> MakeAsync(MoveTask task, TargetKey target, string password, byte[] erasures,
         ITenantData data, IFieldCipher cipher, ISourceFiles files, CancellationToken ct)
     {
-        var erasures = await files.ErasuresAsync(ct);
-        _ = Erasures.Count(erasures); // readable, or nothing is made
         await using var sealedFile = files.CreateSealed();
         using var writer = new SealedWriter(sealedFile, task.Header, target.Pair, target.PublicKey, erasures);
         await using var source = await data.OpenAsync(password, ct);

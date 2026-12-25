@@ -5,7 +5,10 @@ namespace TenantProvisioner.Moves;
 /// <summary>Where the files of a move are at the source.</summary>
 public interface ISourceFiles
 {
-    /// <summary>This hub's list of erasures for the tenant. If there is none, that is an error, not an empty list.</summary>
+    /// <summary>
+    /// Waits for this hub's list of erasures for the tenant: folder and Job are made together, and a person brings the list
+    /// after that. No file is never taken for an empty list.
+    /// </summary>
     Task<byte[]> ErasuresAsync(CancellationToken ct);
 
     /// <summary>Takes away the result of an earlier run, so that none stands beside files that are being made.</summary>
@@ -70,9 +73,15 @@ public sealed class MoveFolder(string folder, string scratch) : ISourceFiles, IA
 
     private string At(string name) => Path.Combine(folder, name);
 
-    public async Task<byte[]> ErasuresAsync(CancellationToken ct) => File.Exists(At(OwnErasures))
-        ? await File.ReadAllBytesAsync(At(OwnErasures), ct)
-        : throw new MoveRefusedException($"{OwnErasures} is missing: the list of erasures of this hub has to travel, also without a line");
+    public async Task<byte[]> ErasuresAsync(CancellationToken ct)
+    {
+        byte[]? list;
+        while ((list = await OwnErasuresAsync(ct)) is null)
+        {
+            await Task.Delay(Pause, ct);
+        }
+        return list;
+    }
 
     public void Begin() => File.Delete(At(Result));
 

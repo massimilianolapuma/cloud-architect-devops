@@ -124,7 +124,7 @@ Killed at any step, the next try ends in success, or the tenant stays closed. Th
 | `sealed` | The keys, for the target's pair; the erasures; the encrypted fields |
 | `dump` | `pg_dump --format=custom`, sealed in pieces |
 | `result` | The result line, written last. Whoever carries the files puts it there last too, whole, by a rename |
-| `erasures.json` | This hub's own list of erasures (the form of `reference/tenant-recovery`), put there from its store **before the Job, at both hubs**. A tenant without erasures has a list without lines; no file is an error |
+| `erasures.json` | This hub's own list of erasures (the form of `reference/tenant-recovery`), put there from its store **before the Job, at both hubs**. A tenant without erasures has a list without lines. `out` and `rehearsal` wait for the file before they touch anything: Argo CD makes folder and Job together |
 | `erasures-of-the-source.json` | At the target, written by `in`: `result` (the signed hash), `salt`, and `list`, the source's list as it was. `move.sh` adds the lines of `list` to this hub's list in the store and puts the new list here as `erasures.json`, by a rename |
 
 **Personal data in clear.** The two lists of erasures are the only files that hold any. While they are there they can be read by the Job, by whoever may `exec` into `carry`, and by the cluster's administrators. They are to be deleted when the run `erasures` has ended well; this program deletes nothing.

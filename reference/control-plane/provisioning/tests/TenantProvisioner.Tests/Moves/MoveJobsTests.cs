@@ -346,13 +346,12 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.Equal(FakeStop.Old, _stop.Password);
     }
 
-    /// <summary>A tenant without erasures has a list without lines. No list at all means that nobody looked.</summary>
+    /// <summary>A tenant without erasures has a list without lines.</summary>
     [Theory]
-    [InlineData(null)]
     [InlineData("")]
     [InlineData("{}")]
     [InlineData("""{"since":"2026-01-01T00:00:00Z","lines":[{"value":"9001"}]}""")]
-    public async Task Out_WithoutAReadableListOfErasures_MakesNoResult(string? erasures)
+    public async Task Out_WithoutAReadableListOfErasures_TouchesNothing(string erasures)
     {
         var folder = NewFolder(erasures);
 
@@ -360,6 +359,23 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
 
         Assert.DoesNotContain("9001", e.ToString(), StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(folder, "result")));
+        Assert.Equal(FakeStop.Old, _stop.Password);
+    }
+
+    /// <summary>Argo CD makes folder and Job together, and only then can a person put the list there. The tenant's login is open until then.</summary>
+    [Fact]
+    public async Task Out_WaitsForTheListOfErasures_BeforeItClosesTheLogin()
+    {
+        var folder = NewFolder(null);
+        var run = RunOutAsync(folder);
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+        Assert.Equal((FakeStop.Old, 0), (_stop.Password, _stop.Effects.Count));
+
+        await File.WriteAllTextAsync(Path.Combine(folder, MoveFolder.OwnErasures), NoErasures);
+
+        await run;
+        Assert.NotEqual(FakeStop.Old, _stop.Password);
     }
 
     [Fact]
