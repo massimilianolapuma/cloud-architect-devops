@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # B20 to B23 of reference/gitops/bootstrap/check.sh, which sources this file after B19: the fence at the cluster, and
 # what a move to another hub asks of the bootstrap. It uses kc, pf_start, fail, pass, step, expect_eq, wait_for,
-# setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. NOT RUN YET (2026-12-25).
+# setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. Results: reference/gitops/bootstrap/RESULTS.md.
 #
 # It asks as Argo CD's controller, with --dry-run=server, which runs admission and writes nothing. What only
 # the cluster can show: that the API server takes the policy, that the binding and its ConfigMap work, the
