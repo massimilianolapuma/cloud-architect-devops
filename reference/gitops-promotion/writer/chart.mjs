@@ -1,5 +1,6 @@
 // What the writer checks on a packaged product chart: what it says it is, and what it renders.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,9 +65,42 @@ export function checkIdentity(tgz, record) {
   if (values.product.image.digest !== record.images?.app) throw new Error(`the chart's image digest is ${values.product.image.digest}, the record says ${record.images?.app}`);
 }
 
-// Renders the files about to be written, once as they are and once as if the tenant were suspended.
+// Functions whose answer is another one when Argo CD renders the chart: the clock, chance, the cluster, the
+// machine. `tpl` could put any of them together from text.
+const UNSTABLE = new Set(['now', 'ago', 'date', 'dateInZone', 'dateModify', 'mustDateModify', 'date_in_zone', 'date_modify', 'must_date_modify', 'htmlDate', 'htmlDateInZone', 'lookup', 'tpl', 'env', 'expandenv', 'getHostByName',
+  'randAlpha', 'randAlphaNum', 'randAscii', 'randBytes', 'randInt', 'randNumeric', 'shuffle', 'uuidv4', 'bcrypt', 'htpasswd', 'genCA', 'genCAWithKey', 'genPrivateKey', 'genSelfSignedCert', 'genSelfSignedCertWithKey', 'genSignedCert', 'genSignedCertWithKey', 'encryptAES']);
+export function checkTemplates(tgz) {
+  const names = execFileSync('tar', ['-tzf', '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter((n) => n.includes('/templates/') && !n.endsWith('/'));
+  for (const name of names) for (const [action] of chartFile(tgz, name).matchAll(/\{\{[\s\S]*?\}\}/g)) {
+    if (/^\{\{-?\s*\/\*/.test(action)) continue;
+    const code = action.replace(/"(?:[^"\\]|\\.)*"|`[^`]*`/g, '""');
+    const bad = [...code.matchAll(/(?<![.$\w])[A-Za-z_]\w*/g)].map(([w]) => w).find((w) => UNSTABLE.has(w)) ?? (/\.Capabilities\b/.test(code) ? '.Capabilities' : null);
+    if (bad) throw new Error(`${name} uses ${bad}: Argo CD would render something else than what is checked here`);
+  }
+}
+
+// The words that a tenant file can have, and which of them close the tenant. Argo CD renders the chart again at
+// each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
+// policy at the cluster (reference/gitops/fence) is the first.
+const LIFECYCLES = { active: false, suspended: true, purge: true };
+const MOVES = { '': false, 'standard-to-premium': false, 'standard-to-premium-retire': false, departing: true, departed: true, prepared: true, arriving: true, refused: true };
+const swept = new Set();
 export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks = false }) {
-  checkObjects(renderChart(tgz, { tenantText, releaseText, expected }), { suspended: !/^lifecycle: *"?active"?/m.test(tenantText), allowHooks });
-  const off = tenantText.replace(/^lifecycle:.*$/m, 'lifecycle: "suspended"');
-  checkObjects(renderChart(tgz, { tenantText: off, releaseText, expected }), { suspended: true, allowHooks });
+  const check = (lifecycle, move) => {
+    const text = `${tenantText.replace(/^(lifecycle|move):.*\n/gm, '')}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`;
+    // A word that is not known here has to close the tenant.
+    const suspended = (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true);
+    try { checkObjects(renderChart(tgz, { tenantText: text, releaseText, expected }), { suspended, allowHooks }); } catch (e) {
+      throw new Error(`with lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}: ${e.message}`);
+    }
+  };
+  const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
+  check(now('lifecycle', 'active'), now('move', ''));
+  check('suspended', '');
+  // The other words once for each chart in a run, with the first tenant: ten renders for each would be minutes.
+  const chart = createHash('sha256').update(tgz).digest('hex');
+  if (swept.has(chart)) return;
+  for (const move of Object.keys(MOVES)) check('active', move);
+  check('purge', '');
+  swept.add(chart);
 }

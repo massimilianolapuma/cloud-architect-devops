@@ -40,6 +40,8 @@ file and gives each tenant its own chart. Names are invented.
 
 **A tenant that moves to another hub** (`move` is `departing`, `departed`, `prepared`, `arriving` or `refused`, or a word that the writer does not know): nothing is written for it, by no command. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion.
 
+**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move`, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`.
+
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
 **Names in the tenant file.** The writer reads the ring from a field `ring`. `tenant-manager` keeps it in its registry and writes it since 2026-12-23 (`reference/control-plane/README.md`, "Release ring"); `reference/gitops/tenant-file.test.mjs` promotes to production on its files. In an environment with several steps `promote` refuses to work while a tenant without a ring exists. The ring `snapshot`, which `snapshot` looks for in `dev`, is this writer's own: `tenant-manager` does not know it.

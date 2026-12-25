@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DIGEST, RELEASE_BUILD, SNAPSHOT_BUILD, RELEASE_PATH, checkTree, numberOf, parseRelease, parseWaves, parseYaml, renderRelease, renderWaves } from './format.mjs';
-import { checkIdentity, checkRender } from './chart.mjs';
+import { checkIdentity, checkRender, checkTemplates } from './chart.mjs';
 import { readChart } from './oci.mjs';
 import { Repo } from './repo.mjs';
 
@@ -101,6 +101,7 @@ async function buildOf({ o }, version) {
   if (record.build !== version) stop(`build ${version}: the record is of build ${record.build}`);
   const tgz = await readChart(o.charts, record.chart);
   checkIdentity(tgz, record);
+  checkTemplates(tgz);
   return { record, tgz };
 }
 
