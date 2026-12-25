@@ -13,6 +13,9 @@ public static class MoveJobModes
 
     /// <summary>The same as <see cref="Out"/> of one snapshot, while the tenant works. It never serves a departure or an acceptance.</summary>
     public const string Rehearsal = "rehearsal";
+
+    /// <summary>At the target, after the acceptance: the provisioning Job that deletes the pair and takes the mark of the load away. If it refuses, the product does not start.</summary>
+    public const string Accepted = "accepted";
 }
 
 /// <summary>
@@ -25,10 +28,15 @@ public static class MoveJobModes
 /// <param name="FieldsOpen">In: whether every encrypted field, read back, opened with this hub's key.</param>
 /// <param name="ErasuresAdded">In: whether every entry of the source's list of erasures, which came in the sealed file, is on this hub's list.</param>
 /// <param name="PublicKey">Pair: the public half, base64 of its SubjectPublicKeyInfo.</param>
-public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null);
+/// <param name="Refused">Of a run that failed, in every mode: the reason. Then nothing else that stands there counts.</param>
+public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null, string? Refused = null);
 
 /// <summary>A Job of a move, from its labels. <paramref name="Number"/>: of the stop, or of the rehearsal, at the source.</summary>
-public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Number, bool Succeeded, MoveJobResult? Result);
+public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Number, bool Succeeded, MoveJobResult? Result)
+{
+    /// <summary>It has succeeded, and says nothing against it.</summary>
+    public bool Counts => Succeeded && Result?.Refused is null;
+}
 
 /// <summary>
 /// What the service learns of the cluster during a move. Every answer is read when it is asked for. A thing

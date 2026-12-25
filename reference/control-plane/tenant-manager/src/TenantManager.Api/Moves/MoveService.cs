@@ -443,6 +443,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
     }
 
+    /// <summary>The Jobs of this tenant's moves as the cluster has them, with what each said. Only shown: nothing is tried again because of it.</summary>
+    public Task<IReadOnlyList<MoveJob>> JobsAsync(string id, CancellationToken ct) => AskAsync(c => c.JobsAsync(id, ct));
+
     /// <summary>What the cluster says. No reader, or one that fails, stops the step.</summary>
     private async Task<T> AskAsync<T>(Func<IMoveCluster, Task<T>> ask)
     {

@@ -164,6 +164,13 @@ public static class MoveEndpoints
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "this hub has never used or seen this id")))
             .RequireAuthorization(AuthSetup.Read);
 
+        // A Job that refuses says why, and nothing starts it again. An acceptance that is refused leaves the product off.
+        app.MapGet("/tenants/{id}/move/jobs", (string id, HttpContext http, CancellationToken ct) =>
+            WithMoves(http, async moves => TenantIds.IsValid(id)
+                ? Results.Ok((await moves.JobsAsync(id, ct)).Select(j => new { j.Name, j.Generation, j.Mode, j.Number, succeeded = j.Counts, refused = j.Result?.Refused }))
+                : TenantEndpoints.BadRequest("not a tenant id")))
+            .RequireAuthorization(AuthSetup.Read);
+
         app.MapPost("/id-lists", (ClosingRequest body, HttpContext http, CancellationToken ct) =>
             WithMoves(http, async moves => body.To is null
                 ? TenantEndpoints.BadRequest("to is required: the hub that onboards from now on")

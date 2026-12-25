@@ -42,6 +42,58 @@ public sealed class MoveRulesTests
 
     private static Decision Rehearse(Tenant? row, int atLeast = 1) => TenantRules.StartRehearsal(row, Records.Arrival((row?.Generation ?? 1) + 1), "public.orders.card", Records.A, atLeast);
 
+    /// <summary>The acceptance names the load that it accepts, and for a tenant accepted while closed it runs much later.</summary>
+    [Fact]
+    public void TheFilesOfTheArrival_StayInTheFile_ForTheLifeOfThatGeneration()
+    {
+        static HubFields Of(Tenant row) => OutboxProcessor.SpecOf(row).OfHubs!;
+        var open = Stored(Accepted());
+        var files = Of(open).Copied;
+        Assert.NotNull(files);
+        var ready = open.MoveTo(TenantStates.Ready, null, Now);
+        var stopped = Do(ready, Stop(ready, NoEvents));
+        foreach (var row in new[] { ready, Do(ready, TenantRules.Suspend(ready)), stopped, Do(stopped, TenantRules.CallOffMove(stopped)) })
+        {
+            Assert.Equal((files, Records.Build), (Of(row).Copied, Of(row).ArrivalChart));
+            GitCliWriter.Render(OutboxProcessor.SpecOf(row));
+        }
+        Assert.Null(Of(RefusedRow()).Copied);
+    }
+
+    /// <summary>Settings alone do not give a hub the right to onboard: the full list of the former hub does.</summary>
+    [Fact]
+    public void AfterAPair_NobodyOnboards_BeforeTheListOfTheFormerHubIsHere()
+    {
+        string? Why(string id, params IdList[] lists) => TenantRules.WhyNotOnboard(null, id, lists, Records.B, Records.B, [Records.A]);
+        Assert.Contains("the full list of the ids of site-a is not here", Why("new"));
+        var its = new IdList(1, Records.A, Records.B, ["acme"]);
+        Assert.Null(Why("new", its));
+        Assert.Contains("on the list of site-a", Why("acme", its));
+        Assert.Contains("gives it back", Why("new", its, new IdList(2, Records.B, Records.A, ["acme", "globex"])));
+    }
+
+    [Fact]
+    public void AnArrivalThatWasOnlyPrepared_IsRefusedWithoutAChart()
+    {
+        var prepared = Do(null, TenantRules.Arrive(null, Plan, Records.B, Now));
+        Assert.Null(OutboxProcessor.SpecOf(Do(prepared, TenantRules.Refuse(prepared, null, Records.B))).OfHubs);
+        Assert.Equal(Records.Build, OutboxProcessor.SpecOf(RefusedRow()).OfHubs!.ArrivalChart);
+    }
+
+    /// <summary>A Job that refuses says why. The answer shows it, and whatever else stands there does not count.</summary>
+    [Fact]
+    public void AJobThatRefused_IsNoResult_AndItsReasonIsShown()
+    {
+        MoveJob No(MoveJob job, bool succeeded) => job with { Succeeded = succeeded, Result = job.Result! with { Refused = "2 sessions left" } };
+        foreach (var succeeded in new[] { true, false })
+        {
+            Assert.EndsWith("has succeeded for stop 1 of generation 1. Refused by move-acme--out-1: 2 sessions left", Say(Departing(), MadeIn.Stop(1), jobs: [No(OutJob(), succeeded)]).Refused!.Reason);
+            Assert.EndsWith(": 2 sessions left", Refused(Accept(WithFiles(), jobs: [No(InJob(), succeeded)])));
+            Assert.EndsWith(": 2 sessions left", Refused(TenantRules.GiveArrivalKey(Do(null, TenantRules.Arrive(null, Plan, Records.B, Now)), [No(PairJob(2), succeeded)], null, Records.B)));
+        }
+        Do(WithFiles(), Accept(WithFiles(), jobs: [No(InJob(), false), InJob()])); // a later one that succeeded counts
+    }
+
     // ---- the rows of a move that goes well, each made by the rules themselves
 
     private static Tenant Departing(string mark = ClosedMarks.None)
@@ -427,7 +479,7 @@ public sealed class MoveRulesTests
             Assert.EndsWith($"move: \"arriving\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
         }
         Assert.EndsWith($"rehearsal: {{\"result\": \"{Hex(Records.CopiedInRehearsal())}\", \"generation\": 1, \"stop\": 2}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(WithFiles(copied: Records.CopiedInRehearsal(2)))));
-        Assert.EndsWith($"lifecycle: \"active\"\narrivalChart: \"{Records.Build}\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
+        Assert.EndsWith($"lifecycle: \"active\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
         Refused(TenantRules.RecordStored(Accepted(), Records.Taken(3).Render(), Now)); // another paper than the row's
         Refused(TenantRules.RecordStored(Ready(), Records.Taken().Render(), Now));
         Refused(TenantRules.RecordStored(prepared, "", Now));

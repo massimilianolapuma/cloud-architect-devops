@@ -351,6 +351,7 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 | `GET /move-records/{id}/{generation}/{record}` | Both, any role | The signed file, to carry |
 | `POST /tenants/{id}/move/arrival/agreement` `{ from, sourceGeneration }`, called twice | The hub that it left, two `offboarder`s | Two people agree to one arrival back, whose preparation removes the copy that is still here. They are told that it is lost even if the return is refused |
 | `GET /tenants/{id}/move/highest-generation` | Source, any role | The highest generation that this hub has used or seen for the id, whoever gave it. The target gives it as `sourceGeneration`: the source takes no `arrival` that is not above it |
+| `GET /tenants/{id}/move/jobs` | Both, any role | The Jobs of the tenant's moves, and why one of them refused. Only shown: the service tries nothing again. A refused acceptance leaves the product off |
 | `POST /id-lists` `{ to }`, `POST /id-lists/received` `{ record }`, `GET /id-lists/{number}` | Both | Hands the right to onboard to the other hub |
 
 `409`: refused, with the reason. `503`: the store, the cluster or the head of the tenants repository cannot be read, so nothing was decided.

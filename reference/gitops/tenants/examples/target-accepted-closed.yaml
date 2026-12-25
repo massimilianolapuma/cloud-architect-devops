@@ -7,3 +7,4 @@ cluster: "pool-b"
 ring: "standard"
 lifecycle: "suspended"
 arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+copied: {"result": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "generation": 1, "stop": 1}

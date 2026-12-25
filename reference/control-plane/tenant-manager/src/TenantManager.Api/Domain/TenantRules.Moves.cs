@@ -88,7 +88,8 @@ public static partial class TenantRules
         return new Decision(ResultKind.Accepted, TenantStates.Departing, EventKinds.MoveStopped, OutboxKinds.Move,
             Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove
             {
-                Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Build = t.HubMove?.Build, Mark = mark,
+                Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Mark = mark,
+                Build = t.HubMove?.Build, Copied = t.HubMove?.Copied, CopiedStop = t.HubMove?.CopiedStop, Left = t.HubMove?.Left,
                 ArrivalGeneration = arrival!.Generation, ArrivalKey = arrival.Key, EncryptedColumns = encryptedColumns,
             } });
     }
@@ -289,7 +290,7 @@ public static partial class TenantRules
             {
                 HubMove = new HubMove
                 {
-                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Mark = move.Mark, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
+                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Copied = move.Copied, CopiedStop = move.CopiedStop, Left = move.Left, Mark = move.Mark, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
                 },
             });
     }
@@ -563,10 +564,10 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the old copy is not seen gone: a database is made once `arrival` is signed, and it needs that name");
         }
-        var keys = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Pair && j.Succeeded).Select(j => j.Result?.PublicKey).Distinct().ToList();
+        var keys = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Pair && j.Counts).Select(j => j.Result?.PublicKey).Distinct().ToList();
         if (keys is not [var key] || !MoveRecord.IsPublicKey(key))
         {
-            return Decision.Conflict(keys.Count == 0 ? $"no key pair yet: no Job of mode `{MoveJobModes.Pair}` has succeeded for generation {tenant.Generation}"
+            return Decision.Conflict(keys.Count == 0 ? $"no key pair yet: no Job of mode `{MoveJobModes.Pair}` has succeeded for generation {tenant.Generation}{WhyJobsRefused(jobs, tenant, MoveJobModes.Pair)}"
                 : keys.Count > 1 ? "the Jobs name different keys: this arrival has more than one pair"
                 : "what the Job says is not the public half of an RSA pair of 4096 bits");
         }
@@ -718,7 +719,7 @@ public static partial class TenantRules
             Departure = departure?.Digest ?? MoveRecord.NoDeparture,
         };
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(paper),
-            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false, RehearsalCopied = null } });
+            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false, RehearsalCopied = null, Build = BuildOnceEnded(tenant) } });
     }
 
     /// <summary>Somebody looked, and nothing is left of an arrival that ended. Null is no answer.</summary>
@@ -749,8 +750,11 @@ public static partial class TenantRules
             return Decision.Conflict(other);
         }
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(refusal),
-            OnRow: t => t with { HubMove = move with { Accepted = false, Paper = refusal.Render(), Stored = true, ArrivalGone = tenant.State == TenantStates.Refused && move.ArrivalGone, Mark = ClosedMarks.Highest(move.Mark, refusal.Closed) } });
+            OnRow: t => t with { HubMove = move with { Accepted = false, Paper = refusal.Render(), Stored = true, ArrivalGone = tenant.State == TenantStates.Refused && move.ArrivalGone, Mark = ClosedMarks.Highest(move.Mark, refusal.Closed), Build = BuildOnceEnded(tenant) } });
     }
+
+    /// <summary>An arrival that was only prepared made nothing but a key pair. Its file then names no chart, and the chart renders nothing of the tenant.</summary>
+    private static string? BuildOnceEnded(Tenant tenant) => FileWord(tenant) == Prepared ? null : MoveOf(tenant).Build;
 
     // ---- at both
 
@@ -945,10 +949,10 @@ public static partial class TenantRules
     private static (ResultLine? Line, string? Why) LineOf(IReadOnlyList<MoveJob> jobs, Tenant tenant, MadeIn madeIn)
     {
         var mode = madeIn.Rehearsal ? MoveJobModes.Rehearsal : MoveJobModes.Out;
-        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == mode && j.Number == madeIn.Number && j.Succeeded).ToList();
+        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == mode && j.Number == madeIn.Number && j.Counts).ToList();
         if (ended.Count == 0)
         {
-            return (null, $"no lists: no Job of mode `{mode}` has succeeded for {madeIn} of generation {tenant.Generation}");
+            return (null, $"no lists: no Job of mode `{mode}` has succeeded for {madeIn} of generation {tenant.Generation}{WhyJobsRefused(jobs, tenant, mode, madeIn.Number)}");
         }
         if (ended.Select(j => j.Result?.Line).Distinct().Count() > 1)
         {
@@ -963,13 +967,18 @@ public static partial class TenantRules
             : (null, $"what Job {ended[0].Name} says is of something else than {madeIn} of generation {tenant.Generation}");
     }
 
+    /// <summary>What the Jobs of that kind said that refused; the person who waits for one reads it in the answer.</summary>
+    private static string WhyJobsRefused(IReadOnlyList<MoveJob> jobs, Tenant tenant, string mode, int? number = null) =>
+        jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == mode && (number is null || j.Number == number) && j.Result?.Refused is not null)
+            .Select(j => $"{j.Name}: {j.Result!.Refused}").ToList() is { Count: > 0 } said ? $". Refused by {string.Join("; ", said)}" : "";
+
     /// <summary>The hash of the lists that the Job here made of the files with this signed hash, and of no others.</summary>
     private static (string? Lists, string? Why) LoadedLists(IReadOnlyList<MoveJob> jobs, Tenant tenant, string copied)
     {
-        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.In && j.Succeeded && j.Result?.Source == copied).ToList();
+        var ended = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.In && j.Counts && j.Result?.Source == copied).ToList();
         if (ended.Count == 0)
         {
-            return (null, $"no lists: no Job of mode `{MoveJobModes.In}` for generation {tenant.Generation} says that it loaded the files of the last `copied`");
+            return (null, $"no lists: no Job of mode `{MoveJobModes.In}` for generation {tenant.Generation} says that it loaded the files of the last `copied`{WhyJobsRefused(jobs, tenant, MoveJobModes.In)}");
         }
         if (ended.FirstOrDefault(j => j.Result!.ErasuresAdded != true) is { } unlisted)
         {

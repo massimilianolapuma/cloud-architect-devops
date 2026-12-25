@@ -220,7 +220,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             (word is not null && spec.Lifecycle == Lifecycle.Purge, "a purge is the ordinary one"),
             (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
             (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
-            (of.Copied is { } copied && (word != TenantStates.Arriving || !Whole(copied)), "copied belongs to an arrival, and is whole"),
+            (of.Copied is { } copied && (word is TenantRules.Prepared or TenantStates.Refused || of.ArrivalChart is null || !Whole(copied)), "copied is of a tenant that arrived with a chart, and is whole"),
             (!rehearsalFits, "a rehearsal is of a tenant that is active, or of an arrival, and never of the files of a stop"),
             (!arrivalFits, "the source names the arrival in a stop and in a rehearsal"),
             (of.EncryptedColumns is { } columns && (columns.Length == 0 || !TenantRules.IsColumns(columns)), "encryptedColumns"),

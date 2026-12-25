@@ -52,7 +52,8 @@ public class TenantFileExamplesTests
         var copied = made["target-arriving-copied"] = Do(rehearsed, TenantRules.TakeCopied(rehearsed, Records.Copied() with { Result = Hash('b') }, Records.B));
         made["target-arriving-copied-closed"] = Do(copied, TenantRules.Suspend(copied));
         made["target-refused"] = Do(copied, TenantRules.Refuse(copied, null, Records.B));
-        var rest = new HubMove { Build = Hash('a') };
+        made["target-refused-when-prepared"] = Do(prepared, TenantRules.Refuse(prepared, null, Records.B));
+        var rest = copied.HubMove!.Rest()!;
         made["target-accepted"] = Row("pool-b", TenantStates.Ready, 2, rest);
         made["target-accepted-closed"] = Row("pool-b", TenantStates.Suspended, 2, rest with { NotOpenedYet = true, Mark = ClosedMarks.Suspended });
         return made;

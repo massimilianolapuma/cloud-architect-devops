@@ -27,7 +27,7 @@ public static class ClosedMarks
 /// <summary>
 /// What the row holds of a move between hubs (ADR 0018). It is there while the tenant is in one of the four
 /// states of a move; afterwards only what outlives it is left: the numbers of the last stop and rehearsal, the
-/// build with which it came, and that the id has departed.
+/// build and the files with which it came, and that the id has departed.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HubMove
@@ -131,7 +131,7 @@ public sealed record HubMove
     /// <summary>What is left when the tenant is in no state of a move.</summary>
     public HubMove? Rest()
     {
-        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, NotOpenedYet = NotOpenedYet, HasDeparted = HasDeparted };
+        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, Copied = Copied, CopiedStop = CopiedStop, Left = Left, NotOpenedYet = NotOpenedYet, HasDeparted = HasDeparted };
         return left == new HubMove() ? null : left;
     }
 }

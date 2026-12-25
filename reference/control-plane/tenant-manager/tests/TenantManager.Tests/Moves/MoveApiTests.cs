@@ -729,6 +729,25 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         Assert.Equal(4, _a.Row()!.Generation);
     }
 
+    /// <summary>After the acceptance the provisioning Job may refuse. The reason is shown, and the service does nothing by itself.</summary>
+    [Fact]
+    public async Task AnAcceptanceThatItsJobRefuses_IsShown_AndNothingIsTriedAgain()
+    {
+        _a.Registry.Seed(Ready());
+        await Prepare(_a, _b);
+        await StopAndCopy(_a, _b, 2);
+        await Depart(_a, _b, 2);
+        await Ok(_b.Post("/tenants/acme/move/acceptance"));
+        var before = _b.Row();
+        _b.Cluster.Jobs.Add(new MoveJob("provision-acme-1", "acme", 2, MoveJobModes.Accepted, null, false, new(Refused: "the database has the mark of another load")));
+
+        var jobs = await ContractTests.Json(await _b.As("reader").GetAsync("/tenants/acme/move/jobs"));
+
+        var last = jobs.EnumerateArray().Single(j => j.GetProperty("mode").GetString() == "accepted");
+        Assert.Equal((false, "the database has the mark of another load"), (last.GetProperty("succeeded").GetBoolean(), last.GetProperty("refused").GetString()));
+        Assert.Equal(before, _b.Row());
+    }
+
     // ---- two hubs at a time
 
     /// <summary>The next pair begins when every arrival with the first hub is answered and the right to onboard is back, and the list of its first pair tells every id.</summary>

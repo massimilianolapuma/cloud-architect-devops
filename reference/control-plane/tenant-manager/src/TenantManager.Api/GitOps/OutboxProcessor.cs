@@ -97,12 +97,14 @@ public sealed class OutboxProcessor(
         var rehearsing = move.Rehearsing && tenant is { State: TenantStates.Ready, MovePhase: null };
         var word = TenantStates.IsOfMove(tenant.State) ? TenantRules.FileWord(tenant) : null;
         var arriving = word == TenantStates.Arriving;
+        // The files with which this generation came stay, like the build: the acceptance names them, and it may run late.
+        var named = word is null or TenantStates.Arriving or TenantStates.Departing or TenantStates.Departed;
         static string Hex(string hash) => hash["sha256:".Length..];
         var fields = new HubFields(
             Stop: move.Stop > 0 ? move.Stop : null,
             Arrival: (word == TenantStates.Departing || rehearsing) && move is { ArrivalGeneration: { } generation, ArrivalKey: { } key } ? new ArrivalKey(generation, key) : null,
             ArrivalChart: word == TenantRules.Prepared ? null : move.Build,
-            Copied: arriving && move is { Copied: { } copied, Left: { } left, CopiedStop: { } stop } ? new SourceFiles(Hex(copied), left, stop) : null,
+            Copied: named && move is { Copied: { } copied, Left: { } left, CopiedStop: { } stop } ? new SourceFiles(Hex(copied), left, stop) : null,
             Rehearsal: arriving && move is { RehearsalCopied: { } rehearsed, Left: { } from, RehearsalRun: { } run } ? new SourceFiles(Hex(rehearsed), from, run)
                 : rehearsing ? new SourceFiles(null, null, move.Rehearsal) : null,
             EncryptedColumns: (word is TenantStates.Departing or TenantStates.Arriving || rehearsing) && move.EncryptedColumns is { Length: > 0 } columns ? columns : null);

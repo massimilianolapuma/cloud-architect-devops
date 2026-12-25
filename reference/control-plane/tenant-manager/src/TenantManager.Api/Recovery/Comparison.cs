@@ -239,8 +239,8 @@ public sealed class Comparison
         var sameLife = row?.Generation == verdict.Generation;
         var rest = (sameLife ? row!.HubMove?.Rest() : null) ?? new HubMove { HasDeparted = row?.HubMove?.HasDeparted ?? false };
         rest = rest with { HasDeparted = move?.To is not (MovedTo.Here or MovedTo.Back) && (rest.HasDeparted || move?.HasDeparted == true) };
-        // The build with which it came stays in its file, for the first release here.
-        HubMove Came(HubMove m) => move?.To == MovedTo.Here && move.Here == verdict.Generation ? m with { Build = m.Build ?? move.Departure!.Build } : m;
+        // The build and the files with which it came stay in its file, for the first release here and for an acceptance that has not run.
+        HubMove Came(HubMove m) => move?.To == MovedTo.Here && move.Here == verdict.Generation ? m with { Build = m.Build ?? move.Departure!.Build, Copied = move.Departure!.Result, CopiedStop = move.CopiedStop, Left = move.Left } : m;
         switch (verdict.Kind)
         {
             case VerdictKind.Departed:
@@ -253,7 +253,7 @@ public sealed class Comparison
                     CopyGone = row is { State: TenantStates.Departed, HubMove: { CopyGone: true } gone } && gone.HubGeneration == move.Generation,
                 };
             case VerdictKind.Refused:
-                return rest with { Hub = move!.Hub, HubGeneration = move.Left, Paper = move.Said.Render(), Stored = true, Mark = Mark(move.Said.Closed) };
+                return rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Build, Paper = move.Said.Render(), Stored = true, Mark = Mark(move.Said.Closed) };
             case VerdictKind.Arriving:
                 // A row of this arrival knows more than its record: the files that it uses. Whether it was accepted does not count without `taken`.
                 var arriving = row is { State: TenantStates.Arriving } && row.Generation == move!.Generation ? row.HubMove! : rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Said.Build };
@@ -717,7 +717,8 @@ public sealed class Comparison
         return asWanted ? now : wanted;
     }
 
-    private static (bool, string, string?, bool) Lasting(HubMove? move) => (move?.HasDeparted ?? false, move?.Mark ?? ClosedMarks.None, move?.Build, move?.NotOpenedYet ?? false);
+    private static (bool, string, string?, string?, int?, bool) Lasting(HubMove? move) =>
+        (move?.HasDeparted ?? false, move?.Mark ?? ClosedMarks.None, move?.Build, move?.Copied, move?.CopiedStop, move?.NotOpenedYet ?? false);
 
     /// <summary>The event that goes with the row; null when the row, and who suspended it, are already as wanted.</summary>
     private static string? EventOf(Verdict verdict, RegistryRow? same, Tenant wanted)

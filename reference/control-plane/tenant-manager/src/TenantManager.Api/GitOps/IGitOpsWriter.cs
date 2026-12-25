@@ -42,7 +42,7 @@ public sealed record TenantSpec(
 /// <param name="Stop">The number of the last stop of this generation. It stays after a call-off.</param>
 /// <param name="Arrival">At the source, in a stop and in a rehearsal: from the signed <c>arrival</c>.</param>
 /// <param name="ArrivalChart">At the target, from the arrival on and for the life of the generation.</param>
-/// <param name="Copied">At the target: the files of the stop that the Job may open.</param>
+/// <param name="Copied">At the target: the files of the stop that the Job may open. It stays like the chart: the acceptance names the load that it accepts.</param>
 /// <param name="Rehearsal">At the source a number only; at the target the files of the rehearsal.</param>
 /// <param name="EncryptedColumns">Wherever a Job works on them.</param>
 public sealed record HubFields(int? Stop = null, ArrivalKey? Arrival = null, string? ArrivalChart = null, SourceFiles? Copied = null, SourceFiles? Rehearsal = null, string? EncryptedColumns = null);

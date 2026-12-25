@@ -33,6 +33,12 @@ public enum MovedTo
 /// </summary>
 public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left, MoveRecord Said, MoveRecord? Departure, MoveRecord? Answer, string Closed, int LastStop, bool HasDeparted)
 {
+    /// <summary>The build that the target prepared for.</summary>
+    public string? Build { get; init; }
+
+    /// <summary>The stop whose files the departure names.</summary>
+    public int? CopiedStop { get; init; }
+
     /// <summary>While arriving, or once that arrival was refused: the earlier departure from which the tenant had not come back.</summary>
     public MoveState? Before { get; init; }
 
@@ -55,7 +61,7 @@ public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left
 /// </summary>
 public static class MoveHistory
 {
-    private sealed record Move(int Generation, string Source, string Target, MoveRecord? Arrival, MoveRecord? Departure, MoveRecord? Taken, MoveRecord? Refused, int LastStop, int? Left)
+    private sealed record Move(int Generation, string Source, string Target, MoveRecord? Arrival, MoveRecord? Departure, MoveRecord? Taken, MoveRecord? Refused, int LastStop, int? CopiedStop, int? Left)
     {
         public string Closed => new[] { Departure, Taken, Refused }.OfType<MoveRecord>().Select(r => r.Closed).Aggregate(ClosedMarks.None, ClosedMarks.Highest);
     }
@@ -127,7 +133,7 @@ public static class MoveHistory
         return state;
 
         static MoveState Of(Move m, MovedTo to, string other, MoveRecord said, bool hasDeparted) =>
-            new(to, other, m.Generation, m.Left, said, m.Departure, m.Taken ?? m.Refused, m.Closed, m.LastStop, hasDeparted);
+            new(to, other, m.Generation, m.Left, said, m.Departure, m.Taken ?? m.Refused, m.Closed, m.LastStop, hasDeparted) { Build = m.Arrival?.Build, CopiedStop = m.CopiedStop };
     }
 
     private static Move Read(IGrouping<int, MoveRecord> move, Func<string, MoveRefusedException> refused)
@@ -149,6 +155,7 @@ public static class MoveHistory
         }
         return new Move(move.Key, move.First().Source, move.First().Target, One(RecordKinds.Arrival), departure, taken, no,
             move.Where(r => r.MadeIn is { Rehearsal: false }).Select(r => r.MadeIn!.Number).DefaultIfEmpty(0).Max(),
+            departure is null ? null : move.FirstOrDefault(r => r.MadeIn is { Rehearsal: false } && r.Result == departure.Result)?.MadeIn!.Number,
             departure?.Left ?? move.Select(r => r.Left).FirstOrDefault(l => l is not null));
     }
 }

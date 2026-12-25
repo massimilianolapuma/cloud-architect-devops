@@ -48,11 +48,11 @@ fields before `Moves:Hub` is set.
 | `move: "departed"` | Source | No Job, no login; the data stay until the ordinary purge |
 | `move: "prepared"` | Target, before `arrival` is signed | Nothing of the tenant but the account `tenant-<id>` and the Job of mode `pair`, which makes the key pair |
 | `move: "arriving"` | Target | The tenant without its product. The Job of mode `in` runs once `copied` is there |
-| `move: "refused"` | Target | No product, no login |
+| `move: "refused"` | Target | No product, no login. Without `arrivalChart`: the arrival was only prepared, and nothing of the tenant was made |
 | `stop: 2` | With `departing`; **stays afterwards** | The number of the last stop. After a call-off the provisioning Job needs it to take the password of that stop back |
 | `arrival: {"generation": 5, "publicKey": "<base64>"}` | Source: with `departing` and in a rehearsal | From the signed `arrival`: the generation that the tenant gets at the target, which names the key pair, and its public key (RSA 4096, in one line without the PEM frame) |
 | `arrivalChart: "sha256:..."` | With `arriving`; **stays after the acceptance**, for the life of this generation | The digest of the product chart that the tenant runs at the source. The first release file has it |
-| `copied: {"result": "<sha256>", "generation": 7, "stop": 2}` | Only with `arriving` | From the signed `copied`: the hash of the result line of the source's Job, the source's generation, the number of the stop |
+| `copied: {"result": "<sha256>", "generation": 7, "stop": 2}` | With `arriving`; **stays after the acceptance**, for the life of this generation | From the signed `copied`: the hash of the result line of the source's Job, the source's generation, the number of the stop. The acceptance names with it the load that it accepts, and for a tenant accepted while closed that is at its first resume |
 | `rehearsal: {"stop": 1}` | Source, tenant active and without a move | A rehearsal, with its number |
 | `rehearsal: {"result": ..., "generation": 7, "stop": 1}` | Target, with `arriving` | The other half: the same three values as `copied`, of the rehearsal. The chart takes neither in place of the other, and refuses the same result in both |
 | `encryptedColumns: "schema.table.column,..."` | Both sides, if there are any | The columns encrypted with the tenant's key, as declared at step 1 |
