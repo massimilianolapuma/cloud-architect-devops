@@ -1,4 +1,4 @@
-// Checks W0 to W6, part of `task charts:check`: the policies of tenant-fence.yaml, without a cluster.
+// Checks W0 to W7, part of `task charts:check`: the policies of tenant-fence.yaml, without a cluster.
 // The expressions run in the API server's own code (eval/main.go, k8s.io/apiserver 0.37.0). The objects are
 // what the tenant chart renders, with the tracking id that Argo CD writes and the fields that the API server and
 // CloudNativePG add; the wrong ones are the same objects with one thing changed. Helm, yq, curl and Go; the Go
@@ -6,7 +6,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generated } from './generate.mjs';
@@ -51,6 +51,18 @@ function refuses(right, cases, more) {
   assert.deepEqual(control.messages, [], `control: ${control.what}`);
   answers.forEach((a, i) => assert.ok(a.messages.some((m) => cases[i][2].test(m)), `${cases[i][0]}: ${JSON.stringify(a.messages)}`));
 }
+
+// --- W7: the label that takes the network away does so only with a policy of the bootstrap ----------------------
+test('W7 every Pod of the chart with a label for the network is selected by a policy without rules', () => {
+  const policies = readdirSync(at('../bootstrap/manifests')).filter((f) => f.endsWith('.yaml')).flatMap((f) => yaml(readFileSync(at(`../bootstrap/manifests/${f}`), 'utf8'))).filter((o) => o.kind === 'NetworkPolicy');
+  const shut = (ns, labels) => policies.some((p) => p.metadata.namespace === ns && Object.keys(p.spec.podSelector).join() === 'matchLabels' && Object.entries(p.spec.podSelector.matchLabels).every(([k, v]) => labels[k] === v)
+    && [...p.spec.policyTypes].sort().join() === 'Egress,Ingress' && !p.spec.ingress?.length && !p.spec.egress?.length);
+  // Policies add up: another one that selects such a Pod and has a rule would open it again.
+  const opened = (ns, labels) => policies.filter((p) => p.metadata.namespace === ns && (p.spec.ingress?.length || p.spec.egress?.length) && Object.entries(p.spec.podSelector.matchLabels ?? {}).every(([k, v]) => labels[k] === v));
+  const pods = Object.values(states()).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part }))).map((o) => ({ ns: o.metadata.namespace, name: o.metadata.name, labels: (o.kind === 'Pod' ? o.metadata : o.spec?.template?.metadata)?.labels ?? {} })).filter((o) => 'tenant.cad/network' in o.labels);
+  assert.ok(pods.some((p) => p.name.startsWith('carry-')) && pods.some((p) => p.name.includes('--erasures-')), 'carry and erasures have the label');
+  for (const p of pods) { assert.ok(shut(p.ns, p.labels), `${p.name}: no policy in reference/gitops/bootstrap/manifests takes its network away`); assert.deepEqual(opened(p.ns, p.labels), []); }
+});
 
 // --- W0, W1: the tenant chart passes in every state ----------------------------------------------
 test('W0 the generated part is what the tenant chart asks for now', () => {

@@ -16,9 +16,9 @@ in the tenant's namespace.
 | `tenant-fence.yaml` | Two policies with their bindings, and the ConfigMap `argocd/tenant-fence` with the platform's values. `tenant-fence` looks at what is made or changed, `tenant-fence-delete` at what is deleted |
 | `generate.mjs` | Writes the middle part of the policy from the tenant chart, rendered in every state: for each object, the whole forms that it may have |
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
-| `fence.check.mjs`, `eval/` | W0 to W6, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
+| `fence.check.mjs`, `eval/` | W0 to W7, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
-| `check-live.sh` | The cases for the cluster, for `reference/gitops/bootstrap/check.sh`. **Not run yet** |
+| `check-live.sh` | B20 to B23 of `reference/gitops/bootstrap/check.sh`. **Not run yet** |
 
 **After a change of the tenant chart**: `node reference/gitops/fence/generate.mjs`. Without it `task charts:check` fails
 (W0, W1). The Job in `provisioning` is written by hand, because its arguments are partly free.
@@ -47,7 +47,7 @@ Every message of this policy begins with `tenant-fence:`. The same text is in th
 | A premium tenant's `Cluster`, for all of them at once | A new version of the operator, or a changed value of the platform | Take the version or the value back; make the files again by day |
 | A platform object, for all tenants at once | The tenant chart was changed without `generate.mjs`, or a value in the ConfigMap is not this cluster's | Take the commit of the platform repository back |
 
-*What not to do.* Do not delete the binding, and do not add the tenant to `proofs`: either opens the way to the credentials of **all** tenants, for every chart, at the very moment when one is doing something odd. **Who may change the ConfigMap and the policies**: the cluster's administrators and the bootstrap, nobody else. A tenant's Application cannot, because the fence refuses it the namespace `argocd`. A change by hand needs a second person and is in the audit log of the API server, if that covers these objects. **`proofs` is empty outside a proof**; B20 of the bootstrap's check (`check-live.sh`) asserts it, once it is part of that check and has run.
+*What not to do.* Do not delete the binding, and do not add the tenant to `proofs`: either opens the way to the credentials of **all** tenants, for every chart, at the very moment when one is doing something odd. **Who may change the ConfigMap and the policies**: the cluster's administrators and the bootstrap, nobody else. A tenant's Application cannot, because the fence refuses it the namespace `argocd`. A change by hand needs a second person and is in the audit log of the API server, if that covers these objects. **`proofs` is empty outside a proof**; B20 of the bootstrap's check (`check-live.sh`) asserts it (not run yet).
 
 ## Why the tracking id can be trusted
 
