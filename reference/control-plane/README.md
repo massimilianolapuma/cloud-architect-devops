@@ -147,8 +147,8 @@ What a tenant looks like:
   - `reference/platform-recovery/t2.sh` is the trial. It passed on 2026-12-24 on commit `65293e7`, and again on `50d017b` after the changes that a review asked for; `RESULTS.md` next to it says what each run saw.
 - **Moves between hubs** (`Moves/`, `Domain/TenantRules.Moves.cs`; ADR 0018, proposed). Built: the signed records, the store, the
   rules, the API, and the reading of the records after a recovery. The reader of the cluster
-  (`KubernetesMoveCluster`) runs with the observer; without it every step that needs a Job's result answers `503`. **Tried on answers
-  made for the tests, in the form of the API, and never on a cluster.** See "Moves between hubs" below.
+  (`KubernetesMoveCluster`) runs with the observer; without it every step that needs a Job's result answers `503`. It ran on the cluster `cad`
+  in both halves of a move (`reference/provider-migration/RESULTS.md`), with one hub real at a time. See "Moves between hubs" below.
 - **Row version:** a trigger raises `tenants.version` at every update. The observer and a recovery write only on the version they read. The outbox worker and the reconciler push a file only while its row is at the version it was made from, and hold the row meanwhile: a request for that tenant waits for the push, at most 20 s, so a closing always lands after an older opening.
 - **The password in `GitOps:Remote`** reaches `git` as a header in its environment. The address without it is what arguments and clones hold.
 - **Class** (`Domain/Tenant.cs`, `TenantClasses`): `customer`, the default, or `internal`. Set at onboarding by the same role, in the event `onboard`, and never changed: no call does. An internal tenant is in the ring `internal` and in no other. `internal` with tier `premium` is refused, at onboarding and as a tier change: ADR 0009 has one internal stamp, "the internal units' cluster", shared, and dedicated clusters for premium customers only, each updated in a window after everybody else.

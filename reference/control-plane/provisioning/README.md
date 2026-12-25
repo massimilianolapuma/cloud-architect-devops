@@ -196,5 +196,5 @@ Without these the tests fail; they never skip.
 
 - **TLS to PostgreSQL:** required everywhere. Without `--db-ca-file` no mode starts, and the tenant chart gives every Job the CA of its server (`provisioning/shared-ca-cert` for the shared one, a copy made by `templates/premium-ca.yaml` for a premium tenant's).
 - **TLS to OpenBao:** none; see "Limit: OpenBao is asked over plain HTTP".
-- **The provisioner's reach in OpenBao:** it can write any `tenant-*` policy and role. A compromised provisioner could therefore grant itself more. That is the price of a Job that creates policies. The ADR's answer (one identity per step) is not refined further in the proof.
+- **The provisioner's reach in OpenBao:** it writes no policy and no role (`reference/gitops/bootstrap/openbao/provisioner.hcl`). But one account serves all tenants: it can read and replace the database credential of every tenant, and make and delete every tenant's Transit key. A compromised provisioner reaches all of them. The ADR's answer (one identity per step) is not refined further in the proof.
 - **Identity objects:** the Keycloak objects of `identity-routing` are not built.
