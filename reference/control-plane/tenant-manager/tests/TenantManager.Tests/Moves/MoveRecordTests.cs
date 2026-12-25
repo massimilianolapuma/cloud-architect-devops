@@ -143,11 +143,12 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
         var read = ResultLine.Read(line)!;
         Assert.Equal(("acme", 1, 4, Records.ListsOf(), MoveText.Digest(line)), (read.Tenant, read.Generation, read.Stop, read.Lists, read.Hash));
         Assert.Null(ResultLine.Read(Records.Line(stop: null))!.Stop);
+        Assert.NotNull(ResultLine.Read(line + " erasures-sha256=" + new string('0', 64)));
         foreach (var bad in new[]
         {
             null, "", line + "\n", line + " ", line.Replace("move-result/1", "move-result/2"), line.Replace("stop:4", "stop:04"), line.Replace("stop:4", "stop:0"), line.Replace("generation=1", "generation=x"),
             line[..line.IndexOf(" dump-", StringComparison.Ordinal)], // a dump that nothing signed would cover
-            line.Replace("sealed-", "lists-"), line.Replace(" dump-", " other-"), line + " more-sha256=" + new string('0', 64),
+            line.Replace("sealed-", "lists-"), line.Replace(" dump-", " other-"), line + " more-sha256=" + new string('0', 64), line.Replace(" dump-", " erasures-"),
         })
         {
             Assert.Null(ResultLine.Read(bad));
@@ -295,12 +296,24 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
         Bad(o => o.Peers[0].Name = Records.A);
         Bad(o => o.Peers[0].Fingerprint = o.SigningKey);
         Bad(o => o.Peers[0].Fingerprint = "ABC");
-        Bad(o => o.Peers = [o.Peers[0], new MovePeer { Name = Records.C, Fingerprint = o.Peers[0].Fingerprint.ToLowerInvariant() }]);
+        // Two hubs at a time: a second one waits until two people say that everything with the first is closed.
+        Bad(o => o.Peers = [o.Peers[0], new MovePeer { Name = Records.C, Fingerprint = new string('D', 40) }]);
+        Good(o => o.Former = [new FormerPeer { Name = Records.C, Fingerprint = new string('D', 40), ClosedBy = ["Rita", "Omar"] }]);
+        Bad(o => o.Former = [new FormerPeer { Name = Records.C, Fingerprint = new string('D', 40), ClosedBy = ["Rita"] }]);
+        Bad(o => o.Former = [new FormerPeer { Name = Records.C, Fingerprint = new string('D', 40), ClosedBy = ["Rita", "rita "] }]);
+        Bad(o => o.Former = [new FormerPeer { Name = Records.C, Fingerprint = o.Peers[0].Fingerprint.ToLowerInvariant(), ClosedBy = ["Rita", "Omar"] }]);
         Bad(o => o.EmergencyKey = "");
         Bad(o => o.EmergencyKey = o.SigningKey);
         Bad(o => o.EmergencyKey = o.Peers[0].Fingerprint);
         Bad(o => o.OnboardsFirst = "");
         Bad(o => o.OnboardsFirst = Records.C);
+
+        void Good(Action<MoveOptions> change)
+        {
+            var options = Hub(Records.A);
+            change(options);
+            options.Validate();
+        }
 
         void Bad(Action<MoveOptions> change)
         {

@@ -1,0 +1,9 @@
+id: "acme"
+env: "prod"
+generation: 1
+tier: "standard"
+class: "customer"
+cluster: "pool-a"
+ring: "standard"
+lifecycle: "purge"
+stop: 1

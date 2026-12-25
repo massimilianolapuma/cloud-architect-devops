@@ -12,7 +12,7 @@ public sealed class MoveRulesTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
     private static readonly (string, string)[] NoEvents = [];
-    private static readonly ArrivalPlan Plan = new("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-b", Records.A, 1, Records.Build);
+    private static readonly ArrivalPlan Plan = new("acme", "Acme test", "prod", "standard", "customer", "standard", "pool-b", Records.A, 1, Records.Build, "public.orders.card");
 
     private static Tenant Ready(int generation = 1) => new("acme", "Acme test", "prod", "standard", "pool-a", TenantStates.Ready, generation, Now);
 
@@ -33,15 +33,20 @@ public sealed class MoveRulesTests
         new($"move-{tenant}--{mode}-{stop}", tenant, generation, mode, stop, succeeded, new(Line: Records.Line(data, mode == MoveJobModes.Rehearsal ? null : stop, generation, tenant)));
 
     private static MoveJob InJob(int generation = 2, string data = "data", bool? open = true, string mode = MoveJobModes.In, string? source = null) =>
-        new($"move-acme--{mode}-{generation}", "acme", generation, mode, null, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open));
+        new($"move-acme--{mode}-{generation}", "acme", generation, mode, null, true, new(Source: source ?? Records.Copied().Result, Lists: Records.ListsOf(data), FieldsOpen: open, ErasuresAdded: true));
 
     private static MoveJob PairJob(int generation = 2, string? key = null) => new("move-acme--pair", "acme", generation, MoveJobModes.Pair, null, true, new(PublicKey: key ?? Records.Key));
+
+    private static Decision Stop(Tenant? row, IReadOnlyList<(string, string)> events, int atLeast = 1) =>
+        TenantRules.StopForMove(row, events, Records.Arrival((row?.Generation ?? 1) + 1), "public.orders.card", Records.A, atLeast);
+
+    private static Decision Rehearse(Tenant? row, int atLeast = 1) => TenantRules.StartRehearsal(row, Records.Arrival((row?.Generation ?? 1) + 1), "public.orders.card", Records.A, atLeast);
 
     // ---- the rows of a move that goes well, each made by the rules themselves
 
     private static Tenant Departing(string mark = ClosedMarks.None)
     {
-        var row = Do(Ready(), TenantRules.StopForMove(Ready(), NoEvents));
+        var row = Do(Ready(), Stop(Ready(), NoEvents));
         return mark == ClosedMarks.None ? row : Do(row, TenantRules.Suspend(row));
     }
 
@@ -89,7 +94,7 @@ public sealed class MoveRulesTests
         var accepted = Accepted();
         Assert.Equal(TenantStates.Arriving, accepted.State); // until `taken` is stored
         var open = Stored(accepted);
-        Assert.Equal((TenantStates.Provisioning, 2, null), (open.State, open.Generation, open.HubMove));
+        Assert.Equal((TenantStates.Provisioning, 2, Records.Build), (open.State, open.Generation, open.HubMove!.Build));
         Assert.Equal(departure.Digest, MoveRecord.Parse(accepted.HubMove!.Paper!).Departure);
     }
 
@@ -110,7 +115,7 @@ public sealed class MoveRulesTests
     public void Departure_OnlyWithTheListsOfThisStop()
     {
         var called = Do(Departing(), TenantRules.CallOffMove(Departing())) with { State = TenantStates.Ready };
-        var again = Do(called, TenantRules.StopForMove(called, NoEvents));
+        var again = Do(called, Stop(called, NoEvents));
         Assert.Equal(2, again.HubMove!.Stop);
 
         Assert.Contains("no Job", Refused(Depart(again, jobs: [OutJob(stop: 1)]))); // a resume threw them away
@@ -138,8 +143,8 @@ public sealed class MoveRulesTests
 
     // ---- `copied`: which files the target may open. It gives no right
 
-    private static (MoveRecord? Record, Decision? Refused) Say(Tenant? row, MadeIn madeIn, MoveJob[]? jobs = null, MoveRecord? arrival = null, (string, string)[]? events = null) =>
-        TenantRules.CopiedOf(row, events ?? NoEvents, madeIn, arrival ?? Records.Arrival(), jobs ?? [OutJob()], Records.A);
+    private static (MoveRecord? Record, Decision? Refused) Say(Tenant? row, MadeIn madeIn, MoveJob[]? jobs = null, MoveRecord? arrival = null) =>
+        TenantRules.CopiedOf(row, madeIn, arrival ?? Records.Arrival(), jobs ?? [OutJob()], Records.A);
 
     [Fact]
     public void Copied_OfAStop_OnlyOfThisStop_AndWithItsJob()
@@ -147,7 +152,7 @@ public sealed class MoveRulesTests
         Assert.Equal(Records.Copied(), Say(Departing(), MadeIn.Stop(1)).Record);
         Assert.Equal(ClosedMarks.Suspended, Say(Departing(ClosedMarks.Suspended), MadeIn.Stop(1)).Record!.Closed);
 
-        var again = Do(Ready() with { HubMove = new HubMove { Stop = 1 } }, TenantRules.StopForMove(Ready() with { HubMove = new HubMove { Stop = 1 } }, NoEvents));
+        var again = Do(Ready() with { HubMove = new HubMove { Stop = 1 } }, Stop(Ready() with { HubMove = new HubMove { Stop = 1 } }, NoEvents));
         Assert.Contains("not in stop 1", Refused(Say(again, MadeIn.Stop(1)).Refused!)); // a new stop made it worthless
         Assert.Contains("no Job", Refused(Say(again, MadeIn.Stop(2)).Refused!));
         Assert.Equal(2, Say(again, MadeIn.Stop(2), [OutJob(), OutJob(2)]).Record!.MadeIn!.Number);
@@ -158,7 +163,7 @@ public sealed class MoveRulesTests
         Assert.Contains("no Job", Refused(Say(Departing(), MadeIn.Stop(1), [OutJob(mode: MoveJobModes.Rehearsal)]).Refused!)); // of a rehearsal, at a stop
         Assert.Contains("something else", Refused(Say(Departing(), MadeIn.Stop(1), [OutJob() with { Result = new(Line: Records.Line(stop: null)) }]).Refused!));
         Assert.Contains("rehearsed with a tenant that is ready", Refused(Say(Departing(), MadeIn.RehearsalRun(1), [OutJob(mode: MoveJobModes.Rehearsal)]).Refused!));
-        Refused(TenantRules.CopiedOf(Departing(), NoEvents, MadeIn.Stop(1), null, [OutJob()], Records.A).Refused!);
+        Refused(TenantRules.CopiedOf(Departing(), MadeIn.Stop(1), null, [OutJob()], Records.A).Refused!);
         Refused(Say(Departing(), MadeIn.Stop(1), arrival: Records.Arrival(source: Records.C)).Refused!);
         Refused(Say(Departing() with { Generation = 2 }, MadeIn.Stop(1), [OutJob(generation: 2)]).Refused!);
         Refused(Say(Departing() with { DataGone = TenantData.Unknown }, MadeIn.Stop(1)).Refused!);
@@ -168,7 +173,7 @@ public sealed class MoveRulesTests
     [Fact]
     public void Copied_OfARehearsal_WhileTheTenantWorks_AndCountedApart()
     {
-        var row = Do(Ready(), TenantRules.StartRehearsal(Ready(), NoEvents));
+        var row = Do(Ready(), Rehearse(Ready()));
         Assert.Equal((TenantStates.Ready, 0, 1), (row.State, row.HubMove!.Stop, row.HubMove.Rehearsal));
         MoveJob[] jobs = [OutJob(mode: MoveJobModes.Rehearsal)];
         Assert.Equal(Records.CopiedInRehearsal(), Say(row, MadeIn.RehearsalRun(1), jobs).Record);
@@ -178,19 +183,15 @@ public sealed class MoveRulesTests
         Assert.Contains("something else", Refused(Say(row, MadeIn.RehearsalRun(1), [jobs[0] with { Result = new(Line: Records.Line()) }]).Refused!));
         Assert.Contains("not in stop", Refused(Say(row, MadeIn.Stop(1), jobs).Refused!));
 
-        var second = Do(row, TenantRules.StartRehearsal(row, NoEvents));
+        var second = Do(row, Rehearse(row));
         Refused(Say(second, MadeIn.RehearsalRun(1), jobs).Refused!);
-        Assert.Equal((1, 2, false), (Do(second, TenantRules.StopForMove(second, NoEvents)).HubMove! is var stopped ? (stopped.Stop, stopped.Rehearsal, stopped.Rehearsing) : default));
+        Assert.Equal((1, 2, false), (Do(second, Stop(second, NoEvents)).HubMove! is var stopped ? (stopped.Stop, stopped.Rehearsal, stopped.Rehearsing) : default));
         Refused(TenantRules.EndRehearsal(Ready()));
         Assert.False(Do(row, TenantRules.EndRehearsal(row)).HubMove!.Rehearsing);
 
-        var suspended = Ready() with { State = TenantStates.Suspended };
-        Do(suspended, TenantRules.StartRehearsal(suspended, [(EventKinds.Suspended, "omar")]));
-        Refused(TenantRules.StartRehearsal(suspended, [(EventKinds.OffboardingApproved, "rita")]));
-        Refused(TenantRules.StartRehearsal(suspended with { DataGone = TenantData.Gone }, [(EventKinds.Suspended, "omar")]));
-        foreach (var other in new[] { Departing(), Departed(), Arriving(), RefusedRow(), Ready() with { State = TenantStates.Provisioning } })
+        foreach (var other in new[] { Ready() with { State = TenantStates.Suspended }, Ready() with { DataGone = TenantData.Gone }, Departing(), Departed(), Arriving(), RefusedRow(), Ready() with { State = TenantStates.Provisioning } })
         {
-            Refused(TenantRules.StartRehearsal(other, NoEvents));
+            Refused(Rehearse(other));
         }
     }
 
@@ -199,7 +200,7 @@ public sealed class MoveRulesTests
     {
         var row = WithFiles();
         Assert.Equal((TenantStates.Arriving, Records.Copied().Result, 1, 1), (row.State, row.HubMove!.Copied, row.HubMove.CopiedStop, row.HubMove.Left));
-        Assert.Equal(Lifecycle.Suspended, OutboxProcessor.SpecOf(row).Lifecycle);
+        Assert.Equal("arriving", OutboxProcessor.SpecOf(row).Move);
         foreach (var other in new[]
         {
             Records.Copied(source: Records.C), Records.Copied(target: Records.C), Records.Copied(generation: 3), Records.Copied() with { Tenant = "acme-move" }, Records.Copied() with { Env = "test" },
@@ -256,7 +257,7 @@ public sealed class MoveRulesTests
         foreach (var data in new[] { TenantData.Gone, TenantData.Unknown })
         {
             Refused(Depart(Departing() with { DataGone = data }));
-            Refused(TenantRules.StopForMove(Ready() with { State = TenantStates.Suspended, DataGone = data }, [(EventKinds.Suspended, "omar")]));
+            Refused(Stop(Ready() with { State = TenantStates.Suspended, DataGone = data }, [(EventKinds.Suspended, "omar")]));
         }
     }
 
@@ -265,20 +266,20 @@ public sealed class MoveRulesTests
     {
         var suspended = Ready() with { State = TenantStates.Suspended };
         (string, string)[] byOperator = [(EventKinds.Suspended, "omar")];
-        Assert.Equal(ClosedMarks.Suspended, Do(suspended, TenantRules.StopForMove(suspended, byOperator)).HubMove!.Mark);
-        Refused(TenantRules.StopForMove(suspended, [(EventKinds.OffboardingApproved, "rita")]));
-        Refused(TenantRules.StopForMove(suspended with { PurgeAfter = Now }, byOperator));
-        Refused(TenantRules.StopForMove(suspended with { HeldPurge = new(1, Now, "x") }, byOperator));
-        Refused(TenantRules.StopForMove(suspended with { MovePhase = MovePhases.Retire }, byOperator));
+        Assert.Equal(ClosedMarks.Suspended, Do(suspended, Stop(suspended, byOperator)).HubMove!.Mark);
+        Refused(Stop(suspended, [(EventKinds.OffboardingApproved, "rita")]));
+        Refused(Stop(suspended with { PurgeAfter = Now }, byOperator));
+        Refused(Stop(suspended with { HeldPurge = new(1, Now, "x") }, byOperator));
+        Refused(Stop(suspended with { MovePhase = MovePhases.Retire }, byOperator));
         foreach (var state in new[] { TenantStates.Provisioning, TenantStates.Failed, TenantStates.Migrating, TenantStates.Deleting, TenantStates.Deleted })
         {
-            Refused(TenantRules.StopForMove(Ready() with { State = state }, NoEvents));
+            Refused(Stop(Ready() with { State = state }, NoEvents));
         }
         foreach (var row in new[] { Departing(), Departed(), Arriving(), RefusedRow() })
         {
-            Refused(TenantRules.StopForMove(row, NoEvents));
+            Refused(Stop(row, NoEvents));
         }
-        Assert.Equal(ResultKind.NotFound, TenantRules.StopForMove(null, NoEvents).Kind);
+        Assert.Equal(ResultKind.NotFound, Stop(null, NoEvents).Kind);
     }
 
     // ---- what a rule of this hub knows and no record carries
@@ -289,27 +290,27 @@ public sealed class MoveRulesTests
     {
         var row = Ready() with { State = TenantStates.Suspended };
         (string, string)[] restored = [(EventKinds.DataRestored, "rita"), (EventKinds.PurgeWithdrawn, "ada")];
-        var why = Refused(TenantRules.StopForMove(row, restored));
+        var why = Refused(Stop(row, restored));
         Assert.Contains("rita recorded a restore", why);
         Assert.Contains("another person resumes it here first", why);
-        Refused(TenantRules.StopForMove(row, [(EventKinds.Suspended, "omar"), (EventKinds.Resumed, "omar"), .. restored])); // not seen ready again: rita is still kept from opening it here
+        Refused(Stop(row, [(EventKinds.Suspended, "omar"), (EventKinds.Resumed, "omar"), .. restored])); // not seen ready again: rita is still kept from opening it here
 
-        Do(Ready(), TenantRules.StopForMove(Ready(), [(EventKinds.Ready, "tenant-manager"), (EventKinds.Resumed, "omar"), .. restored]));
-        Do(row, TenantRules.StopForMove(row, [(EventKinds.Suspended, "omar"), (EventKinds.Ready, "tenant-manager"), (EventKinds.Resumed, "omar"), .. restored]));
+        Do(Ready(), Stop(Ready(), [(EventKinds.Ready, "tenant-manager"), (EventKinds.Resumed, "omar"), .. restored]));
+        Do(row, Stop(row, [(EventKinds.Suspended, "omar"), (EventKinds.Ready, "tenant-manager"), (EventKinds.Resumed, "omar"), .. restored]));
     }
 
     [Fact]
     public void AnOpenRequestOfOnePerson_IsAnsweredBeforeTheTenantLeaves()
     {
         (string, string)[] asked = [(EventKinds.OffboardingRequested, "rita")];
-        Assert.Contains("rita asked to offboard", Refused(TenantRules.StopForMove(Ready(), asked)));
+        Assert.Contains("rita asked to offboard", Refused(Stop(Ready(), asked)));
         Assert.Contains("rita asked to offboard", Refused(Depart(Departing(), events: asked)));
         Assert.Equal(EventKinds.OffboardingRequestWithdrawn, TenantRules.WithdrawOffboardingRequest(Ready(), asked).EventKind);
         Refused(TenantRules.WithdrawOffboardingRequest(Ready(), NoEvents));
 
         (string, string)[] withdrawn = [(EventKinds.OffboardingRequestWithdrawn, "ada"), .. asked];
         Assert.Null(TenantRules.OpenRequestSubject(Ready(), withdrawn));
-        Do(Ready(), TenantRules.StopForMove(Ready(), withdrawn));
+        Do(Ready(), Stop(Ready(), withdrawn));
         Do(Departing(), Depart(Departing(), events: withdrawn));
     }
 
@@ -351,7 +352,7 @@ public sealed class MoveRulesTests
     public void Departure_OnlyForAnArrivalOfThisTenantAtAHigherGeneration()
     {
         Assert.Contains("no `arrival`", Refused(TenantRules.Depart(Departing(), NoEvents, null, Records.Copied(), [OutJob()], Records.Build, Records.A)));
-        var row = Departing() with { Generation = 2 };
+        var row = Do(Ready(2), Stop(Ready(2), NoEvents));
         Assert.Contains("not above", Refused(Depart(row, jobs: [OutJob(generation: 2)])));
         Do(row, Depart(row, Records.Arrival(3), [OutJob(generation: 2)], Records.Copied(generation: 3, left: 2)));
         Refused(Depart(Departing(), Records.Arrival(source: Records.C)));
@@ -416,15 +417,17 @@ public sealed class MoveRulesTests
         var keyed = Do(prepared, TenantRules.GiveArrivalKey(prepared, [PairJob()], null, Records.B));
         foreach (var row in new[] { prepared, keyed })
         {
-            Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"prepared\"\nchart: \"{Records.Build}\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
+            Assert.EndsWith("lifecycle: \"active\"\nmove: \"prepared\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
         }
-        Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"arriving\"\nchart: \"{Records.Build}\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Arriving())));
+        const string columns = "encryptedColumns: \"public.orders.card\"\n";
+        static string Hex(MoveRecord copied) => copied.Result!["sha256:".Length..];
+        Assert.EndsWith($"move: \"arriving\"\narrivalChart: \"{Records.Build}\"\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(Arriving())));
         foreach (var row in new[] { WithFiles(), Accepted() })
         {
-            Assert.EndsWith($"move: \"arriving\"\nchart: \"{Records.Build}\"\nsourceGeneration: 1\ncopied: \"{Records.Copied().Result}\"\nsourceStop: 1\n", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
+            Assert.EndsWith($"move: \"arriving\"\narrivalChart: \"{Records.Build}\"\ncopied: {{\"result\": \"{Hex(Records.Copied())}\", \"generation\": 1, \"stop\": 1}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(row)));
         }
-        Assert.EndsWith($"sourceGeneration: 1\nrehearsal: \"{Records.CopiedInRehearsal().Result}\"\nrehearsalRun: 2\n", GitCliWriter.Render(OutboxProcessor.SpecOf(WithFiles(copied: Records.CopiedInRehearsal(2)))));
-        Assert.EndsWith("lifecycle: \"active\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
+        Assert.EndsWith($"rehearsal: {{\"result\": \"{Hex(Records.CopiedInRehearsal())}\", \"generation\": 1, \"stop\": 2}}\n{columns}", GitCliWriter.Render(OutboxProcessor.SpecOf(WithFiles(copied: Records.CopiedInRehearsal(2)))));
+        Assert.EndsWith($"lifecycle: \"active\"\narrivalChart: \"{Records.Build}\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Stored(Accepted()))));
         Refused(TenantRules.RecordStored(Accepted(), Records.Taken(3).Render(), Now)); // another paper than the row's
         Refused(TenantRules.RecordStored(Ready(), Records.Taken().Render(), Now));
         Refused(TenantRules.RecordStored(prepared, "", Now));
@@ -478,39 +481,143 @@ public sealed class MoveRulesTests
         Assert.Equal(10, Do(null, TenantRules.Arrive(deleted, Plan with { SourceGeneration = 9 }, Records.B, Now)).Generation);
     }
 
-    /// <summary>The database of the copy has the name that the new one needs, and nobody would delete it any more.</summary>
+    /// <summary>The database of the old copy has the name that the new one needs. Two people agree to lose it, for one arrival, and it is seen gone before the new one is made.</summary>
     [Fact]
-    public void AReturn_WaitsUntilTheOldCopyIsPurged_AndSeenGone()
+    public void AReturn_RemovesTheOldCopy_WhenTwoOffboardersAgreedToThisVeryArrival()
     {
         var back = Plan with { From = Records.B, SourceGeneration = 2 };
         var row = DepartedAndTaken();
-        Assert.Contains("not purged", Refused(TenantRules.Arrive(row, back, Records.A, Now)));
+        Assert.Contains("two different offboarders agree", Refused(TenantRules.Arrive(row, back, Records.A, Now)));
+        var asks = TenantRules.AgreeToReturn(row, Records.B, 2, "rita");
+        Assert.Contains("not about the tenant, which is at site-b", asks.Reason);
+        Assert.Contains("lost also if the return is refused later", asks.Reason);
+        var asked = Do(row, asks);
+        Refused(TenantRules.Arrive(asked, back, Records.A, Now));
+        Assert.Equal(ResultKind.SameSubject, TenantRules.AgreeToReturn(asked, Records.B, 2, "rita").Kind);
+        Assert.Equal(EventKinds.ReturnAsked, TenantRules.AgreeToReturn(asked, Records.B, 3, "ada").EventKind); // to another arrival: a first one again
+        var agreed = Do(asked, TenantRules.AgreeToReturn(asked, Records.B, 2, "ada"));
+        Refused(TenantRules.AgreeToReturn(agreed, Records.B, 2, "omar"));
+        Refused(TenantRules.Arrive(agreed, back with { SourceGeneration = 3 }, Records.A, Now));
+        Refused(TenantRules.Arrive(agreed, back with { From = Records.C }, Records.A, Now));
 
-        Assert.Contains("nobody asked", Refused(TenantRules.EndCopyGrace(row, 1, "ada", Now)));
-        var asked = Do(row, TenantRules.AskCopyGraceEnd(row, 1, "rita", "the tenant returns, ticket 9"));
-        Refused(TenantRules.AskCopyGraceEnd(asked, 1, "ada", "again"));
-        Assert.Equal(ResultKind.SameSubject, TenantRules.EndCopyGrace(asked, 1, "rita", Now).Kind);
-        Refused(TenantRules.EndCopyGrace(asked, 2, "ada", Now));
-        var ends = TenantRules.EndCopyGrace(asked, 1, "ada", Now);
-        Assert.Contains("not about the tenant, which is at site-b", ends.Reason);
-        Assert.Equal(("rita", "the tenant returns, ticket 9"), ((string?)ends.Detail!["askedBy"], (string?)ends.Detail["reason"]));
-        var ended = Do(asked, ends);
-        Refused(TenantRules.Arrive(ended, back, Records.A, Now)); // the date has come, and the copy is still there
-        var deleting = Do(ended, TenantRules.StartPurgeAfterMove(ended, Now));
-        Refused(TenantRules.Arrive(deleting, back, Records.A, Now));
-        Assert.Equal(3, Do(null, TenantRules.Arrive(deleting.MoveTo(TenantStates.Deleted, null, Now), back, Records.A, Now)).Generation);
+        var prepared = Do(null, TenantRules.Arrive(agreed, back, Records.A, Now));
+        Assert.Equal((3, true, true), (prepared.Generation, prepared.HubMove!.OldCopy, prepared.HubMove.HasDeparted));
+        Assert.Contains("the old copy is not seen gone", Refused(TenantRules.GiveArrivalKey(prepared, [PairJob(3)], null, Records.A)));
+        Refused(TenantRules.OldCopySeenGone(prepared, false));
+        Refused(TenantRules.OldCopySeenGone(prepared, null));
+        var free = Do(prepared, TenantRules.OldCopySeenGone(prepared, true));
+        Do(free, TenantRules.GiveArrivalKey(free, [PairJob(3)], null, Records.A));
+        Refused(TenantRules.OldCopySeenGone(free, true));
+        // Once the ordinary purge is over nobody has to agree.
+        Do(null, TenantRules.Arrive(DepartedAndTaken().MoveTo(TenantStates.Deleted, null, Now), back, Records.A, Now));
+    }
+
+    /// <summary>A return that ends with a refusal: departed as before, with the date of its purge, and without the copy.</summary>
+    [Theory]
+    [InlineData(true)] // its own refusal: seen gone first, then stored
+    [InlineData(false)] // two people signed it: stored first, then seen gone
+    public void AReturnThatIsRefused_LeavesTheTenantDeparted_WithItsPurgeDate(bool own)
+    {
+        var row = DepartedAndTaken();
+        row = Do(row, TenantRules.ApproveOffboarding(row, "rita", "ada", 30, Now));
+        row = Do(row, TenantRules.AgreeToReturn(row, Records.B, 2, "rita"));
+        row = Do(row, TenantRules.AgreeToReturn(row, Records.B, 2, "ada"));
+        var arriving = Do(null, TenantRules.Arrive(row, Plan with { From = Records.B, SourceGeneration = 2 }, Records.A, Now));
+        Tenant refused;
+        if (own)
+        {
+            refused = Do(arriving, TenantRules.Refuse(arriving, null, Records.A));
+            refused = Do(refused, TenantRules.ArrivalSeenGone(refused, true));
+            Assert.Equal(TenantStates.Refused, refused.State);
+            refused = Do(refused, TenantRules.RecordStored(refused, refused.HubMove!.Paper!, Now));
+        }
+        else
+        {
+            refused = Do(arriving, TenantRules.EndArrival(arriving, Records.Emergency(3, Records.B, Records.A), Records.A));
+            Assert.Equal(TenantStates.Refused, refused.State);
+            refused = Do(refused, TenantRules.ArrivalSeenGone(refused, true));
+        }
+
+        Assert.Equal((TenantStates.Departed, 1, Now.AddDays(30), true, true), (refused.State, refused.Generation, refused.HubMove!.PurgeAfter, refused.HubMove.Taken, refused.HubMove.CopyGone));
+        Assert.Equal(row.HubMove!.Paper, refused.HubMove.Paper);
+        Do(refused, TenantRules.StartPurgeAfterMove(refused, Now.AddDays(30)));
+        Refused(TenantRules.AgreeToReturn(refused, Records.B, 2, "rita")); // there is nothing left to lose
+        Do(null, TenantRules.Arrive(refused, Plan with { From = Records.B, SourceGeneration = 3 }, Records.A, Now));
     }
 
     [Fact]
-    public void TheGraceOfACopy_EndsForNoOtherTenant()
+    public void ReturnsAreAgreedTo_ForNoOtherTenant()
     {
         foreach (var row in new[] { Ready(), Ready() with { State = TenantStates.Suspended, PurgeAfter = Now.AddDays(30) }, Departing(), Departed(), Arriving(), RefusedRow() })
         {
-            Refused(TenantRules.AskCopyGraceEnd(row, row.Generation, "rita", "x"));
-            Refused(TenantRules.EndCopyGrace(row, row.Generation, "ada", Now));
+            Refused(TenantRules.AgreeToReturn(row, Records.B, 2, "rita"));
         }
-        Assert.Equal(ResultKind.NotFound, TenantRules.AskCopyGraceEnd(null, 1, "rita", "x").Kind);
-        Refused(TenantRules.AskCopyGraceEnd(DepartedAndTaken(), 2, "rita", "x"));
+        Assert.Equal(ResultKind.NotFound, TenantRules.AgreeToReturn(null, Records.B, 2, "rita").Kind);
+    }
+
+    /// <summary>An order that closes the tenant ends its rehearsal in the same decision, so its file is one that the chart always renders.</summary>
+    [Fact]
+    public void EveryOrder_EndsARehearsal()
+    {
+        var rehearsed = Do(Ready(), Rehearse(Ready()));
+        Assert.Contains("rehearsal: {\"stop\": 1}", GitCliWriter.Render(OutboxProcessor.SpecOf(rehearsed)));
+        foreach (var decision in new[] { TenantRules.Suspend(rehearsed), TenantRules.ApproveOffboarding(rehearsed, "rita", "ada", 30, Now), Stop(rehearsed, NoEvents) })
+        {
+            var closed = Do(rehearsed, decision);
+            Assert.False(closed.HubMove!.Rehearsing);
+            Assert.DoesNotContain("rehearsal", GitCliWriter.Render(OutboxProcessor.SpecOf(closed)));
+        }
+        Assert.True(Do(rehearsed, TenantRules.ChangeRing(rehearsed, Rings.Early)).HubMove!.Rehearsing); // no order to close
+
+        var atTarget = WithFiles(copied: Records.CopiedInRehearsal(5));
+        foreach (var decision in new[] { TenantRules.Suspend(atTarget), TenantRules.ApproveOffboarding(atTarget, "rita", "ada", 30, Now), TenantRules.Refuse(atTarget, null, Records.B), TenantRules.TakeCopied(atTarget, Records.Copied(), Records.B), TenantRules.EndRehearsal(atTarget) })
+        {
+            var after = Do(atTarget, decision);
+            Assert.Null(after.HubMove!.RehearsalCopied);
+            Assert.True(after.HubMove.CopiedStop is null || TenantRules.TakeCopied(after, Records.CopiedInRehearsal(9), Records.B).Reason!.Contains("one database for both"));
+            Assert.DoesNotContain("rehearsal", GitCliWriter.Render(OutboxProcessor.SpecOf(after)));
+        }
+    }
+
+    /// <summary>Accepted while closed: the acceptance ends at the first resume, so the tenant does not move on before that.</summary>
+    [Fact]
+    public void ATenantAcceptedWhileClosed_IsOpenedOnce_BeforeItMovesOn()
+    {
+        var arriving = WithFiles(Do(Arriving(), TenantRules.Suspend(Arriving())));
+        var closed = Stored(Do(arriving, Accept(arriving)));
+        Assert.Equal((TenantStates.Suspended, true), (closed.State, closed.HubMove!.NotOpenedYet));
+        (string, string)[] events = [(EventKinds.ArrivalOpened, "omar")];
+        Assert.Contains("resume it once", Refused(Stop(closed, events)));
+        Assert.Contains($"arrivalChart: \"{Records.Build}\"", GitCliWriter.Render(OutboxProcessor.SpecOf(closed)));
+
+        var resumed = Do(closed, TenantRules.Resume(closed, events, "omar"));
+        Assert.True(resumed.HubMove!.NotOpenedYet); // asked for, and not seen yet
+        var ready = resumed.MoveTo(TenantStates.Ready, null, Now);
+        Assert.False(ready.HubMove!.NotOpenedYet);
+        Assert.Equal(Records.Build, ready.HubMove.Build); // for the life of this generation
+        Do(ready, Stop(ready, NoEvents));
+        var openedAtOnce = Stored(Accepted());
+        Assert.False(openedAtOnce.MoveTo(TenantStates.Ready, null, Now).HubMove!.NotOpenedYet);
+    }
+
+    [Fact]
+    public void AcceptanceNeedsTheErasuresOfTheSource_AndAStopItsArrivalAndItsColumns()
+    {
+        Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = InJob().Result! with { ErasuresAdded = null } }])));
+        Assert.Contains("bring erased people back", Refused(Accept(WithFiles(), jobs: [InJob() with { Result = InJob().Result! with { ErasuresAdded = false } }])));
+
+        Assert.Contains("no `arrival`", Refused(TenantRules.StopForMove(Ready(), NoEvents, null, "", Records.A)));
+        Assert.Contains("nobody said", Refused(TenantRules.StopForMove(Ready(), NoEvents, Records.Arrival(), null, Records.A)));
+        foreach (var columns in new[] { "orders", "public.orders", "public.orders.card,", "public.orders.card;x", "Public.orders.card", "a.b.c\n" })
+        {
+            Refused(TenantRules.StopForMove(Ready(), NoEvents, Records.Arrival(), columns, Records.A));
+        }
+        Do(Ready(), TenantRules.StopForMove(Ready(), NoEvents, Records.Arrival(), "", Records.A));
+        Refused(TenantRules.StopForMove(Ready() with { Tier = Tiers.Premium, Ring = Rings.Premium }, NoEvents, Records.Arrival(), "", Records.A));
+        // Its files are sealed for the key of that arrival, and open for no other.
+        Assert.Contains("sealed for that one", Refused(Depart(Departing(), Records.Arrival(3), copied: Records.Copied(generation: 3))));
+        Assert.Contains("sealed for that one", Refused(Say(Departing(), MadeIn.Stop(1), arrival: Records.Arrival() with { Key = Records.NewKey(4096) }).Refused!));
+        Assert.Contains("which columns are encrypted", Refused(TenantRules.TakeCopied(Arriving() with { HubMove = Arriving().HubMove! with { EncryptedColumns = null } }, Records.Copied(), Records.B)));
     }
 
     /// <summary>A number is stored for good, so a slip or a hostile target must not use them all.</summary>
@@ -533,9 +640,9 @@ public sealed class MoveRulesTests
     public void AStop_WithoutANumberLeft_DoesNotStopTheTenant()
     {
         var row = Ready() with { HubMove = new HubMove { Stop = 999_999_999, Rehearsal = 999_999_999 } };
-        Assert.Contains("no number is left", Refused(TenantRules.StopForMove(row, NoEvents)));
-        Assert.Contains("no number is left", Refused(TenantRules.StartRehearsal(row, NoEvents)));
-        Do(Ready(), TenantRules.StopForMove(Ready(), NoEvents, 999_999_999));
+        Assert.Contains("no number is left", Refused(Stop(row, NoEvents)));
+        Assert.Contains("no number is left", Refused(Rehearse(row)));
+        Do(Ready(), Stop(Ready(), NoEvents, 999_999_999));
     }
 
     [Fact]
@@ -607,7 +714,7 @@ public sealed class MoveRulesTests
         Assert.Equal(3, Do(null, TenantRules.Arrive(Do(refused, TenantRules.ArrivalSeenGone(refused, true)), Plan, Records.B, Now)).Generation);
         Refused(TenantRules.ArrivalSeenGone(Arriving(), true));
         Assert.Contains("no answer", Refused(TenantRules.Arrive(Departed(), Plan with { From = Records.B }, Records.A, Now)));
-        Refused(TenantRules.StopForMove(Accepted(), NoEvents)); // `taken` is not stored
+        Refused(Stop(Accepted(), NoEvents)); // `taken` is not stored
     }
 
     // ---- the purge at the source
@@ -680,7 +787,7 @@ public sealed class MoveRulesTests
         var ended = Do(Departing(), TenantRules.ApproveOffboarding(Departing(), "rita", "ada", 30, Now));
         Assert.Equal((TenantStates.Suspended, Now.AddDays(30)), (ended.State, ended.PurgeAfter));
         Refused(Depart(ended));
-        Refused(TenantRules.StopForMove(ended, [(EventKinds.OffboardingApproved, "ada")]));
+        Refused(Stop(ended, [(EventKinds.OffboardingApproved, "ada")]));
     }
 
     [Fact]
@@ -827,19 +934,29 @@ public sealed class MoveRulesTests
     public void TheFile_OfEachState_IsClosed_AndSaysWhichStop()
     {
         string File(Tenant row) => GitCliWriter.Render(OutboxProcessor.SpecOf(row));
-        Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"departing\"\nstop: 1\n", File(Departing()));
+        var arrival = $"arrival: {{\"generation\": 2, \"publicKey\": \"{Records.Key}\"}}\nencryptedColumns: \"public.orders.card\"\n";
+        Assert.EndsWith($"lifecycle: \"active\"\nmove: \"departing\"\nstop: 1\n{arrival}", File(Departing()));
+        Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"departing\"\nstop: 1\n{arrival}", File(Departing(ClosedMarks.Suspended)));
         Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"departed\"\nstop: 1\n", File(Departed()));
-        Assert.EndsWith("lifecycle: \"suspended\"\nmove: \"refused\"\n", File(RefusedRow()));
+        Assert.EndsWith($"lifecycle: \"suspended\"\nmove: \"refused\"\narrivalChart: \"{Records.Build}\"\n", File(RefusedRow()));
+        Assert.EndsWith("lifecycle: \"active\"\nstop: 1\n", File(Do(Departing(), TenantRules.CallOffMove(Departing())))); // the password of that stop is still to be taken back
         Assert.Equal("tenant(acme): move departing", GitCliWriter.Message("acme", File(Departing()), File(Ready())));
         Assert.Equal("tenant(acme): move departed", GitCliWriter.Message("acme", File(Departed()), File(Departing())));
         Assert.Equal("tenant(acme): move ended", GitCliWriter.Message("acme", File(Ready()), File(Departing())));
         Assert.Equal("tenant(acme): move ended", GitCliWriter.Message("acme", File(Ready() with { State = TenantStates.Suspended }), File(Departed())));
         Assert.Equal("tenant(acme): move arriving", GitCliWriter.Message("acme", File(Arriving()), null));
         Assert.Equal("tenant(acme): purge", GitCliWriter.Message("acme", File(Ready() with { State = TenantStates.Deleting }), File(Departed())));
-        Assert.EndsWith("lifecycle: \"active\"\nrehearsalRun: 1\n", File(Do(Ready(), TenantRules.StartRehearsal(Ready(), NoEvents))));
-        var spec = OutboxProcessor.SpecOf(Departing());
-        foreach (var bad in new[] { spec with { Lifecycle = Lifecycle.Active }, spec with { Stop = null }, spec with { Stop = 0 }, spec with { Chart = Records.Build }, spec with { Move = null }, spec with { Move = "arriving" }, spec with { RehearsalRun = 1 }, spec with { Files = new(1, Records.Hash, 1, null, null) },
-            OutboxProcessor.SpecOf(WithFiles()) with { Files = new(1, Records.Hash, null, null, null) }, OutboxProcessor.SpecOf(WithFiles()) with { Files = new(1, null, null, null, null) } })
+        Assert.EndsWith($"lifecycle: \"active\"\narrival: {{\"generation\": 2, \"publicKey\": \"{Records.Key}\"}}\nrehearsal: {{\"stop\": 1}}\nencryptedColumns: \"public.orders.card\"\n", File(Do(Ready(), Rehearse(Ready()))));
+        TenantSpec stop = OutboxProcessor.SpecOf(Departing()), files = OutboxProcessor.SpecOf(WithFiles()), rehearsed = OutboxProcessor.SpecOf(Do(Ready(), Rehearse(Ready())));
+        var hex = new string('c', 64);
+        foreach (var bad in new[]
+        {
+            stop with { Lifecycle = Lifecycle.Purge }, stop with { OfHubs = null }, stop with { OfHubs = stop.OfHubs! with { Stop = 0 } }, stop with { OfHubs = stop.OfHubs! with { Arrival = null } },
+            stop with { OfHubs = stop.OfHubs! with { Copied = new(hex, 1, 1) } }, stop with { OfHubs = stop.OfHubs! with { Rehearsal = new(null, null, 1) } }, stop with { OfHubs = stop.OfHubs! with { EncryptedColumns = "x" } },
+            stop with { Tier = "premium", Ring = "premium" }, OutboxProcessor.SpecOf(Departed()) with { Lifecycle = Lifecycle.Active },
+            files with { OfHubs = files.OfHubs! with { ArrivalChart = null } }, files with { OfHubs = files.OfHubs! with { Copied = new("abc", 1, 1) } }, files with { OfHubs = files.OfHubs! with { Copied = new(hex, null, 1) } },
+            files with { OfHubs = files.OfHubs! with { Rehearsal = files.OfHubs.Copied } }, rehearsed with { Lifecycle = Lifecycle.Suspended }, rehearsed with { OfHubs = rehearsed.OfHubs! with { Rehearsal = new(null, 1, 1) } },
+        })
         {
             Assert.Throws<ArgumentException>(() => GitCliWriter.Render(bad));
         }

@@ -332,16 +332,16 @@ in another place refuses the whole file. `<generation>` is always the target's.
 | List of ids | The hub that stops onboarding | `_ids/<number>` | Every id of its registry, deleted ones included |
 
 `result` is the hash of the one line that the Job at the source ends with (`move-result/1 ...`). It has to name lists, sealed
-fields **and dump**, each once.
+fields **and dump**, each once. The erasures of the source travel in the sealed file, so the same hash covers them; a line may name them too.
 
 **The calls** (`operator`, unless it says otherwise). Each step may be called again: it goes on where it stopped.
 
 | Call | At | What it does |
 |---|---|---|
-| `POST /tenants/{id}/move/arrival` | Target | Gives the generation. Every field is required: `from`, `sourceGeneration`, `build`, `displayName`, `env`, `tier`, `class`, `ring` |
+| `POST /tenants/{id}/move/arrival` | Target | Gives the generation. Every field is required: `from`, `sourceGeneration`, `build`, `displayName`, `env`, `tier`, `class`, `ring`, `encryptedColumns` (a list of `schema.table.column`, empty if there are none). After a recovery the same call says the columns again, which no record has |
 | `POST /tenants/{id}/move/arrival/record` `{ publicKey? }` | Target | Takes the public key from the Job that made the pair, then signs and stores `arrival`. A key in the call is only compared |
-| `POST`, `DELETE /tenants/{id}/move/rehearsal` | Source | Begins and ends a rehearsal. The state does not change |
-| `POST`, `DELETE /tenants/{id}/move/stop` | Source | Stops the tenant for a move; calls that off |
+| `POST /tenants/{id}/move/rehearsal` `{ generation, encryptedColumns }`, `DELETE` | Source | Begins and ends a rehearsal, for the stored `arrival` of that generation. The state does not change. Only a tenant that is `ready` |
+| `POST /tenants/{id}/move/stop` `{ generation, encryptedColumns }`, `DELETE` | Source | Stops the tenant for the stored `arrival` of that generation, whose key the Job seals for; calls that off |
 | `POST /tenants/{id}/move/copied` `{ to, generation, stop }` or `{ ..., rehearsal }` | Source | Signs which files the Job of that very stop or rehearsal made |
 | `POST /tenants/{id}/move/departure` `{ to, generation }` | Source | Signs `departure`. From here only `refused` brings the tenant back |
 | `POST /tenants/{id}/move/acceptance` | Target | Accepts, stores `taken`, and only then opens. **No way back but a second move** |
@@ -349,7 +349,7 @@ fields **and dump**, each once.
 | `POST /tenants/{id}/move/return` | Source | Takes it back with the stored `refused`: suspended, until a person resumes it |
 | `POST /move-records` `{ record }` | Both | Takes a file from the other hub: stored first, then acted on. Only one that this hub waits for |
 | `GET /move-records/{id}/{generation}/{record}` | Both, any role | The signed file, to carry |
-| `POST /tenants/{id}/move/copy/grace-end` `{ generation, reason }`, then `.../approval` `{ generation }` | Source, two `offboarder`s | Ends at once the grace period of the copy that a taken tenant left. For no other tenant |
+| `POST /tenants/{id}/move/arrival/agreement` `{ from, sourceGeneration }`, called twice | The hub that it left, two `offboarder`s | Two people agree to one arrival back, whose preparation removes the copy that is still here. They are told that it is lost even if the return is refused |
 | `GET /tenants/{id}/move/highest-generation` | Source, any role | The highest generation that this hub has used or seen for the id, whoever gave it. The target gives it as `sourceGeneration`: the source takes no `arrival` that is not above it |
 | `POST /id-lists` `{ to }`, `POST /id-lists/received` `{ record }`, `GET /id-lists/{number}` | Both | Hands the right to onboard to the other hub |
 
@@ -360,8 +360,13 @@ fields **and dump**, each once.
   in `-not-in-force`. An offboarding at a hub whose tenant was taken is of the copy that is left there, and the answer says so.
 - **What does not move.** A tenant is not stopped for a move while this hub knows something that no record carries: data gone or unknown, a
   restore that nobody else has confirmed by a resume, an open offboarding request, a purge that waits or has a date, a change of tier.
-- **A return** waits until the old copy is purged and seen gone (`deleted`), because the new database needs its name. The next arrival
-  after a refused one waits in the same way.
+- **An order ends a rehearsal** in the same decision. The tenant file of a closed tenant never has one.
+- **A return** needs the name of the database that is still here. If two offboarders agreed to that very arrival, its preparation removes the
+  old database and its credential, and `arrival` is signed only when both are seen gone. This hub's Transit key of the tenant stays, and so do
+  the backups that it opens. Nothing else ends a grace period early: the ordinary purge waits its days, then deletes the key too. If the
+  return is refused, the tenant is `departed` again, with its old purge date and without the copy.
+- **Accepted while closed:** the acceptance ends at the first resume. Until then the tenant is not stopped for another move.
+- **The target accepts** only if its Job says that every erasure of the source is on the list of this hub.
 - **The emergency refusal** is put into the target's store **first**, by hand, and brought to the source only if that store took it: a store
   that has `taken` refuses it.
 - **Numbers that another hub or a person chooses** are bounded, because a number is stored for good and the next one has to be above it. A
@@ -375,7 +380,12 @@ fields **and dump**, each once.
   onboarded either, whatever the registry says.
 - **The numbers of stops and rehearsals** come from the clock (seconds since 2026-01-01), and are always above the last. So a registry that
   was brought back never gives a number twice, and the lists of a stop that it forgot never count again.
-- **Settings:** `Moves:Hub`, `Moves:Peers:<n>:Name` and `:Fingerprint`, `Moves:OnboardsFirst` (the same value at both hubs),
+- **Two hubs at a time.** `Moves:Peers` has one entry; the service does not start with two. The next pair begins when everything with the first
+  hub is closed. Then that hub goes to `Moves:Former:<n>`, with `ClosedBy`: two names. The service looks too: it refuses a move or a list with
+  the new hub while an arrival with a former one has no answer, or while its full list of ids, and with it the right to onboard, is not here.
+  The next list that this hub signs has the ids of both. Of a former hub only an answer is still taken.
+- **Settings:** `Moves:Hub`, `Moves:Peers:0:Name` and `:Fingerprint`, `Moves:Former:<n>:Name`, `:Fingerprint` and `:ClosedBy:<n>`,
+  `Moves:OnboardsFirst` (the same value at both hubs; for a later pair the hub that has the right then),
   `Moves:EmergencyKey`, `Moves:StoreRemote`, `Moves:StoreWorkDir`; `Moves:SigningKey` and `Moves:GnupgHome` are those of `GitOps` if not set.
   A peer's key never goes where Argo CD looks for the key of commits.
 - **The store** is a Git repository with a hook that only takes new records: `reference/provider-migration/store/`.

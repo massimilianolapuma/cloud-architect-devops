@@ -91,7 +91,10 @@ public sealed record Tenant(
             PurgeAfter = keep ? PurgeAfter : null,
             HeldSince = null,
             HeldReason = null,
-            HubMove = TenantStates.IsOfMove(state) ? HubMove : HubMove?.Rest(),
+            // A rehearsal goes on only while nothing changes: the file of a closed tenant never has one.
+            HubMove = TenantStates.IsOfMove(state) || (state == TenantStates.Ready && State == TenantStates.Ready) ? HubMove
+                : state == TenantStates.Ready && HubMove is { NotOpenedYet: true } first ? (first with { NotOpenedYet = false }).Rest()
+                : HubMove?.Rest(),
         };
     }
 }
@@ -327,10 +330,16 @@ public static class EventKinds
     /// <summary>An offboarder took back a request that nobody had approved.</summary>
     public const string OffboardingRequestWithdrawn = "offboarding-request-withdrawn";
 
-    /// <summary>The first of two offboarders who end the grace period of the copy that a taken tenant left; the detail has the reason.</summary>
-    public const string CopyGraceEndAsked = "copy-grace-end-asked";
+    /// <summary>The first of two offboarders agreed to the arrival of a tenant that had departed, which removes the copy that is still here.</summary>
+    public const string ReturnAsked = "return-asked";
 
-    public const string CopyGraceEnded = "copy-grace-ended";
+    public const string ReturnAgreed = "return-agreed";
+
+    /// <summary>The database and the credential of that copy were seen gone.</summary>
+    public const string OldCopyGone = "old-copy-gone";
+
+    /// <summary>A return ended before it was accepted: the tenant is departed again, its copy here gone, its purge date as before.</summary>
+    public const string ReturnRefused = "return-refused";
 
     public const string RehearsalAsked = "rehearsal-asked";
 

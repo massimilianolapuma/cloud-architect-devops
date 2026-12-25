@@ -64,7 +64,7 @@ public static class ObserverRules
         {
             return Observation.Pending($"Application {app.SyncStatus}/{app.Health}/{(app.OperationRequested ? "requested" : app.OperationPhase ?? "no operation")}");
         }
-        if (expected.Lifecycle == Lifecycle.Suspended)
+        if (expected.Lifecycle == Lifecycle.Suspended || TenantRules.IsFileWord(expected.Move))
         {
             return comparedFile == GitCliWriter.Render(expected)
                 ? new Observation(ObservationKind.Applied, $"synced and healthy at {app.TenantsRevision}, whose tenant file is the suspended one")
@@ -442,11 +442,6 @@ public sealed class TenantObserver(
             ["backupsExpireAt"] = null,
             ["backups"] = "no backup is configured in the proof",
         };
-        if (events.LastOrDefault(e => e.Kind == EventKinds.CopyGraceEnded) is { } ended)
-        {
-            evidence["graceOfTheCopyEndedBy"] = new JsonArray(ended.Detail?["askedBy"]?.DeepClone(), ended.Subject);
-            evidence["graceOfTheCopyEndedWhy"] = ended.Detail?["reason"]?.DeepClone();
-        }
         if (events.LastOrDefault(e => e.Kind == EventKinds.PurgeConfirmed) is { } confirmed)
         {
             evidence["confirmedAfterRecoveryBy"] = confirmed.Subject;

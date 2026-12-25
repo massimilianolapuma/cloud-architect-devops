@@ -10,7 +10,8 @@ namespace TenantManager.Api.Endpoints;
 
 /// <summary>What the target is told of the tenant. Every field is asked for: the source knows them all.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record ArrivalRequest(string? From, int? SourceGeneration, string? Build, string? DisplayName, string? Env, string? Tier, string? Class, string? Ring);
+public sealed record ArrivalRequest(string? From, int? SourceGeneration, string? Build, string? DisplayName, string? Env, string? Tier, string? Class, string? Ring,
+    IReadOnlyList<string>? EncryptedColumns);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ArrivalKeyRequest(string? PublicKey);
@@ -22,8 +23,13 @@ public sealed record DepartureRequest(string? To, int? Generation);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CopiedRequest(string? To, int? Generation, int? Stop, int? Rehearsal);
 
+/// <summary>A stop or a rehearsal, for the stored `arrival` of this generation. The columns are said each time; an empty list says that there are none.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record GraceEndRequest(int? Generation, string? Reason = null);
+public sealed record JobRequest(int? Generation, IReadOnlyList<string>? EncryptedColumns);
+
+/// <summary>To which arrival back an offboarder agrees: the one that they name, and no other.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ReturnRequest(string? From, int? SourceGeneration);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RecordRequest(string? Record);
@@ -38,7 +44,7 @@ public sealed record ClosingRequest(string? To);
 /// arrives; <paramref name="CopyPurgeAfter"/> is of the copy that is left here and never of the tenant.
 /// </summary>
 public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, string? NotInForce, int Stop, int? Rehearsal, string? Build, string? Record, bool Stored, bool Accepted, bool Taken,
-    int? CopiedStop, int? CopiedRehearsal, DateTimeOffset? PurgeAfter, DateTimeOffset? CopyPurgeAfter, string? GraceEndAskedBy)
+    int? CopiedStop, int? CopiedRehearsal, DateTimeOffset? PurgeAfter, DateTimeOffset? CopyPurgeAfter, bool CopyGone, string? ReturnAskedBy, string? ReturnAgreedBy)
 {
     public static MoveView? From(Tenant t)
     {
@@ -50,7 +56,7 @@ public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, st
         var left = t.State is TenantStates.Departed or TenantStates.Refused;
         var closed = left ? said!.Closed : move.Mark;
         return new MoveView(move.Hub, move.HubGeneration, closed, ClosedMarks.Rank(move.Mark) > ClosedMarks.Rank(closed) ? move.Mark : null, move.Stop, move.Rehearsing ? move.Rehearsal : null,
-            move.Build, said?.Name, move.Stored, move.Accepted, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.GraceEndAskedBy);
+            move.Build, said?.Name, move.Stored, move.Accepted, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.CopyGone, move.ReturnAskedBy, move.ReturnAgreedBy);
     }
 }
 
@@ -74,9 +80,7 @@ public static class MoveEndpoints
                     : TenantEndpoints.BadRequest("not the id of a tenant")))
                 .RequireAuthorization(AuthSetup.Operate);
 
-        Step("POST", "stop", (m, id, audit, ct) => m.StopAsync(id, audit, ct));
         Step("DELETE", "stop", (m, id, audit, ct) => m.CallOffAsync(id, audit, ct));
-        Step("POST", "rehearsal", (m, id, audit, ct) => m.StartRehearsalAsync(id, audit, ct));
         Step("DELETE", "rehearsal", (m, id, audit, ct) => m.EndRehearsalAsync(id, audit, ct));
         Step("POST", "return", (m, id, audit, ct) => m.TakeBackAsync(id, audit, ct));
         Step("POST", "acceptance", (m, id, audit, ct) => m.AcceptAsync(id, audit, ct));
@@ -90,16 +94,20 @@ public static class MoveEndpoints
                     body.Stop is { } stop ? MadeIn.Stop(stop) : MadeIn.RehearsalRun(body.Rehearsal!.Value), ct), products)))
             .RequireAuthorization(AuthSetup.Operate);
 
-        // The copy that a taken tenant left here, and nothing else: two offboarders end its grace period, so that a return does not wait for it.
-        app.MapPost("/tenants/{id}/move/copy/grace-end", (string id, GraceEndRequest body, HttpContext http, CancellationToken ct) =>
-            WithMoves(http, async moves => !TenantIds.IsValid(id) || body.Generation is null || !TenantEndpoints.IsDisplayName(body.Reason?.Trim())
-                ? TenantEndpoints.BadRequest("generation and a reason, in printable characters, are required")
-                : TenantEndpoints.ToHttp(await moves.AskCopyGraceEndAsync(id, body.Generation.Value, body.Reason!.Trim(), TenantEndpoints.AuditOf(http), ct), products)))
-            .RequireAuthorization(AuthSetup.Offboard);
-        app.MapPost("/tenants/{id}/move/copy/grace-end/approval", (string id, GraceEndRequest body, HttpContext http, CancellationToken ct) =>
-            WithMoves(http, async moves => !TenantIds.IsValid(id) || body.Generation is null || body.Reason is not null
-                ? TenantEndpoints.BadRequest("generation is required, and nothing else: the reason is that of the request")
-                : TenantEndpoints.ToHttp(await moves.EndCopyGraceAsync(id, body.Generation.Value, TenantEndpoints.AuditOf(http), ct), products)))
+        void Job(string path, Func<MoveService, string, int, string, Audit, CancellationToken, Task<RegistryResult>> start) =>
+            app.MapPost($"/tenants/{{id}}/move/{path}", (string id, JobRequest body, HttpContext http, CancellationToken ct) =>
+                WithMoves(http, async moves => !TenantIds.IsValid(id) || body.Generation is not > 0 || Columns(body.EncryptedColumns) is not { } columns
+                    ? TenantEndpoints.BadRequest("generation, of the stored `arrival`, and encryptedColumns, empty if there are none, are required")
+                    : TenantEndpoints.ToHttp(await start(moves, id, body.Generation.Value, columns, TenantEndpoints.AuditOf(http), ct), products)))
+                .RequireAuthorization(AuthSetup.Operate);
+        Job("stop", (m, id, generation, columns, audit, ct) => m.StopAsync(id, generation, columns, audit, ct));
+        Job("rehearsal", (m, id, generation, columns, audit, ct) => m.StartRehearsalAsync(id, generation, columns, audit, ct));
+
+        // Two offboarders, one after the other: an arrival back removes the database and the credential that are still here.
+        app.MapPost("/tenants/{id}/move/arrival/agreement", (string id, ReturnRequest body, HttpContext http, CancellationToken ct) =>
+            WithMoves(http, async moves => !TenantIds.IsValid(id) || body.From is null || body.SourceGeneration is not > 0
+                ? TenantEndpoints.BadRequest("from and sourceGeneration are required: two people agree to one arrival")
+                : TenantEndpoints.ToHttp(await moves.AgreeToReturnAsync(id, body.From, body.SourceGeneration.Value, TenantEndpoints.AuditOf(http), ct), products)))
             .RequireAuthorization(AuthSetup.Offboard);
 
         app.MapPost("/tenants/{id}/move/departure", (string id, DepartureRequest body, HttpContext http, CancellationToken ct) =>
@@ -117,11 +125,12 @@ public static class MoveEndpoints
                     : !TenantEnvironments.IsKnown(body.Env) ? "env must be dev, test, preprod or prod"
                     : !Tiers.IsKnown(body.Tier) ? "tier must be standard or premium"
                     : body.Class is null || !Rings.IsKnown(body.Ring) ? "class and ring are required: they are those of the source"
+                    : Columns(body.EncryptedColumns) is null ? "encryptedColumns is required: a list of schema.table.column, empty if there are none"
                     : TenantEndpoints.IsDisplayName(name) ? null : "displayName is required, in printable characters";
                 return why is not null
                     ? TenantEndpoints.BadRequest(why)
                     : TenantEndpoints.ToHttp(await moves.ArriveAsync(new ArrivalPlan(id, name!, body.Env!, body.Tier!, body.Class!, body.Ring!, placement.ClusterFor(body.Tier!, id),
-                        body.From!, body.SourceGeneration!.Value, body.Build!), TenantEndpoints.AuditOf(http), ct), products);
+                        body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!), TenantEndpoints.AuditOf(http), ct), products);
             })).RequireAuthorization(AuthSetup.Operate);
 
         // The key comes from the Job that made the pair. One that the caller names is only compared with it.
@@ -173,6 +182,11 @@ public static class MoveEndpoints
                 : Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "no such list in the store of this hub")))
             .RequireAuthorization(AuthSetup.Read);
     }
+
+    /// <summary>One text, as the tenant file has it; null when nobody said, or when a name is not one.</summary>
+    private static string? Columns(IReadOnlyList<string>? columns) =>
+        columns is not null && columns.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is var sorted && sorted.All(c => c is { Length: > 0 } && !c.Contains(','))
+        && string.Join(',', sorted) is var text && TenantRules.IsColumns(text) ? text : null;
 
     private static IResult ListView(SignedIdList signed) => Results.Accepted($"/id-lists/{signed.List.Number}",
         new { number = signed.List.Number, onboardsNow = signed.List.Target, ids = signed.List.Ids.Count });

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Domain;
@@ -160,17 +161,13 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         }
         // Only the move from standard to premium is built (design D10): its copy and retire phases.
         // The other words are the states of a move between hubs (ADR 0018).
-        var ofHubs = TenantRules.IsFileWord(spec.Move);
-        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire") && !ofHubs)
+        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire") && !TenantRules.IsFileWord(spec.Move))
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
         }
-        if ((ofHubs && spec.Lifecycle != Lifecycle.Suspended)
-            || (spec.Stop is not null) != (spec.Move is TenantStates.Departing or TenantStates.Departed) || spec.Stop < 1
-            || (spec.Chart is not null) != (spec.Move is TenantStates.Arriving or TenantRules.Prepared)
-            || (spec.Files is not null && (spec.Move != TenantStates.Arriving || !spec.Files.IsWhole)) || (spec.RehearsalRun is not null && (spec.Move is not null || spec.RehearsalRun < 1 || spec.Lifecycle == Lifecycle.Purge)) || (spec.Chart is not null && !MoveText.IsHash(spec.Chart)))
+        if (WhyNotWritten(spec) is { } unfit)
         {
-            throw new ArgumentException("the fields of a move between hubs do not fit together", nameof(spec));
+            throw new ArgumentException($"the fields of a move between hubs do not fit together: {unfit}", nameof(spec));
         }
 
         var sb = new StringBuilder();
@@ -186,31 +183,48 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append($"move: \"{spec.Move}\"\n");
         }
-        if (spec.Stop is not null)
+        if (spec.OfHubs is { } move)
         {
-            sb.Append($"stop: {spec.Stop}\n");
-        }
-        if (spec.Chart is not null)
-        {
-            sb.Append($"chart: \"{spec.Chart}\"\n");
-        }
-        if (spec.Files is { } files)
-        {
-            sb.Append($"sourceGeneration: {files.SourceGeneration}\n");
-            if (files.Copied is not null)
+            static string Files(SourceFiles f) => f.Result is null ? $"{{\"stop\": {f.Stop}}}" : $"{{\"result\": \"{f.Result}\", \"generation\": {f.Generation}, \"stop\": {f.Stop}}}";
+            void Line(string name, string? value)
             {
-                sb.Append($"copied: \"{files.Copied}\"\nsourceStop: {files.Stop}\n");
+                if (value is not null)
+                {
+                    sb.Append(name).Append(": ").Append(value).Append('\n');
+                }
             }
-            if (files.Rehearsal is not null)
-            {
-                sb.Append($"rehearsal: \"{files.Rehearsal}\"\nrehearsalRun: {files.RehearsalRun}\n");
-            }
-        }
-        if (spec.RehearsalRun is not null)
-        {
-            sb.Append($"rehearsalRun: {spec.RehearsalRun}\n");
+            Line("stop", move.Stop?.ToString(CultureInfo.InvariantCulture));
+            Line("arrival", move.Arrival is { } arrival ? $"{{\"generation\": {arrival.Generation}, \"publicKey\": \"{arrival.PublicKey}\"}}" : null);
+            Line("arrivalChart", move.ArrivalChart is null ? null : $"\"{move.ArrivalChart}\"");
+            Line("copied", move.Copied is null ? null : Files(move.Copied));
+            Line("rehearsal", move.Rehearsal is null ? null : Files(move.Rehearsal));
+            Line("encryptedColumns", move.EncryptedColumns is null ? null : $"\"{move.EncryptedColumns}\"");
         }
         return sb.ToString();
+    }
+
+    /// <summary>What the tenant chart would refuse, so that no file is written that nobody can render.</summary>
+    private static string? WhyNotWritten(TenantSpec spec)
+    {
+        var (of, word) = (spec.OfHubs ?? new HubFields(), TenantRules.IsFileWord(spec.Move) ? spec.Move : null);
+        static bool Whole(SourceFiles f) => f.Result?.Length == 64 && MoveText.IsHash("sha256:" + f.Result) && f is { Generation: > 0, Stop: > 0 };
+        var atSource = of.Rehearsal is { Result: null };
+        var rehearsalFits = of.Rehearsal is not { } run || (atSource
+            ? spec is { Move: null, Lifecycle: Lifecycle.Active } && run is { Generation: null, Stop: > 0 }
+            : word == TenantStates.Arriving && Whole(run) && run.Result != of.Copied?.Result);
+        var arrivalFits = (of.Arrival is not null) == (word == TenantStates.Departing || atSource) && (of.Arrival is not { } a || (a.Generation > 0 && MoveRecord.IsPublicKey(a.PublicKey)));
+        return new (bool Wrong, string Why)[]
+        {
+            ((word is not null || of.Rehearsal is not null) && spec.Tier != Tiers.Standard, "only a standard tenant moves"),
+            (word is TenantStates.Departed or TenantStates.Refused && spec.Lifecycle != Lifecycle.Suspended, "it is not here, and its file is closed"),
+            (word is not null && spec.Lifecycle == Lifecycle.Purge, "a purge is the ordinary one"),
+            (of.Stop < 1 || (word == TenantStates.Departing && of.Stop is null), "the number of the stop"),
+            (of.ArrivalChart is { } chart ? !MoveText.IsHash(chart) : word == TenantStates.Arriving, "the digest of the product chart"),
+            (of.Copied is { } copied && (word != TenantStates.Arriving || !Whole(copied)), "copied belongs to an arrival, and is whole"),
+            (!rehearsalFits, "a rehearsal is of a tenant that is active, or of an arrival, and never of the files of a stop"),
+            (!arrivalFits, "the source names the arrival in a stop and in a rehearsal"),
+            (of.EncryptedColumns is { } columns && (columns.Length == 0 || !TenantRules.IsColumns(columns)), "encryptedColumns"),
+        }.FirstOrDefault(c => c.Wrong).Why;
     }
 
     private static string LifecycleValue(Lifecycle lifecycle) => LifecycleNames.Of(lifecycle);

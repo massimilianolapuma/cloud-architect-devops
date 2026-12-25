@@ -111,7 +111,7 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         return result.Tenant!;
     }
 
-    private static ArrivalPlan Plan(int generation = 1) => new("acme", "Test", "prod", "standard", "customer", "standard", "pool-b", Records.A, generation, Records.Build);
+    private static ArrivalPlan Plan(int generation = 1) => new("acme", "Test", "prod", "standard", "customer", "standard", "pool-b", Records.A, generation, Records.Build, "public.orders.card");
 
     private static async Task CarryAsync(Hub from, Hub to, int generation, string last) => Ok(await to.Moves.ReceiveAsync((await from.Moves.FileAsync("acme", generation, last, None))!, Omar, None));
 
@@ -123,8 +123,8 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         _b.Cluster.MadeThePair(await _b.RowAsync());
         Ok(await _b.Moves.SayArrivalAsync("acme", null, Omar, None));
         await CarryAsync(_b, _a, 2, "arrival");
-        Ok(await _a.Moves.StartRehearsalAsync("acme", Omar, None));
-        Ok(await _a.Moves.StopAsync("acme", Omar, None));
+        Ok(await _a.Moves.StartRehearsalAsync("acme", 2, "public.orders.card", Omar, None));
+        Ok(await _a.Moves.StopAsync("acme", 2, "public.orders.card", Omar, None));
         _a.Cluster.RanAtTheSource(await _a.RowAsync(), "data");
         Ok(await _a.Moves.SayCopiedAsync("acme", Records.B, 2, MadeIn.Stop(1), None));
         await CarryAsync(_a, _b, 2, "copied-1");
@@ -226,8 +226,6 @@ public sealed class MoveDatabaseTests : IAsyncLifetime
         await UntilTheAcceptanceAsync();
         Ok(await _b.Moves.AcceptAsync("acme", Omar, None));
         await CarryAsync(_b, _a, 2, "taken");
-        Ok(await _a.Moves.AskCopyGraceEndAsync("acme", 1, "it returns", new Audit("rita", "k1"), None));
-        Ok(await _a.Moves.EndCopyGraceAsync("acme", 1, new Audit("ada", "k1"), None));
         Assert.True(await _a.Registry.TransitionAsync(await _a.RowAsync(), TenantStates.Deleting, null, EventKinds.PurgeStarted, OutboxKinds.Purge, null, null, None));
         Assert.True(await _a.Registry.TransitionAsync(await _a.RowAsync(), TenantStates.Deleted, null, EventKinds.Deleted, null, null, null, None));
 

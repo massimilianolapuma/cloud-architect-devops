@@ -66,13 +66,11 @@ public sealed class OutboxProcessor(
     {
         if (TenantStates.IsOfMove(tenant.State))
         {
-            // Closed in every one of them, also for a chart that would not know the word.
             var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
-            var arriving = tenant.State == TenantStates.Arriving;
-            return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, Lifecycle.Suspended, TenantRules.FileWord(tenant),
-                Stop: tenant.State is TenantStates.Departing or TenantStates.Departed ? move.Stop : null,
-                Chart: arriving ? move.Build : null,
-                Files: arriving && move.Left is { } left ? new SourceFiles(left, move.Copied, move.CopiedStop, move.RehearsalCopied, move.RehearsalRun) : null);
+            // Every one of these words closes the tenant by itself. `suspended` besides says that it is to stay closed.
+            var closed = move.Mark != ClosedMarks.None || tenant.State is TenantStates.Departed or TenantStates.Refused;
+            return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring,
+                closed ? Lifecycle.Suspended : Lifecycle.Active, TenantRules.FileWord(tenant), OfHubs(tenant, move));
         }
         var lifecycle = tenant.State switch
         {
@@ -90,7 +88,25 @@ public sealed class OutboxProcessor(
             _ => null,
         };
         return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, tierMove,
-            RehearsalRun: lifecycle != Lifecycle.Purge && tierMove is null && tenant is { PurgeAfter: null, HeldPurge: null, HubMove: { Rehearsing: true } rehearsed } ? rehearsed.Rehearsal : null);
+            tenant.HubMove is { } rest ? OfHubs(tenant, rest) : null);
+    }
+
+    private static HubFields? OfHubs(Tenant tenant, HubMove move)
+    {
+        // Only a tenant that works is rehearsed at the source; an order has ended it in the same decision.
+        var rehearsing = move.Rehearsing && tenant is { State: TenantStates.Ready, MovePhase: null };
+        var word = TenantStates.IsOfMove(tenant.State) ? TenantRules.FileWord(tenant) : null;
+        var arriving = word == TenantStates.Arriving;
+        static string Hex(string hash) => hash["sha256:".Length..];
+        var fields = new HubFields(
+            Stop: move.Stop > 0 ? move.Stop : null,
+            Arrival: (word == TenantStates.Departing || rehearsing) && move is { ArrivalGeneration: { } generation, ArrivalKey: { } key } ? new ArrivalKey(generation, key) : null,
+            ArrivalChart: word == TenantRules.Prepared ? null : move.Build,
+            Copied: arriving && move is { Copied: { } copied, Left: { } left, CopiedStop: { } stop } ? new SourceFiles(Hex(copied), left, stop) : null,
+            Rehearsal: arriving && move is { RehearsalCopied: { } rehearsed, Left: { } from, RehearsalRun: { } run } ? new SourceFiles(Hex(rehearsed), from, run)
+                : rehearsing ? new SourceFiles(null, null, move.Rehearsal) : null,
+            EncryptedColumns: (word is TenantStates.Departing or TenantStates.Arriving || rehearsing) && move.EncryptedColumns is { Length: > 0 } columns ? columns : null);
+        return fields == new HubFields() ? null : fields;
     }
 }
 

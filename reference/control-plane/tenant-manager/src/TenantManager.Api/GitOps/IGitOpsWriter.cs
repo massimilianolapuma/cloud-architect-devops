@@ -21,12 +21,10 @@ public static class LifecycleNames
 }
 
 /// <summary>
-/// The content of <c>tenants/&lt;id&gt;.yaml</c> and nothing else (plan Task 9).
-/// <paramref name="Move"/> is set during a tier change, and in the four states of a move between hubs. Of
-/// these, <paramref name="Stop"/> goes with <c>departing</c> and <c>departed</c>, and <paramref name="Chart"/>,
-/// the digest of the only product chart that may follow, with <c>prepared</c> and <c>arriving</c>.
-/// <paramref name="Files"/>: what the Job of an arrival may open. <paramref name="RehearsalRun"/>: at the source, the
-/// rehearsal that runs while the tenant works.
+/// The content of <c>tenants/&lt;id&gt;.yaml</c> and nothing else (plan Task 9; the format is in
+/// reference/gitops/tenants/README.md, with an example for each state of a move).
+/// <paramref name="Move"/> is set during a tier change, and in the states of a move between hubs (ADR 0018).
+/// <paramref name="OfHubs"/>: what such a move, or one that has ended, has to say besides.
 /// </summary>
 public sealed record TenantSpec(
     string Id,
@@ -38,21 +36,21 @@ public sealed record TenantSpec(
     string Ring,
     Lifecycle Lifecycle,
     string? Move = null,
-    int? Stop = null,
-    string? Chart = null,
-    SourceFiles? Files = null,
-    int? RehearsalRun = null);
+    HubFields? OfHubs = null);
 
-/// <summary>
-/// The files of the source that signed records name, by the hash of the result that made them: those of the highest
-/// stop, those of the last rehearsal, or both. Each hash goes with its number.
-/// </summary>
-public sealed record SourceFiles(int SourceGeneration, string? Copied, int? Stop, string? Rehearsal, int? RehearsalRun)
-{
-    public bool IsWhole => SourceGeneration > 0 && (Copied is not null || Rehearsal is not null) && Pair(Copied, Stop) && Pair(Rehearsal, RehearsalRun);
+/// <summary>The fields of a move between hubs, in the order of the file.</summary>
+/// <param name="Stop">The number of the last stop of this generation. It stays after a call-off.</param>
+/// <param name="Arrival">At the source, in a stop and in a rehearsal: from the signed <c>arrival</c>.</param>
+/// <param name="ArrivalChart">At the target, from the arrival on and for the life of the generation.</param>
+/// <param name="Copied">At the target: the files of the stop that the Job may open.</param>
+/// <param name="Rehearsal">At the source a number only; at the target the files of the rehearsal.</param>
+/// <param name="EncryptedColumns">Wherever a Job works on them.</param>
+public sealed record HubFields(int? Stop = null, ArrivalKey? Arrival = null, string? ArrivalChart = null, SourceFiles? Copied = null, SourceFiles? Rehearsal = null, string? EncryptedColumns = null);
 
-    private static bool Pair(string? hash, int? number) => hash is null ? number is null : Moves.MoveText.IsHash(hash) && number > 0;
-}
+public sealed record ArrivalKey(int Generation, string PublicKey);
+
+/// <summary>The files of one stop or one rehearsal of the source: the hash of the result that made them, and for which generation there.</summary>
+public sealed record SourceFiles(string? Result, int? Generation, int Stop);
 
 /// <summary>
 /// Proof that the purge of a tenant was verified: the id of the verification

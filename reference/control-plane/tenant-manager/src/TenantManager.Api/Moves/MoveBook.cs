@@ -92,13 +92,14 @@ public sealed class MoveBook(MoveOptions options, IMoveSeal seal)
     {
         var other = source == options.Hub ? target : target == options.Hub ? source
             : throw new MoveRefusedException($"it is between {source} and {target}, and this hub is {options.Hub}");
-        if (options.Peers.All(p => p.Name != other))
+        if (options.Peers.All(p => p.Name != other) && options.Former.All(p => p.Name != other))
         {
             throw new MoveRefusedException($"{other} is not a hub that {options.Hub} knows");
         }
     }
 
-    private string KeyOf(string hub) => hub == options.Hub ? options.SigningKey : options.Peers.Single(p => p.Name == hub).Fingerprint;
+    private string KeyOf(string hub) => hub == options.Hub ? options.SigningKey
+        : options.Peers.FirstOrDefault(p => p.Name == hub)?.Fingerprint ?? options.Former.Single(p => p.Name == hub).Fingerprint;
 
     private static void CheckKey(string expected, string by, string why)
     {

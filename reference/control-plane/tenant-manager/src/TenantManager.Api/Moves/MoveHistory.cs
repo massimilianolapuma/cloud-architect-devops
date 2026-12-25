@@ -33,6 +33,9 @@ public enum MovedTo
 /// </summary>
 public sealed record MoveState(MovedTo To, string Hub, int Generation, int? Left, MoveRecord Said, MoveRecord? Departure, MoveRecord? Answer, string Closed, int LastStop, bool HasDeparted)
 {
+    /// <summary>While arriving, or once that arrival was refused: the earlier departure from which the tenant had not come back.</summary>
+    public MoveState? Before { get; init; }
+
     /// <summary>The generation of the tenant at this hub.</summary>
     public int Here => To is MovedTo.Elsewhere or MovedTo.Taken or MovedTo.Back ? Left!.Value : Generation;
 
@@ -91,14 +94,15 @@ public static class MoveHistory
                     }
                     gone = null;
                 }
-                state = Of(arrival, arrival.Taken is not null ? MovedTo.Here : arrival.Refused is not null ? MovedTo.Refused : MovedTo.Arriving, arrival.Source,
-                    arrival.Taken ?? arrival.Refused ?? arrival.Arrival!, gone is not null);
+                // A return that this hub refused changes nothing: the tenant is still where it had gone.
+                state = gone is not null && arrival.Refused is not null ? state : Of(arrival, arrival.Taken is not null ? MovedTo.Here : arrival.Refused is not null ? MovedTo.Refused : MovedTo.Arriving, arrival.Source,
+                    arrival.Taken ?? arrival.Refused ?? arrival.Arrival!, gone is not null) with { Before = gone is null ? null : state };
             }
             if (left.GetValueOrDefault(life) is not { } departures)
             {
                 continue;
             }
-            if (state?.To is MovedTo.Arriving or MovedTo.Refused && state.Generation == life)
+            if (arrived.GetValueOrDefault(life) is { Taken: null })
             {
                 throw Refused("", $"it departed from here as {life}, and its arrival here as {life} was never taken");
             }

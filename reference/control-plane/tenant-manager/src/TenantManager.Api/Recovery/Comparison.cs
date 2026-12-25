@@ -235,8 +235,12 @@ public sealed class Comparison
         {
             return unsaid.HubMove! with { Mark = Mark(ClosedMarks.None) };
         }
-        var rest = (row?.HubMove?.Rest() ?? new HubMove()) with { Rehearsing = false };
+        // The numbers and the build of a generation belong to that one. That the id has departed does not.
+        var sameLife = row?.Generation == verdict.Generation;
+        var rest = (sameLife ? row!.HubMove?.Rest() : null) ?? new HubMove { HasDeparted = row?.HubMove?.HasDeparted ?? false };
         rest = rest with { HasDeparted = move?.To is not (MovedTo.Here or MovedTo.Back) && (rest.HasDeparted || move?.HasDeparted == true) };
+        // The build with which it came stays in its file, for the first release here.
+        HubMove Came(HubMove m) => move?.To == MovedTo.Here && move.Here == verdict.Generation ? m with { Build = m.Build ?? move.Departure!.Build } : m;
         switch (verdict.Kind)
         {
             case VerdictKind.Departed:
@@ -244,18 +248,30 @@ public sealed class Comparison
                 {
                     Stop = Math.Max(1, Math.Max(rest.Stop, move!.LastStop)), Mark = Mark(move.Said.Closed), Hub = move.Hub, HubGeneration = move.Generation, Paper = move.Said.Render(),
                     Stored = true, Taken = move.To == MovedTo.Taken, HasDeparted = true,
+                    // What two people and the cluster settled about this very copy.
+                    PurgeAfter = row is { State: TenantStates.Departed, HubMove: { } left } && left.HubGeneration == move.Generation ? left.PurgeAfter : null,
+                    CopyGone = row is { State: TenantStates.Departed, HubMove: { CopyGone: true } gone } && gone.HubGeneration == move.Generation,
                 };
             case VerdictKind.Refused:
                 return rest with { Hub = move!.Hub, HubGeneration = move.Left, Paper = move.Said.Render(), Stored = true, Mark = Mark(move.Said.Closed) };
             case VerdictKind.Arriving:
                 // A row of this arrival knows more than its record: the files that it uses. Whether it was accepted does not count without `taken`.
                 var arriving = row is { State: TenantStates.Arriving } && row.Generation == move!.Generation ? row.HubMove! : rest with { Hub = move!.Hub, HubGeneration = move.Left, Build = move.Said.Build };
+                if (arriving.Before is null && move.Before is { } earlier)
+                {
+                    // It had departed from here, and is departed again if this arrival is refused. The date of the purge is not in the records.
+                    arriving = arriving with { Before = new DepartedBefore(earlier.Here, earlier.Hub, earlier.Generation, earlier.Said.Render(), Math.Max(1, earlier.LastStop), Mark(earlier.Said.Closed), null) };
+                }
                 return arriving with { Paper = move.Said.Render(), Stored = true, Accepted = false, Mark = Mark(move.Departure?.Closed ?? ClosedMarks.None), HasDeparted = rest.HasDeparted };
             case VerdictKind.Suspended or VerdictKind.Held:
                 // Who resumes it sees that somebody ordered it closed, and how.
                 rest = rest with { Mark = ClosedMarks.Highest(row?.Generation == verdict.Generation ? row.HubMove?.Mark ?? ClosedMarks.None : ClosedMarks.None, move is { IsNotHere: false } && move.Here == verdict.Generation ? move.Closed : ClosedMarks.None) };
+                rest = Came(rest);
+                // Whether it was ever open here since it came, only a row of this life can say.
+                rest = rest with { NotOpenedYet = move?.To == MovedTo.Here && move.Here == verdict.Generation && (!sameLife || TenantStates.IsOfMove(row!.State) || rest.NotOpenedYet) };
                 return rest == new HubMove() ? null : rest;
             default:
+                rest = Came(rest);
                 return rest == new HubMove() ? null : rest;
         }
     }
@@ -318,7 +334,10 @@ public sealed class Comparison
         {
             // Only a key pair was ever made for it. Taken for a suspended tenant, a resume would open an empty one.
             voices.RemoveAll(v => v.Source == Copies.File);
-            voices.Add(new Voice(Copies.File, never, Closedness.Deleted));
+            if (move is null)
+            {
+                voices.Add(new Voice(Copies.File, never, Closedness.Deleted));
+            }
             notes.Add($"generation {never} was only prepared here, and no `arrival` of it is in the store: nothing of the tenant was made, and it is given up");
         }
         if (offboard is not null)
@@ -690,13 +709,15 @@ public sealed class Comparison
         }
         // A state of a move is that very state. In every other the row keeps what a move left, and it has to say the same of the id.
         var sameMove = TenantStates.IsOfMove(state) || TenantStates.IsOfMove(now.State) ? now.State == state && now.HubMove == wanted.HubMove
-            : ((now.HubMove?.HasDeparted ?? false), now.HubMove?.Mark ?? ClosedMarks.None) == ((wanted.HubMove?.HasDeparted ?? false), wanted.HubMove?.Mark ?? ClosedMarks.None);
+            : Lasting(now.HubMove) == Lasting(wanted.HubMove);
         var asWanted = sameMove && Read.Of(now.State) == Read.Of(state) && (verdict.Kind == VerdictKind.Deleted || applied(now)) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
             && now.PurgeNotBefore == wanted.PurgeNotBefore && now.PurgeWithdrawalBy == wanted.PurgeWithdrawalBy
             && (verdict.Kind == VerdictKind.Deleted
                 || (now.DataGone == wanted.DataGone && (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase)));
         return asWanted ? now : wanted;
     }
+
+    private static (bool, string, string?, bool) Lasting(HubMove? move) => (move?.HasDeparted ?? false, move?.Mark ?? ClosedMarks.None, move?.Build, move?.NotOpenedYet ?? false);
 
     /// <summary>The event that goes with the row; null when the row, and who suspended it, are already as wanted.</summary>
     private static string? EventOf(Verdict verdict, RegistryRow? same, Tenant wanted)

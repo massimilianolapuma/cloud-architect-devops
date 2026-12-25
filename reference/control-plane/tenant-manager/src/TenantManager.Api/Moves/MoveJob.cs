@@ -23,8 +23,9 @@ public static class MoveJobModes
 /// <param name="Source">In: the hash of the source's result line whose files it opened.</param>
 /// <param name="Lists">In: the hash of the lists that it made of the loaded data.</param>
 /// <param name="FieldsOpen">In: whether every encrypted field, read back, opened with this hub's key.</param>
+/// <param name="ErasuresAdded">In: whether every entry of the source's list of erasures, which came in the sealed file, is on this hub's list.</param>
 /// <param name="PublicKey">Pair: the public half, base64 of its SubjectPublicKeyInfo.</param>
-public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, string? PublicKey = null);
+public sealed record MoveJobResult(string? Line = null, string? Source = null, string? Lists = null, bool? FieldsOpen = null, bool? ErasuresAdded = null, string? PublicKey = null);
 
 /// <summary>A Job of a move, from its labels. <paramref name="Number"/>: of the stop, or of the rehearsal, at the source.</summary>
 public sealed record MoveJob(string Name, string? Tenant, int? Generation, string? Mode, int? Number, bool Succeeded, MoveJobResult? Result);
@@ -39,6 +40,12 @@ public interface IMoveCluster
 
     /// <summary>The digest of the product chart that the tenant's last sync applied; null when nobody can tell.</summary>
     Task<string?> BuildAsync(string tenantId, CancellationToken ct);
+
+    /// <summary>
+    /// Whether the database and the credential that a departed tenant left here are gone. Not its key in OpenBao: that
+    /// stays, and opens the backups of this hub. Null when nobody can tell.
+    /// </summary>
+    Task<bool?> OldCopyIsGoneAsync(string tenantId, CancellationToken ct);
 
     /// <summary>
     /// Whether nothing is left of an arrival that ended: neither its database, half or whole, nor the key pair of its

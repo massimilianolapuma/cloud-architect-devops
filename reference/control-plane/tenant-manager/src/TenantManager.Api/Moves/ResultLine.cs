@@ -7,7 +7,8 @@ namespace TenantManager.Api.Moves;
 /// The one line that the Job at the source ends with (<c>SourceResult</c> of the provisioner). It says for which
 /// tenant, generation and stop its files were made, and the hash of each of them. The hash of the whole line is
 /// what <c>copied</c> and the departure carry. A line that does not name lists, sealed fields and dump is refused:
-/// what it leaves out, nothing signed would cover.
+/// what it leaves out, nothing signed would cover. The list of erasures is in the sealed file, so its hash may stand
+/// there too and does not have to.
 /// </summary>
 public sealed partial record ResultLine(string Tenant, int Generation, int? Stop, string Lists, string Hash)
 {
@@ -18,7 +19,7 @@ public sealed partial record ResultLine(string Tenant, int Generation, int? Stop
             return null;
         }
         var hashes = m.Groups["name"].Captures.Zip(m.Groups["hash"].Captures).ToLookup(h => h.First.Value, h => h.Second.Value);
-        if (hashes.Any(h => h.Count() != 1) || !hashes.Select(h => h.Key).Order(StringComparer.Ordinal).SequenceEqual(["dump", "lists", "sealed"])
+        if (hashes.Any(h => h.Count() != 1) || !new[] { "dump", "lists", "sealed" }.All(hashes.Contains) || hashes.Any(h => h.Key is not ("dump" or "lists" or "sealed" or "erasures"))
             || Number(m.Groups["generation"].Value) is not { } generation || (m.Groups["stop"].Success && Number(m.Groups["stop"].Value) is null))
         {
             return null;

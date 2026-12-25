@@ -51,6 +51,8 @@ internal sealed class StandInCluster : IMoveCluster
 
     public bool? ArrivalIsGone { get; set; } = true;
 
+    public bool? OldCopyIsGone { get; set; } = true;
+
     public bool Down { get; set; }
 
     public Task<IReadOnlyList<MoveJob>> JobsAsync(string tenantId, CancellationToken ct) => Answer<IReadOnlyList<MoveJob>>(Jobs.ToList());
@@ -58,6 +60,8 @@ internal sealed class StandInCluster : IMoveCluster
     public Task<string?> BuildAsync(string tenantId, CancellationToken ct) => Answer(Build);
 
     public Task<bool?> ArrivalIsGoneAsync(string tenantId, int generation, CancellationToken ct) => Answer(ArrivalIsGone);
+
+    public Task<bool?> OldCopyIsGoneAsync(string tenantId, CancellationToken ct) => Answer(OldCopyIsGone);
 
     private Task<T> Answer<T>(T value) => Down ? throw new HttpRequestException("no route to the API server") : Task.FromResult(value);
 
@@ -73,7 +77,7 @@ internal sealed class StandInCluster : IMoveCluster
 
     /// <summary><paramref name="source"/>: the hash of the files that it opened; what the tenant file names, if not given.</summary>
     public void Loaded(Tenant row, string data, bool open = true, string? source = null) =>
-        Add(row, MoveJobModes.In, null, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open));
+        Add(row, MoveJobModes.In, null, true, new(Source: source ?? row.HubMove?.Copied, Lists: Records.ListsOf(data), FieldsOpen: open, ErasuresAdded: true));
 
     private void Add(Tenant row, string mode, int? number, bool succeeded, MoveJobResult? result) =>
         Jobs.Add(new MoveJob($"move-{row.Id}--{mode}-{Jobs.Count}", row.Id, row.Generation, mode, number, succeeded, result));
@@ -102,6 +106,7 @@ internal sealed class HubInMemory
     private static readonly string[] Names = [Records.A, Records.B, Records.C];
     public static readonly string EmergencyKey = new('E', 40);
 
+    /// <summary>Three hubs at once, which the settings refuse: the rules for them stay as a net, and the tests keep that net whole.</summary>
     public static MoveOptions OptionsOf(string name) => new()
     {
         Hub = name, OnboardsFirst = Records.A, SigningKey = KeyOf(name), EmergencyKey = EmergencyKey,
@@ -122,7 +127,6 @@ internal sealed class HubInMemory
         Registry = registry ?? new();
         Store = store ?? new();
         var options = OptionsOf(name);
-        options.Validate();
         Moves = new MoveService(Registry, Store, new MoveBook(options, new WordSeal(options.SigningKey)), options, clock ?? new FirstDay(), NullLogger<MoveService>.Instance, Cluster);
     }
 

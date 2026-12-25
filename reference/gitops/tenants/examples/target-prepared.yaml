@@ -1,0 +1,9 @@
+id: "acme"
+env: "prod"
+generation: 2
+tier: "standard"
+class: "customer"
+cluster: "pool-b"
+ring: "standard"
+lifecycle: "active"
+move: "prepared"

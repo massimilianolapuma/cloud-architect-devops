@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using TenantManager.Api.Moves;
 using TenantManager.Api.Registry;
 
@@ -7,7 +8,7 @@ namespace TenantManager.Api.Domain;
 
 /// <summary>What the target is told of a tenant before it comes. Nothing has a default: the source knows every value.</summary>
 public sealed record ArrivalPlan(string Id, string DisplayName, string Env, string Tier, string Class, string Ring, string Cluster,
-    string From, int SourceGeneration, string Build);
+    string From, int SourceGeneration, string Build, string EncryptedColumns);
 
 /// <summary>
 /// The rules of a move between two hubs that never talk (ADR 0018), pure like the others. They hold for whoever
@@ -31,11 +32,15 @@ public static partial class TenantRules
     /// target. So a tenant for which there is such a thing does not move until it is settled here.
     /// </para>
     /// <para>
+    /// The Job of the stop seals the encrypted fields for the key in the <paramref name="arrival"/>, so that has to be
+    /// here first, and the file names it.
+    /// </para>
+    /// <para>
     /// <paramref name="atLeast"/>: the service gives the seconds since a fixed day. A registry that was brought back
     /// has forgotten its last stops, and a number that was used before would make the lists of that stop count again.
     /// </para>
     /// </summary>
-    public static Decision StopForMove(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, int atLeast = 1)
+    public static Decision StopForMove(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, MoveRecord? arrival, string? encryptedColumns, string hub, int atLeast = 1)
     {
         if (tenant is null)
         {
@@ -66,6 +71,14 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the tenant is being offboarded: it does not move");
         }
+        if (tenant.HubMove is { NotOpenedYet: true })
+        {
+            return Decision.Conflict("the tenant was accepted here while it was closed, and its acceptance ends at its first resume: resume it once, then it moves");
+        }
+        if (WhyNotWith(arrival, encryptedColumns, tenant, hub) is { } unfit)
+        {
+            return Decision.Conflict(unfit);
+        }
         var stop = Math.Max((tenant.HubMove?.Stop ?? 0) + 1, atLeast);
         if (stop > MoveText.MadeInLimit)
         {
@@ -73,7 +86,11 @@ public static partial class TenantRules
         }
         var mark = tenant.State == TenantStates.Suspended ? ClosedMarks.Suspended : ClosedMarks.None;
         return new Decision(ResultKind.Accepted, TenantStates.Departing, EventKinds.MoveStopped, OutboxKinds.Move,
-            Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove { Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Mark = mark } });
+            Detail: new JsonObject { ["stop"] = stop, ["closed"] = mark }, OnRow: t => t with { HubMove = new HubMove
+            {
+                Stop = stop, Rehearsal = t.HubMove?.Rehearsal ?? 0, Build = t.HubMove?.Build, Mark = mark,
+                ArrivalGeneration = arrival!.Generation, ArrivalKey = arrival.Key, EncryptedColumns = encryptedColumns,
+            } });
     }
 
     /// <summary>Calls the move off, before the departure. An order that came meanwhile keeps the tenant closed.</summary>
@@ -97,11 +114,15 @@ public static partial class TenantRules
     /// Asks for a rehearsal: a Job makes lists and files from one snapshot while the tenant works. It changes no
     /// state and stops nothing. Rehearsals have a counter of their own, which never goes back either.
     /// </summary>
-    public static Decision StartRehearsal(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, int atLeast = 1)
+    public static Decision StartRehearsal(Tenant? tenant, MoveRecord? arrival, string? encryptedColumns, string hub, int atLeast = 1)
     {
-        if (WhyNoRehearsal(tenant, newestFirst) is { } refused)
+        if (WhyNoRehearsal(tenant) is { } refused)
         {
             return refused;
+        }
+        if (WhyNotWith(arrival, encryptedColumns, tenant!, hub) is { } unfit)
+        {
+            return Decision.Conflict(unfit);
         }
         var number = Math.Max((tenant!.HubMove?.Rehearsal ?? 0) + 1, atLeast);
         if (number > MoveText.MadeInLimit)
@@ -109,7 +130,10 @@ public static partial class TenantRules
             return Decision.Conflict(NoNumberLeft);
         }
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.RehearsalAsked, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["rehearsal"] = number },
-            OnRow: t => t with { HubMove = (t.HubMove ?? new HubMove()) with { Rehearsal = number, Rehearsing = true } });
+            OnRow: t => t with { HubMove = (t.HubMove ?? new HubMove()) with
+            {
+                Rehearsal = number, Rehearsing = true, ArrivalGeneration = arrival!.Generation, ArrivalKey = arrival.Key, EncryptedColumns = encryptedColumns,
+            } });
     }
 
     /// <summary>Only a clock that was wrong by decades comes here. A record could not hold the next number, so the tenant is not stopped for nothing.</summary>
@@ -117,15 +141,29 @@ public static partial class TenantRules
 
     /// <summary>The Job of the rehearsal, and its account, go away.</summary>
     public static Decision EndRehearsal(Tenant? tenant) => tenant is null ? Decision.NotFound()
-        : tenant.HubMove is not { Rehearsing: true } move ? Decision.Conflict("no rehearsal of this tenant runs")
-        : new Decision(ResultKind.Accepted, EventKind: EventKinds.RehearsalEnded, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["rehearsal"] = move.Rehearsal },
-            OnRow: t => t with { HubMove = move with { Rehearsing = false } });
+        : tenant.HubMove is not { } move || !(move.Rehearsing || move.RehearsalCopied is not null) ? Decision.Conflict("no rehearsal of this tenant runs")
+        : new Decision(ResultKind.Accepted, EventKind: EventKinds.RehearsalEnded, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["rehearsal"] = move.Rehearsing ? move.Rehearsal : move.RehearsalRun },
+            // At the target the number stays, so that no lower one comes after it.
+            OnRow: t => t with { HubMove = tenant.State == TenantStates.Arriving ? move with { RehearsalCopied = null } : move with { Rehearsing = false, ArrivalGeneration = null, ArrivalKey = null, EncryptedColumns = null } });
 
-    private static Decision? WhyNoRehearsal(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
+    /// <summary>Only a tenant that works is rehearsed.</summary>
+    private static Decision? WhyNoRehearsal(Tenant? tenant) =>
         tenant is null ? Decision.NotFound()
             : tenant.DataGone is { } data ? Decision.Conflict($"{DataText(data, tenant.Generation)}: there is nothing to rehearse with")
-            : tenant.State == TenantStates.Ready || (tenant.State == TenantStates.Suspended && !IsBeingOffboarded(tenant) && SuspendedByOperator(newestFirst)) ? null
-            : Decision.Conflict($"a move is rehearsed with a tenant that is ready, or suspended by an operator, not {tenant.State}");
+            : tenant.State == TenantStates.Ready ? null
+            : Decision.Conflict($"a move is rehearsed with a tenant that is ready, not {tenant.State}");
+
+    /// <summary>What a Job at the source needs from the file besides its number.</summary>
+    private static string? WhyNotWith(MoveRecord? arrival, string? encryptedColumns, Tenant tenant, string hub) =>
+        tenant.Tier != Tiers.Standard ? "only a standard tenant moves to another hub: the move of a premium tenant is not built"
+        : !IsColumns(encryptedColumns) ? "encryptedColumns is not a list of schema.table.column, or nobody said that there are none"
+        : WhyNotThisArrival(arrival, tenant, hub);
+
+    /// <summary>The declared columns as the tenant file has them; the empty text says that there are none.</summary>
+    public static bool IsColumns(string? columns) => columns is not null && (columns.Length == 0 || (columns.Length <= 8000 && ColumnsPattern().IsMatch(columns)));
+
+    [GeneratedRegex(@"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2}(,[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2})*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ColumnsPattern();
 
     /// <summary>
     /// Whether the source takes an <c>arrival</c> into its store: only one with a generation above every one that this
@@ -145,8 +183,7 @@ public static partial class TenantRules
     /// The record <c>copied</c> of this very stop, or of the rehearsal that runs. It is made of the result of the Job
     /// with that number and of nothing else, changes no state and gives no right.
     /// </summary>
-    public static (MoveRecord? Record, Decision? Refused) CopiedOf(Tenant? tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst, MadeIn madeIn,
-        MoveRecord? arrival, IReadOnlyList<MoveJob> jobs, string hub)
+    public static (MoveRecord? Record, Decision? Refused) CopiedOf(Tenant? tenant, MadeIn madeIn, MoveRecord? arrival, IReadOnlyList<MoveJob> jobs, string hub)
     {
         if (tenant is null)
         {
@@ -155,7 +192,7 @@ public static partial class TenantRules
         var move = tenant.HubMove;
         if (madeIn.Rehearsal)
         {
-            if (WhyNoRehearsal(tenant, newestFirst) is { } refused)
+            if (WhyNoRehearsal(tenant) is { } refused)
             {
                 return (null, refused);
             }
@@ -172,7 +209,7 @@ public static partial class TenantRules
         {
             return (null, Decision.Conflict($"{DataText(data, tenant.Generation)}: there is nothing to move"));
         }
-        if (WhyNotThisArrival(arrival, tenant, hub) is { } other)
+        if ((WhyNotThisArrival(arrival, tenant, hub) ?? NotTheOneOfTheFile(arrival!, move!)) is { } other)
         {
             return (null, Decision.Conflict(other));
         }
@@ -181,7 +218,7 @@ public static partial class TenantRules
         {
             return (null, Decision.Conflict(why!));
         }
-        var closed = tenant.State == TenantStates.Suspended ? ClosedMarks.Suspended : tenant.State == TenantStates.Departing ? move!.Mark : ClosedMarks.None;
+        var closed = tenant.State == TenantStates.Departing ? move!.Mark : ClosedMarks.None;
         return (new MoveRecord(RecordKinds.Copied, hub, arrival!.Target, tenant.Env, tenant.Id, arrival.Generation, closed)
         {
             Left = tenant.Generation, MadeIn = madeIn, Result = line.Hash,
@@ -217,7 +254,7 @@ public static partial class TenantRules
         {
             return Decision.Conflict(OpenRequestText(requester));
         }
-        if (WhyNotThisArrival(arrival, tenant, hub) is { } other)
+        if ((WhyNotThisArrival(arrival, tenant, hub) ?? NotTheOneOfTheFile(arrival!, move)) is { } other)
         {
             return Decision.Conflict(other);
         }
@@ -252,10 +289,15 @@ public static partial class TenantRules
             {
                 HubMove = new HubMove
                 {
-                    Stop = move.Stop, Rehearsal = move.Rehearsal, Mark = move.Mark, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
+                    Stop = move.Stop, Rehearsal = move.Rehearsal, Build = move.Build, Mark = move.Mark, Hub = arrival.Target, HubGeneration = arrival.Generation, Paper = paper.Render(), HasDeparted = true,
                 },
             });
     }
+
+    /// <summary>The Job sealed the fields for the key in the file. Another arrival could not open them.</summary>
+    private static string? NotTheOneOfTheFile(MoveRecord arrival, HubMove move) =>
+        arrival.Generation == move.ArrivalGeneration && arrival.Key == move.ArrivalKey ? null
+        : $"this stop or rehearsal was begun for the arrival of generation {move.ArrivalGeneration}, not {arrival.Generation}: its files are sealed for that one";
 
     private static string? WhyNotThisArrival(MoveRecord? arrival, Tenant tenant, string hub) =>
         arrival is null ? "no `arrival` of the target is in the store: it has to be there first"
@@ -355,29 +397,75 @@ public static partial class TenantRules
     }
 
     /// <summary>
-    /// The first of two offboarders who end the grace period of the copy that a taken tenant left here, so that a
-    /// return does not wait for it. The tenant lives at the other hub: this copy is no way back. For no other tenant.
+    /// Two different offboarders agree to one arrival of a tenant that departed from here: from this hub, at this
+    /// generation. Its preparation removes the database and the credential of the copy that is still here. This hub's own
+    /// key of the tenant stays, and so do the backups that it opens. Nothing else ends a grace period early.
     /// </summary>
-    public static Decision AskCopyGraceEnd(Tenant? tenant, int generation, string subject, string reason) =>
-        WhyNoCopyGrace(tenant, generation) ?? (MoveOf(tenant!).GraceEndAskedBy is { } asked
-            ? Decision.Conflict($"{asked} asked for it already: another offboarder approves it")
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.CopyGraceEndAsked, Reason: CopyText(tenant!), Detail: new JsonObject { ["reason"] = reason, ["tenantIsAt"] = MoveOf(tenant!).Hub },
-                OnRow: t => t with { HubMove = MoveOf(t) with { GraceEndAskedBy = subject, GraceEndReason = reason } }));
+    public static Decision AgreeToReturn(Tenant? tenant, string from, int sourceGeneration, string subject)
+    {
+        if (tenant is null)
+        {
+            return Decision.NotFound();
+        }
+        if (tenant.State != TenantStates.Departed)
+        {
+            return Decision.Conflict($"only the return of a departed tenant is agreed to, and the tenant is {tenant.State}");
+        }
+        var move = MoveOf(tenant);
+        if (!move.Taken)
+        {
+            return Decision.Conflict($"no `taken` of {move.Hub}: the copy here may be the only one");
+        }
+        if (move.CopyGone)
+        {
+            return Decision.Conflict("the old copy is gone already: there is nothing to agree about");
+        }
+        var asked = move.ReturnAskedBy is not null && (move.ReturnFrom, move.ReturnGeneration) == (from, sourceGeneration);
+        if (asked && move.ReturnAgreedBy is not null)
+        {
+            return Decision.Conflict($"{move.ReturnAskedBy} and {move.ReturnAgreedBy} agreed to it already");
+        }
+        const string lost = "The arrival removes the database and the credential of the copy that is still here. They are lost also if the return is refused later.";
+        var told = $"{CopyText(tenant)}. {lost}";
+        var detail = new JsonObject { ["from"] = from, ["sourceGeneration"] = sourceGeneration, ["told"] = lost };
+        if (!asked)
+        {
+            return new Decision(ResultKind.Accepted, EventKind: EventKinds.ReturnAsked, Reason: told, Detail: detail,
+                OnRow: t => t with { HubMove = move with { ReturnFrom = from, ReturnGeneration = sourceGeneration, ReturnAskedBy = subject, ReturnAgreedBy = null } });
+        }
+        if (string.Equals(move.ReturnAskedBy, subject, StringComparison.Ordinal))
+        {
+            return new Decision(ResultKind.SameSubject, Reason: "the second one must be another person");
+        }
+        detail["askedBy"] = move.ReturnAskedBy;
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.ReturnAgreed, Reason: told, Detail: detail, OnRow: t => t with { HubMove = move with { ReturnAgreedBy = subject } });
+    }
 
-    /// <summary>The second one, another person: the copy may be purged from now on.</summary>
-    public static Decision EndCopyGrace(Tenant? tenant, int generation, string approver, DateTimeOffset now) =>
-        WhyNoCopyGrace(tenant, generation) ?? (MoveOf(tenant!).GraceEndAskedBy is not { } asked ? Decision.Conflict("nobody asked to end the grace period of the copy")
-            : string.Equals(asked, approver, StringComparison.Ordinal) ? new Decision(ResultKind.SameSubject, Reason: "the approver must not be the one who asked")
-            : new Decision(ResultKind.Accepted, EventKind: EventKinds.CopyGraceEnded, Reason: CopyText(tenant!),
-                Detail: new JsonObject { ["askedBy"] = asked, ["reason"] = MoveOf(tenant!).GraceEndReason, ["tenantIsAt"] = MoveOf(tenant!).Hub },
-                OnRow: t => t with { HubMove = MoveOf(t) with { PurgeAfter = now } }));
-
-    private static Decision? WhyNoCopyGrace(Tenant? tenant, int generation) =>
+    /// <summary>Somebody looked, and nothing of the old copy's database and credential is left. Null is no answer.</summary>
+    public static Decision OldCopySeenGone(Tenant? tenant, bool? gone) =>
         tenant is null ? Decision.NotFound()
-            : tenant.State != TenantStates.Departed ? Decision.Conflict($"only the copy of a departed tenant is purged without its grace period, and the tenant is {tenant.State}")
-            : !MoveOf(tenant).Taken ? Decision.Conflict($"no `taken` of {MoveOf(tenant).Hub}: the copy here may be the only one")
-            : tenant.Generation != generation ? Decision.Conflict($"the copy here is of generation {tenant.Generation}, not {generation}")
-            : null;
+            : tenant.State != TenantStates.Arriving || !MoveOf(tenant).OldCopy ? Decision.Conflict($"no old copy to look for: the tenant is {tenant.State}")
+            : gone != true ? Decision.Conflict($"the database and the credential of the old copy are {(gone is null ? "not known to be" : "not")} gone. Ask again")
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OldCopyGone, OnRow: t => t with { HubMove = MoveOf(t) with { OldCopy = false } });
+
+    /// <summary>
+    /// A return that ended with a refusal, stored and with its own copy seen gone: the tenant is where it was, departed,
+    /// with the date of its ordinary purge. Its old copy here is gone with the attempt.
+    /// </summary>
+    private static Decision DepartedAgain(Tenant tenant, DepartedBefore before, JsonObject detail)
+    {
+        detail["purgeAfter"] = before.PurgeAfter?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        return new Decision(ResultKind.Accepted, EventKind: EventKinds.ReturnRefused, OutboxKind: OutboxKinds.Move, Detail: detail, NewRow: tenant with
+        {
+            State = TenantStates.Departed,
+            Generation = before.Generation,
+            HubMove = new HubMove
+            {
+                Stop = before.Stop, Mark = before.Mark, Hub = before.Hub, HubGeneration = before.HubGeneration, Paper = before.Paper, Stored = true, Taken = true, HasDeparted = true,
+                PurgeAfter = before.PurgeAfter, CopyGone = true,
+            },
+        });
+    }
 
     private static string CopyText(Tenant tenant) => $"this is about the copy that is left here, not about the tenant, which is at {MoveOf(tenant).Hub}";
 
@@ -386,16 +474,26 @@ public static partial class TenantRules
     /// <summary>
     /// Prepares a tenant that comes from another hub, under a generation above both hubs' numbers. Until its
     /// <c>arrival</c> is stored only the key pair of the move is made, which opens nothing by itself. Never over a
-    /// tenant that lives here, nor over a copy: that of a tenant that departed is purged and seen gone first, and so
-    /// is that of an arrival that ended. An old database has the name that the new one needs.
+    /// tenant that lives here. An old database has the name that the new one needs: that of an arrival that ended is
+    /// seen gone first; that of a tenant that departed from here is removed by this preparation, if two offboarders
+    /// agreed to this very arrival, and is seen gone before <c>arrival</c> is signed.
     /// </summary>
     public static Decision Arrive(Tenant? current, ArrivalPlan plan, string hub, DateTimeOffset now, int highestStored = 0)
     {
+        // After a recovery the records say everything of an arrival but its columns. The Job compares them with the data.
+        if (current is { State: TenantStates.Arriving, HubMove: { EncryptedColumns: null, Accepted: false } lost } && (lost.Hub, lost.Build) == (plan.From, plan.Build)
+            && (lost.HubGeneration ?? plan.SourceGeneration) == plan.SourceGeneration && IsColumns(plan.EncryptedColumns))
+        {
+            return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["encryptedColumns"] = plan.EncryptedColumns },
+                OnRow: t => t with { HubMove = lost with { EncryptedColumns = plan.EncryptedColumns } });
+        }
         var own = Math.Max(current?.Generation ?? 0, highestStored);
         var why = plan.From == hub ? "a tenant does not arrive from its own hub"
             : plan.SourceGeneration is < 1 or >= HubMove.MaxGeneration ? "not a generation that the source can have"
             // A number is used for good, here and at every hub that the tenant goes to. A slip must not use them all.
             : plan.SourceGeneration > own + MaxStep ? $"sourceGeneration {plan.SourceGeneration} is more than {MaxStep} above {own}, the highest here: look at it again"
+            : plan.Tier != Tiers.Standard ? "only a standard tenant moves to another hub: the move of a premium tenant is not built"
+            : !IsColumns(plan.EncryptedColumns) ? "encryptedColumns is not a list of schema.table.column"
             : !MoveText.IsHash(plan.Build) ? "build is not the digest of a product chart"
             : (TenantClasses.Refusal(plan.Class, plan.Tier) ?? Rings.Refusal(plan.Class, plan.Tier, plan.Ring)) is { } refusal ? refusal
             : current?.State switch
@@ -405,7 +503,10 @@ public static partial class TenantRules
                     : !MoveOf(current).ArrivalGone ? "nobody has seen yet that the copy and the key pair of its last arrival are gone"
                     : null,
                 TenantStates.Departed when !MoveOf(current).Taken => $"it departed to {MoveOf(current).Hub}, and that move has no answer yet",
-                TenantStates.Departed => $"the copy that it left here is not purged: two offboarders end its grace period, and the tenant arrives once the copy is seen gone ({TenantStates.Deleted})",
+                TenantStates.Departed when !MoveOf(current).CopyGone
+                    && (MoveOf(current).ReturnAgreedBy is null || (MoveOf(current).ReturnFrom, MoveOf(current).ReturnGeneration) != (plan.From, plan.SourceGeneration)) =>
+                    $"the copy that it left here is still there, and this arrival removes it: two different offboarders agree to an arrival from {plan.From} at generation {plan.SourceGeneration} first",
+                TenantStates.Departed => current.Env == plan.Env ? null : $"the environment of a tenant is set at creation and stays {current.Env}",
                 _ => $"a tenant with this id is {current.State} here",
             };
         var generation = Math.Max(own, Math.Max(plan.SourceGeneration, 0)) + 1;
@@ -418,10 +519,17 @@ public static partial class TenantRules
         {
             Class = plan.Class,
             Ring = plan.Ring,
-            HubMove = new HubMove { Hub = plan.From, HubGeneration = plan.SourceGeneration, Build = plan.Build, HasDeparted = current?.HubMove?.HasDeparted ?? false },
+            HubMove = new HubMove
+            {
+                Hub = plan.From, HubGeneration = plan.SourceGeneration, Build = plan.Build, EncryptedColumns = plan.EncryptedColumns,
+                HasDeparted = current?.HubMove?.HasDeparted ?? false,
+                OldCopy = current is { State: TenantStates.Departed, HubMove.CopyGone: false },
+                Before = current is { State: TenantStates.Departed, HubMove: { } left }
+                    ? new DepartedBefore(current.Generation, left.Hub!, left.HubGeneration!.Value, left.Paper!, left.Stop, left.Mark, left.PurgeAfter) : null,
+            },
         };
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move,
-            Detail: new JsonObject { ["from"] = plan.From, ["generationThere"] = plan.SourceGeneration, ["build"] = plan.Build }, NewRow: row);
+            Detail: new JsonObject { ["from"] = plan.From, ["generationThere"] = plan.SourceGeneration, ["build"] = plan.Build, ["removesTheCopyOf"] = row.HubMove.OldCopy ? current!.Generation : null }, NewRow: row);
     }
 
     /// <summary>How far a typed generation may be above every one that this hub knows for the id.</summary>
@@ -429,7 +537,7 @@ public static partial class TenantRules
 
     /// <summary>Whether the row is this very preparation, still without its record: then the same call goes on with it, with the same generation and the same pair.</summary>
     public static bool IsPrepared(Tenant? row, ArrivalPlan plan) =>
-        row is { State: TenantStates.Arriving, HubMove: { Paper: null } move } && move.Hub == plan.From && move.HubGeneration == plan.SourceGeneration && move.Build == plan.Build
+        row is { State: TenantStates.Arriving, HubMove: { Paper: null } move } && move.Hub == plan.From && move.HubGeneration == plan.SourceGeneration && move.Build == plan.Build && move.EncryptedColumns == plan.EncryptedColumns
         && row.DisplayName == plan.DisplayName && row.Env == plan.Env && row.Tier == plan.Tier && row.Class == plan.Class && row.Ring == plan.Ring && row.Cluster == plan.Cluster;
 
     /// <summary>
@@ -450,6 +558,10 @@ public static partial class TenantRules
         if (move.Paper is not null)
         {
             return Decision.Conflict("the `arrival` of this generation has its key already");
+        }
+        if (move.OldCopy)
+        {
+            return Decision.Conflict("the old copy is not seen gone: a database is made once `arrival` is signed, and it needs that name");
         }
         var keys = jobs.Where(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == MoveJobModes.Pair && j.Succeeded).Select(j => j.Result?.PublicKey).Distinct().ToList();
         if (keys is not [var key] || !MoveRecord.IsPublicKey(key))
@@ -490,9 +602,17 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the record does not say which files it names");
         }
+        if (move.EncryptedColumns is null)
+        {
+            return Decision.Conflict("this hub does not know any more which columns are encrypted: call the same arrival again, with them");
+        }
         if (move.Left is { } before && before != left)
         {
             return Decision.Conflict($"an earlier `copied` was of generation {before} at the source, and this one is of {left}");
+        }
+        if (madeIn.Rehearsal && move.CopiedStop is { } stopped)
+        {
+            return Decision.Conflict($"the files of stop {stopped} are in use, and there is one database for both: a rehearsal needs another arrival");
         }
         if ((madeIn.Rehearsal ? move.RehearsalRun : move.CopiedStop) >= madeIn.Number)
         {
@@ -503,7 +623,7 @@ public static partial class TenantRules
             {
                 HubMove = madeIn.Rehearsal
                     ? move with { Left = left, RehearsalCopied = result, RehearsalRun = madeIn.Number }
-                    : move with { Left = left, Copied = result, CopiedStop = madeIn.Number },
+                    : move with { Left = left, Copied = result, CopiedStop = madeIn.Number, RehearsalCopied = null }, // one database for both: the rehearsal is over
             });
     }
 
@@ -598,7 +718,7 @@ public static partial class TenantRules
             Departure = departure?.Digest ?? MoveRecord.NoDeparture,
         };
         return new Decision(ResultKind.Accepted, TenantStates.Refused, EventKinds.ArrivalRefused, OutboxKinds.Move, Detail: DetailOf(paper),
-            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false } });
+            OnRow: t => t with { HubMove = move with { Paper = paper.Render(), Stored = false, ArrivalGone = false, RehearsalCopied = null } });
     }
 
     /// <summary>Somebody looked, and nothing is left of an arrival that ended. Null is no answer.</summary>
@@ -606,6 +726,7 @@ public static partial class TenantRules
         tenant is null ? Decision.NotFound()
             : tenant.State != TenantStates.Refused || MoveOf(tenant).ArrivalGone ? Decision.Conflict($"no ended arrival to look for: the tenant is {tenant.State}")
             : gone != true ? Decision.Conflict($"the copy and the key pair of generation {tenant.Generation} are {(gone is null ? "not known to be" : "not")} gone. Ask again")
+            : MoveOf(tenant) is { Stored: true, Before: { } before } ? DepartedAgain(tenant, before, new JsonObject { ["refused"] = tenant.Generation })
             : new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalGone, OnRow: t => t with { HubMove = MoveOf(t) with { ArrivalGone = true } });
 
     /// <summary>
@@ -648,6 +769,10 @@ public static partial class TenantRules
         {
             return Opened(tenant, move.Mark, EventKinds.ArrivalOpened, hasDeparted: false, move.PurgeAfter, $"offboarding ordered at {move.Hub} or during the move", now: now, detail: detail);
         }
+        if (tenant.State == TenantStates.Refused && move is { ArrivalGone: true, Before: { } before })
+        {
+            return DepartedAgain(tenant, before, detail);
+        }
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.RecordStored, OutboxKind: tenant.State == TenantStates.Arriving ? OutboxKinds.Move : null,
             Detail: detail, OnRow: t => t with { HubMove = move with { Stored = true } });
     }
@@ -661,18 +786,33 @@ public static partial class TenantRules
     public static bool IsFileWord(string? move) => move == Prepared || (move is not null && TenantStates.IsOfMove(move));
 
     /// <summary>
+    /// A pair of hubs is closed when the full list of ids of the former one is here and with it the right to onboard.
+    /// The next list that this hub signs has them all. Null when every former pair is closed.
+    /// </summary>
+    public static string? WhyPairIsOpen(IReadOnlyList<IdList> lists, string hub, IReadOnlyList<string> former) =>
+        former.Select(f => (Name: f, Last: lists.LastOrDefault(l => l.Source == f || l.Target == f))).FirstOrDefault(p => p.Last?.Target != hub) is { Name: { } name } open
+            ? open.Last is null ? $"the full list of the ids of {name} is not here: without it this hub could onboard one of them again"
+                : $"{name} was given the right to onboard, with list {open.Last.Number}: it gives it back, with its list, before this hub begins with another one"
+            : null;
+
+    /// <summary>
     /// Why an id is not onboarded as new; null when it may be. The right to onboard is with one hub: the first one,
     /// then the hub to which the last list of ids was given. An id on a list that came from another hub is that
     /// hub's, unless it arrived here since and was deleted here.
     /// </summary>
-    public static string? WhyNotOnboard(Tenant? existing, string id, IReadOnlyList<IdList> lists, string hub, string onboardsFirst)
+    public static string? WhyNotOnboard(Tenant? existing, string id, IReadOnlyList<IdList> lists, string hub, string onboardsFirst, IReadOnlyList<string>? former = null)
     {
-        var holder = onboardsFirst;
+        if (WhyPairIsOpen(lists, hub, former ?? []) is { } open)
+        {
+            return open;
+        }
+        // The first list here is the first one of all, or the one with which another pair of hubs began: it has the ids of the pairs before.
+        var holder = lists.Count > 0 && lists[0].Number == 1 && former?.Contains(lists[0].Source) == true ? lists[0].Source : onboardsFirst;
         for (var i = 0; i < lists.Count; i++)
         {
-            if (lists[i].Number != i + 1 || lists[i].Source != holder)
+            if (lists[i].Number != lists[0].Number + i || lists[i].Source != holder)
             {
-                return $"the lists of ids in the store do not follow each other at number {i + 1}: nobody can tell which hub onboards";
+                return $"the lists of ids in the store do not follow each other at number {lists[i].Number}: nobody can tell which hub onboards";
             }
             holder = lists[i].Target;
         }
@@ -680,7 +820,7 @@ public static partial class TenantRules
         {
             return lists.Count == 0
                 ? $"new customers are onboarded at {holder}: this hub has no list of its ids"
-                : $"the list of ids {lists.Count} is signed: new customers are onboarded at {holder}";
+                : $"the list of ids {lists[^1].Number} is signed: new customers are onboarded at {holder}";
         }
         if (existing?.HubMove?.HasDeparted == true)
         {
@@ -713,7 +853,7 @@ public static partial class TenantRules
         }
         return new Decision(elsewhere is null ? ResultKind.Accepted : ResultKind.NotInForce, EventKind: elsewhere is null ? EventKinds.Suspended : EventKinds.SuspensionNotInForce,
             Reason: elsewhere ?? OnlyFromTheOpening(tenant), Detail: elsewhere is null ? null : new JsonObject { ["tenantIsAt"] = move.Hub },
-            OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Suspended } });
+            OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Suspended, RehearsalCopied = null } });
     }
 
     private static Decision ApproveOffboardingInAMove(Tenant tenant, DateTimeOffset purgeAfter)
@@ -727,7 +867,7 @@ public static partial class TenantRules
         var elsewhere = WhereItIsNot(tenant);
         return new Decision(elsewhere is null ? ResultKind.Accepted : ResultKind.NotInForce, EventKind: elsewhere is null ? EventKinds.OffboardingApproved : EventKinds.OffboardingApprovedNotInForce,
             Reason: elsewhere ?? OnlyFromTheOpening(tenant), Detail: elsewhere is null ? null : new JsonObject { ["tenantIsAt"] = move.Hub },
-            OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Offboarding, PurgeAfter = elsewhere is null ? purgeAfter : null } });
+            OnRow: t => t with { HubMove = move with { Mark = ClosedMarks.Offboarding, RehearsalCopied = null, PurgeAfter = elsewhere is null ? purgeAfter : null } });
     }
 
     /// <summary>The one order that a hub that was left still gives: the offboarding of the copy, once the target has the tenant.</summary>
@@ -779,13 +919,13 @@ public static partial class TenantRules
         var held = mark == ClosedMarks.Offboarding && goesOn is null ? new HeldPurge(tenant.Generation, now, why) : null;
         return new Decision(ResultKind.Accepted, mark == ClosedMarks.None ? TenantStates.Provisioning : TenantStates.Suspended, eventKind, OutboxKinds.Move,
             PurgeAfter: goesOn, Detail: detail,
-            OnRow: t => t with { HeldPurge = held, HubMove = Left(t.HubMove, hasDeparted, mark == ClosedMarks.None ? ClosedMarks.None : ordered ?? mark) });
+            OnRow: t => t with { HeldPurge = held, HubMove = Left(t.HubMove, hasDeparted, mark == ClosedMarks.None ? ClosedMarks.None : ordered ?? mark, eventKind == EventKinds.ArrivalOpened) });
     }
 
     /// <summary>The mark stays in the row while the tenant is closed, so that the person who resumes it sees whether somebody ordered that.</summary>
-    private static HubMove? Left(HubMove? rest, bool hasDeparted, string mark)
+    private static HubMove? Left(HubMove? rest, bool hasDeparted, string mark, bool notOpenedYet)
     {
-        var left = (rest ?? new HubMove()) with { HasDeparted = hasDeparted, Mark = mark };
+        var left = (rest ?? new HubMove()) with { HasDeparted = hasDeparted, Mark = mark, NotOpenedYet = notOpenedYet };
         return left == new HubMove() ? null : left;
     }
 
@@ -830,6 +970,10 @@ public static partial class TenantRules
         if (ended.Count == 0)
         {
             return (null, $"no lists: no Job of mode `{MoveJobModes.In}` for generation {tenant.Generation} says that it loaded the files of the last `copied`");
+        }
+        if (ended.FirstOrDefault(j => j.Result!.ErasuresAdded != true) is { } unlisted)
+        {
+            return (null, $"Job {unlisted.Name} does not say that the erasures of the source are on the list of this hub: a restore here would bring erased people back");
         }
         if (ended.FirstOrDefault(j => j.Result!.FieldsOpen != true) is { } closed)
         {

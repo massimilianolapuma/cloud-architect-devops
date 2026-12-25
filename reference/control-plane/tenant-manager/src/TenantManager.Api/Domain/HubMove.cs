@@ -26,8 +26,8 @@ public static class ClosedMarks
 
 /// <summary>
 /// What the row holds of a move between hubs (ADR 0018). It is there while the tenant is in one of the four
-/// states of a move; afterwards only what outlives it is left: the numbers of the last stop and rehearsal, and that
-/// the id has departed.
+/// states of a move; afterwards only what outlives it is left: the numbers of the last stop and rehearsal, the
+/// build with which it came, and that the id has departed.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HubMove
@@ -41,8 +41,17 @@ public sealed record HubMove
     /// <summary>How often a rehearsal was asked for. Counted apart from the stops.</summary>
     public int Rehearsal { get; init; }
 
-    /// <summary>The rehearsal of that number runs: the tenant file says so, and the tenant goes on as it is.</summary>
+    /// <summary>The rehearsal of that number runs: the tenant file says so, and the tenant goes on as it is. Every order, and every other state, ends it.</summary>
     public bool Rehearsing { get; init; }
+
+    /// <summary>At the source, in a stop or a rehearsal: the generation that the stored <c>arrival</c> gives, which names the key pair.</summary>
+    public int? ArrivalGeneration { get; init; }
+
+    /// <summary>And its public key, for which the Job seals the encrypted fields.</summary>
+    public string? ArrivalKey { get; init; }
+
+    /// <summary>The columns encrypted with the tenant's key, as declared for this move: <c>schema.table.column,...</c>, empty for none, null when nobody said.</summary>
+    public string? EncryptedColumns { get; init; }
 
     public string Mark { get; init; } = ClosedMarks.None;
 
@@ -52,7 +61,10 @@ public sealed record HubMove
     /// <summary>The generation at that hub: once departed the one it gives, while arriving the one it had, as a person said.</summary>
     public int? HubGeneration { get; init; }
 
-    /// <summary>While arriving: the build that the tenant runs at the source, which the target will start and no other.</summary>
+    /// <summary>
+    /// The build that the tenant ran at the source, which the target starts and no other. It stays for the life of this
+    /// generation: the release writer gives the tenant its first release file with it.
+    /// </summary>
     public string? Build { get; init; }
 
     /// <summary>The text of the record that this state has to say. It is signed again after a kill, never written anew.</summary>
@@ -86,10 +98,32 @@ public sealed record HubMove
     /// <summary>The date of an offboarding approved while arriving, or of the copy that a taken tenant left here.</summary>
     public DateTimeOffset? PurgeAfter { get; init; }
 
-    /// <summary>The first of the two people who end the grace period of that copy at once, and why.</summary>
-    public string? GraceEndAskedBy { get; init; }
+    /// <summary>
+    /// Once departed and taken: the arrival back to which the first offboarder agreed, from which hub and generation. It
+    /// removes the database and the credential of the copy that is still here, so a second one has to agree to the same.
+    /// </summary>
+    public string? ReturnFrom { get; init; }
 
-    public string? GraceEndReason { get; init; }
+    public int? ReturnGeneration { get; init; }
+
+    public string? ReturnAskedBy { get; init; }
+
+    public string? ReturnAgreedBy { get; init; }
+
+    /// <summary>Once departed: the database and the credential of the copy were removed for a return that then ended. There is nothing left to agree about.</summary>
+    public bool CopyGone { get; init; }
+
+    /// <summary>While arriving over a departed tenant: what the row said before. If the arrival is refused, the tenant is departed again, with its old purge date.</summary>
+    public DepartedBefore? Before { get; init; }
+
+    /// <summary>While prepared: that old database and credential are here still. No <c>arrival</c> is signed before they are seen gone.</summary>
+    public bool OldCopy { get; init; }
+
+    /// <summary>
+    /// Accepted while it was closed, and never open here since. The acceptance ends at the first resume: until then the
+    /// key pair is there and the database is marked as loading, so the tenant does not move on.
+    /// </summary>
+    public bool NotOpenedYet { get; init; }
 
     /// <summary>The id has left this hub and has not come back: it is never onboarded as new, also once deleted.</summary>
     public bool HasDeparted { get; init; }
@@ -97,7 +131,10 @@ public sealed record HubMove
     /// <summary>What is left when the tenant is in no state of a move.</summary>
     public HubMove? Rest()
     {
-        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Rehearsing = Rehearsing, HasDeparted = HasDeparted };
+        var left = new HubMove { Stop = Stop, Rehearsal = Rehearsal, Build = Build, NotOpenedYet = NotOpenedYet, HasDeparted = HasDeparted };
         return left == new HubMove() ? null : left;
     }
 }
+
+/// <summary>The row of a departed tenant, as far as a return that is refused needs it again.</summary>
+public sealed record DepartedBefore(int Generation, string Hub, int HubGeneration, string Paper, int Stop, string Mark, DateTimeOffset? PurgeAfter);

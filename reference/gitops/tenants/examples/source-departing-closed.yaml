@@ -1,0 +1,12 @@
+id: "acme"
+env: "prod"
+generation: 1
+tier: "standard"
+class: "customer"
+cluster: "pool-a"
+ring: "standard"
+lifecycle: "suspended"
+move: "departing"
+stop: 1
+arrival: {"generation": 2, "publicKey": "MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAwl/Vu/g64owFy5bga3hiaacMa/w9Ex1JpRpySjFD0zWYgYiycnqeYCtK+UCaBWr+LxLDraktiNDIaZlQkBmkPmX5Am30/l/7QtO9roRQZczNG7yKe9XLbuaJpz5nSsAlwlw/RxB4CHbtNCSYhjrL8dw3EcMXZ2LjchiDLUlUMFjVyID8ISMG0OlQWZ1WXlDFbsTOnFM35dwfFYA5bExuZn6jFHAxRIlWt2N+baFGMFMV/CcXZC/Ek5ClGnsYh6LZh8K9eUMjMiE/yXkuEVVycVzp7DfOseO42DyQyp2+mONQ3V1SJd3SJyHbu1gZaWFZ/oPqO5z+sffwVvzUJLZT53HQuoTYeJSbuxdCAYzG1AENzcfC/5kbfWX5TyoN5hGfJMjZzo7EozVZBCYra1cOcQeXE+rUyyF3pbRr0AJ5EY+f2zARh3OHogCl3H9DoZ6oHGeaz4bTlUVd1ZQZpLmR6uy7VWX5h5LF0my5AqrZ6bpwRyrtVPuxZujDfN8uiJJ1WCvqpxRsl0hCz7EPVhljuR/iPCER4vpYOch5pzNfY3kGRttsjplSV5iQHBBvXVK7QybTRxmHRDuXOiunDoH7YUskNjFrdHPB8iBXj/FvzlINRpkhHZxaVRD85tUK8JWx5wh0PK3EfYp3ef2I2jnFbbymajZ5M5m2QALMIzr1Gj0CAwEAAQ=="}
+encryptedColumns: "public.orders.card,public.orders.iban"

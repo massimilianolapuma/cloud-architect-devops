@@ -11,6 +11,16 @@ public sealed class MovePeer
     public string Fingerprint { get; set; } = "";
 }
 
+/// <summary>A hub of an earlier pair, with the two people who say that everything with it is closed.</summary>
+public sealed class FormerPeer
+{
+    public string Name { get; set; } = "";
+
+    public string Fingerprint { get; set; } = "";
+
+    public List<string> ClosedBy { get; set; } = [];
+}
+
 /// <summary>
 /// Settings of the moves between hubs, section <c>Moves</c>. Without <see cref="Hub"/> the service knows no move.
 /// The keys here count for records only: never put a peer's key where Argo CD looks for the key of commits.
@@ -20,7 +30,14 @@ public sealed partial class MoveOptions
     /// <summary>The name of this hub. It is not the name of a cluster in Argo CD.</summary>
     public string Hub { get; set; } = "";
 
+    /// <summary>The other hub of the pair. **Two hubs at a time**: a second one is refused.</summary>
     public List<MovePeer> Peers { get; set; } = [];
+
+    /// <summary>
+    /// Hubs with which this one has finished: their records are still read, and nothing new is taken from them or given
+    /// to them. Two people say so by name, and the service looks whether every arrival, departure and list is answered.
+    /// </summary>
+    public List<FormerPeer> Former { get; set; } = [];
 
     /// <summary>
     /// The hub that onboards new customers as long as no list of ids was signed: the source. Every hub has the
@@ -64,14 +81,15 @@ public sealed partial class MoveOptions
     /// <summary>Refuses settings under which one hub could speak for another.</summary>
     public void Validate()
     {
-        var names = Peers.Select(p => p.Name).Append(Hub).ToList();
-        var keys = Peers.Select(p => p.Fingerprint).Append(SigningKey).Append(EmergencyKey).ToList();
+        var names = Peers.Select(p => p.Name).Concat(Former.Select(f => f.Name)).Append(Hub).ToList();
+        var keys = Peers.Select(p => p.Fingerprint).Concat(Former.Select(f => f.Fingerprint)).Append(SigningKey).Append(EmergencyKey).ToList();
         var why = names.Any(n => !PlacementOptions.IsClusterName(n)) ? "Hub and the name of each peer are lowercase letters, digits and hyphens"
-            : Peers.Count == 0 ? "at least one peer is needed"
+            : Peers.Count != 1 ? "exactly one peer: a tenant moves between two hubs, and the next pair begins when everything with the first is closed (Moves:Former)"
+            : Former.Any(f => f.ClosedBy.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2) ? "two different people say in ClosedBy that everything with a former hub is closed"
             : names.Distinct(StringComparer.Ordinal).Count() != names.Count ? "two hubs have one name"
             : keys.Any(k => !FingerprintPattern().IsMatch(k)) ? "SigningKey, EmergencyKey and the key of each peer are whole fingerprints"
             : keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keys.Count ? "one key stands for two"
-            : !names.Contains(OnboardsFirst) ? "OnboardsFirst is not the name of one of the hubs"
+            : OnboardsFirst != Hub && OnboardsFirst != Peers[0].Name ? "OnboardsFirst is not the name of one of the two hubs"
             : null;
         if (why is not null)
         {

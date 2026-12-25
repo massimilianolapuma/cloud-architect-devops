@@ -120,7 +120,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Assert.Equal(VerdictKind.Deleted, (await Recovered()).Verdict.Kind);
         Assert.Equal((TenantStates.Deleted, true), (Acme.State, Acme.HubMove!.HasDeparted));
         await NotOnboarded();
-        var plan = new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build);
+        var plan = new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build, "");
         Assert.Equal(3, TenantRules.Arrive(Acme, plan, Records.A, DateTimeOffset.UtcNow).NewRow!.Generation);
     }
 
@@ -242,7 +242,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         await Refused("Bruno says that this hub has taken part in no move, and its settings have a record store");
     }
 
-    public static TheoryData<string> Witnesses => ["row", "departed row", "file", "rehearsal", "list", "state on the list"];
+    public static TheoryData<string> Witnesses => ["row", "departed row", "file", "stop of the past", "list", "state on the list"];
 
     [Theory]
     [MemberData(nameof(Witnesses))]
@@ -257,8 +257,8 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         {
             case "row": _s.Registry.Seed(closed with { HubMove = new HubMove { Stop = 1 } }); break;
             case "departed row": _s.Registry.Seed(closed with { State = TenantStates.Departed }); break;
-            case "file": _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(closed) with { Move = "departing", Stop = 1 })); break;
-            case "rehearsal": _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(closed) with { RehearsalRun = 1 })); break;
+            case "file": _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(closed) with { Move = "departing", OfHubs = new(Stop: 1, Arrival: new(2, Records.Key)) })); break;
+            case "stop of the past": _s.Push("acme", GitCliWriter.Render(OutboxProcessor.SpecOf(closed) with { OfHubs = new(Stop: 1) })); break;
             case "list": _s.Known("acme", "departed", true); break;
             default: _s.Known("acme", "state", "departing"); break;
         }
@@ -280,10 +280,23 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         await Refused(why);
     }
 
+    /// <summary>A return that never ended, and the registry is of before it: the tenant had departed, and is departed again if the return is refused.</summary>
+    [Fact]
+    public async Task AReturnWithoutAnAnswer_KnowsThatTheTenantHadDeparted()
+    {
+        _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+        _s.Order("acme", 1, "open");
+        Store(Records.Arrival(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A));
+
+        Assert.Equal((VerdictKind.Arriving, 3), ((await Recovered()).Verdict.Kind, Acme.Generation));
+
+        Assert.Equal((1, Records.B, 2, null), (Acme.HubMove!.Before!.Generation, Acme.HubMove.Before.Hub, Acme.HubMove.Before.HubGeneration, Acme.HubMove.Before.PurgeAfter));
+    }
+
     // ---- the other rows of annex H
 
     [Fact]
-    public async Task Taken_ClosesForEver_AndTheCopyMayBePurgedByTwo()
+    public async Task Taken_ClosesForEver_AndTwoMayAgreeToAReturn()
     {
         _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
         Store(Records.Arrival(), Records.Departure(), Records.Taken());
@@ -292,7 +305,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
         Assert.Contains("closed for ever", string.Join(" ", entry.Verdict.Reasons));
         Assert.True(Acme.HubMove!.Taken);
-        Assert.Equal(ResultKind.Accepted, TenantRules.AskCopyGraceEnd(Acme, 1, "rita", "x").Kind);
+        Assert.Equal(ResultKind.Accepted, TenantRules.AgreeToReturn(Acme, Records.B, 2, "rita").Kind);
         await NotOnboarded();
     }
 
@@ -340,7 +353,11 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Assert.Equal(departed ? ClosedMarks.Offboarding : ClosedMarks.Suspended, Acme.HubMove.Mark);
         Assert.Null(Acme.HubMove.Copied); // a `copied` changes nothing here: it is brought again
         Assert.Equal(ResultKind.Conflict, (await _s.Registry.ResumeAsync("acme", new Audit("omar", "t"), CancellationToken.None)).Kind);
-        Assert.Equal(ResultKind.Accepted, TenantRules.TakeCopied(Acme, Records.Copied(), Records.B).Kind); // the move is taken up
+        // The move is taken up: only the columns are not in the records, and the same call says them again.
+        Assert.Contains("which columns", TenantRules.TakeCopied(Acme, Records.Copied(), Records.B).Reason);
+        var again = TenantRules.Arrive(Acme, new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-b", Records.A, 1, Records.Build, ""), Records.B, DateTimeOffset.UtcNow);
+        Assert.Equal(ResultKind.Accepted, again.Kind);
+        Assert.Equal(ResultKind.Accepted, TenantRules.TakeCopied(again.OnRow!(Acme), Records.Copied(), Records.B).Kind);
         Assert.Equal(ResultKind.Accepted, TenantRules.Refuse(Acme, null, Records.B).Kind); // or ended
     }
 
@@ -374,7 +391,8 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
         _s.Registry.Seed(Acme with { State = TenantStates.Arriving, HubMove = new HubMove { Hub = Records.A, Build = Records.Build, Paper = Records.Arrival().Render(), Stored = true } });
         Assert.Equal(VerdictKind.Suspended, (await Recovered()).Verdict.Kind); // the row was not active: closed until a person opens it
-        Assert.Null(Acme.HubMove);
+        // Of the move only what this life keeps: the build for its first release, and that nobody saw it open yet.
+        Assert.Equal(new HubMove { Build = Records.Build, NotOpenedYet = true }, Acme.HubMove);
     }
 
     [Fact]

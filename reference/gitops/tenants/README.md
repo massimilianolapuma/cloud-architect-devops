@@ -19,8 +19,8 @@ lifecycle: "active"
 move: "standard-to-premium"   # only during a tier change: copy, then retire phase
 ```
 
-The file holds these fields, in this order, and nothing else. Every string is
-quoted.
+The file holds these fields, in this order, and nothing else, except during and after a move to another hub.
+Every string is quoted.
 
 | Field | Values | Meaning |
 |---|---|---|
@@ -33,22 +33,33 @@ quoted.
 | `ring` | `internal`, `early`, `standard`, `premium` | The release ring (ADR 0009). The release writer reads it; the charts accept it and do not use it. Rules: `reference/control-plane/README.md` |
 | `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart ends the role's sessions, removes the protection marks and declares the database absent; never before a suspension has been applied |
 | `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
-| `move` | `departing`, `departed`, `prepared`, `arriving`, `refused` | A move between hubs (ADR 0018). `lifecycle` is `suspended` in every one of them |
+| `move` | `departing`, `departed`, `prepared`, `arriving`, `refused` | The state of a move to another hub: the next section |
 
-During a move between hubs, or a rehearsal of one, the file has more fields, after `move` and in this order. Nothing
-else writes them, and no service writes them before `Moves:Hub` is set: **the charts have to accept them first**.
+### Fields of a move to another hub
 
-| Field | With `move` | Meaning |
+A standard tenant only. The fields come after `move`, in the order `stop`, `arrival`, `arrivalChart`, `copied`,
+`rehearsal`, `encryptedColumns`. `examples/` has the file of every state, exactly as `tenant-manager` writes it: a
+test of the service keeps them so, and the tests of the tenant chart read the same folder. Nothing writes these
+fields before `Moves:Hub` is set.
+
+| Field | Present | Meaning |
 |---|---|---|
-| `stop` | `departing`, `departed` | Number of the stop. The label of the Job `out`, whose lists count for this stop only |
-| `chart` | `prepared`, `arriving` | Digest of the only product chart that may follow |
-| `sourceGeneration` | `arriving`, once a `copied` came | The generation at the source, as its signed record says it |
-| `copied`, `sourceStop` | `arriving` | `sha256:` and the hash of the source's result line whose files the Job `in` may open, and the stop that made them |
-| `rehearsal`, `rehearsalRun` | `arriving` | The same of a rehearsal, for the target's half of that Job and for nothing else |
-| `rehearsalRun` alone | none, at the source | The rehearsal with this number runs, while the tenant works |
+| `move: "departing"` | Source | The product is at zero; the Job of mode `out` runs. The database role is left exactly as it was |
+| `move: "departed"` | Source | No Job, no login; the data stay until the ordinary purge |
+| `move: "prepared"` | Target, before `arrival` is signed | Nothing of the tenant but the account `tenant-<id>` and the Job of mode `pair`, which makes the key pair |
+| `move: "arriving"` | Target | The tenant without its product. The Job of mode `in` runs once `copied` is there |
+| `move: "refused"` | Target | No product, no login |
+| `stop: 2` | With `departing`; **stays afterwards** | The number of the last stop. After a call-off the provisioning Job needs it to take the password of that stop back |
+| `arrival: {"generation": 5, "publicKey": "<base64>"}` | Source: with `departing` and in a rehearsal | From the signed `arrival`: the generation that the tenant gets at the target, which names the key pair, and its public key (RSA 4096, in one line without the PEM frame) |
+| `arrivalChart: "sha256:..."` | With `arriving`; **stays after the acceptance**, for the life of this generation | The digest of the product chart that the tenant runs at the source. The first release file has it |
+| `copied: {"result": "<sha256>", "generation": 7, "stop": 2}` | Only with `arriving` | From the signed `copied`: the hash of the result line of the source's Job, the source's generation, the number of the stop |
+| `rehearsal: {"stop": 1}` | Source, tenant active and without a move | A rehearsal, with its number |
+| `rehearsal: {"result": ..., "generation": 7, "stop": 1}` | Target, with `arriving` | The other half: the same three values as `copied`, of the rehearsal. The chart takes neither in place of the other, and refuses the same result in both |
+| `encryptedColumns: "schema.table.column,..."` | Both sides, if there are any | The columns encrypted with the tenant's key, as declared at step 1 |
 
-`prepared`: the record `arrival` is not signed yet. Only the key pair of the move is made, with the account that makes it:
-no namespace, no database, no login, no secret of the tenant.
+The maps are written as JSON on one line, which the reader of the release writer takes. With the mark *closed*,
+`lifecycle` is `suspended` in any of these states, but not in a rehearsal at the source. `purge` goes with
+`departed` and `refused`, not with the others.
 
 `reference/charts/tenant/examples/` holds four files exactly as the service writes them; a test keeps them so.
 
@@ -76,7 +87,7 @@ Branch `main` holds these files and no other. The Git server of the proof refuse
 | `tenant(<id>): move ended` | The tenant is in no such state any more: called off, taken back, or accepted here |
 | `tenant(<id>): offboard` | The file is removed. Only after a purge verification event, and only from `lifecycle: purge` |
 | `tenant(<id>): restore` | The reconciler wrote back the missing or differing file of a live tenant (design D3) |
-| `tenant(<id>): update` | Any other change: today the files that an arrival may open, and a rehearsal that begins or ends |
+| `tenant(<id>): update` | Any other change: the files that an arrival may open, and a rehearsal that begins or ends |
 
 - **Author and signature:** every commit has the author
   `tenant-manager <tenant-manager@cad.local>` and is signed with the service's
