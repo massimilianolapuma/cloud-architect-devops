@@ -206,6 +206,8 @@ shown D2 "the purge after \`taken\` signed in, dropped database and role, and fo
 # ================================================================== a return that is given up (D5c)
 step "${BACK} leaves, two people agree to its return, and the return is given up"
 ID="$BACK"
+# The release of D1 gave it another build, and an arrival is prepared with the one that the source runs.
+CHART="$(field "$ID" .product.chart)"
 arrive_there; order_stop; give_erasures "out-${STOP}"
 wait_for 900 "the Job out" job_done "$OUT" || fail "the Job out of ${ID}"
 LINE="$(in_folder "out-${STOP}" cat /move/result)"; depart
