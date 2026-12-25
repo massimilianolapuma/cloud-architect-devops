@@ -28,7 +28,7 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
         _s = new RecoveryScenario(people)
         {
             NoMovesBy = null,
-            Records = async (papers, ct) => { await RecoveryCommand.PutBackAsync(papers, _store, Book, ct); return await MovesRead.ReadAsync(_store, Book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct); },
+            Records = (papers, ct) => RecoveryCommand.Records(_store, Book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" })(papers, ct),
         };
         _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
     }
@@ -208,6 +208,12 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
         _store.Files.Remove($"acme/2/{lost}");
         _s.Registry.Papers[$"acme/2/{lost}"] = WordSeal.Sign(WordSeal.TextOf(_s.Registry.Papers[$"acme/2/{lost}"]), HubInMemory.KeyOf(Records.C));
         await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Compare());
+        // And only a record of this hub: the one of the other hub is not for its registry to say.
+        var theirs = lost == "departure" ? Records.Arrival() : Records.Departure();
+        _store.Files.Remove(theirs.Name);
+        _s.Registry.Papers.Remove($"acme/2/{lost}");
+        _s.Registry.Papers[theirs.Name] = WordSeal.Sign(theirs.Render(), HubInMemory.KeyOf(theirs.Signer));
+        Assert.Contains("the registry keeps", (await Assert.ThrowsAsync<RecoveryRefusedException>(() => _s.Compare())).Message);
     }
 
     // S7: a move of another tenant goes on between the guard's look at the rows and its look at the store.

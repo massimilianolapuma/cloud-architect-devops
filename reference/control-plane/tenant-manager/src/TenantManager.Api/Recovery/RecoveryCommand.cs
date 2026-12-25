@@ -119,10 +119,12 @@ public static class RecoveryCommand
         }
     }
 
-    private static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config)
+    private static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(MoveOptions moves, IRecordStore store, IConfiguration config) =>
+        Records(store, new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome)), config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
+
+    /// <summary>The store as a comparison reads it: first it gets back what this hub signed and only its registry still has.</summary>
+    internal static Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>> Records(IRecordStore store, MoveBook book, PlacementOptions placement)
     {
-        var book = new MoveBook(moves, new GnupgSeal(moves.SigningKey, moves.GnupgHome));
-        var placement = config.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions();
         return async (papers, ct) =>
         {
             await PutBackAsync(papers, store, book, ct);

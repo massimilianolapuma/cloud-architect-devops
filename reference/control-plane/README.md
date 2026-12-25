@@ -404,7 +404,7 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   `recovery add-record <file>...` here. Only the signature counts. A record that this hub signed
   and never handed over is in no other hub: the registry keeps every signed file of its own (`move_papers`), and the comparison puts back what the store lacks. If the head
   of the store is not the one that others saw, two people say by name that it is whole again: `--move-records "store:<name> and <name>"`.
-- **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of ten moves):
+- **What the comparison makes of the witnesses**, each older, lost or of now (`MoveWitnessTests.cs` tries every combination of twelve moves):
 
   | The tenant | Store has it | Store lacks it, and another witness knows it | Nobody knows it |
   |---|---|---|---|

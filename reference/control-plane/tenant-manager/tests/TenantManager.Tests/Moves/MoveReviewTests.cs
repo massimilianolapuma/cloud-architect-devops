@@ -25,12 +25,7 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         _s = new RecoveryScenario(people)
         {
             NoMovesBy = null,
-            Records = async (papers, ct) =>
-            {
-                var book = new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub)));
-                await RecoveryCommand.PutBackAsync(papers, _store, book, ct);
-                return await MovesRead.ReadAsync(_store, book, new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" }, ct);
-            },
+            Records = (papers, ct) => RecoveryCommand.Records(_store, new MoveBook(HubInMemory.OptionsOf(_hub), new WordSeal(HubInMemory.KeyOf(_hub))), new PlacementOptions { StandardCluster = "pool-a", PremiumCluster = "pool-a" })(papers, ct),
         };
         _s.Tenant("globex", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
     }
