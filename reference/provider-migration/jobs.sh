@@ -40,7 +40,7 @@ for hub in a b; do
 done
 
 step "the cases"
-LABEL="$LABEL" MACHINE="$MACHINE" JOB_IMAGE="$JOB_IMAGE" limited 3600 node "${PM}/jobs/proof.mjs" "$WORK" "$@"
+LABEL="$LABEL" PODMAN_CONNECTION="$MACHINE" JOB_IMAGE="$JOB_IMAGE" limited 3600 node "${PM}/jobs/proof.mjs" "$WORK" "$@"
 step "end"
 # shellcheck disable=SC2034 # lib.sh reads it at the end
 FINISHED=yes

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 const [work, ...rest] = process.argv.slice(2);
 const only = rest[0] === '--only' ? rest[1].split(',') : null;
 const env = process.env;
-const LABEL = env.LABEL; const PODMAN = ['podman', '--connection', env.MACHINE];
+const LABEL = env.LABEL; const PODMAN = ['podman', '--connection', env.PODMAN_CONNECTION];
 const sleep = (s) => new Promise((r) => { setTimeout(r, s * 1000); });
 class Wrong extends Error {}
 const is = (seen, want, what) => { if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Wrong(`${what}: ${JSON.stringify(seen)}, not ${JSON.stringify(want)}`); };

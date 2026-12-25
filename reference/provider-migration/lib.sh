@@ -5,7 +5,7 @@
 # cad-pm-, and nothing else is ever touched.
 PM="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${PM}/../.." && pwd)"
-MACHINE=cad
+MACHINE="cad"
 LABEL=cad.piece=provider-migration
 # shellcheck source-path=SCRIPTDIR source=versions.sh
 . "${PM}/versions.sh"
