@@ -41,6 +41,10 @@ spec:
     - {group: rbac.authorization.k8s.io, kind: Role}
     - {group: rbac.authorization.k8s.io, kind: RoleBinding}
     - {group: batch, kind: Job}
+    # The folder of a move, and the Pod beside it. A product chart may have neither: the release writer refuses
+    # both kinds, and the policy reference/gitops/fence every form but the tenant chart's.
+    - {group: "", kind: PersistentVolumeClaim}
+    - {group: "", kind: Pod}
     - {group: postgresql.cnpg.io, kind: Cluster}
     - {group: postgresql.cnpg.io, kind: Database}
     - {group: postgresql.cnpg.io, kind: DatabaseRole}

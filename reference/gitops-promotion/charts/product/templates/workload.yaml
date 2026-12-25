@@ -1,9 +1,10 @@
 {{- include "product.check" . -}}
+{{- if not (include "product.absent" .) }}
 {{- $config := .Values.release.config.values -}}
 {{- $drain := int ($config.drainSeconds | default 0) -}}
 # The product's workload: like a connection pool, it holds sessions on the tenant's database, idle
 # between short statements, and opens them again when they end.
-# Suspended or at purge it goes to zero in the first wave, before the platform's database steps.
+# Suspended, at purge or leaving for another hub it goes to zero in the first wave, before the platform's database steps.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,3 +62,4 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 8Mi}
+{{- end }}

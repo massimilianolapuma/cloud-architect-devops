@@ -58,6 +58,12 @@ part_database() {
   done
 }
 
+# Do tenant-manager's password at the Git server and in its remote agree? They are two Secrets, written one after the other.
+git_writers_agree() {
+  local pw
+  pw="$(secret_field gitops git-server-users users 2>/dev/null | sed -n 's/^tenant-manager://p')" && [ -n "$pw" ] || return 1
+  [ "$(secret_field control-plane tenant-manager-git remote 2>/dev/null)" = "http://tenant-manager:${pw}@${GIT_SVC}/git/tenants.git" ]
+}
 # The push password of each writer of the Git server, and tenant-manager's remote.
 part_git_users() {
   local TM_GIT_PW PLATFORM_GIT_PW
@@ -70,6 +76,14 @@ part_git_users() {
       | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin
     unset TM_GIT_PW
     echo "created git-server-users and tenant-manager-git"
+  elif ! secret_exists control-plane tenant-manager-git; then
+    # A run killed between the two.
+    TM_GIT_PW="$(secret_field gitops git-server-users users | sed -n 's/^tenant-manager://p')"
+    [ -n "$TM_GIT_PW" ] || setup_fail "git-server-users has no user tenant-manager: run task testbed:down, then this again"
+    printf 'http://tenant-manager:%s@%s/git/tenants.git' "$TM_GIT_PW" "$GIT_SVC" \
+      | kc -n control-plane create secret generic tenant-manager-git --from-file=remote=/dev/stdin
+    unset TM_GIT_PW
+    echo "git-server-users exists; tenant-manager-git made from it"
   else
     echo "git-server-users exists; kept"
   fi
@@ -107,18 +121,20 @@ part_release_keys() {
 }
 
 # key_id <namespace> <secret>: the id that Argo CD knows the key by
-key_id() { local fpr; fpr="$(secret_field "$1" "$2" fingerprint)"; echo "${fpr: -16}"; }
+key_id() { local fpr; fpr="$(secret_field "$1" "$2" fingerprint)" && [ "${#fpr}" = 40 ] || return 1; echo "${fpr: -16}"; }
 # The ids and the public keys that Argo CD gets: KEY_ID, WRITER_KEY_ID, ... and gpg_values.
 part_key_ids() {
   KEY_ID="$(key_id control-plane tenant-manager-gpg)"
   WRITER_KEY_ID="$(key_id gitops release-writer-gpg)"
   WRITER_PROD_KEY_ID="$(key_id gitops release-writer-prod-gpg)"
   EMERGENCY_KEY_ID="$(key_id gitops release-emergency-gpg)"
+  local k ns name fpr
   gpg_values=()
   for k in "control-plane tenant-manager-gpg" "gitops release-writer-gpg" "gitops release-writer-prod-gpg" "gitops release-emergency-gpg"; do
     read -r ns name <<<"$k"
     secret_field "$ns" "$name" public-key > "${WORK}/${name}.asc"
-    gpg_values+=(--set-file "configs.gpg.keys.$(key_id "$ns" "$name")=${WORK}/${name}.asc")
+    fpr="$(key_id "$ns" "$name")"
+    gpg_values+=(--set-file "configs.gpg.keys.${fpr}=${WORK}/${name}.asc")
   done
 }
 
@@ -142,22 +158,48 @@ part_api_key() {
 # The key or the shares are in a folder outside the repository and outside the profile, CAD_KEYS_DIR, one
 # folder for each OpenBao ever initialised. They stand for what people hold in an installation.
 KEYS_ROOT="${CAD_KEYS_DIR:-${HOME}/.cad-platform-keys}"
+# The folder says whose it is in the file `owner`: the profile, and the cluster by the id of its namespace kube-system,
+# which a profile made again does not have.
+bao_note() { # bao_note <keys|configured>: what the namespace openbao says; nothing if it says nothing. A kubectl that fails is a failure
+  local all; all="$(kc get namespace openbao -o json)" || return 1
+  jq -r --arg k "cad.bootstrap/$1" '.metadata.annotations[$k] // empty' <<<"$all"
+}
+bao_cluster() { local id; id="$(kc get namespace kube-system -o jsonpath='{.metadata.uid}')" && [ -n "$id" ] || return 1; echo "$id"; }
 bao_keys() { # the folder of the OpenBao of this profile
-  local name; name="$(kc get namespace openbao -o json | jq -r '.metadata.annotations["cad.bootstrap/keys"] // empty')"
+  local name; name="$(bao_note keys)" || setup_fail "the namespace openbao cannot be read"
   [ -n "$name" ] || setup_fail "this profile's OpenBao names no folder of keys: it is of an earlier bootstrap. Run task testbed:down, then this again"
   [ -s "${KEYS_ROOT}/${name}/seal" ] || setup_fail "${KEYS_ROOT}/${name} is not there: this OpenBao cannot be opened again. Run task testbed:down, then this again"
   echo "${KEYS_ROOT}/${name}"
 }
+# bao_keys_owner <name>: this cluster has that folder now, if it is on this computer
+bao_keys_owner() {
+  local id; id="$(bao_cluster)" || setup_fail "the cluster's identity cannot be read"
+  if [ -d "${KEYS_ROOT}/$1" ]; then (umask 077; printf '%s %s\n' "$PROFILE" "$id" > "${KEYS_ROOT}/$1/owner"); fi
+}
+# bao_keys_old <cluster>: the folders of this profile whose cluster is gone, one per line. A profile has one cluster
+# at a time, so that is every other one. Never a folder that does not say whose it is, nor one that is kept.
+bao_keys_old() {
+  local dir profile cluster
+  [ -n "$1" ] || return 1
+  for dir in "$KEYS_ROOT"/openbao-*; do
+    if [ ! -d "$dir" ] || [ -e "${dir}/keep" ] || [ ! -s "${dir}/owner" ]; then continue; fi
+    read -r profile cluster < "${dir}/owner"
+    if [ "$profile" = "$PROFILE" ] && [ -n "$cluster" ] && [ "$cluster" != "$1" ]; then echo "$dir"; fi
+  done
+}
 bao_keys_new() { # bao_keys_new <static|shares>: a folder for an OpenBao that will be initialised
-  local dir name old
+  local dir name old cluster
   case "$1" in static | shares) ;; *) setup_fail "CAD_BAO_SEAL is static or shares, not '$1'" ;; esac
   case "${KEYS_ROOT}/" in "${ROOT}/"*) setup_fail "CAD_KEYS_DIR is inside the repository: ${KEYS_ROOT}" ;; esac
-  # The folders of profiles that are gone open nothing any more, unless somebody kept a backup: then `keep`.
-  for old in "$KEYS_ROOT"/openbao-*; do [ ! -d "$old" ] || [ -e "${old}/keep" ] || rm -rf "$old"; done
-  name="openbao-$(date -u +%Y%m%dT%H%M%SZ)"; dir="${KEYS_ROOT}/${name}"
+  cluster="$(bao_cluster)" || setup_fail "the cluster's identity cannot be read"
+  # They open nothing any more, unless somebody kept a backup: then `keep`.
+  while read -r old; do if [ -n "$old" ]; then rm -rf "$old"; fi; done <<<"$(bao_keys_old "$cluster")"
+  name="openbao-$(date -u +%Y%m%dT%H%M%SZ)-${PROFILE}"; dir="${KEYS_ROOT}/${name}"
+  [ ! -e "$dir" ] || setup_fail "${dir} is there already"
   (umask 077; mkdir -p "$dir"; echo "$1" > "${dir}/seal"; echo "${name#openbao-}" > "${dir}/key-id"
     if [ "$1" = static ]; then openssl rand 32 > "${dir}/seal.key"; fi)
   chmod 700 "$KEYS_ROOT"
+  bao_keys_owner "$name"
   kc annotate namespace openbao "cad.bootstrap/keys=${name}" >/dev/null
   echo "keys of this OpenBao: ${dir} (${1})"
 }
@@ -165,6 +207,7 @@ bao_keys_new() { # bao_keys_new <static|shares>: a folder for an OpenBao that wi
 # holders of two shares make a root token, which OpenBao refuses by default. For the length of a rebuild.
 bao_values() {
   local seal="" listener=""
+  case "$(cat "$1/seal")" in static | shares) ;; *) setup_fail "$1/seal says neither static nor shares" ;; esac
   if [ "$(cat "$1/seal")" = static ]; then
     seal="$(printf 'seal "static" {\n  current_key_id = "%s"\n  current_key = "file:///key/seal.key"\n}' "$(cat "$1/key-id")")"
   fi
@@ -225,16 +268,17 @@ bao_install() { # bao_install <folder of keys> [root]
 # bao_restart <folder of keys>: a new Pod, because the chart changes a running one only when it is deleted. After
 # a change of the configuration, or to start one that was scaled to zero.
 bao_restart() {
-  local was; was="$(bao_pod | jq -r '.metadata.uid // empty' || true)"
+  local was; was="$(kc -n openbao get pod openbao-0 --ignore-not-found -o name)" || setup_fail "the Pod of OpenBao cannot be read"
   kc -n openbao scale statefulset openbao --replicas=1 >/dev/null
   if [ -n "$was" ]; then kc -n openbao delete pod openbao-0 --wait=true --timeout=120s >/dev/null; fi
   bao_start "$1"
 }
 part_openbao() {
-  local keys init
+  local keys init named configured
   step "OpenBao ${OPENBAO_VERSION} (chart ${OPENBAO_CHART_VERSION}), standalone, on its own PostgreSQL"
   wait_for 600 "CloudNativePG cluster openbao/openbao-db" cluster_ready openbao openbao-db || setup_fail "the database of OpenBao is not healthy"
-  if [ "$(kc get namespace openbao -o json | jq -r '.metadata.annotations["cad.bootstrap/keys"] // empty')" = "" ]; then
+  named="$(bao_note keys)" || setup_fail "the namespace openbao cannot be read" # or a failed read would make new keys
+  if [ -z "$named" ]; then
     if kc -n openbao get statefulset openbao >/dev/null 2>&1; then bao_keys >/dev/null; fi # says what to do
     bao_keys_new "${CAD_BAO_SEAL:-static}"
   fi
@@ -255,8 +299,12 @@ part_openbao() {
     bao_configure
     echo '{}' | bao_root POST auth/token/revoke-self
     unset BAO_ROOT_TOKEN
+    # The last act. A run killed before it leaves an OpenBao whose first root token may live, and nobody has it any more.
+    kc annotate namespace openbao "cad.bootstrap/configured=$(basename "$keys")" --overwrite >/dev/null
     echo "initialised, opened and configured; root token revoked"
   else
+    configured="$(bao_note configured)" || setup_fail "the namespace openbao cannot be read"
+    [ "$configured" = "$(basename "$keys")" ] || setup_fail "this OpenBao is initialised, and nothing says that its configuration came to its end: up.sh was killed in between, and a root token may be alive, or it is of an earlier bootstrap. Run task testbed:down, then this again"
     bao_open "$keys"
     echo "OpenBao is initialised and open; configuration kept"
   fi

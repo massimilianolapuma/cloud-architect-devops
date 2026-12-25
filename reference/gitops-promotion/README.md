@@ -21,6 +21,7 @@ file and gives each tenant its own chart. Names are invented.
 | `promote` | Opens the next step of a build: writes the files of that wave and `waves.yaml` in one signed commit | Yes: an approval record, or `--emergency` with a reason |
 | `promote --again <id>` | Raises `attempt` for one tenant whose migration failed. Build and attempt name one deployment: a build that a tenant had before gets the next attempt too. Refused for a premium tenant, which belongs to no step, and for any tenant once a later build has started in that environment | Yes |
 | `follow` | Writes the first file of a tenant, restores a lost one, moves a premium tenant in an open window, removes a file after a signed `offboard` | No: only what a step already allows |
+| `follow`, for a tenant that arrived from another hub | Writes its first file with the chart digest in the tenant file's `arrivalChart`, whatever the step of its ring says, or refuses the run: no record of that digest, or a build refused here. A promotion that would write another first file is refused too | No |
 | `snapshot` | Puts a build of `main` in `dev`, for the tenant kept for snapshots | No |
 | `approve` | Records the later approval, or refusal, of an emergency. Not among the modes that the design names: it is how "the writer records it in a signed commit" is done | Yes |
 | `seal` | After an untrusted commit: the last trusted content, signed with the emergency key | Two people |
@@ -37,13 +38,17 @@ file and gives each tenant its own chart. Names are invented.
 
 **What it does not check**: the weekly slot, the waits, the gate on the state of the hub, holds, the train, a tenant's own approval, public holidays in the deadline of an emergency. `promote` prints the first four at each run. Nor images other than `images.app`: with several images in a build the others are neither compared nor reported. Extend `checkIdentity` in `writer/chart.mjs` and `charts/build.mjs` first.
 
+**A tenant that moves to another hub** (`move` is `departing`, `departed`, `prepared`, `arriving` or `refused`, or a word that the writer does not know): nothing is written for it, by no command. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion.
+
+**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move`, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`.
+
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
 **Names in the tenant file.** The writer reads the ring from a field `ring`. `tenant-manager` keeps it in its registry and writes it since 2026-12-23 (`reference/control-plane/README.md`, "Release ring"); `reference/gitops/tenant-file.test.mjs` promotes to production on its files. In an environment with several steps `promote` refuses to work while a tenant without a ring exists. The ring `snapshot`, which `snapshot` looks for in `dev`, is this writer's own: `tenant-manager` does not know it.
 
 ## Run it
 
-    task release-files:check      # F1 to F9; Git, GnuPG, Helm, yq, Node; no network, no cluster; about two minutes
+    task release-files:check      # F1 to F10; Git, GnuPG, Helm, yq, Node; no network, no cluster; about two minutes
     task ref:gitops-promotion     # G1 to G11 on minikube profile cad; a little over an hour
     task ref:gitops-promotion-failures   # on request: the slow cases of G5, mostly waiting for the retries of Argo CD
 

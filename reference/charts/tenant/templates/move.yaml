@@ -1,0 +1,345 @@
+{{- $part := include "tenant.onlyRehearsal" . -}}
+{{- if or (include "tenant.moveAccount" .) (include "tenant.moveClaim" .) }}
+{{- $prov := .Values.platform.provisioning -}}
+{{- $bao := .Values.platform.openbao -}}
+{{- $state := include "tenant.moveState" . -}}
+{{- $account := printf "tenant-%s" .Values.id -}}
+{{- $db := include "tenant.db" . -}}
+{{- if and (not $part) (include "tenant.moveAccount" .) }}
+# Move of the tenant to another hub (design of provider-migration): the identity of its Job, and the Job.
+#
+# The account exists only while the signed tenant file says departing, prepared, arriving or rehearsal. OpenBao's role
+# `tenant-move` fills the name that signed in into the paths of its policy, so whoever can make this
+# account, or take its token, can use the tenant's key. Its name is `tenant-<id>` and nothing after it:
+# `tenant-acme-move` is the account of the tenant `acme-move`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+{{- if ne $state "prepared" }}
+---
+# The Job sees that no Pod of the tenant is left. The one Secret that it reads, the tenant's login, is in
+# the Role of the provisioner (templates/provisioning.yaml), to which this account is bound too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: move-tenant-{{ .Values.id }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: move-tenant-{{ .Values.id }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: move-tenant-{{ .Values.id }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $prov.namespace }}
+{{- end }}
+{{- end }}
+{{- with include "tenant.moveClaim" . }}
+---
+# The files of one run. Of a class that deletes the volume with the claim: there are personal data in it. The
+# claim and its Pod are in one wave, because a claim can wait for its first Pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $prov.moveVolume.storageClass }}
+  resources:
+    requests:
+      storage: {{ $prov.moveVolume.size }}
+{{- if not (include "tenant.accepting" $) }}
+---
+# It only waits, so that the persons of the move can read and write the folder through it (`exec`, by a right
+# that the platform gives them for this one Pod). No token, no Secret, no other volume, and no network: the
+# label tenant.cad/network is for the bootstrap's policy.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: carry-{{ . | trimPrefix "move-" }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: tenant-carry
+    tenant.cad/claim: {{ . }}
+    tenant.cad/network: none
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  # Always: Argo CD waits for a Pod with another policy until it ends.
+  restartPolicy: Always
+  terminationGracePeriodSeconds: 5
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    fsGroup: 1654
+    runAsNonRoot: true
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: carry
+      image: {{ $prov.image }}
+      imagePullPolicy: Never
+      args: [--mode, carry]
+      resources:
+        {{- toYaml $prov.resources | nindent 8 }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        {{- include "tenant.folderMount" "" | nindent 8 }}
+  volumes:
+    {{- include "tenant.folderVolume" (dict "claim" .) | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- /* One program with its modes: pair, out, in, rehearsal. At most one of them at a time. */}}
+{{- $from := include "tenant.incoming" . | default "{}" | fromJson }}
+{{- $mode := "" }}
+{{- if eq $state "prepared" }}{{ $mode = "pair" }}{{ end }}
+{{- if and (eq $state "departing") .Values.stop .Values.arrival }}{{ $mode = "out" }}{{ end }}
+{{- if $from }}{{ $mode = "in" }}{{ end }}
+{{- if $part }}{{ $mode = "" }}{{ if include "tenant.rehearsalSource" . }}{{ $mode = "rehearsal" }}{{ end }}{{ end }}
+{{- if $mode }}
+{{- $source := has $mode (list "out" "rehearsal") }}
+{{- $rehearsed := or (eq $mode "rehearsal") (eq ($from.kind | default "") "rehearsal") }}
+{{- $number := "" }}
+{{- if eq $mode "out" }}{{ $number = include "tenant.int" .Values.stop }}{{ end }}
+{{- if eq $mode "rehearsal" }}{{ $number = include "tenant.int" .Values.rehearsal.stop }}{{ end }}
+{{- if $from }}{{ $number = include "tenant.int" $from.stop }}{{ end }}
+{{- /* The pair is the target's, so its name has the generation that the tenant gets there. */}}
+{{- $generation := include "tenant.int" .Values.generation }}
+{{- $pair := printf "%s--move-%s" $account (include "tenant.int" (ternary (dig "generation" 0 (.Values.arrival | default dict)) .Values.generation $source)) }}
+---
+# Mode {{ $mode }}. After the provisioning Job and before the product's first wave (10), so that at the acceptance account,
+# folder and Job are pruned before the product starts: Argo CD prunes in the reverse order of the same waves.
+# A Job that has to run again is deleted, and Argo CD makes it again. A Job cannot be changed: what came from the
+# source is in the name, as eight digits, and the pod template names nothing that a suspension changes.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- if eq $mode "pair" }}
+  name: move-{{ .Values.id }}--pair-{{ $generation }}
+  {{- else if $from }}
+  name: move-{{ .Values.id }}--{{ if $rehearsed }}rehearsal-{{ end }}in-{{ $generation }}-{{ printf "%s/%s/%s" $from.result (include "tenant.int" $from.generation) $number | sha256sum | trunc 8 }}
+  {{- else }}
+  name: move-{{ .Values.id }}--{{ $mode }}-{{ $number }}
+  {{- end }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    tenant.cad/generation: {{ $generation | quote }}
+    tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
+    tenant.cad/move: {{ .Values.move | default "none" | quote }}
+    tenant.cad/mode: {{ $mode }}
+    {{- if $rehearsed }}
+    # Not the label of a stop: no departure takes this Job's result.
+    tenant.cad/rehearsal: {{ $number | quote }}
+    {{- else if $number }}
+    tenant.cad/stop: {{ $number | quote }}
+    {{- end }}
+    app.kubernetes.io/component: move
+  annotations:
+    argocd.argoproj.io/sync-wave: "8"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $prov.moveDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+    spec:
+      serviceAccountName: {{ $account }}
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        {{- if ne $mode "pair" }}
+        fsGroup: 1654
+        {{- end }}
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: move
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - {{ $mode }}
+            - --tenant
+            - {{ .Values.id | quote }}
+            - --generation
+            - {{ $generation | quote }}
+            {{- if $number }}
+            - {{ if $rehearsed }}--rehearsal{{ else }}--stop{{ end }}
+            - {{ $number | quote }}
+            {{- end }}
+            {{- if $from }}
+            - --source-generation
+            - {{ include "tenant.int" $from.generation | quote }}
+            - --source-result
+            - {{ $from.result | quote }}
+            {{- end }}
+            {{- if ne $mode "pair" }}
+            - --tenant-namespace
+            - {{ include "tenant.ns" . }}
+            - --credential-secret
+            - {{ include "tenant.credentialSecret" . }}
+            - --db-host
+            - {{ include "tenant.dbHost" . }}
+            - --db-name
+            - {{ $db }}
+            - --db-ca-file
+            - /db-ca/ca.crt
+            {{- end }}
+            - --openbao-address
+            - {{ $bao.address }}
+            - --openbao-auth-mount
+            - {{ $bao.authMount }}
+            - --openbao-role
+            - {{ $bao.moveRole }}
+            - --kv-mount
+            - {{ $bao.kvMount }}
+            - --transit-mount
+            - {{ $bao.transitMount }}
+            {{- if ne $mode "pair" }}
+            - --transit-key
+            - {{ $account }}
+            {{- end }}
+            {{- if ne $mode "pair" }}
+            - --move-folder
+            - /move
+            {{- end }}
+            {{- if eq $mode "out" }}
+            - --move-entry
+            - moves/{{ $account }}
+            {{- end }}
+            - --move-key
+            - {{ $pair }}
+            {{- if $source }}
+            - --move-public-key
+            - {{ .Values.arrival.publicKey | quote }}
+            {{- end }}
+            {{- if and .Values.encryptedColumns (ne $mode "pair") }}
+            - --encrypted-columns
+            - {{ .Values.encryptedColumns | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml (ternary $prov.resources $prov.moveResources (eq $mode "pair")) | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if ne $mode "pair" }}
+            {{- include "tenant.caMount" "db-ca" | nindent 12 }}
+            {{- include "tenant.folderMount" "" | nindent 12 }}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: {{ $prov.moveScratch }}}}
+        {{- if ne $mode "pair" }}
+        {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" .)) | nindent 8 }}
+        {{- include "tenant.folderVolume" (dict "claim" (include "tenant.moveClaim" .)) | nindent 8 }}
+      {{- include "tenant.besideCarry" (include "tenant.moveClaim" .) | nindent 6 }}
+        {{- end }}
+{{- end }}
+{{- if and (not $part) $from (eq ($from.kind | default "") "stop") }}
+---
+# Mode erasures: this hub's list of erasures has every line of the source's. After `in`, which writes the
+# source's list into the folder. It waits there for this hub's new list, and says so. No login, no OpenBao, no token,
+# no network, no lock, so that it can be made again at any time.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: move-{{ .Values.id }}--erasures-{{ include "tenant.int" $from.stop }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    tenant.cad/generation: {{ include "tenant.int" .Values.generation | quote }}
+    tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
+    tenant.cad/move: {{ .Values.move | quote }}
+    tenant.cad/mode: erasures
+    tenant.cad/stop: {{ include "tenant.int" $from.stop | quote }}
+    app.kubernetes.io/component: move
+  annotations:
+    argocd.argoproj.io/sync-wave: "9"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $prov.moveDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+        tenant.cad/network: none
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 1654
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: erasures
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - erasures
+            - --tenant
+            - {{ .Values.id | quote }}
+            - --generation
+            - {{ include "tenant.int" .Values.generation | quote }}
+            - --stop
+            - {{ include "tenant.int" $from.stop | quote }}
+            - --source-generation
+            - {{ include "tenant.int" $from.generation | quote }}
+            - --source-result
+            - {{ $from.result | quote }}
+            - --move-folder
+            - /move
+          resources:
+            {{- toYaml $prov.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- include "tenant.folderMount" "" | nindent 12 }}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        {{- include "tenant.folderVolume" (dict "claim" (include "tenant.moveClaim" .)) | nindent 8 }}
+      {{- include "tenant.besideCarry" (include "tenant.moveClaim" .) | nindent 6 }}
+{{- end }}
+{{- end }}

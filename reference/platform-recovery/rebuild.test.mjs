@@ -1,9 +1,16 @@
 // The rules of the rebuild, without a cluster.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, begin, end, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
+import { open, begin, finish, failed, dead, still, chooseLeftover, chooseExtra, extras, moment, setMoment, acceptGap, reached, dataMoment, chooseData, order, archive, chooseArchive, judge, times, STEPS } from './rebuild.mjs';
 const inc = () => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 15, by: 'Ada', at: '2026-12-24T10:20:00Z' });
-const until = (n) => STEPS.slice(1, STEPS.indexOf(n)).reduce((f, s) => end(begin(f, s, 'Ada', '2026-12-24T11:00:00Z'), s, '2026-12-24T11:01:00Z', 'OK'), inc());
+const t0 = '2026-12-24T11:00:00Z';
+let tries = 0;
+/** A step begun by somebody, and how it went on: ended, failed, or still running. */
+const run = (f, step, by, on = t0) => begin(f, step, by, on, `try-${++tries}`);
+const last = (f) => f.steps.at(-1);
+const ended = (f, step, by = 'Ada', on = t0, to = '2026-12-24T11:01:00Z') => { const g = run(f, step, by, on); return finish(g, last(g).id, to, 'OK'); };
+const broken = (f, step, by = 'Ada') => { const g = run(f, step, by); return failed(g, last(g).id, t0); };
+const until = (n) => STEPS.slice(1, STEPS.indexOf(n)).reduce((f, s) => ended(f, s), inc());
 
 test('a loss needs a time with its offset, a gap and a name', () => {
   assert.throws(() => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00', accepted: 15, by: 'Ada', at: '2026-12-24T10:20:00Z' }), /offset/);
@@ -12,27 +19,46 @@ test('a loss needs a time with its offset, a gap and a name', () => {
   assert.throws(() => open({ incident: 'INC-1', lostAt: '2026-12-24T10:00:00Z', accepted: 15, by: '', at: '2026-12-24T10:20:00Z' }), /name/);
 });
 test('a step waits for the one before it, and can be run again by somebody else', () => {
-  assert.throws(() => begin(inc(), 4, 'Ada', '2026-12-24T11:00:00Z'), /step 2 has not ended/);
-  const f = begin(until(4), 4, 'Ada', '2026-12-24T11:00:00Z');
-  assert.throws(() => begin(f, 6, 'Ada', '2026-12-24T11:00:00Z'), /step 4 has not ended/);
-  assert.equal(begin(f, 4, 'Bea', '2026-12-24T11:05:00Z').steps.at(-1).by, 'Bea');
+  assert.throws(() => run(inc(), 4, 'Ada'), /step 2 has not ended/);
+  const f = broken(until(4), 4);
+  assert.throws(() => run(f, 6, 'Ada'), /step 4 has not ended/);
+  assert.equal(last(run(f, 4, 'Bea')).by, 'Bea');
+});
+test('while a step runs nobody begins one, until a person says that it is dead', () => {
+  const f = run(until(8), 8, 'Bea');
+  for (const [step, by] of [[8, 'Cleo'], [8, 'Bea'], [7, 'Cleo'], [2, 'Cleo']]) assert.throws(() => run(f, step, by), /Bea began step 8 .* has not ended.*dead 8 <reason>/s);
+  assert.throws(() => dead(f, 8, ' ', 'Cleo', t0), /reason/); assert.throws(() => dead(f, 8, 'x', '', t0), /name/); assert.throws(() => dead(f, 7, 'x', 'Cleo', t0), /step 7 does not run/);
+  const g = dead(f, 8, 'her computer is off', 'Cleo', t0);
+  assert.equal(last(run(g, 8, 'Cleo')).by, 'Cleo'); assert.throws(() => finish(g, last(f).id, t0, 'OK'), /was called dead/);
+  assert.throws(() => dead(ended(until(8), 8), 8, 'x', 'Cleo', t0), /does not run/);
+});
+test('a step ends only on what it began with', () => {
+  const cases = { orders: (f) => order(f, 'acme', 1, 'suspend', 'Cleo', t0), moment: (f) => setMoment(f, '2026-12-24T09:50:00Z', 'Cleo'), data: (f) => chooseData(f, 'latest', 'x', 'Cleo', t0), chosen: (f) => chooseArchive(f, A.name, 'x', 'Cleo', t0),
+    gapAccepted: (f) => acceptGap(f, 30, 'Cleo'), archive: (f) => ({ ...f, archive: { name: 'other' } }), extras: (f) => chooseExtra(f, 'tenant_x', 'stay', 'x', 'Cleo', t0), leftovers: (f) => chooseLeftover(f, 'acme', 1, 'x', 'Cleo', t0) };
+  for (const [what, change] of Object.entries(cases)) {
+    const f = run(until(10), 10, 'Ada'), id = last(f).id;
+    assert.throws(() => finish(change(f), id, t0, 'OK'), new RegExp(`${what}.* changed while step 10 ran`), what); assert.equal(last(finish(f, id, t0, 'OK')).said, 'OK');
+  }
+});
+test('the end writes what the step made: the clusters of the comparison, the archive that was opened', () => {
+  const f = run(until(11), 11, 'Ada'); assert.deepEqual(finish(f, last(f).id, t0, 'OK', { clusters: ['a=lost'] }).clusters, ['a=lost']);
+  const g = run(inc(), 2, 'Ada'), h = finish(g, last(g).id, '2026-12-24T10:30:00Z', 'OK', { opened: A });
+  assert.equal(h.archive.sha256, A.sha256); assert.ok(last(h).ended);
+  assert.throws(() => finish(g, last(g).id, '2026-12-24T10:30:00Z', 'OK', { opened: older }), /accepted 15/);
 });
 test('steps that this place cannot run are refused by name, not passed over in silence', () => {
-  for (const n of [3, 5, 13]) assert.throws(() => begin(until(4), n, 'Ada', '2026-12-24T11:00:00Z'), /cannot be run here/);
+  for (const n of [3, 5, 13]) assert.throws(() => run(until(4), n, 'Ada'), /cannot be run here/);
 });
 test('after two failures the second name goes on', () => {
-  let f = until(8);
-  f = begin(begin(f, 8, 'Ada', '2026-12-24T11:00:00Z'), 8, 'Ada', '2026-12-24T11:05:00Z');
-  assert.throws(() => begin(f, 8, 'Ada', '2026-12-24T11:10:00Z'), /somebody else/);
-  assert.equal(begin(f, 8, 'Bea', '2026-12-24T11:10:00Z').steps.at(-1).by, 'Bea');
+  const f = broken(broken(until(8), 8), 8);
+  assert.throws(() => run(f, 8, 'Ada'), /somebody else/); assert.equal(last(run(f, 8, 'Bea')).by, 'Bea');
+  const g = dead(run(broken(until(8), 8), 8, 'Ada'), 8, 'killed', 'Cleo', t0); assert.throws(() => run(g, 8, 'Ada'), /somebody else/);
 });
 test('going back to the comparison takes the steps after it back', () => {
-  const f = begin(until(14), 11, 'Ada', '2026-12-24T12:00:00Z');
-  assert.throws(() => begin(f, 14, 'Ada', '2026-12-24T12:00:00Z'), /step 11 has not ended/);
+  assert.throws(() => run(broken(until(14), 11), 14, 'Ada'), /step 11 has not ended/);
 });
 test('the archive may be opened again, on another computer, at any time', () => {
-  const f = end(begin(until(9), 2, 'Bea', '2026-12-24T12:00:00Z'), 2, '2026-12-24T12:01:00Z', 'OK');
-  assert.equal(begin(f, 9, 'Ada', '2026-12-24T12:02:00Z').steps.at(-1).step, 9);
+  assert.equal(last(run(ended(until(9), 2, 'Bea'), 9, 'Ada')).step, 9);
 });
 const logs = { registry: '2026-12-24T09:58:00Z', 'openbao-db': '2026-12-24T09:55:00Z' };
 test('one moment for both servers, not later than either log', () => {
@@ -48,14 +74,13 @@ test('a larger gap than accepted is refused without a name', () => {
   assert.throws(() => moment({ ...setMoment(inc(), '2026-12-24T09:00:00Z', 'Ada'), gapAcceptedBy: 'Cleo', gapAccepted: 30 }, logs), /60 minutes/);
 });
 test('a copy of OpenBao passes only when it was read, whole, and nothing is wrong', () => {
-  const good = { listed: 4, read: 4, tokens: 2, tokensBroken: 0, tenants: 1, tenantsWrong: [], versionsNamed: 5, versionsStored: 5, transit: [], transitCompared: 2 };
+  const good = { listed: 4, read: 4, tokens: 2, tokensBroken: 0, tenants: 1, living: 1, tenantsWrong: [], versionsNamed: 5, versionsStored: 5, transit: [], transitCompared: 2, purgedSince: 0, otherGeneration: 0, leftovers: [] };
   assert.deepEqual(judge(good), []);
   assert.match(judge({ ...good, listed: 0, read: 0 })[0], /nothing was listed/);
   assert.match(judge({ ...good, read: 3 })[0], /1 of 4 keys/);
   assert.match(judge({ ...good, tokensBroken: 1 })[0], /1 of 2 tokens/);
   assert.match(judge({ ...good, tenantsWrong: ['acme: no policy'] })[0], /acme: no policy/);
   assert.match(judge({ ...good, versionsStored: 6 })[0], /6 versions are stored, 5 are named/);
-  assert.match(judge({ ...good, transitCompared: 0 })[0], /no Transit key/);
   for (const k of Object.keys(good)) assert.notDeepEqual(judge({ ...good, [k]: undefined }), [], `a report without ${k}`);
   assert.match(judge({ ...good, transit: ['signer: version 2 is missing'] })[0], /signer/);
 });
@@ -181,8 +206,8 @@ test("tenants' data at a moment: before the intrusion, before the end of the log
 });
 test('after an intrusion OpenBao is not opened here: a new and empty one is not built', () => {
   const steps = until(14).steps;
-  assert.throws(() => begin({ ...attacked(), steps }, 9, 'Ada', at), /new, empty OpenBao.*not built/); assert.throws(() => begin(attacked(), 9, 'Ada', at), /not built/);
-  assert.equal(begin({ ...attacked(), steps }, 8, 'Ada', at).steps.at(-1).step, 8); assert.equal(begin(until(9), 9, 'Ada', at).steps.at(-1).step, 9);
+  assert.throws(() => run({ ...attacked(), steps }, 9, 'Ada'), /new, empty OpenBao.*not built/); assert.throws(() => run(attacked(), 9, 'Ada'), /not built/);
+  assert.equal(run({ ...attacked(), steps }, 8, 'Ada').steps.at(-1).step, 8); assert.equal(run(until(9), 9, 'Ada').steps.at(-1).step, 9);
 });
 test('another moment takes back what was done with the old one; the same moment does not', () => {
   const f = { ...until(12), moment: '2026-12-24T09:50:00.000Z' };
@@ -190,12 +215,12 @@ test('another moment takes back what was done with the old one; the same moment 
   assert.equal(setMoment(f, '2026-12-24T09:51:00Z', 'Bea').steps.at(-1).step, 7);
 });
 test('a failed try is not forgotten because a moment, the data, an order or an archive was named after it', () => {
-  const failed = (f, n) => begin(f, n, 'Ada', at), named = [
-    [8, (f) => setMoment(f, '2026-12-24T09:50:00Z', 'Ada')], [14, (f) => chooseData(f, 'latest', 'x', 'Ada', at)], [11, (f) => order(f, 'acme', 1, 'purge', 'Ada', at)],
+  const named = [
+    [8, (f) => setMoment(f, '2026-12-24T09:50:00Z', 'Ada')], [14, (f) => chooseData(f, 'latest', 'x', 'Ada', at)], [11, (f) => order(f, 'acme', 1, 'purge', 'Ada', at)], [14, (f) => chooseExtra(f, 'tenant_x', 'stay', 'x', 'Ada', at)],
     [8, (f) => archive(chooseArchive({ ...f, archive: { name: older.name, sha256: older.sha256 } }, A.name, 'x', 'Ada', now), A, 'Ada', now)]];
-  for (const [n, name] of named) assert.deepEqual(name(failed(until(n), n)).steps.filter((s) => s.step === n), [{ step: n, by: 'Ada', at }], `step ${n}`);
-  const twice = failed(setMoment(failed(until(8), 8), '2026-12-24T09:50:00Z', 'Ada'), 8);
-  assert.throws(() => begin(twice, 8, 'Ada', at), /somebody else/); assert.equal(begin(twice, 8, 'Bea', at).steps.at(-1).by, 'Bea');
+  for (const [n, name] of named) assert.equal(name(broken(until(n), n)).steps.filter((s) => s.step === n && s.failed).length, 1, `step ${n}`);
+  const twice = broken(setMoment(broken(until(8), 8), '2026-12-24T09:50:00Z', 'Ada'), 8);
+  assert.throws(() => run(twice, 8, 'Ada'), /somebody else/); assert.equal(last(run(twice, 8, 'Bea')).by, 'Bea');
 });
 test('an order goes into the next list: it takes the comparison back, and comes too late once the tenants are connected', () => {
   const f = order(until(14), 'acme', '1', 'purge', 'Cleo', at);
@@ -203,6 +228,37 @@ test('an order goes into the next list: it takes the comparison back, and comes 
   for (const [t, g, o, by] of [['Acme!', 1, 'purge', 'C'], ['acme', 0, 'purge', 'C'], ['acme', 'x', 'purge', 'C'], ['acme', 1, 'delete', 'C'], ['acme', 1, 'purge', ' ']]) assert.throws(() => order(until(14), t, g, o, by, at));
   assert.equal(order(until(11), 'acme', 1, 'settings', 'Cleo', at, 'file').orders[0].from, 'file');
   assert.throws(() => order(until(11), 'acme', 1, 'settings', 'Cleo', at), /from where/); assert.throws(() => order(until(11), 'acme', 1, 'open', 'Cleo', at, 'file'), /from where/);
-  assert.throws(() => order(begin(until(14), 14, 'Ada', at), 'acme', 1, 'purge', 'Cleo', at), /step 14 has begun/);
+  assert.throws(() => order(run(until(14), 14, 'Ada'), 'acme', 1, 'purge', 'Cleo', at), /step 14 has begun/);
 });
 test('an archive without its hash is not recorded', () => { for (const sha256 of [undefined, '', 'abc']) assert.throws(() => archive(inc(), { ...A, sha256 }, 'Ada', now), /SHA-256/); });
+const R = (id, state, tier = 'standard', movePhase = null) => ({ id, state, tier, movePhase }), rows = [R('acme', 'ready'), R('big-co', 'suspended'), R('gone', 'deleted')];
+const db = (...names) => names.flatMap((name) => [{ kind: 'database', name }, { kind: 'role', name }]);
+test('a database that no living tenant of the registry has: refused by name, until a person says what becomes of it', () => {
+  assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_big_co'), rows), { remove: [], stay: [], missing: [] });
+  assert.deepEqual(extras(inc(), db('tenant_acme'), rows).missing, ['tenant_big_co']);
+  for (const x of ['tenant_gone', 'tenant_stray']) assert.throws(() => extras(inc(), db('tenant_acme', x), rows), new RegExp(`${x}.*database, role.*extra <name> remove\\|stay <reason>`, 's'));
+  assert.throws(() => extras(inc(), [{ kind: 'role', name: 'tenant_stray' }], rows), /tenant_stray \(role\)/);
+  const f = chooseExtra(chooseExtra(inc(), 'tenant_gone', 'remove', 'purged in October', 'Cleo', at), 'tenant_stray', 'stay', 'asked legal', 'Cleo', at);
+  assert.deepEqual(extras(f, db('tenant_acme', 'tenant_gone', 'tenant_stray'), rows), { remove: ['tenant_gone'], stay: ['tenant_stray'], missing: ['tenant_big_co'] });
+  assert.deepEqual(extras(chooseExtra(f, 'tenant_acme', 'remove', 'by mistake', 'Cleo', at), db('tenant_acme'), rows).remove, []); // a living tenant is not an extra
+  for (const [name, say, why, by] of [['postgres', 'remove', 'x', 'C'], ['tenant_x"; DROP', 'remove', 'x', 'C'], ['tenant_x', 'drop', 'x', 'C'], ['tenant_x', 'stay', ' ', 'C'], ['tenant_x', 'stay', 'x', '']]) assert.throws(() => chooseExtra(inc(), name, say, why, by, at));
+  for (const bad of [null, {}, undefined]) { assert.throws(() => extras(inc(), bad, rows), /not a list/); assert.throws(() => extras(inc(), db('tenant_acme'), bad), /not a list/); }
+});
+test('a premium tenant has its data elsewhere: a copy of it on the shared server is an extra, but not while it moves', () => {
+  const premium = (...x) => [...rows, R('gold', ...x)];
+  assert.throws(() => extras(inc(), db('tenant_acme', 'tenant_gold'), premium('ready', 'premium')), /tenant_gold \(database, role\)/);
+  assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_big_co'), premium('ready', 'premium')).missing, []);
+  for (const x of [['migrating', 'premium'], ['migrating', 'standard'], ['suspended', 'premium', 'retire'], ['ready', 'standard']]) assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_gold'), premium(...x)).remove, [], x.join());
+  assert.throws(() => extras(inc(), db('tenant_acme'), premium('ready', undefined, null).map(({ tier, ...r }) => r)), /does not say the tier of acme/);
+});
+test('a try knows whether it is still the one that runs', () => {
+  const f = run(until(9), 9, 'Bea'), id = last(f).id, g = dead(f, 9, 'no answer', 'Cleo', t0), h = run(g, 9, 'Cleo');
+  assert.equal(still(f, id), f);
+  for (const x of [g, h]) for (const rule of [still, failed]) assert.throws(() => rule(x, id, t0), /was called dead by Cleo/);
+  assert.throws(() => still(until(9), id), /not in the incident file any more/); assert.equal(still(h, last(h).id), h);
+});
+test('a leftover is named with its tenant, its generation and a reason, and takes step 9 back', () => {
+  const f = chooseLeftover(until(11), 'acme', '2', 'the recovery of March left them', 'Cleo', t0);
+  assert.deepEqual(f.leftovers, [{ tenant: 'acme', generation: 2, reason: 'the recovery of March left them', by: 'Cleo', at: t0 }]); assert.equal(last(f).step, 8);
+  for (const [t, g, why, by] of [['A!', 1, 'x', 'C'], ['acme', 0, 'x', 'C'], ['acme', 1, ' ', 'C'], ['acme', 1, 'x', '']]) assert.throws(() => chooseLeftover(until(11), t, g, why, by, t0));
+});

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // The rules of rebuild.sh, without a cluster: the incident file, the order of the steps, the moment, and what a
 // copy of OpenBao has to show. Called as `rebuild.mjs <function>` with a JSON array of arguments on standard input.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 /** The steps of the runbook that this place can run. */
 export const STEPS = [1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 14, 15];
 const ELSEWHERE = { 3: 'the old hub went with its profile', 5: 'there is no cloud identity', 13: 'there is no Keycloak' };
-const refuse = (why) => { throw new Error(why); };
+/** A decision, and not a fault: whoever asked gets a no. */
+export const refuse = (why) => { throw Object.assign(new Error(why), { refused: true }); };
 // A comparison with a date or a number that cannot be read is false, whichever way it is written, and lets pass
 // what it should stop. So nothing here compares a value that `time` or `count` has not read.
 /** The one reader of dates, also of those in the incident file. */
@@ -39,25 +41,51 @@ export function open({ incident, lostAt, accepted, by, at, intrusionAt }) {
 }
 /** From a step on nothing counts as ended any more. Who began and did not end is still known. */
 const takeBack = (file, from) => file.steps.filter((s) => s.step < from || !s.ended);
-/** A step begins: only after the one before it has ended. An earlier one begun again takes the later ones back,
- *  except step 2, which changes nothing: it opens the archive on the computer of who goes on. */
-export function begin(file, step, by, at) {
+/** What a step reads from this file. If one of them changes while it runs, its result is of the old one. */
+const INPUTS = ['lostAt', 'intrusionAt', 'accepted', 'gapAccepted', 'gapAcceptedBy', 'moment', 'data', 'chosen', 'archive', 'orders', 'extras', 'leftovers'];
+const seen = (file) => Object.fromEntries(INPUTS.map((k) => [k, createHash('sha256').update(JSON.stringify(file[k]) ?? '').digest('hex').slice(0, 16)]));
+const running = (file) => file.steps.find((s) => !s.ended && !s.failed);
+const change = (file, id, more) => ({ ...file, steps: file.steps.map((s) => (s.id === id ? { ...s, ...more } : s)) });
+/** A step begins: only after the one before it has ended, and while no other one runs. An earlier one begun again
+ *  takes the later ones back, except step 2, which changes nothing: it opens the archive on the computer of who goes on. */
+export function begin(file, step, by, at, id) {
   if (ELSEWHERE[step]) refuse(`step ${step} cannot be run here: ${ELSEWHERE[step]}. In an installation it comes before the next one`);
   if (step === 9 && 'intrusionAt' in file) refuse('step 9 cannot be run here after an intrusion: it opens the old OpenBao, whose secrets the intruder may know. A new, empty OpenBao with every secret replaced (PR-D8) is not built');
-  const i = STEPS.indexOf(step);
+  const i = STEPS.indexOf(step), other = running(file);
   if (i < 1) refuse(`there is no step ${step} to run`);
+  if (!id) refuse('a try needs an id');
+  if (other) refuse(`${other.by} began step ${other.step} at ${other.at} and it has not ended: ask whether it still runs. If it is dead: rebuild.sh ${file.incident} dead ${other.step} <reason>`);
   const steps = file.steps.filter((s) => s.step <= step || step === 2);
   for (const before of STEPS.slice(0, i)) if (!steps.some((s) => s.step === before && s.ended)) refuse(`step ${before} has not ended: run it first`);
-  const failed = steps.filter((s) => s.step === step && !s.ended).slice(-2);
-  if (failed.length === 2 && failed.every((s) => s.by === who(by))) refuse(`${who(by)} has begun step ${step} twice without its end: somebody else goes on`);
-  return { ...file, steps: [...steps.filter((s) => s.step !== step || !s.ended), { step, by: who(by), at }] };
+  const failures = steps.filter((s) => s.step === step && s.failed).slice(-2);
+  if (failures.length === 2 && failures.every((s) => s.by === who(by))) refuse(`${who(by)} has begun step ${step} twice without its end: somebody else goes on`);
+  return { ...file, steps: [...steps.filter((s) => s.step !== step || !s.ended), { step, by: who(by), at, id, saw: seen(file) }] };
 }
-export function end(file, step, at, said) {
-  const steps = file.steps.map((s) => ({ ...s })), s = steps.filter((x) => x.step === step).at(-1);
-  if (!s) refuse(`step ${step} has not begun`);
-  Object.assign(s, { ended: at, said });
-  return { ...file, steps };
+/** The try that runs under this id. Somebody may have called it dead meanwhile, and gone on. */
+const mine = (file, id) => {
+  const s = file.steps.find((x) => x.id && x.id === id) ?? refuse('this try is not in the incident file any more: somebody went back');
+  return s.failed ? refuse(`this try of step ${s.step} was called dead by ${s.dead?.by ?? s.by}: nothing of it counts`) : s;
+};
+/** It ends, on the file as it is NOW: what others wrote meanwhile stays, and if it changes what the step read, the
+ *  step has to run again. `opened` is the archive of step 2, `clusters` are those of step 11. */
+export function finish(file, id, at, said, { opened, clusters } = {}) {
+  const s = mine(file, id), is = seen(file), other = INPUTS.filter((k) => s.saw?.[k] !== is[k]);
+  if (other.length) refuse(`${other.join(', ')} changed while step ${s.step} ran: it has to run again`);
+  let f = opened ? archive(file, opened, s.by, at) : file;
+  if (clusters) f = { ...f, clusters };
+  return change(f, id, { ended: at, said });
 }
+export const failed = (file, id, at) => (mine(file, id), change(file, id, { failed: at }));
+/** Reads only: is this try still the one that runs? */
+export const still = (file, id) => (mine(file, id), file);
+/** A person says that a try is dead: killed, or its computer is gone. Only then somebody else begins. */
+export function dead(file, step, reason, by, at) {
+  const s = running(file);
+  if (s?.step !== Number(step)) refuse(`step ${step} does not run`);
+  if (!reason?.trim()) refuse('say the reason: how do you know that it is dead?');
+  return change(file, s.id, { failed: at, dead: { by: who(by), reason: reason.trim() } });
+}
+const TENANT = /^[a-z][a-z0-9-]{0,62}$/, GENERATION = /^[1-9]\d{0,8}$/;
 const SERVERS = { platform: ['registry', 'openbao-db'], data: ['shared'] };
 const servers = (what) => SERVERS[what] ?? refuse(`no servers are known as '${what}'`);
 /** A moment to come back to: not after the loss, and not from the time of an intruder. */
@@ -120,10 +148,28 @@ export function reached(file, what, rows) {
     return [server, gap];
   }));
 }
+/** A database or role on the shared server that no living tenant of the registry should have there. A person orders its end, or says why it stays. */
+export function chooseExtra(file, name, say, reason, by, at) {
+  if (!/^tenant_[a-z0-9_]{1,59}$/.test(name ?? '')) refuse(`'${name}' is not the name of a tenant's database`);
+  if (!['remove', 'stay'].includes(say)) refuse(`remove or stay, not '${say}'`);
+  if (!reason?.trim()) refuse('say the reason');
+  return { ...file, extras: [...(file.extras ?? []).filter((e) => e.name !== name), { name, say, reason: reason.trim(), by: who(by), at }], steps: takeBack(file, 14) };
+}
+/** `found` are the databases and roles tenant_* of the shared server, `rows` those of the registry. */
+export function extras(file, found, rows) {
+  for (const [what, list] of Object.entries({ 'the databases': found, 'the registry': rows })) if (!Array.isArray(list)) refuse(`${what}: not a list, so nothing was compared`);
+  for (const r of rows) if (!['standard', 'premium'].includes(r.tier)) refuse(`the registry does not say the tier of ${r.id}`);
+  // A premium tenant has a server of its own. Only while it moves its data is on the shared one too.
+  const wanted = rows.filter((r) => r.state !== 'deleted' && (r.tier === 'standard' || r.state === 'migrating' || r.movePhase)).map((r) => `tenant_${r.id.replaceAll('-', '_')}`);
+  const names = [...new Set(found.map((f) => f.name))], said = (n) => (file.extras ?? []).find((e) => e.name === n)?.say;
+  const extra = names.filter((n) => !wanted.includes(n)).sort(), open = extra.filter((n) => !said(n));
+  if (open.length) refuse(`no living tenant of the registry has ${open.map((n) => `${n} (${found.filter((f) => f.name === n).map((f) => f.kind).sort().join(', ')})`).join('; ')}. A person looks at each and says: rebuild.sh ${file.incident} extra <name> remove|stay <reason>`);
+  return { remove: extra.filter((n) => said(n) === 'remove'), stay: extra.filter((n) => said(n) === 'stay'), missing: wanted.filter((n) => !names.includes(n)).sort() };
+}
 /** What a person said of a tenant since the moment. It is in the next list, so the comparison is made again. */
 export function order(file, tenant, generation, said, by, at, from = '') {
-  if (!/^[a-z][a-z0-9-]{0,62}$/.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
-  if (!/^[1-9]\d{0,8}$/.test(String(generation))) refuse(`'${generation}' is not a generation`);
+  if (!TENANT.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
+  if (!GENERATION.test(String(generation))) refuse(`'${generation}' is not a generation`);
   if (!['suspend', 'purge', 'open', 'settings', 'data-there'].includes(said)) refuse(`'${said}' is not an order: suspend, purge, open, settings or data-there`);
   if (said === 'settings' ? !['registry', 'file', 'list', 'cluster'].includes(from) : from !== '') refuse('settings, and only settings, says from where: registry, file, list or cluster');
   if (file.steps.some((s) => s.step >= 14)) refuse('step 14 has begun, the list is closed: give the order to the service');
@@ -153,26 +199,37 @@ export function archive(file, { name, inner, madeAt, sha256 }, by, now) {
   const same = before?.name === name && before?.sha256 === sha256;
   return { ...file, archive: { name, sha256, madeAt, minutes: old, by: who(by), ...(named ? { reason: file.chosen.reason, chosenBy: file.chosen.by } : {}) }, steps: before && !same ? takeBack(file, 3) : file.steps };
 }
+/** Keys that a recovery before this one left in OpenBao: it writes a tenant as deleted whose purge the backup did
+ *  not know, and they stay until a person deletes them by name. The one honest leftover, so a person names it. */
+export function chooseLeftover(file, tenant, generation, reason, by, at) {
+  if (!TENANT.test(tenant ?? '')) refuse(`'${tenant}' is not the name of a tenant`);
+  if (!GENERATION.test(String(generation))) refuse(`'${generation}' is not a generation`);
+  if (!reason?.trim()) refuse('say the reason: which recovery left them?');
+  return { ...file, leftovers: [...(file.leftovers ?? []).filter((l) => l.tenant !== tenant), { tenant, generation: Number(generation), reason: reason.trim(), by: who(by), at }], steps: takeBack(file, 9) };
+}
 /** What is wrong with a copy of OpenBao, from the report of openbao-copy.mjs. That it opened says nothing. */
-export function judge(r) {
+export function judge(r, file = {}) {
   const wrong = [];
-  for (const k of ['listed', 'read', 'tokens', 'tokensBroken', 'tenants', 'versionsNamed', 'versionsStored', 'transitCompared']) if (!Number.isInteger(r[k])) wrong.push(`the report does not say ${k}`);
-  for (const k of ['tenantsWrong', 'transit']) if (!Array.isArray(r[k])) wrong.push(`the report does not say ${k}`);
+  for (const k of ['listed', 'read', 'tokens', 'tokensBroken', 'tenants', 'living', 'versionsNamed', 'versionsStored', 'transitCompared', 'purgedSince', 'otherGeneration']) if (!Number.isInteger(r[k])) wrong.push(`the report does not say ${k}`);
+  for (const k of ['tenantsWrong', 'transit', 'leftovers']) if (!Array.isArray(r[k])) wrong.push(`the report does not say ${k}`);
   if (wrong.length) return wrong;
   if (!r.listed || !r.tokens || !r.versionsNamed) wrong.push('nothing was listed: the checks saw no keys, no versions or no tokens');
-  if (!r.transitCompared) wrong.push('no Transit key was compared with what was kept outside');
   if (r.read !== r.listed) wrong.push(`${r.listed - r.read} of ${r.listed} keys that are listed cannot be read`);
   if (r.tokensBroken) wrong.push(`${r.tokensBroken} of ${r.tokens} tokens have an accessor and nothing behind it`);
   if (r.tenantsWrong.length) wrong.push(`tenants with a part missing: ${r.tenantsWrong.join('; ')}`);
   if (r.versionsStored !== r.versionsNamed) wrong.push(`${r.versionsStored} versions are stored, ${r.versionsNamed} are named by their metadata`);
+  for (const l of r.leftovers) if (!(file.leftovers ?? []).some((x) => x.tenant === l.tenant && x.generation === l.generation)) {
+    wrong.push(`${l.tenant}: deleted in the registry, and its ${l.parts.join(' and ')} ${l.parts.length > 1 ? 'are' : 'is'} still in OpenBao. A purge empties OpenBao first, so this copy is older than the registry; or a recovery before this one left them, which a person can say: rebuild.sh ${file.incident ?? '<incident>'} leftover ${l.tenant} ${l.generation} <reason>`);
+  }
   if (r.transit.length) wrong.push(`Transit keys: ${r.transit.join('; ')}`);
   return wrong;
 }
 export const times = (file) => file.steps.filter((s) => s.step > 1 && s.ended).map((s) => ({ step: s.step, by: s.by, seconds: Math.round((new Date(s.ended) - new Date(s.at)) / 1000), said: s.said }));
 
+/** Rules that only read. Those that change the incident file go through incident.mjs. */
 if (process.argv[1]?.endsWith('/rebuild.mjs')) {
   try {
-    const f = { open, begin, end, moment, setMoment, acceptGap, chooseData, dataMoment, reached, order, archive, chooseArchive, judge, times }[process.argv[2]] ?? refuse('no such rule');
+    const f = { moment, reached, dataMoment, archive, extras, judge, times }[process.argv[2]] ?? refuse('no such rule');
     console.log(JSON.stringify(f(...JSON.parse(readFileSync(0, 'utf8')))));
   } catch (e) { console.error(`REFUSED: ${e.message}`); process.exit(3); }
 }

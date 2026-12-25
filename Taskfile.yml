@@ -27,6 +27,7 @@ tasks:
       - task: platform-recovery:model
       - task: services:test
       - task: charts:check
+      - task: infra:check
       - task: content:lint
       - task: codeowners:check
       - task: i18n:check
@@ -63,7 +64,7 @@ tasks:
       - bash reference/multirepo-sample/check.sh --ci
 
   release-files:check:
-    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F9; Git, GnuPG, Helm, yq and Node; no network, no cluster)
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F10; Git, GnuPG, Helm, yq and Node; no network, no cluster)
     cmds:
       - node --test "reference/gitops-promotion/**/*.test.mjs" "reference/gitops/**/*.test.mjs"
 
@@ -104,9 +105,14 @@ tasks:
       - node reference/database-releases/model/run.mjs full
 
   charts:check:
-    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the ApplicationSets and the AppProject, sum of memory requests
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the policy around a tenant's Application (needs Go), the ApplicationSets and the AppProject, sum of memory requests
     cmds:
       - bash reference/charts/check.sh
+
+  infra:check:
+    desc: Check the infrastructure interface offline (tofu fmt, validate and test with a mock; both targets applied with a stand-in for the cluster; I1-I5; OpenTofu, Node and jq); no network, no machine, no cluster
+    cmds:
+      - node --test "reference/infra/*.test.mjs"
 
   i18n:check:
     desc: Fail if any Italian doc is missing, orphaned or stale versus English
