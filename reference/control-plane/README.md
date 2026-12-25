@@ -394,6 +394,8 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
   `503`, orders to close too. The way on is a recovery. A hub without `Moves:Hub` is not concerned, unless its registry has a row of a move or has
   seen a store. *Limit*: if the settings are gone too, and the registry is from before the first move, nothing tells it. *And* Argo CD applies a file
   that came back whatever the service says: it stays off until the comparison is written (runbook of the platform recovery).
+- **Whether something was done is read from the thing itself, never from a trace of something else**: an event from the events, a mark from the row, a
+  record from the store. So a call that was killed anywhere, or comes again, does what is still missing and nothing twice.
 - **The order that a refusal carries** marks a source that is stopped for that very arrival. Any other refusal, an old one that is shown again too,
   changes no row: event `refused-with-order`, an alert, and the answer says that the order is not in force here.
 - **A record that is lost here** comes back from the other hub: `GET /move-records/{id}/{generation}/{record}` there, then

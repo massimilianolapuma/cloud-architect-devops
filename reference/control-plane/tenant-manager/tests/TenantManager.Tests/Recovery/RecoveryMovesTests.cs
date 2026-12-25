@@ -605,6 +605,25 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Assert.Equal((date, ClosedMarks.Offboarding), (Acme.PurgeNotBefore, Acme.HubMove!.Mark));
     }
 
+    /// <summary>The row accepted, and the service was killed before `taken` was stored. The acceptance goes on; a refusal would delete what was accepted.</summary>
+    [Fact]
+    public async Task AnAcceptanceThatIsNotStoredYet_GoesOn_AndIsNeverRefused()
+    {
+        _hub = Records.B;
+        _s.Tenant("acme", "arriving/2", null, cluster: "suspended/2");
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+        _s.Registry.Seed(Acme with { HubMove = new HubMove { Hub = Records.A, HubGeneration = 1, Build = Records.Build, Copied = Records.Copied().Result, CopiedStop = 1, Left = 1, EncryptedColumns = "", Accepted = true, Paper = Records.Taken().Render() } });
+
+        Assert.Equal(VerdictKind.Arriving, (await Recovered()).Verdict.Kind);
+
+        Assert.True(Acme.HubMove!.Accepted);
+        Assert.Contains("only a second move", TenantRules.Refuse(Acme, null, Records.B).Reason);
+        var hub = new HubInMemory(_hub, _s.Registry, _store);
+        Assert.Equal(ResultKind.Accepted, (await hub.Moves.AcceptAsync("acme", new Audit("omar", "t"), CancellationToken.None)).Kind);
+        Assert.Contains("acme/2/taken", _store.Files.Keys);
+        Assert.Equal(TenantStates.Suspended, Acme.State); // a person opens it
+    }
+
     // ---- a store that came back older
 
     /// <summary>No name shows that a record is missing. The head that the registry or the last known list saw does; a person says when it is whole again.</summary>

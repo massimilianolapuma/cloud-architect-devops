@@ -387,7 +387,7 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         var arrival = Records.Arrival();
         var row = Ready() with { State = TenantStates.Departing, HubMove = new HubMove { Stop = 1, ArrivalGeneration = 2, ArrivalKey = arrival.Key, EncryptedColumns = "" } };
         var refusal = Records.Refused() with { Closed = ClosedMarks.Offboarding, Departure = MoveRecord.NoDeparture };
-        string? Mark(Tenant t, MoveRecord r, MoveRecord? of) => TenantRules.OrderOfARefusal(t, r, of) is { } d && d.OnRow is { } change ? change(t).HubMove!.Mark : null;
+        string? Mark(Tenant t, MoveRecord r, MoveRecord? of) => TenantRules.OrderOfARefusal(t, r, of, false).Change?.OnRow!(t).HubMove?.Mark is { } mark and not ClosedMarks.None ? mark : null;
         Assert.Equal(ClosedMarks.Offboarding, Mark(row, refusal, arrival));
         Assert.Null(Mark(row, refusal with { Generation = 3 }, arrival with { Generation = 3 }));
         Assert.Null(Mark(row, refusal with { Target = Records.C }, arrival));
@@ -397,7 +397,73 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         Assert.Null(Mark(row, refusal with { Tenant = "globex" }, arrival));
         Assert.Null(Mark(row, refusal, null));
         Assert.Null(Mark(row with { State = TenantStates.Ready }, refusal, arrival));
-        Assert.Null(TenantRules.OrderOfARefusal(row, refusal with { Closed = ClosedMarks.None }, arrival));
+        Assert.Equal((null, null), TenantRules.OrderOfARefusal(row, refusal with { Closed = ClosedMarks.None }, arrival, false));
+
+        // Each effect from its own place: the event from the events, the mark from the row.
+        Assert.NotNull(TenantRules.OrderOfARefusal(row, refusal, arrival, written: true).Change); // written down when the row could not take the mark
+        var marked = row with { HubMove = row.HubMove! with { Mark = ClosedMarks.Offboarding } };
+        Assert.NotNull(TenantRules.OrderOfARefusal(marked, refusal, arrival, written: false).Change); // closed already by an order here, and nobody wrote this one down
+        var (nothing, says) = TenantRules.OrderOfARefusal(marked, refusal, arrival, written: true);
+        Assert.Null(nothing);
+        Assert.Contains("it stays closed when the move is called off", says);
+    }
+
+    /// <summary>The refusal comes while the stop begins: after the look at the store, before the row. It is written down for a tenant that works, and still marks the stop.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // and the service is killed before it looks again: then the call-off does
+    public async Task ARefusalThatComesWhileTheStopBegins_StillMarksIt(bool killed)
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Prepare(a, b);
+        await Must(b.Registry.SuspendAsync("acme", Rita, No));
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        var reads = 0;
+        a.Store.OnRead = name =>
+        {
+            if (name == "acme/2/arrival" && reads++ == 0)
+            {
+                a.Store.OnRead = killed ? later => a.Store.FailReads = later == "acme/2/refused" : null;
+                a.Store.Files["acme/2/refused"] = b.Store.Files["acme/2/refused"];
+            }
+        };
+        if (killed)
+        {
+            await Assert.ThrowsAsync<RecordStoreException>(() => a.Moves.StopAsync("acme", 2, "", Omar, No));
+            (a.Store.OnRead, a.Store.FailReads) = (null, false);
+            Assert.Equal((TenantStates.Departing, ClosedMarks.None), (a.Row!.State, a.Row.HubMove!.Mark));
+        }
+        else
+        {
+            var stopped = await a.Moves.StopAsync("acme", 2, "", Omar, No);
+            Assert.Contains("refused while the stop began: call it off", stopped.Reason);
+            Assert.Equal(ClosedMarks.Suspended, a.Row!.HubMove!.Mark);
+        }
+        await Must(a.Moves.CallOffAsync("acme", Omar, No));
+        Assert.Equal(TenantStates.Suspended, a.Row!.State);
+        Assert.Single(await a.Registry.EventsAsync("acme", No), e => e.Kind == EventKinds.RefusedWithOrder);
+    }
+
+    /// <summary>The event is there from a time when the tenant worked. The same record, brought during the stop that it answers, still marks it.</summary>
+    [Fact]
+    public async Task AnOrderThatWasWrittenDownBefore_StillMarksTheStopThatItAnswers()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Prepare(a, b);
+        await Must(b.Registry.SuspendAsync("acme", Rita, No));
+        await Must(b.Moves.RefuseAsync("acme", Omar, No));
+        var arrival = MoveRecord.Parse(WordSeal.TextOf(a.Store.Files["acme/2/arrival"]));
+        Assert.Contains("not in force", (await a.Moves.ReceiveAsync(b.Store.Files["acme/2/refused"], Omar, No)).Reason);
+        a.Registry.Seed(a.Row! with { State = TenantStates.Departing, HubMove = new HubMove { Stop = 1, ArrivalGeneration = 2, ArrivalKey = arrival.Key, EncryptedColumns = "" } });
+
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Contains("it stays closed", (await a.Moves.ReceiveAsync(b.Store.Files["acme/2/refused"], Omar, No)).Reason);
+            Assert.Equal(ClosedMarks.Suspended, a.Row!.HubMove!.Mark);
+        }
+        Assert.Equal([false, true], (await a.Registry.EventsAsync("acme", No)).Where(e => e.Kind == EventKinds.RefusedWithOrder).Select(e => (bool)e.Detail!["marked"]!));
     }
 
     public static TheoryData<string> Killed => ["says arrival", "takes arrival", "says copied", "takes copied", "says departure", "takes departure", "says taken", "takes taken", "says refused", "takes refused", "takes refused, never left", "says refused, of a return", "takes the refusal of two people"];
@@ -474,6 +540,10 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
             }
             var last = await at.Call();
             Assert.True(last.Kind == ResultKind.Accepted, $"{step}, killed {kill}: {last.Reason}");
+            // Done is done: once more changes neither row nor events nor store. A step whose state is over says so.
+            var (done, events, files) = (at.Hub.Row, (await at.Hub.Registry.EventsAsync("acme", No)).Count, at.Hub.Store.Files.Count);
+            await at.Call();
+            Assert.Equal((done, events, files), (at.Hub.Row, (await at.Hub.Registry.EventsAsync("acme", No)).Count, at.Hub.Store.Files.Count));
             var row = at.Hub.Row!;
             return ($"{row.State}/{row.Generation} {System.Text.Json.JsonSerializer.Serialize(row.HubMove is { } m ? m with { ArrivalKey = null } : null)}", string.Join(", ", (await at.Hub.Registry.EventsAsync("acme", No)).Select(e => e.Kind)),
                 string.Join(", ", at.Hub.Store.Files.Keys), last.Reason);
