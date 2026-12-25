@@ -45,6 +45,10 @@ disk() { # disk <what comes next> [least]: the machine is shared, and a full dis
   [ "$free" -ge "${2:-3000}" ] || setup_fail "less than ${2:-3000} MB free: not started: $1"
 }
 rules() { local fn="$1"; shift; printf '%s\n' "$@" | jq -sc . | node "${PR}/rebuild.mjs" "$fn"; }
+# INC is the incident.
+# incident read, or incident <rule> <argument as JSON>...: prints the file as it is then
+incident() { local what="$1"; shift
+  printf '%s\n' "$@" | jq -sc . | STORE_URL="https://127.0.0.1:$(cat "${STORE_DIR}/port")" STORE_DIR="$STORE_DIR" node "${PR}/incident.mjs" "$INC" "$what"; }
 # same <a> <b>: the two are equal, and there is something to compare: two reads that both failed are not a match
 same() { [ -n "$1" ] && [ "$1" != null ] && [ "$1" = "$2" ]; }
 j() { jq -n --arg v "$1" '$v'; } # a text as JSON
@@ -115,16 +119,18 @@ archive_on() {
   until_ok 180 archives || fail "$1: no log file reaches the store"
   backup "$NS" "$SRV" "$2"
 }
-backup() { # backup <namespace> <server> <name>
+backup_phase() { kc -n "$1" get backups.postgresql.cnpg.io "$2" --ignore-not-found -o jsonpath='{.status.phase}'; } # nothing if there is none
+backup() { # backup <namespace> <server> <name>: one that failed is made again, one that runs is waited for
+  if [ "$(backup_phase "$1" "$2-$3")" = failed ]; then kc -n "$1" delete backups.postgresql.cnpg.io "$2-$3" --wait=true >/dev/null; fi
   kc -n "$1" apply -f - >/dev/null <<EOF_BACKUP
 apiVersion: postgresql.cnpg.io/v1
 kind: Backup
 metadata: {name: $2-$3, labels: {cad.piece: platform-recovery}}
 spec: {cluster: {name: $2}, method: plugin, pluginConfiguration: {name: ${PLUGIN}}}
 EOF_BACKUP
-  backup_ended() { case "$(kc -n "$1" get backups.postgresql.cnpg.io "$2" -o jsonpath='{.status.phase}')" in completed | failed) ;; *) return 1 ;; esac; }
+  backup_ended() { case "$(backup_phase "$1" "$2")" in completed | failed) ;; *) return 1 ;; esac; }
   until_ok 300 backup_ended "$1" "$2-$3" || fail "base backup $1/$2-$3 did not end within 300 s"
-  [ "$(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase}')" = completed ] || fail "base backup $1/$2-$3: $(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase} {.status.error}')"
+  [ "$(backup_phase "$1" "$2-$3")" = completed ] || fail "base backup $1/$2-$3: $(kc -n "$1" get backups.postgresql.cnpg.io "$2-$3" -o jsonpath='{.status.phase} {.status.error}')"
 }
 # beat <namespace/server>...: one row with the time, in a database of its own. It gives the log a last commit to
 # come back to when nobody writes, and after a recovery it says how far the server got. In an installation: a job,
@@ -161,6 +167,8 @@ recover() {
   if [ -n "$at" ]; then
     [ "$at" = "$3" ] || refuse "$1 is there, of the moment ${at}, not $3: somebody decides which one goes"
     note "$1 is there, of the moment ${at}: an earlier try made it"
+    # Taken over on another computer, `lend` has given the store's user a new secret: the cluster still has the old one.
+    if ! healthy "$NS" "$SRV"; then lend "$SRV"; object_store "$NS" "rebuild-${SRV}" "$SRV" < "${STORE_DIR}/rebuild-${SRV}.json"; fi
   else
     ! kc -n "$NS" get clusters.postgresql.cnpg.io "$SRV" >/dev/null 2>&1 || refuse "$1 is there and does not come from a recovery"
     lent="rebuild-${SRV}"
@@ -211,26 +219,34 @@ root_token() {
     process.stdout.write(Buffer.from(Buffer.from(e, "base64").map((b, i) => b ^ k[i])).toString());')"
   rm -f "${WORK}/root"
 }
-second_listener() { kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status' </dev/null >/dev/null 2>&1; }
+# `bao status` ends with 1 when nobody answers, with 0 or 2 when somebody does. A kubectl that fails is neither.
+no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status >/dev/null 2>&1; echo "ended $?"' </dev/null)" = "ended 1" ]; }
 # living_secrets: step 14 on a stamp that lives, while its External Secrets is stopped. Of each tenant the credential
 # in the cluster is compared with OpenBao; where they differ, the one that opens the database wins and is written
-# back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Prints two numbers.
+# back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Sets LIVING_SAID. A
+# value that could not be read is not one that is equal: each read is checked.
 living_secrets() {
-  local id token there now newer=0 left=0 round
+  local ids id token there now own newer=0 left=0 compared=0 round
+  LIVING_SAID=""
+  ids="$(kc get secrets -A --field-selector metadata.name=db-credentials -o json | jq -r '.items[].metadata.namespace | select(startswith("tenant-")) | ltrimstr("tenant-")')" || fail "the living Secrets cannot be read"
+  [ -n "$ids" ] || fail "no living Secret was found: nothing was compared"
   bao_connect
-  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$(kc -n provisioning create token provisioner --duration=10m)" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
+  token="$(kc -n provisioning create token provisioner --duration=10m)" || fail "no token for the provisioner"
+  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$token" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the provisioner's sign-in"
   held() { curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/db"; }
   for round in write look; do
-    for id in $(kc get secrets -A --field-selector metadata.name=db-credentials -o json | jq -r '.items[].metadata.namespace | select(startswith("tenant-")) | ltrimstr("tenant-")'); do
-      now="$(held "$id" | jq -r .data.data.password)"; there="$(secret_field "tenant-${id}" db-credentials password)"
-      [ "$now" != "$there" ] || continue
+    for id in $ids; do
+      now="$(held "$id" | jq -er '.data.data.password | strings | select(. != "")')" || fail "${id}: OpenBao gives no credential"
+      there="$(secret_field "tenant-${id}" db-credentials password)" && [ -n "$there" ] || fail "${id}: its living Secret cannot be read"
+      [ "$round" = look ] || compared=$((compared + 1))
+      if [ "$now" = "$there" ]; then continue; fi
       if [ "$round" = look ]; then left=$((left + 1)); continue; fi
-      [ "$there" = "$(secret_field data "tenant-${id}-db" password)" ] && echo "SELECT 1" | tenant_sql "$id" >/dev/null || fail "${id}: neither value is known to open its database: a person decides"
-      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null
+      own="$(secret_field data "tenant-${id}-db" password)" && same "$there" "$own" && [ "$(echo "SELECT 1" | tenant_sql "$id")" = 1 ] || fail "${id}: neither value is known to open its database: a person decides"
+      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null || fail "${id}: the living value was not written back"
       newer=$((newer + 1))
     done
   done
-  echo "${newer} living values newer than OpenBao, written back; ${left} left"
+  LIVING_SAID="${compared} living values compared, ${newer} newer than OpenBao and written back, ${left} left"
 }
 
 # --- people, their keys ----------------------------------------------------------------------------------------
@@ -239,6 +255,8 @@ person_key() {
   local out
   (umask 077; mkdir -p "$1")
   out="$(GNUPGHOME="$1" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$2 <$2@cad.local>" ed25519 sign never 2>&1)" || fail "no key for $2: ${out}"
-  GNUPGHOME="$1" gpg --batch --with-colons --list-secret-keys "$2@cad.local" 2>/dev/null | awk -F: '/^fpr:/ { print $10; exit }'
+  out="$(GNUPGHOME="$1" gpg --batch --with-colons --list-secret-keys "$2@cad.local" 2>/dev/null | awk -F: '/^fpr:/ && !n++ { print $10 }')"
+  [ "${#out}" = 40 ] || fail "no fingerprint of the key of $2"
+  echo "$out"
 }
 gpg_down() { local d; for d in "$STATE"/people/* "$OPENED"/gpg "$STATE"/hub-archive; do [ ! -d "$d" ] || gpgconf --homedir "$d" --kill all >/dev/null 2>&1 || true; done; }

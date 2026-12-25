@@ -35,8 +35,11 @@ function server(change = () => {}) {
 }
 const outside = async () => transit(server().bao);
 
+const T = (id, state = 'ready', generation = 1, more = {}) => ({ id, state, generation, ...more });
+/** What the registry of the same moment says, and what the archive kept outside. */
+const world = async (more = {}) => ({ versionsStored: 4, transit: await outside(), known: [T('acme'), T('globex')], registry: [T('acme'), T('globex')], ...more });
 test('a whole copy: everything read, nothing wrong', async () => {
-  const r = await check(server().bao, { versionsStored: 4, transit: await outside() });
+  const r = await check(server().bao, await world());
   assert.deepEqual([r.listed, r.read, r.tokens, r.tenants, r.versionsNamed], [3, 3, 3, 2, 4]); assert.deepEqual(judge(r), []);
 });
 const faults = {
@@ -51,12 +54,50 @@ const faults = {
   'a version of a key that was lost': [(s) => { s.keys.signer = { type: 'ed25519', latest_version: 0, keys: {} }; }, 4, /signer: version 1 is missing/],
 };
 for (const [what, [change, stored, said]] of Object.entries(faults)) test(`found: ${what}`, async () => {
-  assert.match(judge(await check(server(change).bao, { versionsStored: stored, transit: await outside() })).join(' | '), said);
+  assert.match(judge(await check(server(change).bao, await world({ versionsStored: stored }))).join(' | '), said);
 });
 test('the report names no value', async () => {
   const { bao } = server((s) => { s.kv['platform/key'][2] = 'VERY-SECRET'; });
-  assert.ok(!JSON.stringify(await check(bao, { versionsStored: 4, transit: {} })).includes('VERY-SECRET'));
+  assert.ok(!JSON.stringify(await check(bao, await world())).includes('VERY-SECRET'));
 });
 test('every token but the caller\'s is revoked', async () => {
   const { bao, s } = server(); assert.deepEqual(await revokeOthers(bao), { revoked: 2, left: 0 }); assert.deepEqual(Object.keys(s.tokens), ['self']);
+});
+
+const without = (id) => (s) => { delete s.keys[`tenant-${id}`]; delete s.kv[`tenants/tenant-${id}/db`]; };
+const verdict = async (change, more) => judge(await check(server(change).bao, await world(more))).join(' | ');
+test('a tenant purged between the archive and the loss: its key is missing rightly', async () => {
+  const r = await check(server(without('globex')).bao, await world({ versionsStored: 3, registry: [T('acme'), T('globex', 'deleted')] }));
+  assert.deepEqual(judge(r), []); assert.equal(r.purgedSince, 1);
+  assert.match(await verdict(without('globex'), { versionsStored: 3 }), /globex: no key, no credential.*tenant-globex: version 1 is missing/); // the registry calls it ready
+});
+test('a tenant of the archive that the registry does not know is refused', async () => {
+  assert.match(await verdict(without('globex'), { versionsStored: 3, registry: [T('acme')] }), /tenant-globex: .*not in the registry/);
+  assert.match(await verdict(() => {}, { registry: [T('acme')] }), /globex: in OpenBao and not in the registry/);
+});
+test('an id used again: another key under the same number is right, a missing one is not', async () => {
+  const again = { registry: [T('acme'), T('globex', 'ready', 2)] }, newKey = (s) => { s.keys['tenant-globex'].keys[1] = 1800000000; };
+  const r = await check(server(newKey).bao, await world(again)); assert.deepEqual(judge(r), []); assert.equal(r.otherGeneration, 1);
+  assert.match(await verdict((s) => { delete s.keys['tenant-globex']; }, again), /globex: no key/);
+  assert.match(await verdict(newKey), /tenant-globex: version 1 is another key/); // the same generation
+  assert.match(await verdict(newKey, { ...again, known: [T('acme')] }), /does not say of which generation/);
+});
+test('every living tenant of the registry has both its parts, also one that came after the archive', async () => {
+  const more = (state, x) => ({ registry: [T('acme'), T('globex'), T('initech', state, 1, x)] });
+  for (const state of ['ready', 'suspended', 'migrating']) assert.match(await verdict(() => {}, more(state)), /initech: no key, no credential/, state);
+  for (const state of ['provisioning', 'failed', 'deleting', 'deleted']) assert.equal(await verdict(() => {}, more(state)), '', state);
+  assert.equal(await verdict(() => {}, more('suspended', { dataGone: 'gone' })), ''); // its purge had begun when a recovery held it
+  assert.match(await verdict(() => {}, more('asleep')), /initech: the registry calls it 'asleep'/);
+});
+test('an empty platform passes only when the registry has no living tenant', async () => {
+  const empty = (s) => { without('acme')(s); without('globex')(s); }, none = { versionsStored: 2, transit: {}, known: [] };
+  assert.equal(await verdict(empty, { ...none, transit: { 'transit/signer': { 1: 'P1' } }, registry: [] }), '');
+  assert.match(await verdict(empty, { ...none, registry: [T('acme')] }), /acme: no key, no credential/);
+});
+test('an archive that lost the key of a tenant on its own list says nothing about that key', async () => {
+  const transit = await outside(); delete transit['transit/tenant-globex'];
+  assert.match(await verdict(() => {}, { transit }), /tenant-globex: .*on the archive's list, and its key is not in the archive/);
+});
+test('a list or a registry that was not read is not an empty one', async () => {
+  for (const k of ['known', 'registry', 'transit']) for (const bad of [undefined, null, 'x']) await assert.rejects(world({ [k]: bad }).then((w) => check(server().bao, w)), /was not read/, k);
 });
