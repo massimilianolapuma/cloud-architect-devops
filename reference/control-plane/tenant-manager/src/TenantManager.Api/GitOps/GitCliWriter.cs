@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using TenantManager.Api.Domain;
+using TenantManager.Api.Moves;
 
 namespace TenantManager.Api.GitOps;
 
@@ -158,9 +159,17 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             throw new ArgumentException($"invalid ring {spec.Ring}", nameof(spec));
         }
         // Only the move from standard to premium is built (design D10): its copy and retire phases.
-        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire"))
+        // The other four words are the states of a move between hubs (ADR 0018).
+        var ofHubs = spec.Move is not null && TenantStates.IsOfMove(spec.Move);
+        if (spec.Move is not (null or "standard-to-premium" or "standard-to-premium-retire") && !ofHubs)
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
+        }
+        if ((ofHubs && spec.Lifecycle != Lifecycle.Suspended)
+            || (spec.Stop is not null) != (spec.Move is TenantStates.Departing or TenantStates.Departed) || spec.Stop < 1
+            || (spec.Chart is not null) != (spec.Move == TenantStates.Arriving) || (spec.Chart is not null && !MoveText.IsHash(spec.Chart)))
+        {
+            throw new ArgumentException("the fields of a move between hubs do not fit together", nameof(spec));
         }
 
         var sb = new StringBuilder();
@@ -176,6 +185,14 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append($"move: \"{spec.Move}\"\n");
         }
+        if (spec.Stop is not null)
+        {
+            sb.Append($"stop: {spec.Stop}\n");
+        }
+        if (spec.Chart is not null)
+        {
+            sb.Append($"chart: \"{spec.Chart}\"\n");
+        }
         return sb.ToString();
     }
 
@@ -184,7 +201,8 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// <summary>
     /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|change ring to &lt;ring&gt;|suspend|resume|purge</c>,
     /// from what changes against the file on the head; <c>offboard</c> is the
-    /// removal. A change outside these is <c>update</c>.
+    /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs. A change
+    /// outside these is <c>update</c>.
     /// </summary>
     private static string Message(TenantSpec spec, string? old) => Message(spec.Id, Render(spec), old);
 
@@ -192,7 +210,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
+        string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantStates.IsOfMove(move) ? move : null;
         var verb = content is null ? "offboard"
+            : HubMoveIn(content) is { } now && (old is null || now != HubMoveIn(old)) ? $"move {now}"
+            : old is not null && HubMoveIn(old) is not null && HubMoveIn(content) is null && Field(content, "lifecycle") != "purge" ? "move ended"
             : old is null
             ? "onboard"
             : Becomes("suspended") ? "suspend"

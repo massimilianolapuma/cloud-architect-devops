@@ -64,6 +64,9 @@ public sealed record Tenant(
     /// </summary>
     public string? DataGone { get; init; }
 
+    /// <summary>What the row holds of a move between hubs; null for a tenant that was never in one.</summary>
+    public HubMove? HubMove { get; init; }
+
     /// <summary>
     /// Which write of the row this is: the registry raises it at every write, whoever writes. What was
     /// decided on a row is written only while the version is still the one that was read. The hour of the
@@ -88,6 +91,7 @@ public sealed record Tenant(
             PurgeAfter = keep ? PurgeAfter : null,
             HeldSince = null,
             HeldReason = null,
+            HubMove = TenantStates.IsOfMove(state) ? HubMove : HubMove?.Rest(),
         };
     }
 }
@@ -125,6 +129,21 @@ public static class TenantStates
     public const string Deleting = "deleting";
     public const string Deleted = "deleted";
     public const string Failed = "failed";
+
+    /// <summary>Stopped here for a move to another hub (ADR 0018). It can still be called off.</summary>
+    public const string Departing = "departing";
+
+    /// <summary>It has left this hub. Only the target's refusal brings it back, only the target's <c>taken</c> lets its copy be purged.</summary>
+    public const string Departed = "departed";
+
+    /// <summary>It comes from another hub. No product starts, also once accepted, before <c>taken</c> is in the store.</summary>
+    public const string Arriving = "arriving";
+
+    /// <summary>It was arriving, and this hub gave it back.</summary>
+    public const string Refused = "refused";
+
+    /// <summary>The four states of a move between hubs. In each of them the tenant is closed here.</summary>
+    public static bool IsOfMove(string state) => state is Departing or Departed or Arriving or Refused;
 }
 
 /// <summary>The isolation provisioned, not the plan sold (ADR 0006, CP-D14, CP-D20).</summary>
@@ -287,6 +306,42 @@ public static class EventKinds
     /// <summary>An offboarder recorded that the data of a tenant was restored (ADR 0016).</summary>
     public const string DataRestored = "data-restored";
 
+    /// <summary>The tenant was stopped for a move to another hub (ADR 0018).</summary>
+    public const string MoveStopped = "move-stopped";
+
+    /// <summary>The move was called off at the source, before the departure was signed.</summary>
+    public const string MoveCalledOff = "move-called-off";
+
+    public const string Departed = "departed";
+
+    /// <summary>The record that the row had to say is in this hub's store; the detail names it.</summary>
+    public const string RecordStored = "record-stored";
+
+    public const string ArrivalPrepared = "arrival-prepared";
+
+    public const string ArrivalKeyGiven = "arrival-key-given";
+
+    /// <summary>The target accepted the departure. The product does not start yet.</summary>
+    public const string ArrivalAccepted = "arrival-accepted";
+
+    /// <summary><c>taken</c> is in the store: the tenant is this hub's, open or closed as its marks say.</summary>
+    public const string ArrivalOpened = "arrival-opened";
+
+    /// <summary>The arrival ended: this hub refused it, or found a refusal in its store.</summary>
+    public const string ArrivalRefused = "arrival-refused";
+
+    /// <summary>The source took the tenant back with a refusal: suspended, until a person resumes it.</summary>
+    public const string TakenBack = "taken-back";
+
+    /// <summary>The source holds the target's <c>taken</c>.</summary>
+    public const string TakenReceived = "taken-received";
+
+    /// <summary>The same, and the target opened the tenant with a lower mark than this row has: an order to close did not reach it.</summary>
+    public const string TakenWithLowerMark = "taken-with-lower-mark";
+
+    /// <summary>The hub signed the list of its ids; the event is of no tenant.</summary>
+    public const string OnboardingClosed = "onboarding-closed";
+
     /// <summary>The comparison closed outbox entries of the tenant: its signed list has written them.</summary>
     public const string OutboxClosed = "outbox-closed";
 }
@@ -300,6 +355,9 @@ public static class OutboxKinds
     public const string Suspend = "suspend";
     public const string Purge = "purge";
     public const string Resume = "resume";
+
+    /// <summary>A state of a move between hubs begins or ends.</summary>
+    public const string Move = "move";
 }
 
 public static partial class TenantIds

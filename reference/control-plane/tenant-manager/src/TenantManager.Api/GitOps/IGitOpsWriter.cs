@@ -22,7 +22,9 @@ public static class LifecycleNames
 
 /// <summary>
 /// The content of <c>tenants/&lt;id&gt;.yaml</c> and nothing else (plan Task 9).
-/// <paramref name="Move"/> is set only during a tier change.
+/// <paramref name="Move"/> is set during a tier change, and in the four states of a move between hubs. Of
+/// these, <paramref name="Stop"/> goes with <c>departing</c> and <c>departed</c>, and <paramref name="Chart"/>,
+/// the digest of the only product chart that may follow, with <c>arriving</c>.
 /// </summary>
 public sealed record TenantSpec(
     string Id,
@@ -33,7 +35,9 @@ public sealed record TenantSpec(
     string Cluster,
     string Ring,
     Lifecycle Lifecycle,
-    string? Move = null);
+    string? Move = null,
+    int? Stop = null,
+    string? Chart = null);
 
 /// <summary>
 /// Proof that the purge of a tenant was verified: the id of the verification

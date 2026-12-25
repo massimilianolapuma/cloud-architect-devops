@@ -10,6 +10,12 @@ public enum ResultKind
     NotFound,
     Conflict,
     SameSubject,
+
+    /// <summary>
+    /// Written down here, and not in force where the tenant is now: a hub that was left, or that gave the
+    /// tenant back. The caller is told to give the order at the other one.
+    /// </summary>
+    NotInForce,
 }
 
 /// <summary>What a lifecycle request leads to: the new state, the event and the outbox entry to write.</summary>
@@ -23,8 +29,12 @@ public sealed record Decision(
     DateTimeOffset? PurgeAfter = null,
     string? NewRing = null,
     JsonObject? Detail = null,
-    Func<Tenant, Tenant>? OnRow = null)
+    Func<Tenant, Tenant>? OnRow = null,
+    Tenant? NewRow = null)
 {
+    /// <summary>Whether the registry writes the row and the event.</summary>
+    public bool Writes => Kind is ResultKind.Accepted or ResultKind.NotInForce;
+
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
 
     public static Decision Conflict(string reason) => new(ResultKind.Conflict, Reason: reason);
@@ -35,7 +45,7 @@ public sealed record Decision(
 /// the HTTP contract tests and the PostgreSQL registry decide alike. Onboarding
 /// is not here: its conflict comes from the database constraint.
 /// </summary>
-public static class TenantRules
+public static partial class TenantRules
 {
     /// <summary>
     /// <paramref name="targetCluster"/> is where the settings place a new tenant of the wanted
@@ -84,7 +94,7 @@ public static class TenantRules
         {
             return Decision.NotFound();
         }
-        if (tenant.State is TenantStates.Migrating or TenantStates.Deleting or TenantStates.Deleted)
+        if (tenant.State is TenantStates.Migrating or TenantStates.Deleting or TenantStates.Deleted || TenantStates.IsOfMove(tenant.State))
         {
             return Decision.Conflict($"no change of ring from state {tenant.State}");
         }
@@ -118,8 +128,8 @@ public static class TenantRules
         {
             return Decision.NotFound();
         }
-        var fromOperatorSuspension = tenant.State == TenantStates.Suspended && suspendedByOperator;
-        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !fromOperatorSuspension)
+        var fromOperatorSuspension = tenant.State == TenantStates.Suspended && suspendedByOperator && tenant.PurgeAfter is null;
+        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !fromOperatorSuspension && !TenantStates.IsOfMove(tenant.State))
         {
             return Decision.Conflict($"no offboarding from state {tenant.State}");
         }
@@ -131,7 +141,13 @@ public static class TenantRules
         {
             return Decision.Conflict("an offboarding request is already open");
         }
-        return new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequested);
+        if (tenant.HubMove?.PurgeAfter is { } date)
+        {
+            return Decision.Conflict($"an offboarding is approved already, for {Date(date)}");
+        }
+        return WhereItIsNot(tenant) is { } elsewhere
+            ? new Decision(ResultKind.NotInForce, EventKind: EventKinds.OffboardingRequested, Reason: elsewhere)
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.OffboardingRequested);
     }
 
     /// <summary>
@@ -159,6 +175,11 @@ public static class TenantRules
         {
             return new Decision(ResultKind.SameSubject, Reason: "the approver must not be the requester");
         }
+        if (TenantStates.IsOfMove(tenant.State) && tenant.State != TenantStates.Departing)
+        {
+            return ApproveOffboardingInAMove(tenant, now.AddDays(graceDays));
+        }
+        // From `departing` too: before the signature an offboarding ends the move here (ADR 0018).
         return new Decision(ResultKind.Accepted, TenantStates.Suspended, EventKinds.OffboardingApproved, OutboxKinds.Suspend,
             PurgeAfter: now.AddDays(graceDays));
     }
@@ -173,6 +194,10 @@ public static class TenantRules
         if (tenant is null)
         {
             return Decision.NotFound();
+        }
+        if (TenantStates.IsOfMove(tenant.State))
+        {
+            return SuspendInAMove(tenant);
         }
         if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed))
         {
@@ -193,6 +218,10 @@ public static class TenantRules
         {
             return Decision.NotFound();
         }
+        if (TenantStates.IsOfMove(tenant.State))
+        {
+            return Decision.Conflict(WhyNoResumeInAMove(tenant));
+        }
         if (tenant.State != TenantStates.Suspended)
         {
             return Decision.Conflict($"tenant is not suspended but {tenant.State}");
@@ -209,7 +238,7 @@ public static class TenantRules
         {
             return Decision.Conflict($"{subject} recorded the restore of generation {tenant.Generation}: another person resumes the tenant");
         }
-        if (!SuspendedByOperator(newestFirst))
+        if (!SuspendedByOperator(newestFirst) || tenant.PurgeAfter is not null)
         {
             return Decision.Conflict("suspended by an approved offboarding, not by an operator");
         }
@@ -326,10 +355,11 @@ public static class TenantRules
 
     /// <summary>
     /// Whether the tenant's current suspension was made by an operator: the
-    /// newest of the events that start or end a suspension is a <c>suspended</c>, or the withdrawal of a purge.
+    /// newest of the events that start or end a suspension is a <c>suspended</c>, or the withdrawal of a purge,
+    /// or the end of a move that left the tenant closed. A purge that waits is told by the row, not here.
     /// </summary>
     public static bool SuspendedByOperator(IEnumerable<(string Kind, string Subject)> newestFirst) =>
-        SuspensionEvent(newestFirst) is EventKinds.Suspended or EventKinds.PurgeWithdrawn;
+        SuspensionEvent(newestFirst) is EventKinds.Suspended or EventKinds.PurgeWithdrawn or EventKinds.MoveCalledOff or EventKinds.ArrivalOpened or EventKinds.TakenBack;
 
     /// <summary>Whether the current suspension comes from an offboarding that was approved, held or confirmed.</summary>
     public static bool ApprovedPurge(IEnumerable<(string Kind, string Subject)> newestFirst) =>
@@ -337,7 +367,8 @@ public static class TenantRules
 
     /// <summary>The newest event that starts, ends or explains a suspension.</summary>
     private static string? SuspensionEvent(IEnumerable<(string Kind, string Subject)> newestFirst) =>
-        newestFirst.Select(e => e.Kind).FirstOrDefault(k => k is EventKinds.Suspended or EventKinds.PurgeWithdrawn or EventKinds.Resumed || IsPurge(k));
+        newestFirst.Select(e => e.Kind).FirstOrDefault(k => k is EventKinds.Suspended or EventKinds.PurgeWithdrawn or EventKinds.Resumed
+            or EventKinds.MoveCalledOff or EventKinds.ArrivalOpened or EventKinds.TakenBack || IsPurge(k));
 
     public static SuspensionOrigin OriginOf(Tenant tenant, IReadOnlyList<(string Kind, string Subject)> newestFirst) =>
         tenant.State != TenantStates.Suspended ? SuspensionOrigin.None

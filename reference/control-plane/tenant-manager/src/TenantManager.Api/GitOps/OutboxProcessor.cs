@@ -46,9 +46,9 @@ public sealed class OutboxProcessor(
         {
             var tenant = await registry.GetAsync(item.TenantId, ct)
                 ?? throw new InvalidOperationException($"outbox entry {item.Id}: tenant {item.TenantId} not in the registry");
-            if (tenant.State == TenantStates.Deleted)
+            if (!TenantRules.HasFile(tenant))
             {
-                return null; // its file is gone, and an entry that is left of it brings none back
+                return null; // its file is gone, or not yet to be made: an entry that is left of an earlier life brings none
             }
             try
             {
@@ -64,6 +64,16 @@ public sealed class OutboxProcessor(
     /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006). A deleted tenant has none.</summary>
     public static TenantSpec SpecOf(Tenant tenant)
     {
+        if (TenantStates.IsOfMove(tenant.State))
+        {
+            // Closed in every one of them, also for a chart that would not know the word.
+            var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
+            return !TenantRules.HasFile(tenant)
+                ? throw new ArgumentException("an arrival whose record is not stored has no file", nameof(tenant))
+                : new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, Lifecycle.Suspended, tenant.State,
+                    Stop: tenant.State is TenantStates.Departing or TenantStates.Departed ? move.Stop : null,
+                    Chart: tenant.State == TenantStates.Arriving ? move.Build : null);
+        }
         var lifecycle = tenant.State switch
         {
             TenantStates.Suspended => Lifecycle.Suspended,
@@ -73,13 +83,13 @@ public sealed class OutboxProcessor(
         };
         // During a tier change the row already holds the target tier, and the phase says
         // which commit of the move the file is (design D10). Only standard to premium is built.
-        var move = tenant.MovePhase switch
+        var tierMove = tenant.MovePhase switch
         {
             MovePhases.Copy => "standard-to-premium",
             MovePhases.Retire => "standard-to-premium-retire",
             _ => null,
         };
-        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, move);
+        return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle, tierMove);
     }
 }
 
