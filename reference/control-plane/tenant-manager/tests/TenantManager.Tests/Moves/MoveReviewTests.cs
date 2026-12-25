@@ -379,6 +379,26 @@ public sealed class MoveReviewTests : IClassFixture<SignersFixture>, IDisposable
         Assert.Null(MoveWitness.IsBehind(Ready(2), state)); // a later life of its own
     }
 
+    /// <summary>The copy of a return is seen gone, its own refusal could not be stored, and two people signed one meanwhile. It is departed again, with its date.</summary>
+    [Fact]
+    public async Task AReturnThatTwoPeopleRefused_AfterItsCopyWasSeenGone_IsDepartedAgain()
+    {
+        var (a, b) = (new HubInMemory(Records.A), new HubInMemory(Records.B));
+        a.Registry.Seed(Ready());
+        await Move(a, b);
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Rita, No));
+        await Must(a.Moves.AgreeToReturnAsync("acme", Records.B, 2, Ada, No));
+        await Prepare(b, a);
+        a.Store.FailWrites = true;
+        await Assert.ThrowsAsync<RecordStoreException>(() => a.Moves.RefuseAsync("acme", Omar, No));
+        a.Store.FailWrites = false;
+        Assert.Equal((TenantStates.Refused, true, false), (a.Row!.State, a.Row.HubMove!.ArrivalGone, a.Row.HubMove.Stored));
+
+        await Must(a.Moves.ReceiveAsync(WordSeal.Sign(Records.Emergency(3, Records.B, Records.A).Render(), HubInMemory.EmergencyKey), Omar, No));
+
+        Assert.Equal((TenantStates.Departed, 1, true), (a.Row!.State, a.Row.Generation, a.Row.HubMove!.CopyGone));
+    }
+
     /// <summary>An old refusal is a signed record for ever, and anybody can bring it again. It closes no later stop, and turns no move into an offboarding.</summary>
     [Fact]
     public async Task TheOrderOfAnEarlierRefusal_MarksNoLaterStop()
