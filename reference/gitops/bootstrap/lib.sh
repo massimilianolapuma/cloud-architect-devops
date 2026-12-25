@@ -1,14 +1,14 @@
 # shellcheck shell=bash
 # Helpers of the control-plane bootstrap (up.sh, check.sh) and of the provisioning tests.
-# Sourced, never run. Every kubectl call names context cad, every helm call
-# --kube-context cad, every minikube call profile cad; minikube reaches the Podman
+# Sourced, never run. Every kubectl call names the context, every helm call
+# --kube-context, every minikube call the profile: cad, or cad-b for the proof of the provider
+# migration, and no other (reference/testbed/which-profile.sh). minikube reaches the Podman
 # machine cad only through CONTAINER_CONNECTION=cad. Per-run secrets live in shell
 # variables only: they are handed to kubectl and curl on standard input or through
 # process substitution, never as command-line arguments, and never printed.
 
-CTX="cad"
-PROFILE="cad"
-MACHINE="cad"
+# shellcheck source=../../testbed/which-profile.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../testbed/which-profile.sh"
 
 kc() { kubectl --context "$CTX" "$@"; }
 hc() { helm --kube-context "$CTX" "$@"; }
@@ -28,7 +28,7 @@ require_machine() {
 }
 
 # Saves the current kube context once; restore_context puts it back (minikube start
-# switches it to cad).
+# switches it).
 ORIG_CTX="${ORIG_CTX:-$(kubectl config current-context 2>/dev/null || true)}"
 restore_context() {
   if [ -n "$ORIG_CTX" ] && [ "$(kubectl config current-context 2>/dev/null || true)" != "$ORIG_CTX" ]; then

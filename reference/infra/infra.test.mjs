@@ -66,34 +66,45 @@ test('I4 target.json: the four fields, and not the file of another target', () =
   for (const [over, why] of [[{ provider: undefined }, /provider/], [{ provider: '../x' }, /provider/], [{ kube_context: '' }, /kube_context/], [{ api_server: { address: 'x' } }, /api_server/], [{ api_server: { address: 'x', port: 'y' } }, /api_server/], [{ storage_provisioner: null }, /storage/], [{ cloud: 'z' }, /unknown field cloud/]]) assert.throws(parse(over), why);
 });
 
-// The real script, with a false profile.sh whose fixed values are read from the real one.
+// The real cluster.sh and which-profile.sh, with a false profile.sh that writes down what it was handed.
 const testbed = join(root, 'reference/testbed');
 mkdirSync(testbed, { recursive: true });
-const real = readFileSync(new URL('../testbed/profile.sh', import.meta.url), 'utf8');
-writeFileSync(join(testbed, 'profile.sh'), `${real.split('\n').filter((l) => /^(PROFILE|NODE_MEMORY|NODE_CPUS)=/.test(l)).join('\n')}\necho started >> "${root}/started"\n`);
+cpSync(fileURLToPath(new URL('../testbed/which-profile.sh', import.meta.url)), join(testbed, 'which-profile.sh'));
+writeFileSync(join(testbed, 'profile.sh'), `echo "$CAD_PROFILE $CAD_NODE_CPUS $CAD_NODE_MEMORY $CAD_POD_CIDR $CAD_SERVICE_CIDR $CAD_STORAGE_ADDON" > "${root}/started"\n`);
 const facts = join(root, 'facts.json');
-const CAD = { CLUSTER_NAME: 'cad', CLUSTER_CPUS: '4', CLUSTER_MEMORY: '6g', CLUSTER_POD_CIDR: '10.244.0.0/16', CLUSTER_SERVICE_CIDR: '10.96.0.0/12', CLUSTER_STORAGE_ADDON: 'storage-provisioner', FACTS_FILE: facts };
-const cluster = (more) => { rmSync(join(root, 'started'), { force: true }); rmSync(facts, { force: true }); return run('bash', ['modules/local/cluster.sh'], { ...CAD, ...more }); };
+const A = { CLUSTER_NAME: 'cad', CLUSTER_CPUS: '4', CLUSTER_MEMORY: '6g', CLUSTER_POD_CIDR: '10.244.0.0/16', CLUSTER_SERVICE_CIDR: '10.96.0.0/12', CLUSTER_STORAGE_ADDON: 'storage-provisioner', FACTS_FILE: facts, CAD_MIGRATION_PROOF: '' };
+const B = { ...A, CLUSTER_NAME: 'cad-b', CLUSTER_POD_CIDR: '10.245.0.0/16', CLUSTER_SERVICE_CIDR: '10.112.0.0/12', CLUSTER_STORAGE_ADDON: 'storage-provisioner-rancher', CAD_MIGRATION_PROOF: 'yes' };
+const cluster = (vars) => { rmSync(join(root, 'started'), { force: true }); rmSync(facts, { force: true }); return run('bash', ['modules/local/cluster.sh'], vars); };
+const cls = (provisioner, main) => ({ provisioner, metadata: { annotations: { 'storageclass.kubernetes.io/is-default-class': String(main) } } });
+// A cluster that answers for the context <name>, and for no other.
+const answers = (name, { slices = { items: [{ endpoints: [{ addresses: ['192.0.2.9'] }], ports: [{ port: 8443 }] }] }, classes = [cls('other', false), cls('k8s.io/minikube-hostpath', true)], services, pods }) => tool('kubectl', `[ "$1 $2" = "--context ${name}" ] || exit 98
+case "$*" in
+  *endpointslices*) echo '${JSON.stringify(slices)}' ;; *storageclass*) echo '${JSON.stringify({ items: classes })}' ;;
+  *kube-apiserver-${name}*) echo '${JSON.stringify({ spec: { containers: [{ command: ['kube-apiserver', `--service-cluster-ip-range=${services}`] }] } })}' ;;
+  *ippools*) echo '${JSON.stringify({ items: [{ spec: { cidr: pods } }] })}' ;; *) exit 98 ;;
+esac`);
+const IN_A = { services: '10.96.0.0/12', pods: '10.244.0.0/16' };
 
-test('I5 the script refuses what profile.sh cannot make, before anything starts', () => {
-  for (const over of [{ CLUSTER_NAME: 'cad-b' }, { CLUSTER_NAME: 'minikube' }, { CLUSTER_MEMORY: '8g' }, { CLUSTER_CPUS: '2' }, { CLUSTER_POD_CIDR: '10.245.0.0/16' }, { CLUSTER_SERVICE_CIDR: '10.112.0.0/12' }, { CLUSTER_STORAGE_ADDON: 'storage-provisioner-rancher' }]) {
-    const r = cluster(over);
-    assert.notEqual(r.status, 0, JSON.stringify(over));
-    assert.match(r.stderr, /refused: .* nothing was started/);
+test('I5 every name but cad, and cad-b without the word of the proof, is refused before anything starts', () => {
+  for (const vars of [{ ...B, CAD_MIGRATION_PROOF: '' }, { ...B, CAD_MIGRATION_PROOF: 'no' }, ...['minikube', 'dol-lab-aks', 'cad-c', 'cad cad-b'].map((n) => ({ ...B, CLUSTER_NAME: n }))]) {
+    const r = cluster(vars);
+    assert.notEqual(r.status, 0, JSON.stringify(vars));
+    assert.match(r.stderr, /refused: .* Nothing was started/);
     assert.equal(existsSync(join(root, 'started')), false);
   }
 });
-test('I5 it starts the profile, and reads the API server and the default storage class with the context named', () => {
-  const answer = (slices, classes) => tool('kubectl', `[ "$1 $2" = "--context cad" ] || exit 98\ncase "$*" in *endpointslices*) echo '${JSON.stringify(slices)}' ;; *storageclass*) echo '${JSON.stringify(classes)}' ;; esac`);
-  const slices = { items: [{ endpoints: [{ addresses: ['192.0.2.9'] }], ports: [{ port: 8443 }] }] };
-  const cls = (provisioner, main) => ({ provisioner, metadata: { annotations: { 'storageclass.kubernetes.io/is-default-class': String(main) } } });
-  answer(slices, { items: [cls('other', false), cls('k8s.io/minikube-hostpath', true)] });
-  good(cluster());
-  assert.ok(existsSync(join(root, 'started')));
+test('I5 each target reaches profile.sh with its values, and the facts are read with the context named', () => {
+  answers('cad', IN_A); good(cluster(A));
+  assert.equal(readFileSync(join(root, 'started'), 'utf8'), 'cad 4 6g 10.244.0.0/16 10.96.0.0/12 storage-provisioner\n');
   assert.deepEqual(JSON.parse(readFileSync(facts, 'utf8')), { kube_context: 'cad', api_server: { address: '192.0.2.9', port: 8443 }, storage_provisioner: 'k8s.io/minikube-hostpath' });
-  for (const [s, c] of [[{ items: [] }, { items: [cls('x', true)] }], [slices, { items: [cls('x', false)] }]]) {
-    answer(s, c);
-    assert.notEqual(cluster().status, 0);
+  answers('cad-b', { services: '10.112.0.0/12', pods: '10.245.0.0/16', classes: [cls('rancher.io/local-path', true)] }); good(cluster(B));
+  assert.equal(readFileSync(join(root, 'started'), 'utf8'), 'cad-b 4 6g 10.245.0.0/16 10.112.0.0/12 storage-provisioner-rancher\n');
+  assert.equal(JSON.parse(readFileSync(facts, 'utf8')).storage_provisioner, 'rancher.io/local-path');
+});
+test('I5 a cluster with other ranges, without an API server, or without one default storage class gives no facts', () => {
+  for (const over of [{ services: '10.112.0.0/12' }, { pods: '10.245.0.0/16' }, { slices: { items: [] } }, { classes: [cls('x', false)] }, { classes: [cls('x', true), cls('y', true)] }]) {
+    answers('cad', { ...IN_A, ...over });
+    assert.notEqual(cluster(A).status, 0, JSON.stringify(over));
     assert.equal(existsSync(facts), false);
   }
 });

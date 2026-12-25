@@ -14,7 +14,7 @@ started=$SECONDS
 
 STAGE=preflight; step "machine, profile, namespaces"
 require_machine
-bash "${ID_ROOT}/reference/testbed/profile.sh"
+CAD_PROFILE="$PROFILE" bash "${ID_ROOT}/reference/testbed/profile.sh"
 restore_context
 guard_namespaces
 echo "node memory before: $(node_memory)"
