@@ -93,6 +93,9 @@ tenant-{{ .Values.id }}/{{ include "tenant.server" . }}-app
 Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, and the server when a
 recovery made it): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
+A change of this chart is not in it. A Job's Pod template cannot change, so a chart that renders another one for the
+same state makes the sync of every living tenant fail: there is no way over for a living platform of an earlier
+bootstrap (reference/gitops/bootstrap/README.md).
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
