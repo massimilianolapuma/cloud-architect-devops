@@ -167,6 +167,18 @@ test('F2 refuses an archive that is read in two ways: a schema hidden by .helmig
   assert.throws(() => checkTemplates(changed('a-name', (dir, add) => { writeFileSync(join(dir, 'product/templates\\x.yaml'), 'a: 1\n'); add('product/templates\\x.yaml'); })), /name.*not plain/);
 });
 
+test('F2 refuses a packed subchart, whose templates nobody here reads', () => {
+  const sub = join(root, 'sub'); mkdirSync(join(sub, 'templates'), { recursive: true });
+  writeFileSync(join(sub, 'Chart.yaml'), 'apiVersion: v2\nname: sub\nversion: 0.1.0\n');
+  writeFileSync(join(sub, 'templates', 'x.yaml'), '{{- if (lookup "v1" "Namespace" "" "x") }}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n{{- end }}\n');
+  execFileSync('helm', ['package', sub, '-d', root], { stdio: 'ignore' }); const packed = readFileSync(join(root, 'sub-0.1.0.tgz'));
+  for (const member of ['product/charts/sub-0.1.0.tgz', 'product/files/sub.tgz', 'product/files/sub.tar', 'product/files/sub.gz']) {
+    const dir = join(root, member.replaceAll('/', '_')); const file = join(dir, member); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, packed);
+    const tar = join(dir, 'a.tar'); writeFileSync(tar, gunzipSync(readFileSync(builds['1.6.1'].tgz))); execFileSync('tar', ['-rf', tar, '-C', dir, member]);
+    assert.throws(() => checkTemplates(gzipSync(readFileSync(tar))), /subchart or another archive/, member);
+  }
+});
+
 // --- F3 ----------------------------------------------------------------------------------------
 test('F3 a promotion between two repositories keeps build, commit and digest, touches the wave only, and is signed', async () => {
   const w = world(); w.record('1.6.1');
