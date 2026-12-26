@@ -3,10 +3,11 @@
 # `task verify` itself is not used here: its first step, `doctor`, requires the local test bed
 # tools (docker, minikube, kubectl, helm, drawio), which a hosted runner does not all have.
 # Each remaining gate runs as its own step, through the same Taskfile task as on a workstation,
-# so a failure shows which gate broke. Keep the list equal to `verify` in Taskfile.yml, minus `doctor`.
+# so a failure shows which gate broke. The gates are split over jobs that run side by side.
+# tools/verify-workflow.test.mjs keeps their list equal to `verify` in Taskfile.yml, minus `doctor`.
 #
 # This workflow reports a result; it stops a merge only if the branch protection of the
-# repository makes the job `gates` a required status check.
+# repository makes the job `gates` a required status check. That job passes only if all the others did.
 name: verify
 
 on:
@@ -23,8 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gates:
-    name: gates
+  services:
+    name: the tests of the .NET services
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -33,72 +34,53 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up
+        uses: ./.github/actions/setup
         with:
-          version: 10.33.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          cache: pnpm
-
-      - name: Install the task runner
-        run: npm install --global @go-task/cli@3.54.0
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: 'Gate: unit tests of the gate scripts'
-        run: task test:tools
-
-      - name: 'Gate: tests of the release fix list script'
-        run: task fix-list:test
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: 11.0.100
+          dotnet: 'true'
 
       - name: 'Gate: service tests (no database)'
         run: task services:test
 
-      # helm, kubeconform, yq, actionlint and OpenTofu at the versions used on the workstation, each checked
-      # against the SHA-256 its release publishes (no third-party action).
-      - name: Install helm, kubeconform, yq, actionlint and OpenTofu
-        env:
-          HELM_VERSION: v4.3.2
-          HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
-          KUBECONFORM_VERSION: v0.8.0
-          KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
-          YQ_VERSION: v4.54.3
-          YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-          ACTIONLINT_VERSION: 1.7.12
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          TOFU_VERSION: 1.13.12
-          TOFU_SHA256: febcebe26ebe2929634b30af516666aa37ca41a96d327c05282180e3f135eaa7
-        run: |
-          set -euo pipefail
-          bin="${RUNNER_TEMP}/bin"
-          mkdir -p "$bin"
-          cd "$RUNNER_TEMP"
-          curl -fsSLo helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          echo "${HELM_SHA256}  helm.tgz" | sha256sum -c -
-          tar -xzf helm.tgz linux-amd64/helm && mv linux-amd64/helm "$bin/helm"
-          curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
-          echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
-          tar -xzf kubeconform.tgz kubeconform && mv kubeconform "$bin/kubeconform"
-          curl -fsSLo yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
-          echo "${YQ_SHA256}  yq" | sha256sum -c -
-          chmod +x yq && mv yq "$bin/yq"
-          curl -fsSLo actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
-          tar -xzf actionlint.tgz actionlint && mv actionlint "$bin/actionlint"
-          curl -fsSLo tofu.tgz "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
-          echo "${TOFU_SHA256}  tofu.tgz" | sha256sum -c -
-          tar -xzf tofu.tgz tofu && mv tofu "$bin/tofu"
-          echo "$bin" >> "$GITHUB_PATH"
+  charts:
+    name: charts, policies and infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: 'true'
+
+      # Go, for the policy reference/gitops/fence, is on the runner image; it fetches the version of go.mod.
+      - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
+        run: task charts:check
+
+      - name: 'Gate: infrastructure interface (I1 to I5)'
+        run: task infra:check
+
+  pieces:
+    name: the runnable pieces, offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: 'true'
+
+      - name: 'Gate: tests of the release fix list script'
+        run: task fix-list:test
 
       - name: 'Gate: multi-repo sample (M1 to M5)'
         run: task multirepo:check:ci
@@ -120,6 +102,9 @@ jobs:
       - name: 'Gate: rules of a tenant restore (Node only)'
         run: task tenant-recovery:check
 
+      - name: 'Gate: rules of a rebuild of the platform (Node only)'
+        run: task platform-recovery:check
+
       - name: 'Gate: model of the comparison after a disaster'
         run: task platform-recovery:model
 
@@ -129,12 +114,21 @@ jobs:
       - name: 'Gate: model of a move between two hubs'
         run: task provider-migration:model
 
-      # Go, for the policy reference/gitops/fence, is on the runner image; it fetches the version of go.mod.
-      - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
-        run: task charts:check
+  content:
+    name: gate scripts, content and site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: 'Gate: infrastructure interface (I1 to I5)'
-        run: task infra:check
+      - name: Set up
+        uses: ./.github/actions/setup
+
+      - name: 'Gate: unit tests of the gate scripts'
+        run: task test:tools
 
       - name: 'Gate: content lint'
         run: task content:lint
@@ -156,3 +150,19 @@ jobs:
 
       - name: 'Gate: site build (en, it)'
         run: task site:build
+
+  # One result for the whole, under the name that a required status check would use.
+  # `always()`: without it a failed job would leave this one skipped, and GitHub counts skipped as passed.
+  gates:
+    name: gates
+    if: always()
+    needs: [services, charts, pieces, content]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

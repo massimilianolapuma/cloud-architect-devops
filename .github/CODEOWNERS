@@ -10,8 +10,9 @@
 # Default owner of everything.
 * @massilp
 
-# This file, and the workflow that runs the gates.
+# This file, the workflow that runs the gates, and the action that prepares its jobs.
 /.github/CODEOWNERS @massilp
+/.github/actions/ @massilp
 /.github/workflows/ @massilp
 
 # Section folders, English and Italian.
