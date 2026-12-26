@@ -88,7 +88,7 @@ test('the volumes take provisioner and binding from the default class; the files
 test('the fence and the tenant chart get the same API server and the same CA', () => {
   const r = bash(`${APPLY} esac; }\npart_fence 192.0.2.77 6443; cluster_values 192.0.2.77 6443 > "$OUT/values"`);
   assert.equal(r.status, 0, r.stderr);
-  const objects = yaml(r.read('applied')), source = yaml(readFileSync(join(here, '../fence/tenant-fence.yaml'), 'utf8'));
+  const objects = yaml(r.read('applied')), source = ['tenant', 'product'].flatMap((f) => yaml(readFileSync(join(here, `../fence/${f}-fence.yaml`), 'utf8')));
   const [params] = objects; assert.equal(params.kind, 'ConfigMap');
   const values = JSON.parse(execFileSync('yq', ['-o=json', '.', join(r.dir, 'values')], { encoding: 'utf8' })).platform;
   assert.deepEqual(values, { apiServer: { cidr: params.data.apiServerCidr, port: Number(params.data.apiServerPort) }, sharedDatabase: { caSecret: params.data.sharedCaSecret } });
@@ -101,6 +101,27 @@ test('the fence is in force before the platform repository is written, and an un
   assert.equal(r.read('order'), 'fence 192.0.2.7 8443\ngit\n');
   const none = bash(`pf_start() { touch "$OUT/order"; }\npart_fence() { touch "$OUT/order"; }\nsecret_field() { echo platform:x; }\nkc() { echo '{"items":[]}'; }\npart_platform_repository`);
   assert.notEqual(none.status, 0); assert.equal(existsSync(join(none.dir, 'order')), false);
+});
+test('the projects: the rights of the tenants\' namespaces first, then both projects with the keys of this cluster', () => {
+  const r = bash(`${APPLY} esac; }\nKEY_ID=K1 WRITER_KEY_ID=K2 WRITER_PROD_KEY_ID=K3 EMERGENCY_KEY_ID=K4\npart_project`); assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.read('applied').replace(/^\s*#.*$/gm, ''), /__/);
+  const objects = yaml(r.read('applied'));
+  assert.deepEqual(objects.map((o) => `${o.kind}/${o.metadata.name}`), ['ClusterRole/tenant-product-deployer', 'ClusterRole/tenant-pods-reader', 'AppProject/tenants', 'AppProject/products']);
+  for (const p of objects.slice(2)) assert.deepEqual(p.spec.sourceIntegrity.git.policies.map((x) => x.gpg.keys), [['K1'], ['K2', 'K4'], ['K3', 'K4']], p.metadata.name);
+  // Without them nobody goes on: a project without its rights would hold every purge.
+  const none = bash(`kc() { case "$*" in *tenant-access*) return 1 ;; *) touch "$OUT/project" ;; esac; }\nKEY_ID=1 WRITER_KEY_ID=2 WRITER_PROD_KEY_ID=3 EMERGENCY_KEY_ID=4\npart_project`);
+  assert.notEqual(none.status, 0); assert.equal(existsSync(join(none.dir, 'project')), false);
+});
+// A living hub holds the placeholder of an earlier version, which renders nothing in every case. It is not taken.
+test('the placeholder is the one of this version: kept if the registry has it, published if it has only an older one', () => {
+  const chart = join(here, '../../gitops-promotion/charts/placeholder/Chart.yaml');
+  const version = execFileSync('yq', ['-r', '.version', chart], { encoding: 'utf8' }).trim();
+  const registry = (has) => `pf_start() { PF_PORT=1; }\nwait_for() { :; }\ncurl() { echo "\${@: -1}" >> "$OUT/asked"; case "\${@: -1}" in */manifests/${has}) printf 'docker-content-digest: sha256:there\\r\\n' ;; esac; }\nnode() { echo "\${@: -1}" > "$OUT/pushed"; [ -s "\${@: -1}" ] || return 1; printf 'sha256:new'; }\npart_placeholder; echo "$PLACEHOLDER" > "$OUT/digest"`;
+  const there = bash(registry(version)); assert.equal(there.status, 0, there.stderr); assert.equal(there.read('digest'), 'sha256:there\n'); assert.equal(existsSync(join(there.dir, 'pushed')), false);
+  const older = bash(registry('0.0.0-older')); assert.equal(older.status, 0, older.stderr);
+  assert.equal(older.read('digest'), 'sha256:new\n'); assert.match(older.read('asked'), new RegExp(`/v2/charts/product/manifests/${version.replaceAll('.', '\\.')}\n`)); assert.ok(older.read('pushed').endsWith(`/product-${version}.tgz\n`));
+  // No number of its own in the script: it follows the chart.
+  assert.doesNotMatch(readFileSync(join(here, 'parts.sh'), 'utf8'), /manifests\/0\.0\.|product-0\.0\./);
 });
 test('the ApplicationSet of the rehearsals comes with the other two', () => {
   const r = bash(`${APPLY} esac; }\nPLACEHOLDER=sha256:0\npart_applicationsets`); assert.equal(r.status, 0, r.stderr);

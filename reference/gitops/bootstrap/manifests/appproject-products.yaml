@@ -1,0 +1,55 @@
+# The AppProject of the products' own Applications, `tenant-<id>--product` (ADR 0012, "The split"). Nothing uses it
+# before the ApplicationSets of the products are there.
+# - Sources: the tenants repository, the two release repositories and the product's charts. Not the platform repository.
+# - One destination, the tenant's namespace, no cluster-wide kind, and the kinds that the release writer lets into a
+#   product chart (reference/gitops-promotion/writer/chart.mjs).
+# - Argo CD writes as `product-deployer` of that namespace, which the tenant chart makes; its right is in
+#   tenant-access.yaml, and what it may do with it in reference/gitops/fence/product-fence.yaml.
+# - sourceIntegrity is that of `tenants`, word for word, and the sync windows have to be the same too: a window goes
+#   into both projects, or tenant-manager reports the difference.
+# reference/gitops/projects.test.mjs compares all of it.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: products
+  namespace: argocd
+spec:
+  description: The products of the tenants, each in its tenant's namespace (ADR 0012)
+  sourceRepos:
+    - http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+    - http://git.gitops.svc.cluster.local.:8080/git/releases.git
+    - http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git
+    - oci://registry.gitops.svc.cluster.local.:5000/charts/product
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "tenant-*"}
+  # Without a namespace in its name, the account is the one of the Application's destination.
+  destinationServiceAccounts:
+    - {server: https://kubernetes.default.svc, namespace: "tenant-*", defaultServiceAccount: product-deployer}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: Service}
+    - {group: "", kind: ServiceAccount}
+    - {group: apps, kind: Deployment}
+    - {group: batch, kind: Job}
+    - {group: batch, kind: CronJob}
+    - {group: autoscaling, kind: HorizontalPodAutoscaler}
+    - {group: policy, kind: PodDisruptionBudget}
+  sourceIntegrity:
+    git:
+      policies:
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+          gpg:
+            mode: strict
+            keys: [__SERVICE_KEY_ID__]
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/releases.git
+          gpg:
+            mode: strict
+            keys: [__WRITER_KEY_ID__, __EMERGENCY_KEY_ID__]
+        - repos:
+            - url: http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git
+          gpg:
+            mode: strict
+            keys: [__WRITER_PROD_KEY_ID__, __EMERGENCY_KEY_ID__]
