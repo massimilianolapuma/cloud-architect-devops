@@ -9,7 +9,7 @@ namespace TenantManager.Api.Moves;
 
 /// <summary>
 /// The Jobs of a move as the cluster's API shows them, read with the service's own account: <c>list</c> on Jobs and
-/// Pods in the provisioning namespace, <c>get</c> on the tenant's Application. A Job is believed only if Argo CD made
+/// Pods in the provisioning namespace, <c>get</c> on the tenant's Applications. A Job is believed only if Argo CD made
 /// it for the tenant's own Application (<see cref="ArgoOwner"/>), and a result only if it is whole and comes from the one Pod
 /// of that Job that succeeded. Whatever else is there is no result.
 /// </summary>
@@ -24,8 +24,7 @@ public sealed class KubernetesMoveCluster(KubernetesApi api, IClusterReader read
     }
 
     public async Task<string?> BuildAsync(string tenantId, CancellationToken ct) =>
-        await reader.GetApplicationAsync(ArgoOwner.ApplicationOf(tenantId), ct) is { Deleting: false } app && app.Project == options.Project && MoveText.IsHash(app.Product?.Chart)
-            ? app.Product!.Chart : null;
+        await TenantParts.ProductAsync(reader, options, tenantId, ct) is { Deleting: false, Product.Chart: var chart } && MoveText.IsHash(chart) ? chart : null;
 
     public async Task<bool?> OldCopyIsGoneAsync(Tenant tenant, CancellationToken ct) =>
         await IsAppliedAsync(tenant, ct) is not true and var not ? not
@@ -43,15 +42,13 @@ public sealed class KubernetesMoveCluster(KubernetesApi api, IClusterReader read
 
     private static bool Succeeded(IReadOnlyList<MoveJob> jobs, Tenant tenant, string mode) => jobs.Any(j => j.Tenant == tenant.Id && j.Generation == tenant.Generation && j.Mode == mode && j.Counts);
 
-    /// <summary>Whether Argo CD has made the cluster as the tenant file of this very row says. Null without an Application.</summary>
+    /// <summary>Whether Argo CD has made the cluster as the tenant file of this very row says, in both parts. Null without one of the Applications.</summary>
     private async Task<bool?> IsAppliedAsync(Tenant tenant, CancellationToken ct)
     {
-        if (await reader.GetApplicationAsync(ArgoOwner.ApplicationOf(tenant.Id), ct) is not { } app || app.Project != options.Project)
-        {
-            return null;
-        }
-        return app is { Deleting: false, SyncStatus: "Synced", Health: "Healthy", OperationRunning: false, TenantsRevision: { } revision }
-            && await repository.FileAtAsync(revision, tenant.Id, ct) == GitCliWriter.Render(OutboxProcessor.SpecOf(tenant));
+        var parts = await TenantParts.ReadAsync(reader, repository, options, tenant.Id, ct);
+        // The Jobs of a move are looked at by whoever asks: each waits for one of its own.
+        return parts.Platform is null || parts.Product is null ? null
+            : ObserverRules.Evaluate(tenant, OutboxProcessor.SpecOf(tenant), parts, []).Kind == ObservationKind.Applied;
     }
 
     private async Task<JsonElement[]> ListAsync(string path, CancellationToken ct)
@@ -77,6 +74,9 @@ public static class ArgoOwner
 
     /// <summary>The Application in which the source's half of a rehearsal runs.</summary>
     public static string RehearsalOf(string tenantId) => $"tenant-{tenantId}--rehearsal";
+
+    /// <summary>The Application of the product, where it has one of its own. The Jobs of <c>provisioning</c> are all the platform's.</summary>
+    public static string ProductOf(string tenantId) => $"tenant-{tenantId}--product";
 
     public static bool Made(string application, JsonElement job, string ns)
     {

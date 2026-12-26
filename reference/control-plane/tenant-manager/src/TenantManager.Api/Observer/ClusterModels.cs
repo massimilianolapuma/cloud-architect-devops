@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace TenantManager.Api.Observer;
 
-/// <summary>The product chart of the last sync that succeeded, by digest.</summary>
+/// <summary>The product chart that a tenant has, by digest, and since when.</summary>
 public sealed record ProductDeployment(string Chart, DateTimeOffset DeployedAt);
 
 /// <summary>
@@ -49,7 +49,23 @@ public sealed record ApplicationState(
     /// <summary>The commit of the tenants repository that Argo CD compared last.</summary>
     public string? TenantsRevision { get; init; }
 
+    /// <summary>
+    /// The product chart that was compared while the Application is <c>Synced</c>; otherwise the one of the last sync that
+    /// succeeded. An Application that renders nothing, or that took over living objects, is in sync without a sync and has no history.
+    /// </summary>
     public ProductDeployment? Product { get; init; }
+
+    /// <summary>The product chart that the Application is to have, by digest: the one in its spec.</summary>
+    public string? WantedChart { get; init; }
+
+    /// <summary>
+    /// Argo CD could not compare, or finds the Application itself wrong. The rest of the status then stays as it was, also
+    /// <c>Synced</c> and <c>Healthy</c> (seen in T9 on 2026-12-26), so nothing else tells it.
+    /// </summary>
+    public string? Error { get; init; }
+
+    /// <summary>When Argo CD compared last. It does not move while a source cannot be read.</summary>
+    public DateTimeOffset? ReconciledAt { get; init; }
 
     public bool OperationRunning => OperationRequested || OperationPhase is "Running" or "Terminating";
 
@@ -65,8 +81,16 @@ public sealed record ApplicationState(
         var spec = Child(app, "spec");
         var destination = Child(spec, "destination");
         var policy = Child(spec, "syncPolicy");
+        // The revisions are those of the sources that were compared; the spec may have others by now.
+        var compared = Items(Child(sync, "comparedTo"), "sources");
+        var created = Time(metadata, "creationTimestamp") ?? DateTimeOffset.MinValue;
+        static bool IsProduct(JsonElement source) => Str(Child(source, "helm"), "releaseName") == "product";
+        var synced = Items(status, "history").LastOrDefault() is { ValueKind: JsonValueKind.Object } last && RevisionOf(Revisions(last), Items(last, "sources"), IsProduct) is { } chart
+            ? new ProductDeployment(chart, Time(last, "deployedAt") ?? DateTimeOffset.MinValue)
+            : null;
+        var inSync = Str(sync, "status") == "Synced" ? RevisionOf(Revisions(sync), compared, IsProduct) : null;
         return new ApplicationState(
-            Time(metadata, "creationTimestamp") ?? DateTimeOffset.MinValue,
+            created,
             metadata.TryGetProperty("deletionTimestamp", out _),
             Str(sync, "status"),
             Revisions(sync),
@@ -85,11 +109,11 @@ public sealed record ApplicationState(
             SyncOptions = Items(policy, "syncOptions").Select(o => o.GetString() ?? "").ToArray(),
             Retry = Child(policy, "retry") is { ValueKind: JsonValueKind.Object } retry ? JsonNode.Parse(retry.GetRawText())!.AsObject() : null,
             OperationRequested = Child(app, "operation").ValueKind == JsonValueKind.Object,
-            TenantsRevision = RevisionOf(Revisions(sync), Items(spec, "sources"), s => Str(s, "ref") == "tenants"),
-            Product = Items(status, "history").LastOrDefault() is { ValueKind: JsonValueKind.Object } last
-                && RevisionOf(Revisions(last), Items(last, "sources"), s => Str(Child(s, "helm"), "releaseName") == "product") is { } chart
-                    ? new ProductDeployment(chart, Time(last, "deployedAt") ?? DateTimeOffset.MinValue)
-                    : null,
+            TenantsRevision = RevisionOf(Revisions(sync), compared.Length > 0 ? compared : Items(spec, "sources"), s => Str(s, "ref") == "tenants"),
+            Product = inSync is null || inSync == synced?.Chart ? synced : new ProductDeployment(inSync, created),
+            WantedChart = Items(spec, "sources").Where(IsProduct).Select(s => Str(s, "targetRevision")).FirstOrDefault(),
+            Error = Items(status, "conditions").Where(c => Str(c, "type") is "ComparisonError" or "InvalidSpecError").Select(c => $"{Str(c, "type")}: {Str(c, "message")}").FirstOrDefault(),
+            ReconciledAt = Time(status, "reconciledAt"),
         };
     }
 

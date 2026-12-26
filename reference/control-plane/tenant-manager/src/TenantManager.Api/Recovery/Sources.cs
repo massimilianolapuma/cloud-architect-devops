@@ -131,10 +131,13 @@ internal static class Read
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
     private static readonly string[] MoveFields = ["oldCopy", "stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
-    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", .. MoveFields];
+    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", "productWaits", .. MoveFields];
 
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
     public string? OfHubs { get; init; }
+
+    /// <summary>The product of an open tenant waits (<see cref="Tenant.ProductIsHeldBack"/>).</summary>
+    public bool ProductWaits { get; init; }
 
     /// <summary>The generation of the `arrival` that a file of the source names.</summary>
     public int? Arrival { get; init; }
@@ -165,6 +168,10 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
         if (fields.Keys.FirstOrDefault(k => !Fields.Contains(k)) is { } unknown)
         {
             throw Refused($"field {unknown} is not known to this version");
+        }
+        if (fields.TryGetValue("productWaits", out var waits) && waits != "true")
+        {
+            throw Refused("productWaits is only ever true");
         }
         if (fields.GetValueOrDefault("id") != match.Groups[1].Value)
         {
@@ -214,6 +221,7 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
             fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
             fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move))
         {
+            ProductWaits = waits is not null,
             Arrival = InMap("arrival", "generation"), CopiedStop = InMap("copied", "stop"), CameHere = fields.ContainsKey("arrivalChart") || fields.ContainsKey("copied"), OldCopy = fields.ContainsKey("oldCopy") || (fields.ContainsKey("stop") && fields.GetValueOrDefault("move") is TenantRules.Prepared or TenantStates.Refused),
             OfHubs = TenantRules.IsFileWord(fields.GetValueOrDefault("move")) ? fields["move"] : fields.Keys.Any(MoveFields.Contains) ? "of a move" : null,
         };
@@ -315,9 +323,11 @@ public sealed record KnownList(DateTimeOffset MadeAt, IReadOnlyList<KnownTenant>
             {
                 throw new RecoveryRefusedException($"{here}: departed is neither true nor false");
             }
+            var tier = Read.Text(t, "tier", here);
             return new KnownTenant(id, Read.Text(t, "displayName", here), new Voice(Copies.List, Read.Generation(t, here), says),
-                new TenantSettings(Read.Text(t, "env", here), Read.Text(t, "tier", here), Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
-                notBefore, state == TenantStates.Migrating) { DataGone = data == Unmarked ? null : data, State = state!, Doubt = Read.OptionalText(t, "doubt"), Departed = departed?.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } };
+                new TenantSettings(Read.Text(t, "env", here), tier, Read.Text(t, "class", here), Read.Text(t, "cluster", here), Read.Text(t, "ring", here)),
+                // The row has the new tier from the copy on. Before that nothing of a change was begun.
+                notBefore, state == TenantStates.Migrating && tier != Tiers.Standard) { DataGone = data == Unmarked ? null : data, State = state!, Doubt = Read.OptionalText(t, "doubt"), Departed = departed?.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } };
         }).ToList();
         return tenants.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() == tenants.Count
             ? new KnownList(Read.Moment(Read.OptionalText(root, "madeAt"), What), tenants, Read.Digest(json)) { RecordStore = Read.OptionalText(root, "recordStore") }

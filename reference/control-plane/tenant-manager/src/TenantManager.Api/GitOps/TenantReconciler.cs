@@ -120,7 +120,7 @@ public sealed partial class TenantReconciler(
         // The row and the outbox again, just before writing: a request may have changed them.
         var row = await registry.GetAsync(seen.Id, ct);
         if (row is null || row.State != seen.State || row.Generation != seen.Generation || row.MovePhase != seen.MovePhase
-            || row.Tier != seen.Tier || row.Ring != seen.Ring || row.HubMove != seen.HubMove || (await store.TenantsWithPendingOutboxAsync(ct)).Contains(row.Id))
+            || row.Tier != seen.Tier || row.Ring != seen.Ring || row.HubMove != seen.HubMove || row.ProductWaits != seen.ProductWaits || (await store.TenantsWithPendingOutboxAsync(ct)).Contains(row.Id))
         {
             return null;
         }

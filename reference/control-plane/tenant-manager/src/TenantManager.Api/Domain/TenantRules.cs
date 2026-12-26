@@ -80,8 +80,9 @@ public static partial class TenantRules
             return Decision.Conflict($"tier {tier} is placed on cluster {targetCluster} and the tenant is on {tenant.Cluster}: "
                 + "a move between clusters is not designed");
         }
+        // Only the door is shut now. The row gets the new tier and ring once it is known that no product is behind it.
         return new Decision(ResultKind.Accepted, TenantStates.Migrating, EventKinds.ChangeTier, OutboxKinds.ChangeTier,
-            NewMovePhase: MovePhases.Copy, NewRing: Rings.AfterTierChange(tenant.Class, tier, tenant.Ring));
+            NewMovePhase: MovePhases.Close, Detail: new JsonObject { ["from"] = tenant.Tier, ["to"] = tier });
     }
 
     /// <summary>
@@ -129,7 +130,7 @@ public static partial class TenantRules
             return Decision.NotFound();
         }
         var fromOperatorSuspension = tenant.State == TenantStates.Suspended && suspendedByOperator && tenant.PurgeAfter is null;
-        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !fromOperatorSuspension && !TenantStates.IsOfMove(tenant.State))
+        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !fromOperatorSuspension && !TenantStates.IsOfMove(tenant.State) && !IsInClose(tenant))
         {
             return Decision.Conflict($"no offboarding from state {tenant.State}");
         }
@@ -191,7 +192,7 @@ public static partial class TenantRules
     /// <summary>
     /// One operator suspends a tenant alone, without a second approver, so that
     /// access can be cut in an incident (ADR 0006, CP-D24). Not during a tier
-    /// change, whose data move must finish or fail first.
+    /// change, whose data move must finish or fail first; its first phase moves no data, and ends here.
     /// </summary>
     public static Decision Suspend(Tenant? tenant)
     {
@@ -203,7 +204,7 @@ public static partial class TenantRules
         {
             return SuspendInAMove(tenant);
         }
-        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed))
+        if (tenant.State is not (TenantStates.Provisioning or TenantStates.Ready or TenantStates.Failed) && !IsInClose(tenant))
         {
             return Decision.Conflict($"no suspension from state {tenant.State}");
         }
@@ -353,12 +354,12 @@ public static partial class TenantRules
     public static IReadOnlySet<string> RestoredBy(IEnumerable<(string Kind, string Subject)> newestFirst) =>
         newestFirst.TakeWhile(e => e.Kind != EventKinds.Ready).Where(e => e.Kind == EventKinds.DataRestored).Select(e => e.Subject).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>The row after an accepted decision, for every registry.</summary>
-    public static Tenant Apply(Tenant current, Decision decision, string? newTier, DateTimeOffset now)
+    /// <summary>The row after an accepted decision, for every registry. <paramref name="productApart"/>: <see cref="ProductLayout"/>.</summary>
+    public static Tenant Apply(Tenant current, Decision decision, DateTimeOffset now, bool productApart = false)
     {
         var next = current.MoveTo(decision.NewState ?? current.State, decision.NewMovePhase ?? current.MovePhase, now);
-        next = next with { Tier = newTier ?? current.Tier, Ring = decision.NewRing ?? current.Ring, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
-        return decision.OnRow?.Invoke(next) ?? next;
+        next = next with { Ring = decision.NewRing ?? current.Ring, PurgeAfter = decision.PurgeAfter ?? next.PurgeAfter };
+        return WithProductBehind(current, decision.OnRow?.Invoke(next) ?? next, productApart);
     }
 
     /// <summary>

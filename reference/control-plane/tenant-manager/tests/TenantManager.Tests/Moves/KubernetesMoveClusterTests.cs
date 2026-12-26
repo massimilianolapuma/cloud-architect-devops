@@ -10,6 +10,7 @@ using TenantManager.Api.GitOps;
 using TenantManager.Api.Moves;
 using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
 
 namespace TenantManager.Tests.Moves;
 
@@ -29,13 +30,14 @@ public sealed class KubernetesMoveClusterTests
     private readonly Api _api;
     private readonly KubernetesMoveCluster _cluster;
     private JsonObject? _app = App();
+    private JsonObject? _product;
+    private readonly ObserverOptions _options = new() { Enabled = true };
 
     public KubernetesMoveClusterTests()
     {
         _api = new Api(this);
         var api = new KubernetesApi(new HttpClient(_api) { BaseAddress = new Uri("https://api/") }, _ => Task.FromResult("t"));
-        var options = new ObserverOptions();
-        _cluster = new KubernetesMoveCluster(api, new KubernetesClusterReader(api, options), _files, options);
+        _cluster = new KubernetesMoveCluster(api, new KubernetesClusterReader(api, _options), _files, _options);
     }
 
     private sealed class Api(KubernetesMoveClusterTests world) : HttpMessageHandler
@@ -52,7 +54,7 @@ public sealed class KubernetesMoveClusterTests
             var path = request.RequestUri!.PathAndQuery;
             Asked.Add(path);
             JsonNode? List(JsonArray items) => new JsonObject { ["metadata"] = new JsonObject { ["continue"] = Continue }, ["items"] = items.DeepClone() };
-            var body = path.Contains("/applications/") ? world._app?.DeepClone() : path.Contains("/jobs") ? List(world._jobs) : List(world._pods);
+            var body = path.EndsWith("/applications/tenant-acme--product") ? world._product?.DeepClone() : path.Contains("/applications/") ? world._app?.DeepClone() : path.Contains("/jobs") ? List(world._jobs) : List(world._pods);
             return Task.FromResult(new HttpResponseMessage(body is null ? HttpStatusCode.NotFound : Status) { Content = new StringContent(body?.ToJsonString() ?? "{}") });
         }
     }
@@ -66,8 +68,8 @@ public sealed class KubernetesMoveClusterTests
         public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(commit == "t1" && tenantId == "acme" ? Text : null);
     }
 
-    private static JsonObject App(string sync = "Synced", string health = "Healthy", string project = "tenants", string chart = "", string phase = "Succeeded") => JsonNode.Parse($$$"""
-        {"metadata": {"name": "tenant-acme", "creationTimestamp": "2026-12-25T08:00:00Z"},
+    private static JsonObject App(string sync = "Synced", string health = "Healthy", string project = "tenants", string chart = "", string phase = "Succeeded", string name = "tenant-acme") => JsonNode.Parse($$$"""
+        {"metadata": {"name": "{{{name}}}", "creationTimestamp": "2026-12-25T08:00:00Z"},
          "spec": {"project": "{{{project}}}", "sources": [{"path": "charts/tenant"}, {"helm": {"releaseName": "product"}}, {"ref": "tenants"}]},
          "status": {"sync": {"status": "{{{sync}}}", "revisions": ["p1", "x", "t1"]}, "health": {"status": "{{{health}}}"}, "operationState": {"phase": "{{{phase}}}"},
           "history": [{"deployedAt": "2026-12-25T08:00:00Z", "revisions": ["p1", "{{{(chart.Length > 0 ? chart : Records.Build)}}}", "t1"],
@@ -297,6 +299,63 @@ public sealed class KubernetesMoveClusterTests
         }
     }
 
+    /// <summary>The product's own Application. One that only renders nothing any more, or took over living objects, is in sync and has no history.</summary>
+    private static JsonObject ProductApp(string sync = "Synced", string? chart = null, string project = "products", bool history = false)
+    {
+        var app = App(sync, project: project, name: "tenant-acme--product");
+        app["status"]!["sync"]!["revisions"]![1] = chart ?? Records.Build;
+        app["status"]!["sync"]!["comparedTo"] = new JsonObject { ["sources"] = app["spec"]!["sources"]!.DeepClone() };
+        if (!history)
+        {
+            app["status"]!.AsObject().Remove("history");
+        }
+        return app;
+    }
+
+    [Fact]
+    public async Task WhereTheProductIsApart_TheBuildIsThatOfItsOwnApplication_AlsoWithoutHistory()
+    {
+        Task<string?> Build() => _cluster.BuildAsync("acme", CancellationToken.None);
+        _options.ProductsProject = "products";
+        Assert.Null(await Build()); // the platform's Application holds no product here, whatever it says
+
+        _product = ProductApp();
+        Assert.Equal(Records.Build, await Build());
+        _product = ProductApp("OutOfSync", chart: "sha256:" + new string('9', 64), history: true);
+        Assert.Equal(Records.Build, await Build()); // that of the last sync
+        foreach (var other in new[] { ProductApp(project: "tenants"), ProductApp(chart: "1.6.1"), ProductApp("OutOfSync") })
+        {
+            _product = other;
+            Assert.Null(await Build());
+        }
+    }
+
+    [Fact]
+    public async Task WhereTheProductIsApart_NothingOfAMoveIsGone_BeforeBothPartsAreApplied()
+    {
+        _options.ProductsProject = "products";
+        var row = Return();
+        RemovalJob();
+        Task<bool?> OldCopy() => _cluster.OldCopyIsGoneAsync(row, CancellationToken.None);
+        Assert.Null(await OldCopy()); // no second Application
+        foreach (var product in new[] { ProductApp("OutOfSync"), ProductApp(project: "tenants") })
+        {
+            _product = product;
+            Assert.NotEqual(true, await OldCopy());
+        }
+        _product = ProductApp();
+        _product["status"]!["conditions"] = new JsonArray(new JsonObject { ["type"] = "ComparisonError", ["message"] = "unsigned" });
+        Assert.False(await OldCopy());
+        _product = ProductApp();
+        Assert.True(await OldCopy());
+
+        row = Return(prepared: false);
+        Add("refused", "provision-", null);
+        Assert.True(await _cluster.ArrivalIsGoneAsync(row, CancellationToken.None));
+        _product = ProductApp("OutOfSync");
+        Assert.False(await _cluster.ArrivalIsGoneAsync(row, CancellationToken.None));
+    }
+
     // ---- what is gone
 
     private Tenant Return(bool prepared = true)
@@ -367,12 +426,13 @@ public sealed class KubernetesMoveClusterTests
     [Fact]
     public void WithTheObserver_TheServiceReadsTheCluster()
     {
+        var started = new List<Type>();
         using var app = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             foreach (var (name, value) in new (string, string)[]
             {
                 ("Auth:SigningKey", new TestTokens().KeyBase64), ("Auth:Issuer", TestTokens.Issuer), ("Auth:Audience", TestTokens.Audience), ("Placement:StandardCluster", "pool-a"),
-                ("ConnectionStrings:Registry", "Host=192.0.2.1;Timeout=1"), ("GitOps:Remote", "unused"), ("GitOps:WorkDir", "unused"), ("GitOps:SigningKey", new string('A', 40)), ("Observer:Enabled", "true"),
+                ("ConnectionStrings:Registry", "Host=192.0.2.1;Timeout=1"), ("GitOps:Remote", "unused"), ("GitOps:WorkDir", "unused"), ("GitOps:SigningKey", new string('A', 40)), ("Observer:Enabled", "true"), ("Observer:ProductsProject", "products"),
                 ("Moves:Hub", Records.A), ("Moves:OnboardsFirst", Records.A), ("Moves:SigningKey", HubInMemory.KeyOf(Records.A)), ("Moves:EmergencyKey", HubInMemory.EmergencyKey), ("Moves:GnupgHome", "unused"),
                 ("Moves:StoreRemote", "unused"), ("Moves:StoreWorkDir", "unused"), ("Moves:Peers:0:Name", Records.B), ("Moves:Peers:0:Fingerprint", HubInMemory.KeyOf(Records.B)),
             })
@@ -381,6 +441,7 @@ public sealed class KubernetesMoveClusterTests
             }
             b.ConfigureTestServices(services =>
             {
+                started = services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Assembly == typeof(Program).Assembly).Select(d => d.ImplementationType!).ToList();
                 services.RemoveAll<IHostedService>(); // nothing starts: only how the parts are put together
                 services.AddSingleton(new KubernetesApi(new HttpClient(), _ => Task.FromResult("t")));
             });
@@ -388,5 +449,9 @@ public sealed class KubernetesMoveClusterTests
 
         Assert.IsType<KubernetesMoveCluster>(app.Services.GetRequiredService<IMoveCluster>());
         Assert.NotNull(app.Services.GetRequiredService<TenantObserver>());
+        // Before anything that writes, the service looks whether its rows fit the setting.
+        Assert.Equal(typeof(ProductLayoutCheck), started[0]);
+        Assert.Contains(typeof(OutboxWorker), started);
+        Assert.Equal(new ProductLayout(Apart: true), app.Services.GetRequiredService<ProductLayout>());
     }
 }

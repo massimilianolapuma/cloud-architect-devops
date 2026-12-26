@@ -98,6 +98,19 @@ public sealed class RecoveryDatabaseTests : IDisposable
         Assert.Equal(before, (await Read()).Fingerprint);
     }
 
+    /// <summary>A new row and one that is there: both get what the comparison found in the file.</summary>
+    [Fact]
+    public async Task ARowWhoseProductWaits_IsWrittenAndReadAsSuch()
+    {
+        var waiting = new Tenant(_id, "T", "prod", "standard", "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow) { ProductWaits = true };
+        Assert.True(await _store.WriteAsync(null, new RowChange(waiting, EventKinds.Restored, []), CancellationToken.None));
+        var read = await Read();
+        Assert.True(read.Tenant.ProductWaits);
+
+        Assert.True(await _store.WriteAsync(read, new RowChange(read.Tenant with { ProductWaits = false }, EventKinds.Restored, []), CancellationToken.None));
+        Assert.False((await Read()).Tenant.ProductWaits);
+    }
+
     [Fact]
     public async Task ATenantWithoutARow_IsWritten_Once()
     {

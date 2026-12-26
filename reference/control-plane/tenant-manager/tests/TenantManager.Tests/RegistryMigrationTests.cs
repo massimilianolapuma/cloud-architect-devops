@@ -213,6 +213,27 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
         Assert.True(started && readDone, $"started: {started}; read: {readDone}; locks: {locks}");
     }
 
+    /// <summary>A registry from before the product could wait, with a tenant in the middle of its tier change: its row is as before, and the first phase is known.</summary>
+    [Fact]
+    public async Task ARegistryFromBeforeTheProductThatWaits_IsUpgraded()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        await Run("""
+            ALTER TABLE tenants DROP COLUMN product_waits, DROP CONSTRAINT tenants_move_phase_check;
+            ALTER TABLE tenants ADD CONSTRAINT tenants_move_phase_check CHECK (move_phase IN ('copy', 'retire'));
+            ALTER TABLE outbox DROP CONSTRAINT outbox_kind_check;
+            ALTER TABLE outbox ADD CONSTRAINT outbox_kind_check CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'move'));
+            UPDATE tenants SET state = 'migrating', move_phase = 'copy' WHERE id = 'globex'
+            """);
+
+        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+
+        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
+        Assert.Equal([("acme", false, null), ("globex", false, "copy")], (await registry.ListAsync(CancellationToken.None)).Select(r => (r.Id, r.ProductWaits, r.MovePhase)).ToArray());
+        await Run("UPDATE tenants SET state = 'migrating', move_phase = 'close' WHERE id = 'acme'; INSERT INTO outbox (tenant_id, generation, kind) VALUES ('acme', 1, 'open-product')");
+        Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => Run("UPDATE tenants SET move_phase = 'open'"))).SqlState);
+    }
+
     /// <summary>
     /// An older dump, taken with <c>pg_dump --clean</c>, puts its tables over these and does not know the small
     /// table that says which schema was applied: what the tables are counts, not what that one says.
@@ -221,6 +242,7 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
     [InlineData("ALTER TABLE tenants DROP COLUMN data_gone")]
     [InlineData("DROP TRIGGER tenants_version ON tenants")]
     [InlineData("ALTER TABLE tenants DROP CONSTRAINT tenants_data_gone")]
+    [InlineData("ALTER TABLE tenants DROP COLUMN product_waits")]
     public async Task AnOlderDumpOverTheTables_IsUpgradedAgain(string older)
     {
         await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);

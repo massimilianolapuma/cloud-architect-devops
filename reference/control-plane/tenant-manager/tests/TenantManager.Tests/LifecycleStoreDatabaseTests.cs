@@ -89,14 +89,64 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         await _store.TransitionAsync(row, TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
         await _factory.ClientAs("operator").PutAsJsonAsync($"/tenants/{row.Id}/tier", new { tier = "premium" });
         var migrating = (await _store.GetAsync(row.Id, CancellationToken.None))!;
-        Assert.Equal(MovePhases.Copy, migrating.MovePhase);
+        Assert.Equal((MovePhases.Close, "standard", "standard"), (migrating.MovePhase, migrating.Tier, migrating.Ring));
+        Assert.True(await _store.StartCopyAsync(migrating, "premium", "premium", [], CancellationToken.None));
+        Assert.False(await _store.StartCopyAsync(migrating, "premium", "premium", [], CancellationToken.None)); // the row moved on
+        migrating = (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.Equal((MovePhases.Copy, "premium", "premium"), (migrating.MovePhase, migrating.Tier, migrating.Ring));
 
         var done = await _store.TransitionAsync(migrating, TenantStates.Migrating, MovePhases.Retire, EventKinds.MoveCopied,
             OutboxKinds.ChangeTier, null, null, CancellationToken.None);
 
         Assert.True(done);
         Assert.Equal(MovePhases.Retire, (await _store.GetAsync(row.Id, CancellationToken.None))!.MovePhase);
-        Assert.Equal(2, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-tier'", row.Id));
+        Assert.Equal(3, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-tier'", row.Id));
+    }
+
+    [Fact]
+    public async Task ATierChange_IsCalledOff_OrEndsWithASuspension_AndTheTierNeverChanged()
+    {
+        async Task<Tenant> Closing(string prefix)
+        {
+            var row = await Onboard(NewId(prefix));
+            await _store.TransitionAsync(row, TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
+            await _factory.ClientAs("operator").PutAsJsonAsync($"/tenants/{row.Id}/tier", new { tier = "premium" });
+            return (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        }
+
+        var closing = await Closing("cof");
+        Assert.True(await _store.CallOffTierChangeAsync(closing, "it has a product", CancellationToken.None));
+        var after = (await _store.GetAsync(closing.Id, CancellationToken.None))!;
+        Assert.Equal((TenantStates.Provisioning, null, "standard"), (after.State, after.MovePhase, after.Tier));
+        Assert.Equal("it has a product", Assert.Single(await _store.EventsAsync(closing.Id, CancellationToken.None), e => e.Kind == EventKinds.TierChangeCalledOff).Detail!["reason"]!.GetValue<string>());
+        Assert.Equal(1, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'open-product'", closing.Id));
+
+        var suspended = await Suspend((await Closing("cos")).Id);
+        Assert.Equal((TenantStates.Suspended, null, "standard"), (suspended.State, suspended.MovePhase, suspended.Tier));
+    }
+
+    /// <summary>Two services, or two rounds, look at the same row at once: one of them opens the product, and there is one event and one entry.</summary>
+    [Fact]
+    public async Task AProductThatWaits_IsOpenedOnce_AndASuspensionTakesTheWaitAway()
+    {
+        var store = new PostgresTenantRegistry(_dataSource, TimeProvider.System, new ProductLayout(Apart: true));
+        var audit = new Audit("olga", "r");
+        var id = NewId("prw");
+        var row = (await store.OnboardAsync(new NewTenant(id, "T", "prod", "standard", "pool-a", "customer", "standard"), audit, CancellationToken.None)).Tenant!;
+        Assert.True(row.ProductWaits);
+
+        var opened = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.OpenProductAsync(row, new JsonObject { ["generation"] = 1 }, CancellationToken.None)));
+
+        Assert.Equal(1, opened.Count(o => o));
+        Assert.False((await store.GetAsync(id, CancellationToken.None))!.ProductWaits);
+        Assert.Single(await store.EventsAsync(id, CancellationToken.None), e => e.Kind == EventKinds.ProductOpened);
+        Assert.Equal(1, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'open-product'", id));
+
+        await store.SuspendAsync(id, audit, CancellationToken.None);
+        Assert.True((await store.ResumeAsync(id, audit, CancellationToken.None)).Tenant!.ProductWaits);
+        Assert.True((await store.GetAsync(id, CancellationToken.None))!.ProductWaits);
+        await store.SuspendAsync(id, audit, CancellationToken.None);
+        Assert.Equal(0, await Count("SELECT count(*) FROM tenants WHERE id = @id AND product_waits", id));
     }
 
     private async Task<Tenant> Suspend(string id)

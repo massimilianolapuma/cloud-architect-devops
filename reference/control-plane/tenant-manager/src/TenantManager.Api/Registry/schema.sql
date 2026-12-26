@@ -25,9 +25,15 @@ CREATE TABLE IF NOT EXISTS tenants (
     updated_at   timestamptz NOT NULL
 );
 
--- The phase of a tier change (design D10): 'copy', then 'retire', then NULL while the
--- state is still 'migrating'; NULL outside a tier change.
-ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text CHECK (move_phase IN ('copy', 'retire'));
+-- The phase of a tier change (design D10): 'close', then 'copy', then 'retire', then NULL while the
+-- state is still 'migrating'; NULL outside a tier change. A registry from before 'close' knows fewer.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_phase text;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_move_phase_check;
+ALTER TABLE tenants ADD CONSTRAINT tenants_move_phase_check CHECK (move_phase IN ('close', 'copy', 'retire'));
+
+-- The tenant is being opened and its product waits until the platform's part of its file is applied
+-- (Domain/TenantRules.Product.cs). A row from before is of a tenant whose product does not wait.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS product_waits boolean NOT NULL DEFAULT false;
 
 -- Environment and cluster, both chosen at creation (ADR 0012). Added without a value: a row of an
 -- older registry gets one from RegistrySchema, which takes it from an explicit setting and refuses
@@ -205,14 +211,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id    text        NOT NULL REFERENCES tenants (id),
     generation   integer     NOT NULL,
-    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'move')),
+    kind         text        NOT NULL CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'open-product', 'move')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     processed_at timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE processed_at IS NULL;
 
--- An outbox made before the ring, or before the moves between hubs, knows fewer kinds.
+-- An outbox made before the ring, the moves between hubs or the product that waits knows fewer kinds.
 ALTER TABLE outbox DROP CONSTRAINT IF EXISTS outbox_kind_check;
 ALTER TABLE outbox ADD CONSTRAINT outbox_kind_check
-    CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'move'));
+    CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'open-product', 'move'));

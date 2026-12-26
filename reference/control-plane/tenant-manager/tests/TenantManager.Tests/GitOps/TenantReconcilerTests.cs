@@ -155,6 +155,33 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
 
     private string Round() => _reconciler.ReconcileOnceAsync(CancellationToken.None).GetAwaiter().GetResult().Head ?? "";
 
+    /// <summary>
+    /// The file is written back as the row has it. A product that runs is not stopped by it, although the tenant is
+    /// provisioning again; one that waits, or is held back by a phase, goes on waiting.
+    /// </summary>
+    [Theory]
+    [InlineData(TenantStates.Ready, null, false, false)]
+    [InlineData(TenantStates.Failed, null, false, false)]
+    [InlineData(TenantStates.Provisioning, null, true, true)]
+    [InlineData(TenantStates.Failed, null, true, true)]
+    [InlineData(TenantStates.Migrating, MovePhases.Close, false, true)]
+    [InlineData(TenantStates.Failed, MovePhases.Copy, false, true)]
+    public async Task ALostFile_ComesBackWithTheFieldOfItsRow_AndNoOther(string state, string? phase, bool waits, bool field)
+    {
+        _registry.ProductApart = true;
+        var acme = new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow, phase) { ProductWaits = waits };
+        _registry.Seed(acme);
+        await Write(Seed("globex", TenantStates.Ready));
+        await Write(acme);
+        RemoveOutsideTheService("tenants/acme.yaml");
+
+        Round();
+        Round();
+
+        Assert.Equal(field, _repo.FileAtHead("tenants/acme.yaml")!.Contains("productWaits: true\n"));
+        Assert.Equal(waits, (await _registry.GetAsync("acme", CancellationToken.None))!.ProductWaits);
+    }
+
     [Fact]
     public async Task MissingFileOfAReadyTenant_IsRestoredOnTheSecondRound_AndTheTenantIsProvisioningAgain()
     {

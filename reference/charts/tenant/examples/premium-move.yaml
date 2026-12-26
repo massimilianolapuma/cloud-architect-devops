@@ -7,3 +7,4 @@ cluster: "in-cluster"
 ring: "premium"
 lifecycle: "active"
 move: "standard-to-premium"
+productWaits: true
