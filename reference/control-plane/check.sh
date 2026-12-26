@@ -564,7 +564,8 @@ for t in acme initech; do
   copy_secret "tenant-$t" db-credentials a8-credential
   probe_pod "tenant-$t" a8-probe a8-credential
 done
-# umbrella has a product, and loses its file at a bad moment: a migration runs, and its Pod takes its time to end. Both of
+# umbrella has a product, and loses its file at a bad moment: a migration runs, and its Pod takes its time to end. The
+# migration loses its network, fails, and the deletion waits for ten retries of that sync, a quarter of an hour. Both of
 # its Applications go; the guardrails of the namespace have to outlive the last Pod. Something looks at both all the time.
 # First a build whose Pods end slowly, then a second one whose migration is running when the file goes.
 drain 60
@@ -598,7 +599,7 @@ while [ -z "$gone" ]; do
   guard
   if apps_gone acme && apps_gone initech && apps_gone umbrella; then gone=yes; break; fi
   [ -n "$(signed_log | grep -E ' tenant\((acme|initech|umbrella)\): restore$' || true)" ] && fail "A8: a file was restored before the Applications were gone"
-  [ $(( $(date +%s) - T8 )) -lt 1200 ] || setup_fail "A8: Applications still there 20 minutes after the removal: $(apps_left acme) $(apps_left initech) $(apps_left umbrella)"
+  [ $(( $(date +%s) - T8 )) -lt 1800 ] || setup_fail "A8: Applications still there 30 minutes after the removal: $(apps_left acme) $(apps_left initech) $(apps_left umbrella)"
   sleep 1
 done
 note "all six Applications gone $(( $(date +%s) - T8 )) s after the push"
@@ -621,8 +622,13 @@ expect_eq "$(kc -n data get secret tenant-initech-db -o name)" "secret/tenant-in
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_initech'")" 1 "database tenant_initech"
 expect_eq "$(kc -n tenant-acme get clusters.postgresql.cnpg.io tenant-acme -o name)" "cluster.postgresql.cnpg.io/tenant-acme" "acme's CloudNativePG cluster"
 expect_eq "$(kc -n tenant-acme get pvc -o json | jq '[.items[] | select(.status.phase == "Bound")] | length')" 1 "acme's bound volume claims"
-expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row with its unchanged credential"
-expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row with its unchanged credential"
+# The rows are there. Nobody of the tenant reaches them: default-deny outlives the rules that open something, so a tenant
+# without its file is closed, not open. Until 2026-12-26 all rules went together, and a Pod that stayed had every network.
+expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's row"
+expect_eq "$(psql_in tenant-acme tenant-acme-1 tenant_acme "SELECT count(*) FROM marks")" 1 "acme's row, in its own server, which runs on"
+for t in initech acme; do
+  if probe "tenant-$t" a8-probe connect --db "tenant_$t" >/dev/null 2>&1; then fail "A8: a Pod of ${t} reaches a database without the tenant's file"; fi
+done
 # The service writes only on a head that its registry recorded, so it waits for two people. A9 shows the same
 # for a head that is not signed, which nobody can confirm.
 A8_HEAD="$(head_sha)"
@@ -655,10 +661,10 @@ measure "A8 confirmation to the three files restored: $(( T8R - T8 )) s (reconci
 for t in acme initech umbrella; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
 d=$(( $(date +%s) - T8R )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
 measure "A8 restore to all three ready: ${d} s"
-expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row after the restore"
-expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row after the restore"
+expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row after the restore, with its unchanged credential"
+expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row after the restore, with its unchanged credential"
 expect_eq "$(field umbrella .product.chart) $(replicas umbrella)" "${A8_BUILD} 1/1" "umbrella's product after the restore"
-pass "A8: umbrella's product ended with its migration: ${looks} looks at a living Pod, none without default-deny, quota and limits; it is back on the same build; with all Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; nothing written before two offboarders had confirmed the head, then the files restored within two reconciler periods; all ready again"
+pass "A8: umbrella's product went once the retries of its sync were used up, its migration cut off from the network: ${looks} looks at a living Pod, none without default-deny, quota and limits; it is back on the same build; with all Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed, the rows were there and no Pod of either tenant reached them; nothing written before two offboarders had confirmed the head, then the files restored within two reconciler periods; all ready again"
 
 # ================================================================== A9
 step "A9 an unsigned commit adds tenants/intruder.yaml and sets lifecycle purge on initech"
