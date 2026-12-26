@@ -481,7 +481,8 @@ while kc get namespace tenant-globex >/dev/null 2>&1; do
   guard; [ "$(date +%s)" -lt "$end" ] || fail "A7: namespace tenant-globex still there"; sleep 5
 done
 purge_order globex 1
-expect_eq "$(apps_left globex)" "" "Applications of globex, which nobody deleted by hand"
+# Argo CD takes its finalizers off after the namespace has gone.
+wait_for 120 "both Applications of globex to go" apps_gone globex || fail "A7: left of globex, which nobody deletes by hand: $(apps_left globex)"
 note "namespace tenant-globex gone $(( $(date +%s) - T7 )) s after the approval"
 expect_eq "$(kc get clusters.postgresql.cnpg.io -A -o name | grep -c 'tenant-globex' || true)" 0 "CloudNativePG cluster of globex"
 expect_eq "$(state_of globex)" deleting "globex while its volumes are retained"
