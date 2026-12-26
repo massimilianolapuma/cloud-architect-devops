@@ -4,7 +4,7 @@ title: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato 
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 518b8dd0762fb48c390e2d08aa27c2c6bdd83f590aa5866c04cdc41384015e93
+source_sha256: 01ee2edf2e4ed5d2e12e3b414e2de4ef24dec7d8061f6878f4308a48b262b7e4
 ---
 
 # ADR 0017: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato e buste sigillate tenuti fuori
