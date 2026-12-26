@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- dotnet/Tls.cs and dotnet/Names.cs alone, for suite/rules.test.mjs. No package, so building it asks nothing of the network. -->
+  <!-- dotnet/Tls.cs, dotnet/Names.cs and dotnet/Rights.cs alone, for suite/rules.test.mjs. No package, so building it asks nothing of the network. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
@@ -11,5 +11,6 @@
   <ItemGroup>
     <Compile Include="../../dotnet/Tls.cs" />
     <Compile Include="../../dotnet/Names.cs" />
+    <Compile Include="../../dotnet/Rights.cs" />
   </ItemGroup>
 </Project>

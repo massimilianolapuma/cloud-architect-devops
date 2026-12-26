@@ -101,6 +101,17 @@ export const cases = {
     await w.fresh(); await w.upTo('1.6.1', '1.7.0'); await w.go('1.6.1');
     eq((await w.facts()).pair, ['1.7', '1.6']); await w.unchanged('1.5.1', /not one of the two releases/);
   },
+  'E2 a login that was shut out can be dropped': async (w) => {
+    await w.fresh(); await w.upTo('1.6.1', '1.7.1'); eq((await w.facts()).rights, ['1.6', '1.7']);
+    // The platform takes back the right to connect, which it gave, and drops the login. All the rest is the migrator's.
+    const drop = (release) => w.admin.send({ op: 'drop-login', release }); const holds = (release) => w.do('holds', { release }); const names = (...r) => r.map((x) => w.s.login(x));
+    const left = await holds('1.5'); const out = await drop('1.5');
+    assert.ok('ok' in out, `the login of 1.5 was not dropped: ${out.error}; it still holds: ${left.join(', ')}`);
+    eq(left, []); eq(await w.do('names'), names('1.6', '1.7'));
+    // The control: 1.6 has its rights. Only PostgreSQL refuses to drop it, so elsewhere what the login holds is the proof, not the drop.
+    assert.ok((await holds('1.6')).length > 0, 'the control has to see the rights of 1.6'); const kept = await drop('1.6');
+    if (w.s.keepsHolder) { error(kept, w.s.keepsHolder); eq(await w.do('names'), names('1.6', '1.7')); eq((await w.facts()).rights, ['1.6', '1.7']); } else { eq(Object.keys(kept), ['ok']); eq(await w.do('names'), names('1.7')); w.note('this engine drops a login that still has its rights too'); }
+  },
   'E2 the application against each fact: every write is refused, its own start row is accepted': async (w) => {
     await w.fresh(); const { '1.6.1': a } = await w.upTo('1.6.1'); const before = await w.facts();
     for (const [what, q] of Object.entries(w.s.tamper)) { const r = await a.send(q); assert.ok('error' in r, `${what}: accepted: ${JSON.stringify(r)}`); assert.match(r.error, w.s.tamperDenied ?? w.s.denied, what); }
