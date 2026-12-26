@@ -440,6 +440,22 @@ test('W8 4: no owner, finalizer, hook or sync option', () => {
   const held = product('Deployment'); held.metadata.finalizers = ['foregroundDeletion']; const more = structuredClone(held); more.metadata.finalizers.push('example.com/never');
   const [same, added] = ask([[held, held], [more, held]], FENCED); assert.deepEqual(same.messages, []); assert.match(added.messages.join(), why);
 });
+test('W8 4: the same in the templates: of the Pods, and of the Jobs that a CronJob makes', () => {
+  const why = /product-fence: .*hook, a sync option, an owner or a finalizer/; const owner = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; const never = ['example.com/never'];
+  const cases = (at_, where) => [[`an owner of ${where}`, (o) => { (at_(o).metadata ??= {}).ownerReferences = owner; }, why], [`a finalizer of ${where}`, (o) => { (at_(o).metadata ??= {}).finalizers = never; }, why]];
+  for (const kind of ['Deployment', 'Job', 'CronJob']) refuses(product(kind), cases(template, 'its Pods'), FENCED);
+  refuses(product('CronJob'), cases((o) => o.spec.jobTemplate, 'its Jobs'), FENCED);
+  // A template is the chart's alone, so what the living one has is no excuse; and a deletion is not held up.
+  const held = product('Deployment'); template(held).metadata.finalizers = never;
+  const [changed, gone] = ask([[held, held], { gone: held }], FENCED); assert.match(changed.messages.join(), why); assert.deepEqual(gone.messages, []);
+});
+test('W8 6: no Pod takes a priority, by a class or by a number', () => {
+  const why = /product-fence: .*priority/;
+  for (const kind of ['Deployment', 'Job', 'CronJob']) {
+    refuses(product(kind), [...['system-node-critical', 'system-cluster-critical', 'anything'].map((c) => [c, (o) => { template(o).spec.priorityClassName = c; }, why]), ...[2000001000, 1, 0].map((p) => [`the number ${p}`, (o) => { template(o).spec.priority = p; }, why])], FENCED);
+    const none = product(kind); template(none).spec.priorityClassName = ''; assert.deepEqual(ask([none], FENCED)[0].messages, [], 'an empty name is none');
+  }
+});
 test('W8 5: no Pod runs as an account of the platform', () => {
   const why = /product-fence: .*account of the platform/;
   for (const kind of ['Deployment', 'Job', 'CronJob']) {

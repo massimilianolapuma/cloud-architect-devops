@@ -43,8 +43,9 @@ What the account may touch is a right: eight kinds in its own namespace, five ve
 1. It makes, changes and deletes only objects with the mark of this tenant's `--product` Application, the living object included. So nothing of the platform, of the database operator or of a person.
 2. A Service has the closed list of fields of `tenant-fence`, word for word, and is `ClusterIP`.
 3. No Pod has a label of `cnpg.io/`.
-4. No owner, finalizer, hook or sync option.
+4. No owner, finalizer, hook or sync option. No owner and no finalizer in the template of its Pods either, nor in that of the Jobs that a CronJob makes.
 5. No Pod runs as `product-deployer`, `tenant-secrets` or `tenant-*`, and no account of the product has such a name.
+6. No Pod has a `priorityClassName` or a `priority`: it could push Pods of the platform, or of another tenant, out of a full node. The release writer refuses it too.
 
 It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. B24 asks a cluster for it, `task ref:product-application` with a real sync; neither has run yet.
 
