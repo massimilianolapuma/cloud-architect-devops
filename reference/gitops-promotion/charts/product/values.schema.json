@@ -16,6 +16,7 @@
     "arrivalChart": { "type": "string" },
     "copied": { "type": "object" },
     "accepting": { "type": "boolean" },
+    "productWaits": { "const": true },
     "oldCopy": { "type": "boolean" },
     "rehearsal": { "type": "object" },
     "encryptedColumns": { "type": "string" },

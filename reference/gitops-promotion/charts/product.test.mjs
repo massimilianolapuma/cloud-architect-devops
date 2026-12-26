@@ -50,6 +50,10 @@ test('F6 a rehearsal, an acceptance and a tier change leave the product on; a wo
   for (const tenant of [{ rehearsal: { stop: 1 }, arrival: MOVE.arrival }, { arrivalChart: MOVE.arrivalChart }, { move: 'standard-to-premium' }, { move: 'standard-to-premium-retire' }]) assert.equal(render({ tenant }), on, JSON.stringify(tenant));
   assert.equal(objects(render({ tenant: { move: 'leaving' } })).find((x) => x.kind === 'Deployment').spec.replicas, 0);
 });
+test('F6 a file with productWaits is accepted, and only with the value true', () => {
+  render({ extraTenant: 'productWaits: true\n' });
+  assert.throws(() => render({ extraTenant: 'productWaits: false\n' }), /productWaits/);
+});
 test('F6 refuses values that differ from the parameters', () => {
   for (const [k, v, why] of [['expectedId', 'beta', /id/], ['expectedEnv', 'test', /env/], ['expectedGeneration', '2', /generation/], ['expectedChart', `sha256:${'0'.repeat(64)}`, /another chart/]])
     assert.throws(() => render({ expected: { [k]: v } }), why, k);
