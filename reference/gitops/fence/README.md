@@ -37,7 +37,7 @@ out, one at a time (26,812 changes), and expects a refusal, but for a short list
 
 **What outlives an Application.** Six objects of the tenant's namespace carry `Prune=false,Delete=false` and `IgnoreExtraneous`: `default-deny`, the quota, the limits, the account `product-deployer`, and the RoleBindings `product-deployer` and `tenant-manager-pods`. The policy knows them by name and gives the second mark to no other object but the Namespace. At a purge the first three lose both marks; the namespace takes the other three along.
 
-**The Job of a stop** (`move-<id>--out-<n>`) first waits until no Pod of the tenant is left. So its deadline is 14,400 s and exactly the number behind `--pods-wait-seconds`, and it has one `podFailurePolicy`, exit code 12 ends it. Beside that Kubernetes sets `podReplacementPolicy: Failed`, the only value it then allows, and the policy wants it there and `TerminatingOrFailed` for every other Job.
+**The Job of a stop** (`move-<id>--out-<n>`) first waits until no Pod of the tenant is left. So its deadline is 17,100 s, 14,400 and the longest wait, 2,700; `--pods-wait-seconds` is a whole number from 0 to 2,700, the value of this cluster. And it has one `podFailurePolicy`, exit code 12 ends it. Beside that Kubernetes sets `podReplacementPolicy: Failed`, the only value it then allows, and the policy wants it there and `TerminatingOrFailed` for every other Job.
 
 ## The product's own Application
 

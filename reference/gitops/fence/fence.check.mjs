@@ -151,13 +151,12 @@ test('W1 the Job that waits for the last Pod: `podReplacementPolicy` is `Failed`
   refuses(filledJob(out), [['the value of the other Jobs', (o) => { o.spec.podReplacementPolicy = 'TerminatingOrFailed'; }, shape], ['no rule for the exit code', (o) => { delete o.spec.podFailurePolicy; }, shape],
     ['another exit code', rule((x) => { x[0].onExitCodes.values = [1]; }), shape], ['one more', rule((x) => { x[0].onExitCodes.values.push(1); }), shape], ['every other one', rule((x) => { x[0].onExitCodes.operator = 'NotIn'; }), shape],
     ['a failure that does not count', rule((x) => { x[0].action = 'Ignore'; }), shape], ['a second rule', rule((x) => { x.push({ action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', status: 'True' }] }); }), shape], ['any container', rule((x) => { delete x[0].onExitCodes.containerName; }), shape],
-    ['the time of the other runs', (o) => { o.spec.activeDeadlineSeconds = 14400; }, shape], ['more time than the wait', (o) => { o.spec.activeDeadlineSeconds = 27100; }, shape], ['a wait without its time', arg('--pods-wait-seconds', '9000'), shape], ['no wait', pod((_, c) => c.args.splice(c.args.indexOf('--pods-wait-seconds'), 2)), shape],
-    ['a wait that is no number', arg('--pods-wait-seconds', '2700s'), /an argument of a Job/]]);
+    ['the time of the other runs', (o) => { o.spec.activeDeadlineSeconds = 14400; }, shape], ['more time than the wait', (o) => { o.spec.activeDeadlineSeconds = 27100; }, shape], ...['2701', '3000', '9000', '10000', '-1', '2700s', 'long', ''].map((v) => [`a wait of '${v}'`, arg('--pods-wait-seconds', v), /an argument of a Job/]), ['no wait', pod((_, c) => c.args.splice(c.args.indexOf('--pods-wait-seconds'), 2)), shape]]);
   const policy = structuredClone(out.spec.podFailurePolicy);
   for (const [f, name] of [['departing', /^provision-/], ['copied', /--in-/], ['copied', /--erasures-/], ['prepared', /--pair-/]]) refuses(pick(tenant(examples[f]), 'Job', name), [
     ['the rule', (o) => { o.spec.podFailurePolicy = policy; o.spec.podReplacementPolicy = 'Failed'; }, shape], ['the other value', (o) => { o.spec.podReplacementPolicy = 'Failed'; }, shape], ['the longer time', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the wait', arg('--pods-wait-seconds', '2700'), shape]]);
-  // A shorter wait on another platform: the deadline follows it.
-  assert.deepEqual(ask(tenant(examples.departing, { platform: { provisioning: { podsWaitSeconds: 60 } } })).flatMap((a) => a.messages), []);
+  // A wait of this cluster's own; the deadline stays.
+  for (const podsWaitSeconds of [0, 9, 60, 120, 999, 1000, 2699, 2700]) assert.deepEqual(ask(tenant(examples.departing, { platform: { provisioning: { podsWaitSeconds } } })).flatMap((a) => a.messages), [], `${podsWaitSeconds}`);
 });
 test('W1 the objects of the sample product pass in the tenant\'s namespace', () => {
   const meta = { apiVersion: 'v1', metadata: { name: 'app' } };

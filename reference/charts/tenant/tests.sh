@@ -478,7 +478,7 @@ expect "no credential is delivered" "$(delivery acme)" ""
 expect "one Job of the move, named after the stop" "$(mname) $(mlabel mode) $(mlabel generation) $(mlabel stop) $(mlabel rehearsal)" "move-acme--out-123456789 out 3 123456789 null"
 expect "it runs as the account of the move" "$(q "${MJOB} | .spec.template.spec | .serviceAccountName + \" \" + (.automountServiceAccountToken | tostring)")" "tenant-acme true"
 expect "its arguments" "$(margs)" \
-  "--mode out --tenant acme --generation 3 --stop 123456789 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-folder /move --move-entry moves/tenant-acme --pods-wait-seconds 2700 --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
+  "--mode out --tenant acme --generation 3 --stop 123456789 --pods-wait-seconds 2700 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-folder /move --move-entry moves/tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
 # It waits for the last Pod before it touches the login. That time is on top of the four hours of its work, and when it
 # runs out (exit code 12) no further try begins. Kubernetes wants `Failed` beside a podFailurePolicy.
 rules_of() { q "$1 | .spec | (.activeDeadlineSeconds | tostring) + \" \" + (.podReplacementPolicy // \"none\") + \" \" + ((.podFailurePolicy // {}) | to_json(0))"; }
@@ -486,8 +486,11 @@ expect "its deadline has room for the wait, and exit code 12 ends it" "$(rules_o
   '17100 Failed {"rules":[{"action":"FailJob","onExitCodes":{"containerName":"move","operator":"In","values":[12]}}]}'
 expect "the container has the name that the rule means" "$(q "${MJOB} | .spec.template.spec.containers[0].name")" "move"
 expect "the provisioning Job has none of it" "$(rules_of "$PJOB" | cut -d' ' -f2-)" "none {}"
-state departing --set platform.provisioning.podsWaitSeconds=60
-expect "a shorter wait, and the deadline with it" "$(margs | grep -o -- '--pods-wait-seconds [0-9]*') $(rules_of "$MJOB" | cut -d' ' -f1)" "--pods-wait-seconds 60 14460"
+for wait in 0 120; do
+  state departing --set "platform.provisioning.podsWaitSeconds=${wait}"
+  expect "a wait of this cluster's own, ${wait}: the deadline stays" "$(margs | grep -o -- '--pods-wait-seconds [0-9]*') $(rules_of "$MJOB" | cut -d' ' -f1)" "--pods-wait-seconds ${wait} 17100"
+done
+for wait in 2701 -1 text; do expect "a wait of ${wait}: refused" "$(state departing --set "platform.provisioning.podsWaitSeconds=${wait}" 2>&1 >/dev/null | grep -o podsWaitSeconds | head -1)" "podsWaitSeconds"; done
 state departing
 expect "the provisioning Job makes the entry of this stop" "$(pargs | grep -o -- '--move-state.*')" "--move-state departing --generation 3 --stop 123456789 --db-ca-file /db-ca/ca.crt"
 expect "waves: role, provisioning Job, Job of the move" "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$PJOB") $(jwave "$MJOB")" "2 4 8"

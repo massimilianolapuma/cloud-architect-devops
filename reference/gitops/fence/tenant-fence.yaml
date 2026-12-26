@@ -370,7 +370,7 @@ spec:
           && !object.spec.?manualSelector.orValue(false)
           && object.spec.?backoffLimit.orValue(6) == 3
           && (variables.waits
-            ? variables.argText.contains('\n--pods-wait-seconds\n' + string(object.spec.?activeDeadlineSeconds.orValue(0) - 14400) + '\n')
+            ? object.spec.?activeDeadlineSeconds.orValue(0) == 17100 && '--pods-wait-seconds' in variables.args
               && object.spec.?podFailurePolicy == optional.of(dyn({'rules': dyn([dyn({'action': dyn('FailJob'), 'onExitCodes': dyn({'containerName': dyn('move'), 'operator': dyn('In'), 'values': dyn([dyn(12)])})})])}))
             : object.spec.?activeDeadlineSeconds.orValue(0) in [300, 600, 900, 14400] && !has(object.spec.podFailurePolicy) && !('--pods-wait-seconds' in variables.args))
           && object.spec.?parallelism.orValue(1) == 1 && object.spec.?completions.orValue(1) == 1 && object.spec.?completionMode.orValue('NonIndexed') == 'NonIndexed'
@@ -455,7 +455,7 @@ spec:
               '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
               '--source-result': '[0-9a-f]{64}', '--source-stop': '[0-9]+', '--transit-key': variables.tenant, '--move-entry': 'moves/' + variables.tenant,
               '--move-key': variables.tenant + '--move-[0-9]+', '--move-public-key': '[A-Za-z0-9+/]+={0,2}',
-              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move', '--keep-key': 'true', '--pods-wait-seconds': '[0-9]{1,4}'
+              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move', '--keep-key': 'true', '--pods-wait-seconds': '0|[1-9][0-9]{0,2}|1[0-9]{3}|2[0-6][0-9]{2}|2700'
             }[?f].orValue('[^\\s\\S]') + ')\n')))
       reason: Forbidden
       message: "tenant-fence: an argument of a Job in provisioning is unknown, there twice, or names something that is not this tenant's or the platform's"
