@@ -407,6 +407,10 @@ tm_forward
 pass "X2: back and forward again with the same Pods; a suspension is applied in each layout; back refused while a tenant is being opened"
 step "the end of the tenants"
 for id in spx-std spx-prem spx-susp spx-new; do offboard "$id"; done
+# A premium tenant's volume is kept until a person removes it (PC16): only then the tenant is deleted.
+namespace_gone() { [ -z "$(kc get namespace tenant-spx-prem --ignore-not-found -o name)" ]; }
+until_true 1200 "the namespace of spx-prem is gone" namespace_gone
+bash "${ROOT}/reference/control-plane/purge-volumes.sh" spx-prem
 for id in spx-std spx-prem spx-susp spx-new; do wait_field "$id" .state deleted 1800 "$id"; done
 rm -rf "$KEPT"
 fi
