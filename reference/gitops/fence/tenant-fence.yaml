@@ -1,15 +1,16 @@
 # The fence around a tenant's Application, at the API server (decision D1 of the provider migration).
 #
-# Two charts make one Application: the tenant chart, which is the platform's, and the product chart. The
-# AppProject `tenants` allows both what the first one needs, also in `data` and `provisioning`. The release
-# writer checks what a product chart renders, but once, and Argo CD renders it again at every later state. This
-# policy looks at every object when Argo CD writes it.
+# The Application `tenant-<id>` holds the platform's tenant chart, and nothing of the product, which has an Application, an
+# account and a policy of its own (product-fence.yaml). It writes as Argo CD's own account, also in `data` and
+# `provisioning`, where the credentials of all tenants are within reach, and its chart comes from a repository that is not
+# verified. This policy looks at every object when Argo CD writes it.
 #
-# The principle: **nothing is listed as forbidden.** It cannot tell which of the two charts an object is from,
-# and if both render the same one the later chart wins. So an object with the kind or the name of a platform
-# object has to be, field by field, what the tenant chart makes. That part is generated from the chart
-# (generate.mjs); the Job, whose arguments are partly free, has lists of the fields that may be there.
-# `task charts:check` fails when the chart and this file do not agree.
+# The principle: **nothing is listed as forbidden.** Every object has to be, field by field, what the tenant chart makes.
+# That part is generated from the chart (generate.mjs); the Job, whose arguments are partly free, has lists of the fields
+# that may be there. `task charts:check` fails when the chart and this file do not agree.
+#
+# If impersonation is ever switched off, a product's objects arrive as Argo CD's own and are refused here: no name of an
+# Application may end in `--product`, and the kinds of a product are not among those below.
 #
 # Whose object it is: the annotation argocd.argoproj.io/tracking-id, `<Application>:<group>/<kind>:<ns>/<name>`.
 # Argo CD writes it over whatever a chart put there (README.md names the places in its source).
@@ -74,8 +75,8 @@ spec:
     - {name: kind, expression: "request.kind.group + '/' + request.kind.kind"}
     - {name: ns, expression: "object.metadata.?namespace.orValue('')"}
     - {name: name, expression: "object.metadata.?name.orValue('')"}
-    # An id has no two hyphens in a row: what the platform adds to it begins with two. The second
-    # Application of a tenant is its rehearsal (rehearsals.yaml).
+    # An id has no two hyphens in a row: what the platform adds to it begins with two. Of the tenant's other
+    # Applications the rehearsal is written by this account (rehearsals.yaml), the product is not.
     - name: readable
       expression: >-
         size(variables.tracking) == 3 && variables.application != '' && variables.tracking[1] == variables.kind
@@ -104,12 +105,6 @@ spec:
         : variables.kind == 'rbac.authorization.k8s.io/Role' ? object.?rules[?0].?resourceNames[?0].orValue('').replace('-ca', '').replace('-app', '')
         : variables.kind == 'external-secrets.io/ExternalSecret' && variables.name.startsWith('ca-') ? variables.name.substring(3) : ''
     - {name: server, expression: "variables.serverNamed.matches('^' + variables.serverForm + '$') ? variables.serverNamed : variables.tenant"}
-    # The kinds that a product may have. Every other kind is the platform's.
-    - name: product
-      expression: >-
-        variables.here && variables.kind in ['/ConfigMap', '/Service', 'apps/Deployment', 'batch/Job', 'batch/CronJob',
-          'autoscaling/HorizontalPodAutoscaler', 'policy/PodDisruptionBudget', '/ServiceAccount']
-        && !(variables.kind == '/ServiceAccount' && variables.name in ['tenant-secrets', 'product-deployer'])
     # Beside the Namespace, what outlives this Application: the guardrails, and account and rights of the product's
     # Application (product-fence.yaml) and of tenant-manager.
     - name: outlives
@@ -142,7 +137,7 @@ spec:
       message: "tenant-fence: a tenant's Application writes in its own namespace, in data and in provisioning; its rehearsal writes one Job, with its claim and its Pod"
     # The names, and what is in the objects, are for the rules below.
     - expression: >-
-        variables.skipped || variables.product || variables.ns == ''
+        variables.skipped || variables.ns == ''
         || (variables.here && variables.kind in ['/ServiceAccount', '/ResourceQuota', '/LimitRange', 'networking.k8s.io/NetworkPolicy',
           'rbac.authorization.k8s.io/Role', 'rbac.authorization.k8s.io/RoleBinding', 'external-secrets.io/SecretStore',
           'external-secrets.io/ExternalSecret', 'postgresql.cnpg.io/Cluster'])
@@ -151,12 +146,12 @@ spec:
         || (variables.inJobs && variables.kind in ['/ServiceAccount', 'external-secrets.io/SecretStore', 'external-secrets.io/ExternalSecret', 'batch/Job',
           '/PersistentVolumeClaim', '/Pod'])
       reason: Forbidden
-      message: "tenant-fence: a kind that neither a product nor the tenant chart has there"
+      message: "tenant-fence: a kind that the tenant chart does not have there"
 
     # --- metadata ---
     # Of a platform object: what the tenant chart sets, what the API server fills in, and the rest as it was.
     - expression: >-
-        variables.skipped || variables.product || (
+        variables.skipped || (
           object.metadata.all(k, k in ['name', 'namespace', 'labels', 'annotations', 'uid', 'resourceVersion', 'generation', 'creationTimestamp',
             'managedFields', 'selfLink'] || (k == 'finalizers' && variables.kind == '/PersistentVolumeClaim' && object.metadata.finalizers == ['kubernetes.io/pvc-protection'])
             || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
@@ -176,42 +171,12 @@ spec:
             || (request.operation == 'UPDATE' && variables.kind != '/Namespace' && object.metadata.labels[?k] == oldObject.metadata.?labels[?k])))
       reason: Forbidden
       message: "tenant-fence: a name, label, annotation or owner on a platform object that the tenant chart does not set"
-    # Of a product's object. Sync options and hooks let Argo CD delete an object before it makes the new one.
-    - expression: >-
-        !variables.product || (
-          object.metadata.?annotations.orValue({}).all(k, !k.startsWith('helm.sh/') && (!k.startsWith('argocd.argoproj.io/')
-            || k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave']))
-          && object.metadata.all(k, !(k in ['ownerReferences', 'finalizers']) || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k])))
-      reason: Forbidden
-      message: "tenant-fence: an object of a product has a hook, a sync option, an owner or a finalizer"
     - expression: >-
         variables.skipped || variables.kind != '/Namespace' || (object.metadata.?labels[?'pod-security.kubernetes.io/enforce'].orValue('') == 'restricted'
           && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) && object.?spec.orValue({}).all(k, k == 'finalizers')
           && object.?spec.?finalizers.orValue([]).all(f, f == 'kubernetes'))
       reason: Forbidden
       message: "tenant-fence: a tenant's namespace keeps Pod Security restricted"
-
-    # --- a product's objects that reach out of its Pods ---
-    - expression: >-
-        !variables.product || variables.kind != '/Service' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP'
-          && object.spec.all(k, k in ['type', 'ports', 'selector', 'clusterIP', 'clusterIPs', 'ipFamilies', 'ipFamilyPolicy', 'sessionAffinity',
-            'sessionAffinityConfig', 'internalTrafficPolicy', 'publishNotReadyAddresses']))
-      reason: Forbidden
-      message: "tenant-fence: a Service of a product is inside the cluster only"
-    # The network rules of a premium tenant's server follow this label.
-    - expression: >-
-        !variables.product || !(variables.kind in ['apps/Deployment', 'batch/Job', 'batch/CronJob'])
-        || (variables.kind == 'batch/CronJob' ? object.?spec.?jobTemplate.?spec.?template : object.?spec.?template).?metadata.?labels.orValue({}).all(k, !k.contains('cnpg.io/'))
-      reason: Forbidden
-      message: "tenant-fence: a Pod of a product takes the label of a database server"
-    # Whoever makes a Pod can use every account of the namespace, and its token. These are the platform's, `tenant-*`
-    # with that of the tenant's own database server. The same rule is in product-fence.yaml.
-    - expression: >-
-        !variables.product || !(variables.kind in ['apps/Deployment', 'batch/Job', 'batch/CronJob'])
-        || ['serviceAccountName', 'serviceAccount'].all(f, [(variables.kind == 'batch/CronJob' ? object.?spec.?jobTemplate.?spec.?template : object.?spec.?template).?spec[?f].orValue('')].all(a,
-          a != 'product-deployer' && !a.startsWith('tenant-')))
-      reason: Forbidden
-      message: "tenant-fence: a Pod of a product runs as an account of the platform"
 
     # --- what the tenant chart makes, whole ---
     # BEGIN generated by generate.mjs
@@ -266,7 +231,6 @@ spec:
         variables.skipped || !(variables.here && variables.kind == '/ServiceAccount') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'automountServiceAccountToken'])
           && ((variables.name == 'product-deployer' && ((object[?'automountServiceAccountToken'] == optional.of(dyn(false)))))
           || (variables.name == 'tenant-secrets' && ((object[?'automountServiceAccountToken'] == optional.of(dyn(false)))))))
-          || !(variables.name in ['product-deployer', 'tenant-secrets'])
       reason: Forbidden
       message: "tenant-fence: a ServiceAccount in the tenant's namespace is not one that the tenant chart makes"
     - expression: >-

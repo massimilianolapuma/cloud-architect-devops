@@ -11,7 +11,7 @@ spec:
     - {server: https://kubernetes.default.svc, namespace: "tenant-rec-*"}
     - {server: https://kubernetes.default.svc, namespace: rec-data}
     - {server: https://kubernetes.default.svc, namespace: provisioning}
-  # As whom Argo CD writes, once impersonation is on: its own account, as before. Without a matching entry a sync
+  # As whom Argo CD writes, with impersonation on: its own account. Without a matching entry a sync
   # fails and a deletion runs with the controller's rights all the same (reference/gitops/projects.test.mjs).
   destinationServiceAccounts:
     - {server: https://kubernetes.default.svc, namespace: "*", defaultServiceAccount: "argocd:argocd-application-controller"}

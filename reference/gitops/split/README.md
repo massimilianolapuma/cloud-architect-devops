@@ -18,7 +18,7 @@ Nothing of this changes anything for a tenant. `plan` and `apply` refuse while o
 
 1. The tenant chart with the account `product-deployer`, its RoleBinding, and the marks `Prune=false,Delete=false`.
 2. The project `products`, and an entry in `destinationServiceAccounts` of **every** project that an Application uses. Then impersonation in `argocd-cm`: `enabled` and `enforced`, both `"true"`.
-3. **The new placeholder, version `0.0.1`: in the registry, its digest in the ApplicationSets, and in `observer.placeholderChart` of `tenant-manager`, all three together.** The bootstrap keeps a placeholder that a registry has already, and `0.0.0` never fails beside a waiting release. Then one of the two guards of a tier change is missing, and nothing says so.
+3. **The new placeholder, version `0.0.1`: in the registry, its digest in the ApplicationSets, and in `observer.placeholderChart` of `tenant-manager`, all three together.** `0.0.0` never fails beside a waiting release. Then one of the two guards of a tier change is missing, and nothing says so.
 4. `tenant-manager` with its new chart and image, and `argocd.productsProject` empty.
 5. The project `tenants` **keeps** the kinds of a product, the registry and the release repositories. An object of a kind that its project does not have is invisible, not reported.
 6. Every tenant `ready` or `suspended` and applied. No move, tier change, purge, rehearsal or opening under way. Every Application `Synced` and `Healthy`, with no operation and no error.
@@ -49,7 +49,9 @@ Non-production first, one hub at a time.
 
 ## Days later
 
-In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`. Not earlier. After that, `back` refuses until they are in it again.
+In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`, and the rules for a product leave the policy `tenant-fence`. **The files of this repository are at that state already.** So a hub that is still to be changed over keeps its own project `tenants` and its own `tenant-fence` until then: with the new ones Argo CD would refuse every object of a product, or not see it. After that, `back` refuses until the kinds are in the project again; the old policy has to come back with them, which the script does not check.
+
+`check.sh changeover` makes the old layout on a hub of today: the project from `one-application/`, and the fence told to let its own tenants (`tenant-spx-*`) pass. **So that proof does not show the fence beside the old layout.**
 
 ## An installation of its own
 
@@ -57,4 +59,4 @@ In a commit of its own the kinds that only a product has, the registry and the r
 
 ## State of the proof
 
-`plan.test.mjs` and `changeover.test.mjs` pass. **`check.sh` has not run yet**, neither part: it needs the ApplicationSets of the new layout and a cluster. Its results go into `RESULTS.md` when it has.
+`plan.test.mjs` and `changeover.test.mjs` pass. **`check.sh` has not run yet**, neither part: it needs a cluster (`task ref:product-application`, `task ref:product-changeover`; a hub without a living tenant, so after `task testbed:down` and `task controlplane:up`). Its results go into `RESULTS.md` when it has.

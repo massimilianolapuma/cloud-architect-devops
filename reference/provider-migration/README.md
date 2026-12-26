@@ -26,7 +26,7 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
-| `task ref:provider-migration-source` | About 31 min before the waits for a Pod were added, and since then not run: C1, the source half. **S1 waits as long as the chart says (`podsWaitSeconds`), 45 min if nobody has set less.** It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
+| `task ref:provider-migration-source` | About 31 min before the waits for a Pod were added, and since then not run: C1, the source half. The task makes the hub with `CAD_PODS_WAIT_SECONDS=120`: S1 waits that long, and without it 45 min. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
 | `task ref:provider-migration-target` | About 34 min: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |

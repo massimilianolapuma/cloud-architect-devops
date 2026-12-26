@@ -2,8 +2,9 @@
 # Brings up the control plane of the proof on minikube profile cad (plan Task 10,
 # ADR 0006): CloudNativePG with the registry and the shared tenant cluster, OpenBao (not
 # in dev mode, on a PostgreSQL of its own) and External Secrets, the in-cluster Git server and chart registry, Argo CD with the
-# AppProject `tenants` (sourceIntegrity strict), the fence and the three ApplicationSets, and tenant-manager.
+# AppProjects `tenants` and `products` (sourceIntegrity strict), the fence and the five ApplicationSets, and tenant-manager.
 # Idempotent: what exists is kept; per-run secrets are generated only when absent.
+# CAD_PODS_WAIT_SECONDS: how long a stop for a move waits for the last Pod (0 to 2700; without it, as the chart says).
 # CAD_BAO_SEAL=static|shares: how a new OpenBao is opened (parts.sh). CAD_KEYS_DIR: where its key material goes.
 # Versions: versions.sh. Assertions: check.sh. Remove everything: task testbed:down.
 set -euo pipefail
@@ -35,6 +36,7 @@ if kc -n argocd get applicationset tenants >/dev/null 2>&1; then
   setup_fail "this profile has the ApplicationSet of an earlier bootstrap: run task testbed:down, then this again"
 fi
 
+part_layout
 part_images
 part_operators
 part_platform

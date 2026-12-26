@@ -76,17 +76,10 @@ function cluster() {
   writeFileSync(join(dir, 'state.json'), JSON.stringify(state)); execFileSync(join(bin, 'kubectl'), ['--context', 'cad', 'annotate'], { env: { ...process.env, FAKE: dir } }); // the first comparison
   return c;
 }
-// The new layout, as reference/gitops/applicationsets.sh prints it once the ApplicationSets are split.
-const NEW_SETS = () => { const f = join(root, 'new-sets.mjs'); writeFileSync(f, `import { readFileSync } from 'node:fs';
-for (const n of ['nonprod', 'prod']) {
-  const s = JSON.parse(readFileSync(${JSON.stringify(at('./one-application/'))} + 'tenants-' + n + '.json', 'utf8').replaceAll('__PLACEHOLDER__', process.argv[2]));
-  const p = structuredClone(s); const [t, r, f, g] = s.spec.template.spec.sources; s.spec.template.spec.sources = [t, f];
-  p.metadata.name = 'products-' + n; p.spec.template.metadata = { ...p.spec.template.metadata, name: 'tenant-{{ .id }}--product', labels: { 'tenant.cad/product-of': '{{ .id }}' } }; Object.assign(p.spec.template.spec, { project: 'products', sources: [r, f, g] });
-  for (const x of [s, p]) console.log('---\\n' + JSON.stringify(x));
-}`); return `node ${f}`; };
+// The new layout is the real one, as reference/gitops/applicationsets.sh prints it.
 function changeover(c, ...args) {
   const { CAD_PROFILE, ...env } = process.env;
-  const child = spawn('bash', [at('./changeover.sh'), ...args], { env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE: c.dir, SPLIT_SETS: NEW_SETS(), SPLIT_LIMIT_MINUTES: '1', SPLIT_LOOK_SECONDS: '1', ...c.env,
+  const child = spawn('bash', [at('./changeover.sh'), ...args], { env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE: c.dir, SPLIT_LIMIT_MINUTES: '1', SPLIT_LOOK_SECONDS: '1', ...c.env,
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${c.dir}/git/.insteadOf`, GIT_CONFIG_VALUE_0: `http://127.0.0.1:${port}/git/` } });
   let said = ''; for (const o of [child.stdout, child.stderr]) o.on('data', (d) => { said += d; });
   return new Promise((done) => { child.on('close', (status) => done({ status, said })); });

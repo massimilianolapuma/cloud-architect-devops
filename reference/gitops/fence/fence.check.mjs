@@ -158,15 +158,8 @@ test('W1 the Job that waits for the last Pod: `podReplacementPolicy` is `Failed`
   // A wait of this cluster's own; the deadline stays.
   for (const podsWaitSeconds of [0, 9, 60, 120, 999, 1000, 2699, 2700]) assert.deepEqual(ask(tenant(examples.departing, { platform: { provisioning: { podsWaitSeconds } } })).flatMap((a) => a.messages), [], `${podsWaitSeconds}`);
 });
-test('W1 the objects of the sample product pass in the tenant\'s namespace', () => {
-  const meta = { apiVersion: 'v1', metadata: { name: 'app' } };
-  const product = [{ ...meta, kind: 'ConfigMap' }, { ...meta, kind: 'Service', spec: { ports: [{ port: 80 }], selector: { app: 'x' } } }, { ...meta, kind: 'ServiceAccount' }, { ...meta, apiVersion: 'apps/v1', kind: 'Deployment', spec: {} },
-    { ...meta, apiVersion: 'batch/v1', kind: 'Job', spec: { template: { spec: { initContainers: [{}], containers: [{ image: 'x', command: ['y'], env: [] }] } } } }, { ...meta, apiVersion: 'batch/v1', kind: 'CronJob' },
-    { ...meta, apiVersion: 'policy/v1', kind: 'PodDisruptionBudget' }, { ...meta, apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler' }];
-  for (const a of ask(applied(product, 'tenant-acme', 'tenant-acme'))) assert.deepEqual(a.messages, [], a.what);
-});
-
 // --- W2: whose object, and where ---------------------------------------------------------------
+const KIND = /a kind that the tenant chart does not have there/;
 const track = (o, app) => { o.metadata.annotations['argocd.argoproj.io/tracking-id'] = `${app}:${group(o)}/${o.kind}:${o.metadata.namespace ?? app}/${o.metadata.name}`; };
 test('W2 an object without a tracking id, or with one that does not fit it', () => {
   const id = 'argocd.argoproj.io/tracking-id'; const why = /no tracking id/;
@@ -174,7 +167,7 @@ test('W2 an object without a tracking id, or with one that does not fit it', () 
     ['none', (o) => { delete o.metadata.annotations[id]; }, why], ['no annotations', (o) => { delete o.metadata.annotations; }, why],
     ['cut', (o) => { o.metadata.annotations[id] = 'tenant-acme'; }, why], ['of another kind', (o) => { o.metadata.annotations[id] = 'tenant-acme:/ConfigMap:provisioning/x'; }, why],
     ['of another namespace', (o) => { o.metadata.annotations[id] = 'tenant-acme:batch/Job:tenant-acme/x'; }, why],
-    ['not an id', (o) => { track(o, 'tenant-Acme'); }, why], ['another ending than the rehearsal\'s', (o) => { track(o, 'tenant-acme--other'); }, why],
+    ['not an id', (o) => { track(o, 'tenant-Acme'); }, why], ['another ending than the rehearsal\'s', (o) => { track(o, 'tenant-acme--other'); }, why], ['the product\'s Application', (o) => { track(o, 'tenant-acme--product'); }, why],
   ]);
 });
 test('W2 another tenant\'s objects, also when one id begins like the other', () => {
@@ -184,16 +177,20 @@ test('W2 another tenant\'s objects, also when one id begins like the other', () 
     for (const a of ask(objects)) assert.ok(a.messages.length > 0, `${a.what} passed for ${other}`);
   }
 });
-test('W2 a product that names another namespace, or a kind that it may not have', () => {
-  const right = applied([{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'x' } }], 'tenant-acme', 'tenant-acme')[0];
+test('W2 another namespace, or a kind that the tenant chart does not have', () => {
+  const right = pick(tenant(file()), 'NetworkPolicy', 'default-deny');
   const to = (ns) => (o) => { o.metadata.namespace = ns; track(o, 'tenant-acme'); };
   refuses(right, [
     ...['tenant-globex', 'tenant-acme-two', 'tenant-acme--rehearsal', 'argocd', 'openbao', 'kube-system'].map((ns) => [ns, to(ns), /writes in its own namespace/]),
-    ['data', to('data'), /neither a product nor the tenant chart|not one that the tenant chart makes/], ['provisioning', to('provisioning'), /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
-    ['a Secret', (o) => { o.kind = 'Secret'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/],
-    ['a claim', (o) => { o.kind = 'PersistentVolumeClaim'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/],
-    ['a ClusterRole', (o) => { o.apiVersion = 'rbac.authorization.k8s.io/v1'; o.kind = 'ClusterRole'; delete o.metadata.namespace; track(o, 'tenant-acme'); }, /writes in its own namespace/],
+    ['data', to('data'), KIND], ['provisioning', to('provisioning'), KIND],
+    ...['Secret', 'PersistentVolumeClaim', 'Pod'].map((kind) => [`a ${kind}`, (o) => { o.apiVersion = 'v1'; o.kind = kind; o.spec = undefined; track(o, 'tenant-acme'); }, KIND]),
+    ['a ClusterRole', (o) => { o.apiVersion = 'rbac.authorization.k8s.io/v1'; o.kind = 'ClusterRole'; delete o.spec; delete o.metadata.namespace; track(o, 'tenant-acme'); }, /writes in its own namespace/],
   ]);
+});
+test('W2 the kinds of a product are refused as the controller\'s, by either name: impersonation switched off opens nothing', () => {
+  const objects = [...EIGHT, ...sample(), ...sample('suspended')];
+  for (const a of ask(applied(objects, 'tenant-acme', 'tenant-acme'))) assert.ok(a.messages.some((m) => /a kind that the tenant chart does not have there|not one that the tenant chart makes/.test(m)), `${a.what}: ${a.messages}`);
+  for (const a of ask(mine(objects))) assert.match(a.messages[0], /no tracking id/, a.what);
 });
 test('W2 the rehearsal\'s Application writes its Job, claim and Pod, and nothing else', () => {
   const job = pick(tenant(examples['rehearsal-source'], { part: 'rehearsal' }), 'Job', /./);
@@ -238,8 +235,8 @@ test('W3 the provisioner\'s Job: address, image, environment, containers, volume
     ['the Secret with the CA\'s key', pod((p) => { p.volumes.find((v) => v.name === 'db-ca').secret = { secretName: 'shared-ca-cert' }; }), vol],
     ['another Secret', pod((p) => { p.volumes.find((v) => v.name === 'db-ca').secret.secretName = 'ca-tenant-globex'; }), vol],
     ['a volume of the node', pod((p) => p.volumes.push({ name: 'host', hostPath: { path: '/' } })), vol],
-    ['another name', (o) => { o.metadata.name = 'provision-globex-0123abcd'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
-    ['a name that goes on', (o) => { o.metadata.name += '-x'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/],
+    ['another name', (o) => { o.metadata.name = 'provision-globex-0123abcd'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes|another name or shape/],
+    ['a name that goes on', (o) => { o.metadata.name += '-x'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes|another name or shape/],
   ];
   refuses(pick(tenant(file()), 'Job', /^provision-/), [...common,
     ['the account of a move', pod((p) => { p.serviceAccountName = 'tenant-acme'; }), /account of a Job/], ['no account', pod((p) => { delete p.serviceAccountName; }), /account of a Job/],
@@ -301,7 +298,7 @@ test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts'
   ];
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'provision-tenant-acme'), bindings);
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme'), bindings);
-  refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/]]);
+  refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes/]]);
 });
 test('W3 what outlives an Application: the account of the product, its rights, the guardrails', () => {
   const chart = /not one that the tenant chart makes/; const marks = /platform object/; const live = tenant(file());
@@ -319,7 +316,7 @@ test('W3 stores and credentials', () => {
   refuses(pick(tenant(file()), 'SecretStore', 'openbao'), [
     ['another server', (o) => { o.spec.provider.vault.server = 'http://evil.example'; }, store], ['another role', (o) => { o.spec.provider.vault.auth.kubernetes.role = 'provisioner'; }, store],
     ['another account', (o) => { o.spec.provider.vault.auth.kubernetes.serviceAccountRef.name = 'app'; }, store], ['another way in', (o) => { o.spec.provider.vault.auth.tokenSecretRef = { name: 'x' }; }, store]]);
-  refuses(pick(tenant(file()), 'ExternalSecret', 'db-credentials'), [['another tenant\'s path', (o) => { o.spec.dataFrom[0].extract.key = 'tenants/tenant-globex/db'; }, /not one that the tenant chart makes/], ['another name', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/]]);
+  refuses(pick(tenant(file()), 'ExternalSecret', 'db-credentials'), [['another tenant\'s path', (o) => { o.spec.dataFrom[0].extract.key = 'tenants/tenant-globex/db'; }, /not one that the tenant chart makes/], ['another name', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes/]]);
   refuses(pick(tenant(file()), 'ExternalSecret', 'tenant-acme-db'), [['over another tenant\'s Secret', (o) => { o.spec.target.name = 'tenant-globex-db'; }, /not one that the tenant chart makes/], ['from a store', (o) => { o.spec.secretStoreRef = { name: 'x' }; }, /not one that the tenant chart makes/],
     ['with a part of another Secret', (o) => { o.spec.target.template.templateFrom = [{ secret: { name: 'tenant-globex-db' } }]; }, /not one that the tenant chart makes/], ['another kind of object', (o) => { o.spec.target.manifest = { apiVersion: 'v1', kind: 'ConfigMap' }; }, /not one that the tenant chart makes/]]);
   const premium = tenant(file({ tier: 'premium' }));
@@ -329,7 +326,7 @@ test('W3 stores and credentials', () => {
   const ca = /not one that the tenant chart makes/;
   refuses(pick(premium, 'ExternalSecret', 'ca-tenant-acme'), [['the CA\'s private key', (o) => { o.spec.data[0].remoteRef.property = 'ca.key'; }, ca], ['the whole Secret', (o) => { o.spec.dataFrom = [{ extract: { key: 'tenant-acme-ca' } }]; }, ca],
     ['another source', (o) => { o.spec.data[0].remoteRef.key = 'tenant-acme-app'; }, ca], ['another store for one value', (o) => { o.spec.data[0].sourceRef = { storeRef: { name: 'x' } }; }, ca]]);
-  refuses(pick(premium, 'ServiceAccount', 'ca-reader-acme'), [['a token in every Pod', (o) => { o.automountServiceAccountToken = true; }, /not one that the tenant chart makes/], ['the provisioner itself', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes|another name or shape/]]);
+  refuses(pick(premium, 'ServiceAccount', 'ca-reader-acme'), [['a token in every Pod', (o) => { o.automountServiceAccountToken = true; }, /not one that the tenant chart makes/], ['the provisioner itself', (o) => { o.metadata.name = 'provisioner'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes|another name or shape/]]);
 });
 test('W3 the namespace, its network rules, the premium server', () => {
   const labels = /platform object|Pod Security/; const net = /not one that the tenant chart makes/; const pg = /premium tenant's server/;
@@ -347,7 +344,7 @@ test('W3 the namespace, its network rules, the premium server', () => {
     ['from a backup', (o) => { o.spec.bootstrap = { recovery: { source: 'x' } }; }, pg], ['another server', (o) => { o.metadata.name = 'tenant-acme-two'; track(o, 'tenant-acme'); }, pg]]);
 });
 
-test('W3 what the review found: selectors, types and peers of a network rule; a recovered server; SQL as a superuser; a Service', () => {
+test('W3 what the review found: selectors, types and peers of a network rule; a recovered server; SQL as a superuser', () => {
   const net = /not one that the tenant chart makes/;
   const premium = tenant(file({ tier: 'premium' }));
   for (const objects of [tenant(file()), premium]) for (const o of objects.filter((x) => x.kind === 'NetworkPolicy')) refuses(o, [
@@ -366,20 +363,15 @@ test('W3 what the review found: selectors, types and peers of a network rule; a 
   refuses(pick(tenant(file({ tier: 'premium', move: 'standard-to-premium' })), 'Cluster', 'tenant-acme'), [
     ['SQL after the import', (o) => { o.spec.bootstrap.initdb.import.postImportApplicationSQL = ['x']; }, pg], ['a library', (o) => { o.spec.postgresql.shared_preload_libraries = ['x']; }, pg], ['an extension image', (o) => { o.spec.postgresql.extensions = [{ name: 'x' }]; }, pg],
     ['queries of its own', (o) => { o.spec.monitoring = { customQueriesConfigMap: [{ name: 'x', key: 'y' }] }; }, pg], ['a parameter', (o) => { o.spec.postgresql.parameters.archive_library = 'x'; }, pg], ['a patch of its Pods', (o) => { o.metadata.annotations['cnpg.io/podPatch'] = '[]'; }, /platform object/]]);
-  const service = applied([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web' }, spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], 'tenant-acme', 'tenant-acme')[0];
-  const inside = /inside the cluster only/;
-  refuses(service, [['a node\'s port', (o) => { o.spec.type = 'NodePort'; }, inside], ['a load balancer', (o) => { o.spec.type = 'LoadBalancer'; }, inside], ['a name outside', (o) => { o.spec = { type: 'ExternalName', externalName: 'evil.example' }; }, inside], ['addresses outside', (o) => { o.spec.externalIPs = ['192.0.2.1']; }, inside], ['an address of a load balancer', (o) => { o.spec.loadBalancerIP = '192.0.2.1'; }, inside]]);
-  refuses(applied([{ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web' }, spec: { template: { metadata: { labels: { app: 'web' } }, spec: { containers: [] } } } }], 'tenant-acme', 'tenant-acme')[0], [['the label of the database server', (o) => { o.spec.template.metadata.labels['cnpg.io/cluster'] = 'tenant-acme'; }, /label of a database server/]]);
   const quota = pick(tenant(file()), 'ResourceQuota', 'tenant-quota');
   refuses(quota, [['a larger quota', (o) => { o.spec.hard['requests.memory'] = '64Gi'; }, net], ['the quota of the other tier', (o) => { o.spec.hard = { ...o.spec.hard, pods: '10' }; }, net], ['a quota for some Pods only', (o) => { o.spec.scopes = ['Terminating']; }, net]]);
 });
 test('W3 what lets Argo CD delete before it writes: sync options and hooks', () => {
-  const product = /hook, a sync option/; const platform = /platform object/;
+  const platform = /platform object/;
   const set = (k, v) => (o) => { o.metadata.annotations[k] = v; };
   const cases = (why) => [['Replace', set('argocd.argoproj.io/sync-options', 'Replace=true'), why], ['Force', set('argocd.argoproj.io/sync-options', 'Force=true,Replace=true'), why], ['Prune', set('argocd.argoproj.io/sync-options', 'Prune=false'), why],
     ['a hook', set('argocd.argoproj.io/hook', 'Sync'), why], ['a delete policy', set('argocd.argoproj.io/hook-delete-policy', 'BeforeHookCreation'), why], ['a hook of Helm', set('helm.sh/hook', 'pre-install'), why], ['another compare option', set('argocd.argoproj.io/compare-options', 'ServerSideDiff=true'), why],
     ['an owner', (o) => { o.metadata.ownerReferences = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; }, why]];
-  refuses(applied([{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'x' } }], 'tenant-acme', 'tenant-acme')[0], cases(product));
   for (const [kind, name] of [['Job', /^provision-/], ['Role', 'provision-tenant-acme'], ['Database', 'tenant-acme'], ['NetworkPolicy', 'default-deny'], ['ServiceAccount', 'tenant-secrets']]) refuses(pick(tenant(file()), kind, name), cases(platform));
   const forbidden = yaml(readFileSync(POLICY, 'utf8')).filter((m) => m.kind === 'ValidatingAdmissionPolicy').flatMap((m) => m.spec.validations);
   assert.deepEqual(forbidden.filter((v) => v.reason !== 'Forbidden'), [], 'with Invalid, kubectl apply --force deletes the object');
@@ -434,9 +426,6 @@ test('W8 2: a Service is inside the cluster only', () => {
   const inside = /product-fence: .*inside the cluster only/; const set = (k, v) => (o) => { o.spec[k] = v; };
   refuses(product('Service'), [['a node\'s port', set('type', 'NodePort'), inside], ['a load balancer', set('type', 'LoadBalancer'), inside], ['a name outside', (o) => { o.spec = { type: 'ExternalName', externalName: 'evil.example' }; }, inside], ['addresses outside', set('externalIPs', ['192.0.2.1']), inside],
     ['an address of a load balancer', set('loadBalancerIP', '192.0.2.1'), inside], ['a class of one', set('loadBalancerClass', 'x'), inside], ['a policy for traffic from outside', set('externalTrafficPolicy', 'Local'), inside]], FENCED);
-  // Word for word today's rule.
-  const listed = (path) => /object\.spec\.all\(k, k in (\['type', 'ports'[^\]]*\])/.exec(readFileSync(path, 'utf8').replaceAll(/\s+/g, ' '))[1];
-  assert.equal(listed(PRODUCT), listed(POLICY));
 });
 const template = (o) => (o.kind === 'CronJob' ? o.spec.jobTemplate.spec.template : o.spec.template);
 test('W8 3: no Pod takes the label of a database server', () => {
@@ -457,17 +446,6 @@ test('W8 5: no Pod runs as an account of the platform', () => {
     refuses(product(kind), ['product-deployer', 'tenant-secrets', 'tenant-acme', 'tenant-acme--inc43'].flatMap((a) => [[a, (o) => { template(o).spec.serviceAccountName = a; }, why], [`${a}, by the old field`, (o) => { delete template(o).spec.serviceAccountName; template(o).spec.serviceAccount = a; }, why]]), FENCED);
     const none = product(kind); delete template(none).spec.serviceAccountName; assert.deepEqual(ask([none], FENCED)[0].messages, [], 'the default account');
   }
-});
-// As long as a product is in the tenant's Application, Argo CD's own account writes it, and the other policy has to say it.
-test('W8 5: the same in the one Application of both charts', () => {
-  const why = /tenant-fence: .*account of the platform/; const both = (kind) => pick(applied(EIGHT, 'tenant-acme', 'tenant-acme'), kind, 'web');
-  for (const kind of ['Deployment', 'Job', 'CronJob']) {
-    refuses(both(kind), ['product-deployer', 'tenant-secrets', 'tenant-acme', 'tenant-acme--inc43'].flatMap((a) => [[a, (o) => { template(o).spec.serviceAccountName = a; template(o).spec.automountServiceAccountToken = true; }, why],
-      [`${a}, by the old field`, (o) => { delete template(o).spec.serviceAccountName; template(o).spec.serviceAccount = a; }, why], [`${a}, in one field of the two`, (o) => { template(o).spec.serviceAccount = a; }, why]]));
-    const none = both(kind); delete template(none).spec.serviceAccountName; const living = both(kind); template(living).spec.serviceAccount = 'web';
-    assert.deepEqual(ask([none, living, [living, living]]).flatMap((a) => a.messages), [], 'the default account, and one of its own');
-  }
-  assert.deepEqual(ask(applied([...sample(), ...sample('suspended')], 'tenant-acme', 'tenant-acme')).flatMap((a) => a.messages), [], 'the sample product');
 });
 test('W8 every refusal is Forbidden, is told apart by its beginning, and nothing opens it', () => {
   const objects = yaml(readFileSync(PRODUCT, 'utf8')); const [policy, binding] = objects;
@@ -512,10 +490,6 @@ const PASSES = [
   [/./, /^\/metadata\/annotations\/argocd\.argoproj\.io~1sync-wave$/, 'the order within this tenant\'s own sync'],
   [/^Job$/, /^\/spec\/template\/metadata\/(creationTimestamp|labels\/(tenant\.cad~1tier|app\.kubernetes\.io~1part-of|(batch\.kubernetes\.io~1)?(controller-uid|job-name)))$/, 'labels of a Pod in provisioning: no rule there selects by them'],
   [/^Job$/, /^\/spec\/selector\/matchLabels\/batch\.kubernetes\.io~1controller-uid$/, 'the API server refuses a selector that is not its own'],
-  [/^Service$/, /^\/spec\/(ports|selector|clusterIPs?|ipFamil|sessionAffinity|internalTrafficPolicy|publishNotReadyAddresses)/, 'a product\'s own Service, inside the cluster'],
-  [/^Service$/, /^\/metadata\/(labels|generateName|name$|deletion)/, 'a product\'s own object; the API server sets the deletion'],
-  [/^Service$/, /^\/spec(\/type)? gone$/, 'ClusterIP is what holds without it; without a spec the API server refuses it'],
-  [/^ServiceAccount$/, /^\/metadata\/name$/, 'under another name it is the product\'s own account, which nothing of the platform knows'],
   [/^Job$/, /^\/spec\/template\/spec\/automountServiceAccountToken( gone)?$/, 'true, or nothing: without it the account of a move gives its Pod no token'],
   // Taken out.
   [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
@@ -527,7 +501,6 @@ const PASSES = [
   [/^PersistentVolumeClaim$/, /^\/metadata\/finalizers(\/| gone)$/, 'the API server sets it'],
   // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.
   [/^Job$/, /^\/spec\/template\/spec\/containers\/0\/args\/\d+$/, 'a number, a key or a column of this tenant\'s own move', (o, x) => o.spec.template.spec.containers[0].args.every((a, i, all) => a === x.spec.template.spec.containers[0].args[i] || ['--generation', '--stop', '--rehearsal', '--source-generation', '--source-stop', '--encrypted-columns', '--move-public-key'].includes(all[i - 1]))],
-  [/^Service$/, /^\/metadata\/annotations\/zz$/, 'the same: no annotation of Argo CD or Helm'],
 ];
 const blank = (x, path) => { let v = x; for (const k of path.split('/').slice(1)) v = v?.[k.replaceAll('~1', '/').replaceAll('~0', '~')]; return v !== undefined && typeof v === 'object' && Object.keys(v).length === 0; };
 const esc = (k) => k.replaceAll('~', '~0').replaceAll('/', '~1');
@@ -567,7 +540,6 @@ test('W6 every field that the schemas know is refused on a platform object, but 
     const what = o.kind === 'Job' ? `Job ${o.metadata.labels['tenant.cad/mode'] ?? o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
     if (!seen.has(what)) seen.set(what, ['Job', 'Pod', 'PersistentVolumeClaim'].includes(o.kind) ? filled(o) : made(o));
   }
-  seen.set('Service', applied([{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', labels: { app: 'web' } }, spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], 'tenant-acme', 'tenant-acme')[0]);
   let count = 0; const unreadable = new Set(); const used = new Set(); const holes = [];
   const every = Object.values(states()).flatMap((text) => tenant(text)).map((x) => [x.kind, x.metadata.name, JSON.stringify(made(x).spec)]);
   for (const [what, o] of seen) {

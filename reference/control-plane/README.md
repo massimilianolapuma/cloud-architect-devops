@@ -32,12 +32,13 @@ five tenants; `task testbed:down` removes everything.
 
 **The slow and the failure cases** are in `check-failures.sh`, `task
 ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a closed
-window past the 30 minutes (C1), the one sync that the service may start (C2), no purge
+window past the 30 minutes (C1), the syncs that the service may start (C2), no purge
 before an applied suspension (C3), a statement that outlives its Pod and does not block
-the purge (C4), a tier change while the product keeps connecting (C5), another placement setting that moves nobody (C6). Run it after
-`ref:control-plane` or after `controlplane:up`. All six passed in one run on 2026-12-24, in
-4412 s (`RESULTS.md`). `check-failures.sh C4` runs C4 to C6 alone, which took 1685 s. It
-offboards its own tenants (`cpf-*`) and puts back the two shared settings it changes. `lib.sh`
+the purge (C4), a tier change that is refused or called off because of a product, and one without a product beside a Pod that keeps connecting (C5), another placement setting that moves nobody (C6),
+a provisioning Job held for longer than a migration may take (C7), a suspension during a migration (C8), one of the two Applications that hangs (C9), a Pod that does not end before a purge (C11). Run it after
+`ref:control-plane` or after `controlplane:up`. C1 to C6 passed in one run on 2026-12-24, in
+4412 s (`RESULTS.md`), when a tenant had one Application. **The script as it is now, and C7 to C11, have not run yet.** `check-failures.sh C4` and `C7` start there. It
+offboards its own tenants (`cpf-*`) and puts back the shared things it changes. `lib.sh`
 holds what both scripts use.
 
 `purge-volumes.sh <id>` is the explicit volume purge of a premium tenant (design
@@ -58,7 +59,7 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 |---|---|---|
 | `POST /tenants` `{ id, displayName, env, tier, class?, ring? }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, on a ring that the tenant may not have, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
 | `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with the fields below; `404` |
-| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `copy`; `409` if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
+| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `close`, still with the old tier and ring; `409` if a product is seen, or nobody can tell (a tier change with a product is not built), if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
 | `PUT /tenants/{id}/ring` `{ ring }` | `operator` | `202`, the state unchanged; `409` with the reason if the tenant may not have that ring, has it already, or is `migrating`, `deleting` or `deleted`; `400` for an unknown ring |
 | `PUT /tenants/{id}/cluster`, `PUT /tenants/{id}/env` | `operator` | `409` with the reason: neither changes after creation; `404` |
 | `POST /tenants/{id}/suspension` | `operator`, alone | `202` state `suspended`, to cut access in an incident (CP-D24); `409` from `migrating`, `suspended`, `deleting` or `deleted` |
@@ -90,7 +91,9 @@ What a tenant looks like:
 | `suspension` | `asked` until the observer has seen the suspension applied, then `applied`; null when the tenant is not suspended |
 | `purgeAfter` | When the purge of an approved offboarding may start, if the suspension is applied by then; null for a suspension by an operator |
 | `held` | `{ since, reason }` while a closed sync window is what the tenant waits for (TR-D25). The state does not change; `held` is not a failure |
-| `product` | `{ chart, placeholder, since, overdue }`: the product chart's digest of the last sync that succeeded; null until the observer has seen one. `placeholder`: the tenant has no release file, so no product. `overdue`: it has been `ready` like that for more than 30 minutes; the log warns once |
+| `productWaits` | `true` while the platform's part of the tenant file has not been seen applied: the product's chart renders no Pod and no Job, and the release writer passes over the tenant. The service sets the field and takes it out by a second commit (`open-product`) |
+| `waitsForPods` | The Pods for which a purge that could begin waits, or null |
+| `product` | `{ chart, placeholder, since, overdue }`: the digest of the product chart that Argo CD compared, or of the last sync if it is not `Synced`; null until the observer has seen one. `placeholder`: the tenant has no release file, so no product. `overdue`: it has been `ready` like that for more than 30 minutes; the log warns once |
 
 - **Identifier:** 3 to 30 characters, `^[a-z][a-z0-9-]{1,28}[a-z0-9]$`, no two consecutive hyphens (CP-D13). The table's `CHECK` repeats the rule.
 - **Registry:** `tenants` keeps one row per id for ever. Onboarding is one `INSERT ... ON CONFLICT (id) DO UPDATE ... WHERE state = 'deleted'`. The `409` is the conflict that updates no row, never a read before the insert. Onboarding a deleted id again raises `generation`.
@@ -168,13 +171,17 @@ What a tenant looks like:
 - **Observer** (`Observer/`, design D7, D9, D10; ADR 0012). Every `Observer:PollSeconds` (10) it
   looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, and at
   the product of every tenant:
-  - *Applied* means: the Application `tenant-<id>` is `Synced` and `Healthy`, and no operation is
-    asked for, runs or has failed. None at all is fine: over living objects that are as Git says, a
+  - *Two Applications*, `tenant-<id>` for the platform's part and `tenant-<id>--product` for the product's
+    (`Observer:ProductsProject`; empty, there is one for both). Every rule below asks for both, and one that is not there is
+    pending. One step asks for the platform's part alone: `product-opened`, after which the file loses `productWaits`.
+  - *Applied* means: the Application is `Synced` and `Healthy`, shows no `ComparisonError` and no `InvalidSpecError` (a commit
+    whose signature is refused leaves `Synced` as it was), the tenant's file at the commit that it compared is exactly the
+    expected one, and no operation is asked for, runs or has failed. None at all is fine: over living objects that are as Git says, a
     new Application has nothing to do. And the Job in `provisioning` rendered from the current tenant
     file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move`; one Job per state,
     `provision-<id>-<digest of the state>`) completed after the Application was created.
     While suspended no Job is rendered.
-  - *A suspension is applied* when the Application is settled in the same way, **and** the tenant's file at the commit that Argo CD compared
+  - *A suspension is applied* when both Applications are settled in the same way, **and** the tenant's file at the commit that Argo CD compared
     (`status.sync.revisions`, the source with `ref: tenants`) is the suspended one. Without the last
     part the state before the suspension would pass: the Application stays `Synced` until Argo CD
     has read the commit. The service reads that file from its own clone. It then writes the event
@@ -183,8 +190,11 @@ What a tenant looks like:
     that every Pod has ended (a terminating Pod does not count for the health of its Deployment) nor
     that no statement still runs in the database.
   - *Purge* (`suspended` with a `purgeAfter`): once the suspension is applied and the date has come,
-    also when the date is that of the approval, the tenant goes to `deleting` with the event
-    `purge-started`, and the outbox writes the purge.
+    also when the date is that of the approval, **and no Pod is left in the tenant's namespace**, the tenant goes to
+    `deleting` with the event `purge-started`, and the outbox writes the purge. A namespace that ends takes its network
+    policies away without waiting for Pods. If a Pod stays, or the list cannot be read, nothing starts; after
+    `Observer:PurgePodsLateMinutes` (30) the event `purge-waits-for-pods` and an `ALERT` in the log say so, once. There is no
+    switch to go on: a person ends the Pod.
   - *Held*: see "A closed window".
   - *How it learns the Job's verification without giving the Job a registry
     credential*: the Job exits 0 only when every postcondition it checks holds, and
@@ -192,7 +202,7 @@ What a tenant looks like:
     labels and its completion, with a read-only Role. The Job writes nothing about
     itself anywhere. The Jobs are plain resources of the Application, not Argo CD hooks:
     see "Found and fixed" in `RESULTS.md`.
-  - `provisioning`, `failed`: applied → `ready`. `migrating` in phase `copy` →
+  - `provisioning`, `failed`: applied → `ready`. `migrating` in phase `close` → `copy`, or the call-off; in phase `copy` →
     phase `retire` and one more commit; phase `retire` → no phase and one more commit;
     no phase → `ready`.
   - `failed` at once when the Job of the current state failed, or when a sync that
@@ -203,29 +213,32 @@ What a tenant looks like:
   - `deleting`: when the purge is applied, it writes the `purge-verified` event (its
     detail names the Job, its uid and completion time, and the revisions), then calls
     `RemoveTenantAsync` with that event and writes `file-removed` with the commit. When
-    the Application, the namespace and every PersistentVolume claimed in it are gone,
+    both Applications, the namespace and every PersistentVolume claimed in it are gone,
     it moves the tenant to `deleted` with the event `deleted`, whose detail is the
     evidence record: requester and approver, purge commit, removal commit, the purge
     verification, what was verified absent, the date, and that no backup is
     configured in the proof.
-  - Rights: get, list and watch on Applications and get on the AppProject `tenants` in `argocd`, list
-    on Jobs in `provisioning`, get on namespaces, list on PersistentVolumes; and one write, below.
+    What is still there after `Observer:DeletionLateMinutes` (30) is reported once, `deletion-late`: a deletion waits for the
+    retries of a failed sync, 16 minutes were seen.
+  - Rights: get, list and watch on Applications and get on the AppProjects `tenants` and `products` in `argocd`, list
+    on Jobs in `provisioning`, list on Pods in each tenant's namespace (bound by the tenant chart), get on namespaces, list on PersistentVolumes; and one write, below.
 - **A closed window** (`Observer/SyncWindows.cs`; TR-D25). *How the service learns of it*: it reads the
-  sync windows of the AppProject and evaluates them. The Application does not say it: in Argo CD
+  sync windows of both AppProjects and evaluates them. They have to be the same: if they differ the closed one holds the
+  tenant, and the log says so once. The Application does not say it: in Argo CD
   v3.6.7 the controller only logs "Sync prevented by sync window" and leaves the Application
   `OutOfSync` without a condition (`controller/appcontroller.go`). The evaluation follows that version's
   code (deny before allow, `manualSync`, time zones, the matching rules, robfig/cron schedules); 20,000
   random windows gave the same answer as the Go library. A pattern with `[` or `{`, which it does not
   read, or a window that is not valid is an error in the log, never an open window. The exception: a
   sync that had already begun when the window closed does show it, in the message of its operation.
-  A tenant that has something to apply behind a closed window is held.
+  A tenant that has something to apply behind a closed window, in one Application or both, is held.
 - **The sync that the service starts** (`Observer/LimitedSync.cs`, `KubernetesSyncStarter.cs`; PG-D11).
   In a closed window whose `manualSync` is true, for a tenant that is being suspended or purged, and
   for nothing else. The limit is the function `LimitedSync.For`, the only way to make the request: it
   answers for these two states only, and only if the file that Argo CD has compared is the suspended or
   purged one, because a sync also applies a release that waits, which is harmless only while no
   workload and no migration is rendered. The sync names the compared revisions and does not refresh them
-  on a retry. The test `AResume_ATierChange_AndARelease_NeverStartASync` fails if any other state
+  on a retry. Each of the two Applications that needs one gets its own. The test `AResume_ATierChange_AndARelease_NeverStartASync` fails if any other state
   passes. The event `sync-started` records reason, window and revisions. It cannot help when another
   sync of the tenant began before the window closed: that one waits for the window, and so does the
   suspension.
@@ -234,7 +247,7 @@ What a tenant looks like:
 
   | | Alone (`patch` on Applications) | With the admission policy of the chart |
   |---|---|---|
-  | Applications concerned | Every one in the namespace `argocd`, of every project | Those of the project `tenants` |
+  | Applications concerned | Every one in the namespace `argocd`, of every project | Those of the projects `tenants` and `products` |
   | What can be changed | Everything: source, project, destination, status, finalizers. In practice, any object that any project allows | Only `operation`, when none is waiting |
   | Which sync | Any revision, any manifest given inline | A sync of the revisions that Argo CD has compared, with the Application's own options |
   | When, and for whom | Any time, any tenant | **The same: any time, any tenant.** A waiting release can be applied outside its window, with its migration |
@@ -243,8 +256,12 @@ What a tenant looks like:
   being suspended. That limit is in the service's code. The policy is
   `ValidatingAdmissionPolicy` `tenant-manager-start-sync`; if it were removed, the first column holds.
   The service could already do more with its other credential: it writes the tenants' signed files.
-- **Tier change** (design D10, from `standard` to `premium` only): three commits,
+- **Tier change** (design D10, from `standard` to `premium` only), of a tenant **without a product**: four commits,
   each waiting for the observer.
+  0. `productWaits: true` (phase `close`): the door is shut first, and only then the service looks whether a product is
+     behind it. It goes on when both Applications are applied at the placeholder chart, compared later than the commit by
+     more than Argo CD keeps what it read (`observer.closeSettleSeconds`). Another chart, a failed sync or 30 minutes end the
+     change here (event `tier-change-called-off`): nothing was frozen, and tier and ring never changed. The field stays in the file until step 3.
   1. `move: "standard-to-premium"` (phase `copy`): the source stays as it was, with its
      marks; a Job `freeze-<id>-<digest>` (wave 4) makes new sessions of the tenant's database read-only
      and ends the role's other sessions; the tenant's own CloudNativePG cluster is
@@ -301,10 +318,8 @@ What a tenant looks like:
     tells it from an internal unit or gives it its behaviour.
   - `early` is not checked against the two conditions of TR-D21, never a regulated tenant and at most 10%
     of a stamp: the record does not hold the first, and the second is not built.
-  - A tier change of a tenant with a running product ends, because the source database is closed and its
-    sessions are ended before the drop (C5, passed on 2026-12-24), but it does not move the product: one that does
-    not read the delivered credential again keeps trying the old server until it is restarted. Nothing
-    restarts it, and the state `ready` does not show it.
+  - **A tier change of a tenant with a product is refused.** Until the split it ended with the product at a server whose database was
+    gone. Changing the tier with a product is a piece of its own (ADR 0012).
   - The sample product connects to the shared database only, so it does not serve a premium tenant.
   - An offboarding approved before `purgeAfter` existed is never purged: a person has to look at it.
   - A purge has no deadline.

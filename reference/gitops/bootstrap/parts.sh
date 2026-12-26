@@ -8,6 +8,19 @@ ROOT="$(cd "${BOOT}/../../.." && pwd)"
 PROMOTION="${ROOT}/reference/gitops-promotion"
 GIT_SVC="git.gitops.svc.cluster.local.:8080"
 
+# Has this hub tenants with one Application each, the product in it? Then new ApplicationSets alone would make every
+# product anew, and run its migration again: that is a change-over (reference/gitops/split).
+part_layout() {
+  local there sets apps
+  there="$(kc get crd applications.argoproj.io --ignore-not-found -o name)" || setup_fail "the cluster does not answer"
+  [ -n "$there" ] || return 0
+  sets="$(kc -n argocd get applicationsets -o json)" && apps="$(kc -n argocd get applications -o json)" || setup_fail "the Applications cannot be read"
+  if jq -e 'any(.items[]; .spec.template.spec.project == "products")' <<<"$sets" >/dev/null; then return 0; fi
+  if jq -e 'any(.items[]; .spec.project == "tenants")' <<<"$apps" >/dev/null; then
+    setup_fail "this hub has tenants with one Application each: change it over (reference/gitops/split/README.md), or run task testbed:down, then this again"
+  fi
+}
+
 # The three images built in the node.
 part_images() {
   step "images, built in the cluster"
@@ -436,10 +449,15 @@ part_argocd() {
     "${gpg_values[@]}" "$@" --wait --timeout 10m
 }
 
-# cluster_values <address> <port>: the values of this cluster for the tenant chart
+# cluster_values <address> <port>: the values of this cluster for the tenant chart. CAD_PODS_WAIT_SECONDS: how long a stop
+# waits for the tenant's last Pod, if not as long as the chart says (a proof does not wait 45 minutes).
 cluster_values() {
+  local wait="${CAD_PODS_WAIT_SECONDS:-}"
+  case "$wait" in "" | 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [12][0-9][0-9][0-9]) ;; *) setup_fail "CAD_PODS_WAIT_SECONDS is a whole number from 0 to 2700, not '${wait}'" ;; esac
+  [ "${wait:-0}" -le 2700 ] || setup_fail "CAD_PODS_WAIT_SECONDS is at most 2700, not ${wait}"
   printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n  sharedDatabase:\n    caSecret: shared-ca-cert\n' \
     "$PROFILE" "$1" "$2"
+  if [ -n "$wait" ]; then printf '  provisioning:\n    podsWaitSeconds: %s\n' "$wait"; fi
 }
 # part_fence <address> <port>: the policies around a tenant's Applications, with this cluster's API server
 part_fence() {
@@ -554,18 +572,20 @@ part_project() {
     "${BOOT}/manifests/${f}.yaml" | kc apply -f - || return 1; done
 }
 
-# The ApplicationSets: two for the tenants, one for the rehearsals of moves.
+# The ApplicationSets: two for the platform's part of the tenants, two for their products, one for the rehearsals of moves.
 part_applicationsets() {
-  step "ApplicationSets tenants-nonprod, tenants-prod and rehearsals"
+  step "ApplicationSets tenants-nonprod, tenants-prod, products-nonprod, products-prod and rehearsals"
   bash "${ROOT}/reference/gitops/applicationsets.sh" "$PLACEHOLDER" | kc apply -f -
   kc apply -f "${ROOT}/reference/gitops/rehearsals.yaml"
 }
 
-# tenant-manager. Further Helm arguments may follow.
+# tenant-manager. Further Helm arguments may follow. closeSettleSeconds: more than this Argo CD keeps what it read (30 s and
+# 5 s of jitter, values/argocd.yaml) and 20 s of a release writer that has looked already.
 part_tenant_manager() {
   step "tenant-manager"
   hc upgrade --install tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane \
-    -f "${ROOT}/reference/charts/tenant-manager/examples/proof.yaml" --set "observer.placeholderChart=${PLACEHOLDER}" "$@" --wait --timeout 5m
+    -f "${ROOT}/reference/charts/tenant-manager/examples/proof.yaml" --set "observer.placeholderChart=${PLACEHOLDER}" \
+    --set argocd.productsProject=products --set observer.closeSettleSeconds=60 "$@" --wait --timeout 5m
   # The image tag does not change between builds of the proof: restart to run the build above.
   kc -n control-plane rollout restart deployment/tenant-manager
   kc -n control-plane rollout status deployment/tenant-manager --timeout=300s

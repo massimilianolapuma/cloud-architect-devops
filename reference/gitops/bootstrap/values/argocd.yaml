@@ -20,6 +20,11 @@ configs:
     # Argo CD's default, pinned: the fence around a tenant's Application (reference/gitops/fence) knows an object's
     # Application by this annotation, and refuses everything without it.
     application.resourceTrackingMethod: annotation
+    # Argo CD writes the objects of an Application as the account that its AppProject names, and does not sync one of a
+    # project that names none. For a product that is an account of its tenant's namespace, for the platform's Applications
+    # Argo CD's own (../manifests/appproject*.yaml). A feature that Argo CD calls beta. Text, not a boolean.
+    application.sync.impersonation.enabled: "true"
+    application.sync.impersonation.enforced: "true"
     # A setting of the proof, like the ApplicationSet's requeueAfterSeconds: Argo CD looks
     # at the repositories of existing Applications every 30 s instead of every 120 s (plus
     # up to 60 s of jitter), so that each commit of a tier change or an offboarding is

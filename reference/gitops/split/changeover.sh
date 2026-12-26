@@ -146,7 +146,7 @@ open_project() {
 service() { # service <value of argocd.productsProject>: its setting first, then its Pod
   # Helm 4 applies on the server, where the replicas are kubectl's since `scale`.
   local force=""
-  case "$(helm help upgrade 2>/dev/null)" in *--force-conflicts*) force=--force-conflicts ;; esac
+  case "$(hc upgrade --help 2>/dev/null)" in *--force-conflicts*) force=--force-conflicts ;; esac
   hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set "argocd.productsProject=$1" >/dev/null
   scale control-plane tenant-manager "$(kept service-replicas)"
 }

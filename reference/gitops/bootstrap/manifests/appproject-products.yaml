@@ -1,12 +1,13 @@
-# The AppProject of the products' own Applications, `tenant-<id>--product` (ADR 0012, "The split"). Nothing uses it
-# before the ApplicationSets of the products are there.
+# The AppProject of the products' own Applications, `tenant-<id>--product` (ADR 0012, "The split").
 # - Sources: the tenants repository, the two release repositories and the product's charts. Not the platform repository.
 # - One destination, the tenant's namespace, no cluster-wide kind, and the kinds that the release writer lets into a
 #   product chart (reference/gitops-promotion/writer/chart.mjs).
 # - Argo CD writes as `product-deployer` of that namespace, which the tenant chart makes; its right is in
 #   tenant-access.yaml, and what it may do with it in reference/gitops/fence/product-fence.yaml.
-# - sourceIntegrity is that of `tenants`, word for word, and the sync windows have to be the same too: a window goes
-#   into both projects, or tenant-manager reports the difference.
+# - sourceIntegrity: the tenants repository with the service's key, as in `tenants`; a release repository with its
+#   writer's key or the emergency key. The registry is not verified: a chart is named by its digest, in a signed file.
+# - The sync windows have to be those of `tenants`: a window goes into both projects, or tenant-manager reports the
+#   difference.
 # reference/gitops/projects.test.mjs compares all of it.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject

@@ -209,6 +209,13 @@ stays() {
   local end=$((SECONDS + $1)) what="$2"; shift 2
   while [ "$SECONDS" -lt "$end" ]; do guard; "$@" || fail "$what"; sleep 5; done
 }
+# commits_of <id>: what the service committed for the tenant, the oldest first, in one line
+commits_of() { signed_log | sed -n "s/^.* tenant($1): \(.*\)$/\1/p" | paste -sd , -; }
+# Both Applications of a tenant: the platform's part, and the product's (reference/gitops/products-applicationset.yaml).
+app_json() { kc -n argocd get application "$1" -o json; }
+apps_left() { kc -n argocd get applications -o json | jq -r --arg a "tenant-$1" '[.items[].metadata.name | select(. == $a or . == $a + "--product")] | sort | join(" ")'; }
+apps_gone() { local left; left="$(apps_left "$1")" && [ -z "$left" ]; }
+end_pod() { kc -n "tenant-$1" delete pod "$2" --ignore-not-found --wait=true --timeout=120s >/dev/null || setup_fail "the Pod $2 of tenant-$1 does not end"; }
 # purge_order <id> <generation>: the purge came after the approval and after an applied suspension that no
 # resume had lifted, in the registry's events and in the repository's commits. The suspension may be older
 # than the approval: a tenant that is suspended already is not suspended again.
@@ -283,5 +290,17 @@ promote_test() {
 }
 replicas() { kc -n "tenant-$1" get deployment app -o jsonpath='{.spec.replicas}/{.status.readyReplicas}' 2>/dev/null; } # wanted/ready
 app_pods() { kc -n "tenant-$1" get pods -l app.kubernetes.io/name=app -o name | wc -l | tr -d ' '; }
+migrations() { kc -n "tenant-$1" get jobs -l app.kubernetes.io/part-of=product -o json | jq -r '[.items[] | "\(.metadata.name) \(.status.active // 0) \(.status.succeeded // 0)"] | join(",")'; } # name, running, ended well
+# slow_migration <id> <seconds>: the sample's next migration takes that long (charts/product/templates/migration.yaml); 0: as before
+slow_migration() {
+  local db; db="tenant_$(echo "$1" | tr - _)"
+  shared "$db" "DROP TABLE IF EXISTS proof_slow" >/dev/null
+  if [ "$2" != 0 ]; then shared "$db" "CREATE TABLE proof_slow AS SELECT $2 AS seconds; GRANT SELECT ON proof_slow TO ${db}" >/dev/null; fi
+}
+# drain <seconds>: how long a Pod of the next build takes to end, in the environment test
+drain() {
+  printf 'message: "test"\ndrainSeconds: %s\n' "$1" > "${RELEASE}/environments/test/values.yaml"
+  g -C "${RELEASE}/environments" commit --quiet -am "drain $1 s"
+}
 role_login() { shared postgres "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tenant_$(echo "$1" | tr - _)'"; }
 sessions() { shared postgres "SELECT count(*) FROM pg_stat_activity WHERE usename = 'tenant_$(echo "$1" | tr - _)'"; }

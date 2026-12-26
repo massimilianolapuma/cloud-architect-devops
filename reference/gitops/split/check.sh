@@ -29,6 +29,7 @@ case "$PART" in application | changeover) ;; *) echo "usage: check.sh applicatio
 SERVER=https://kubernetes.default.svc
 CONTROLLER='[{"server":"https://kubernetes.default.svc","namespace":"*","defaultServiceAccount":"argocd:argocd-application-controller"}]'
 FENCES="tenant-fence tenant-fence-delete product-fence"
+FENCE=tenant-spx- # the tenants of the change-over
 SAVED="${WORK}/saved"; mkdir "$SAVED"
 
 # ------------------------------------------------------------------ shared things, always put back
@@ -56,7 +57,7 @@ put_back() {
     kc -n argocd delete application spl-none --ignore-not-found >/dev/null || true
     kc -n argocd delete appproject spl-none --ignore-not-found >/dev/null || true
     kc delete namespace spl-none --ignore-not-found --wait=false >/dev/null || true
-  elif [ "$rc" -ne 0 ]; then
+  elif fence_close "$FENCE" || rc=1; [ "$rc" -ne 0 ]; then
     echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
   elif [ -s "${SAVED}/tenants" ]; then set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
   finish
@@ -305,9 +306,11 @@ kc -n argocd get appproject tenants -o json | jq -c .spec > "${SAVED}/tenants"
 PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
 kc -n argocd delete applicationset products-nonprod products-prod >/dev/null
 # The keys are those of this hub.
-set_spec tenants "$(jq -c --slurpfile now "${SAVED}/tenants" '.spec | .sourceIntegrity = $now[0].sourceIntegrity' "${HERE}/one-application/appproject.json")"
+set_spec tenants "$(jq -c --argjson keys "$(kc -n argocd get appproject products -o json | jq -c .spec.sourceIntegrity)" '.spec | .sourceIntegrity = $keys' "${HERE}/one-application/appproject.json")"
+# The policy of now knows no product in the tenant's Application any more. It lets these tenants pass until the end.
+fence_open "$FENCE"
 for s in tenants-nonprod tenants-prod; do sed "s|__PLACEHOLDER__|${PLACEHOLDER}|g" "${HERE}/one-application/${s}.json" | kc apply -f - >/dev/null; done
-force=""; case "$(helm help upgrade)" in *--force-conflicts*) force=--force-conflicts ;; esac
+force=""; case "$(hc upgrade --help)" in *--force-conflicts*) force=--force-conflicts ;; esac
 hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= >/dev/null
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null; tm_forward
 

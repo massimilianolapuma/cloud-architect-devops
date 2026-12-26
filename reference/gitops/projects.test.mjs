@@ -42,15 +42,21 @@ test('products: the tenant\'s namespace, the files and the charts, and nothing o
   const p = projects.products;
   assert.deepEqual(p.destinations, [{ server: HUB, namespace: 'tenant-*' }]);
   assert.deepEqual([...p.sourceRepos].sort(), [git('releases'), git('releases-prod'), git('tenants'), 'oci://registry.gitops.svc.cluster.local.:5000/charts/product'].sort());
-  assert.ok(p.sourceRepos.every((r) => projects.tenants.sourceRepos.includes(r)), 'the same addresses as in tenants');
   assert.deepEqual(p.clusterResourceWhitelist, []);
 });
-test('both projects verify the same repositories with the same keys', () => {
-  assert.equal(projects.tenants.sourceIntegrity.git.policies.length, 3);
-  assert.deepEqual(projects.products.sourceIntegrity, projects.tenants.sourceIntegrity);
-  // Every source of files is verified.
-  const verified = projects.products.sourceIntegrity.git.policies.flatMap((x) => x.repos.map((r) => r.url)).sort();
-  assert.deepEqual(projects.products.sourceRepos.filter((r) => r.startsWith('http')).sort(), verified);
+test('tenants: the platform\'s repository and the tenant files, and nothing of a product', () => {
+  const t = projects.tenants;
+  assert.deepEqual([...t.sourceRepos].sort(), [git('platform'), git('tenants')]);
+  const both = t.namespaceResourceWhitelist.map((k) => `${k.group}/${k.kind}`).filter((k) => projects.products.namespaceResourceWhitelist.some((x) => `${x.group}/${x.kind}` === k)).sort();
+  assert.deepEqual(both, ['/ServiceAccount', 'batch/Job'], 'the platform has these two as well');
+});
+test('each project verifies every repository of files that it reads from, but the platform\'s; the tenant files with the same key in both', () => {
+  const policies = (name) => projects[name].sourceIntegrity.git.policies; const urls = (name) => policies(name).flatMap((x) => x.repos.map((r) => r.url)).sort();
+  assert.deepEqual(urls('tenants'), [git('tenants')]);
+  assert.deepEqual(urls('products'), projects.products.sourceRepos.filter((r) => r.startsWith('http')).sort());
+  assert.equal(policies('products').length, 3);
+  assert.deepEqual(policies('tenants')[0], policies('products').find((x) => x.repos[0].url === git('tenants')));
+  for (const name of ['tenants', 'products']) for (const p of policies(name)) assert.equal(p.gpg.mode, 'strict');
 });
 // The group of each kind that the writer lets through, and the word that a right has for it.
 const NAMES = { ConfigMap: ['', 'configmaps'], Service: ['', 'services'], ServiceAccount: ['', 'serviceaccounts'], Deployment: ['apps', 'deployments'], Job: ['batch', 'jobs'], CronJob: ['batch', 'cronjobs'], HorizontalPodAutoscaler: ['autoscaling', 'horizontalpodautoscalers'], PodDisruptionBudget: ['policy', 'poddisruptionbudgets'] };
