@@ -94,6 +94,7 @@ export function checkTemplates(tgz) {
     if (!/^[A-Za-z0-9._/-]+$/.test(n)) throw new Error(`the chart's archive has the name ${n}, which is not plain`);
     if (!n.startsWith('product/') || posix.normalize(n) !== n) throw new Error(`the chart's archive has ${n}, outside product/`);
     if (n.endsWith('/.helmignore')) throw new Error(`the chart's archive has ${n}: it hides files from Argo CD that are checked here`);
+    if (posix.basename(n).startsWith('.argocd-source')) throw new Error(`the chart's archive has ${n}: Argo CD reads overrides of the values from it, which are not seen here`);
     if (n.startsWith('product/charts/') || /\.(tgz|tar|gz)$/i.test(n)) throw new Error(`the chart's archive has ${n}, a subchart or another archive: its templates are not read here`);
     if (members.indexOf(n) !== members.lastIndexOf(n)) throw new Error(`the chart's archive has ${n} twice`);
   }
