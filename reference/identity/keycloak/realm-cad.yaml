@@ -1,0 +1,105 @@
+# Realm cad: the one issuer the platform trusts. Passwords come from a Secret made per run.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata:
+  name: cad
+  namespace: keycloak
+spec:
+  keycloakCRName: keycloak
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {memory: 1Gi}
+  placeholders:
+    ALICE_PASSWORD: {secret: {name: identity-passwords, key: ALICE_PASSWORD}}
+    BOB_PASSWORD: {secret: {name: identity-passwords, key: BOB_PASSWORD}}
+    CAROL_PASSWORD: {secret: {name: identity-passwords, key: CAROL_PASSWORD}}
+    BATCH_SECRET: {secret: {name: identity-passwords, key: BATCH_SECRET}}
+  realm:
+    realm: cad
+    enabled: true
+    # Longer than Keycloak's own default, so that one set of tokens lasts the whole run.
+    accessTokenLifespan: 3600
+    components:
+      org.keycloak.userprofile.UserProfileProvider:
+        - providerId: declarative-user-profile
+          config:
+            # `tenant` is an unmanaged attribute: ADMIN_EDIT keeps it out of the user's reach.
+            kc.user.profile.config:
+              - '{"attributes": [{"name": "username", "permissions": {"view": ["admin", "user"], "edit": ["admin"]}}, {"name": "email", "validations": {"email": {}}, "permissions": {"view": ["admin", "user"], "edit": ["admin"]}}, {"name": "firstName", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}, {"name": "lastName", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}], "unmanagedAttributePolicy": "ADMIN_EDIT"}'
+    clients:
+      # Test only: a password grant, to get user tokens without a browser.
+      - clientId: cad-test
+        enabled: true
+        publicClient: true
+        standardFlowEnabled: false
+        directAccessGrantsEnabled: true
+        protocolMappers:
+          - name: audience-cad-api
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            config:
+              included.custom.audience: cad-api
+              access.token.claim: "true"
+              id.token.claim: "false"
+          - name: tenant
+            protocol: openid-connect
+            protocolMapper: oidc-usermodel-attribute-mapper
+            config:
+              user.attribute: tenant
+              claim.name: tenant
+              jsonType.label: String
+              access.token.claim: "true"
+              id.token.claim: "false"
+              multivalued: "false"
+      # A tenant's machine client: the claim is fixed by the platform on the client.
+      - clientId: __TENANT_A__-batch
+        enabled: true
+        publicClient: false
+        secret: "${BATCH_SECRET}"
+        standardFlowEnabled: false
+        directAccessGrantsEnabled: false
+        serviceAccountsEnabled: true
+        protocolMappers:
+          - name: audience-cad-api
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            config:
+              included.custom.audience: cad-api
+              access.token.claim: "true"
+              id.token.claim: "false"
+          - name: tenant
+            protocol: openid-connect
+            protocolMapper: oidc-hardcoded-claim-mapper
+            config:
+              claim.name: tenant
+              claim.value: __TENANT_A__
+              jsonType.label: String
+              access.token.claim: "true"
+              id.token.claim: "false"
+    users:
+      - username: alice
+        enabled: true
+        email: alice@cad.test
+        emailVerified: true
+        firstName: Alice
+        lastName: Test
+        attributes: {tenant: ["__TENANT_A__"]}
+        realmRoles: [default-roles-cad]
+        credentials: [{type: password, value: "${ALICE_PASSWORD}", temporary: false}]
+      - username: bob
+        enabled: true
+        email: bob@cad.test
+        emailVerified: true
+        firstName: Bob
+        lastName: Test
+        attributes: {tenant: ["__TENANT_B__"]}
+        realmRoles: [default-roles-cad]
+        credentials: [{type: password, value: "${BOB_PASSWORD}", temporary: false}]
+      - username: carol
+        enabled: true
+        email: carol@cad.test
+        emailVerified: true
+        firstName: Carol
+        lastName: Test
+        realmRoles: [default-roles-cad]
+        credentials: [{type: password, value: "${CAROL_PASSWORD}", temporary: false}]

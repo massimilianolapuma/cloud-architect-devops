@@ -1,0 +1,106 @@
+{
+  "id": "tenant-isolation-placement",
+  "title": {
+    "en": "Where does a new tenant go?",
+    "it": "Dove va un nuovo tenant?"
+  },
+  "nodes": [
+    { "id": "internal", "label": { "en": "Internal unit?", "it": "Unità interna?" }, "x": 0, "y": 0 },
+    { "id": "crds", "label": { "en": "Needs own CRDs?", "it": "Servono CRD proprie?" }, "x": 154, "y": 0 },
+    { "id": "internal-ns", "label": { "en": "Internal-unit namespace", "it": "Namespace unità interna" }, "x": 308, "y": 0 },
+    { "id": "vcluster", "label": { "en": "vCluster (deviation)", "it": "vCluster (deviazione)" }, "x": 308, "y": 70 },
+    { "id": "regulated", "label": { "en": "Dedicated control plane?", "it": "Control plane dedicato?" }, "x": 0, "y": 270 },
+    { "id": "dedicated-regulated", "label": { "en": "Dedicated cluster", "it": "Cluster dedicato" }, "x": 154, "y": 270 },
+    { "id": "kernel", "label": { "en": "Kernel isolation only?", "it": "Solo isolamento kernel?" }, "x": 0, "y": 410 },
+    { "id": "sandbox-tenant", "label": { "en": "Sandbox (RKE2: cluster)", "it": "Sandbox (RKE2: cluster)" }, "x": 154, "y": 410 },
+    { "id": "premium", "label": { "en": "Premium tier?", "it": "Livello premium?" }, "x": 0, "y": 340 },
+    { "id": "dedicated-premium", "label": { "en": "Dedicated cluster", "it": "Cluster dedicato" }, "x": 154, "y": 340 },
+    { "id": "untrusted", "label": { "en": "Untrusted code?", "it": "Codice non fidato?" }, "x": 0, "y": 480 },
+    { "id": "platform", "label": { "en": "Which platform?", "it": "Quale piattaforma?" }, "x": 154, "y": 480 },
+    { "id": "sandbox-workload", "label": { "en": "Sandbox per workload", "it": "Sandbox per workload" }, "x": 308, "y": 480 },
+    { "id": "dedicated-rke2", "label": { "en": "Dedicated cluster (RKE2)", "it": "Cluster dedicato (RKE2)" }, "x": 308, "y": 550 },
+    { "id": "shared-ns", "label": { "en": "Shared namespace", "it": "Namespace condiviso" }, "x": 0, "y": 550 }
+  ],
+  "edges": [
+    { "from": "internal", "to": "crds" },
+    { "from": "crds", "to": "internal-ns" },
+    { "from": "crds", "to": "vcluster" },
+    { "from": "internal", "to": "regulated" },
+    { "from": "regulated", "to": "dedicated-regulated" },
+    { "from": "regulated", "to": "premium" },
+    { "from": "kernel", "to": "sandbox-tenant" },
+    { "from": "kernel", "to": "untrusted" },
+    { "from": "premium", "to": "dedicated-premium" },
+    { "from": "premium", "to": "kernel" },
+    { "from": "untrusted", "to": "platform" },
+    { "from": "platform", "to": "sandbox-workload" },
+    { "from": "platform", "to": "dedicated-rke2" },
+    { "from": "untrusted", "to": "shared-ns" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Internal unit or customer?", "it": "Unità interna o cliente?" },
+      "body": {
+        "en": "Internal units of the group trust each other (soft multi-tenancy) and get access to the Kubernetes API with namespace-scoped rights. Customers get no access to the Kubernetes API. Because of that difference, internal units and external standard tenants never share a cluster.",
+        "it": "Le unità interne del gruppo si fidano l'una dell'altra (multi-tenancy soft) e hanno accesso alla Kubernetes API con diritti limitati al namespace. I clienti non hanno accesso alla Kubernetes API. Per questa differenza, unità interne e tenant esterni del livello standard non condividono mai un cluster."
+      },
+      "highlight": ["internal"]
+    },
+    {
+      "title": { "en": "Internal unit: does it need its own CRDs?", "it": "Unità interna: servono CRD proprie?" },
+      "body": {
+        "en": "By default an internal unit gets one or more namespaces on the separate shared cluster for internal units, with namespace-scoped RBAC: admin for unit admins, edit or view for developers, bound to groups. A trusted tenant (internal platform team, dev/test, training) that needs its own CRDs, webhooks or cluster-scoped objects without a full cluster is a deviation: vCluster OSS on shared nodes, or SUSE Virtual Clusters on Rancher Prime. Never for untrusted tenants: shared nodes are not a security boundary. On Rancher, Capsule is the deviation for units that need self-service namespaces or one quota across their namespaces.",
+        "it": "Di norma un'unità interna riceve uno o più namespace sul cluster condiviso separato per le unità interne, con RBAC limitato al namespace: admin per gli amministratori dell'unità, edit o view per gli sviluppatori, assegnati a gruppi. Un tenant fidato (team di piattaforma interno, dev/test, formazione) che ha bisogno di CRD, webhook o oggetti a livello di cluster propri senza un cluster intero è una deviazione: vCluster OSS su nodi condivisi, oppure SUSE Virtual Clusters su Rancher Prime. Mai per tenant non fidati: i nodi condivisi non sono un confine di sicurezza. Su Rancher, Capsule è la deviazione per le unità che hanno bisogno di namespace in self-service o di una quota unica sui loro namespace."
+      },
+      "highlight": ["crds", "internal-ns", "vcluster"]
+    },
+    {
+      "title": { "en": "Does a regulator or the contract require a dedicated control plane?", "it": "Un regolatore o il contratto richiede un control plane dedicato?" },
+      "body": {
+        "en": "A customer whose regulator or contract requires a dedicated control plane goes to a dedicated cluster, whatever tier it buys. The requirement must be written, in the contract or in a rule of the regulator that applies to that customer: coming from a regulated sector is not enough. Provider attestations and compliance packages are inputs to that decision, not the control itself.",
+        "it": "Un cliente il cui regolatore o contratto richiede un control plane dedicato va su un cluster dedicato, qualunque livello acquisti. Il requisito deve essere scritto, nel contratto o in una norma del regolatore che si applica a quel cliente: appartenere a un settore regolamentato non basta. Le attestazioni e i pacchetti di conformità dei provider sono input per questa decisione, non il controllo stesso."
+      },
+      "highlight": ["regulated", "dedicated-regulated"]
+    },
+    {
+      "title": { "en": "Premium tier?", "it": "Livello premium?" },
+      "body": {
+        "en": "Each premium tenant gets its own cluster on AKS, GKE or RKE2, built from the same templates as the shared clusters and managed as a fleet (Azure Fleet Manager, GKE fleets, Rancher with Fleet). Inside it the tenant's workloads still live in namespaces with the same guardrails. Dedicated hardware (Azure Dedicated Host, GKE sole-tenant nodes) only when a contract demands it.",
+        "it": "Ogni tenant premium riceve un cluster proprio su AKS, GKE o RKE2, costruito con gli stessi template dei cluster condivisi e gestito come una flotta (Azure Fleet Manager, flotte GKE, Rancher con Fleet). Al suo interno i workload del tenant stanno comunque in namespace con gli stessi guardrail. Hardware dedicato (Azure Dedicated Host, nodi single-tenant di GKE) solo quando lo chiede un contratto."
+      },
+      "highlight": ["premium", "dedicated-premium"]
+    },
+    {
+      "title": { "en": "Kernel isolation with a shared control plane accepted?", "it": "Isolamento del kernel con un control plane condiviso accettato?" },
+      "body": {
+        "en": "For a standard-tier customer: if the regulator or contract accepts a shared control plane but asks for kernel-level isolation of the tenant's Pods, the tenant keeps its namespace and every Pod runs in a pod sandbox: Kata VM isolation on AKS (Azure Linux only) or GKE Sandbox (gVisor or microVMs). The price: no seccomp or AppArmor, no host-kernel tools such as Falco, and Defender for Containers does not assess Kata Pods. On RKE2 the outcome is a dedicated cluster: no sandbox runtime there is in the research.",
+        "it": "Per un cliente del livello standard: se il regolatore o il contratto accetta un control plane condiviso ma chiede l'isolamento a livello di kernel dei Pod del tenant, il tenant tiene il suo namespace e ogni Pod gira in una sandbox: Kata VM isolation su AKS (solo Azure Linux) oppure GKE Sandbox (gVisor o microVM). Il prezzo: niente seccomp né AppArmor, niente strumenti sul kernel dell'host come Falco, e Defender for Containers non valuta i Pod Kata. Su RKE2 l'esito è un cluster dedicato: nella ricerca non c'è alcun runtime sandbox per RKE2."
+      },
+      "highlight": ["kernel", "sandbox-tenant"]
+    },
+    {
+      "title": { "en": "Does the tenant run untrusted code?", "it": "Il tenant esegue codice non fidato?" },
+      "body": {
+        "en": "A tenant that runs untrusted or customer-supplied code needs more than a namespace for those workloads. Which unit gives it depends on the platform.",
+        "it": "Un tenant che esegue codice non fidato o fornito dai suoi clienti ha bisogno di più di un namespace per quei workload. Quale unità lo offre dipende dalla piattaforma."
+      },
+      "highlight": ["untrusted", "platform"]
+    },
+    {
+      "title": { "en": "Untrusted code: sandbox on AKS and GKE, dedicated cluster on RKE2", "it": "Codice non fidato: sandbox su AKS e GKE, cluster dedicato su RKE2" },
+      "body": {
+        "en": "On AKS or GKE, add a pod sandbox for those workloads only, with the same runtimes and limits as above, or move them to a dedicated cluster. On RKE2, a dedicated cluster: dedicated nodes and vCluster OSS are not a security boundary for untrusted code there, and no sandbox runtime on RKE2 is in the research.",
+        "it": "Su AKS o GKE si aggiunge una sandbox solo per quei workload, con gli stessi runtime e gli stessi limiti visti sopra, oppure li si sposta su un cluster dedicato. Su RKE2, un cluster dedicato: lì i nodi dedicati e vCluster OSS non sono un confine di sicurezza per codice non fidato, e nella ricerca non c'è alcun runtime sandbox per RKE2."
+      },
+      "highlight": ["platform", "sandbox-workload", "dedicated-rke2"]
+    },
+    {
+      "title": { "en": "Everyone else: a shared namespace", "it": "Tutti gli altri: un namespace condiviso" },
+      "body": {
+        "en": "A standard-tier tenant gets the namespace tenant-<id> on a shared cluster, labelled tenant.cad/id and tenant.cad/tier=standard, with a default-deny NetworkPolicy, a ResourceQuota, a LimitRange with defaultRequest only, Pod Security restricted and the Kyverno policy require-limits. Namespace names are unique across the fleet, so the tenant can later move to a dedicated cluster under the same name.",
+        "it": "Un tenant del livello standard riceve il namespace tenant-<id> su un cluster condiviso, con le label tenant.cad/id e tenant.cad/tier=standard, una NetworkPolicy default-deny, una ResourceQuota, una LimitRange con il solo defaultRequest, Pod Security restricted e la policy Kyverno require-limits. I nomi dei namespace sono unici in tutta la flotta, quindi il tenant può passare in seguito a un cluster dedicato con lo stesso nome."
+      },
+      "highlight": ["untrusted", "shared-ns"]
+    }
+  ]
+}

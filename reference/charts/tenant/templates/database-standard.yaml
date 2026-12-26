@@ -1,0 +1,131 @@
+{{- if and (or (eq .Values.tier "standard") (include "tenant.hasSource" .)) (or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .)) (not (include "tenant.onlyRehearsal" .)) }}
+{{- $data := .Values.platform.sharedDatabase.namespace -}}
+{{- $db := include "tenant.db" . -}}
+{{- $retire := and (include "tenant.retire" .) (eq .Values.lifecycle "active") -}}
+{{- $purge := or (include "tenant.removes" .) $retire -}}
+# Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
+# Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3). The same
+# objects are the source of a tier change to premium: kept as they are while the data is
+# copied, dropped like a purge in the retire phase (design D10). A tenant suspended in the retire phase
+# keeps them until it is resumed or purged: the drop needs a role that may log in. If the database was
+# dropped just before the suspension, it comes back empty and goes with the resume or the purge.
+#
+# Wave 1: the role's password, generated once by External Secrets' Password generator
+# and never rewritten (refreshPolicy CreatedOnce + immutable target).
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: tenant-{{ .Values.id }}-db
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tenant-{{ .Values.id }}-db
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: tenant-{{ .Values.id }}-db
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels:
+          cnpg.io/reload: "true"
+          tenant.cad/id: {{ .Values.id | quote }}
+      data:
+        username: {{ $db }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: tenant-{{ .Values.id }}-db
+---
+# Wave 2: the role. retain (the default) leaves the role in PostgreSQL if the object is
+# deleted; the purge switches to delete, so removing the file drops it (design D9).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: tenant-{{ .Values.id }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" 2 "drop" $retire) | nindent 4 }}
+spec:
+  cluster:
+    name: {{ .Values.platform.sharedDatabase.cluster }}
+  name: {{ $db }}
+  login: {{ include "tenant.login" . }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  # Before a drop the Job of wave 3 has to log in, also when 20 statements still run.
+  connectionLimit: {{ if $purge }}25{{ else }}20{{ end }}
+  passwordSecret:
+    name: tenant-{{ .Values.id }}-db
+  databaseRoleReclaimPolicy: {{ if $purge }}delete{{ else }}retain{{ end }}
+---
+{{- if $purge }}
+# Before the database is dropped, at purge and in the retire phase of a tier change; wave 3, between
+# the role and the database: makes the database useless to new sessions and ends those of the
+# tenant's role. A suspension takes the workload to zero but does not end a statement that is running,
+# and one is enough to block DROP DATABASE (measured, reference/gitops-promotion/RESULTS.md, G4); in a
+# tier change the product is running and connects again at once. The Job holds the smallest right that
+# does it: the tenant role's own credential, which the provisioner may read already, because the role
+# owns the database and PostgreSQL lets a role end its own sessions and no others. A Job killed halfway
+# is finished by its next attempt.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: end-sessions-{{ .Values.id }}-{{ include "tenant.stateDigest" . }}
+  namespace: {{ .Values.platform.provisioning.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    {{- include "tenant.jobLabels" . | nindent 4 }}
+    app.kubernetes.io/component: end-sessions
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  {{- include "tenant.databaseJob" (dict "root" . "mode" "end-sessions") | nindent 2 }}
+---
+{{- end }}
+# Wave 3 (4 when it is dropped): the database, owned by the role. The purge declares it absent.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: tenant-{{ .Values.id }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" (ternary 4 3 (not (empty $purge))) "drop" $retire) | nindent 4 }}
+spec:
+  cluster:
+    name: {{ .Values.platform.sharedDatabase.cluster }}
+  name: {{ $db }}
+  owner: {{ $db }}
+  ensure: {{ if $purge }}absent{{ else }}present{{ end }}
+  databaseReclaimPolicy: retain
+{{- end }}

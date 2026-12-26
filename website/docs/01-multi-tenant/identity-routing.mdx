@@ -1,0 +1,713 @@
+---
+doc_type: chapter
+title: Identity and routing
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-21
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import tenantRequestCheck from '@site/src/data/flows/tenant-request-check.json';
+
+# Identity and routing
+
+## Understand
+
+**The problem.** The platform serves many customers, called *tenants*, on Kubernetes clusters in Azure (AKS), Google Cloud (GKE) and the group's own data centres (RKE2 clusters managed with Rancher). [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md) gives a standard-tier tenant a namespace on a shared cluster and a premium-tier tenant a cluster of its own. Before a request touches a tenant's service, three questions need an answer: who is calling, for which tenant, and whether this caller may reach this tenant. This chapter decides who gives each answer and where.
+
+**Why it matters.** A request that names one tenant and is served with another tenant's data is the worst failure a multi-tenant platform can have. The address a request arrives at is not proof of anything: Microsoft's guidance says ["Don't use the hostname as proof that the caller is authorized for that tenant"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/api-management#api-management-features-that-support-multitenancy), and that a domain name or another tenant identifier in a request ["doesn't mean you should automatically grant access"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/map-requests). The customers come from finance and insurance, public administration and healthcare, so the answer also has to be the same on the three targets and has to be explainable to an auditor.
+
+**The outcome.** Four linked decisions:
+
+- **One issuer, one tenant claim.** Users and machines sign in at one identity provider per environment (Keycloak). The token it signs carries a field named `tenant` with the tenant's identifier. Only the platform writes that field.
+- **One host name per tenant.** Tenant `acme` is reached at `acme.<base domain>`. The host name tells the network where to send the request; it does not authorise anything.
+- **The tenant is checked twice.** At the edge of the cluster, and again in every service, the token is validated and its `tenant` claim is compared with the tenant the request is for. A token of `acme` on `acme`'s host is served (`200`); the same token on `globex`'s host is refused (`403`); a request with no token is refused (`401`); a token with no tenant claim is refused (`403`).
+- **Traefik Proxy at the edge, with a validator the team writes.** The open-source gateway does not check tokens itself, so it asks a small service of the platform team, the *validator*, about every request. Envoy Gateway, which checks tokens itself, is the documented alternative.
+
+The owner chose the enforcement point and the gateway on 2026-11-21 and settled the remaining points on 2026-12-05 and 2026-12-07. The record that holds the decision, [ADR 0007](/adr/0007-tenant-identity-and-routing.md), keeps the status `proposed` until the owner accepts it. The weighted score below does **not** pick Traefik: since a finding of 2026-12-05 it gives Envoy Gateway, and the owner kept Traefik against it for reasons that are outside the score (see [Decide](#decide)).
+
+The product statements in this chapter were read from documentation or source code on 2026-11-20, 2026-11-21 and 2026-12-05. The runnable piece `reference/identity/` ran on the local test bed on 2026-12-21, with Traefik v3.7.19 and Keycloak 26.8.2, and all of its 26 assertions passed; the run used the tenant ids `idr-acme` and `idr-globex` (see [Copy](#copy) and [Verification status](#verification-status)). Where the text says "observed", it means that run, recorded in `reference/identity/RESULTS.md`. The run proves a sample validator and Traefik's mechanism on vanilla Kubernetes; it does not prove a production validator, RKE2's bundled Traefik, AKS, GKE or Envoy Gateway.
+
+![The path of one request: from the client through DNS and the load balancer to Traefik, which routes by host and asks the validator; the validator checks the token and compares the tenant claim with the host and answers 401, 403 or 200 with the tenant header; then the rate limit, then the service in the tenant's namespace, which validates the token again; Keycloak beside as the issuer and the source of the keys for the validator and the service; the 500 when the validator is down and the direct in-cluster path that the NetworkPolicy and the service's own check close](pathname:///diagrams/01-multi-tenant/identity-request-path.svg)
+
+### Terms used in this chapter
+
+- **Identity provider (IdP).** The system that signs users in and issues tokens. **OpenID Connect (OIDC)** is the standard protocol for it.
+- **Token, JWT, claim.** A JWT is a signed token; a *claim* is one field in it. The **issuer** (`iss`) is who signed it, the **audience** (`aud`) is whom it is for, `exp` is when it expires.
+- **JWKS.** The issuer's published set of public keys, with which anybody can verify a token's signature. In Keycloak each realm publishes its own [discovery document and key set](https://www.keycloak.org/securing-apps/oidc-layers).
+- **Realm, organization.** A Keycloak *realm* is an isolated space of users, keys and settings: realms ["can only manage and authenticate the users that they control"](https://www.keycloak.org/docs/latest/server_admin/index.html). An *organization* represents a customer or partner [inside a realm](https://www.keycloak.org/docs/latest/server_admin/index.html).
+- **Federation, brokering.** The platform's IdP sends a user to the customer's own IdP to sign in, [over SAML or OpenID Connect](https://www.keycloak.org/docs/latest/server_admin/index.html). This is how enterprise single sign-on works.
+- **Gateway, Gateway API.** The gateway is the component at the edge of a cluster that receives requests from outside. The Gateway API is the Kubernetes standard for describing it, with the objects `Gateway` (where to listen) and `HTTPRoute` (where to send a request); many products [implement it](https://gateway-api.sigs.k8s.io/implementations/).
+- **Validator.** In this chapter, a service of the platform team that Traefik calls for every request to decide whether it may pass. Traefik's mechanism for that call is the *ForwardAuth* middleware.
+- **Middleware.** Traefik's name for a step applied to a request on a route (an authentication call, a rate limit).
+- **Rate limit.** A cap on how many requests a tenant may send in a period; a request over the cap is refused, not queued.
+- **NetworkPolicy.** A Kubernetes rule that says which Pods may talk to which. It works only where the cluster's network plugin [enforces it](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+- **Fail closed.** When a check cannot be made, the request is refused, not let through.
+
+### The path of a request and who gives each answer
+
+1. The client resolves `acme.<base domain>` in DNS and reaches the gateway of the cluster that serves `acme`.
+2. Traefik finds the route for that host and, before anything else, calls the validator with the request's headers and the host the request was routed by.
+3. The validator checks the token (signature, issuer, audience, expiry) and compares its `tenant` claim with the host. It answers `401` when the token is missing or invalid, `403` when the claim is missing or names another tenant, and `200` with the header `X-Tenant-Id` when all is in order. Traefik [returns a refusal to the client as it is, and on a 2XX performs the original request](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/).
+4. Traefik applies the tenant's rate limit. A request over the limit gets `429` from Traefik: the status is in [the code of Traefik's master branch](https://raw.githubusercontent.com/traefik/traefik/master/pkg/middlewares/ratelimiter/rate_limiter.go), and it was observed at v3.7.19 (assertion A10: of 20 requests against a limit of 3, 3 were admitted and 17 got `429` with a `Retry-After` header, while the other tenant still got `200`).
+5. The service in `tenant-acme` receives the request with the caller's token, validates the token again and compares the claim with its own tenant. It gives the same `401` and `403` on its own.
+
+If the validator cannot be reached, Traefik answers `500` and forwards nothing: that is what [the code of the master branch](https://raw.githubusercontent.com/traefik/traefik/master/pkg/middlewares/auth/forward.go) says, and what was observed at v3.7.19 with the validator scaled to zero (assertion A17: five requests with a valid token, each `500`, none reached the service). The edge fails closed for every tenant. A validator that hangs, as opposed to one that is absent, was not tried. That makes the validator a component the whole edge depends on.
+
+### Who issues the tenant claim, and why it can be trusted
+
+The chain has three links. Only the platform's realm signs the token, and each realm has [its own keys](https://www.keycloak.org/securing-apps/oidc-layers). The value of `tenant` comes from data only the platform writes: for a local user, a user attribute copied into the token by a [protocol mapper](https://www.keycloak.org/admin-api/protocol-mappers) and kept ["read-write and only through the management interfaces"](https://www.keycloak.org/docs-api/nightly/javadocs/org/keycloak/representations/userprofile/config/UPConfig.UnmanagedAttributePolicy.html); for a tenant's machine client, a value hardcoded on a client the platform creates. Then the validator compares the claim with the host, and the service compares it with its own tenant.
+
+One link is **not verified**: how the claim is set for a user who signs in through a customer's own IdP. The requirement is that it never comes from the customer's token. How Keycloak does that is not in the research, so enterprise single sign-on is outside what this chapter can call verified (see [Identity model](#identity-model)).
+
+![Keycloak with the customer realm, one organization per tenant, linked customer identity providers and local users, and the internal realm brokering the group's directory; the token contract with issuer, audience and tenant coming out; who can write the tenant value for a local user and a machine client; the brokered user's path marked not verified](pathname:///diagrams/01-multi-tenant/identity-model.svg)
+
+### The host name is a hint, the token is the authority
+
+Microsoft lists the ways to tell which tenant a request is for (domain name, path, query string, custom header, token claims, API keys) and gives one rule for all but the claim: ["Treat tenant identifiers in URLs, hostnames, query strings, and request headers as untrusted routing hints ... Prefer a tenant claim from a validated token when possible"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/api-management#api-management-features-that-support-multitenancy). In this design the host decides where the request goes, and nothing else. The token decides whether it is served.
+
+## Decide
+
+**What is decided.** Who issues the identity and how the tenant is written into it; how a request is tied to a tenant before the token is read, with the DNS records and certificates that follow; where the tenant boundary is enforced; and which Gateway API implementation runs at the edge, the tie that [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) left to this topic, together with the per-tenant rate limiting that [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md) left to it.
+
+**Fixed before this decision.** The tenant's namespace `tenant-<id>`, its NetworkPolicy baseline (default-deny in both directions, traffic allowed within the namespace and to cluster DNS), the admission engine Kyverno and the dedicated cluster of a premium tenant come from [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md); the criteria, weights, gates and tie rule of the score come from [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) and [its chapter](/01-multi-tenant/agnostic-vs-native.mdx), unchanged. For both, the owner approved the design and the ADR is still `proposed`.
+
+**How it was decided.** The owner chose on 2026-11-21 that the boundary is enforced at the gateway and in every service, with Traefik Proxy and a validator, and Envoy Gateway as the alternative. On 2026-12-05 the owner accepted the other proposals of the design as a block, not one by one, was shown that the score now gives Envoy Gateway, and kept Traefik "for now". On 2026-12-07 the owner answered the remaining questions. The owner can overturn any of these before accepting the ADR.
+
+### Where the tenant boundary is enforced
+
+- **In every service: an inference from findings that agree.** Microsoft's rule for an application that serves several tenants is ["Always check that the `tid` in a token matches the tenant ID used to store data"](https://learn.microsoft.com/entra/identity-platform/claims-validation#validate-the-tenant); its rule for web APIs is that they ["must validate access tokens sent to them by a client"](https://learn.microsoft.com/entra/identity-platform/access-tokens#validate-tokens). Google notes that users who can reach a backend's serving port ["can bypass IAP authentication"](https://docs.cloud.google.com/iap/docs/concepts-overview), and that the unsigned identity headers can be forged in that case, so [the signed token must be validated on every request](https://docs.cloud.google.com/iap/docs/signed-headers-howto). A header set at the edge is safe only if no Pod can reach the service except through the edge, which a NetworkPolicy gives only [where the network plugin enforces it](https://kubernetes.io/docs/concepts/services-networking/network-policies/). These findings are about neighbouring cases (Entra tokens, a backend behind Google's proxy); none states that every service of this platform must compare a Keycloak `tenant` claim. That step is the inference.
+- **At the gateway as well: the owner's choice.** No finding says that the gateway must validate the token or bind the host to the claim, and none ranks that form above service-only enforcement. The edge products of both providers leave authorisation to the application: with Application Gateway for Containers ["your application makes authorization decisions"](https://learn.microsoft.com/azure/application-gateway/for-containers/jwt-validation), and with external identities behind Google's proxy [IAM cannot authorise](https://docs.cloud.google.com/iap/docs/enable-external-identities). The reasons for the gateway half are the design's, each an inference: the services are written by delivery teams in three stacks, and a service with a mistake is then still behind a check the platform team owns; a request with no token, or with another tenant's token, is refused before it reaches the tenant's Pods; and the four answers are given at one place, by one piece of code, whatever the stack behind it.
+- **What the gateway half costs** is the validator, described under [Recommendation](#recommendation).
+
+### Options
+
+Seven groups. The chosen option of each is marked.
+
+**EP. Where the tenant boundary is enforced**
+
+- **EP1. Gateway and service (chosen).** The gateway validates the token and compares the tenant claim with the route's tenant; the service does both again.
+- **EP2. Service only.** The gateway routes and limits by host; each service does the whole check with its stack's library. It is what the provider gateways leave to the application.
+- **EP3. Gateway only.** Services trust a header the gateway sets. Safe only if no Pod can reach a service except through the gateway. Rejected on the findings above.
+
+**GW. Gateway API implementation**
+
+- **GW1. Envoy Gateway (open source): the documented alternative.** v1.10 of 2026-11-05, [a minor every quarter supported for 6 months](https://gateway.envoyproxy.io/news/releases/); the repository [lists Apache-2.0](https://github.com/envoyproxy/gateway) (the licence file was not read). In the open-source edition it [validates a JWT and answers `401` to a missing token](https://gateway.envoyproxy.io/docs/tasks/security/jwt-authentication/), [authorises on claims with `403` on no match](https://gateway.envoyproxy.io/docs/tasks/security/jwt-claim-authorization/), and limits the rate [locally](https://gateway.envoyproxy.io/docs/tasks/traffic/local-rate-limit/) or [globally through Redis](https://gateway.envoyproxy.io/docs/tasks/traffic/global-rate-limit/). Its policies are its own objects, which [name their target from outside the route](https://gateway.envoyproxy.io/docs/concepts/gateway_api_extensions/backend-traffic-policy/).
+- **GW2. Traefik Proxy (open source) with ForwardAuth to a validator (chosen), the validator written by the team.** [MIT](https://raw.githubusercontent.com/traefik/traefik/master/LICENSE.md) (licence file read); v3.7.19 of 2026-11-13 is [the latest stable](https://api.github.com/repos/traefik/traefik/releases?per_page=15), and [a minor is supported for 6 months](https://doc.traefik.io/traefik/deprecation/releases/). It is the default ingress of RKE2 from v1.36 and [the only implementation RKE2 documents for Gateway API](https://docs.rke2.io/networking/networking_services), [supported by SUSE as the ingress controller](https://www.suse.com/c/kubecon-eu-2026-rke2-nginx-traefik-support). Its JWT, OIDC and distributed rate-limit middlewares [exist only in Traefik Hub](https://doc.traefik.io/traefik/master/features/), so the open-source proxy checks a token by sending each request to an external service. Three kinds of validator were researched:
+  - *A service the team writes* (chosen). Traefik's documentation asks only that it [answer 2XX to allow and anything else to refuse](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/); how it handles a JWT is the team's business.
+  - *A plugin from Traefik's catalog.* Plugins are ["currently experimental"](https://doc.traefik.io/traefik/v3.7/reference/install-configuration/experimental/plugins/), are ["parsed and loaded exclusively during startup"](https://plugins.traefik.io/install), and of the two JWT plugins read one is [owned by a single user account](https://api.github.com/repos/agilezebra/jwt-middleware) with a README that [does not mention an expiry check](https://github.com/agilezebra/jwt-middleware), and the other ["is looking for maintainers"](https://github.com/traefik-plugins/traefik-jwt-plugin).
+  - *oauth2-proxy* ([MIT, CNCF Sandbox](https://www.cncf.io/projects/oauth2-proxy/)). It verifies bearer tokens by issuer and audience and restricts by group or e-mail; its configuration shows [no option that compares a claim with a value of the request](https://oauth2-proxy.github.io/oauth2-proxy/configuration/alpha-config).
+- **GW3. Traefik Hub (commercial).** Its JWT middleware validates the signature and `nbf`, `exp` and `iat` when present, checks claims with expressions and [removes a client-sent header when the claim is missing](https://doc.traefik.io/traefik-hub/api-gateway/reference/routing/http/middlewares/ref-jwt); the page shows no comparison of a claim with the request's host. [No price is published](https://traefik.io/pricing).
+- **GW4. Istio, self-installed, as a gateway.** [CNCF Graduated](https://www.cncf.io/projects/istio/); it checks claims in open source, but under an `ALLOW` policy [a request with no token gets `403`, not `401`](https://istio.io/latest/docs/tasks/security/authorization/authz-jwt/), and rate limiting goes through the `EnvoyFilter` API, which ["exposes internal implementation details that may change at any time"](https://istio.io/latest/docs/tasks/policy-enforcement/rate-limit/). No finding gives its licence.
+- **GW5. kgateway.** [Apache-2.0](https://github.com/kgateway-dev/kgateway), [CNCF Sandbox](https://www.cncf.io/projects/kgateway/); [JWT validation with rules over the claims](https://kgateway.dev/docs/envoy/main/security/jwt/simple/claim-based-rbac/). Its rate limiting, its header handling and the way its policy attaches to a route are not in the research.
+- **GW6. NGINX Gateway Fabric.** [Apache-2.0, 2.9.0](https://github.com/nginx/nginx-gateway-fabric); ["JWT authentication requires NGINX Plus"](https://docs.nginx.com/nginx-gateway-fabric/traffic-security/jwt-authentication/), the commercial data plane.
+- **GW7. Cilium Gateway API.** [CNCF Graduated](https://www.cncf.io/projects/cilium/); it needs Cilium as the cluster's network layer, and [its Gateway API page](https://docs.cilium.io/en/stable/network/servicemesh/gateway-api/gateway-api/) documents no JWT validation, external authorisation or rate limiting.
+- **GW8. The provider's own gateway on cloud, an open one on-prem (a split).** AKS has two gateways of its own. The application routing Gateway API implementation (GatewayClass `approuting-istio`) is the default on new AKS Automatic clusters from 1.36, but it runs an Istio control plane with [no Istio CRD support, no `EnvoyFilter` and no local or global rate limiting](https://learn.microsoft.com/azure/aks/app-routing-gateway-api#limitations): it can neither validate a token nor limit per tenant, which is why Application Gateway for Containers is the only AKS candidate considered for this use. Application Gateway for Containers validates a JWT, a feature ["currently in preview"](https://learn.microsoft.com/azure/application-gateway/for-containers/jwt-validation), and leaves authorisation to the application. On GKE, the GKE Gateway controller, which [lists no JWT feature](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities), or a [Service Extension running the team's own check, in Preview](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gke-service-extensions). Neither has an on-prem form.
+- **GW9. An API-management layer in front.** Azure API Management [validates tokens of any OIDC issuer](https://learn.microsoft.com/azure/api-management/validate-jwt-policy) and [limits by an arbitrary key](https://learn.microsoft.com/azure/api-management/rate-limit-by-key-policy). On Google Cloud, the Apigee APIM Operator attaches Apigee policies to the GKE Gateway; the [policies it lists](https://docs.cloud.google.com/apigee/docs/api-platform/apigee-kubernetes/apigee-apim-operator-add-policies) (OAuthv2, VerifyAPIKey, SpikeArrest, GenerateJWT and others) include no verification of a JWT from an external issuer and no limit by an arbitrary key, so for Apigee both are UNVERIFIED. Either is a further product on top of a gateway, not a Gateway API implementation. Not scored.
+- **GW10. Managed Istio on cloud, self-installed Istio on-prem (a split).** Not scored: no finding documents Google's Cloud Service Mesh as a Gateway API implementation at the edge.
+- **Not researched.** Kong Operator and Airlock Microgateway are on the same [list of conformant implementations](https://gateway-api.sigs.k8s.io/implementations/); nothing else on them is in the research.
+
+**IP. Identity provider product**
+
+- **IP1. Keycloak on every target (chosen).** [Apache-2.0](https://github.com/keycloak/keycloak), [CNCF Incubating](https://www.cncf.io/projects/keycloak/), [26.8.2 of 2026-11-05](https://www.keycloak.org/2026/11/keycloak-2682-released), with [an operator for Kubernetes](https://www.keycloak.org/operator/installation). It is the only open identity provider in the research.
+- **IP2. The provider's customer identity service on cloud, Keycloak on-prem (a split).** Microsoft Entra External ID on Azure, [billed per monthly active user](https://learn.microsoft.com/entra/external-id/external-identities-pricing#external-id-billing-model); Identity Platform on Google Cloud, in one of two forms. *One Identity Platform tenant per customer*, each with [its own identity providers and users](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy): this is the form scored below. *One project-level pool with a custom `tenant` claim*, set from a privileged server [with the Admin SDK](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy-managing-tenants) or by a [blocking function at sign-in](https://docs.cloud.google.com/identity-platform/docs/blocking-functions): it is the form closest to IM1 below (one pool, a flat claim) and the simpler of the two, but the customers' single sign-on providers are then project-level and not isolated per customer, and Google's page on external identities calls project-level tokens, which can be reused across services, ["a security risk"](https://docs.cloud.google.com/iap/docs/external-identities). It is not scored on its own.
+- **IP3. The customers' own directories, directly.** A multi-tenant Entra application accepts tokens issued by each customer's Entra directory. It covers only customers that use Entra. Not scored.
+- **IP4. One Entra tenant per customer.** Bounded by [200 tenants per creating user](https://learn.microsoft.com/entra/identity/users/directory-service-limits-restrictions#overview). Azure only. Not scored and not recommended.
+
+**IM. Identity model inside the provider**
+
+- **IM1. One realm for all customer tenants, a flat `tenant` claim, organizations for onboarding and single sign-on (chosen).**
+- **IM2. One realm, Keycloak's `organization` claim as the tenant claim.** The claim needs a scope the client must request, and the two sources read give it two shapes: [a list of names](https://www.keycloak.org/2024/06/announcement-keycloak-organizations) and [a map keyed by alias](https://www.keycloak.org/2026/04/org-groups). Observed with Keycloak 26.8.2 in the realm of the runnable piece: with `scope=organization` the claim is a list of aliases, `"organization":["idr-acme"]`, and without the scope it is absent. Which settings give the map was not tried.
+- **IM3. One realm per tenant.** Users, keys and settings isolated per tenant; one issuer per tenant at the gateway.
+- **IM4. One Keycloak per tenant.** It follows a premium tenant's dedicated cluster.
+- **IM5. Application-based authorisation.** The token carries no tenant claim; the application keeps [its own records of which user may reach which tenant](https://learn.microsoft.com/azure/architecture/guide/multitenant/approaches/identity#authorization).
+
+No finding gives the scale of any of these. The only figure is a [2019 mailing-list post](https://lists.jboss.org/pipermail/keycloak-user/2019-October/019579.html) reporting degradation past about 100 realms, which concerns IM3.
+
+**TR. Tenant resolution in routing**
+
+- **TR1. Subdomain (chosen)**: `<id>.<base domain>`.
+- **TR2. Path prefix**: one host, `/<id>/...`.
+- **TR3. Request header**: custom headers ["aren't useful where HTTP GET requests are issued from a web browser"](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/map-requests).
+- **TR4. Claim only**: one host; the gateway routes on the claim after validating the token.
+- **TR5. Stamp-based wildcard subdomains**: `<id>.<stamp>.<base domain>`, where a stamp is one cluster; [the pattern Microsoft recommends for several stamps](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/front-door).
+- **TR6. Query string or API key**: untrusted routing hints like a host or a header.
+
+**GR. Reaching a premium tenant's dedicated cluster**
+
+- **GR1. DNS only (chosen).** The tenant's host name resolves to its own cluster's gateway.
+- **GR2. The provider's global layer.** Azure Front Door Premium; on Google Cloud [a multi-cluster Gateway](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/multi-cluster-gateways) or a shared load balancer.
+- **GR3. DNS-based global balancing on-prem**: [k8gb, CNCF Incubating](https://www.cncf.io/announcements/2026/08/05/k8gb-becomes-a-cncf-incubating-project/).
+- **GR4. A regional layer-7 gateway of the provider**, such as [Application Gateway v2 with multi-site listeners](https://learn.microsoft.com/azure/application-gateway/multiple-site-overview).
+
+**DS. Passing the caller's identity to the next service**
+
+- **DS1. Forward the caller's token (chosen)**, with one audience for the platform.
+- **DS2. A new token per hop, by token exchange**, with an audience per service: the On-Behalf-Of flow on Entra, the [standard token exchange in Keycloak](https://www.keycloak.org/2025/04/keycloak-2620-released.html).
+- **DS3. The calling service's own identity**: a machine client; the user's identity is not carried.
+
+### Weighted matrix
+
+Two capabilities are scored, the gateway and the identity provider, both on the criteria, weights and scales of [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): K1 operational gain 25, K2 exit cost 30, K3 availability on-prem 15, K4 open standard 15, K5 licence and support risk 15 (25 + 30 + 15 + 15 + 15 = 100), scores 1 to 5, total = sum of weight x score. This chapter proposes no weight of its own. The other five groups (EP, IM, TR, GR, DS) are not capabilities in the sense of ADR 0003 and have no score sheet: each is a proposal with its reasons, given in the sections that follow.
+
+Each score carries the letter of its basis, as in [the chapter of ADR 0003](/01-multi-tenant/agnostic-vs-native.mdx): `F` a finding; `I` an inference from cited findings; `A` the level the scale gives when the research holds nothing; `U` an unverified fact, that is a level reached only if something no finding states is true.
+
+#### What the gateway must do
+
+With the boundary enforced at the gateway too, the gateway must do four things. They are this topic's test, not a gate of ADR 0003.
+
+- **E1.** Validate a JWT of the platform's issuer (signature through the JWKS, issuer, audience, expiry) and answer `401` when the token is missing.
+- **E2.** Authorise per route on the value of a claim, and answer `403` when the claim is missing or differs.
+- **E3.** Limit the request rate per tenant, with a documented way to share the counters between replicas.
+- **E4.** Set a tenant header from the validated claim and remove whatever the client sent under that name.
+
+"Not in the research" means that no finding covers the point. It is not evidence that the product lacks the feature.
+
+| Candidate | E1 | E2 | E3 | E4 |
+|---|---|---|---|---|
+| GW1 Envoy Gateway | issuer, audiences and JWKS configured; [`401` for a missing token](https://gateway.envoyproxy.io/docs/tasks/security/jwt-authentication/); the expiry check and the status for an invalid token are not in the research | [`403` when the rule does not match](https://gateway.envoyproxy.io/docs/tasks/security/jwt-claim-authorization/); the case of a missing claim is inferred | [local per replica](https://gateway.envoyproxy.io/docs/tasks/traffic/local-rate-limit/), [global with Redis](https://gateway.envoyproxy.io/docs/tasks/traffic/global-rate-limit/); the status of a limited request is not in the research | [`claimToHeaders`](https://gateway.envoyproxy.io/docs/api/extension_types/); the removal of a client-sent header is documented for [upstream Envoy's filter](https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/filters/http/jwt_authn/v3/config.proto), not in Envoy Gateway's own pages |
+| GW2 Traefik Proxy + validator | not in the proxy; through ForwardAuth the statuses are [the validator's own](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/), that is the team's code | in the validator: Traefik passes the request's host, [built from the request and not from a client header](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/middlewares/auth/forward.go) | [by header or host, per instance or shared through Redis](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ratelimit/); `429` in [the code of the master branch](https://raw.githubusercontent.com/traefik/traefik/master/pkg/middlewares/ratelimiter/rate_limiter.go), observed at v3.7.19 | `authResponseHeaders` [deletes the client's header and sets the validator's](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/middlewares/auth/forward.go) |
+| GW3 Traefik Hub | yes; [the documented failures return `401`](https://doc.traefik.io/traefik-hub/api-gateway/reference/routing/http/middlewares/ref-jwt) | by claim expressions; no comparison with the host is shown | [yes](https://doc.traefik.io/traefik/master/features/) | `forwardHeaders`, which removes a client-sent header when the claim is missing |
+| GW4 Istio, self-installed | yes, but [`403` for a request with no token](https://istio.io/latest/docs/tasks/security/authorization/authz-jwt/) under an `ALLOW` policy | yes | only [through `EnvoyFilter`](https://istio.io/latest/docs/tasks/policy-enforcement/rate-limit/) | not in the research |
+| GW5 kgateway | [yes](https://kgateway.dev/docs/envoy/main/security/jwt/simple/claim-based-rbac/); statuses not in the research | yes, rules over the claims | not in the research | not in the research |
+| GW6 NGINX Gateway Fabric | [only with NGINX Plus](https://docs.nginx.com/nginx-gateway-fabric/traffic-security/jwt-authentication/) | not in the research | [local, keyed on a variable](https://docs.nginx.com/nginx-gateway-fabric/traffic-management/rate-limit/) | not in the research |
+| GW7 Cilium | [nothing documented](https://docs.cilium.io/en/stable/network/servicemesh/gateway-api/gateway-api/) | nothing documented | nothing documented | nothing documented |
+| GW8 AKS: Application Gateway for Containers | [in preview](https://learn.microsoft.com/azure/application-gateway/for-containers/jwt-validation): `401` for a missing token and most failures, `403` for a disallowed audience | no: the application decides | not documented (UNVERIFIED) | nothing in the findings sets a header from a claim |
+| GW8 GKE Gateway | [no JWT feature listed](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities); with a Service Extension, the team's own code, [in Preview](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gke-service-extensions) | [no claim match in authorisation policies](https://docs.cloud.google.com/load-balancing/docs/auth-policy/auth-policy-overview) | Cloud Armor, [counted per region and approximate](https://docs.cloud.google.com/armor/docs/rate-limiting-overview); no key reads the token | headers can be set and removed; nothing sets one from a claim |
+
+No candidate has all four documented as product behaviour with the status codes of the contract. For Envoy Gateway the research documents the `401` for a missing token, the `403` for a mismatch and the rate limit; the rest is inferred. For Traefik it documents what the proxy does around the check; E1 and E2 themselves are whatever the validator answers. The difference between the two is who does E1 and E2: a feature of the product, or code the team writes and runs on the path of every request. That difference is an operational reason and is named as one; it is not part of E1 to E4, and "met with the team's code" is a ground against no candidate.
+
+#### Three rules of the gateway sheet
+
+The owner confirmed them in the block of 2026-12-05. Each is applied to every candidate.
+
+1. **Scope.** A candidate is scored in the configuration in which a finding documents token validation at the edge. Where that configuration is a commercial edition, it is treated as a vendor product. Where no finding documents one, there is nothing to score (GW7; the Google half of GW10).
+2. **Basis letters.** A cell is `U` when its level holds only if an unverified fact is true, for every candidate that shares the gap. A split takes the level and letter of its lower part; its K3 is the on-prem part's cell, as ADR 0003's split rule says.
+3. **Ineligible outright.** ADR 0003 excludes a candidate "whose cells are mostly definitions". This chapter reads "mostly" as three or more of the five cells, and counts a cell as resting on no finding when its letter is `A`, `U` or a definition. By that count GW3 (Traefik Hub), GW6 with NGINX Plus and the GW10 split each have three such cells and are ineligible outright; the scored candidates have at most two.
+
+#### Gate G1 for every open component
+
+ADR 0003's gate asks for an open-source licence that a finding gives, maintenance, and a support path that a finding names (a foundation that hosts the project, or a vendor that packages a current build). A component with no documented support path passes with a flag: usable, the missing support stated, and for regulated tenants a support path found before production. A licence in no finding makes the verdict conditional.
+
+**One standard for the support path.** Read strictly, the gate is met when a finding says who packages a current build and supports it. A vendor's own page, or a listing that states neither the build nor what is covered, is weaker evidence, and the table says which of the two each pass rests on. Only one pass among the gateways meets the strict reading: Traefik on RKE2, where SUSE packages and supports a current build. Traefik on AKS and GKE, Envoy Gateway on every target and NGINX Gateway Fabric rest on a vendor's own statement or listing, with no price, no response time and no terms in the research. They are flagged alike: usable, and for regulated tenants the contract is confirmed before production.
+
+| Component | Where it is used | Licence in a finding | Support path a finding names | G1 |
+|---|---|---|---|---|
+| Traefik Proxy | the gateway | [MIT, file read](https://raw.githubusercontent.com/traefik/traefik/master/LICENSE.md) | on RKE2, SUSE [packages a current build](https://docs.rke2.io/release-notes/v1.37.X) and [supports it as the ingress controller](https://www.suse.com/c/kubecon-eu-2026-rke2-nginx-traefik-support); on AKS and GKE its maintainer, which [states that it sells support for the open-source proxy](https://traefik.io/solutions/oss-support), with no price and no response time | passed on RKE2; on AKS and GKE **passed with a flag: the support path is the maintainer's own statement** |
+| The validator | the gateway's half of the check | the team's own code; built on [`jose`, MIT](https://github.com/panva/jose); its Node.js runtime and base image are not in the research | the team itself | not a G1 component; runtime and base image conditional |
+| Envoy Gateway | the alternative | [Apache-2.0, repository listing](https://github.com/envoyproxy/gateway); file not read | vendors listed on [the project's own site](https://gateway.envoyproxy.io/): Tetrate Enterprise Gateway, described there as "a 100% upstream distribution of Envoy Gateway", and other enterprise support providers. The listings are self-reported: none states which version it packages, on which targets, at what price or on what terms. The CNCF hosts [Envoy](https://www.cncf.io/projects/envoy/), and no finding says that it hosts Envoy Gateway | **passed with a flag: the support path is a vendor listing on the project's own site**, on every target |
+| Keycloak, with its operator | the identity provider | [Apache-2.0](https://github.com/keycloak/keycloak) | [the CNCF, Incubating](https://www.cncf.io/projects/keycloak/); no vendor with a current build for the three targets | passed, on the foundation alone |
+| cert-manager | certificates | [Apache-2.0, repository listing](https://github.com/cert-manager/cert-manager); file not read | [CNCF Graduated](https://www.cncf.io/projects/cert-manager/) | passed on this research |
+| RKE2 ServiceLB | the gateway's address on-prem | [part of RKE2](https://docs.rke2.io/networking/networking_services) | as RKE2 | passed, as RKE2 |
+| Istio | a deviation | not in the research | [CNCF Graduated](https://www.cncf.io/projects/istio/) | conditional |
+| kgateway | a candidate | [Apache-2.0, repository listing](https://github.com/kgateway-dev/kgateway) | [CNCF Sandbox](https://www.cncf.io/projects/kgateway/) | passed |
+| NGINX Gateway Fabric | routing alone | [Apache-2.0, repository listing](https://github.com/nginx/nginx-gateway-fabric) | F5, its maintainer, linked for dedicated support; what that covers is not stated | passed with a flag |
+| oauth2-proxy | not used | [MIT, repository metadata](https://api.github.com/repos/oauth2-proxy/oauth2-proxy) | [CNCF Sandbox](https://www.cncf.io/projects/oauth2-proxy/) | passed |
+| MetalLB | another way to give the gateway an address on-prem | not in the research | [CNCF Sandbox](https://metallb.io/) | conditional |
+| k8gb | global balancing on-prem, a deviation | "open-source", no licence named | [CNCF Incubating](https://www.cncf.io/announcements/2026/08/05/k8gb-becomes-a-cncf-incubating-project/) | conditional |
+| ExternalDNS | one way to write DNS records, not decided here | not in the research | none in a finding | conditional; support path missing |
+| Redis | shared rate-limit counters, a deviation | not in the research | not in the research | conditional |
+| Envoy Ratelimit | only with the alternative | not in the research | not in the research | conditional |
+| Validation libraries | in service code | `jose`: MIT; PyJWT and the JwtBearer package: not in the research | not in the research | conditional for PyJWT and JwtBearer |
+
+No gateway candidate fails the gate. Redis, ExternalDNS, MetalLB and k8gb are checked against it only before any of them is used; none is in the base. UNVERIFIED: whether the Redis edition that Traefik's `RateLimit` needs has an open-source licence, which matters because the gate rejects source-available licences.
+
+#### Sheet 1. Gateway API implementation, re-scored for a gateway that also checks the token
+
+ADR 0003 scored this capability for routing alone (Traefik 420, Envoy Gateway 405, a tie). This sheet scores it for the case in which the gateway also checks the token. "S-T" is the provider's own gateway on cloud with Traefik on-prem; "S-E" the same with Envoy Gateway on-prem.
+
+| Criterion | Weight | GW1 Envoy Gateway | GW2 Traefik Proxy + validator | GW4 Istio | GW5 kgateway | GW8 split S-T | GW8 split S-E |
+|---|---|---|---|---|---|---|---|
+| K1 Operational gain | 25 | 3 `I` | 3 `I` | 3 `I` | 3 `I` | 3 `I` | 3 `I` |
+| K2 Exit cost | 30 | 4 `I` | 3 `I` | 4 `U` | 4 `U` | 3 `I` | 3 `F` |
+| K3 Availability on-prem | 15 | 4 `U` | 5 `I` | 4 `U` | 4 `U` | 5 `I` | 4 `U` |
+| K4 Open standard | 15 | 5 `F` | 5 `F` | 5 `F` | 5 `F` | 4 `F` | 4 `F` |
+| K5 Licence and support risk | 15 | 3 `I` | 3 `I` | 3 `I` | 2 `F` | 3 `I` | 3 `I` |
+| **Total** | 100 | **375** | **360** | **375** | **360** | **345** | **330** |
+| G1 | | passed with a flag | passed on RKE2; with a flag on AKS and GKE | conditional | passed | as its parts | as its parts |
+
+Arithmetic:
+
+- GW1: 25x3 + 30x4 + 15x4 + 15x5 + 15x3 = 75 + 120 + 60 + 75 + 45 = **375**
+- GW2: 25x3 + 30x3 + 15x5 + 15x5 + 15x3 = 75 + 90 + 75 + 75 + 45 = **360**
+- GW4: 25x3 + 30x4 + 15x4 + 15x5 + 15x3 = 75 + 120 + 60 + 75 + 45 = **375**
+- GW5: 25x3 + 30x4 + 15x4 + 15x5 + 15x2 = 75 + 120 + 60 + 75 + 30 = **360**
+- S-T: 25x3 + 30x3 + 15x5 + 15x4 + 15x3 = 75 + 90 + 75 + 60 + 45 = **345**
+- S-E: 25x3 + 30x3 + 15x4 + 15x4 + 15x3 = 75 + 90 + 60 + 60 + 45 = **330**
+- The provider's own gateways alone, for a platform without on-prem tenants (4, 3, 1, 4, 3): 100 + 90 + 15 + 60 + 45 = 310.
+
+Basis of the cells that decide:
+
+- **K1, all 3 `I`.** Each open candidate is a stateless component the team installs and upgrades outside the provider's support: AKS support [does not cover self-managed Gateway API implementations](https://learn.microsoft.com/azure/aks/managed-gateway-api) nor [projects such as Traefik, Istio or Envoy](https://learn.microsoft.com/azure/aks/support-policies#aks-support-coverage). Two differences the scale does not separate are not in the score: Traefik needs a second component, the validator, on the path of every request; and on RKE2 Traefik is the gateway SUSE ships and supports.
+- **K2, Envoy Gateway 4 `I`.** Level 4 is "workload manifests carry over; the provider part is separate objects". Both of its policies sit outside the route: the `SecurityPolicy` [points at the Gateway or the route through `targetRefs`](https://gateway.envoyproxy.io/docs/concepts/gateway_api_extensions/security-policy/), and the rate-limit policy [names its target the same way](https://gateway.envoyproxy.io/docs/concepts/gateway_api_extensions/backend-traffic-policy/), while the route examples name no policy. Until 2026-12-05 the second half was a research gap and the cell was `U`.
+- **K2, Traefik 3 `I`.** A Traefik `Middleware` is attached by a filter of type `ExtensionRef` with `group: traefik.io` [written inside each HTTPRoute rule](https://raw.githubusercontent.com/traefik/traefik/v3.7/docs/content/reference/routing-configuration/kubernetes/gateway-api.md), so every protected route names the implementation and is edited on exit: level 3, "provider-only fields ... sit inside the standard objects".
+- **K2, Istio and kgateway 4 `U`.** How their policy objects attach to a Gateway API route is in no finding.
+- **K2, the two splits.** The native part is 3 `F`, the cell of ADR 0003: the provider's authentication and policy objects are provider resources that an exit rewrites. In S-T both parts are at 3 and the weaker letter, Traefik's `I`, is kept. In S-E the native part is the lower one (3 `F` against Envoy Gateway's 4 `I`), so the cell is 3 `F` and does not depend on Envoy Gateway's own cells.
+- **K3, Traefik 5 `I`.** The supported build on RKE2 is in findings. That the configuration scored here (the Gateway provider enabled, plus the validator) runs on that build is an inference. Not in a finding: whether SUSE's support covers the bundled Traefik with customised values and the Gateway provider enabled. If it does not, the level is 4 and the total 75 + 90 + 60 + 75 + 45 = 345.
+- **K3, Envoy Gateway 4 `U`.** The 4 holds only if Envoy Gateway installs and runs on RKE2 beside, or instead of, the bundled Traefik, and no finding shows that: RKE2's page says ["to leverage Gateway API you must use Traefik"](https://docs.rke2.io/networking/networking_services). Istio and kgateway share the gap.
+- **K4.** All four open candidates are [listed as conformant](https://gateway-api.sigs.k8s.io/implementations/). For Traefik the report is for v3.7.10 and its HTTP core profile is [marked `partial`, with one test skipped](https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/main/conformance/reports/v1.6/traefik-traefik/experimental-v3.7.10-default-report.yaml). The two splits are 4 `F`, the level of their lower part: 4 `F` is the cell ADR 0003 gives the provider's own gateways on this criterion, with its basis in [that chapter](/01-multi-tenant/agnostic-vs-native.mdx).
+- **K5, Envoy Gateway and Traefik 3 `I`.** The scale gives 3 to "a project with no CNCF level of its own": Envoy is Graduated and Envoy Gateway is not listed separately; Traefik is MIT with no foundation in the research, and a feature this use needs exists only in its commercial edition.
+- **K5, Istio 3 `I`.** The scale gives 4 to a Graduated project "with one notable limitation" and 3 to one with two or more. Istio is [Graduated](https://www.cncf.io/projects/istio/), and two limitations of the kinds the scale names are counted against it: the rate limit this use needs goes through `EnvoyFilter`, an API that ["exposes internal implementation details that may change at any time"](https://istio.io/latest/docs/tasks/policy-enforcement/rate-limit/), read here as a part of mixed stability; and no vendor support source for a self-installed Istio is in the research ([AKS support excludes it](https://learn.microsoft.com/azure/aks/support-policies#aks-support-coverage)). The first reading is the inference. If the `EnvoyFilter` point is not counted, the cell is 4 and Istio's total is 75 + 120 + 60 + 75 + 60 = **390**; what that changes is under "What the score decides". Istio's licence is in no finding; that is the matter of gate G1 (conditional), and the cell is not raised or lowered on it.
+- **K5, kgateway 2 `F`.** CNCF Sandbox. It is the scale that puts a Sandbox project one point lower, not a finding that kgateway is the riskier.
+- **K5, the two splits 3 `I`.** The lower part: the provider's gateways rely on preview parts for this use (level 3 for a native service), and the on-prem part is at 3 `I` as above.
+
+**What the score decides.** Leads and ties are judged on the evidence-only comparison of ADR 0003: the weighted difference over the criteria where neither candidate's cell is `U`. A difference of 15 points or less is a tie.
+
+- Envoy Gateway's K3 is `U`, so K3 is dropped in the comparison with Traefik. On K1, K2, K4 and K5: Envoy Gateway 75 + 120 + 75 + 45 = **315**; Traefik 75 + 90 + 75 + 45 = **285**. Envoy Gateway is 30 points ahead, outside the tie band. On all five criteria it has 375 against 360.
+- Against the split S-T on the same four criteria: 315 against 75 + 90 + 60 + 45 = 270.
+- Against Istio and kgateway, K2 and K3 are both dropped, because their own cells there are `U`. On K1, K4 and K5: Envoy Gateway 75 + 75 + 45 = 195, Istio 195, kgateway 75 + 75 + 30 = 180. The three are within the tie band, and only because the criteria on which they could be told apart are dropped for Istio's and kgateway's unverified cells. The tie-break on exit cost counts only a cell that a finding or an inference supports, and among the three Envoy Gateway's 4 is the only one.
+- With Istio's K5 read as 4 (see its basis above) Istio has 390 as scored and 75 + 75 + 60 = 210 on K1, K4 and K5: 15 points ahead of Envoy Gateway, still a tie, broken the same way. Istio would lead outside the band only if a finding closed its K2 or K3 at a level above Envoy Gateway's. Apart from the score, Istio answers `403` and not `401` to a request with no token, which is not the contract of this chapter.
+- **By ADR 0003's rule the gateway is Envoy Gateway. Traefik Proxy with a validator is the owner's choice against the score.**
+
+**What the one open gap would give.** One research gap is left behind Envoy Gateway's cells: whether it runs on RKE2 (K3).
+
+| K3 of Envoy Gateway | Envoy Gateway against Traefik | Result by the rule |
+|---|---|---|
+| open (4 `U`), as today | K1, K2, K4, K5: 315 against 285 | Envoy Gateway 30 ahead: it wins |
+| closed at 4 (it runs on RKE2, with no supported build) | all five: 375 against 360 | a tie; exit cost 4 against 3: Envoy Gateway wins the tie |
+| closed at 5 (a supported build on RKE2 is named) | all five: 75 + 120 + 75 + 75 + 45 = 390 against 360 | Envoy Gateway 30 ahead: it wins |
+| closed at 1 (it cannot run on RKE2) | all five: 75 + 120 + 15 + 75 + 45 = 330 against 360 | **Traefik 30 ahead: it wins** |
+
+The score gives Traefik only if a finding shows that Envoy Gateway cannot run on RKE2. Nothing in the research says that it can or that it cannot.
+
+**Sensitivity**, with the four other weight sets of ADR 0003 (K1 to K5). In S2 there is no on-prem target: K3 has weight 0 and the split is replaced by the provider's own gateways alone.
+
+| Weights | As scored: GW1, GW2, GW4, GW5, S-T (native alone in S2) | On evidence, GW1 against GW2 (K1, K2, K4, K5) | Result on evidence |
+|---|---|---|---|
+| Approved (25, 30, 15, 15, 15) | 375, 360, 375, 360, 345 | 315 against 285 | Envoy Gateway 30 ahead |
+| S1 (35, 20, 15, 15, 15) | 365, 360, 365, 350, 345 | 305 against 285 | Envoy Gateway 20 ahead |
+| S2, no on-prem (30, 35, 0, 20, 15) | 375, 340, 375, 360, 350 | 375 against 340; native alone 350 | Envoy Gateway 35 ahead of Traefik, 25 ahead of the provider's own gateways |
+| S3 (20 each) | 380, 380, 380, 360, 360 | 300 against 280 | Envoy Gateway 20 ahead |
+| S4 (15, 40, 15, 15, 15) | 385, 360, 385, 370, 345 | 325 against 285 | Envoy Gateway 40 ahead |
+
+- S1: GW1 105 + 80 + 60 + 75 + 45 = 365; GW2 105 + 60 + 75 + 75 + 45 = 360; GW5 105 + 80 + 60 + 75 + 30 = 350; S-T 105 + 60 + 75 + 60 + 45 = 345.
+- S2: GW1 90 + 140 + 0 + 100 + 45 = 375; GW2 90 + 105 + 0 + 100 + 45 = 340; GW5 90 + 140 + 0 + 100 + 30 = 360; native alone 120 + 105 + 0 + 80 + 45 = 350.
+- S3: GW1 60 + 80 + 80 + 100 + 60 = 380; GW2 60 + 60 + 100 + 100 + 60 = 380; GW5 60 + 80 + 80 + 100 + 40 = 360; S-T 60 + 60 + 100 + 80 + 60 = 360.
+- S4: GW1 45 + 160 + 60 + 75 + 45 = 385; GW2 45 + 120 + 75 + 75 + 45 = 360; GW5 45 + 160 + 60 + 75 + 30 = 370; S-T 45 + 120 + 75 + 60 + 45 = 345.
+- On evidence: S1 105 + 80 + 75 + 45 = 305 against 105 + 60 + 75 + 45 = 285; S3 60 + 80 + 100 + 60 = 300 against 60 + 60 + 100 + 60 = 280; S4 45 + 160 + 75 + 45 = 325 against 45 + 120 + 75 + 45 = 285.
+
+#### Sheet 2. Customer identity provider, a new capability for ADR 0003's map
+
+Open interface: OIDC with discovery and JWKS, and one neutral claim, `tenant`. Only one open identity provider was researched, so the sheet compares an open identity provider, which is Keycloak, with the native services; it does not compare Keycloak with other open identity providers.
+
+| Criterion | Weight | IP1 Keycloak everywhere | IP2 split (native on cloud, Keycloak on-prem) | Native alone (not deployable with on-prem tenants) |
+|---|---|---|---|---|
+| K1 Operational gain | 25 | 2 `F` | 2 `F` | 5 `I` |
+| K2 Exit cost | 30 | 3 `A` | 2 `F` | 2 `F` |
+| K3 Availability on-prem | 15 | 4 `I` | 4 `I` | 1 `A` |
+| K4 Open standard | 15 | 5 `F` | 3 `I` | 3 `I` |
+| K5 Licence and support risk | 15 | 4 `I` | 4 `A` | 4 `A` |
+| **Total** | 100 | **335** | **275** | **305** |
+
+Arithmetic:
+
+- IP1: 25x2 + 30x3 + 15x4 + 15x5 + 15x4 = 50 + 90 + 60 + 75 + 60 = **335**
+- IP2: 25x2 + 30x2 + 15x4 + 15x3 + 15x4 = 50 + 60 + 60 + 45 + 60 = **275**
+- Native alone: 25x5 + 30x2 + 15x1 + 15x3 + 15x4 = 125 + 60 + 15 + 45 + 60 = **305**
+
+Basis:
+
+- **K1.** Keycloak 2 `F`: a stateful component the team runs, with an operator; it keeps users and credentials in a database, and its patch load is real: 26.8.2 alone [resolves 33 security issues](https://www.keycloak.org/2026/11/keycloak-2682-released). Native 5 `I`: hosted services with no component to run.
+- **K2.** Keycloak 3 `A`: applications talk OIDC and Keycloak is the same software on every target, so only the issuer's address changes when a provider is left; but no finding covers moving a Keycloak database or exporting a realm. Native 2 `F`: Identity Platform's export [covers only scrypt password hashes](https://firebase.google.com/docs/cli/auth), and the issuance side is provider machinery that is rewritten.
+- **K3.** Keycloak 4 `I`: it [installs on vanilla Kubernetes](https://www.keycloak.org/operator/installation), with no supported build for the targets in the research. The one vendor build in the research, Red Hat's, [covers 26.6.x on OpenShift, RHEL and Windows Server](https://access.redhat.com/articles/7033107).
+- **K4.** Keycloak 5 `F`: OIDC and SAML. Native 3 `I`: a standard with provider-specific issuer formats, claim names and, for Identity Platform, [keys documented only as x509 metadata](https://firebase.google.com/docs/auth/admin/verify-id-tokens).
+- **K5.** Keycloak 4 `I`: Incubating with one notable limitation, fewer than two support sources. Native 4 `A`: no finding states the launch stage of either service.
+
+**Decision.** Keycloak leads the split by 60 points, outside the tie band; no cell is `U`, so the evidence-only comparison is the same. Verdict: an open identity provider on every target, and that provider is Keycloak, the only one researched. No vendor support path for it on AKS, GKE or RKE2 was found; the owner accepted Keycloak with that gap. Two of its cells could be read lower. With K5 as 3 the total is 320 and with K2 as 2 it is 305: Keycloak still leads the split, by 45 and by 30. With both it is 290 against 275, a difference of 15, which is a tie: exit cost is then 2 against 2 and operational gain 2 against 2, so the rule leaves the choice to this topic. The topic keeps Keycloak, because with on-prem tenants the split runs Keycloak as well, beside two native services (inference).
+
+| Run | IP1 Keycloak | IP2 split | Native alone | Result |
+|---|---|---|---|---|
+| Base | 335 | 275 | 305, not deployable alone | Keycloak |
+| S1 (35, 20, 15, 15, 15) | 325 | 275 | 335, not deployable alone | Keycloak |
+| S2, no on-prem (30, 35, 0, 20, 15) | 325 | none | 340 | a tie (15); exit cost does not decide, because Keycloak's 3 rests on no finding; operational gain 5 against 2: **native** |
+| S3 (20 each) | 360 | 300 | 300, not deployable alone | Keycloak |
+| S4 (15, 40, 15, 15, 15) | 345 | 275 | 275, not deployable alone | Keycloak |
+
+- S1: IP1 70 + 60 + 60 + 75 + 60 = 325; IP2 70 + 40 + 60 + 45 + 60 = 275; native 175 + 40 + 15 + 45 + 60 = 335.
+- S2: IP1 60 + 105 + 0 + 100 + 60 = 325; native 150 + 70 + 0 + 60 + 60 = 340.
+- S3: IP1 40 + 60 + 80 + 100 + 80 = 360; IP2 40 + 40 + 80 + 60 + 80 = 300; native 100 + 40 + 20 + 60 + 80 = 300.
+- S4: IP1 30 + 120 + 60 + 75 + 60 = 345; IP2 30 + 80 + 60 + 45 + 60 = 275; native 75 + 80 + 15 + 45 + 60 = 275.
+
+The identity verdict therefore depends on on-prem being a real target, which the owner confirmed with the design of ADR 0003. Without on-prem tenants the native services win as scored.
+
+### Recommendation
+
+**One issuer with a flat `tenant` claim (Keycloak, one realm for all customer tenants), a subdomain per tenant, the tenant boundary enforced at the gateway and in every service, and Traefik Proxy at the edge with a ForwardAuth validator that the team writes. Envoy Gateway is the documented alternative.** In options: EP1, GW2, IP1, IM1, TR1, GR1, DS1.
+
+What each part stands on:
+
+| Part | Stands on |
+|---|---|
+| Every service validates the token and compares the tenant claim; no service trusts a header | an inference from findings that agree |
+| An open identity provider on every target, which is Keycloak | the score, with on-prem tenants: 335 against 275 |
+| The gateway checks the token as well | the owner's choice of 2026-11-21; no finding requires it |
+| Traefik Proxy, with a validator the team writes | the owner's choice against the score; by ADR 0003's rule the gateway would be Envoy Gateway |
+| One realm, a flat claim, a subdomain per tenant, DNS to reach a premium tenant's cluster, the caller's token forwarded between services | proposals with cited reasons, accepted by the owner as a block on 2026-12-05 |
+
+The reasons for the identity and routing side:
+
+1. **The check in every service is what the findings point to** (see [Where the tenant boundary is enforced](#where-the-tenant-boundary-is-enforced)).
+2. **One issuer and one neutral claim keep the exit open and the checks simple.** With one realm the validator and every service trust one issuer and one key set. The claim's name belongs to no provider (not [`tid`](https://learn.microsoft.com/entra/identity-platform/access-token-claims-reference#payload-claims), not [`firebase.tenant`](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy-managing-tenants), not `organization`), so moving to another OIDC issuer that publishes a JWKS and can emit a top-level `tenant` claim changes configuration and not code (inference).
+3. **A subdomain lets DNS and one wildcard certificate do the work that would otherwise need a provider's global layer.** The host is known before any token is read, so a DNS record can send it to the right cluster; one certificate [serves the shared cluster](https://cert-manager.io/docs/usage/gateway/); the routes are `HTTPRoute` objects, which every conformant implementation serves, whichever gateway is chosen.
+
+**The gateway: why Traefik, against the score.** The owner's words record the choice; the reasons on record are the design's, and none is in the score.
+
+- *Operational.* RKE2 bundles Traefik and SUSE supports it as the ingress controller, so on-prem nothing is installed beside the distribution's own gateway but the validator. Envoy Gateway would be installed beside or instead of it. The length of support does not separate the two: each project supports a minor for 6 months. What separates them on RKE2 is SUSE's packaging and support of Traefik; on AKS and GKE, where no distribution packages either, they are equal on this point.
+- *Evidence.* No source shows Envoy Gateway running on RKE2. The design gave a second reason: that no support path for Envoy Gateway is in the research, so that its gate flag forbids production for regulated tenants until one is found. As written, that reason is too strong. The research names a vendor, Tetrate, on the project's own site (see [Gate G1](#gate-g1-for-every-open-component)); what it lacks is a confirmed contract: the version packaged, the targets, the terms. Traefik's support path on AKS and GKE rests on evidence of the same kind, its maintainer's own page. So the reason separates the two gateways on RKE2 only, where SUSE's support of Traefik is in findings; on AKS and GKE both carry the same flag and the same obligation before regulated tenants go to production. The owner kept Traefik on 2026-12-05 with the design's wording of this reason; the narrower reading is put to the owner before ADR 0007 is accepted.
+
+What the choice gives up is on the same record: a token check done by the product, with no team-written code on the path of a request; policies that attach from outside the route and to a whole Gateway; the lower exit cost.
+
+| Kind of reason | Traefik Proxy with a team-written validator (chosen) | Envoy Gateway (the alternative) |
+|---|---|---|
+| Operational (not in the score) | For: on RKE2 the gateway SUSE bundles and supports, [enabled for Gateway API by a documented setting](https://docs.rke2.io/networking/networking_services). Against: a second component the team writes, runs and keeps available on the path of every request | For: the product itself validates the token, authorises on the claim and limits the rate. Against: on RKE2 it is installed beside or instead of the bundled gateway |
+| Evidence | For: what the proxy passes to the validator and returns from it is documented, several points in the code; the `500` without the validator, the `429` and the validator's refusal reaching the client, read on the master branch, were observed at v3.7.19 with the sample validator. Against: the token check is the team's code, and the run proves a sample, not a production validator | For: `401` and `403` are documented behaviour of the product. Against: the expiry check, the missing-claim case, the removal of a client header and the status of a limited request are not documented |
+| In the score | exit cost 3; on-prem availability 5 | exit cost 4; on-prem availability 4 on an unverified fact; 30 points ahead on evidence |
+| Gate G1 | passed on RKE2; on AKS and GKE passed with a flag, on the maintainer's own statement | passed with a flag on every target, on a vendor listing on the project's own site (Tetrate Enterprise Gateway) |
+| Not verified | the validator's latency and availability; SUSE's support of the bundled Traefik with the Gateway provider enabled; Traefik v3.7 with the Gateway API CRDs that AKS and GKE manage | that it installs and coexists on AKS, on GKE and on RKE2 |
+| What follows later | no default for a whole gateway in v3.7, so a route without the validator filter is open at the edge | [a `SecurityPolicy` on the Gateway covers every route under it](https://gateway.envoyproxy.io/docs/concepts/gateway_api_extensions/security-policy/) |
+
+**What the choice costs.**
+
+1. **Team-written code on the path of every request.** Each request costs one more HTTP call. If the validator cannot be reached Traefik answers `500`, [after a single attempt](https://raw.githubusercontent.com/traefik/traefik/master/pkg/middlewares/auth/forward.go), and it waits up to [a fixed 30 seconds that no option changes](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/middlewares/auth/forward.go). In the run, with the validator absent (scaled to zero), the `500` came in 1.0 to 1.3 ms; a validator that is present and does not answer was not tried, so the wait is read from the code only. The edge is then as available and as fast as the validator (inference). No finding gives the validator's latency or capacity.
+2. **No product stands behind the token check.** Signature, issuer, audience, expiry and the comparison with the host are the team's code, with the team's tests, patches and releases.
+3. **Every protected route names the implementation.** Two `Middleware` objects per tenant namespace, and an exit edits every route.
+4. **No default for a whole gateway.** In v3.7 a middleware attaches to a route only. Filters on a listener arrive with [v3.8 and need the Experimental channel](https://raw.githubusercontent.com/traefik/traefik/v3.8/docs/content/reference/routing-configuration/kubernetes/gateway-api.md), which [AKS's managed CRDs](https://learn.microsoft.com/azure/aks/managed-gateway-api) and [GKE Autopilot](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways) do not allow. A route created without the validator filter is open at the edge, and an admission policy has to refuse it.
+5. **Custom domains per tenant namespace wait** for `ListenerSet` support in v3.8 and for an RKE2 release that ships it.
+6. **Outside the providers' support on cloud**, as any self-installed gateway is.
+
+Three cautions are therefore part of the design, not options: the validator replicated and owned (the role "validator owner" holds its repository, releases, availability target and latency budget; in the proof the owner of this chapter holds it); the admission policy that refuses a tenant route without the validator filter; and a proof that the edge refuses when the validator is down.
+
+**The three forms, side by side.**
+
+| | Gateway and service, Traefik and a validator (decided) | Gateway and service, Envoy Gateway (the alternative) | Service only, Traefik (a deviation) |
+|---|---|---|---|
+| Who answers `401` and `403` first | the team's validator, then the service | the gateway's `SecurityPolicy`, then the service | the service alone |
+| On the path of a request | Traefik and the validator | Envoy Gateway | Traefik |
+| On RKE2 | the bundled gateway with the Gateway provider enabled, plus the validator | installed beside or instead of the bundled Traefik; how is UNVERIFIED | the bundled gateway |
+| Per-tenant objects beside the HTTPRoute | two `Middleware` objects, named from inside the route | a `SecurityPolicy` and a `BackendTrafficPolicy` | a `RateLimit` `Middleware` named from inside the route |
+| Rate limit per tenant | keyed on the tenant header the validator sets | local per replica; global with Envoy Ratelimit and Redis | keyed on the request host |
+| Requests with no valid token | stopped at the validator | stopped at the gateway | reach the tenant's Pods, which refuse them |
+| A route created without its check | open at the edge; an admission policy refuses the route | closed by a policy on the Gateway (inference) | not applicable |
+| Runnable piece | `reference/identity/`; run on 2026-12-21, 26 of 26 assertions passed, with the tenant ids `idr-acme` and `idr-globex` | not exercised | not exercised as a whole: the piece shows the service's own refusals (assertions A6 and A8), and has no rate limit keyed on the host |
+
+**What happens to this request.** The flow steps one request through the checks in order, with the answer and who gives it at each exit. The order of the two filters is the one written in the route, and the run observed it: straight after one tenant had used up its limit, a request with no token on that tenant's host got `401` from the validator and not `429` (observation OB2), so the validator runs before the limit.
+
+<FlowExplorer flow={tenantRequestCheck} />
+
+### When to deviate
+
+- **Envoy Gateway is shown to run on RKE2 and a support contract for it is confirmed for the targets; or the team cannot own a validator on the path of every request; or a default that closes every route is required at the gateway itself; or standard tenants need custom domains before Traefik v3.8 is shipped; or the token check must be the documented behaviour of a product, for an audit or a contract.** Use Envoy Gateway, the gateway that ADR 0003's rule already gives, after its own checks: Standard-channel CRDs only, coexistence on AKS, GKE and RKE2, and a confirmed support contract. None of that is exercised.
+- **A finding shows that Envoy Gateway cannot run on RKE2.** Its on-prem cell is 1 and the score gives Traefik (330 against 360): the choice and the score agree again.
+- **The team stops owning a validator, and the RKE2 estate must keep the bundled Traefik.** Either the tenant check in the service only, with the rate limit keyed on the request host, recorded as an exception because the check at the edge is lost; or Traefik Hub for the gateway half, once its price, its terms and its support on RKE2 are known. A catalog plugin is not a form this chapter offers.
+- **Service-only enforcement for the whole platform.** Sheet 1 does not apply, ADR 0003's routing-only tie stands and Traefik is the gateway. Requests without a valid token then reach the tenant's Pods, which refuse them.
+- **No tenant will run on-prem in the planning horizon.** Re-score both sheets on S2. The identity provider turns native (340 against 325, a tie won on operational gain). For the gateway, Envoy Gateway is ahead of the provider's own gateways and of Traefik (375 against 350 and 340), and Traefik's reasons on RKE2 no longer apply. If the provider's own gateways are used all the same, they do not bind host to claim, so the boundary is enforced in the service only, or on Azure in API Management.
+- **The platform chooses the provider's identity service on a cloud.** The shape of the contract stays (one issuer per environment, one tenant claim checked in both layers); its values do not. On Entra External ID a directory-extension claim is emitted as [`extn.<attributename>`](https://learn.microsoft.com/entra/identity-platform/optional-claims), and whether it can be emitted under the name `tenant` is not confirmed. On Identity Platform the audience is the project id and the issuer is per project, so every tenant shares both; the keys are documented only as x509 metadata, which a JWKS-based validator does not read as it is. The configuration of the validator and of the services is rewritten, and where the claim name or the key format cannot be matched, their code changes too.
+- **A customer refuses a broker and wants its Entra directory to issue the token.** A multi-tenant Entra application for that tenant: validate the issuer against `tid`, keep an allow-list, map `tid` to the tenant id; a second issuer on that tenant's routes, simplest on a dedicated cluster (inference).
+- **A premium tenant's contract requires its own signing keys, password or session policies, or an identity store of its own.** A realm for that tenant, or a Keycloak in its cluster; a tier change then moves its users.
+- **A contract defines an exact request quota.** A shared counter: the `redis` block of `RateLimit`, after Redis has been checked against gate G1.
+- **A service mesh is adopted.** Istio can then also be the gateway, accepting `403` for a missing token and rate limits through `EnvoyFilter`. Istio's licence is not in the research.
+- **An API-only product must keep one host name.** Routing on the claim after validation. Among the candidates the research shows it for [Envoy Gateway](https://gateway.envoyproxy.io/docs/api/extension_types/); on Azure it also shows an Istio Gateway API ingress that validates the token and [routes on the `sub` claim](https://learn.microsoft.com/azure/application-network/traffic-management-use-cases#implement-jwt-claim-based-routing), in a product in preview (Azure Kubernetes Application Network). A premium tenant then needs a layer in front of the clusters that reads the token.
+- **More than one shared cluster per environment, or the bound on premium certificates matters.** Stamp-based subdomains, `<id>.<stamp>.<base domain>`, with one wildcard record and one wildcard certificate per cluster; the tenant's address then changes when it moves to another cluster (inference).
+- **Custom domains for standard tenants.** A `ListenerSet` per tenant namespace, [in the Standard channel of the Gateway API](https://gateway-api.sigs.k8s.io/reference/api-types/listenerset/). Traefik supports it only from v3.8, a release candidate on 2026-11-21, and warns that a `ListenerSet` certificate can be served on other listeners; cert-manager's support for it [is alpha](https://cert-manager.io/docs/usage/gateway/).
+- **An edge firewall, or failover between regions, is required.** The provider's global layer, a regional gateway of the provider, or k8gb on-prem (gate G1: conditional), as overlay objects with entries in the lock-in register of ADR 0003.
+- **A person must work in several tenants.** Application-based authorisation for that product, with [the tenant switch Microsoft's guidance asks for](https://learn.microsoft.com/azure/architecture/guide/multitenant/considerations/identity#grant-users-access-to-tenant-data): the token then names no tenant and the gateway's binding does not apply. Or the tenant chosen at sign-in and written to `tenant`; UNVERIFIED: how that selection reaches a flat claim.
+- **Tokens must be revocable at once.** Introspection in the validator, or shorter lifetimes; neither is designed here.
+- **A service must not be able to act as the user at another service.** An audience per service and a token exchange per hop; how it is configured per service and what it costs per call are not in the research.
+
+### Decision record
+
+See [ADR 0007](/adr/0007-tenant-identity-and-routing.md), status `proposed`. This decision calls for two edits to [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) and [its chapter](/01-multi-tenant/agnostic-vs-native.mdx): the gateway verdict marked as taken against the rule's result, and a row for the customer identity provider. On 2026-12-21 they are not applied.
+
+## Identity model
+
+**One Keycloak per environment, one realm for all customer tenants.** The platform team runs it with the [Keycloak Operator](https://www.keycloak.org/operator/installation), with its database on the platform's PostgreSQL (a proposal; where it runs is for [the control plane](/01-multi-tenant/control-plane.mdx) to settle). In the realm there is one *organization* per tenant, with the tenant id as its alias: it holds the members, the e-mail domains and the link to the customer's IdP. Organizations [are enabled per realm](https://www.keycloak.org/docs/latest/server_admin/index.html).
+
+- **One realm per tenant is rejected as the base** because it multiplies issuers: the validator and every shared component would trust one issuer and one key set per tenant. It is not rejected on scale: no finding gives the scale of either model.
+- **The `organization` claim is rejected as the contract**: it is Keycloak's own shape, the two sources read describe it differently (the run saw a list of aliases, and only when the scope was requested), and it needs a scope the client must request.
+- **Application-based authorisation is rejected as the base**: with no tenant claim in the token the validator can bind nothing (inference). It remains the documented model for a user who works in several tenants.
+
+**Planned scale, a design assumption.** Hundreds of tenants per environment (an order of magnitude, not a measured figure); a provisional cap of 50 standard tenants per stamp until a load test sets it; at most 20 tenants with their own identity provider per environment. UNVERIFIED: how many organizations and linked identity providers one realm carries, and how many routes and middlewares one Traefik carries. Microsoft warns in general that an IdP ["might be able to federate with only a limited number of other IdPs"](https://learn.microsoft.com/azure/architecture/guide/multitenant/approaches/identity#authorization).
+
+**Enterprise single sign-on by brokering: not verified.** A customer's own IdP (Entra ID, any OIDC or SAML provider) is linked to that customer's organization, and users whose e-mail domain matches are [redirected to it](https://www.keycloak.org/docs/latest/server_admin/index.html); a domain belongs to one organization only. The customer's IdP proves who the user is. The requirement is that **the `tenant` claim never comes from the customer's token** and is set by the platform from the link the user came through. UNVERIFIED: how Keycloak does this. No finding covers identity-provider mappers or what happens at a first brokered sign-in. Three ways are named, none verified: a mapper or first-sign-in step on the link that writes the attribute; the control plane writing the attribute through the management interface when the user is first seen; or deriving the claim from the organization membership, whose mapper emits the `organization` claim and not a flat string. Until a finding or a run shows one of them, do not onboard a tenant with its own IdP on the strength of this chapter.
+
+**Premium tenants** stay in the shared realm by default: the validator of their dedicated cluster accepts only `tenant=<id>`, and a tier change moves no identities. The cost is that the validator and the services of a dedicated cluster fetch the issuer's keys from a Keycloak on another cluster. A realm or a Keycloak of their own is a deviation by contract.
+
+**Internal units** sign in with the group's own directory. A second realm, `internal`, brokers to it and is the only issuer the internal units' cluster trusts (a proposal). The group's workforce directory is usually Entra ID, and other providers are possible: the realm brokers to Entra ID by default and accepts further OIDC or SAML providers, one per directory. Nothing in the design assumes a single directory.
+
+## The token contract
+
+The services and the validator depend on four things only: `iss`, `aud`, `exp` and `tenant`. At the edge every check and every status is the validator's own code; what Traefik contributes is in the last column.
+
+| Check | Expected | Refusal at the edge (the validator) | Refusal in the service | What Traefik does |
+|---|---|---|---|---|
+| Token present | a bearer token in `Authorization` | `401` | `401` | returns the validator's status, headers and body |
+| Signature valid against the issuer's JWKS | | `401` | `401` | as above |
+| Not expired | `exp` in the future | `401` | `401` | as above |
+| `iss` | exactly the realm's issuer URL | `401` | `401` | as above |
+| `aud` | the platform's API audience, `cad-api` | `401` | `401` | as above |
+| `tenant` differs | one string, equal to the tenant id of the host and of the service | `403` | `403` | passes the request's host, port included, and drops an `X-Forwarded-Host` the client sent (under the two settings of [What the validator must do](#what-the-validator-must-do), point 1) |
+| `tenant` missing | present | `403` | `403` | as in the first row |
+| Every check passes | | `200` with `X-Tenant-Id` | `200` | forwards the original request and puts the validator's `X-Tenant-Id` in place of the client's |
+
+- The statuses follow Microsoft's convention: ["Return `401 Unauthorized` when the token is missing or invalid. Return `403 Forbidden` when the token is valid but lacks the required permission or resource access"](https://learn.microsoft.com/entra/agent-id/how-to-validate-agent-tokens-downstream-api#return-authorization-errors). Another gateway in the research, Application Gateway for Containers, answers `403` for a disallowed audience; this contract does not.
+- The claim is named `tenant` and is a top-level, single-valued string, which a validator, a gateway rule or a service compares without knowing the IdP. A user account belongs to one tenant.
+- For local users the claim comes from a user attribute `tenant` through the mapper `oidc-usermodel-attribute-mapper`, with the attribute kept out of the user's reach by the policy `ADMIN_EDIT`. For a tenant's machine clients it comes from an `oidc-hardcoded-claim-mapper` on a client the platform creates. The audience is added by an [audience mapper](https://www.keycloak.org/admin-api/protocol-mappers).
+- The findings on `jose` and PyJWT do not spell the expiry check out, so the unit tests of the validator and of each service must assert it.
+- Roles are stable categories such as reader, writer and administrator, [never one role per customer](https://learn.microsoft.com/entra/identity-platform/howto-add-app-roles-in-apps#app-role-limits). The tenant is the claim, not a role.
+
+### What the validator must do
+
+One service for all tenants, run by the platform team beside Traefik.
+
+1. It reads the bearer token from `Authorization`, which Traefik passes on because `authRequestHeaders` is left empty (["all request headers are passed"](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/)), and the request's host from `X-Forwarded-Host`. Two settings keep a client from choosing that host, and both are kept:
+   - *On the middleware*, `trustForwardHeader` stays unset or false: Traefik then [builds the header from the request's own host and drops or overwrites one the client sent](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/middlewares/auth/forward.go).
+   - *On the entry point*, forwarded headers from clients are not trusted: no `forwardedHeaders.insecure`. The run records this as Traefik's default.
+
+   Observed at v3.7.19, by breaking each on purpose: with `trustForwardHeader: true` alone the forged `X-Forwarded-Host` was still stopped; with `forwardedHeaders.insecure: true` on the entry point alone it was still stopped; with both, the forged host passed the validator, and only the service's own check refused the request. So either setting is enough, and neither may be counted on alone. An installation that makes the entry point trust forwarded headers, for example to keep the client's address behind a load balancer (inference), is left with `trustForwardHeader` as its only guard at the edge. `trustForwardHeader` is [deprecated, to be removed in the next major version](https://raw.githubusercontent.com/traefik/traefik/v3.7/docs/content/reference/routing-configuration/http/middlewares/forwardauth.md), and the same page recommends trusted addresses on the entry point (`forwardedHeaders.trustedIPs`) in its place: that setting was not tried, so whether a forged host arriving through a trusted address passes the validator is not known.
+2. It validates the signature against the realm's key set, the issuer, the audience and the expiry, with the same library as the services of its stack.
+3. It takes the tenant id from the host: exactly one label under the base domain. A wildcard hostname matches several labels, [in the Gateway API](https://gateway-api.sigs.k8s.io/docs/concepts/hostnames/) and in [Traefik's own rule](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/provider/kubernetes/gateway/httproute.go), so the validator itself refuses a host with more than one. It removes a port from the host: the forwarded host does carry one. Observed: a request with `Host: idr-acme.cad.local:8080` reached the validator as `X-Forwarded-Host: idr-acme.cad.local:8080` (observation OB4).
+4. It answers `401` when the token is missing or invalid and `403` when `tenant` is missing or differs from the host's tenant, with a short body and no detail about the token.
+5. On success it answers `200` with the header `X-Tenant-Id`. Every route lists that header in `authResponseHeaders`, so Traefik deletes whatever the client sent under that name and sets the validator's value. The option `headerField` [only feeds the access log](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/middlewares/auth/forward.go) and is not used.
+6. It does not see the request body: `forwardBody` stays false, which also keeps streaming intact.
+7. It runs with more than one replica, spread over nodes, with a disruption budget, a readiness check tied to having the keys, and alerts of its own (a proposal; no finding sizes it).
+8. It caches the keys and keeps validating while Keycloak is unreachable for as long as the cache holds, and it logs every refusal with the host and the reason, never the token.
+9. Its code has unit tests for every row of the contract, which run offline, and it is released, patched and pinned like any platform component.
+
+Not used: a catalog plugin, oauth2-proxy and Traefik Hub, for the reasons given under [Options](#options).
+
+## Tenant resolution, DNS and certificates
+
+**A subdomain per tenant.** The host is `<id>.<base domain>`, with one base domain per environment; the tenant id is the same string in the host label, in the namespace `tenant-<id>` and in the claim.
+
+- On the shared cluster, one Gateway with one wildcard listener, so [the limit of 64 listeners per Gateway](https://gateway-api.sigs.k8s.io/reference/api-types/listenerset/) is never reached; `allowedRoutes` admits only tenant namespaces.
+- In each `tenant-<id>` the tenant chart writes one `HTTPRoute` with that host, whose rule names two filters in this order, the `ForwardAuth` middleware and the `RateLimit` middleware, and the two `Middleware` objects themselves, because Traefik [resolves an `ExtensionRef` in the route's own namespace and applies the filters in the order written](https://raw.githubusercontent.com/traefik/traefik/v3.7/pkg/provider/kubernetes/gateway/httproute.go).
+- The `ForwardAuth` object is the same in every namespace. The tenant is not written in it, because the validator takes it from the host. So the host is the one place where a tenant's id is written at the edge.
+- A Kyverno `ValidatingPolicy` rejects an HTTPRoute in `tenant-<id>` whose hostname is not `<id>.<base domain>`, the admission control [the Gateway API security model asks for](https://gateway-api.sigs.k8s.io/concepts/security-model/) when hostnames are not delegated one listener each. The same policy rejects a tenant HTTPRoute whose rules do not start with the `ForwardAuth` filter.
+
+Path, header and query string are rejected: they keep every tenant on one host, so only a layer that reads them can send a premium tenant to its cluster, and all three are untrusted hints the client writes. Stamp-based subdomains are the documented alternative for several clusters; they are not the base because they put the name of the cluster in every tenant's address.
+
+**Certificates.**
+
+- **Shared cluster.** One wildcard certificate per base domain, issued by cert-manager from the Gateway's annotation. cert-manager's Gateway API support [is beta and has to be enabled](https://cert-manager.io/docs/usage/gateway/). Its 1.21 release [lists Kubernetes 1.33 to 1.36](https://cert-manager.io/docs/releases/), while RKE2 v1.37 and the test bed are at Kubernetes 1.37: the version to pin is a research gap. A wildcard [needs the DNS-01 challenge](https://letsencrypt.org/docs/challenge-types/), which means that cert-manager can write to the DNS zone. The documented way to narrow that access is to [delegate `_acme-challenge` by CNAME to a less-privileged zone](https://cert-manager.io/docs/configuration/acme/dns01/), so that the credential held in the cluster cannot rewrite tenant records.
+- **A premium tenant's dedicated cluster.** Its gateway presents a certificate for exactly `<id>.<base domain>`, issued on that cluster; the private key of the wildcard stays on the shared cluster. Each such certificate counts against [50 certificates per registered domain every 7 days](https://letsencrypt.org/docs/rate-limits/) when the issuer is Let's Encrypt, so the number of premium tenants onboarded per week on one base domain is bounded (inference).
+- **Other issuers, not in the base.** The base assumes cert-manager with an ACME issuer such as Let's Encrypt, because it is the one path that is the same on the three targets and ends in a Secret that an in-cluster gateway reads. The providers have their own:
+  - *Google Public CA* issues publicly trusted certificates over ACME, so cert-manager could keep its place, but ["Your ACME client must support external account binding (EAB)"](https://docs.cloud.google.com/certificate-manager/docs/public-ca) and each ACME account is bound to a Google Cloud project; a wildcard needs the DNS challenge there too. Whether cert-manager meets the binding requirement is not in the research.
+  - *Certificate Manager with DNS authorisation* issues Google-managed wildcard certificates, which cover ["only the first subdomain level"](https://docs.cloud.google.com/certificate-manager/docs/domain-authorization), within [1000 managed certificates and 1000 DNS authorisations per project](https://docs.cloud.google.com/certificate-manager/docs/quotas). They attach to Google's load balancers through a [certificate map on the GKE Gateway](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/secure-gateway), so they serve the provider's gateway (GW8) and not a gateway that runs in the cluster (inference).
+  - *Azure Front Door* issues [managed certificates, wildcard ones included](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/front-door), at the edge, where it is the global layer (GR2). The AKS default domain, a wildcard domain and certificate that the provider runs, is in preview and ["validated and supported with the application routing Kubernetes Gateway API implementation"](https://learn.microsoft.com/azure/aks/app-routing-default-domain) only.
+
+  The trade-off: a provider's issuer takes the DNS-01 credential and the renewal out of the cluster, and ties the certificate to that provider's load balancer or edge, which the chosen gateway does not use. They belong to the deviations that adopt the provider's gateway or global layer.
+- **Custom domains** are a premium feature: on a premium tenant's own Gateway they are one more listener with its own certificate.
+- `cad.local` is only the name of the local proof: names under `.local` [belong to multicast DNS](https://www.rfc-editor.org/rfc/rfc6762.html).
+
+## Reaching a premium tenant's cluster
+
+Each tenant host has its own DNS record, written when the tenant is onboarded, whose value is the address of the gateway of the cluster that serves that tenant: the shared cluster for a standard tenant, its own cluster for a premium tenant. A tier change is then a change of one record, and the tenant's address stays (inference). Who writes the records is for [the control plane](/01-multi-tenant/control-plane.mdx) to settle. UNVERIFIED: that an explicit record takes precedence over a wildcard record on each target, which is why the base uses one record per tenant and no wildcard record.
+
+![One DNS record per tenant host: the records of standard tenants point at the shared cluster's gateway, which holds the wildcard certificate, and the record of a premium tenant points at its dedicated cluster's gateway, which holds the tenant's own certificate and a listener for a custom domain; the load balancer of each target, and the optional global layer as an overlay](pathname:///diagrams/01-multi-tenant/tenant-routing-tiers.svg)
+
+No provider global layer is in the base.
+
+| Target | Address of a cluster's gateway | Optional global layer | Lock-in of that layer |
+|---|---|---|---|
+| Azure | the load balancer of the gateway's Service; [an internal one behind Front Door is documented](https://learn.microsoft.com/azure/architecture/example-scenario/aks-front-door/aks-front-door#scenario-details) | Azure Front Door Premium, one origin group per cluster through Private Link; its rate limits group [by IP, geography, ASN or JA4](https://learn.microsoft.com/azure/web-application-firewall/afds/waf-front-door-rate-limit#configure-a-rate-limit-policy), not by tenant | profile, custom domain, route and origin objects, with [per-profile limits](https://learn.microsoft.com/azure/frontdoor/front-door-routing-limits) |
+| Google Cloud | the passthrough Network Load Balancer of the gateway's Service, [automatic on GKE 1.37 and later](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer) | a multi-cluster Gateway, [only inside one fleet host project](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/enabling-multi-cluster-gateways); a shared load balancer with cross-project backends | `networking.gke.io` policies and the certificate-map annotation |
+| On-prem | the nodes of the bundled Traefik, which [binds host ports 80 and 443](https://raw.githubusercontent.com/rancher/rke2-charts/main-source/packages/rke2-traefik/generated-changes/patch/values.yaml.patch) in the chart source of an unreleased branch; one address for them through RKE2 ServiceLB, MetalLB (gate G1: conditional) or a load balancer outside the cluster, which no finding settles | k8gb, DNS-based balancing across clusters (gate G1: conditional) | [its own `Gslb` resource](https://www.k8gb.io/latest/) |
+
+## Per-tenant rate limiting
+
+This is the answer to the hand-off of [ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md). One `RateLimit` middleware per tenant, in the tenant's namespace, named by the tenant's route after the `ForwardAuth` filter. It is [a token bucket grouped by exactly one criterion](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ratelimit/). The criterion is the header `X-Tenant-Id`: the header the validator set, which Traefik put in place of anything the client sent. Three things follow from that order:
+
+- The limiter sees only requests that passed the validator, so the header is always there. The order was observed: a request with no token, sent straight after a tenant had used up its limit, got `401` from the validator and not `429`. Without it every request would share one bucket [under an empty key](https://raw.githubusercontent.com/traefik/traefik/master/pkg/middlewares/extractor.go), the case Microsoft warns about: ["Validate that the claim or header is present and non-empty before applying limits"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/api-management#api-management-features-that-support-multitenancy).
+- A request with no valid token does not use up the tenant's limit, so nobody outside a tenant can exhaust it (inference).
+- Such requests still reach the validator, one call each. What protects the validator from a flood of them is not designed here (a research gap).
+
+In the base the limit is **local**: Traefik's in-memory store "works only for the individual Traefik instance", so the tier's limit is divided by the number of instances. On RKE2 the bundled Traefik is a DaemonSet in the chart source read (an unreleased branch, see [Platform notes](#platform-notes)), so the number of instances is the number of nodes that run it, and a tenant's effective limit moves when nodes are added or removed (inference). Where a contract defines an exact quota the limit is **shared**: the `redis` block of the same middleware, in the open-source proxy [since v3.4](https://traefik.io/blog/traefik-proxy-3-4-chaource-is-ready-to-serve). Redis is conditional under gate G1 and is checked before it is used; what Traefik does when Redis is down is not in the research. Local limits are no worse than what the providers offer: Front Door counts [per edge location](https://learn.microsoft.com/azure/web-application-firewall/afds/waf-front-door-rate-limit#configure-a-rate-limit-policy) and Cloud Armor [per region](https://docs.cloud.google.com/armor/docs/rate-limiting-overview), both approximately.
+
+ADR 0004 says that the limit is "implemented per platform"; this chapter gives one implementation for every target. On 2026-12-21 that sentence of ADR 0004 is unchanged.
+
+## Passing the caller's identity downstream
+
+Traefik forwards the original request with the caller's token and with `X-Tenant-Id` from the validator's answer. The header is for logs, limits and routing; **a service never authorises on it**. A service calls another service of the same tenant with the same token, and each validates it.
+
+The trade-off: every service accepts the one platform audience `cad-api`, which sits against Microsoft's rule that web APIs ["must only accept tokens containing one of their AppId URIs as the `aud` claim"](https://learn.microsoft.com/entra/identity-platform/access-tokens#validate-tokens). Any service that receives a caller's token can replay it to any other service of that tenant that it can reach (inference). What bounds it in the base: the token names one tenant and every service compares it, and the NetworkPolicy baseline of ADR 0004 allows traffic only within the tenant's namespace, so a replay stays inside the tenant. Where that is not acceptable, the alternative is an audience per service with a token exchange per hop; it is a deviation and is not designed here. A call that is not made for a user uses the service's own machine client; Microsoft's guidance is that ["APIs should never use application permissions to call Downstream APIs when the API is acting on behalf of a user"](https://learn.microsoft.com/security/zero-trust/develop/api-calls-api). Work with no caller (jobs, events) is covered by [the tenant data chapter](/01-multi-tenant/tenant-data.mdx).
+
+| Stack | Library | Validation | Tenant claim |
+|---|---|---|---|
+| .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | [`Authority` and `Audience`](https://learn.microsoft.com/aspnet/core/security/authentication/configure-jwt-bearer-authentication?view=aspnetcore-11.0); `401` for an invalid token | an authorisation policy that requires the claim and compares it, as [Microsoft.Identity.Web does for an allow-list of tenants](https://learn.microsoft.com/entra/msidweb/authentication/authorization#filter-requests-by-tenant); `403` |
+| Node/TypeScript | [`jose`](https://github.com/panva/jose) (MIT) | [`jwtVerify`](https://github.com/panva/jose/blob/main/docs/jwt/verify/functions/jwtVerify.md) with `createRemoteJWKSet`, `issuer`, `audience`, `algorithms` | [`requiredClaims: ['tenant']`](https://github.com/panva/jose/blob/main/docs/jwt/verify/interfaces/JWTVerifyOptions.md), then the comparison; the statuses are the service's own code |
+| Python | PyJWT | [`PyJWKClient`, `jwt.decode` with `audience` and `issuer`](https://pyjwt.readthedocs.io/en/stable/usage.html) | `options` with a `require` list, then the comparison; statuses as for Node |
+
+All three fetch the issuer's keys over the network, which the egress deny of ADR 0004 blocks unless a rule allows it (see [Failure modes](#failure-modes)).
+
+## Failure modes
+
+The tenant namespaces keep the NetworkPolicy baseline of ADR 0004 unchanged and gain two rules, both additions to the tenant chart: ingress from Traefik's Pods, and egress to Keycloak.
+
+| Failure | Control |
+|---|---|
+| The validator is down or unreachable | Traefik answers `500` and forwards nothing. Observed at v3.7.19 with the validator scaled to zero: five requests with a valid token, each `500` within 1.0 to 1.3 ms, none reached the service, and `200` again once the validator was back. Read from the code and not observed: one attempt, and a wait of up to 30 seconds that cannot be configured when the validator is present and does not answer. The controls are the validator's own: replicas, a disruption budget, alerts. UNVERIFIED: the status on a timeout |
+| A route is created without the validator filter | nothing at the gateway closes it: the request reaches the service, which refuses it on its own (observed, assertion A6). The controls: tenants have no access to the Kubernetes API, the tenant chart writes the route, and the admission policy rejects a tenant HTTPRoute whose rules do not start with the `ForwardAuth` filter |
+| The client sends its own `X-Forwarded-Host` to pass as another tenant | two settings, either of which was enough in the run: `trustForwardHeader` unset or false on the middleware, and an entry point that does not trust forwarded headers from clients. With both broken the forged host passed the validator and the service refused the request. The controls: `trustForwardHeader` is never set to true, and the admission policy can refuse a `Middleware` that sets it; the entry point's `forwardedHeaders` is not set to `insecure`; where it must trust a load balancer's addresses (`trustedIPs`, not tried), the forged-host case is tested in that configuration before tenants are served. And the service compares the claim itself |
+| The client sends its own `X-Tenant-Id` | `authResponseHeaders` deletes it before setting the validator's value, even when the validator returns none. Observed for the case in which the validator returns one: a client-sent `X-Tenant-Id` of the other tenant reached the service as the caller's own tenant (assertion A7). Services do not authorise on the header |
+| A Pod calls a tenant's service directly, without the gateway | the baseline's ingress deny, plus one ingress rule that admits Traefik's Pods, selected by namespace and Pod label together (observed on Calico: the direct call timed out, assertion A9). And the service validates the token itself (assertion A8) |
+| A Pod calls the validator directly | it learns only whether a token is valid for a host. A NetworkPolicy on the validator's namespace admits Traefik's Pods only (not in the runnable piece) |
+| The service cannot fetch the issuer's keys, because the baseline denies egress | one egress rule from `tenant-<id>` to Keycloak's Service, by namespace, Pod label and port (observed: from a tenant's namespace Keycloak's key set answered and another namespace did not, assertion A12). The trade-off: every tenant Pod can then open connections to Keycloak's HTTP port. Where Keycloak is on another cluster (a premium tenant in the shared realm) the rule has to name an address outside the cluster; UNVERIFIED: no finding covers such a rule |
+| A route in one namespace claims another tenant's host | `allowedRoutes`, the admission policy on hostnames, and no tenant access to the Kubernetes API |
+| A user changes their own tenant | the attribute is read-write only through the management interfaces. Observed with Keycloak 26.8.2: a user's attempt to set her own `tenant` through the account interface got `204` and changed nothing, with no error reported; an administrator's change took effect (assertion A11) |
+| A token of an issuer the platform does not trust carries the id of a real tenant | the validator verifies against one issuer's keys and answers `401` before it reads the claim (observed with a token signed by another realm, assertion A5) |
+| A token is stolen | a short lifetime (the value is to be set per installation; Keycloak's default is not in the research, and the run set 3600 seconds on its realm); validation is offline, so revocation waits for expiry unless [introspection](https://www.keycloak.org/securing-apps/oidc-layers) is used |
+| Keycloak is down | new sign-ins fail; the validator and the services keep validating for as long as their key caches hold. UNVERIFIED: how long that is |
+| A request that should be limited carries no tenant header | cannot happen behind the validator; on a route without it, all such requests would share one bucket |
+
+## Platform notes
+
+- **AKS.** AKS support covers Gateway API only through its managed CRD installation with an AKS add-on: ["BYO proxies or other self-managed Gateway API implementations aren't supported by AKS"](https://learn.microsoft.com/azure/aks/managed-gateway-api). The managed installation allows Standard-channel CRDs only and pins the bundle to the Kubernetes minor (v1.5.1 on 1.36, v1.6.1 on 1.37 and later). The platform either uses AKS's managed CRDs at the bundle's version, or installs its own and does not enable the managed installation. Which of the two, and whether Traefik v3.7 runs on each bundle, is not tested.
+- **GKE.** The flag `--gateway-api=standard` makes GKE [install Standard-channel CRDs](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways); its version table [ends at v1.5.0 for GKE 1.35.2 and later](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities). What GKE 1.36 and 1.37 install, and whether a user may install newer or self-managed CRDs, is not in the documentation read. Autopilot refuses Experimental-channel CRDs; ADR 0004 already keeps shared clusters on GKE Standard. Google's Identity-Aware Proxy is not used in front of tenant services: it [replaces the issuer's token with its own](https://docs.cloud.google.com/iap/docs/signed-headers-howto), a second token format that exists on no other target.
+- **RKE2.** Traefik is the default ingress from v1.36. The page does not say that the Gateway provider is on by default; it is enabled with a `HelmChartConfig` named `rke2-traefik` in `kube-system`. From v1.37 the Gateway API CRDs [ship as RKE2's own chart](https://docs.rke2.io/release-notes/v1.37.X). The released package and the next one differ, and the text keeps them apart. Released: RKE2 v1.37.2 ships Traefik v3.7.16 with the chart `rke2-traefik` 42.1.301 and its own Gateway API CRD chart 1.6.300, whose release note says "Bump gateway API to 1.6.3", the version Traefik's v3.7 documentation names; RKE2's networking page still says that "Traefik v3.7.x is compatible with Gateway API v1.5", so the gap is between that sentence and the 1.6.3 CRDs the same release bundles, not between RKE2 and Traefik's documentation; which Gateway API version SUSE supports the bundled Traefik with is UNVERIFIED. Not released when read on 2026-11-21: on the `main-source` branch of `rke2-charts`, the package wraps the upstream chart 42.4.1 with Traefik v3.7.19, and [its values patch](https://raw.githubusercontent.com/rancher/rke2-charts/main-source/packages/rke2-traefik/generated-changes/patch/values.yaml.patch) makes Traefik a DaemonSet on host ports 80 and 443, from the image `rancher/hardened-traefik`. That the released chart 42.1.301 has the same shape is UNVERIFIED: its patch was not read. SUSE supports Traefik as the ingress controller; UNVERIFIED: whether that covers customised values or the Gateway provider, so the adoption checklist asks SUSE.
+
+## Copy
+
+Runnable piece: `reference/identity/`. It installs Keycloak, Traefik Proxy and a sample validator on the local test bed with two tenants, and checks the four answers of this chapter, the forged-header cases, the rate limit of one tenant leaving the other untouched, and the edge refusing when the validator is down. The command that passed on 2026-12-21:
+
+```bash
+IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity
+```
+
+It ran from a clean state and exited 0 with `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).`; the task removes what a previous run left, installs, checks and removes again, in about 3 minutes once the images are cached.
+
+**Which tenant ids.** Plain `task ref:identity` uses the ids `acme` and `globex`, and it can run only where the namespaces `tenant-acme` and `tenant-globex` are free. They are not free on a test bed where `task ref:control-plane` has run, because that piece leaves namespaces with the same names. The identity piece touches only namespaces labelled `cad.local/piece=identity`, and on 2026-12-21 the plain command stopped at its preflight with exit 2 (`namespace tenant-acme exists without the label cad.local/piece=identity: it belongs to another piece and is not touched`). So either set the two variables as above, or recreate the profile first (`task testbed:down`, which deletes everything in it). The tenant id is the only variable of the piece's templates, but **no run with `acme` and `globex` exists**. `task e2e` runs `ref:control-plane` before `ref:identity`, so it passes these two ids to this piece; `task e2e` as a whole was not run.
+
+**Prerequisites**, from the piece's `README.md`:
+
+- The Podman machine `cad` is the running machine (`task machine:status`). The scripts start no machine; they start the minikube profile `cad` if it is stopped.
+- On the Mac: `kubectl`, `helm`, `minikube`, `podman`, `jq`, `openssl` and Node.js 26, and network access for the images, the charts and the manifests pinned in `versions.sh`.
+- The two tenant namespaces free, or other ids, as above.
+
+What the piece contains, with the versions as installed in the run:
+
+- **Pinned versions**: Gateway API CRDs v1.6.3 from the Standard channel, Traefik Proxy v3.7.19 from the upstream Helm chart 42.4.1 (minikube does not bundle Traefik), Keycloak and its Operator 26.8.2, on Kubernetes v1.37.0 with Calico.
+- **One Node/TypeScript image** using `jose`, in three modes: `service`, `validator` and `echo`, with offline unit tests (`node --test`). The validator is a sample that shows the mechanism. It is not the platform's validator: it runs as one replica, with no cache policy, no load test and no hardening.
+- **26 assertions**, each refusal with a positive control, among them: a tenant's token on its own host gets `200`; on the other tenant's host `403` from the validator; no token `401`; a token with no claim `403`; a token of another realm that names the tenant gets `401`; an expired token, a token for another audience and a token with a broken signature get `401`; a client-sent `X-Tenant-Id` or `X-Forwarded-Host` changes nothing, with the entry point and the middleware at the settings of [What the validator must do](#what-the-validator-must-do), point 1; a direct call from outside the tenant's namespace times out; with the validator scaled to zero a valid token gets `500` and never a 2XX.
+- **No TLS**, no DNS, no admission policy, no NetworkPolicy in front of the validator: those parts are not in the piece.
+
+The pass proves the sample's code and Traefik's mechanism at the pinned version on vanilla Kubernetes. It does not prove a production validator, RKE2's bundled Traefik, AKS, GKE or Envoy Gateway. One assertion proves less than its name suggests: the forged `X-Forwarded-Host` case still passes with `trustForwardHeader: true`, because the entry point's default stops the header first, so a pass does not show that the option is unset.
+
+### Per-tenant objects
+
+In each `tenant-<id>`, written by the tenant chart. The three objects below have the shape of the piece's `reference/identity/tenants/tenant.yaml`, which the run applied at Traefik v3.7.19 for each tenant; the host name and the numbers of the limit are examples and differ from the piece's.
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: tenant-auth
+spec:
+  forwardAuth:
+    address: http://validator.edge.svc.cluster.local.:8080/verify
+    authResponseHeaders:
+      - X-Tenant-Id
+    # trustForwardHeader is left unset on purpose; the entry point must not trust
+    # forwarded headers from clients either (no forwardedHeaders.insecure)
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: tenant-limit
+spec:
+  rateLimit:
+    average: 100
+    period: 1s
+    burst: 50
+    sourceCriterion:
+      requestHeaderName: X-Tenant-Id
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+spec:
+  parentRefs:
+    - name: tenants
+      namespace: edge
+  hostnames:
+    - acme.example.com
+  rules:
+    - filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: tenant-auth
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: tenant-limit
+      backendRefs:
+        - name: web
+          port: 8080
+```
+
+The validator's address and port (8080 is the port of the sample validator's Service), the namespace `edge`, the host name and the numbers of the limit are set per installation. The order of the two filters matters: the validator first.
+
+### Adoption checklist
+
+- [ ] Name the validator owner beyond the proof, and set the validator's availability target (proposal: the gateway's own) and its latency budget.
+- [ ] Write the validator to the nine points under [What the validator must do](#what-the-validator-must-do), with unit tests for every row of the token contract, the expiry check included.
+- [ ] Add the admission policy that rejects a tenant HTTPRoute whose hostname is not the tenant's or whose rules do not start with the `ForwardAuth` filter.
+- [ ] Keep both guards against a forged `X-Forwarded-Host`: `trustForwardHeader` never set on a `ForwardAuth` middleware (refuse it at admission), and no `forwardedHeaders.insecure` on Traefik's entry points. If an entry point must trust a load balancer's addresses (`forwardedHeaders.trustedIPs`), test the forged-host case in that configuration first: the proof did not try it.
+- [ ] Make the validator remove the port from the forwarded host before it reads the tenant label.
+- [ ] Add the two NetworkPolicy rules to the tenant chart (ingress from Traefik's Pods, egress to Keycloak) and a NetworkPolicy that closes the validator to everything but Traefik.
+- [ ] In Keycloak: the realm, one organization per tenant, the audience mapper for `cad-api`, the `tenant` attribute mapper with the attribute admin-only, a hardcoded claim on each machine client.
+- [ ] In every service: validate signature, issuer, audience and expiry, require `tenant`, compare it with the service's tenant; never authorise on `X-Tenant-Id`.
+- [ ] On RKE2: enable the Gateway provider on the bundled Traefik, and ask SUSE whether its support covers that configuration and customised values. Decide what gives the nodes one address.
+- [ ] On AKS and GKE: decide between the managed Gateway API CRDs and your own, and test Traefik v3.7 with them. Before regulated tenants go to production there, get the maintainer's support contract; the same holds for a vendor's contract if Envoy Gateway is used, on any target.
+- [ ] Name a support source for Keycloak; none was found for the three targets.
+- [ ] Do not onboard a tenant with its own IdP until the way `tenant` is set for a brokered user is shown.
+- [ ] Run a load test to set the number of standard tenants per stamp (provisionally 50) and to size the validator.
+- [ ] Check Redis, MetalLB, k8gb and ExternalDNS against gate G1 before any of them is used.
+- [ ] Set the token lifetime per installation.
+- [ ] Run the piece with the command under [Copy](#copy) and compare the output with `reference/identity/RESULTS.md` before relying on a behaviour this chapter marks as observed: the record is of runs on 2026-12-21 and 2026-12-22, on vanilla Kubernetes.
+
+## Verification status
+
+The product statements in this chapter were read from documentation or source code by the research lanes of this topic on 2026-11-20 (Azure, Google Cloud, on-prem), 2026-11-21 (Traefik Proxy with a validator) and 2026-12-05 (how an Envoy Gateway rate-limit policy attaches; quotations as a fetch agent reported them). Several Traefik behaviours were read on the master branch and not on the pinned v3.7. Of those, the run below observed three at v3.7.19: the validator's refusal reaching the client, the `500` when the validator is absent, and the `429`. The fourth, the empty rate-limit key, was not observed.
+
+- **Exercised live locally:** every item is from `reference/identity/RESULTS.md`, which records the runs of 2026-12-21 on the Podman machine `cad`, minikube profile `cad`: Kubernetes v1.37.0, Calico, Gateway API CRDs v1.6.3 (Standard channel), Traefik v3.7.19 from chart 42.4.1, Keycloak and its Operator 26.8.2.
+  - `task e2e`, 2026-12-22, on the Podman machine `cad` from a new profile (`reference/RESULTS-phase-1.md`): **exit 0**. In it, `task ref:identity` ran last, after every other piece of the phase, with the ids `idr-acme` and `idr-globex`: `All 26 assertions passed in 74 s`. An earlier `task e2e` of the same day stopped at this piece, because the Kyverno policy `require-limits` refused the tenant workloads, which had no CPU limit; they have one now.
+  - `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity`, from a clean state, 2026-12-21: **exit 0**, `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).` What the assertions showed, with the sample validator:
+    - a user token and a machine token of a tenant on that tenant's host: `200`, and the service received the token and `X-Tenant-Id` (A1, A1b, A1c);
+    - the same tokens on the other tenant's host: `403` from the validator (A2, A2b, A2c); no token: `401` from the validator (A3); a valid token with no `tenant` claim: `403` from the validator, with its two controls (A4, A4c, A4d);
+    - a token signed by another realm that names the tenant: `401` (A5); a token with a broken signature: `401` (A16); an expired token, a token for another audience and a token of another issuer: `401` each, with their control (A13, A14, A15, A13c). These three ran against a second copy of the sample validator with a local key set, not on the routes keyed by Keycloak;
+    - on a route with no validator filter the request reached the service, which refused it on its own (A6); called directly inside the tenant's namespace, the service answered `200`, `403`, `401`, `403` (A8);
+    - a client-sent `X-Tenant-Id` was replaced by the validator's value, and a client-sent `X-Forwarded-Host` did not change the host the validator compared (A7);
+    - under the NetworkPolicy baseline with the two added rules, a caller outside the tenant's namespace could not reach the service (curl exit 28; A9 with its control A0), and from the tenant's namespace Keycloak's key set answered while another namespace did not (A12 with its control A0b);
+    - with a limit of 3 per minute, 20 requests of one tenant in 1 second: 3 admitted, 17 got `429` from Traefik with `Retry-After`, and the other tenant got `200` (A10);
+    - a user's attempt to set her own `tenant` through Keycloak's account interface got `204` and changed nothing; an administrator's change took effect (A11);
+    - with the validator scaled to zero, five requests with a valid token got `500` each, none reached the service, and the edge answered `200` again with the validator back (A17).
+  - Recorded in the same run and not asserted: with `scope=organization` Keycloak's `organization` claim was a list of aliases, and absent without the scope (OB1); a request with no token straight after the burst got `401` from the validator, not `429`, so the validator runs before the limit (OB2); with the validator absent Traefik answered `500` in 1.0 to 1.3 ms (OB3); the forwarded host carried the port, `X-Forwarded-Host: idr-acme.cad.local:8080` (OB4).
+  - `task ref:identity` with the default ids `acme` and `globex`, 2026-12-21: **stopped, script exit 2**, at the preflight: `SETUP FAILURE (preflight): namespace tenant-acme exists without the label cad.local/piece=identity: it belongs to another piece and is not touched`. No run with those ids passed or was completed.
+  - `check.sh` against four deliberate misconfigurations, 2026-12-21, each undone afterwards: `authResponseHeaders` removed, exit 1 at A1 (the service received no `X-Tenant-Id`); `trustForwardHeader: true`, exit 0, A7 still passed; entry point `web` with `forwardedHeaders.insecure: true`, exit 0, A7 passed; both of the last two, exit 1 at A7 (the forged `X-Forwarded-Host` passed the validator and the service refused with `403`).
+  - `npm run typecheck` and `npm test` in `reference/identity/service/`, 2026-12-21: 40 of 40 unit tests passed (offline).
+  - Offline checks run on 2026-12-21 for this chapter; neither needs a container, a cluster or a cloud account, and neither says anything about the products:
+    - `task content:lint`: printed `content lint OK`. It shows that this chapter and ADR 0007 have the required fields and sections.
+    - The totals of both score sheets, recomputed with the command below: it printed `GW1 375, GW2 360, GW4 375, GW5 360, S-T 345, S-E 330`, `evidence GW1 315, GW2 285, S-T 270`, `IP1 335, IP2 275, native 305` and `GW4 with K5 at 4: 390`.
+
+      ```bash
+      node -e 'const w=[25,30,15,15,15],t=(c,s=[])=>w.reduce((a,x,i)=>s.includes(i)?a:a+x*c[i],0),g={GW1:[3,4,4,5,3],GW2:[3,3,5,5,3],GW4:[3,4,4,5,3],GW5:[3,4,4,5,2],"S-T":[3,3,5,4,3],"S-E":[3,3,4,4,3]},p={IP1:[2,3,4,5,4],IP2:[2,2,4,3,4],native:[5,2,1,3,4]},f=(o,s)=>Object.keys(o).map(k=>k+" "+t(o[k],s)).join(", ");console.log(f(g));console.log("evidence "+f({GW1:g.GW1,GW2:g.GW2,"S-T":g["S-T"]},[2]));console.log(f(p));console.log("GW4 with K5 at 4: "+t([3,4,4,5,4]))'
+      ```
+
+- **Not exercised:**
+  - **The tenant ids `acme` and `globex`**.
+  - **A production validator**: its latency, throughput and behaviour under load; a validator that hangs (only an absent one was tried), so the 30-second wait and the status on a timeout; several replicas; key rotation; what it does while Keycloak is down.
+  - **The entry point trusting a load balancer's addresses** (`forwardedHeaders.trustedIPs`), and the empty rate-limit key on a route without the validator.
+  - **The admission policies** on hostnames, on the `ForwardAuth` filter and on `trustForwardHeader` (A6 shows the hole, not the control), and a NetworkPolicy in front of the validator.
+  - **TLS, certificates and DNS**: cert-manager, wildcard and per-tenant certificates, ACME and DNS-01, the providers' own issuers, a record per tenant, a premium tenant's dedicated cluster and its key fetch from a Keycloak on another cluster, custom domains.
+  - **Rate limiting beyond one instance**: counters shared through Redis, several Traefik instances, a flood of invalid tokens against the validator.
+  - **Identity beyond local users**: brokering to a customer's IdP and how `tenant` is set for a brokered user, browser sign-in (the run took user tokens through a password grant on a test-only client), the `internal` realm, Keycloak's default token lifetime (the run set 3600 seconds), revocation, Keycloak with a production database and several replicas.
+  - **The .NET and Python validation** (the table names the libraries; no code was run), token exchange and an audience per service.
+  - **RKE2's bundled Traefik**: the chart `rke2-traefik`, the DaemonSet on host ports, the hardened image, the `HelmChartConfig`, RKE2's CRD chart, ServiceLB, MetalLB, and SUSE's support. A result on Calico and vanilla Kubernetes does not prove the managed platforms.
+  - **Envoy Gateway and every other gateway named**: nothing of them was run, on any target.
+  - **Not exercised live, cloud:** AKS and GKE with their managed Gateway API CRDs, load balancers and support positions, and every Azure and Google Cloud service named in this chapter (Entra ID, Entra External ID, Front Door, Application Gateway for Containers, the application routing Gateway API implementation, Azure Kubernetes Application Network, API Management, Identity Platform, Identity-Aware Proxy, the GKE Gateway controller, Service Extensions, Cloud Service Mesh, Apigee, Cloud Armor, Certificate Manager, Google Public CA).
+  - **The planned scale**: hundreds of tenants per environment, 50 standard tenants per stamp and 20 tenants with their own IdP are assumptions; nothing of that scale is proven.

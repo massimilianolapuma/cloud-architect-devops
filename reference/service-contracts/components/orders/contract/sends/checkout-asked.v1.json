@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.com/shop/orders/checkout-asked.v1.json",
+  "title": "One step of a checkout, asked of billing",
+  "type": "object",
+  "required": [
+    "saga",
+    "order",
+    "amount",
+    "ask"
+  ],
+  "properties": {
+    "saga": {
+      "type": "string"
+    },
+    "order": {
+      "type": "string"
+    },
+    "amount": {
+      "type": "integer"
+    },
+    "ask": {
+      "type": "string",
+      "enum": [
+        "reserve-credit",
+        "make-invoice",
+        "release-credit",
+        "tell-state"
+      ]
+    }
+  }
+}

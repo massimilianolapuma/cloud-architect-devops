@@ -1,0 +1,46 @@
+# Sign on Cloud Build, a build of its own with the only account that opens the signing key.
+steps:
+  - name: gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:9ed9e7ffcc8e6530b02a7573bdeb7b089933247d4cd69115ed983bce21b8ce77
+    args: [gcloud, storage, cp, 'gs://shop-build-handover/$_TAG/check/*', out/]
+  - name: gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:9ed9e7ffcc8e6530b02a7573bdeb7b089933247d4cd69115ed983bce21b8ce77
+    entrypoint: bash
+    # The id comes from the message. A substitution is put into the text of a script before the shell reads
+    # it, so it never stands in one: it goes through the environment, and only an id passes.
+    env: [RECORD_ID=$_BUILD_ID]
+    args:
+      - -c
+      - '[[ "$$RECORD_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$$ ]] || exit 1; mkdir -p out && gcloud builds describe "$$RECORD_ID" --format=json > out/build-record.json'
+  - name: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: task
+    args:
+      - tag:verify
+      - handover:from-cloud-build
+      - registry:login
+      - chart:push
+      - sign:release
+      - verify:release
+      - evidence:store
+
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/shop-sign@$PROJECT_ID.iam.gserviceaccount.com
+timeout: 1200s
+
+substitutions:
+  _REGISTRY: europe-west8-docker.pkg.dev/shop-delivery
+  _TAG: from-the-message
+  _BUILD_ID: from-the-message
+  _REPOSITORY: example/shop
+  _BUILD_TRIGGER: id-of-the-trigger-of-build
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - TAG=$_TAG
+    - REPOSITORY=$_REPOSITORY
+    - REGISTRY=$_REGISTRY
+    - REGISTRY_AUTH=gcp
+    - BUILD_TRIGGER=$_BUILD_TRIGGER
+    - SIGNING_KEY=gcpkms://projects/shop-keys/locations/europe-west8/keyRings/shop/cryptoKeys/release/versions/1
+    - PUBLIC_KEY_FILE=/etc/shop/release.pub
+    - EVIDENCE_STORE=gs://shop-evidence/releases
+    - BUILDER_ID=https://cloudbuild.googleapis.com/projects/$PROJECT_ID/triggers/shop-sign
+    - RUN_URL=https://console.cloud.google.com/cloud-build/builds/$BUILD_ID?project=$PROJECT_ID

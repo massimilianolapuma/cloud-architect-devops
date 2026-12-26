@@ -1,0 +1,86 @@
+{{- if and (eq .Values.tier "premium") (not (include "tenant.onlyRehearsal" .)) }}
+{{- $db := include "tenant.db" . -}}
+{{- $p := .Values.platform.premium -}}
+{{- $copy := include "tenant.copy" . -}}
+# Premium tier, locally: a CloudNativePG cluster of the tenant's own in its namespace,
+# under the namespace's Pod Security, quota and network policies (PC10). On cloud the
+# premium tier is a managed instance (not exercised live). Volumes use the StorageClass
+# tenant-data-retain (reclaimPolicy Retain, PC16) and are deleted by an explicit step.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "tenant.server" . }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" . "wave" (ternary 5 1 (eq $copy "true"))) | nindent 4 }}
+    {{- if ne .Values.lifecycle "active" }}
+    # Also at purge, which follows a suspension: nothing starts again before the cluster goes.
+    cnpg.io/hibernation: "on"
+    {{- end }}
+spec:
+  instances: {{ $p.instances }}
+  imageName: {{ $p.image }}
+  enableSuperuserAccess: false
+  bootstrap:
+    {{- if include "tenant.recovered" . }}
+    # This server exists already: a recovery made it, and Argo CD does not send the bootstrap of a live
+    # Cluster (ApplicationSet ignoreDifferences). If it does not exist, CloudNativePG refuses this one,
+    # because its source is not declared; an initdb would make an empty server under the tenant's name.
+    recovery:
+      source: only-a-recovery-makes-this-server
+    {{- else }}
+    initdb:
+      database: {{ $db }}
+      owner: {{ $db }}
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      {{- if $copy }}
+      # Copy phase of a tier change (design D10, CP-D9): CloudNativePG's offline import of
+      # one database (pg_dump and pg_restore over the network). The source's writes were
+      # frozen by the Job of wave 4. Roles are not imported; the owner is tenant_<id>.
+      # Argo CD ignores spec.bootstrap after creation (ApplicationSet ignoreDifferences).
+      import:
+        type: microservice
+        databases: [{{ $db }}]
+        source:
+          externalCluster: source
+      {{- end }}
+    {{- end }}
+  {{- if $copy }}
+  externalClusters:
+    # The source, reached with the tenant's own credential as delivered to its namespace.
+    - name: source
+      connectionParameters:
+        host: {{ .Values.platform.sharedDatabase.host }}
+        user: {{ $db }}
+        dbname: {{ $db }}
+        sslmode: require
+      password:
+        name: db-credentials
+        key: password
+  {{- end }}
+  storage:
+    size: {{ $p.storage }}
+    storageClass: {{ $p.storageClass }}
+  resources:
+    {{- toYaml $p.resources | nindent 4 }}
+  postgresql:
+    parameters:
+      {{- range $k, $v := $p.parameters }}
+      {{ $k }}: {{ $v | quote }}
+      {{- end }}
+  {{- if .Values.platform.backup.objectStore }}
+  plugins:
+    # The path in the store is the server's name, so a recovered server starts one of its own.
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ .Values.platform.backup.objectStore }}
+  {{- end }}
+  inheritedMetadata:
+    labels:
+      {{- include "tenant.labels" . | nindent 6 }}
+{{- end }}

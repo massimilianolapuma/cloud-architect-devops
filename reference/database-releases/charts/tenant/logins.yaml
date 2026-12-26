@@ -1,0 +1,128 @@
+{{/* The names of a release's login: tenant-<id>--r-1-6 and tenant_<id>__r_1_6. An id may end in digits but has no
+     two hyphens in a row, so no other tenant has these names; tenant-<id>-1-6 would be those of the tenant <id>-1-6. */}}
+{{- define "t.loginName" -}}{{ include "t.ns" .root }}--r-{{ .release | replace "." "-" }}{{- end -}}
+{{- define "t.loginRole" -}}{{ include "t.role" .root }}__r_{{ .release | replace "." "_" }}{{- end -}}
+{{/* One login for each release that the release file names, four at most; without them this file renders nothing. */}}
+{{- define "t.logins" -}}
+{{- $l := dig "logins" list (.Values.release | default dict) -}}
+{{- if contains "--" .Values.id }}{{ fail "tenant: two hyphens in a row in the id" }}{{ end -}}
+{{- if gt (len .Values.id) 30 }}{{ fail "tenant: the id is longer than 30 characters" }}{{ end -}}
+{{- range $l }}{{ if not (regexMatch "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$" (toString .)) }}{{ fail (printf "tenant: %q in the release file is not a release number" (toString .)) }}{{ end }}{{ end -}}
+{{- if gt (len $l) 4 }}{{ fail "tenant: more than four logins in the release file" }}{{ end -}}
+{{- toJson $l -}}
+{{- end -}}
+{{- define "t.inRoles" -}}
+{{- with include "t.logins" . | fromJsonArray }}
+  # The owner ends the sessions of these logins: it needs their membership, and no right on the server.
+  inRoles: [{{ range $i, $r := . }}{{ if $i }}, {{ end }}{{ include "t.loginRole" (dict "root" $ "release" $r) }}{{ end }}]
+{{- end }}
+{{- end -}}
+{{- $db := .Values.platform.database -}}
+{{- $ns := include "t.ns" . -}}
+{{- range $r := include "t.logins" . | fromJsonArray }}
+{{- $slug := $r | replace "." "-" }}
+{{- $name := include "t.loginName" (dict "root" $ "release" $r) }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec: {length: 32, digits: 8, symbols: 0, noUpper: false, allowRepeat: true}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ $name }}-db
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels: {cnpg.io/reload: "true"}
+      data:
+        username: {{ include "t.loginRole" (dict "root" $ "release" $r) }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: {{ $name }}-db}
+---
+# No protection from pruning: a login that leaves the release file goes. Before the owner's role, which
+# becomes a member of it in wave 2.
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $name }}
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 1) | nindent 4 }}
+spec:
+  cluster: {name: {{ $db.cluster }}}
+  name: {{ include "t.loginRole" (dict "root" $ "release" $r) }}
+  login: {{ ne $.Values.lifecycle "suspended" }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  connectionLimit: 20
+  passwordSecret: {name: {{ $name }}-db}
+  databaseRoleReclaimPolicy: delete
+{{- if ne $.Values.lifecycle "purge" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 4) | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $name }}-db], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 4) | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-db}
+subjects:
+  - {kind: ServiceAccount, name: tenant-secrets, namespace: {{ $ns }}}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db-{{ $slug }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "t.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" $ "wave" 6) | nindent 4 }}
+spec:
+  refreshInterval: 1m
+  secretStoreRef: {kind: SecretStore, name: database}
+  target: {name: db-{{ $slug }}, creationPolicy: Owner}
+  dataFrom:
+    - extract: {key: {{ $name }}-db}
+{{- end }}
+{{- end }}

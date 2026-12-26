@@ -1,0 +1,7 @@
+[
+  {"name": "oa-req-1", "token_policies": ["oa-req-oa-a", "oa-approver"], "token_ttl": "30m", "token_max_ttl": "30m", "approver_group": true},
+  {"name": "oa-req-2", "token_policies": ["oa-req-oa-b"], "token_ttl": "30m", "token_max_ttl": "30m", "approver_group": false},
+  {"name": "oa-approver", "token_policies": ["oa-approver"], "token_ttl": "30m", "token_max_ttl": "30m", "approver_group": true},
+  {"name": "oa-outsider", "token_policies": ["oa-approver"], "token_ttl": "30m", "token_max_ttl": "30m", "approver_group": false},
+  {"name": "oa-req-short", "token_policies": ["oa-req-oa-a"], "token_ttl": "60s", "token_max_ttl": "60s", "approver_group": false}
+]

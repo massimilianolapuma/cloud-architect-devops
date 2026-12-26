@@ -1,10 +1,10 @@
 export const meta = {
   name: 'topic-build',
   description: 'Build an approved guideline topic: English chapter, diagrams and runnable piece, verify, adversarial review, one fix round, Italian translation, final verify',
-  whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }.',
+  whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }. Optional: built: { task, files } when the runnable piece exists and has run already.',
   phases: [
     { title: 'Plan', detail: 'read design.md: chapter path, ADR path, runnable piece' },
-    { title: 'Build', detail: 'architect-author (chapter), diagrammer, impl-builder in parallel' },
+    { title: 'Build', detail: 'impl-builder first, then architect-author (chapter) and diagrammer in parallel' },
     { title: 'Verify', detail: 'verifier, pre-translation: every gate except i18n:check' },
     { title: 'Review', detail: 'adversarial-reviewer, never sees design.md' },
     { title: 'Fix', detail: 'architect-author resolves blocker and major findings, one round; diagrammer applies what they need in diagram and flow files' },
@@ -30,6 +30,7 @@ const a = args || {}
 const badArgs = []
 if (!nonEmpty(a.topic) || !TOPIC_RE.test(a.topic)) badArgs.push('topic must match <section>/<topic> (lowercase letters, digits, hyphens), e.g. "00-foundations/docs-as-code"')
 if (!nonEmpty(a.title)) badArgs.push('title must be a non-empty string')
+if (a.built !== undefined && !(a.built && nonEmpty(a.built.task) && Array.isArray(a.built.files) && a.built.files.length && a.built.files.every(nonEmpty))) badArgs.push('built must be { task, files } with the task that ran and the files of the piece')
 if (badArgs.length) throw new Error(`topic-build: invalid args: ${badArgs.join('; ')}`)
 
 const topic = a.topic
@@ -229,23 +230,36 @@ log(`chapter ${chapterPath}, ADR ${adrPath}, runnable piece: ${runnable ? plan.r
 
 // ---------------------------------------------------------------------------
 phase('Build')
-const builders = [
+// The runnable piece comes first (user decision, 2026-12-22). When the three ran in parallel, the
+// chapter and the diagrams of tenant-releases and identity-routing said that nothing had been run
+// while the proof was passing. The result is handed over as facts; RESULTS.md is the record.
+// A piece that was built and run before (args.built) is not built again: its proof can take hours and
+// can delete the profile. Its RESULTS.md is the record, as for a piece built here.
+const impl = runnable && a.built
+  ? { status: 'done', task: a.built.task, files: a.built.files, output: 'built and run before this workflow' }
+  : runnable
+  ? await agent(
+    `topic: ${topic}\n\n${NO_COMMIT}`,
+    { agentType: 'impl-builder', model: 'opus', label: 'runnable piece', phase: 'Build', schema: IMPL_SCHEMA },
+  )
+  : null
+let proof = 'Runnable piece: none, by design.'
+if (runnable && !impl) proof = 'Runnable piece: the impl-builder did not complete. State nothing about a run; treat the piece as not exercised.'
+else if (impl) {
+  proof = `Runnable piece: built before you started. Status: ${impl.status}. Task: ${impl.task || 'none'}. ` +
+    `Files: ${impl.files.join(', ')}. Read its RESULTS.md, if there is one, before you state what ran: ` +
+    'say as proven only what it records, and as not exercised everything else.'
+}
+const [chapter, diagrams] = await parallel([
   () => agent(
-    `mode: chapter\ntopic: ${topic}\ntitle: ${a.title}\nchapter file: ${chapterPath}\nADR: ${adrPath}\n\n${NO_COMMIT}`,
+    `mode: chapter\ntopic: ${topic}\ntitle: ${a.title}\nchapter file: ${chapterPath}\nADR: ${adrPath}\n${proof}\n\n${NO_COMMIT}`,
     { agentType: 'architect-author', label: 'chapter', phase: 'Build', schema: CHAPTER_SCHEMA },
   ),
   () => agent(
-    `topic: ${topic}\nchapter file: ${chapterPath}\n\n${NO_COMMIT}`,
+    `topic: ${topic}\nchapter file: ${chapterPath}\n${proof}\n\n${NO_COMMIT}`,
     { agentType: 'diagrammer', model: 'opus', label: 'diagrams', phase: 'Build', schema: DIAGRAM_SCHEMA },
   ),
-]
-if (runnable) {
-  builders.push(() => agent(
-    `topic: ${topic}\n\n${NO_COMMIT}`,
-    { agentType: 'impl-builder', model: 'opus', label: 'runnable piece', phase: 'Build', schema: IMPL_SCHEMA },
-  ))
-}
-const [chapter, diagrams, impl] = await parallel(builders)
+])
 
 if (!diagrams) stepFailures.push('build: diagrammer did not complete')
 else addFiles('build: diagrammer', diagrams.files)
@@ -266,9 +280,12 @@ addFiles('build: architect-author', [chapterPath, adrPath, ...chapter.files])
 phase('Verify')
 // Italian files do not exist yet, so i18n:check is excluded by design; the final verify runs it.
 const firstVerify = await agent(
-  `Mode: pre-translation. Run every gate except task i18n:check.`,
+  `Mode: pre-translation. Run every gate except task i18n:check. List in "gates" only the gates you ran: leave task i18n:check out.`,
   { agentType: 'verifier', model: 'haiku', label: 'verify (pre-translation)', phase: 'Verify', schema: VERIFY_SCHEMA },
 )
+// A verifier may still list the gate it was told not to run (seen on 2026-12-04: exit -1, "not run"),
+// which made a PASS count as a failure. Whatever it reports for i18n:check is ignored here.
+if (firstVerify) firstVerify.gates = firstVerify.gates.filter((g) => !/i18n:check/.test(g.gate))
 const firstPassed = !!firstVerify && passed(firstVerify)
 if (!firstVerify) log('pre-translation verify did not complete; continuing to review')
 else log(`pre-translation verify: ${firstPassed ? 'PASS' : `FAIL (${failingGates(firstVerify).map((g) => g.gate).join(', ') || 'verdict FAIL'})`}`)
@@ -309,9 +326,15 @@ if (needsFix) {
   if (pendingEmbeds.length) {
     extra.push(`The diagrammer could not insert these embed lines; make sure each is in the chapter:\n${pendingEmbeds.join('\n')}`)
   }
+  // The findings are named in the prompt, before the verifier output: on 2026-12-09 a fix agent
+  // that received a failing gate and only the path of the review addressed the gate and no finding.
+  const findingsInput = toFix.length
+    ? `Resolve every blocker and major finding of the review: ${toFix.map((f) => f.id).join(', ')}. ` +
+      'This holds whatever the verifier says below; write the Author response in the review file.'
+    : 'The review has no blocker or major finding.'
   fix = await agent(
     `mode: fix\ntopic: ${topic}\ntitle: ${a.title}\nchapter: ${chapterPath}\nADR: ${adrPath}\nreview: ${reviewGot}\n\n` +
-    `${verifierInput}` +
+    `${findingsInput}\n\n${verifierInput}` +
     `${extra.length ? `\n\n${extra.join('\n\n')}` : ''}\n\n${NO_COMMIT}`,
     { agentType: 'architect-author', label: 'fix', phase: 'Fix', schema: FIX_SCHEMA },
   )

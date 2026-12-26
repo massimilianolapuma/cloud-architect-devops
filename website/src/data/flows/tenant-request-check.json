@@ -1,0 +1,136 @@
+{
+  "id": "tenant-request-check",
+  "title": {
+    "en": "What happens to this request",
+    "it": "Che cosa succede a questa richiesta"
+  },
+  "nodes": [
+    { "id": "route", "label": { "en": "Route by host", "it": "Instrada per host" }, "x": 0, "y": 0 },
+    { "id": "token", "label": { "en": "Token present?", "it": "Token presente?" }, "x": 0, "y": 70 },
+    { "id": "valid", "label": { "en": "Token valid?", "it": "Token valido?" }, "x": 0, "y": 140 },
+    { "id": "claim", "label": { "en": "Tenant claim?", "it": "Claim tenant?" }, "x": 0, "y": 210 },
+    { "id": "match", "label": { "en": "Host's tenant?", "it": "Tenant dell'host?" }, "x": 0, "y": 280 },
+    { "id": "limit", "label": { "en": "Within the limit?", "it": "Entro il limite?" }, "x": 0, "y": 350 },
+    { "id": "service", "label": { "en": "Service checks again", "it": "Il servizio ricontrolla" }, "x": 0, "y": 420 },
+    { "id": "ok", "label": { "en": "200 service", "it": "200 servizio" }, "x": 0, "y": 490 },
+    { "id": "down", "label": { "en": "500 Traefik", "it": "500 Traefik" }, "x": 231, "y": 0 },
+    { "id": "unauthorized", "label": { "en": "401 validator", "it": "401 validatore" }, "x": 231, "y": 105 },
+    { "id": "forbidden", "label": { "en": "403 validator", "it": "403 validatore" }, "x": 231, "y": 245 },
+    { "id": "limited", "label": { "en": "429 Traefik", "it": "429 Traefik" }, "x": 231, "y": 350 },
+    { "id": "service-refusal", "label": { "en": "401 or 403 service", "it": "401 o 403 servizio" }, "x": 231, "y": 420 }
+  ],
+  "edges": [
+    { "from": "route", "to": "token" },
+    { "from": "token", "to": "valid" },
+    { "from": "valid", "to": "claim" },
+    { "from": "claim", "to": "match" },
+    { "from": "match", "to": "limit" },
+    { "from": "limit", "to": "service" },
+    { "from": "service", "to": "ok" },
+    { "from": "route", "to": "down" },
+    { "from": "token", "to": "unauthorized" },
+    { "from": "valid", "to": "unauthorized" },
+    { "from": "claim", "to": "forbidden" },
+    { "from": "match", "to": "forbidden" },
+    { "from": "limit", "to": "limited" },
+    { "from": "service", "to": "service-refusal" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Check 1: route by host", "it": "Controllo 1: instradamento per host" },
+      "body": {
+        "en": "Traefik reads the host, for example acme.<base domain>, and finds the route of that tenant. The host is only a hint: anyone can write it. Before forwarding anything, the route's first filter asks the validator, a service the team writes, and gives it the token and the host the request arrived on.",
+        "it": "Traefik legge l'host, per esempio acme.<dominio base>, e trova la route di quel tenant. L'host è solo un'indicazione: chiunque può scriverlo. Prima di inoltrare qualcosa, il primo filtro della route interroga il validatore, un servizio scritto dal team, e gli passa il token e l'host su cui è arrivata la richiesta."
+      },
+      "highlight": ["route"]
+    },
+    {
+      "title": { "en": "Check 2: is there a token?", "it": "Controllo 2: c'è un token?" },
+      "body": {
+        "en": "The validator looks for a bearer token in the Authorization header. If there is none it answers 401, and Traefik returns that answer to the client as it is.",
+        "it": "Il validatore cerca un bearer token nell'header Authorization. Se non c'è risponde 401, e Traefik restituisce quella risposta al client così com'è."
+      },
+      "highlight": ["token", "unauthorized"]
+    },
+    {
+      "title": { "en": "Check 3: is the token valid?", "it": "Controllo 3: il token è valido?" },
+      "body": {
+        "en": "The validator checks the signature against Keycloak's published keys, then the issuer, the audience and the expiry. If any of them is wrong it answers 401. A token signed by another issuer is refused here, whatever tenant it names.",
+        "it": "Il validatore controlla la firma con le chiavi pubblicate da Keycloak, poi l'issuer, l'audience e la scadenza. Se uno di questi è sbagliato risponde 401. Un token firmato da un altro issuer viene rifiutato qui, qualunque tenant indichi."
+      },
+      "highlight": ["valid", "unauthorized"]
+    },
+    {
+      "title": { "en": "Check 4: does the token name a tenant?", "it": "Controllo 4: il token indica un tenant?" },
+      "body": {
+        "en": "The token must carry the claim named tenant. If the claim is missing, the token is valid but gives no right to any tenant's service: the validator answers 403.",
+        "it": "Il token deve contenere il claim chiamato tenant. Se il claim manca, il token è valido ma non dà diritto al servizio di alcun tenant: il validatore risponde 403."
+      },
+      "highlight": ["claim", "forbidden"]
+    },
+    {
+      "title": { "en": "Check 5: is it the host's tenant?", "it": "Controllo 5: è il tenant dell'host?" },
+      "body": {
+        "en": "The validator compares the tenant in the token with the tenant in the host. If they differ it answers 403. If they are equal it answers 200 with the header X-Tenant-Id, which replaces any value the client sent under that name.",
+        "it": "Il validatore confronta il tenant nel token con il tenant nell'host. Se sono diversi risponde 403. Se sono uguali risponde 200 con l'header X-Tenant-Id, che sostituisce qualsiasi valore inviato dal client con quel nome."
+      },
+      "highlight": ["match", "forbidden"]
+    },
+    {
+      "title": { "en": "Check 6: is the tenant within its limit?", "it": "Controllo 6: il tenant è entro il suo limite?" },
+      "body": {
+        "en": "The route's second filter counts requests per tenant, using the header the validator set. Over the limit, the answer is 429 from Traefik; other tenants are not affected. This filter runs after the validator, in the order written in the route. Both were observed at Traefik v3.7.19 in the run of 2026-12-21: 17 of 20 requests got 429 while the other tenant got 200, and a request with no token sent straight after got 401 from the validator, not 429.",
+        "it": "Il secondo filtro della route conta le richieste per tenant, usando l'header impostato dal validatore. Oltre il limite, la risposta è 429 da Traefik; gli altri tenant non ne risentono. Questo filtro viene dopo il validatore, nell'ordine scritto nella route. Entrambe le cose sono state osservate con Traefik v3.7.19 nell'esecuzione del 2026-12-21: 17 richieste su 20 hanno ricevuto 429 mentre l'altro tenant riceveva 200, e una richiesta senza token inviata subito dopo ha ricevuto 401 dal validatore, non 429."
+      },
+      "highlight": ["limit", "limited"]
+    },
+    {
+      "title": { "en": "Check 7: the service validates again", "it": "Controllo 7: il servizio valida di nuovo" },
+      "body": {
+        "en": "The service receives the original token and repeats the checks: signature, issuer, audience, expiry and its own tenant. It never authorises on the header. It answers 401 or 403 by itself, so a request that did not pass through the validator is still refused.",
+        "it": "Il servizio riceve il token originale e ripete i controlli: firma, issuer, audience, scadenza e il proprio tenant. Non autorizza mai in base all'header. Risponde 401 o 403 da solo, quindi una richiesta che non è passata dal validatore viene comunque rifiutata."
+      },
+      "highlight": ["service", "service-refusal"]
+    },
+    {
+      "title": { "en": "Case A: acme's token on acme's host", "it": "Caso A: token di acme sull'host di acme" },
+      "body": {
+        "en": "Every check passes. The service of acme answers 200.",
+        "it": "Tutti i controlli passano. Il servizio di acme risponde 200."
+      },
+      "highlight": ["route", "token", "valid", "claim", "match", "limit", "service", "ok"]
+    },
+    {
+      "title": { "en": "Case B: acme's token on globex's host", "it": "Caso B: token di acme sull'host di globex" },
+      "body": {
+        "en": "The token is valid and names a tenant, but not the tenant of the host. The validator answers 403 and the request never reaches globex's service.",
+        "it": "Il token è valido e indica un tenant, ma non quello dell'host. Il validatore risponde 403 e la richiesta non raggiunge mai il servizio di globex."
+      },
+      "highlight": ["route", "token", "valid", "claim", "match", "forbidden"]
+    },
+    {
+      "title": { "en": "Case C: no token", "it": "Caso C: nessun token" },
+      "body": {
+        "en": "The validator stops at its first check and answers 401. The request does not count against the tenant's limit, because the limit comes after the validator.",
+        "it": "Il validatore si ferma al suo primo controllo e risponde 401. La richiesta non consuma il limite del tenant, perché il limite viene dopo il validatore."
+      },
+      "highlight": ["route", "token", "unauthorized"]
+    },
+    {
+      "title": { "en": "Case D: a valid token without a tenant", "it": "Caso D: un token valido senza tenant" },
+      "body": {
+        "en": "The signature, issuer, audience and expiry are right, but the tenant claim is missing. The validator answers 403, not 401: it knows the caller, and the caller has no tenant.",
+        "it": "Firma, issuer, audience e scadenza sono corretti, ma manca il claim tenant. Il validatore risponde 403, non 401: sa chi è il chiamante, e il chiamante non ha un tenant."
+      },
+      "highlight": ["route", "token", "valid", "claim", "forbidden"]
+    },
+    {
+      "title": { "en": "Case E: the validator is down", "it": "Caso E: il validatore non è raggiungibile" },
+      "body": {
+        "en": "Traefik cannot ask, so it answers 500 and forwards nothing, for every tenant: the edge closes instead of opening. Observed at Traefik v3.7.19 in the run of 2026-12-21, with the validator scaled to zero: five requests with a valid token got 500 and none reached the service. It is why the validator runs with more than one replica and has an owner.",
+        "it": "Traefik non può chiedere, quindi risponde 500 e non inoltra nulla, per tutti i tenant: l'edge si chiude invece di aprirsi. Osservato con Traefik v3.7.19 nell'esecuzione del 2026-12-21, con il validatore ridotto a zero: cinque richieste con un token valido hanno ricevuto 500 e nessuna ha raggiunto il servizio. Per questo il validatore gira con più di una replica e ha un responsabile."
+      },
+      "highlight": ["route", "down"]
+    }
+  ]
+}

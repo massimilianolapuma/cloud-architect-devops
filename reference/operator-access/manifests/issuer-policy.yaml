@@ -1,0 +1,55 @@
+# Narrows OpenBao's service account below what RBAC can say. RBAC cannot restrict `create`
+# on serviceaccounts/token to generated names, so with rbac.yaml alone OpenBao could take a
+# token of ANY service account of a tenant namespace. This policy lets it create and delete
+# only objects whose name starts with `oa-bao-`, the prefix the OpenBao role's name_template
+# gives them (up.sh), and bind only such service accounts, in their own namespace, and only
+# to the Role oa-l1.
+# It fails closed, and it looks at no request of anybody else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: oa-openbao-issuer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["serviceaccounts", "serviceaccounts/token"]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: only-openbao
+      expression: request.userInfo.username == "system:serviceaccount:openbao:openbao"
+  variables:
+    # An object created with generateName has no name yet: it is refused.
+    - name: target
+      expression: >-
+        request.name != "" ? request.name :
+        (object != null && has(object.metadata.name) ? object.metadata.name : "")
+  validations:
+    - expression: variables.target.startsWith("oa-bao-")
+      messageExpression: >-
+        "OpenBao may only touch objects named oa-bao-*, not " + request.resource.resource + " '" + variables.target + "'"
+    - expression: >-
+        request.resource.resource != "rolebindings" || request.operation == "DELETE" ||
+        (has(object.subjects) && object.subjects.all(s, s.kind == "ServiceAccount" &&
+        s.name.startsWith("oa-bao-") && has(s.namespace) && s.namespace == request.namespace))
+      message: OpenBao may only bind service accounts named oa-bao-* of the same namespace
+    # Without this rule OpenBao could bind its own Role, whose permissions it holds, to an
+    # oa-bao-* service account: that identity is not OpenBao, so this policy would not see it.
+    - expression: >-
+        request.resource.resource != "rolebindings" || request.operation == "DELETE" ||
+        (object.roleRef.kind == "Role" && object.roleRef.name == "oa-l1")
+      message: OpenBao may only bind the Role oa-l1
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: oa-openbao-issuer
+spec:
+  policyName: oa-openbao-issuer
+  validationActions: ["Deny"]

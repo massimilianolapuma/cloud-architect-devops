@@ -1,0 +1,828 @@
+---
+doc_type: chapter
+title: 'Pipelines and supply chain'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-24
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import signedRelease from '@site/src/data/flows/signed-release.json';
+
+# Pipelines and supply chain
+
+## Understand
+
+**The problem.** Between the code that a team approves and the program that runs for a customer there are many hands: libraries written by strangers, build machines, scanning tools, a store of finished packages. Each can be used to slip something in. In March 2026 it happened to a security scanner that this platform uses: for about 12 hours [the published versions of a Trivy add-on were replaced with malicious ones](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23). Four questions follow:
+
+- **Did our own pipeline make this package**, from code that we approved?
+- **What is inside it**, and does it have known flaws?
+- **Who stops it** if the answer to the first question is no?
+- **Can we still show all this** two years later, to a customer or an auditor?
+
+**Why it matters.**
+
+- *A platform that starts whatever it is given protects nobody.* The check has to sit where programs start, not only where they are built.
+- *The key that signs is the target.* If it lies next to code from hundreds of outside libraries, any of them can use it.
+- *Regulated customers ask for evidence*, and the build systems in the cloud keep theirs for a limited time: [180 days](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/about-the-audit-log-for-your-enterprise) on GitHub, [90](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops) on Azure DevOps.
+- *One of our sites has no network.* A check that has to ask the internet does not work there.
+
+**The outcome.** A version is built once, scanned, and signed by a separate job that uses neither the product's program code nor the outside libraries it is built with. In the customers' areas of a cluster, the signature is checked before a program of the product starts, with a public key that the cluster already holds, so it asks nobody outside. The records of each build are to go to storage that nobody can change, our own administrators included.
+
+**Two things start without our signature**: ready-made programs from a store that we approve, which are trusted for where they come from, and whatever runs in the cluster's own system areas, which this check does not cover.
+
+![The path of a release from the signed tag through Build, Check and Sign to the registry, then through the release writer, Argo CD and Kyverno to a Pod, with the key used and the check made at each point](pathname:///diagrams/02-delivery/commit-to-admission.svg)
+
+**What it gives, and what it costs.** On the test cluster an unsigned program was refused, and so was one signed with another key. The price: **if the checker breaks down, nothing new starts for any tenant** until it is back. What already runs goes on. And it must never be switched off the ordinary way: it then removes its own gate, and everything is let in.
+
+**What is not ready.** The mechanism was proven on one local cluster, with a tiny product and test keys. No forge, cloud service or locked storage was used. The program that writes the release files does not call the verification yet, and other gaps are [still open](#open-gaps). The [decision record](#decision-record) is `proposed`.
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| **Forge** | The service that keeps the code and runs the pipelines: GitHub, Azure DevOps. Cloud Build runs pipelines for code kept elsewhere |
+| **Pipeline, job, runner** | A pipeline is the automatic work after a change. It is made of jobs; a runner is the machine that runs one |
+| **Wrapper, task** | The wrapper is the small file that a forge reads. A task is a command of ours that it calls, the same on every forge |
+| **Image, chart, registry** | A packaged program; the package that says how to install a product; the server that stores both |
+| **Digest, tag** | A digest is the fingerprint of a package: other content, other digest. A tag is a label that can be moved to another package. A *Git tag* marks a commit as a version |
+| **Signature** | Shows that the holder of a private key vouched for exactly this content. Anybody can check it with the public key |
+| **KMS** | Key-management service. It keeps the private key and signs on request, without giving the key out |
+| **Provenance** | A signed statement of where a package comes from: repository, tag, commit, build |
+| **Attestation** | Any signed statement about a package: its provenance, its SBOM, its scan |
+| **SBOM** | Software bill of materials: the list of the components inside a package |
+| **SLSA** | A public scale for how far a build can be trusted, from Build L1 to L3 |
+| **Admission** | The check that a Kubernetes cluster makes before it accepts a new object. Kyverno is the tool that makes it here. A **Pod** is the smallest thing that a cluster starts |
+| **Federation, OIDC** | The pipeline shows a short-lived proof of who it is, and the cloud accepts it. No password is stored |
+| **Release writer** | The program that is the only one to write [release files](/02-delivery/packaging-gitops.mdx) |
+
+### The path of a release
+
+Each step shows who acts and what is checked. The branches show a missing signature, another key, a moved tag, a missing provenance, and a checker or a registry that is down.
+
+<FlowExplorer flow={signedRelease} />
+
+### What a signature says, and what it does not
+
+| It says | It does not say |
+|---|---|
+| Our pipeline made exactly this package | That the package is good, or free of flaws. The scan looks for the known ones |
+| Nobody changed it since | That this tenant should run it. The [release file](/02-delivery/packaging-gitops.mdx#the-release-file) says that |
+| With the provenance: from which tag | When it was signed. Without a public log a signature carries no date that others can trust (inference) |
+
+## Decide
+
+**Already fixed, and not weighed here**: [one repository and one version number per product](/02-delivery/repo-strategy.mdx); [a tag starts a release build, and a person verifies the production fixes](/02-delivery/branching.mdx), never a script; [one chart per build, named by digest](/02-delivery/packaging-gitops.mdx), with six approvals; evidence kept 24 months for public administration and healthcare and at least 12 for the others ([ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md)), with a custodian outside operations ([ADR 0008](/adr/0008-operator-access-to-tenant-data.md)); Kyverno as admission engine ([ADR 0004](/adr/0004-tenancy-model-and-compute-isolation.md)); OpenBao and Rancher with RKE2 on premises ([ADR 0003](/adr/0003-agnostic-or-native-per-capability.md)).
+
+**How it was settled.** On 2026-12-23 the decider approved the designs of this phase in advance, on condition that they rest on best practice and make sense. Lines marked (c) were chosen by the coordinator under that approval. Any line can be overturned before the ADR is accepted.
+
+| Id | Decision |
+|---|---|
+| SC-D1 | One Taskfile, a thin wrapper per forge, and signing in a job of its own |
+| SC-D2 | A patch build rebuilds every service (c) |
+| SC-D3 | Cosign with a key in a KMS, and no public log |
+| SC-D4 | SBOM in SPDX and scan, both with Trivy; exceptions that expire |
+| SC-D5 | Provenance signed by us on every forge; the platform's own is added where it exists |
+| SC-D6 | Kyverno at admission, refusing by default |
+| SC-D7 | Evidence in write-once storage next to the forge, for 30 months (c) |
+| SC-D8 | The provider's registry on cloud, SUSE Private Registry on premises (c) |
+| SC-D9 | Language packages in the forge's registry where it covers the languages, otherwise in Azure Artifacts |
+| SC-D10 | A release workflow with an identity of its own; a person decides |
+
+**Left to other topics**: what a database migration may do, and [preview environments](/02-delivery/branching.mdx#preview-environments).
+
+### Options
+
+**Signing.** Images and charts are both OCI artifacts, the common format of registries, so one method covers both.
+
+- **Cosign with a KMS key**: the key stays in [Azure Key Vault, Google Cloud KMS or OpenBao](https://docs.sigstore.dev/cosign/key_management/overview/).
+- **Cosign keyless on the public Sigstore**: no key; the signature names the pipeline, and by default goes [through the public services](https://raw.githubusercontent.com/sigstore/cosign/main/CHANGELOG.md).
+- **A private Sigstore**: the same, with [several services of our own and a trust root to distribute](https://documentation.suse.com/cloudnative/admission-controller/latest/en/howtos/policy-servers/05-private-sigstore.html).
+- **Notation with a Key Vault certificate**: [Microsoft's path](https://learn.microsoft.com/azure/container-registry/container-registry-content-trust).
+- **Notation with Artifact Signing**: [short-lived certificates](https://learn.microsoft.com/azure/container-registry/container-registry-tutorial-sign-verify-notation-artifact-signing) from a paid Microsoft service.
+- **GitHub artifact attestations alone**: provenance signed by the platform, [not on Enterprise Server](https://github.com/actions/attest).
+
+**Admission.**
+
+- **Kyverno**, with its [`ImageValidatingPolicy`](https://kyverno.io/docs/policy-types/image-validating-policy/).
+- **Sigstore [policy controller](https://docs.sigstore.dev/policy-controller/overview/)**.
+- **Kubewarden** (SUSE Security Admission Controller) [on every target](https://documentation.suse.com/cloudnative/admission-controller/latest/en/reference/spec/host-capabilities/02-signature-verifier-policies.html).
+- **Each platform's own**: [Binary Authorization](https://docs.cloud.google.com/binary-authorization/docs/overview) on GKE, [Ratify with Azure Policy](https://learn.microsoft.com/azure/container-registry/container-registry-tutorial-verify-with-ratify-aks#set-up-a-custom-azure-policy) on AKS, Kubewarden on RKE2.
+
+Out before scoring: AKS Image Integrity, [a preview that only audits](https://learn.microsoft.com/azure/aks/image-integrity#considerations-and-limitations); SUSE Security (NeuVector), which reads [signatures of Cosign v2 only](https://documentation.suse.com/cloudnative/security/latest/en/sigstore.html); Defender's gated deployment, which [checks vulnerabilities and not signatures](https://learn.microsoft.com/en-us/azure/defender-for-cloud/support-matrix-defender-for-containers); Google's Policy Controller, [deprecated](https://docs.cloud.google.com/kubernetes-engine/policy-controller/docs/overview); a [plug-in on each node](https://containerd.io/docs/2.1/image-verification/), one more script to keep on every machine.
+
+**OCI registry.** The provider's registry on cloud with **SUSE Private Registry** on premises; the same with upstream **Harbor** on premises; SUSE Private Registry everywhere; Harbor everywhere; **zot** everywhere; the cloud registries alone.
+
+**Language packages.** **Azure Artifacts**, **Nexus Repository Pro**, **Nexus Repository Community**, **Forgejo**. The platform needs NuGet, npm and Python together, so these are out: [GitHub Packages](/02-delivery/repo-strategy.mdx#package-registries) does not list Python, [Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/supported-formats) does not list NuGet, [Pulp](https://pulpproject.org/content-plugins/) showed no NuGet plug-in, and [Harbor](https://github.com/goharbor/harbor) names none of the three.
+
+**Evidence store.** **Write-once cloud storage, with Ceph RGW on premises** (Ceph's S3-compatible storage); **Ceph RGW everywhere**; **log stores**; **the forge's own records**; **a Git repository**. **SeaweedFS** and **RustFS** are shown and fail a gate: ADR 0003 found no support path for them.
+
+**Patch build**: rebuild every service, or carry over the digest of an unchanged one. Compared in words under [Build once](#build-once).
+
+### Weighted matrix
+
+**The rules**, from [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md). Scores run from 1 to 5; a total is the sum of weight x score. A gap of 15 points or less is a tie, decided by lower exit cost, then higher operational gain, then the topic.
+
+**The letters.** `F`: a source states the fact. `I`: inferred from sources. `A`: the level the scale gives when nothing was found.
+
+**What is scored**: private repositories; regulated tenants, some on premises, one site without a network; three targets; three languages; Kyverno 1.20.0 and Cosign 3.1.7; prices and versions of 2026-12-23. "20 moves" means every way to move 10 points of weight from one criterion to another.
+
+**The scores are those of the design, before anything was run.** What the proof of 2026-12-24 would change is said under each sheet.
+
+#### Signing
+
+| Criterion | Weight | Cosign, KMS key | Private Sigstore | Notation, Artifact Signing | GitHub attestations alone | Notation, Key Vault | Cosign keyless, public (fails the gate) |
+|---|---|---|---|---|---|---|---|
+| S1 Same on three targets, without a network too | 30 | 5 I | 4 I | 2 I | 2 F | 2 F | 2 F |
+| S2 What has to be guarded | 20 | 4 F | 4 I | 5 F | 5 F | 3 F | 5 F |
+| S3 Checked at admission by Kyverno, attestations included | 20 | 3 F | 3 A | 4 F | 2 F | 4 F | 4 F |
+| S4 Work to run | 15 | 4 I | 1 F | 3 F | 5 I | 3 I | 5 I |
+| S5 Leaving it | 15 | 5 I | 4 I | 2 I | 2 I | 3 I | 4 I |
+| **Total** | **100** | **425** | **335** | **315** | **305** | **290** | **375** |
+
+- Cosign, KMS key: 150 + 80 + 60 + 60 + 75 = **425**
+- Private Sigstore: 120 + 80 + 60 + 15 + 60 = **335**
+- Notation, Artifact Signing: 60 + 100 + 80 + 45 + 30 = **315**
+- GitHub attestations alone: 60 + 100 + 40 + 75 + 30 = **305**
+- Notation, Key Vault: 60 + 60 + 80 + 45 + 45 = **290**
+- Cosign keyless: 60 + 100 + 80 + 75 + 60 = **375**
+
+*The gate*: names of private products and pipelines do not go to a public log (chosen here). Public keyless sends them there by default, so it is scored for comparison only.
+
+*Why.* A Cosign maintainer says that [an empty signing configuration and a local key](https://github.com/sigstore/cosign/issues/4831) need no service at all. Notation's documented services are Azure's. Artifact Signing needs [an identity validation that can take 1 to 30 business days to renew](https://learn.microsoft.com/azure/artifact-signing/how-to-renew-identity-validation). S3 was 3 for Cosign because of [an open defect in Kyverno](https://github.com/kyverno/kyverno/issues/19081): it refuses attestations signed with a key and without a log in the older format.
+
+*How firm it is.* The lead is 90 points and holds in all 20 moves. It rested on S1, which nobody had shown. **The proof showed it**: signing worked on a network with no way out, and Kyverno accepted signature and attestation in the Cosign 3 format. With S3 at 5 the total would be 465.
+
+#### Admission engine
+
+| Criterion | Weight | Kyverno | Kubewarden | Policy controller | Each platform's own |
+|---|---|---|---|---|---|
+| A1 Checks what we sign | 30 | 3 F | 2 F | 2 F | 2 F |
+| A2 Same on three targets, without a network too | 25 | 4 I | 4 I | 4 I | 1 F |
+| A3 When it cannot check | 15 | 4 F | 2 A | 2 A | 1 F |
+| A4 Work it adds | 15 | 5 F | 2 I | 2 I | 1 I |
+| A5 Maturity | 15 | 4 F | 4 F | 2 F | 3 I |
+| **Total** | **100** | **385** | **280** | **250** | **160** |
+
+- Kyverno: 90 + 100 + 60 + 75 + 60 = **385**
+- Kubewarden: 60 + 100 + 30 + 30 + 60 = **280**
+- Policy controller: 60 + 100 + 30 + 30 + 30 = **250**
+- Each platform's own: 60 + 25 + 15 + 15 + 45 = **160**
+
+*Why.* The policy controller [refuses Cosign 3 bundles signed with a key](https://github.com/sigstore/policy-controller/issues/1958). The Kubewarden page read [does not mention attestations](https://documentation.suse.com/cloudnative/admission-controller/latest/en/reference/spec/host-capabilities/02-signature-verifier-policies.html). Binary Authorization reads [its own attestations](https://docs.cloud.google.com/binary-authorization/docs/key-concepts), so our signature would need a second record (inference). When they cannot check, the gates of [GKE](https://docs.cloud.google.com/binary-authorization/docs/deploying-containers) and [Azure](https://learn.microsoft.com/azure/governance/policy/troubleshoot/general#add-on-for-kubernetes-general-errors) let the image in; Kyverno [refuses by default](https://kyverno.io/docs/installation/).
+
+*How firm it is.* The lead is 105 points and holds in all 20 moves. The proof showed that Kyverno checks both; with A1 at 5 it would have 445.
+
+#### OCI registry
+
+The criteria and levels are those of [ADR 0003's comparison](/01-multi-tenant/agnostic-vs-native.mdx).
+
+| Criterion | Weight | Cloud, SUSE on premises | SUSE everywhere | Cloud, Harbor on premises | Harbor everywhere | zot everywhere | Cloud alone (cannot serve on premises) |
+|---|---|---|---|---|---|---|---|
+| K1 Operational gain | 25 | 2 I | 2 I | 1 F | 1 F | 1 A | 5 I |
+| K2 Exit cost | 30 | 4 F | 4 F | 4 F | 4 F | 3 A | 4 F |
+| K3 Availability on premises | 15 | 5 F | 5 F | 4 F | 4 F | 4 I | 1 F |
+| K4 Open standard | 15 | 5 F | 5 F | 5 F | 5 F | 5 F | 5 F |
+| K5 Licence and support | 15 | 4 F | 4 F | 4 F | 4 F | 2 F | 4 F |
+| **Total** | **100** | **380** | **380** | **340** | **340** | **280** | **395** |
+
+- Cloud registries with SUSE on premises, and SUSE everywhere: 50 + 120 + 75 + 75 + 60 = **380** each
+- Cloud registries with Harbor on premises, and Harbor everywhere: 25 + 120 + 60 + 75 + 60 = **340** each
+- zot: 25 + 90 + 60 + 75 + 30 = **280**
+- Cloud registries alone: 125 + 120 + 15 + 75 + 60 = **395**
+
+*Why.* SUSE supports [each release for 18 months](https://documentation.suse.com/en-us/cloudnative/suse-private-registry/html/private-registry/pr-relnotes.html), with a subscription. Harbor in high availability needs [a database, Redis and shared storage from outside](https://goharbor.io/docs/2.16.0/install-config/harbor-ha-helm/). Harbor is [a graduated project](https://www.cncf.io/projects/harbor/), zot [a sandbox one](https://www.cncf.io/projects/zot/).
+
+*How firm it is.* **The first two are a tie that the rule does not settle**; the topic decides, under [Registries](#registries). The lead over Harbor rests on K1: the source names support, and that it earns a 2 and not a 1 is an inference. With a 1 the SUSE rows have 355 against 340, a tie of four.
+
+#### Language packages
+
+Scored for the case that ADR 0011 leaves open: the code is on GitHub, and the product uses .NET, Node.js and Python.
+
+| Criterion | Weight | Azure Artifacts | Nexus Pro | Nexus Community | Forgejo |
+|---|---|---|---|---|---|
+| K1 Operational gain | 25 | 5 F | 2 I | 1 I | 1 A |
+| K2 Exit cost | 30 | 3 I | 3 A | 3 A | 3 A |
+| K3 Availability on premises | 15 | 2 I | 4 A | 4 A | 4 A |
+| K4 Open standard | 15 | 5 I | 5 I | 5 I | 5 F |
+| K5 Licence and support | 15 | 4 I | 4 I | 4 I | 3 I |
+| **Total** | **100** | **380** | **335** | **310** | **295** |
+
+- Azure Artifacts: 125 + 90 + 30 + 75 + 60 = **380**
+- Nexus Pro: 50 + 90 + 60 + 75 + 60 = **335**
+- Nexus Community: 25 + 90 + 60 + 75 + 60 = **310**
+- Forgejo: 25 + 90 + 60 + 75 + 45 = **295**
+
+*Why.* Azure Artifacts is [a service](https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/) and also part of [Azure DevOps Server](https://learn.microsoft.com/azure/devops/artifacts/start-using-azure-artifacts?view=azure-devops). Nexus Community [stops taking components above its limits](https://help.sonatype.com/en/usage-center.html); high availability and single sign-on are [only in Pro](https://help.sonatype.com/en/nexus-repository-tiers-and-feature-availability.html). [Forgejo](https://forgejo.org/docs/latest/user/packages/) covers all three languages.
+
+*How firm it is.* **Not on one cell.** If the exit cost of Azure Artifacts is read as 2, it has 350, a tie that Nexus Pro would win. In 4 of the 20 moves the two tie.
+
+#### Evidence store
+
+| Criterion | Weight | Write-once cloud, Ceph on premises | Ceph everywhere | Log stores | Forge records | Git | SeaweedFS (fails the gate) | RustFS (fails the gate) |
+|---|---|---|---|---|---|---|---|---|
+| V1 Nobody can change a record in its period | 30 | 5 F | 3 F | 2 F | 1 F | 1 I | 5 F | 3 F |
+| V2 Takes the forge's records | 25 | 4 F | 2 I | 4 F | 5 F | 2 I | 2 I | 2 I |
+| V3 Every kind of record, 24 months or more | 20 | 5 F | 5 F | 3 F | 1 F | 3 I | 5 I | 5 I |
+| V4 Work to run | 15 | 4 I | 3 I | 4 I | 5 I | 4 I | 2 I | 2 I |
+| V5 On premises, and leaving | 10 | 3 I | 5 I | 1 I | 1 I | 5 I | 5 I | 5 I |
+| **Total** | **100** | **440** | **335** | **290** | **260** | **250** | **380** | **320** |
+
+- Write-once cloud storage: 150 + 100 + 100 + 60 + 30 = **440**
+- Ceph RGW everywhere: 90 + 50 + 100 + 45 + 50 = **335**
+- Log stores: 60 + 100 + 60 + 60 + 10 = **290**
+- Forge records: 30 + 125 + 20 + 75 + 10 = **260**
+- Git repository: 30 + 50 + 60 + 60 + 50 = **250**
+- SeaweedFS: 150 + 50 + 100 + 30 + 50 = **380**
+- RustFS: 90 + 50 + 100 + 30 + 50 = **320**
+
+*Why.* On Azure [not even an account administrator](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview) can change locked data, and Google has [the counterpart](https://docs.cloud.google.com/storage/docs/bucket-lock). **The 2 of the log stores is the score of Azure**, the lower of the two clouds: Log Analytics data [can be purged](https://learn.microsoft.com/azure/well-architected/service-guides/azure-log-analytics#security). *Google is the exception*: a log bucket [can be locked for good](https://docs.cloud.google.com/logging/docs/buckets), and then be neither changed nor deleted, and it keeps data for [up to 3,650 days](https://docs.cloud.google.com/logging/quotas). With a 5 on V1 the log stores would have 380, still 60 points behind. A locked log bucket holds only what goes through Cloud Logging, so it can keep the logs of a product on Google Cloud, not the evidence bundle (inference).
+
+*How firm it is.* The lead over the options that pass the gate is 105 points and holds in all 20 moves. It describes a forge **in the cloud**. With the forge on premises the store is Ceph RGW alone, and **on this sheet SeaweedFS stands 45 points above it**: [its lock is described](https://github.com/seaweedfs/seaweedfs/wiki/S3-Object-Lock-and-Retention), Ceph's is [only listed](https://docs.ceph.com/en/latest/radosgw/s3/bucketops/). Ceph stays because the platform already runs it and it passed the gate, on condition that [its lock is tested first](#where-it-is-kept).
+
+### Recommendation
+
+**One Taskfile with a thin wrapper per forge; Cosign with a key in a KMS and no public log; Kyverno at admission; the provider's registry on cloud and SUSE Private Registry on premises; evidence in write-once storage.**
+
+Three reasons decide it:
+
+1. **It is the same on the three targets, and works without a network.** The cluster needs a public key and its own registry, and nothing from outside. The proof showed the signing on a closed network and the check on one local cluster; AKS, GKE and RKE2 were not tried.
+2. **It publishes nothing** about private products.
+3. **It adds no controller to the clusters**: Kyverno is already there, and it refuses what it cannot check.
+
+**Not worth doing for a small platform team:** a private Sigstore; a second admission controller; Notation next to Cosign; Docker Content Trust, [being removed](https://learn.microsoft.com/azure/container-registry/container-registry-content-trust); a race for SLSA L3; a vulnerability check at admission.
+
+### When to deviate
+
+| Choose | When |
+|---|---|
+| **Keyless signing** | A public open-source product, for which a public log is wanted |
+| **GitHub attestations, checked at admission** | Every product is on GitHub Enterprise Cloud, no site is without a network, and a verifier has been proven with them. GitHub documents [the Sigstore policy controller](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/enforce-artifact-attestations) |
+| **Notation** | A contract asks for certificates of a named authority. Kyverno [checks them too](https://kyverno.io/docs/policy-types/image-validating-policy/) |
+| **Binary Authorization** | A product runs only on GKE, and may start unchecked images when the service is down |
+| **SUSE Private Registry on cloud too** | A tenant forbids the provider's registry, or one registry for all sites is worth running |
+| **Upstream Harbor on premises** | A site without regulated tenants, for which the subscription is not worth its price. Declared, with its [cost](#registries) |
+| **Carrying over a digest** | A component whose exact build was certified, or a build of hours |
+| **Ceph RGW for evidence on cloud too** | No provider may hold the evidence. First show that the lock holds on your version |
+| **SLSA L3** | A customer or a rule asks for it by name |
+
+### Decision record
+
+[ADR 0013](/adr/0013-pipelines-and-software-supply-chain.md), `proposed`. It builds on [ADR 0010](/adr/0010-trunk-based-release-flow.md) and [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md).
+
+## The pipeline
+
+![What the pull request, Build, Check and Sign jobs may and may not do, and how GitHub Actions, Azure Pipelines and Cloud Build call the same Taskfile](pathname:///diagrams/02-delivery/pipeline-rights.svg)
+
+### What goes where
+
+| In the wrapper | In a task |
+|---|---|
+| Trigger: which branches and tags | Build and tests |
+| Identity towards the cloud, permissions of the job | Chart packaging with the image digests |
+| Runner, time limit, one run at a time | SBOM, scan and its exceptions |
+| Approval by the protected environment | Signing, provenance, verification. The task gets the key's **address**, never a key |
+| The platform's own provenance | The evidence bundle; the Git steps of a release |
+
+**The rule: if a step can run on a workstation, it is a task.** The three wrappers call the same tasks in the same order, and a check compares them. It reports every step that is neither a call of a task nor on a short list of allowed steps, such as the checkout and the sign-in, and everything around a step that is not on a list of its own: a shell, a folder, a variable such as `NODE_OPTIONS`, another repository or commit.
+
+**One exception, Cloud Build.** Google makes provenance only for images that Cloud Build pushes itself, [not for one pushed by a step](https://docs.cloud.google.com/build/docs/securing-builds/view-build-provenance). There the push is in the wrapper, under `images`.
+
+### Three jobs that never mix
+
+| Run | Runs the product's code | May | May not |
+|---|---|---|---|
+| **Pull request** | Yes, **untrusted** | Read the code | Hold a secret or a cloud identity, push, write a shared cache |
+| **Build** | Yes | Push images | Open the signing key, write evidence, write to Git |
+| **Check** | **No**, with the same exception as Sign | Read the registry, hand over its results | Open the signing key, write to the registry or to Git |
+| **Sign** | **Not the services, their tests or their dependencies.** It does run `Taskfile.yml` and `ci/` from the product's repository | Push the chart and signatures, use the key, create evidence | Test or build the product, push images, write to Git |
+| **Release workflow** | No | Create tags and `release/*` and `copy/*` branches, open pull requests | Approve, push to `main`, sign packages |
+| **Promotion** | No | Run the [release writer](/02-delivery/packaging-gitops.mdx#promotion) | Everything else |
+
+- **Why Sign is apart.** Build runs code from many outside packages. If that job may sign, any of them can sign.
+- **Why Check is apart too.** In 2026 it was [a scanner that was poisoned](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23).
+- **Why Sign packages the chart** (c). It already needs the right to write signatures to the registry, so it gains none; packaging copies the templates without running them (inference).
+- **First limit: the content.** A build that was tampered with can still hand over a bad image (inference). And on GitHub and Azure Pipelines Sign takes the digests as Check hands them on: read from the code, a poisoned Check could name another image that is already in the registry. Sign does refuse an SBOM or a scan that names another image than the one it signs, and runs the gate on the report again.
+- **Second limit: the scripts of Sign.** What stays out of Sign is outside dependencies. Sign checks out the product's repository and runs its `Taskfile.yml` and `ci/*.mjs` with the identity that opens the key. **Whoever gets a change to those files merged and tagged runs code next to the key.** The check on the wrappers does not see it: it compares names of tasks, not the commands inside them.
+  - **Decided (c): ownership.** The platform team is the required owner of `Taskfile.yml`, `ci/` and the wrappers in every product's repository, with [`CODEOWNERS`](/02-delivery/repo-strategy.mdx) or its counterpart. It is a setting of each repository, and no forge was used to try it.
+  - **Stronger, not built**: put the scripts of Sign into the platform's tools image, where the public keys already belong, and let Sign run them from there.
+
+The tasks of each job, as the three wrappers call them:
+
+| Job | Tasks, in order |
+|---|---|
+| Build | `tag:verify`, `product:test`, `registry:login`, `product:build`, `product:push` |
+| Check | `handover:verify`, `exceptions:check`, `registry:login`, `check:sbom`, `check:scan` |
+| Sign | `tag:verify`, `handover:verify`, `registry:login`, `chart:push`, `sign:release`, `verify:release`, `evidence:store` |
+
+Version, commit and digests pass from job to job as data, and each job checks them again.
+
+**On Cloud Build the three jobs are three builds**, because the steps of one build share one service account. The end of a build is [published as a message](https://docs.cloud.google.com/build/docs/subscribe-build-notifications), which can [start the next one](https://docs.cloud.google.com/build/docs/automate-builds-pubsub-events). The message is only a signal: Check and Sign read the digests from the record of the finished build. That trigger cannot build repositories of GitHub Enterprise.
+
+### Pinning
+
+To pin is to name the exact version of an outside part, so that nobody can swap it.
+
+| What | How | Limit |
+|---|---|---|
+| GitHub actions and shared workflows | [Full commit SHA](https://docs.github.com/en/actions/reference/security/secure-use); an organisation [can require it](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization) | Not proof by itself: the [Trivy advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23) lists harmful SHAs too. Update by pull request and review |
+| GitHub's lockfile | It covers [actions called by other actions](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles), not shared workflows | GitHub says that it [supersedes SHA pinning](https://docs.github.com/en/actions/reference/security/secure-use) where adopted. **Not used here for now.** UNVERIFIED: its release status |
+| Azure Pipelines tasks | A full version, `Task@2.3.4` | Microsoft recommends it [only as a temporary workaround](https://learn.microsoft.com/azure/devops/release-notes/2020/pipelines/sprint-175-update#features). It is a standing rule here because no digest was found (inference): use few tasks, built-in ones only |
+| Azure Pipelines templates | By tag, with the [required template](https://learn.microsoft.com/azure/devops/pipelines/process/approvals?view=azure-devops#required-template) check | The check names a branch or a tag, not a commit. Protect the tag from moving |
+| Images of the jobs, tools, base images | By digest, in one file | Microsoft's hosted agents [cannot be pinned](https://learn.microsoft.com/azure/devops/pipelines/agents/hosted?view=azure-devops#capabilities-and-limitations), so the tools run from an image of ours |
+
+### Identity: no stored cloud keys
+
+| From | To Azure | To Google Cloud | To OpenBao |
+|---|---|---|---|
+| GitHub Actions | [OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure), with at least one condition | [Federation](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines), with conditions on the numeric ids of owner and repository | [JWT login](https://openbao.org/docs/auth/jwt/) with bound claims |
+| Azure Pipelines | Entra issuer; [the older issuer ends on 2027-07-01](https://learn.microsoft.com/azure/devops/pipelines/release/configure-workload-identity?view=azure-devops#azure-devops-issuer-deprecation) | UNVERIFIED: [Google documents it](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines), while Microsoft says that Entra tokens [can only be exchanged for Entra tokens](https://learn.microsoft.com/azure/devops/pipelines/release/troubleshoot-workload-identity?view=azure-devops#troubleshooting-checklist) | UNVERIFIED |
+| Cloud Build | Not researched | [Its own service account](https://docs.cloud.google.com/build/docs/cloud-build-service-account), never the default one | UNVERIFIED |
+| GitHub Enterprise Server | Not researched | Not researched | [Its own issuer](https://docs.github.com/en/enterprise-server@3.21/actions/concepts/security/openid-connect) |
+| Azure DevOps Server | **None**: [marked not available](https://learn.microsoft.com/azure/devops/release-notes/features-timeline-released) | UNVERIFIED: none found | UNVERIFIED: none found. A stored credential, as a recorded exception |
+
+**Repository and tag are not enough as a condition**: all three jobs of a run have the same ones. [Without an environment the token's subject names the branch or the tag](https://docs.github.com/en/actions/reference/security/oidc), so the cloud cannot tell Build, Check and Sign apart by it. **Each of the three needs something that only it has**, and not Sign alone: otherwise a poisoned scanner in Check signs in with Build's client id, which is no secret, and pushes images.
+
+- **GitHub**: an environment for each job. The wrapper names `build-release`, `check-release` and `sign-release`, and the check on the wrappers refuses a job without one, or two jobs with the same. [The token's subject then names it](https://docs.github.com/en/actions/reference/security/oidc), and the cloud's trust condition asks for exactly that name. Each environment [admits release tags only](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), and administrators may not bypass it. **The file cannot do this part**: the limit, the bypass and the trust condition are settings to make, and none was tried on a real forge.
+- **Azure Pipelines**: a service connection per job. Sign's carries [checks that the YAML cannot change](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops).
+- **Cloud Build**: the [service account of Sign's own trigger](https://docs.cloud.google.com/build/docs/automating-builds/create-manage-triggers).
+
+**Stored credentials that remain**, each with one narrow right:
+
+- GitHub's audit stream, which has federation [for Amazon S3 only](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/streaming-the-audit-log-for-your-enterprise). Towards Azure it uses a shared access address **with an expiry date**: renew it in time, or the stream stops;
+- the [robot accounts](https://goharbor.io/docs/2.16.0/administration/robot-accounts/) of SUSE Private Registry or Harbor;
+- the release workflow's App key and its cut key, and the writer's keys;
+- on Azure DevOps Server, what the pipeline uses towards OpenBao and the cloud.
+
+### Untrusted pull requests
+
+A pull request is code that nobody has reviewed yet. It must get no secret, no cloud identity and no right to push. The wrappers ask for none, but **the wrapper alone does not guarantee it**.
+
+**The usual case is a branch of the same repository, not a fork.** The protection that GitHub documents is for forks. For a branch of the same repository no source was found that says the same, so assume that its author can reach every secret of the repository or of the organisation, and can change the wrapper on the branch to ask for an identity (inference). On private repositories too, GitHub warns that a pull request [may compromise a self-hosted runner, its secrets and its token](https://docs.github.com/en/actions/reference/security/secure-use). So:
+
+- keep **no secret at the level of the repository or the organisation**: put each one in an environment;
+- [limit every environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) to the branch or the tags that need it, so that a run on another ref cannot use it;
+- let every trust condition in the cloud name an environment, never the repository alone.
+
+By forge:
+
+- **GitHub**: the event `pull_request`, with which pull requests **from forks** [get no secrets and a read-only token](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows). **Never `pull_request_target`**: private repositories do not get [the default rule that disables it](https://blog.github.com/changelog/2026-09-17-workflow-execution-protections-in-github-actions-generally-available/), so the check looks for it.
+- **Azure Pipelines**: builds of forks off. [With GitHub Enterprise Server, secrets reach fork builds by default](https://learn.microsoft.com/azure/devops/pipelines/repos/github?view=azure-devops#pr-triggers): turn it off.
+- **Cloud Build**: a trigger with an account that has no secret and no right to push. Comment control is not the only barrier: it had [a flaw in 2026](https://docs.cloud.google.com/build/docs/release-notes). Assume that the build file comes from the pull request itself (UNVERIFIED).
+
+**Two settings have to be made**, and until they are, take a pull request build to hold the rights they remove (inference):
+
+- in the GitHub organisation, the default job token [read-only](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization);
+- in the Azure DevOps organization, the job authorization scope [limited to the project](https://learn.microsoft.com/azure/devops/pipelines/process/access-tokens?view=azure-devops#job-authorization-scope). Without it every YAML job gets a token that reaches any repository of the organization.
+
+### Runners
+
+- **In the cloud, the provider's**: on Azure Pipelines [a machine reimaged after each run](https://learn.microsoft.com/azure/devops/pipelines/agents/hosted?view=azure-devops#security). [Private pools](https://docs.cloud.google.com/build/docs/private-pools/private-pools-overview) or [Managed DevOps Pools](https://learn.microsoft.com/azure/devops/managed-devops-pools/architecture-overview?view=azure-devops) are for a network reason. A private pool makes [no provenance unless it is asked for](https://docs.cloud.google.com/build/docs/securing-builds/use-provenance-and-binary-authorization).
+- **On premises, our own**: [one job each](https://docs.github.com/en/enterprise-server@3.23/actions/reference/runners/self-hosted-runners), then gone, on a cluster of their own. GitHub calls [a cluster shared with production](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets) a risk. Forks never run there.
+- **The read-only job in each management cluster** ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)) has a group of its own, and no build can choose it.
+- **Azure DevOps Server** has [only self-hosted agents](https://learn.microsoft.com/azure/devops/pipelines/agents/agents?view=azure-devops), no federation and [no audit log](https://learn.microsoft.com/en-us/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops).
+- **A site without a network builds nothing.** It receives images, charts, signatures, provenance and the public key, copies them into its registry and verifies them there.
+
+## Build once
+
+Images and chart are built from the tag, pushed once, and named by digest from then on. Only images that passed the scan are signed. The chart has no scan of its own: its scans are those of its images.
+
+**A locked tag does not protect from the pipeline**: on ACR the role suggested for pipelines [can also remove locks](https://learn.microsoft.com/azure/container-registry/container-registry-rbac-built-in-roles-directory-reference#built-in-roles-reference). The digest and the signature do (inference).
+
+### A patch build rebuilds everything
+
+No official guidance was found on whether to rebuild a service that did not change. The choice rests on this comparison.
+
+| | Rebuild every service (**chosen**) | Carry over the digest |
+|---|---|---|
+| Provenance | One commit for the whole release: the tag's | Names an older commit (inference) |
+| Evidence | One bundle, everything scanned again | Two generations in one release |
+| Risk | The content can differ although the code does not: [builds are not identical by default](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) | **A service is wrongly called unchanged**, for example after a change in shared code, and the release ships old code |
+| Work | **For every service, at every patch**: a new signature, SBOM, scan and evidence, and the build time | None for unchanged services, but a rule has to decide what a change touches |
+| In the cluster | Every service restarts | Only the changed ones restart |
+
+Base images by digest and dependencies from lock files reduce the cost. In the proof two builds of the same images had the same digest; the chart had another one at each packaging.
+
+### Copies between registries
+
+One registry receives the build; the others get a copy with the same digest. **Signature and attestations are separate artifacts**, so the copy has to take them along, and it is **verified again on arrival**.
+
+| Tool | On a registry without the referrers API (the interface that lists what belongs to an image) |
+|---|---|
+| `oras cp --recursive` | Same digest, with signature, provenance and scan: verified in the second registry |
+| `crane copy` | Left the signature behind |
+| `cosign copy` | Lost the signatures |
+
+This was seen between two local `registry:3.0.0`. `task copy:release` uses the first. On other registries:
+
+- ACR's import [keeps the digest](https://learn.microsoft.com/azure/security/container-secure-supply-chain/articles/container-secure-supply-chain-implementation/acquire-overview#recommended-tools). UNVERIFIED: that it brings the signatures.
+- ACR lists signatures, [but not when it is encrypted with a customer's key](https://learn.microsoft.com/azure/container-registry/container-registry-tutorial-sign-build-push#sign-a-container-image-by-using-the-notation-cli-and-key-vault-plug-in).
+- Harbor's replication keeps the link [only between Harbors](https://goharbor.io/docs/main/working-with-projects/working-with-images/sign-images/).
+- UNVERIFIED: full support of the interface in Artifact Registry.
+
+## Signature, SBOM, provenance and scan
+
+### Which key signs what
+
+Two kinds of signature exist because two programs check them. Argo CD checks [GnuPG signatures on Git only](https://argo-cd.readthedocs.io/en/stable/user-guide/source-integrity-git-gpg/), not on charts or images. Admission checks Cosign signatures on digests. A release needs both.
+
+| Key | Signs | Says | Checked by |
+|---|---|---|---|
+| **Cut key**, GnuPG, release workflow | The Git tag | "Build this commit as 1.6.1" | Build and Sign, before they start |
+| **Release key**, KMS, job Sign on a tag | Images, chart, provenance, SBOM, scan, evidence index | "Our pipeline made this digest from that tag" | Kyverno at admission; the release writer before it commits, [once it does](#open-gaps) |
+| **Snapshot key**, KMS, job Sign on `main` | The same, for snapshots | "Our pipeline made this from `main`" | The same, **accepted in DEV only** |
+| **Writer's keys**, GnuPG ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)) | Release files | "This tenant runs this chart" | Argo CD |
+| **Emergency key**, GnuPG, two people (ADR 0012) | A seal or an offline release | "Two people decided it" | Argo CD |
+
+**No single stolen key puts a release in production**, as long as the rights in the last column hold.
+
+| Stolen | What the thief can do | What stops it |
+|---|---|---|
+| Cut key | With the right to create a tag as well: have a commit built and signed | Only the workflow may create `v*` tags; the build refuses a commit that is not on `main` or `release/*`; the approvals. **The cut key and the App's key are in the same workflow: who controls it has both, and only the approvals are left** |
+| Release key | Sign a bad image | No release file names it, and only the writer's key can add one |
+| Writer's key | Choose any chart | Only images that our pipeline signed start. **An old signed build with known flaws still starts** |
+| Release key and writer's key | Release anything | Nothing here. Hence two systems and two groups of people |
+| The right to create Pods in a tenant's namespace | Start any image that we signed | The signature stops only foreign images. [ADR 0008](/adr/0008-operator-access-to-tenant-data.md) closes that right |
+
+### Signing without a log
+
+- **The policy holds the public key itself**, not the address of the KMS. A KMS that is down stops new signatures, not workloads. Microsoft too advises [to verify with a cached public key](https://learn.microsoft.com/en-us/azure/reliability/reliability-key-vault).
+- **No transparency log**: no public list where each signature is recorded. *What is lost* is a dated record that would show a misuse of the key.
+- *What can partly replace it*: a daily comparison of the KMS log with the builds. **UNVERIFIED: nobody has tried it.** It would detect late and prevent nothing.
+- **And it may miss a forgery.** The fields that Microsoft lists for [Key Vault's log](https://learn.microsoft.com/en-us/azure/key-vault/general/logging) do not include the digest that was signed, and [Google's page](https://docs.cloud.google.com/kms/docs/audit-logging) does not say whether its entry has it. So on Azure only time, caller and number can be compared: a false signature made during a real build may not stand out (inference). In OpenBao [a known value can be looked up by its hash](https://openbao.org/docs/audit/), so a digest could be too (inference).
+- **This departs from Kyverno's label**: it calls the setting that skips the log ["for testing only"](https://kyverno.io/docs/policy-types/image-validating-policy/).
+- **Format**: Cosign 3 bundles from the start, for signatures and attestations. The [open defect](https://github.com/kyverno/kyverno/issues/19081) concerns the older format; it did not touch the bundles in the proof.
+- **Rotation**: once a year and after any doubt (chosen here). Old and new key are both trusted while a release signed with the old one is in use. After a theft nothing tells old good signatures from forged ones (inference): sign the digests in use again, then remove the old key.
+- **Cost**: about [USD 0.06 a month for a software key](https://cloud.google.com/kms/pricing) in Cloud KMS, 2.50 for a hardware one, 0.03 per 10,000 signatures. Key Vault's price was not read.
+
+**A provenance is not a signature, but Kyverno 1.20.0 takes it for one.** With `verifyImageSignatures` alone, an image that had a provenance and no signature was admitted, while `cosign verify` refused it. The policy therefore also asks for the statement type `https://sigstore.dev/cosign/sign/v1`. Keep that line when you copy it.
+
+### SBOM and scan
+
+- **One SBOM per image, in SPDX, made by [Trivy](https://trivy.dev/docs/dev/supply-chain/sbom/)**, attached as a signed attestation. SPDX is read by [Google's analysis](https://docs.cloud.google.com/artifact-analysis/docs/upload-sbom) and [GitHub's attestations](https://raw.githubusercontent.com/actions/attest/main/README.md). CycloneDX would do as well; two formats would help nobody.
+- **The gate**: a Critical or High flaw **that has a fix** stops the build. One without a fix is reported and goes into the evidence.
+- **An exception always ends.** Trivy accepts an end date, but [without one an exception never ends](https://trivy.dev/docs/latest/configuration/filtering/). Our check refuses an entry without date, reason or ticket, or that is too long: at most 30 days for Critical and 90 for High. No source gives a figure; these are chosen here.
+
+  ```yaml
+  # .trivyignore.yaml, by pull request with a security owner's approval
+  vulnerabilities:
+    - id: CVE-2021-23337
+      expired_at: 2027-03-01          # without quotes: Trivy 0.77.0 stops on a quoted date
+      statement: "HIGH SHOP-214: the template function is not called"
+  ```
+
+- **After the release**: the digests under patch are scanned again every day, and a finding becomes a [fix](/02-delivery/branching.mdx#fixes-and-release-branches). Google's scanner [stops updating an image that nobody pulled for 30 days](https://docs.cloud.google.com/artifact-analysis/docs/scanning-types), so the platform's scanner alone is not enough. **This scan is not written yet.**
+- **No vulnerability check at admission.** A flaw published on a Sunday would stop a healthy service from restarting on Monday (inference).
+- **Without a network** Trivy's databases are [copied to an internal registry](https://trivy.dev/docs/latest/guide/advanced/self-hosting/), and somebody has to keep them fresh.
+
+### The SLSA level really reached
+
+[SLSA v1.2](https://slsa.dev/spec/v1.2/build-track-basics): at L1 provenance exists; at L2 the platform makes and signs it; at L3 builds also cannot influence each other, nor reach the signing key.
+
+| Set-up | Level | Basis |
+|---|---|---|
+| Our own provenance, any forge | **L1** | Our job signs it, [not the platform](https://slsa.dev/spec/v1.2/assessing-build-platforms) (inference). Keeping Sign apart is useful and does not raise the level |
+| GitHub Enterprise Cloud, with GitHub's attestation added | **L2** | GitHub says ["SLSA v1.0 Build Level 2"](https://docs.github.com/en/actions/concepts/security/artifact-attestations), an older version of the scale. UNVERIFIED with self-hosted runners |
+| The same, in a shared workflow that the verifier checks | Can reach L3, **not claimed** | GitHub says that [it helps](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/increase-security-rating) |
+| Cloud Build | **Google claims L3**, not claimed here | [Google's statement](https://docs.cloud.google.com/build/docs/securing-builds/view-build-provenance). Its samples show [level 0](https://docs.cloud.google.com/build/docs/securing-builds/generate-validate-build-provenance) on one page and [level 3](https://docs.cloud.google.com/binary-authorization/docs/cv-slsa-check) on another. Read a real build first |
+| Azure Pipelines, GitHub Enterprise Server, Azure DevOps Server | **L1** | No provenance of their own was found for the two of Azure DevOps (UNVERIFIED); GitHub's is [not supported on Enterprise Server](https://github.com/actions/attest) |
+
+**Admission checks ours**, the same everywhere. The platform's goes into the evidence. In a **public** repository GitHub's attestation goes to [the public log](https://docs.github.com/en/actions/concepts/security/artifact-attestations). The wrappers of the runnable piece do not add GitHub's attestation yet.
+
+## Admission
+
+Two policies per product, in the tenants' namespaces:
+
+1. **Where from.** Every image is named by digest, and comes from the product's repository or from the mirror of approved images.
+2. **Whose.** An image of the product has a signature **and** a provenance, both from the same key that this namespace trusts. In DEV the snapshot key is trusted too.
+
+```bash
+node reference/pipelines/policy/render.mjs --name shop-prod --env prod \
+  --registry shop.azurecr.io --project shop --key release=release.pub
+```
+
+**The policies act only where a label is.** Both select namespaces by the label `tenant.cad/env`, and its value has to be the one given to `--env`. **A namespace without the label, or with another value, is not covered: every image starts there, and nothing reports an error.** Before the first use:
+
+- **Take the label that your namespaces really have.** This repository's tenant chart (`reference/charts/tenant/`) sets `tenant.cad/env`, with `dev`, `test`, `preprod` or `prod`. If your namespaces come from elsewhere and have another label, change the key in both policies of `policy/image-policy.yaml`. The policies were not yet run on namespaces that this chart made.
+- **Only the platform may set or change it**, through the tenant chart. Who can change the labels of a namespace can take it out of the check (inference).
+- **Test each namespace.** List those without the label, then ask for a Pod with an unsigned image of the product. With the policies in refusal, the answer has to be a refusal with the policy's own message; "created" means that the namespace is not covered. The proof asks in the same way, with `--dry-run=server`, which creates nothing.
+
+```bash
+kubectl --context <context> get namespaces -l '!tenant.cad/env'
+kubectl --context <context> -n <namespace> create --dry-run=server -f pod-with-unsigned-image.yaml
+```
+
+What the proof showed:
+
+- The refusal covers init containers and ephemeral containers (those added to a running Pod for debugging).
+- **A Deployment with an unsigned image is refused when it is applied**, not only when its Pods are made. So the error shows in the sync.
+- An image keeps its admission when its tag moves to a foreign image; the foreign one is refused.
+
+**An image mounted as a volume is refused**, signed or not (`spec.volumes[].image`): the first policy does not allow that kind of volume at all. Shown on the local cluster on 2026-12-24, with an unsigned and with a signed image.
+
+**Limits, by choice:**
+
+- **The mirror is trusted for its place, not for a signature.** Only the import job may write there. To sign at import is the next step.
+- **Platform namespaces are not covered at first.** Kyverno's own and `kube-system` are [excluded by default](https://kyverno.io/docs/installation/). Who can create Pods there passes the gate: the rights on those namespaces are the control.
+- **The policy does not read the repository named in the provenance.** One of our key that names another repository is admitted. With one key per product that is acceptable, and `verify:release` reads it in any case. `--repository` turns the check on, at a price: the content of a provenance is not in Kyverno's memory, so with the registry down every image is refused at once.
+- The policy does not rewrite images: the chart already names digests, and a rewrite would look like drift to Argo CD (inference).
+
+**Platform notes.** Registry credentials are [Secrets in Kyverno's namespace](https://kyverno.io/docs/policy-types/image-validating-policy/) or the cloud's workload identity. GKE's private clusters need [a firewall rule](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/private-clusters) for the check. UNVERIFIED: Kyverno on GKE Autopilot. Start with two weeks of audit in each environment, then refuse (proposed).
+
+### When something is down
+
+Kyverno remembers a verified digest for [60 minutes by default](https://kyverno.io/docs/installation/customization/). The proof set 2 minutes. Times are single observations, with one replica.
+
+| Down | New Pods | Running Pods | What to do |
+|---|---|---|---|
+| **Kyverno, in an outage** | **Refused** in covered namespaces; `kube-system` still starts. A failed node's Pods wait too (inference). A good image was admitted 32 s after its return | Go on | [Three replicas](https://kyverno.io/docs/installation/) on different nodes in production, and an alert |
+| **Kyverno, scaled to zero** | **ADMITTED, unsigned ones included.** On an orderly stop it deletes its own webhook configuration, which is what makes the cluster ask it. Closed again 33 s after its return | Go on | **Never scale it to zero.** Alert on the replicas and on the presence of `kyverno-resource-validating-webhook-cfg` |
+| **Registry**, digest verified within the memory | Admitted, provenance included | Go on | Nothing. The node still needs the image |
+| **Registry**, otherwise | **Refused.** After the end of the memory a verified image was refused too, and admitted again as soon as the registry was back | Go on | On cloud, [a replica in another region](https://learn.microsoft.com/azure/reliability/reliability-container-registry#resilience-to-region-wide-failures); on site, a local registry |
+| **KMS** | Admitted: the public key is in the policy (inference) | Go on | No new release until it is back. OpenBao also stops when [no audit device can record](https://openbao.org/docs/audit/): enable two |
+| **Pipeline** | Admitted (inference) | Go on | Only a build **already signed** can go out, with the [emergency path](/02-delivery/packaging-gitops.mdx#a-critical-fix). No way to sign by hand is offered |
+
+- **Last resort: delete the webhook configuration.** It [opens the gate](https://kyverno.io/docs/installation/): an unsigned image started. Two people, on record, under ADR 0008. Kyverno writes the configuration back when it returns, but **the Pod that got in stays**: look for it.
+- **A key taken out of the policy counts at once.** Images signed with it were refused as soon as the new policy answered; the memory did not delay it. Running Pods stay.
+- UNVERIFIED: whether several replicas share the memory. If not, a Pod can be refused within the hour.
+- **Why closed is the right default**: the gate protects tenants, and running workloads go on.
+
+### Open gaps
+
+State of 2026-12-24.
+
+| Gap | Effect | Until it is closed |
+|---|---|---|
+| **The release writer does not call `verify:release` yet** | Nobody checks the chart's signature: admission sees images, and Argo CD does not check charts | Run `task verify:release -- <chart digest>` by hand before the approval |
+| **Sign runs scripts of the product's repository** | A change to `Taskfile.yml` or `ci/` that is merged and tagged runs next to the key | [The platform team is their required owner](#three-jobs-that-never-mix). Moving them into the tools image is not built |
+| **The evidence bundle has no signatures** of images, chart and attestations, and no fix list, authors or name of who cut | If the registry is lost, those signatures are lost. What stays is the signed index, which covers the digests and the content of the provenance | Keep released images in a second registry with `task copy:release`; keep the Git repository and the signed fix list |
+
+## Evidence
+
+![The records of a release, who writes each one, the locked store and its custodian, for a forge on cloud and on premises](pathname:///diagrams/02-delivery/release-evidence.svg)
+
+**One bundle per build.** Its `index.json` lists every file with its hash and is signed with the release key. The signed release commit is to name the address and the hash of the index ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)). So a tenant's file leads to the index, and the index to everything else.
+
+**The table is the target. The last column says what the runnable piece really stores**, on 2026-12-24 and in a local folder.
+
+| Record | Written by | When | Stored on 2026-12-24 |
+|---|---|---|---|
+| Version, tag, commit, repository, image digests | Build | At the build | Yes |
+| Signed fix list, authors, who cut | Build | At the build | **No.** The signed Git tag holds the path of the list and who started the cut |
+| Pull requests with reviews and checks | An export job | At the build | **No**: the job is not written |
+| Test results | Build | At the build | Yes |
+| SBOM, scan, exceptions in force | Check | At the build | Yes |
+| Digest of the chart, content of the provenance | Sign | At the build | Yes |
+| Signatures of images, chart and attestations | Sign | At the build | **No**: they are in the registry only |
+| Each approval, and "passed" for each environment | Release writer | At each step, **as a new object**: nothing is overwritten | **No**: design |
+| Deployment per tenant | The hub's event | At each deployment | **No**: design |
+| Logs of the forge, the KMS, the registry, admission | Streams | Continuously | **No**: no stream was used |
+
+### What has to be switched on
+
+**Most sources are off as they come.** A source that is off gives an empty record and no error.
+
+| Source | As it comes | To do |
+|---|---|---|
+| GitHub Enterprise Cloud | [180 days, Git events 7](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/about-the-audit-log-for-your-enterprise) | Set up the stream |
+| Azure DevOps Services | [**Off**](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops), 90 days. **A public preview**, and only for an organization backed by Microsoft Entra ID | Turn auditing on, then the stream |
+| GitHub Enterprise Server | [Kept in the instance, without an end unless an owner sets one](https://docs.github.com/en/enterprise-server@3.23/admin/concepts/security-and-compliance/audit-log-for-an-enterprise) | Stream or syslog: our own administrators run the instance |
+| ACR | [**Nothing stored**](https://learn.microsoft.com/en-us/azure/container-registry/monitor-container-registry) | A diagnostic setting |
+| Artifact Registry | **Docker pushes not logged**: they are [Data Access events](https://docs.cloud.google.com/artifact-registry/docs/audit-logging), [off by default](https://docs.cloud.google.com/logging/docs/audit) | Data Access logs for the service |
+| SUSE Private Registry, Harbor | [Purged on a schedule](https://goharbor.io/docs/2.9.0/administration/log-rotation/) | Forward to syslog |
+| Key Vault | [**Nothing stored**](https://learn.microsoft.com/en-us/azure/key-vault/general/monitor-key-vault) | A diagnostic setting, category `AuditEvent` |
+| Cloud KMS | [**Signatures not logged**](https://docs.cloud.google.com/kms/docs/audit-logging) | Data Access logs, `DATA_READ` |
+| OpenBao | [**No auditing**](https://openbao.org/docs/audit/) | Two audit devices |
+| Admission refusals on RKE2 | [**No API request logged**](https://docs.rke2.io/security/hardening_guide) | An audit policy, [delivered by Rancher](https://documentation.suse.com/cloudnative/rancher-manager/latest/en/observability/logging/enable-api-audit-log-in-downstream-clusters.html) |
+| Admission refusals on AKS and GKE | Not researched: UNVERIFIED | |
+
+**A stream that stops must be noticed.** A paused GitHub stream [keeps seven days, and later loses the gap](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/streaming-the-audit-log-for-your-enterprise). A daily job has to check that each source wrote something (proposed).
+
+### Where it is kept
+
+| Forge | Store of record | How the audit log gets there |
+|---|---|---|
+| GitHub Enterprise Cloud | Azure Blob Storage or Google Cloud Storage, **locked** | [Streams to either](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/streaming-the-audit-log-for-your-enterprise), into an **unlocked landing store**; a job copies it into the locked one. UNVERIFIED: a stream straight into a locked store |
+| Azure DevOps Services | Azure Blob Storage | Through [Event Grid or Azure Monitor](https://learn.microsoft.com/azure/devops/organizations/audit/auditing-streaming?view=azure-devops), then to storage |
+| Cloud Build | Google Cloud Storage | [A sink for all projects](https://docs.cloud.google.com/logging/docs/export/aggregated_sinks) |
+| GitHub Enterprise Server | Ceph RGW with Object Lock, mode `COMPLIANCE` | Stream or syslog |
+| Azure DevOps Server | Ceph RGW | [**No audit log exists**](https://learn.microsoft.com/en-us/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops): Git, pull requests and the bundle are all there is |
+
+- **A separate subscription or project**, administered by the evidence custodian and by no operator or pipeline administrator. Sign may create objects, the release writer may also read them, and neither may change or delete one.
+- **On cloud this departs from ADR 0003**, which puts object storage on Ceph RGW. The reason is the lock that binds our own administrators too. The way out is a plain copy of files that verify by themselves.
+- **On premises, test before use.** [One old report](https://bugzilla.redhat.com/show_bug.cgi?id=1989752) and [another](https://bugzilla.redhat.com/show_bug.cgi?id=1890843) say that Ceph's lock was bypassed, and their fix was not confirmed. Try to delete, overwrite and unlock a record: the store is approved only if all three fail. The lock has to be on [when the bucket is created](https://docs.ceph.com/en/latest/radosgw/s3/bucketops/).
+- **Keep a copy of the provenance here**: in Google's registry it [is deleted with its image](https://docs.cloud.google.com/build/docs/securing-builds/view-build-provenance).
+
+### How long
+
+**30 months for every bundle and log of a release** (c): the 24 of ADR 0009, plus the time a release can stay in production. One period, because a release goes to all tenants.
+
+**A lock can never be made shorter.** It can be made longer: on Azure [at most five times for a container](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview), on Google [up to 100 years](https://docs.cloud.google.com/storage/docs/bucket-lock). So test with an unlocked policy, then lock; on Ceph test on a throwaway bucket with a short period.
+
+**Before the lock**, two people have to answer:
+
+- *Legal counsel*: is the product in the scope of the [Cyber Resilience Act](#rules-that-apply)? Then 30 months are not enough.
+- *The data protection officer*: names of authors and approvers stay locked for the whole period. A locked record cannot be deleted on request.
+
+**The approver.** The release writer refuses an approver who cut the release or wrote a commit in it. Azure Pipelines only stops people [from approving their own run](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops). UNVERIFIED: how each forge gives a job the approver's name. The wrapper has to ask the forge, and never take the name from an input.
+
+## Registries
+
+**Why the split wins the tie.** On cloud, pipelines and nodes sign in with the provider's identity, and no push secret is stored; [a robot account](https://goharbor.io/docs/2.16.0/administration/robot-accounts/) of Harbor's engine has one. And no registry of ours stands on the path of every new Pod there.
+
+| Target | Product | Notes |
+|---|---|---|
+| AKS | ACR | [Standard about EUR 18 a month](https://azure.microsoft.com/pricing/details/container-registry/); **Premium about EUR 46**, for private endpoints, and about EUR 92 with a second region. Signatures are read at [500 requests a minute on Standard](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-skus), half of that for one identity |
+| GKE | Artifact Registry | [About USD 0.10 per GiB a month](https://cloud.google.com/artifact-registry/pricing), with [immutable tags](https://docs.cloud.google.com/artifact-registry/docs/repositories/update-repo-settings). Clean-up can [delete untagged artifacts](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy): exclude releases |
+| RKE2 | **SUSE Private Registry** (c) | [Part of Rancher Suite, an add-on to Rancher Prime](https://www.suse.com/c/suse-private-registry-harbor). Its price was not found |
+
+- **Upstream Harbor on premises is a declared deviation**, for a site without regulated tenants. *It costs* 40 points and a vendor to call, with the same database, Redis and storage to run. *It saves* the subscription. It is the same engine, so pipeline and policy do not change (inference).
+- **RKE2 nodes** pull only from the site's registry with [`disable-default-registry-endpoint: true`](https://docs.rke2.io/install/private_registry), and only for the registries listed in `registries.yaml`. List all those in use, and block the rest on the network.
+- **Clean-up**: images under patch never; snapshots after 30 days (proposed).
+
+**Language packages.** The rule of [ADR 0011](/adr/0011-repository-strategy.md) stands: the forge's registry, where it covers the languages.
+
+| Code on | Registry |
+|---|---|
+| Azure DevOps, Services or Server | Azure Artifacts |
+| GitHub, only NuGet and npm, read only by GitHub Actions | GitHub Packages |
+| GitHub with Python, or read from elsewhere | **Azure Artifacts**: [2 GiB free, then USD 2 per GiB a month and less](https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/). UNVERIFIED: signing in from GitHub Actions without a stored token |
+| A forge on premises other than Azure DevOps Server | Not settled. Nexus Pro scores next, and its price was not found |
+
+Azure Artifacts [keeps a copy of every public package that is used](https://learn.microsoft.com/azure/devops/artifacts/concepts/upstream-sources?view=azure-devops), and [a version cannot be replaced](https://learn.microsoft.com/azure/devops/artifacts/artifacts-key-concepts?view=azure-devops#upstream-sources).
+
+## The release workflow
+
+Five commands of one task, meant to be started by hand by a release approver. They do the steps that [the branching chapter lists by hand](/02-delivery/branching.mdx#by-hand-until-the-workflow-exists).
+
+| Command | Does | Refuses when |
+|---|---|---|
+| `cut --release` | Computes the number and shows it; with `--confirm`, signs the tag on **the commit that the person gives** | The commit is not on `main`, or its checks are not green; the number is lower than the computed one; the code still reads a [release flag](/02-delivery/branching.mdx#feature-flags) past its date |
+| `cut --patch-of M.N` | The same, from `main` or from `release/M.N` | The range holds a `feat` or a breaking change. Commits that the last build has and this one has not are **printed, not judged** |
+| `open M.N` | Creates `release/M.N` from the last tag of M.N | The branch exists, or three are open |
+| `copy <commit> --to M.N --name <short-name>` | Makes `copy/M.N/...` with the `Same-fix-as` line, and a pull request | **There is a conflict**: it names who has to resolve it. The commit is not a fix or a revert |
+| `close M.N` | Deletes the branch | Its tip has no tag |
+
+```bash
+task release -- cut --release --commit <full id> --fix-list release-records/1.7.0.md
+# it prints the number and writes nothing; the person confirms:
+task release -- cut --release --commit <full id> --fix-list release-records/1.7.0.md --confirm 1.7.0
+```
+
+The results of the checks are asked of the forge and the date is the clock's: neither can be given by hand there.
+
+- **It never judges the fix list.** It asks "has the list been signed?", writes the path that the person gives into the tag, and does not open the file. An unsigned, missing or absent list stops nothing.
+- **What stays with a person**: whether to cut; the number, confirmed or raised; the fix list and its signature; every conflict; two reviews of a copy; every approval; that who cuts is not who signed the list.
+- **Its identity** is its own and used for nothing else. On GitHub an App, because what the job's own token pushes [starts no build](https://docs.github.com/en/actions/concepts/security/github_token). On Azure DevOps [a service connection with Entra federation](https://learn.microsoft.com/azure/devops/pipelines/security/secure-access-to-repos?view=azure-devops#azure-repos-repositories). Only it may create `v*` tags and `release/*` branches. UNVERIFIED on GitHub for branches.
+- **Its two keys need an environment too.** On GitHub the workflow runs in `cut-release`, which has to hold the App's key and the cut key. The file cannot protect it, the settings do: [limit it to `main`](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), or a workflow on any branch that names it can read both keys; [make the release approvers its required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), or nothing keeps others from starting it; turn off self-review and the administrators' bypass. On private repositories required reviewers [need GitHub Enterprise](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). None of this was exercised.
+- **It cannot approve**: [Actions may be forbidden to approve pull requests](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization).
+- **The build trusts the cut key from the platform's tools image**, not from the product's repository, so a product cannot change it.
+- **With Cloud Build** the product is on GitHub, so this workflow runs in GitHub Actions.
+
+## Rules that apply
+
+Technical support to compliance, not legal advice.
+
+| Text | Asks | Here |
+|---|---|---|
+| [DORA technical standard](https://eur-lex.europa.eu/eli/reg_del/2024/1774/2024-06-25/eng/pdf), Regulation 2024/1774, art. 12 | Logs of changes, protected from tampering and deletion; failures of logging detected; **no number for the period** | Locked store, daily check, 30 months |
+| The same, art. 16 and 17 | Approver independent from requester and implementer; emergency changes assessed afterwards; integrity of source code | The writer's check; the emergency path of ADR 0012; the signed tag |
+| [Cyber Resilience Act](https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202402847), Regulation 2024/2847 | For products in scope: an SBOM; technical documentation kept, and each security update available, for at least 10 years; **reporting since 2026-09-11**, with a first warning in 24 hours; the rest from 2027-12-11 | An SBOM per image. **Whether the product is in scope is open.** If it is, the lock is lengthened and released images leave the clean-up |
+| NIS2, Implementing Regulation 2024/2690 | UNVERIFIED: its annex could not be read | One written period |
+| GDPR | Not researched here | Evidence holds names, locked for 30 months: ask before the lock |
+| [NIST SSDF 1.1](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-218.pdf) | PS.3.1: archive each release with its integrity and provenance data. PS.3.2: provenance of components, such as an SBOM | The bundle, once [its gap](#open-gaps) on signatures is closed |
+
+## Copy
+
+Runnable piece: `reference/pipelines/`, a product of two services with the wrappers of three forges, one Taskfile, the release workflow and the Kyverno policies, proven together on a local cluster.
+
+```bash
+task pipelines:check          # wrappers, release workflow, exceptions, evidence index; no network, no cluster; under a minute
+task ref:pipelines            # signing without a service, and admission; about 3 minutes
+task ref:pipelines-failures   # registry down, Kyverno down, key removed; about 6 minutes, on request
+```
+
+The first needs Node, Git, GnuPG, Helm, yq, actionlint and `pnpm install`: its schema validator comes with the packages of this repository's site. The others need the Podman machine `cad` with 450 MiB free and Kyverno from `task ref:isolation`; the second also needs `act`. **The third stops Kyverno**: do not run it beside another proof.
+
+| Take | Path in the piece |
+|---|---|
+| The tasks and their scripts | `product/Taskfile.yml`, `product/ci/` |
+| The wrapper of your forge | `product/.github/workflows/`, `product/azure-pipelines/` or `product/cloudbuild/` |
+| The image in which every task runs, tools by digest | `tools/Containerfile` |
+| The two policies, and what fills them | `policy/image-policy.yaml`, `policy/render.mjs` |
+| The check on the wrappers | `checks/wrappers.mjs` |
+
+**Change before use:**
+
+- the label `tenant.cad/env` in `policy/image-policy.yaml`, if [your namespaces have another one](#admission);
+- the digest of the tools image, which is **zeros** in the wrappers: build it, push it to your mirror, write its digest;
+- `az` or `gcloud`, which the tools image does not hold and `registry:login` and `evidence:store` call;
+- `product:build`, which only adds files to a base image: put your own builder there;
+- on Cloud Build, the triggers of Check and Sign: they have to fill `_TAG`, `_BUILD_ID` and `_REPOSITORY`.
+
+### Adoption checklist
+
+**The forge**
+
+- [ ] GitHub: set the default job token to read-only, and require full SHAs for actions.
+- [ ] Azure DevOps: limit the job authorization scope to the project; turn builds of forks off.
+- [ ] Give Build, Check and Sign an identity each, and let the cloud's trust condition ask for what only that job has.
+- [ ] GitHub: create the environments `build-release`, `check-release` and `sign-release`, which the wrapper names, limit all three to `v*` tags, and turn off the administrators' bypass.
+- [ ] GitHub: create the environment `cut-release`, limit it to `main`, make the release approvers its required reviewers, and turn off self-review and the administrators' bypass. Keep the App's key and the cut key there and nowhere else.
+- [ ] Remove every secret at the level of the repository or the organisation that a pull request must not see.
+- [ ] Make the platform team the required owner of `Taskfile.yml`, `ci/` and the wrappers.
+- [ ] Azure Pipelines: put branch control and the required template on Sign's service connection.
+- [ ] Allow only the release workflow's identity to create `v*` tags.
+- [ ] Bring `task pipelines:check` into the product's pipeline. It does not run there as it is: it loads two packages from this repository's site, so give it packages of its own, and install actionlint.
+
+**The keys**
+
+- [ ] Create a release key and a snapshot key per product in the KMS, and let only Sign use the first.
+- [ ] Create the cut key; put its public half and that of the release key into the tools image.
+- [ ] Write down how a key is rotated, and rehearse it.
+
+**The clusters**
+
+- [ ] Run three Kyverno replicas on different nodes in production.
+- [ ] Alert on the number of replicas **and** on a missing `kyverno-resource-validating-webhook-cfg`.
+- [ ] Forbid a scale of Kyverno to zero in the runbooks.
+- [ ] Put the label that the policies select, here `tenant.cad/env`, on every tenant namespace, from the tenant chart, and let nobody else change it.
+- [ ] Render the policies for each environment, with that label and its value; run them in audit first, then in refusal.
+- [ ] In each namespace, ask for an unsigned image of the product and see [the refusal](#admission). Repeat it for each new namespace.
+- [ ] In the same way, ask for a Pod with an image as a volume and see it refused.
+- [ ] Allow only the import job to write to the mirror of approved images.
+
+**The release**
+
+- [ ] Until the release writer calls it, run `task verify:release -- <chart digest>` before each approval.
+- [ ] Name the security owner who approves exceptions of the scan.
+- [ ] Set up the daily scan of the digests under patch.
+
+**The evidence**
+
+- [ ] Name the evidence custodian, outside operations and outside the pipeline's administrators.
+- [ ] Switch on every source in [the table](#what-has-to-be-switched-on), and check that each one writes.
+- [ ] Write down when the address of GitHub's stream towards Azure expires, and renew it before.
+- [ ] Put the store in a subscription or project of its own.
+- [ ] Get the answers of legal counsel and of the data protection officer, then lock.
+- [ ] Before the lock, try to delete, overwrite and unlock a record. On Ceph, use a throwaway bucket.
+
+**Rehearse, and write down the times**
+
+- [ ] An unsigned image, and one signed with the snapshot key, in production's policy.
+- [ ] Kyverno in an outage, and the last resort with its two people.
+- [ ] A copy to the site without a network, verified there.
+
+## Verification status
+
+Statements about products were read from their documentation on 2026-12-23 by the research lanes of this topic. Totals and the 20 moves of weight were computed again for this chapter on 2026-12-24, with a script that was not kept; the sums are printed under each sheet.
+
+- **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, Kyverno 1.20.0 with one replica, `registry:3.0.0`, Cosign 3.1.7, ORAS 1.5.0, Trivy 0.77.0, Helm 4.3.2, OpenBao 2.7.3 in dev mode, act 0.2.99; test keys). Results in `reference/pipelines/RESULTS.md`:
+  - `task pipelines:check`, 2026-12-24: **exit 0, 110 tests passed**, in 31 s, after the last change to the wrappers and the policies. Since that day it is part of `task verify` and of this repository's CI workflow.
+
+    | Id | What passed |
+    |---|---|
+    | C1 | actionlint on the GitHub wrappers, and on a planted wrong key |
+    | C2 | Pins, identities, permissions, foreign steps and what surrounds a step: 61 planted faults refused. Among them a GitHub job without an environment, twelve kinds of step that are not a call of a task, and 14 changes around a step, such as another shell. **It reads the files**: how the environments are set in the forge, it cannot see |
+    | C3, C4 | Azure Pipelines and Cloud Build files against their schemas. **The Azure schema knows a task by its major version only**: that a full version exists is not shown |
+    | C5 | The same tasks in the same order in the three wrappers |
+    | C6 | Eleven kinds of bad exception refused |
+    | C7 | The release workflow on throwaway repositories; tags that stop the build; a fix list that stops nothing |
+    | C8 | A changed, missing, renamed, added or linked file in a bundle |
+
+  - `ref:pipelines` ran at 04:05 on 2026-12-24, with the environments of the GitHub wrapper, the label `tenant.cad/env` and the refusal of image volumes. `ref:pipelines-failures` ran once before those changes and again with them, at 09:29, with the same outcome.
+  - `task ref:pipelines`, 2026-12-24: **exit 0, 40 assertions passed**, 2 observations recorded, in 189 s.
+
+    | Id | What passed |
+    |---|---|
+    | P0 | Signed and attested with a local key and no way out of the network; admitted, and a Pod ran |
+    | P1, P2 | Unsigned, provenance without a signature, an image from elsewhere, another key: refused |
+    | P3 | An image by tag, and a moved tag |
+    | P4, P5 | No provenance, or one of another key: refused. The snapshot key: admitted in DEV, refused in PROD |
+    | P6 | `verify:release` on a good chart and on five bad ones |
+    | P7, P8 | The copy to a second registry; four outside addresses that do not answer from the signing network |
+    | P9 | A key in OpenBao, used by a token that may only use that key |
+    | P10 | The gate of the scan, with a valid and an expired exception |
+    | P11 | The three jobs of the GitHub wrapper, in order, with `act` |
+
+  - `task ref:pipelines-failures`, 2026-12-24: **exit 0, 13 assertions passed**, 8 observations recorded, in 329 s. X1 registry down; X2 Kyverno down, and scaled to zero; X3 webhook configuration deleted; X4 key removed.
+  - 20 single changes planted in the code and in the checks (same file): 18 were caught. One of the other two showed a missing test, which was added; the other changes nothing.
+- **Not exercised:**
+  - **Every forge**: approvals, environments, permissions, time limits, OIDC, service connections, triggers. `act` does not know them; in P11 the sign-in steps were taken out and older artifact actions were used.
+  - On GitHub: `cut.yml`, the App, `gh` against a real repository, and that the checkout leaves the signed tag as it is.
+  - On Cloud Build: the start by message, the checkout of the tag in Check and Sign, a real build record.
+  - **Every cloud service**: Key Vault, Cloud KMS, ACR, Artifact Registry, `registry:login` with an account, `evidence:store` to a cloud store.
+  - **The locked store**, the attempt to delete a record in it, and the audit streams.
+  - Provenance made by a platform, and its level. Ours was made by a script on a workstation. Keyless signing was left out, because it publishes data.
+  - Harbor, SUSE Private Registry, and any registry with credentials or with the referrers API.
+  - AKS, GKE, RKE2; several Kyverno replicas; its default memory of 60 minutes; a site without a network and its copy of Trivy's database.
+  - The failures, X1 to X4, with the policies as they are now.
+  - The policies in namespaces made by this repository's tenant chart.
+  - A Check that tries to sign in as Build on a real forge, and the limit of the three environments to release tags.
+  - The platform team as required owner of `Taskfile.yml`, `ci/` and the wrappers.
+  - A real product: the two images hold static files, and the SBOM of each lists one package.
+  - A release with an exception for a **Critical** flaw. By reading the code, `verify:release` gets no list of exceptions and may refuse it.
+  - The wrapper for snapshots, the daily scan, the export of reviews, the signatures, fix list and authors in the evidence bundle, GitHub's own attestation, the call from the release writer: not written on 2026-12-24.
+  - This repository's CI workflow with `task pipelines:check` in it: added on 2026-12-24, with no run on that date.
+  - Every option not chosen: compared on paper only.

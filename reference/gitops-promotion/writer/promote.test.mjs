@@ -1,0 +1,248 @@
+// Checks F2, F3, F4 and F7 of `task release-files:check`: each refusal with a control that passes.
+// Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, world, writesNothing } from './testkit.mjs';
+import { parseRelease, parseWaves } from './format.mjs';
+import { checkObjects } from './chart.mjs';
+import { approve, promote, snapshot } from './release-writer.mjs';
+
+after(cleanup);
+before(() => {
+  for (const v of ['1.6.1', '1.6.2', '1.7.0', '1.6.0-snapshot.3']) build(v);
+  build('1.6.4', { as: 'other-commit', commit: 'd'.repeat(40) });
+  build('1.6.5', { as: 'claim', extra: { 'claim.yaml': 'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n' } });
+  build('1.6.6', { as: 'elsewhere', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: data\n' } });
+  build('1.6.7', { as: 'hook', asHook: true });
+  // Nothing when it is checked for the tenant as it is; the provisioner's Job, or a workload, later.
+  const job = 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: x\n  namespace: provisioning\n';
+  build('1.6.9', { as: 'later', extra: { 'later.yaml': `{{- if eq (.Values.move | default "") "departing" }}\n${job}{{- end }}\n` } });
+  build('1.6.10', { as: 'at-purge', extra: { 'later.yaml': `{{- if eq .Values.lifecycle "purge" }}\n${job}{{- end }}\n` } });
+  build('1.6.11', { as: 'clock', extra: { 'later.yaml': `{{- if gt (now | unixEpoch | int64) 1900000000 }}\n${job}{{- end }}\n` } });
+  build('1.6.12', { as: 'asks', extra: { 'later.yaml': `{{- if (lookup "v1" "Namespace" "" "x") }}\n${job}{{- end }}\n` } });
+  build('1.6.13', { as: 'random', extra: { '_x.tpl': '{{ define "x" }}{{ randInt 0 9 }}{{ end }}' } });
+  build('1.6.14', { as: 'words', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: words\ndata:\n  now: "{{ .Values.id }} lookup now"\n  a: {{ "now" | quote }}{{/* lookup */}}\n' } });
+  build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
+});
+
+// --- F2 ----------------------------------------------------------------------------------------
+test('F2 control: a chart that matches its record is promoted; the file names its digest', async () => {
+  const w = world(); w.record('1.6.1');
+  await step(w, 'test', '1.6.1', 'all');
+  const f = parseRelease('test/releases/local/qa.yaml', w.read('test', 'test/releases/local/qa.yaml'));
+  assert.equal(f.release.chart, builds['1.6.1'].chart);
+  assert.equal(f.release.commit, COMMIT);
+  assert.deepEqual(f.release.config, { commit: w.config, values: { message: 'hello from test' } });
+});
+test('F2 refuses a chart of another version, commit or image digest', async () => {
+  const w = world();
+  w.record('1.6.1', { chart: builds['1.6.2'].chart, passed: { dev: { chart: builds['1.6.2'].chart } } });
+  await writesNothing(w, 'test', () => step(w, 'test', '1.6.1', 'all'), /version/);
+  w.record('other-commit', { commit: COMMIT });
+  await writesNothing(w, 'test', () => step(w, 'test', '1.6.4', 'all'), /commit/);
+  w.record('1.6.1', { images: { app: `sha256:${'e'.repeat(64)}` } });
+  await writesNothing(w, 'test', () => step(w, 'test', '1.6.1', 'all'), /image/);
+});
+// The same objects, written so that a check on the text would not see them. Argo CD reads them all.
+test('F2 the checks read the objects, not their text', () => {
+  const ok = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n';
+  const check = (text, more = {}) => checkObjects(text, { suspended: false, allowHooks: false, ...more });
+  check(ok); check(`# only a comment\n---\n${ok}---\n`);
+  const cm = 'apiVersion: v1\nkind: ConfigMap\n';
+  for (const [text, why] of [
+    [`${cm}metadata:\n    name: x\n    namespace: data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  "namespace": data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  "names\\u0070ace": data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  ? namespace\n  : data\n`, /namespace/],
+    [`${cm}metadata:\n  name: x\n  annotations: {"argocd.argoproj\\u002eio/hook": PreSync}\n`, /hook/],
+    [`${cm}metadata:\n  name: x\n  annotations:\n    helm.sh/hook: pre-install\n`, /hook/],
+    [`${cm}metadata:\n  name: x\n  annotations:\n    argocd.argoproj.io/sync-options: Replace=true,Force=true\n`, /sync-options/],
+    ['apiVersion: v1\nkind: Service\nmetadata:\n  name: x\nspec:\n  type: LoadBalancer\n', /outside the cluster/],
+    ['apiVersion: v1\nkind: Service\nmetadata:\n  name: x\nspec:\n  externalIPs: ["192.0.2.1"]\n', /outside the cluster/],
+    [`{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "x"}}\n`, /RoleBinding/],
+    [`${cm}kind: Secret\nmetadata:\n  name: x\n`, /twice|duplicate|read/],
+    [`${cm}metadata: &m\n  name: x\ndata: *m\n`, /anchor|alias/],
+    [`- ${ok.replaceAll('\n', '\n  ').trimEnd()}\n`, /read|object/],
+    [`${cm}metadata:\n  name: x\n  <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !!binary bmFtZXNwYWNl: data\n`, /tag/],
+    [`${cm}metadata:\n  name: x\n  !!merge <<: {namespace: data}\n`, /merge|tag/],
+    [`${cm}metadata:\n  name: x\n  !other namespace: data\n`, /tag/],
+    [`${cm}metadata:\n  &k name: x\n`, /anchor/],
+    [`${cm}metadata:\n  name: x\n  1: a\n`, /key/],
+    ['kind: [\n', /read/],
+  ]) assert.throws(() => check(text), why, text);
+  const deploy = (r) => `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\nspec:\n${r}`;
+  check(deploy('  replicas: 0\n'), { suspended: true }); check(deploy('    replicas: 0\n'), { suspended: true });
+  for (const r of ['  replicas: 1\n', '  template: {}\n', '  template:\n    x: |\n  replicas: 0\n  replicas: 2\n', '  minReadySeconds: 1\n  note: |\n    a\n    replicas: 0\n']) assert.throws(() => check(deploy(r), { suspended: true }), /suspended|twice|duplicate|read/, r);
+});
+test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
+  const w = world();
+  for (const [as, v, why] of [['claim', '1.6.5', /PersistentVolumeClaim/], ['elsewhere', '1.6.6', /namespace/], ['hook', '1.6.7', /hook/], ['keeps-running', '1.6.8', /suspen/]]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
+  }
+});
+
+test('F2 refuses a chart that renders something else later: in another state of the tenant, or by the clock, chance or the cluster', async () => {
+  const w = world();
+  for (const [as, v, why] of [['later', '1.6.9', /departing.*namespace/], ['at-purge', '1.6.10', /purge.*namespace/], ['clock', '1.6.11', /uses now/], ['asks', '1.6.12', /uses lookup/], ['random', '1.6.13', /uses randInt/]]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
+  }
+  w.record('words');
+  await step(w, 'test', '1.6.14', 'all'); // control: the same words as text
+});
+
+// --- F3 ----------------------------------------------------------------------------------------
+test('F3 a promotion between two repositories keeps build, commit and digest, touches the wave only, and is signed', async () => {
+  const w = world(); w.record('1.6.1');
+  for (const e of ['test', 'preprod']) await step(w, e, '1.6.1', 'all');
+  const from = w.head('prod');
+  await step(w, 'prod', '1.6.1', 'internal');
+  assert.deepEqual(w.changed('prod', from), ['prod/releases/local/hq.yaml', 'prod/waves.yaml']);
+  assert.equal(w.signer('prod'), keys['writer-prod']);
+  assert.equal(w.signer('test'), keys.writer);
+  const a = parseRelease('test/releases/local/qa.yaml', w.read('test', 'test/releases/local/qa.yaml')).release;
+  const b = parseRelease('prod/releases/local/hq.yaml', w.read('prod', 'prod/releases/local/hq.yaml')).release;
+  assert.deepEqual([a.build, a.commit, a.chart], [b.build, b.commit, b.chart]);
+  const s = parseWaves('prod', w.read('prod', 'prod/waves.yaml')).steps;
+  assert.equal(s.length, 1);
+  assert.equal(s[0].approval.approvedBy, 'piero');
+  assert.match(s[0].approval.url, /^https:/);
+});
+test('F3 a push that lost the race is made again on the new head', async () => {
+  const w = world(); w.record('1.6.1');
+  let raced = false;
+  const other = `${w.dir}/other`; git(w.dir, 'clone', '-q', `${w.dir}/releases.git`, other);
+  await step(w, 'test', '1.6.1', 'all', { beforePush: () => {
+    if (raced) return; raced = true;
+    commit(other, keys.writer, 'the writer, from another run');
+  } });
+  assert.ok(raced);
+  assert.match(w.read('test', 'test/releases/local/qa.yaml'), /1\.6\.1/);
+});
+
+// --- F4 ----------------------------------------------------------------------------------------
+test('F4 refuses a head that is unsigned or signed by another key', async () => {
+  for (const signer of [null, keys.stranger, keys.writer]) {
+    const w = world(); w.record('1.6.1');
+    commit(w.prod, signer, 'somebody else');
+    await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /not signed by the writer/);
+  }
+});
+test('F4 refuses a trusted head with an untrusted commit under it', async () => {
+  const w = world(); w.record('1.6.1');
+  commit(w.prod, null, 'somebody else');
+  commit(w.prod, keys['writer-prod'], 'on top');
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /not signed by the writer/);
+});
+test('F4 refuses a digest without evidence from the previous environment', async () => {
+  const w = world();
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /no record/);
+  w.record('1.6.1', { passed: {} });
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /preprod/);
+  w.record('1.6.1', { passed: { preprod: { chart: builds['1.6.2'].chart } } });
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /preprod/);
+});
+test('F4 refuses a run without an approval record, and an approver who is not independent', async () => {
+  const w = world(); w.record('1.6.1');
+  const go = (more) => () => step(w, 'prod', '1.6.1', 'internal', { approval: more && w.approval('prod', '1.6.1', 'internal', more) });
+  await writesNothing(w, 'prod', go(undefined), /approval record/);
+  await writesNothing(w, 'prod', go({ approvedBy: '' }), /approv/);
+  await writesNothing(w, 'prod', go({ approvedBy: 'sara' }), /started/);
+  await writesNothing(w, 'prod', go({ approvedBy: 'Sara' }), /started/);
+  await writesNothing(w, 'prod', go({ approvedBy: 'rita' }), /cut/);
+  await writesNothing(w, 'prod', go({ approvedBy: 'ada' }), /wrote/);
+  await writesNothing(w, 'prod', go({ startedBy: 'gino' }), /another run/);
+  await writesNothing(w, 'prod', go({ step: 'early' }), /another run/);
+  await writesNothing(w, 'prod', go({ build: '1.6.2' }), /another run/);
+  await go({})(); // control
+});
+test('F4 --emergency passes without approval, is pending, and blocks the next step once overdue', async () => {
+  const w = world(); w.record('1.6.1'); w.record('1.6.2');
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal', { approval: undefined, emergency: true }), /reason/);
+  await step(w, 'prod', '1.6.1', 'internal', { approval: undefined, emergency: true, reason: 'critical fix' }); // Wednesday
+  const [s] = parseWaves('prod', w.read('prod', 'prod/waves.yaml')).steps;
+  assert.equal(s.approval.state, 'pending');
+  assert.equal(s.approval.deadline, '2026-12-24T23:59:59.999Z');
+  await step(w, 'prod', '1.6.1', 'early', { now: new Date('2026-12-24T12:00:00Z') }); // control: not overdue yet
+  const late = { now: new Date('2026-12-28T08:00:00Z') };
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'standard-1', late), /overdue/);
+  await step(w, 'prod', '1.6.1', 'standard-1', { ...late, approval: undefined, emergency: true, reason: 'another one' });
+  const after = (more) => approve(w.opts('prod', { ...late, build: '1.6.1', decision: 'approved', approval: { action: 'approve', env: 'prod', build: '1.6.1', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid', ...more } }));
+  await writesNothing(w, 'prod', () => after({ approvedBy: 'sara' }), /started/);
+  await after({});
+  await step(w, 'prod', '1.6.1', 'standard-2', late);
+});
+test('F4 an approver who did not start the approval but asked for the emergency is refused', async () => {
+  const w = world(); w.record('1.6.1');
+  await step(w, 'prod', '1.6.1', 'internal', { approval: undefined, emergency: true, reason: 'critical fix' }); // by sara
+  await writesNothing(w, 'prod', () => approve(w.opts('prod', { actor: 'gino', build: '1.6.1', decision: 'approved', approval: { action: 'approve', env: 'prod', build: '1.6.1', startedBy: 'gino', approvedBy: 'sara', url: 'https://x.invalid' } })), /asked/);
+});
+test('F4 an emergency on a Friday is due on Monday; a refused build goes no further', async () => {
+  const w = world(); w.record('1.6.1');
+  await step(w, 'prod', '1.6.1', 'internal', { approval: undefined, emergency: true, reason: 'critical fix', now: new Date('2026-12-18T10:00:00Z') });
+  assert.equal(parseWaves('prod', w.read('prod', 'prod/waves.yaml')).steps[0].approval.deadline, '2026-12-21T23:59:59.999Z');
+  await approve(w.opts('prod', { build: '1.6.1', decision: 'refused', approval: { action: 'approve', env: 'prod', build: '1.6.1', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } }));
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'early'), /refused/);
+});
+
+// --- F7 ----------------------------------------------------------------------------------------
+test('F7 refuses a step out of order and a second build of a release in rollout', async () => {
+  const w = world(); for (const v of ['1.6.1', '1.6.2', '1.7.0']) w.record(v);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'early'), /order/);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'everyone'), /no step/);
+  await step(w, 'prod', '1.6.1', 'internal');
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /order/);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'standard-1'), /order/);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.2', 'internal'), /in rollout/);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.7.0', 'internal'), /in rollout/);
+  for (const s of STEPS.slice(1)) await step(w, 'prod', '1.6.1', s);
+  await step(w, 'prod', '1.6.2', 'internal'); // control: the rollout is over
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'early'), /in rollout/);
+});
+test('F7 the four steps reach the tenants of their wave, and the configuration stays that of the first step', async () => {
+  const w = world(); w.record('1.6.1');
+  for (const [s, id] of [['internal', 'hq'], ['early', 'acme'], ['standard-1', 'beta'], ['standard-2', 'gamma']]) {
+    const from = w.head('prod');
+    await step(w, 'prod', '1.6.1', s);
+    assert.deepEqual(w.changed('prod', from), [`prod/releases/local/${id}.yaml`, 'prod/waves.yaml']);
+    assert.match(w.read('prod', `prod/releases/local/${id}.yaml`), /hello from prod/);
+    if (s === 'internal') commit(w.environments, null, 'a later change', { 'prod/values.yaml': 'message: "changed"\n' });
+  }
+});
+test('F7 snapshot writes only under dev/, for the snapshot tenant; a snapshot version is refused elsewhere', async () => {
+  const w = world(); const v = '1.6.0-snapshot.3';
+  const onMain = commit(w.product, null, 'merged');
+  build(v, { as: 'snap-main', commit: onMain }); w.record('snap-main', { passed: {} });
+  const from = w.head('dev');
+  await snapshot(w.opts('dev', { build: v }));
+  assert.deepEqual(w.changed('dev', from), ['dev/releases/local/snap.yaml']);
+  await writesNothing(w, 'test', () => snapshot(w.opts('test', { build: v })), /dev/);
+  await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /snapshot/);
+  w.record('1.6.1');
+  await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: '1.6.1' })), /snapshot/);
+  w.record('snap-main', { checks: 'failed' });
+  await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v })), /checks/);
+  w.record('1.6.0-snapshot.3'); // its commit is not on main
+  await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v })), /main/);
+  const before = w.head('dev');
+  await promote(w.opts('dev', { build: '1.6.1', step: 'all' })); // control: a release enters dev without approval
+  assert.deepEqual(w.changed('dev', before), ['dev/releases/local/devone.yaml', 'dev/waves.yaml']);
+});
+
+test('F7 a build that a tenant had before gets the next attempt: build and attempt name one deployment', async () => {
+  const w = world(); for (const v of ['1.6.1', '1.6.2']) w.record(v);
+  const HQ = 'prod/releases/local/hq.yaml';
+  for (const s of STEPS) await step(w, 'prod', '1.6.1', s);
+  await step(w, 'prod', '1.6.2', 'internal');
+  const back = { approval: undefined, emergency: true, reason: 'way back' };
+  await step(w, 'prod', '1.6.1', 'internal', back);
+  const { build: b, attempt } = parseRelease(HQ, w.read('prod', HQ)).release;
+  assert.deepEqual([b, attempt], ['1.6.1', 2]);
+});
+test('F7 going back to an earlier build needs an emergency', async () => {
+  const w = world(); for (const v of ['1.6.1', '1.6.2']) w.record(v);
+  for (const s of STEPS) await step(w, 'prod', '1.6.2', s);
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal'), /going back/);
+});

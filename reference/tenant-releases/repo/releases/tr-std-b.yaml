@@ -1,0 +1,4 @@
+# Release of tenant tr-std-b, written by the promotion step (here: check.sh).
+release: r1
+migration:
+  fail: false

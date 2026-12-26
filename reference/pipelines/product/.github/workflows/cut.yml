@@ -1,0 +1,47 @@
+# The release workflow, started by hand by a release approver. It has an identity of its own, a GitHub
+# App, because what the job's own token pushes starts no build. It never judges the fix list.
+name: cut
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "For example: cut --release --commit <id> --fix-list release-records/1.7.0.md"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: cut
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    environment: cut-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          app-id: ${{ vars.CUT_APP_ID }}
+          private-key: ${{ secrets.CUT_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - run: task release:on-github
+        env:
+          COMMAND: ${{ inputs.command }}
+          CUT_KEY: ${{ secrets.CUT_KEY }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FORGE: github
+          STARTED_BY: ${{ github.actor }}

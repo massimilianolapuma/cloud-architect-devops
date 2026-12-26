@@ -1,0 +1,105 @@
+{
+  "id": "message-one-release-back",
+  "title": {
+    "en": "A message sent by a release that is then taken back",
+    "it": "Un messaggio inviato da una release da cui poi si torna indietro"
+  },
+  "nodes": [
+    { "id": "r1", "label": { "en": "R1 sends v1", "it": "R1 invia v1" }, "x": 0, "y": 0 },
+    { "id": "r2", "label": { "en": "R2 sends v2", "it": "R2 invia v2" }, "x": 154, "y": 0 },
+    { "id": "waiting", "label": { "en": "v2 waits to be read", "it": "v2 in attesa di lettura" }, "x": 308, "y": 0 },
+    { "id": "back", "label": { "en": "Back to R1", "it": "Ritorno a R1" }, "x": 0, "y": 95 },
+    { "id": "tenant", "label": { "en": "My tenant?", "it": "È del mio tenant?" }, "x": 154, "y": 95 },
+    { "id": "foreign", "label": { "en": "No: refused", "it": "No: rifiutato" }, "x": 308, "y": 95 },
+    { "id": "had", "label": { "en": "Had it before?", "it": "Già ricevuto?" }, "x": 154, "y": 180 },
+    { "id": "duplicate", "label": { "en": "Yes: skipped", "it": "Sì: saltato" }, "x": 308, "y": 180 },
+    { "id": "readable", "label": { "en": "Can I read it?", "it": "So leggerlo?" }, "x": 154, "y": 265 },
+    { "id": "aside", "label": { "en": "No: set aside", "it": "No: messo da parte" }, "x": 308, "y": 265 },
+    { "id": "applied", "label": { "en": "Applied once", "it": "Applicato una volta" }, "x": 154, "y": 350 },
+    { "id": "later", "label": { "en": "Next release retries", "it": "Riprova la release dopo" }, "x": 308, "y": 350 },
+    { "id": "restore", "label": { "en": "Database put back", "it": "Database riportato indietro" }, "x": 0, "y": 445 },
+    { "id": "list", "label": { "en": "List per receiver", "it": "Elenco per ricevente" }, "x": 154, "y": 445 },
+    { "id": "person", "label": { "en": "A person decides", "it": "Decide una persona" }, "x": 308, "y": 445 }
+  ],
+  "edges": [
+    { "from": "r1", "to": "r2" },
+    { "from": "r2", "to": "waiting" },
+    { "from": "waiting", "to": "back" },
+    { "from": "back", "to": "tenant" },
+    { "from": "tenant", "to": "foreign" },
+    { "from": "tenant", "to": "had" },
+    { "from": "had", "to": "duplicate" },
+    { "from": "had", "to": "readable" },
+    { "from": "readable", "to": "aside" },
+    { "from": "aside", "to": "later" },
+    { "from": "readable", "to": "applied" },
+    { "from": "restore", "to": "list" },
+    { "from": "list", "to": "person" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "R1 learns to read v2", "it": "R1 impara a leggere v2" },
+      "body": {
+        "en": "An event needs a breaking change, so it gets a new major version, v2. R1 still sends v1, but its receivers already accept v1 and v2. Nothing changes for anybody yet.",
+        "it": "Un evento richiede una modifica incompatibile, quindi riceve una nuova versione principale, v2. R1 invia ancora v1, ma i suoi riceventi accettano già v1 e v2. Per ora non cambia nulla per nessuno."
+      },
+      "highlight": ["r1"]
+    },
+    {
+      "title": { "en": "R2 sends v2", "it": "R2 invia v2" },
+      "body": {
+        "en": "One release later the sender changes to v2. Some messages are read at once. Others still wait: in the outbox of the sender, or in the tenant's space in the broker.",
+        "it": "Una release dopo, il mittente passa a v2. Alcuni messaggi vengono letti subito. Altri sono ancora in attesa: nell'outbox del mittente o nello spazio del tenant nel broker."
+      },
+      "highlight": ["r2", "waiting"]
+    },
+    {
+      "title": { "en": "The product goes back to R1", "it": "Il prodotto torna a R1" },
+      "body": {
+        "en": "R2 has a fault and the tenant returns to R1. The v2 messages stay where they are: nobody deletes or converts them. The relay of R1 also sends the v2 events that R2 left in the outbox, because a relay never opens their content.",
+        "it": "R2 ha un difetto e il tenant torna a R1. I messaggi v2 restano dove sono: nessuno li cancella o li converte. Il relay di R1 invia anche gli eventi v2 che R2 ha lasciato nell'outbox, perché un relay non ne apre mai il contenuto."
+      },
+      "highlight": ["waiting", "back"]
+    },
+    {
+      "title": { "en": "R1 reads v2", "it": "R1 legge v2" },
+      "body": {
+        "en": "The receiver of R1 checks the tenant, checks that it has not had the message, and reads v2. The effect and the message's id are stored in one transaction. In the local run, v2 messages from the broker and from the outbox were both read after the return.",
+        "it": "Il ricevente di R1 controlla il tenant, controlla di non aver già ricevuto il messaggio e legge v2. L'effetto e l'id del messaggio si salvano in una sola transazione. Nella prova locale, dopo il ritorno sono stati letti sia i messaggi v2 nel broker sia quelli nell'outbox."
+      },
+      "highlight": ["tenant", "had", "readable", "applied"]
+    },
+    {
+      "title": { "en": "Branch: v2 was sent one release early", "it": "Deviazione: v2 inviato una release troppo presto" },
+      "body": {
+        "en": "If a release sends v2 and the one before it cannot read it, the rule is broken, and the return shows it. The receiver sets the message aside and raises an alert. The service tries again at every start, so each new release does too, and the message is late, not lost, as long as a release that reads v2 follows. The check in the pull request is there to refuse this before the merge.",
+        "it": "Se una release invia v2 e quella precedente non sa leggerlo, la regola è violata e il ritorno lo fa emergere. Il ricevente mette da parte il messaggio e genera un avviso. Il servizio riprova a ogni avvio, quindi anche a ogni nuova release, e il messaggio è in ritardo, non perso, purché segua una release che legge v2. Il controllo nella pull request serve a rifiutare questo caso prima del merge."
+      },
+      "highlight": ["readable", "aside", "later"]
+    },
+    {
+      "title": { "en": "Branch: the message arrives twice", "it": "Deviazione: il messaggio arriva due volte" },
+      "body": {
+        "en": "A relay that stops between sending and marking sends the event again, and brokers can deliver twice. The receiver finds the id in its inbox, acknowledges the message and changes nothing. In the local run two messages had one effect; without the inbox they had two.",
+        "it": "Un relay che si ferma tra l'invio e la marcatura invia di nuovo l'evento, e i broker possono consegnare due volte. Il ricevente trova l'id nella sua inbox, conferma il messaggio e non cambia nulla. Nella prova locale due messaggi hanno avuto un solo effetto; senza la inbox ne hanno avuti due."
+      },
+      "highlight": ["had", "duplicate"]
+    },
+    {
+      "title": { "en": "Branch: a message of another tenant", "it": "Deviazione: un messaggio di un altro tenant" },
+      "body": {
+        "en": "Each tenant has its own space and its own credentials, so the broker already refuses another tenant's. If a message with the wrong tenant still arrives, the receiver refuses it, raises an alert and keeps only its id and source. The content is not stored.",
+        "it": "Ogni tenant ha il proprio spazio e le proprie credenziali, quindi il broker rifiuta già quelle di un altro tenant. Se arriva comunque un messaggio con il tenant sbagliato, il ricevente lo rifiuta, genera un avviso e ne conserva solo l'id e l'origine. Il contenuto non viene salvato."
+      },
+      "highlight": ["tenant", "foreign"]
+    },
+    {
+      "title": { "en": "Branch: the tenant's database is restored", "it": "Deviazione: il database del tenant viene ripristinato" },
+      "body": {
+        "en": "A restore is different from a release that goes back: it loses what was written after the chosen moment. Before the tenant is opened, a list names, for each receiver, every sent event that it has neither in its inbox nor set aside. The damaged database shows what the restored one no longer knows. A person decides line by line or by type, and an approved job carries it out. An event that nobody refuses still arrives if it is in the broker. The local run put back a copy of the database; a real restore was not exercised.",
+        "it": "Un ripristino è diverso dal ritorno a una release precedente: perde ciò che è stato scritto dopo il momento scelto. Prima di riaprire il tenant, un elenco riporta, per ogni ricevente, ogni evento inviato che non è né nella sua inbox né messo da parte. Il database danneggiato mostra ciò che quello ripristinato non conosce più. Una persona decide riga per riga o per tipo, e un job approvato esegue le decisioni. Un evento che nessuno rifiuta arriva comunque, se è nel broker. La prova locale ha rimesso una copia del database; un ripristino reale non è stato provato."
+      },
+      "highlight": ["restore", "list", "person"]
+    }
+  ]
+}

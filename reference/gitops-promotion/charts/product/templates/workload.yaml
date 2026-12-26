@@ -1,0 +1,65 @@
+{{- include "product.check" . -}}
+{{- if not (include "product.absent" .) }}
+{{- $config := .Values.release.config.values -}}
+{{- $drain := int ($config.drainSeconds | default 0) -}}
+# The product's workload: like a connection pool, it holds sessions on the tenant's database, idle
+# between short statements, and opens them again when they end.
+# Suspended, at purge or leaving for another hub it goes to zero in the first wave, before the platform's database steps.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels:
+    {{- include "product.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ if include "product.active" . }}"11"{{ else }}"-1"{{ end }}
+spec:
+  replicas: {{ if include "product.active" . }}{{ .Values.product.replicas }}{{ else }}0{{ end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        {{- include "product.labels" . | nindent 8 }}
+        shop.example/build: {{ .Values.release.build | quote }}
+    spec:
+      {{- include "product.podSecurity" . | nindent 6 }}
+      terminationGracePeriodSeconds: {{ add $drain 5 }}
+      containers:
+        - name: app
+          image: {{ include "product.image" . }}
+          command:
+            - bash
+            - -uc
+            - |
+              stop() { echo "asked to end, ${DRAIN} s"; sleep "$DRAIN" & wait $!; exit 0; }
+              trap stop TERM
+              until psql -X -qAtc "select 1" >/dev/null; do sleep 1; done
+              for _ in $(seq "$CONNECTIONS"); do
+                (while :; do while sleep 5; do echo "select 1;"; done | psql -X -qAt -v ON_ERROR_STOP=1 >/dev/null 2>&1; sleep 1; done) &
+              done
+              touch /tmp/ready
+              echo "build ${BUILD}: ${MESSAGE}"
+              while :; do sleep 5 & wait $!; done
+          env:
+            - {name: BUILD, value: {{ .Values.release.build | quote }}}
+            - {name: MESSAGE, value: {{ $config.message | default "" | quote }}}
+            - {name: CONNECTIONS, value: {{ $config.connections | default 1 | quote }}}
+            - {name: DRAIN, value: {{ $drain | quote }}}
+            - {name: PGAPPNAME, value: app}
+            {{- include "product.databaseEnv" . | nindent 12 }}
+          readinessProbe:
+            exec: {command: [test, -f, /tmp/ready]}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 256Mi}
+          {{- include "product.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 8Mi}
+{{- end }}

@@ -1,0 +1,440 @@
+{
+  "id": "move-one-tenant",
+  "title": {
+    "en": "Moving one tenant in 12 steps",
+    "it": "Spostare un tenant in 12 passi"
+  },
+  "nodes": [
+    {
+      "id": "open",
+      "label": {
+        "en": "1 Open",
+        "it": "1 Apri"
+      },
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "prepare",
+      "label": {
+        "en": "2 Prepare: arrival",
+        "it": "2 Prepara: arrival"
+      },
+      "x": 154,
+      "y": 0
+    },
+    {
+      "id": "rehearse",
+      "label": {
+        "en": "3 Rehearse",
+        "it": "3 Prova generale"
+      },
+      "x": 308,
+      "y": 0
+    },
+    {
+      "id": "agree",
+      "label": {
+        "en": "4 Agree",
+        "it": "4 Accordo"
+      },
+      "x": 0,
+      "y": 72
+    },
+    {
+      "id": "stop",
+      "label": {
+        "en": "5 Stop",
+        "it": "5 Ferma"
+      },
+      "x": 154,
+      "y": 72
+    },
+    {
+      "id": "copy",
+      "label": {
+        "en": "6 Copy: copied",
+        "it": "6 Copia: copied"
+      },
+      "x": 308,
+      "y": 72
+    },
+    {
+      "id": "load",
+      "label": {
+        "en": "7 Load, compare",
+        "it": "7 Carica, confronta"
+      },
+      "x": 0,
+      "y": 144
+    },
+    {
+      "id": "decide",
+      "label": {
+        "en": "8 Decide",
+        "it": "8 Decidi"
+      },
+      "x": 154,
+      "y": 144
+    },
+    {
+      "id": "depart",
+      "label": {
+        "en": "9 Depart: departure",
+        "it": "9 Parte: departure"
+      },
+      "x": 308,
+      "y": 144
+    },
+    {
+      "id": "accept",
+      "label": {
+        "en": "10 Accept: taken",
+        "it": "10 Accetta: taken"
+      },
+      "x": 0,
+      "y": 216
+    },
+    {
+      "id": "traffic",
+      "label": {
+        "en": "11 Open traffic",
+        "it": "11 Apri il traffico"
+      },
+      "x": 154,
+      "y": 216
+    },
+    {
+      "id": "close",
+      "label": {
+        "en": "12 Close",
+        "it": "12 Chiudi"
+      },
+      "x": 308,
+      "y": 216
+    },
+    {
+      "id": "calledoff",
+      "label": {
+        "en": "Before 9: called off",
+        "it": "Prima del 9: annullato"
+      },
+      "x": 0,
+      "y": 308
+    },
+    {
+      "id": "refused",
+      "label": {
+        "en": "Before 10: refused",
+        "it": "Prima del 10: refused"
+      },
+      "x": 154,
+      "y": 308
+    },
+    {
+      "id": "again",
+      "label": {
+        "en": "After 10: move again",
+        "it": "Dopo il 10: altro giro"
+      },
+      "x": 308,
+      "y": 308
+    },
+    {
+      "id": "source",
+      "label": {
+        "en": "Source hub",
+        "it": "Hub di origine"
+      },
+      "x": 0,
+      "y": 400
+    },
+    {
+      "id": "person",
+      "label": {
+        "en": "People decide",
+        "it": "Decidono le persone"
+      },
+      "x": 154,
+      "y": 400
+    },
+    {
+      "id": "target",
+      "label": {
+        "en": "Target hub",
+        "it": "Hub di arrivo"
+      },
+      "x": 308,
+      "y": 400
+    }
+  ],
+  "edges": [
+    {
+      "from": "open",
+      "to": "prepare"
+    },
+    {
+      "from": "prepare",
+      "to": "rehearse"
+    },
+    {
+      "from": "rehearse",
+      "to": "agree"
+    },
+    {
+      "from": "agree",
+      "to": "stop"
+    },
+    {
+      "from": "stop",
+      "to": "copy"
+    },
+    {
+      "from": "copy",
+      "to": "load"
+    },
+    {
+      "from": "load",
+      "to": "decide"
+    },
+    {
+      "from": "decide",
+      "to": "depart"
+    },
+    {
+      "from": "depart",
+      "to": "accept"
+    },
+    {
+      "from": "accept",
+      "to": "traffic"
+    },
+    {
+      "from": "traffic",
+      "to": "close"
+    }
+  ],
+  "steps": [
+    {
+      "title": {
+        "en": "1. Open the move",
+        "it": "1. Apri lo spostamento"
+      },
+      "body": {
+        "en": "You name the tenant, the two hubs, the longest stop the tenant accepts and every encrypted column. Somebody outside the product team looks at the list of what cannot travel as it is. The step creates the move file. From here on, each run holds the token of one person, and the last line says how a step ended: OK, REFUSED or NOT YET. In step 12, NOT YET after --taken or --ask means that the next person is missing.",
+        "it": "Indichi il tenant, i due hub, la fermata più lunga che il tenant accetta e ogni colonna cifrata. Una persona esterna al team di prodotto guarda l'elenco di ciò che non può viaggiare così com'è. Il passo crea il file dello spostamento. Da qui in poi ogni esecuzione usa il token di una sola persona, e l'ultima riga dice come è finito un passo: OK, REFUSED o NOT YET. Nel passo 12, NOT YET dopo --taken o --ask significa che manca la persona successiva."
+      },
+      "highlight": [
+        "open",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "2. Prepare the target",
+        "it": "2. Prepara l'hub di arrivo"
+      },
+      "body": {
+        "en": "A Job at the target makes a key pair for this move only. The target signs the record arrival, which carries the public key and the build, and the source stores it. A person sets the extensions and settings of the database at the target and lowers the TTL of the DNS name. A person copies the images of that build by digest and verifies them at the target; the script asks for them first, or wants the name of who has seen them. The tenant notices nothing.",
+        "it": "Un Job nell'hub di arrivo crea una coppia di chiavi solo per questo spostamento. L'hub di arrivo firma il record arrival, che contiene la chiave pubblica e la build, e l'hub di origine lo archivia. Una persona imposta estensioni e parametri del database all'arrivo e abbassa il TTL del nome DNS. Una persona copia le immagini di quella build per digest e le verifica nell'hub di arrivo; lo script prima le chiede, oppure vuole il nome di chi le ha viste. Il tenant non si accorge di nulla."
+      },
+      "highlight": [
+        "prepare",
+        "target",
+        "source"
+      ]
+    },
+    {
+      "title": {
+        "en": "3. Rehearse",
+        "it": "3. Fai la prova generale"
+      },
+      "body": {
+        "en": "While the tenant works, its files are made from one snapshot, loaded at the target, compared, timed and deleted. The source signs a copied for the rehearsal; it gives no right to depart or to accept. It gives three times (make, carry, load), the best estimate of the stop. Repeat it as often as needed. A rehearsal has no step \"product\": the product is not started on the copy, so it first meets the copy after step 10.",
+        "it": "Mentre il tenant lavora, i suoi file vengono creati da un unico snapshot, caricati all'arrivo, confrontati, cronometrati ed eliminati. L'hub di origine firma un copied per la prova, che non dà il diritto né di partire né di accettare. Dà tre tempi (creazione, trasporto, caricamento), la stima migliore della fermata. Ripetila quante volte serve. La prova non ha un passo \"prodotto\": il prodotto non viene avviato sulla copia, quindi la incontra per la prima volta dopo il passo 10."
+      },
+      "highlight": [
+        "rehearse",
+        "source",
+        "target"
+      ]
+    },
+    {
+      "title": {
+        "en": "4. Agree on the moment",
+        "it": "4. Concorda il momento"
+      },
+      "body": {
+        "en": "The tenant's approver agrees to the moment of the stop and to what the move does not give: afterwards no restore goes back to before the move. The script writes the name and the moment down; it does not check them. A person has the tenant's releases held until step 5: no service and no script does that. Step 5 finds out whether a release came in between.",
+        "it": "L'approvatore del tenant accetta il momento della fermata e ciò che lo spostamento non offre: dopo, nessun ripristino torna a prima dello spostamento. Lo script annota il nome e il momento; non li verifica. Una persona fa bloccare le release del tenant fino al passo 5: nessun servizio e nessuno script lo fa. Se nel frattempo è arrivata una release, lo scopre il passo 5."
+      },
+      "highlight": [
+        "agree",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "5. Stop every writer",
+        "it": "5. Ferma chi scrive"
+      },
+      "body": {
+        "en": "The stop begins. First somebody sees that the outbox is empty, \"0 events unsent\", and the script compares the build that the tenant runs with the one in arrival: if a release changed it, nothing is stopped. Then the source stops the tenant for this move. From here no write is accepted anywhere until step 10.",
+        "it": "Inizia la fermata. Prima qualcuno verifica che l'outbox sia vuota, \"0 events unsent\", e lo script confronta la build che il tenant esegue con quella indicata in arrival: se una release l'ha cambiata, non si ferma nulla. Poi l'hub di origine ferma il tenant per questo spostamento. Da qui nessuna scrittura è accettata, in nessuno dei due hub, fino al passo 10."
+      },
+      "highlight": [
+        "stop",
+        "source",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "6. Copy",
+        "it": "6. Copia"
+      },
+      "body": {
+        "en": "A Job at the source closes the login, sees no Pod and no session, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
+        "it": "Un Job nell'hub di origine chiude il login, verifica che non ci siano Pod né sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
+      },
+      "highlight": [
+        "copy",
+        "source"
+      ]
+    },
+    {
+      "title": {
+        "en": "7. Load and compare",
+        "it": "7. Carica e confronta"
+      },
+      "body": {
+        "en": "A Job at the target loads what copied names and nothing else, encrypts the fields again under the target's key and makes the same lists. You want to see equal lists and every erasure of the source in the target's list. Then somebody makes a backup at the target, which step 8 asks for.",
+        "it": "Un Job nell'hub di arrivo carica ciò che copied elenca e nient'altro, cifra di nuovo i campi con la chiave dell'hub di arrivo e produce gli stessi elenchi. Devi vedere elenchi uguali e ogni cancellazione dell'origine nell'elenco dell'arrivo. Poi qualcuno fa un backup nell'hub di arrivo, che il passo 8 richiede."
+      },
+      "highlight": [
+        "load",
+        "target",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "8. Decide: go, or back",
+        "it": "8. Decidi: avanti o indietro"
+      },
+      "body": {
+        "en": "A named person says go or back, with a time. For a go the script asks the target for two things: a completed backup that began after the load ended, or a written reason for none, and the signed evidence record of the tenant's build, because the product will start with that same build. No record of the move is signed in this step: the decision is in the move file.",
+        "it": "Una persona, con nome e ora, dice se andare avanti o tornare indietro. Per andare avanti lo script chiede all'hub di arrivo due cose: un backup completato e iniziato dopo la fine del caricamento, oppure un motivo scritto per non averne, e il record di evidenza firmato della build del tenant, perché il prodotto partirà con quella stessa build. In questo passo non si firma alcun record dello spostamento: la decisione sta nel file dello spostamento."
+      },
+      "highlight": [
+        "decide",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "9. Depart",
+        "it": "9. Fai partire il tenant"
+      },
+      "body": {
+        "en": "Another operator, not the one who said go, runs this step. Only the script checks that they are two people: the service does not know who said go. The source signs departure, and the target may now accept. The source refuses if the tenant is not stopped or if the files are not of this very stop. An order to close that is given only at the source after this moment does not reach the target.",
+        "it": "Esegue questo passo un altro operatore, non chi ha detto di andare avanti. Solo lo script controlla che siano due persone: il servizio non sa chi ha detto di andare avanti. L'hub di origine firma departure e ora l'hub di arrivo può accettare. L'origine rifiuta se il tenant non è fermo o se i file non sono di questa precisa fermata. Un ordine di chiusura dato solo all'origine dopo questo momento non raggiunge l'hub di arrivo."
+      },
+      "highlight": [
+        "depart",
+        "source",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "10. Accept: no way back from here",
+        "it": "10. Accetta: da qui non si torna indietro"
+      },
+      "body": {
+        "en": "The target checks the departure, the lists, the fields and the erasures, then signs taken. Only then the key pair is deleted and the product starts, with the same digest. You see \"ready\". This is the point of no return.",
+        "it": "L'hub di arrivo controlla departure, elenchi, campi e cancellazioni, poi firma taken. Solo allora la coppia di chiavi viene eliminata e il prodotto parte, con lo stesso digest. Vedi \"ready\". Questo è il punto di non ritorno."
+      },
+      "highlight": [
+        "accept",
+        "target"
+      ]
+    },
+    {
+      "title": {
+        "en": "11. Open the traffic",
+        "it": "11. Apri il traffico"
+      },
+      "body": {
+        "en": "The person who holds the DNS zone changes the tenant's one record, and the old address refuses. The stop ends with the first request served at the target, and the step writes its time down. Some resolvers may go on using the old address for a while.",
+        "it": "La persona che gestisce la zona DNS cambia l'unico record del tenant, e il vecchio indirizzo rifiuta. La fermata finisce con la prima richiesta servita dall'hub di arrivo, e il passo ne annota l'ora. Alcuni resolver possono usare il vecchio indirizzo ancora per un po'."
+      },
+      "highlight": [
+        "traffic",
+        "person",
+        "target"
+      ]
+    },
+    {
+      "title": {
+        "en": "12. Close",
+        "it": "12. Chiudi"
+      },
+      "body": {
+        "en": "Three runs by three people: one brings taken to the source, one offboarder of the source asks for the purge of the old copy, another approves it. You see the last day of the fallback period, 30 days (proposed). Until then the copy stays at the source, but it is stale from the first write at the target.",
+        "it": "Tre esecuzioni di tre persone: una porta taken all'hub di origine, un addetto all'offboarding dell'origine chiede la purge della vecchia copia, un altro la approva. Vedi l'ultimo giorno del periodo di fallback, 30 giorni (proposta). Fino ad allora la copia resta all'origine, ma è superata dalla prima scrittura all'arrivo."
+      },
+      "highlight": [
+        "close",
+        "source",
+        "person"
+      ]
+    },
+    {
+      "title": {
+        "en": "Way out before step 9: called off",
+        "it": "Via d'uscita prima del passo 9: annullato"
+      },
+      "body": {
+        "en": "Anybody who runs the move can go back with a name: the rehearsal ends, or the stop is called off. The tenant stays at the source with its data and its password as before. No record is needed, because the source never gave the tenant away. The arrival at the target waits for another stop, or is refused there.",
+        "it": "Chi esegue lo spostamento può tornare indietro indicando un nome: la prova finisce, oppure la fermata viene annullata. Il tenant resta nell'hub di origine, con i dati e la password di prima. Non serve alcun record, perché l'origine non ha mai ceduto il tenant. L'arrivo nell'altro hub aspetta un'altra fermata, oppure viene rifiutato lì."
+      },
+      "highlight": [
+        "decide",
+        "calledoff",
+        "source"
+      ]
+    },
+    {
+      "title": {
+        "en": "Way out between 9 and 10: refused",
+        "it": "Via d'uscita tra 9 e 10: refused"
+      },
+      "body": {
+        "en": "The source has signed the tenant away, so only the target can give it back. The target removes the database it loaded, then the key pair, and signs refused. The source takes the tenant back, suspended, and a person resumes it. Nothing is lost. If the target is lost for good and no taken exists, two people make the refusal with the emergency key.",
+        "it": "L'hub di origine ha ceduto il tenant con la sua firma, quindi solo l'hub di arrivo può restituirlo. L'arrivo rimuove il database che ha caricato, poi la coppia di chiavi, e firma refused. L'origine riprende il tenant, sospeso, e una persona lo riattiva. Non si perde nulla. Se l'hub di arrivo è perso per sempre e non esiste un taken, due persone emettono il rifiuto con la chiave di emergenza."
+      },
+      "highlight": [
+        "depart",
+        "refused",
+        "target",
+        "source"
+      ]
+    },
+    {
+      "title": {
+        "en": "After step 10: only move again",
+        "it": "Dopo il passo 10: solo un altro spostamento"
+      },
+      "body": {
+        "en": "There is no quick way back. A problem is corrected at the target, or the tenant moves back with the same 12 steps and a second stop. The source takes it over its old copy only if two of its offboarders agree. The old copy is removed first, and is lost even if the return is then refused.",
+        "it": "Non c'è un ritorno rapido. Un problema si corregge nell'hub di arrivo, oppure il tenant torna indietro con gli stessi 12 passi e una seconda fermata. L'hub di origine lo riprende al posto della vecchia copia solo se due suoi addetti all'offboarding sono d'accordo. La vecchia copia viene rimossa prima, ed è persa anche se poi il ritorno viene rifiutato."
+      },
+      "highlight": [
+        "accept",
+        "again",
+        "person"
+      ]
+    }
+  ]
+}

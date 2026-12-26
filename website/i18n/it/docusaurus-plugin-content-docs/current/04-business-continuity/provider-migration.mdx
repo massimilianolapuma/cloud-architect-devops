@@ -1,0 +1,815 @@
+---
+doc_type: chapter
+title: 'Spostarsi tra provider'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-25
+source_sha256: f77a15f5e42c9a8012c4cca026c849fd32bc8c43b64a4a47e70c8587a2247c12
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import moveOneTenant from '@site/src/data/flows/move-one-tenant.json';
+
+# Spostarsi tra provider
+
+## Capire
+
+**Il problema.** La piattaforma gira su Azure, su Google Cloud e nel nostro data centre. Un giorno dovrà lasciare uno di questi: cambia il prezzo, scade un contratto, lo chiede un'autorità di vigilanza, o lo chiede un cliente. Questo capitolo riguarda quello spostamento pianificato, con il vecchio lato vivo. La perdita improvvisa di un provider è [un altro capitolo](/04-business-continuity/platform-recovery.mdx).
+
+**Perché conta.**
+
+- *I clienti condividono i server.* Se possono spostarsi solo tutti insieme, un solo problema ferma tutti.
+- *Per un momento esistono due copie.* Se un cliente lavora su entrambe, nascono due verità che si allontanano, e nessuno può più riunirle.
+- *Alcune cose non lasciano mai un provider.* Le chiavi create nel suo servizio di chiavi restano lì. Ciò che è stato chiuso con esse va aperto prima.
+
+**Il risultato.**
+
+- Il nuovo lato è **una seconda piattaforma, costruita dalla sua descrizione in file**. La vecchia continua a servire chi non si è ancora spostato.
+- I clienti si spostano **uno alla volta, a piccoli gruppi**: fermare, copiare, confrontare, aprire.
+- **Un cliente è aperto al più su un lato.** Il diritto di aprire viaggia sotto forma di piccoli file firmati, e i servizi rifiutano tutto il resto. [I suoi limiti](#che-cosa-i-record-non-possono-fermare) sono dichiarati.
+- **Fino a un momento preciso, tornare indietro non fa perdere nulla.** È una persona nominata a decidere quel momento, dopo che le due copie sono state confrontate.
+- **Nessuna durata del fermo è promessa** prima che una prova generale l'abbia misurata per quel cliente.
+
+**Stato al 2026-12-25: dei tenant hanno lasciato un hub reale e vi sono entrati, ma nessuno si è spostato tra due cluster, e nessuno su un cloud.** L'hub era un cluster locale su un portatile, e interpretava un lato alla volta. L'altro lato era un servizio senza cluster, quando il tenant partiva, e un servizio con un database e un secret store reali in container, quando entrava. Un tenant è anche tornato, e uno ha continuato a funzionare dopo che l'altro lato era stato rimosso. [Stato di verifica](#stato-di-verifica) dice che cosa era reale e che cosa faceva da sostituto.
+
+### Due piattaforme, una accanto all'altra
+
+![Due hub che non si parlano: una persona porta i record firmati e i file sigillati di un tenant, le immagini sono copiate per digest, e il registro dei tenant, OpenBao e il repository dei tenant sono rifatti a destinazione](pathname:///diagrams/04-business-continuity/two-hubs.svg)
+
+### Quanto costa uno spostamento
+
+- **Un fermo per ogni tenant**, lungo quanto durano il dump, il caricamento, il confronto e il cambio di indirizzo. Nessuna fonte che abbiamo letto dà i minuti per una dimensione.
+- **Due piattaforme**, in esercizio e pagate insieme, per tutti i gruppi e per almeno 30 giorni dopo.
+- **Persone**: due per consegnare un tenant, rimuovere una vecchia copia o sciogliere un dubbio, e qualcuno del tenant che acconsenta. Per la consegna, solo il nostro script controlla che siano due ([che cosa nessun servizio controlla](#che-cosa-nessun-servizio-controlla)).
+- **Il trasferimento dei dati in uscita da un provider.** Entrambi i cloud lo fatturano a volume, ed entrambi lo restituiscono solo a certe condizioni: in tempo, via internet, e quando si lascia un intero servizio o ogni subscription. I gruppi di clienti che si spostano prima del preavviso vengono fatturati. [Prezzi e condizioni](#quanto-costa-il-trasferimento).
+- **Un account presso il vecchio provider che sopravvive allo spostamento**, per 66 giorni o più, e per mesi dove i record conservati come prova per un audit sono bloccati contro la cancellazione ([le date](#dopo-lo-spostamento)).
+- **Lavoro prima del primo tenant**: connessioni cifrate verso il deposito di password e chiavi, chiavi nuove, una copia dei programmi che eseguiamo, contratti.
+
+Lo sforzo e la durata sono da definire e stimare con chi sviluppa.
+
+### Che cosa uno spostamento non dà
+
+- ***Nessun ripristino a un momento precedente allo spostamento.*** I 30 giorni che il nostro [registro della decisione sui backup, ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md), promette ricominciano dal primo backup a destinazione. Un danno precedente, scoperto più tardi, non ha una via di ritorno costruita. Il tenant ne è informato prima di acconsentire.
+- **Solo tenant standard su PostgreSQL.** Per i clienti su SQL Server o MongoDB i passi sono progettati, ma i programmi che copiano, caricano e confrontano i loro dati non esistono ancora. Neppure un cliente premium, con un server proprio, può ancora spostarsi: la piattaforma lo rifiuta.
+- **Due piattaforme alla volta.** Una terza aspetta che la prima coppia sia chiusa.
+- **Nessuno sguardo al prodotto prima del punto di non ritorno.** La prova generale copia, confronta e misura. Il prodotto incontra i dati spostati solo dopo l'accettazione, a meno che delle persone non li provino a mano in un luogo chiuso.
+- **Nessun ritorno rapido in seguito**: solo un secondo spostamento, con un secondo fermo.
+- **Nessun prodotto che apra i propri campi cifrati.** Nessun prodotto può ancora usare la chiave del suo cliente; possono solo i programmi che spostano un cliente. Finché il [registro della decisione sui dati dei tenant, ADR 0005](/adr/0005-tenant-data-isolation-model.md), non lo definisce, i prodotti non possono usare tali campi in produzione.
+
+### Le parole usate qui
+
+| Parola | Significato |
+|---|---|
+| **Tenant** | Un cliente, o un'unità di un cliente, con dati propri. I tenant *standard* condividono un server di database, uno *premium* ne ha uno suo |
+| **Hub** | Un'intera piattaforma: il cluster che installa e modifica tutto, con i suoi repository Git, il suo elenco di tenant e il suo secret store |
+| **Origine, destinazione** | L'hub che un tenant lascia, e quello in cui arriva |
+| **Ondata** | Un gruppo di tenant che si spostano negli stessi giorni, uno dopo l'altro |
+| **Record** | Un piccolo file di testo, firmato da un hub, che una persona porta all'altro. Ce ne sono [cinque tipi](#i-record-firmati) |
+| **Record store** | Dove un hub conserva i record propri e quelli ricevuti, fuori da sé. Ne accetta di nuovi e non permette a nessuno di modificarne o cancellarne |
+| **Generazione** | Un numero che sale ogni volta che il nome di un tenant comincia una nuova vita. Ogni arrivo ne riceve uno più alto |
+| **`tenant-manager`** | Il servizio che tiene l'elenco dei tenant, lo scrive in Git, e firma e controlla i record |
+| **Job** | Un programma che il cluster esegue una volta, fino alla fine |
+| **OpenBao, chiave Transit** | Il secret store, e una chiave al suo interno che cifra per altri e non viene mai consegnata |
+| **Coppia di chiavi di uno spostamento** | Creata a destinazione per un solo arrivo. Ciò che è chiuso con la sua metà pubblica può aprirlo solo la destinazione |
+| **Prova generale** | La copia, provata e cronometrata mentre il tenant lavora, poi cancellata |
+| **Accettazione** | Il passo dopo il quale il tenant appartiene alla destinazione: **il punto di non ritorno** |
+| **Recinto (fence)** | Una regola nel cluster che rifiuta gli oggetti dei tipi della piattaforma che il chart della piattaforma stessa non creerebbe |
+| **Argo CD, chart** | Il programma che costruisce ciò che i file in Git descrivono, e il pacchetto che dice quali oggetti costruire |
+
+## Decidere
+
+**Già fissato, e qui non pesato**: la piattaforma deve potersi spostare con poco sforzo, e le parti che gestiamo da noi sono le stesse su ogni target ([ADR 0003](/adr/0003-agnostic-or-native-per-capability.md)); l'elenco dei tenant è la verità e un servizio lo scrive in Git ([ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md)); un hub per ogni target ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)); il backup e il ripristino di un tenant ([ADR 0016](/adr/0016-backup-and-recovery-of-a-tenant.md)); l'ordine di costruzione di un hub ([ADR 0017](/adr/0017-recovery-of-the-platform.md)). Gli ultimi due sono ancora proposti, e un cambiamento lì torna qui.
+
+**Come è stato deciso.** Il 2026-12-23 il decisore ha approvato in anticipo i design di questa fase, a condizione che seguano le buone pratiche. Il 2026-12-24 ha detto sì a OpenTofu, e a un secondo cluster locale solo per questa prova. Le altre righe qui sotto sono state fissate, in base all'approvazione anticipata, dal coordinatore, l'agente IA che conduce il lavoro di questo repository per suo conto. Il decisore può rovesciare una qualsiasi di esse prima che l'ADR sia accettato.
+
+| Id | Decisione |
+|---|---|
+| MV-D1 | La destinazione riceve un nuovo hub, costruito da Git nell'ordine dell'ADR 0017. Entrambi gli hub vivono fino alla fine |
+| MV-D2 | I tenant si spostano uno alla volta, a ondate: fermare, copiare, confrontare, aprire. Gli stessi passi su ogni motore, con tre servizi come eccezioni |
+| MV-D3 | Un tenant è aperto al più in un hub, anche per un operatore che chiama direttamente i servizi. Il diritto di aprire viaggia sotto forma di record firmati |
+| MV-D4 | Il punto di non ritorno è l'accettazione a destinazione, decisa da una persona nominata |
+| MV-D5 | Una prova generale misura il fermo. Prima di essa non si promette alcun tempo di indisponibilità |
+| MV-D6 | Alla fine nulla a destinazione dipende da una chiave detenuta dall'origine |
+| MV-D7 | Lo strumento di infrastruttura è OpenTofu, con un modulo per ogni target e un'interfaccia comune |
+| MV-D8 | Nella prova locale i due cluster differiscono di proposito |
+| MV-D9 | L'origine si chiude per date |
+| MV-D10 | Lo sforzo è pubblicato come numeri separati, misurati nella prova completa |
+| MV-D11 | Un solo scrittore per ogni zona DNS |
+| MV-D12 | Un dubbio su un tenant chiude quel tenant, mai l'hub, e un ordine di chiusura è sempre accettato |
+
+**Da dove viene un'affermazione.** Un link è una fonte.
+
+- *Visto* indica il pezzo eseguibile il 2026-12-25, in container. *Visto sul cluster* indica un hub reale, su un cluster locale, con l'altro lato interpretato da qualcos'altro ([Stato di verifica](#stato-di-verifica)).
+- *Prova preliminare* indica [cinque prove precedenti](#le-prove-prima-del-pezzo-eseguibile) del 2026-12-24.
+- *Modello* indica un programma che ha provato le regole in ogni ordine di eventi, per un solo tenant. Non dice nulla del codice né di un cluster.
+- "Inferenza" è la deduzione di questo capitolo, "proposto" una scelta o una cifra senza fonte, UNVERIFIED un'affermazione che nessuno ha controllato. **[account]** segna ciò che solo un account cloud può mostrare.
+
+### Opzioni
+
+**Come un tenant standard lascia un server condiviso**, tra due hub entrambi vivi:
+
+- **A. Fermo e copia, un tenant alla volta.** Le scritture si fermano, del database si fa il dump, lo si ripristina nel server condiviso della destinazione accanto agli altri tenant, e lo si confronta. L'import di CloudNativePG qui non serve: riempie [solo un cluster nuovo](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/database_import.md).
+- **B. Replica logica, un tenant alla volta.** La destinazione [segue l'origine](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/logical_replication.md), e il fermo copre solo le ultime modifiche. Non trasporta [modifiche di schema, valori delle sequenze né large object](https://www.postgresql.org/docs/17/logical-replication-restrictions.html). Questa è quella di PostgreSQL. SQL Server ha la replica transazionale. MongoDB non ha un corrispettivo pronto per un solo tenant: [`mongosync`](https://www.mongodb.com/docs/mongosync/current/reference/limitations/) non è testato dal suo vendor sulle build Community e non può filtrare dove si vuole una via di ritorno, e [Percona ClusterSync](https://docs.percona.com/percona-clustersync-for-mongodb/) ha i filtri, ma scrive su Percona Server for MongoDB.
+- **C. Switchover dell'intero server.** CloudNativePG [retrocede un cluster e promuove l'altro](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/replica_cluster.md) con un token, e il vecchio primario poi segue il nuovo. Tutti i tenant del server si spostano insieme, sulla [stessa architettura hardware](https://www.postgresql.org/docs/17/warm-standby.html).
+- **D. Ripristino a destinazione dai backup dell'origine.** Il restore dell'ADR 0016, anche di un intero server. Sul cloud quei backup stanno sotto una chiave del servizio del provider, [che non si esporta](https://learn.microsoft.com/azure/key-vault/general/migrate-key-workloads), quindi la destinazione deve raggiungere quella chiave (inferenza).
+
+**Rifiutate prima del punteggio**: entrambi i provider che servono lo stesso tenant contemporaneamente, cosa che il progetto esclude; tutto in una sola notte, perché Microsoft consiglia [piccole ondate iniziali](https://learn.microsoft.com/azure/cloud-adoption-framework/migration/roadmap-waves) e Google [cambiamenti graduali](https://docs.cloud.google.com/architecture/migration-to-google-cloud-best-practices); oggetti del cluster spostati con etcd o Velero, perché Git li contiene già.
+
+**Lo strumento di infrastruttura:**
+
+- **OpenTofu**, sotto [la Mozilla Public License 2.0](https://github.com/opentofu/opentofu), un [progetto CNCF Sandbox](https://www.cncf.io/projects/opentofu/), che è un livello di maturità iniziale. [Funziona con i provider Terraform attuali](https://opentofu.org/faq/).
+- **Terraform**, sotto [la Business Source License](https://www.hashicorp.com/en/bsl), che consente il nostro uso interno.
+- **Solo script**, ciò che il banco di prova aveva finora.
+
+Crossplane non è stato valutato, perché l'ADR 0003 l'aveva escluso, né lo sono stati i linguaggi propri dei provider, che non sono stati studiati.
+
+### Matrice pesata
+
+Le regole sono quelle dell'[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): punteggi da 1 a 5, un totale è la somma di peso x punteggio, e uno scarto di 15 punti o meno è un pareggio. Pesi e punteggi sono una proposta dell'autore.
+
+**Spostare un tenant standard.**
+
+| Criterio | Peso | A. Fermo e copia | B. Replica logica | C. Switchover | D. Dai backup |
+|---|---|---|---|---|---|
+| Un tenant può spostarsi senza gli altri | 25 | 5 | 5 | 1 | 1 |
+| Funziona da e verso ogni servizio ammesso | 20 | 4 | 3 | 2 | 1 |
+| Fermo breve | 20 | 2 | 4 | 5 | 3 |
+| Via di ritorno dopo la prima scrittura a destinazione | 15 | 3 | 3 | 5 | 2 |
+| Poche parti, per un team di circa cinque | 20 | 5 | 2 | 3 | 3 |
+| **Totale** | **100** | **390** | 350 | 300 | 195 |
+
+- Somme, nell'ordine delle righe: 125+80+40+45+100 = **390**; 125+60+80+45+40 = 350; 25+40+100+75+60 = 300; 25+20+60+30+60 = 195.
+- *A ha 4 sui servizi, non 5*, perché Azure SQL Database, Azure DocumentDB e Firestore sono [eccezioni](#servizio-per-servizio). Con 3 avrebbe 370, ancora primo.
+
+| Pesi modificati, nell'ordine delle righe | A | B | C | D |
+|---|---|---|---|---|
+| Fermo breve a 40 (20, 15, 40, 10, 15) | 345 | **365** | 345 | 220 |
+| Via di ritorno a 30 (20, 15, 20, 30, 15) | **365** | 345 | 345 | 200 |
+| Spostarsi da solo a 5 (5, 25, 25, 20, 25) | **360** | 310 | **355** | 220 |
+
+**Quindi A è la scelta predefinita, non una legge.** Dove un fermo breve conta il doppio, B vince di 20. Dove spostarsi da solo non conta quasi nulla, A e C distano 5 punti, cioè un pareggio.
+
+**Lo strumento di infrastruttura**, sui criteri dell'ADR 0003.
+
+| Criterio | Peso | OpenTofu | Terraform | Solo script |
+|---|---|---|---|---|
+| Guadagno operativo | 25 | 3 | 3 | 2 |
+| Costo di uscita | 30 | 4 | 4 | 2 |
+| Disponibile on-premises | 15 | 5 | 5 | 5 |
+| Standard aperto | 15 | 3 | 3 | 1 |
+| Licenza e supporto | 15 | 3 | 2 | 4 |
+| **Totale** | **100** | **360** | 345, **non passa il gate** | 260 |
+
+- Somme: 75+120+75+45+45 = **360**; 75+120+75+45+30 = 345; 50+60+75+15+60 = 260.
+- **I primi due pareggiano, e decide il gate di licenza dell'ADR 0003**: rifiuta per nome le licenze source-available. Chi cambia il gate riapre questa scelta.
+
+### Raccomandazione
+
+**Fermo e copia per i tenant standard. OpenTofu per i moduli.** Perché:
+
+1. *Le ondate lo richiedono.* I tenant standard condividono un server, e solo A e B permettono a uno di loro di andarsene da solo.
+2. *È un unico ordine di passi ovunque, per progettazione.* **Oggi solo PostgreSQL ha i Job che lo eseguono**, quindi possono spostarsi solo i suoi tenant. La copia è un normale dump o backup su PostgreSQL, SQL Server autogestito, Cloud SQL e MongoDB autogestito. Azure SQL Managed Instance ha delle [condizioni](#chiavi). Le tre eccezioni richiedono uno strumento, limiti e una prova generale propri.
+3. *Si può provare* senza fermare il tenant.
+
+### Quando derogare
+
+| Condizione | Allora |
+|---|---|
+| Il doppio del fermo provato è più lungo di quanto il tenant accetta (proposto), su PostgreSQL | B, senza large object e con le modifiche di schema congelate |
+| Lo stesso, su SQL Server | [log shipping](https://learn.microsoft.com/sql/linux/business-continuity/overview?view=sql-server-ver17), oppure [un backup differenziale](https://docs.cloud.google.com/sql/docs/sqlserver/import-export/import-export-bak) in uscita da Cloud SQL, oppure [la replica transazionale](https://docs.cloud.google.com/sql/docs/sqlserver/replication/configure-external-replica) in uscita da esso. Microsoft indica i [distributed availability group](https://learn.microsoft.com/sql/linux/business-continuity/overview?view=sql-server-ver17) come il modo per passare tra piattaforme con la minore interruzione; qui non sono stati pesati, e richiedono prima una prova |
+| Lo stesso, su MongoDB autogestito | **Nessuna via è pronta.** Il tenant accetta il fermo più lungo, oppure resta. Su richiesta, dopo una prova: [Percona ClusterSync](https://docs.percona.com/percona-clustersync-for-mongodb/), che segue un'origine Community e filtra per namespace. La sua destinazione è Percona Server for MongoDB, quindi l'hub di destinazione eseguirebbe un altro prodotto. La sua licenza, e qualsiasi altra destinazione, sono UNVERIFIED |
+| Un tenant premium su un proprio server CloudNativePG | C, solo con [tutte le sue condizioni](#tenant-premium-con-lo-switchover). Non costruito |
+| Il tenant paga per un ritorno rapido | [Replica inversa preparata](#replica-inversa-preparata), dove il motore la ammette |
+| Un tenant parte verso una piattaforma che non è nostra | Passi da 1 a 7, poi si consegnano dump, oggetti e checksum |
+
+### Registro della decisione
+
+Vedi [ADR 0018](/adr/0018-moving-between-providers.md) (proposto).
+
+## Uno spostamento non è un ripristino
+
+L'ordine di costruzione dell'ADR 0017 è usato così com'è: account, stato, cluster, Git, Argo CD, database, OpenBao, DNS e certificati, poi i tenant. Che cosa cambia:
+
+| | Ripristino | Spostamento pianificato |
+|---|---|---|
+| L'altro lato | Perso, o non fidato | Vivo, quindi si possono contare e confrontare entrambi |
+| Dati persi | Fino all'obiettivo | **Nessuna perdita accettata**: prima si fermano le scritture |
+| Vecchio hub | Chiuso fuori prima di ogni altra cosa | Continua a servire i tenant non ancora spostati |
+| Elenco dei tenant | Ripristinato, poi confrontato con Git | **Non ripristinato**: il nuovo hub parte vuoto, e i tenant arrivano |
+| Repository dei tenant | Lo stesso, con la stessa chiave di firma | **Nuovo e vuoto**, firmato solo con la chiave della destinazione |
+| OpenBao | Ripristinato con la sua chiave | **Nuovo**: le credenziali di ogni tenant sono rifatte |
+| Via di ritorno | Nessuna, oppure il database danneggiato | L'origine intatta; in seguito un secondo spostamento |
+
+**OpenBao non viene spostato, perché contiene i segreti di tutti i tenant e non può seguire le ondate** (inferenza). Copiare il suo storage si fa [offline e porta con sé la configurazione del sigillo](https://openbao.org/docs/commands/operator/migrate/). Cambiare il suo sigillo richiede [entrambi i sigilli e un fermo](https://openbao.org/docs/concepts/seal/): giusto quando un hub si sposta in un solo atto, non a ondate.
+
+**La chiave pubblica dell'origine va alla destinazione solo per i record di uno spostamento**, mai tra le chiavi che Argo CD accetta per i commit.
+
+## L'intero spostamento, in ordine
+
+| | Fase | Fatta quando |
+|---|---|---|
+| 1 | **Inventario.** Il [registro](#registro-dei-punti-di-lock-in) aggiornato; una riga per ogni tenant con dimensione, motore, chiave e chi la detiene, oggetti, copie bloccate, clienti con elenchi di indirizzi consentiti | Ogni oggetto dell'overlay del provider ha una riga, e nessun id di tenant è usato in entrambi gli hub |
+| 2 | **Contratti**: impegni, preavviso, proroga, egress ([il calendario](#il-calendario-di-unuscita)) | Chi paga ha firmato il calendario |
+| 3 | **Costruire l'hub di destinazione** da Git. Scambiare le due chiavi pubbliche, e la metà pubblica della chiave di emergenza dell'ADR 0012. Due persone leggono le fingerprint ad alta voce | I controlli del bootstrap passano, senza alcun tenant |
+| 4 | **Copiare ciò che non cambia**: immagini e chart per digest, firme, le chiavi pubbliche che le verificano, evidenze | Ogni digest è uguale, e ogni firma **e attestazione** è verificata a destinazione, oppure l'immagine è firmata di nuovo. **L'origine continua a rilasciare**, quindi questo si rifà per ogni build che un tenant porta con sé (passo 2) |
+| 5 | **Un tenant sintetico** percorre tutti i dodici passi, **e ritorna** | Entrambi gli spostamenti hanno un `OK` nel loro file |
+| 6 | **Ondate.** Prima l'origine firma l'elenco dei suoi id, compresi quelli cancellati, **il che chiude il suo onboarding**. Poi le unità interne; alcuni tenant standard su PostgreSQL; gli altri in gruppi di al più 10 (proposto) | Ogni ondata ha un via libera scritto da una persona nominata, e le immagini delle build dei suoi tenant sono verificate a destinazione |
+| 7 | **Keycloak**, una volta sola, con il suo database e [lo stesso host name](https://www.keycloak.org/server/hostname). **Poi la zona DNS cambia detentore** | Entrambi gli hub accettano un token dello stesso issuer, e la credenziale DNS dell'origine è rifiutata |
+| 8 | **Periodo di rientro** | Nessuno ha chiesto di tornare indietro, e nessun traffico raggiunge l'origine |
+| 9 | **Chiudere l'origine** ([date](#dopo-lo-spostamento)) | Nulla dipende dalle chiavi dell'origine, i suoi record stanno nello store della destinazione e nelle evidenze bloccate, e ogni riga dell'elenco di chiusura ha una data e un nome |
+
+- **Un'ondata si ferma al primo confronto fallito** (proposto). I primi tenant sono [rappresentativi, a rischio più basso](https://learn.microsoft.com/azure/cloud-adoption-framework/migration/roadmap-waves).
+- **Un nuovo cliente durante le ondate** parte a destinazione, una volta che questa ha memorizzato l'elenco degli id. Un id presente nell'elenco lì è rifiutato come nuovo.
+- **Immagini: i codici di uscita non provano nulla, quindi ogni immagine è verificata a destinazione.** `cosign copy` ha perso firma e attestazione nella forma predefinita di Cosign 3 ed è terminato con codice di uscita 0; ORAS con i suoi referrer le ha portate con sé (prova preliminare). Le immagini firmate nella forma precedente richiedono [`cosign copy`](https://raw.githubusercontent.com/sigstore/cosign/v3.0.2/doc/cosign_copy.md) dopo ORAS (prova preliminare). Per le copie fuori dai registry di Azure e Google questo è UNVERIFIED.
+- **Una zona DNS firmata** ([DNSSEC](https://docs.cloud.google.com/dns/docs/dnssec-migrate)), e Git o CI ospitati presso l'origine, si spostano a parte, prima della fase 5.
+
+## Spostare un tenant
+
+<FlowExplorer flow={moveOneTenant} />
+
+`move.sh` compie un passo alla volta. **Ciò che aprirebbe un tenant in due hub, o lo aprirebbe con altri dati, è rifiutato dai servizi**, non dallo script. Poche altre regole stanno solo nello script, e una la mantiene solo una persona: [l'elenco](#che-cosa-nessun-servizio-controlla). Ogni passo può essere rieseguito. Un'esecuzione porta il token di una sola persona, quindi ciò che richiede due persone sono due esecuzioni.
+
+| | Fare | Che cosa si vede quando è andato bene |
+|---|---|---|
+| 1 | **Aprire lo spostamento.** Nominare ogni colonna cifrata. Qualcuno esterno al team di prodotto guarda l'elenco di [ciò che non può viaggiare così com'è](#che-cosa-cercare-al-passo-1) | Il file dello spostamento, con il fermo più lungo che il tenant accetta |
+| 2 | **Preparare la destinazione.** Un Job crea la coppia di chiavi, la destinazione firma `arrival`, l'origine lo memorizza. Una persona vi imposta estensioni e impostazioni del database. Prima che si crei qualcosa, lo script chiede se le immagini della build del tenant sono a destinazione, per digest; dove non può interrogare il registry vuole il nome di chi le ha viste. Una persona le copia e ne verifica le firme. Il tempo di vita del nome DNS viene [abbassato](https://www.rfc-editor.org/rfc/rfc1034.html) | "arriving", con generazione e build; le immagini di quella build verificate a destinazione |
+| 3 | **Prova generale**, mentre il tenant lavora: file da un unico snapshot, caricati a destinazione, confrontati, cronometrati, cancellati | Elenchi uguali, e tre tempi misurati, la migliore stima del fermo |
+| 4 | **Concordare il momento**, e [ciò che lo spostamento non dà](#che-cosa-uno-spostamento-non-dà). Qualcuno fa trattenere i rilasci di questo tenant fino al passo 5: **nessun servizio e nessuno script lo fa**. Se nel frattempo è arrivato un rilascio, lo scopre il passo 5 | Il nome di chi approva e il momento |
+| 5 | **Fermare ogni scrittore**, [non solo quelli del database](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute). Prima, l'outbox, la coda degli eventi non inviati, è vuota. **Lo script confronta la build che il tenant esegue con quella che `arrival` nomina, e non ferma il tenant se sono diverse** | Nessun evento non inviato, e la stessa build |
+| 6 | **Copiare.** Un Job chiude il login, non vede alcun Pod né alcuna sessione, e crea i file. L'origine firma `copied`, che li nomina | `copied` è memorizzato |
+| 7 | **Caricare e confrontare.** Un Job carica ciò che `copied` nomina e nient'altro, cifra di nuovo i campi e compone gli stessi elenchi. Le cancellazioni dell'origine entrano nell'elenco della destinazione. Poi qualcuno vi fa un backup | Elenchi uguali, ogni cancellazione presente |
+| 8 | **Decidere**: avanti, o indietro. Per andare avanti lo script chiede alla destinazione **un backup completato, iniziato dopo la fine del caricamento**, e **il record di evidenza firmato della build del tenant**. Senza, dice `NOT YET` | Un nome e un'ora, il backup con il suo nome, la build |
+| 9 | **Far partire il tenant**, da parte di un altro operatore, cosa che solo lo script controlla. L'origine firma `departure` | "departed" |
+| 10 | **Accettare. Da qui non si torna indietro.** La destinazione firma `taken`, cancella la coppia di chiavi e avvia il prodotto | `ready`, con la stessa build |
+| 11 | **Aprire.** Chi detiene la zona cambia il nome DNS. Il vecchio indirizzo rifiuta | La prima richiesta servita, con la sua ora |
+| 12 | **Chiudere.** `taken` va all'origine. Due offboarder fissano il giorno in cui la copia lì sparisce | L'ultimo giorno del periodo di rientro |
+
+Questo è nella sostanza [l'ordine di Microsoft per uno spostamento con fermo](https://learn.microsoft.com/azure/cloud-adoption-framework/migration/execution-cutover); i record sono nostri.
+
+### Che cosa nessun servizio controlla
+
+Al 2026-12-25 nessun servizio impone queste regole. **Lo script `move.sh` ne chiede quattro su cinque, quindi valgono solo per chi lo usa**: chi chiama direttamente i servizi le scavalca tutte. Trattenere i rilasci spetta solo a una persona. Questi controlli dello script sono stati eseguiti contro sostituti di un cluster; sul cluster è stata posta solo la domanda sul backup, e non ne ha trovato alcuno, perché quell'hub non ha uno store per i backup.
+
+| Regola | Chi la mantiene oggi | Se non lo fa nessuno |
+|---|---|---|
+| **La persona che firma la partenza non è quella che ha detto avanti** (passi 8 e 9) | Solo `move.sh`, confrontando i due token. Il servizio chiede un operatore, e non sa di alcuna decisione | **Un operatore che chiama direttamente il servizio consegna un tenant da solo**, anche se nessuno ha detto avanti. I file di questo fermo sono comunque richiesti, e all'accettazione elenchi uguali |
+| **I rilasci sono trattenuti dal passo 4 al passo 5** | Una persona. Lo script non li trattiene: al passo 5 confronta la build, e non avvia il fermo se è cambiata. Se l'origine non mostra alcun prodotto, dice che nessuno ha confrontato. Chi scrive i rilasci salta un tenant dal passo 5 in poi | La build è fissata al passo 1. Dopo un rilascio tra allora e il passo 5 lo script dice `NOT YET`: si ritira il rilascio, oppure si rifiuta l'arrivo e si apre un altro spostamento. Scavalcato lo script, la destinazione rifiuta l'accettazione e il fermo è stato inutile |
+| **Le immagini della build del tenant sono a destinazione**, con firma e attestazione (passo 2) | `move.sh`, prima che si crei qualcosa: interroga il registry per digest, se l'installazione gli ha detto come, oppure vuole il nome di chi le ha viste. **Firma e attestazione: una persona** | Il prodotto lì non parte, e lo si vede solo dopo il punto di non ritorno (inferenza) |
+| **La destinazione ha il record firmato di quella build** (passo 8) | `move.sh`: senza, non si va avanti. Esegue il programma che l'installazione indica, che deve controllare la firma | Chi scrive i rilasci salta il tenant con un alert, dopo il punto di non ritorno |
+| **Un backup a destinazione contiene il caricamento** (passo 8) | `move.sh`: non si va avanti senza un base backup completato del server del tenant, iniziato dopo la fine del caricamento, oppure `--no-backup` con un motivo, che viene annotato con il nome. Non lo ripristina | Una perdita subito dopo l'accettazione non ha nulla da cui ripristinare a destinazione (inferenza) |
+
+La purge della vecchia copia e il ritorno di un tenant sono diversi: lì è il servizio stesso a distinguere le due persone.
+
+### Perché i passi sono fatti così
+
+- **Nessun amministratore fa dump o caricamenti.** Un dump porta con sé il codice del tenant, e PostgreSQL avverte che ripristinarlo [esegue codice scelto dai superuser dell'origine](https://www.postgresql.org/docs/17/app-pgdump.html). Perciò il Job fa entrambe le cose con il ruolo del tenant stesso, in una transazione. Il codice del tenant ha provato a diventare amministratore e non ha ottenuto alcun diritto (visto).
+- **Il Job svuota un database solo se è già vuoto o porta il segno di un caricamento non finito**, e solo dopo aver aperto i file con la coppia di chiavi. L'accettazione cancella la coppia. Così un Job che arriva tardi non la trova e non tocca nulla (visto).
+- **Il Job cambia la password del tenant al fermo**, perché oggi un tenant ha un solo login. La nuova è memorizzata prima di essere impostata, e ogni Job successivo comincia rimettendo la vecchia. Ucciso a ogni passo, una password nota ha sempre aperto (visto). Questo sparisce con i login applicativi dell'[ADR 0014](/adr/0014-schema-change-and-rollback.md).
+- **L'elenco delle cancellazioni viaggia.** Altrimenti un restore successivo riporterebbe una persona che era stata cancellata nell'altro hub.
+- **Il tenant parte con la build che aveva.** Un file di rilascio con un altro digest è rifiutato. Se la destinazione non ha un record firmato di quella build, chi scrive i rilasci salta questo tenant con un alert e prosegue con gli altri.
+- **Il vecchio indirizzo deve rifiutare chiaramente**, perché un resolver [può continuare a usare un record scaduto](https://www.rfc-editor.org/rfc/rfc8767.html). Gli indirizzi pubblici cambiano: i clienti con elenchi di indirizzi sono avvisati al passo 1.
+
+### Che cosa si confronta
+
+I soli conteggi delle righe non bastano. Senza impostazioni fissate, dati uguali hanno dato hash diversi in tre tabelle su quattro (prova preliminare).
+
+| Che cosa | Come |
+|---|---|
+| **Tabelle** | Righe, e uno SHA-256 con chiave di un'esportazione ordinata, con collation, fuso orario e formati fissati |
+| **Colonne cifrate** | Un secondo elenco, del testo in chiaro, perché la destinazione cifra con un'altra chiave |
+| **Sequenze, schema, impostazioni** | Per valore. In una prova generale le sequenze non sono nello snapshot, quindi possono essere più avanti (prova preliminare) |
+| **Large object** | Un hash del loro contenuto: contarli non ha rilevato un byte cambiato (prova preliminare) |
+| **Oggetti in uno store** | Nomi, dimensioni e SHA-256. Mai gli ETag, che [non sono sempre un hash del contenuto](https://rclone.org/s3/) |
+| **MongoDB** | [`dbHash`](https://www.mongodb.com/docs/manual/reference/command/dbHash/) dove nulla è cifrato, e gli indici, che esso non vede (prova preliminare) |
+| **SQL Server** | Anche qui un'esportazione ordinata. Mai [`CHECKSUM_AGG`](https://learn.microsoft.com/en-us/sql/t-sql/functions/checksum-agg-transact-sql?view=sql-server-ver17): non ha visto una riga aggiunta due volte (prova preliminare) |
+
+In container, un carattere cambiato, una sequenza cambiata, un byte di un large object, un valore cifrato cambiato e un campo rimasto sotto la chiave dell'origine sono stati tutti trovati, e un altro ordine fisico non ha costituito differenza (visto). **Solo PostgreSQL ha Job che copiano, caricano e confrontano**, quindi un tenant su SQL Server o MongoDB non può spostarsi con `move.sh`.
+
+### Che cosa cercare al passo 1
+
+- **Valori cifrati dentro JSON o testo più lungo. Nessun programma li trova.** I valori in una colonna propria non dichiarata sono rifiutati dagli elenchi.
+- Event trigger, e impostazioni che solo un superuser può impostare: un tenant così non si sposta in questo modo.
+- [Estensioni non trusted](https://www.postgresql.org/docs/17/sql-createextension.html), e impostazioni fatte con `ALTER DATABASE` o `ALTER ROLE`: una persona le crea a destinazione prima del passo 3.
+- [`FORCE ROW LEVEL SECURITY`](https://www.postgresql.org/docs/17/ddl-rowsecurity.html), che vincola anche il proprietario.
+- Un file sigillato di circa 2 GB o più, che deve stare in memoria; più oggetti di quanti ne contenga la lock table del server.
+
+### I file in viaggio
+
+Li porta una persona, su un disco cifrato senza backup. **Il database, i campi cifrati e l'elenco delle cancellazioni sono sigillati per la coppia di chiavi della destinazione**: nessuno può aprire una copia rimasta indietro una volta che la coppia è cancellata. *In chiaro su quel computer* ci sono i nomi delle tabelle, i numeri di righe, e i valori di sequenze e impostazioni.
+
+**Quando lasciano il computer.** I file di una prova generale spariscono alla fine del passo 3. **I file del passo 6 restano finché il passo 7 non termina con `OK`**, anche durante la notte, e dopo ogni `NOT YET` o passo ucciso. `REFUSED` e `back` li rimuovono. Stanno nella cartella `MOVE_DIR`; se non è impostata, nella cartella dei file temporanei del computer.
+
+**L'elenco delle cancellazioni contiene dati personali, ed è in chiaro nei cluster**: nella cartella dell'esecuzione, all'origine durante i passi 3 e 6 e a destinazione durante il passo 7. La fine del passo lo rimuove lì. Dopo un passo ucciso resta finché il passo non è rieseguito o non si chiama `back`. Lo script lo legge dallo store di ciascun hub e lo tiene solo in memoria. Possono leggerlo solo coloro che eseguono i passi 3, 6 e 7.
+
+## I record firmati
+
+Una sola forma, cinque tipi, firmati dal `tenant-manager` di ciascun hub. Tutti nominano entrambi gli hub, l'ambiente, il tenant e la generazione a destinazione.
+
+| Tipo | Firmato da | Che cosa consente |
+|---|---|---|
+| **`arrival`** | Destinazione, passo 2 | L'origine può fermare il tenant per esso. Contiene la build e la chiave pubblica |
+| **`copied`** | Origine, passo 6, e per ogni prova generale | La destinazione può aprire i file che esso nomina. **Nessun diritto sul tenant** |
+| **`departure`** | Origine, passo 9 | La destinazione può accettare |
+| **`taken`** | Destinazione, passo 10 | Il prodotto lì può partire, e l'origine può fare la purge della sua copia |
+| **`refused`** | Destinazione, invece del passo 10; oppure due persone, con la chiave di emergenza | L'origine può riprendersi il tenant, sospeso |
+
+**Prima si memorizza.** Il firmatario memorizza un record prima che esso parta, il destinatario prima di agire. Uno store accetta solo nomi nuovi, e rifiuta modifiche e cancellazioni. I record non scadono.
+
+**Che cosa i servizi rifiutano**, chiunque li chiami:
+
+- una partenza di un tenant che non è fermo, i cui file non sono proprio di questo fermo, che è in offboarding, o di cui l'hub sa qualcosa che nessun record porta, come dati che non ci sono più;
+- un'accettazione senza una partenza per questo hub, generazione e build, senza elenchi uguali, con un campo che non si apre sotto la chiave della destinazione, o con una cancellazione mancante;
+- un arrivo sopra un tenant che vive qui;
+- un rifiuto dopo un'accettazione. Lo store rifiuta anche `taken` accanto a `refused`;
+- un nuovo cliente con un id che è in un elenco, o che è andato via in precedenza.
+
+**Ordini di chiusura.** Ogni stato accetta una sospensione o un offboarding, e i record li portano. Un ordine termina subito una prova generale. Dove il tenant è nell'altro hub la risposta è `409`, con il nome di quell'hub. **Il limite: dopo che la partenza è firmata, un ordine dato solo all'origine non raggiunge la destinazione.** Datelo in entrambi.
+
+**Un tenant in dubbio.** Elenco dei tenant, Git e record store sono confrontati prima di ogni scrittura. Se sono in disaccordo su un tenant, quel tenant è chiuso, nulla di esso viene cancellato, e tutti gli altri proseguono. Il dubbio finisce quando il suo record viene portato dall'altro hub, o quando due persone dicono che cosa è vero. L'intero hub si ferma solo per ciò che riguarda tutti: un commit che non conosce, oppure un record store che manca o a cui manca ciò che c'era. **Un ordine di chiusura passa anche allora.** C'è un caso intermedio: un tenant la cui riga è più vecchia dei suoi record mostra che l'elenco dei tenant è tornato da una copia vecchia, e che altri potrebbero mancarvi senza lasciare traccia. Finché la cosa non è risolta i tenant presenti proseguono, ma l'hub non ne accetta di nuovi: il suo nome potrebbe essere in uso nell'altro hub.
+
+### Chi può fare che cosa nel cluster
+
+- **Il Job di uno spostamento raggiunge la chiave di un solo tenant e una sola voce di password.** Accede a OpenBao con un account `tenant-<id>`, che esiste solo finché il file firmato dice che il tenant si sta spostando. Un solo ruolo e una sola policy servono a tutti gli spostamenti: OpenBao [inserisce nel percorso ciò che sa dell'accesso](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/concepts/policies.mdx), e un accesso Kubernetes [porta il nome dell'account](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/auth/kubernetes.mdx). Altre quindici richieste hanno ricevuto `403` (visto).
+- **Il recinto, per ora.** Il chart del prodotto e quello della piattaforma vengono applicati insieme, quindi il chart di un prodotto potrebbe creare un account del genere. Una admission policy rifiuta perciò ogni oggetto di un tipo della piattaforma che non sia, campo per campo, quello che il chart del tenant crea.
+- **La separazione, come passo successivo.** Il prodotto diventa una Application a sé, applicata con un account del proprio namespace. Deciso, non costruito.
+- **Che cosa il recinto non ferma**: un prodotto che danneggia il proprio tenant; gli operatori e gli amministratori; chi può modificare il repository della piattaforma. È inoltre legato ai campi che una versione di CloudNativePG compila: una nuova versione può far fallire le modifiche dei server premium finché un file non viene rifatto.
+
+### Che cosa i record non possono fermare
+
+**Due persone che dicono qualcosa di falso possono aprire un tenant in due hub.** Nessuna regola lo scopre, perché gli hub non si parlano. Tre affermazioni hanno questo potere:
+
+1. **"La destinazione è chiusa fuori, e il suo store non ha un `taken`."** È il rifiuto di emergenza, per una destinazione persa. **Poggia su due nomi e una sola chiave**: il servizio confronta soltanto i nomi, quindi chi detiene la chiave può scriverli entrambi (Q10).
+2. **"L'altro hub non ha un record del genere, e nessuno è in viaggio."** Mette fine al dubbio su un tenant dopo un ripristino. Se il record mancante è una partenza, l'altro hub deve prima rifiutare quell'arrivo.
+3. **"Il record store è di nuovo integro, e nessun file firmato è in viaggio con una persona."** Si dice quando lo store è tornato da una copia più vecchia. "Questo hub non ha mai preso parte a uno spostamento" è la stessa affermazione per un hub senza store.
+
+**E un atto**: Git e l'elenco dei tenant riportati a prima di una partenza mentre Argo CD è in esecuzione. Argo CD applica il vecchio file, qualunque cosa dica il servizio. Perciò prima si chiude il sync, come nel [ripristino della piattaforma](/04-business-continuity/platform-recovery.mdx#il-runbook).
+
+**Un operatore dell'origine può consegnare un tenant da solo**, scavalcando lo script ([che cosa nessun servizio controlla](#che-cosa-nessun-servizio-controlla)). Questo non apre il tenant due volte, ma nessun altro l'ha deciso. I record non fermano neppure un amministratore del cluster, né chi detiene una chiave di firma o entrambi gli hub ([ADR 0008](/adr/0008-operator-access-to-tenant-data.md)).
+
+**Che cosa dicono i test sulle regole.** Nel modello ogni ricerca è terminata, senza violazioni e senza tenant che nessuno possa aprire. Le regole sono state anche tolte una alla volta: la perdita di 53 su 56 è stata notata, e le altre tre sono tenute come seconde linee. Il modello non perde mai un record store e non mente mai. I test del servizio hanno giocato 381.956 combinazioni di origini vecchie e perdute, e nessuna ha aperto un tenant che l'origine più recente sapeva essere altrove.
+
+## La via di ritorno
+
+| Quando | Che cosa succede | Che cosa si perde |
+|---|---|---|
+| **Fino al passo 9** | Il fermo viene annullato, e il tenant torna a lavorare all'origine | Il tempo |
+| **Tra 9 e 10** | La destinazione rimuove il suo database, poi la coppia di chiavi, e firma `refused`. L'origine ha di nuovo il tenant, sospeso, e una persona lo riprende | Il tempo |
+| **Dopo il 10** | Il problema si corregge a destinazione, oppure il tenant torna indietro con gli stessi passi | Un secondo fermo |
+
+- **Dopo il passo 10 il traffico non torna indietro.** Microsoft dice lo stesso: no, [a meno che una sincronizzazione inversa o una riconciliazione testata](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute) non abbia riportato l'origine a uno stato completo e coerente.
+- **La copia all'origine resta 30 giorni** (proposto), il periodo di grazia dell'ADR 0006. È superata dalla prima scrittura a destinazione.
+- **Un ritorno comincia con la rimozione della vecchia copia.** Due offboarder acconsentono, e sono avvertiti che essa è persa anche se il ritorno viene poi rifiutato. La chiave del tenant in quell'hub resta ed è riusata.
+- **Una destinazione persa per sempre prima di rispondere.** Due persone le tolgono la credenziale per il record store, *poi* leggono lo store. Se lì c'è `taken`, o se non si può leggere, la destinazione viene ripristinata (ADR 0017). Senza di esso fanno il rifiuto di emergenza.
+
+### Quando un passo è stato ucciso
+
+Ogni passo si riesegue e riprende da dove si era fermato. Questi casi richiedono di più:
+
+| Ucciso o perso | Che cosa è vero | Come proseguire |
+|---|---|---|
+| La copia va rifatta dopo che `copied` è stato firmato | `copied` si scrive una sola volta | Annullare, fermare di nuovo: un nuovo numero |
+| Il cluster dell'origine, prima di `departure` | La destinazione può contenere una copia intera | Tenerla: nessun rifiuto finché il restore all'origine non è registrato |
+| `departure` firmato, non consegnato | Chiuso in entrambi gli hub | Consegnarlo, o rifiutare |
+| `taken` memorizzato, prodotto non avviato | Il tenant è della destinazione | Il prodotto parte. Nessun rifiuto ormai |
+| Il cluster dell'origine, dopo `departure` | La copia della destinazione può essere l'unica intera al di fuori dei backup | Proseguire e accettare |
+| Il cluster della destinazione, prima di `taken` | La copia è persa | Rifiutare, poi un nuovo arrivo |
+| Il cluster della destinazione, dopo `taken` | Il tenant è della destinazione, i suoi dati sono persi | Ripristinato lì dal backup che il passo 8 richiede, o da uno successivo |
+
+### Replica inversa preparata
+
+Un flusso dalla destinazione all'origine, predisposto prima che il tenant apra, può spostare il punto di non ritorno **al momento in cui quel flusso termina o si interrompe**. Vale solo se un ritorno di questo tenant è stato provato in una prova generale. Non è la scelta predefinita, perché i campi scritti sotto la chiave della destinazione non si possono leggere all'origine (inferenza).
+
+| Motore | Verdetto | Perché |
+|---|---|---|
+| Server CloudNativePG proprio, spostato con C | **Arriva con esso** | [I ruoli si possono scambiare di nuovo](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/replica_cluster.md) |
+| Azure SQL Managed Instance | **Ammessa** | Il suo link [funziona in entrambe le direzioni](https://learn.microsoft.com/azure/azure-sql/managed-instance/managed-instance-link-disaster-recovery?view=azuresql), con SQL Server 2022 o successivo e una policy corrispondente |
+| PostgreSQL | Su richiesta, dopo una prova | Possibile solo per inferenza, con i limiti di B |
+| Azure SQL Database | Su richiesta, dopo una prova | [Alimentato da SQL Server](https://learn.microsoft.com/azure/azure-sql/database/replication-to-sql-database?view=azuresql); ogni tabella richiede una chiave primaria |
+| MongoDB, un intero cluster Atlas o Enterprise | Su richiesta, dopo una prova | [`reverse`, predisposto dall'inizio](https://www.mongodb.com/docs/mongosync/current/reference/api/reverse.md). Non per un solo tenant: [nessun filtro](https://www.mongodb.com/docs/mongosync/current/reference/limitations/) |
+| Cloud SQL for SQL Server, SQL Server autogestito, MongoDB Community, Azure DocumentDB, Firestore | **Rifiutati** | Nessun ritorno documentato in ciò che è stato letto, oppure più parti di un secondo spostamento |
+
+### Tenant premium, con lo switchover
+
+**Non costruito.** L'opzione C è ammessa solo se tutto questo è vero:
+
+- la stessa [architettura e major version](https://www.postgresql.org/docs/17/warm-standby.html) su entrambi i lati, e una rete o un object store che entrambi raggiungono;
+- una minor version con [la correzione che CloudNativePG nomina](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/replica_cluster.md): 17.11, 16.15, 15.19, 14.24 o successive;
+- la stessa immagine, perché [un'altra versione di collation può corrompere gli indici](https://www.postgresql.org/docs/17/sql-altercollation.html);
+- `primary` e `promotionToken` cambiati insieme. Senza il token è un failover, e il vecchio primario va ricostruito;
+- gli stessi ruoli e password su entrambi i lati per lo switchover, cambiati a destinazione in seguito.
+
+## Chiavi
+
+**L'obiettivo (MV-D6): alla fine nulla a destinazione dipende da una chiave detenuta dall'origine.** Le chiavi in [Key Vault](https://learn.microsoft.com/azure/key-vault/general/migrate-key-workloads) e [Cloud KMS](https://docs.cloud.google.com/kms/docs/locations) non possono uscire, e la chiave propria di un tenant in OpenBao è resa non esportabile per nostra scelta, e [OpenBao rifiuta poi di esportarla](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/internal/builtin/logical/transit/path_byok.go). Ci sono tre casi.
+
+**1. La chiave è sostituita durante la copia.** Il caso ordinario. I campi sotto la chiave propria del tenant sono cifrati di nuovo da due Job, perché nessuno raggiunge entrambi i lati:
+
+1. OpenBao a destinazione crea una coppia di chiavi per questo spostamento, e la sua metà pubblica viaggia nell'`arrival` firmato.
+2. Il Job all'origine decifra, compone un elenco di hash con chiave del testo in chiaro, e sigilla i valori per quella metà pubblica.
+3. Il Job a destinazione li apre, li cifra con la nuova chiave del tenant, **li rilegge** e compone lo stesso elenco.
+
+Dopo `taken` o `refused` la coppia viene cancellata. *Proposto per i prodotti*: cifrare con la chiave del tenant le data key, non i campi stessi. Allora si trattano solo quelle poche, cosa che Microsoft definisce [più veloce](https://learn.microsoft.com/azure/key-vault/general/migrate-key-workloads).
+
+**L'alternativa, che l'owner deve soppesare (Q5): trasportare la chiave.** Se una chiave è resa `exportable`, OpenBao [la consegna avvolta da una chiave della destinazione](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/api/secret/transit.mdx) (`byok-export`), e la destinazione la importa. Qui non è stato provato.
+
+| | Non esportabile (come costruito) | Esportabile, e trasportata |
+|---|---|---|
+| **Il fermo** | Più lungo: ogni campo, o data key, è cifrato di nuovo al suo interno | Più breve di quel lavoro. Di quanto, non è misurato |
+| **Chi può estrarre la chiave** | Nessuno, attraverso OpenBao | Chiunque ottenga il diritto di esportarla, anche in chiaro. L'impostazione [non si può più disattivare](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/api/secret/transit.mdx) |
+| **Dopo lo spostamento** | La chiave dell'origine non apre nulla a destinazione | Entrambi gli hub detengono la stessa chiave, quindi MV-D6 è soddisfatta solo quando la copia dell'origine e i suoi backup non ci sono più, o la chiave viene poi cambiata a destinazione (inferenza) |
+
+La raccomandazione è di tenerla chiusa. Vale la pena riconsiderarlo se una prova generale mostra che i campi costituiscono la maggior parte di un fermo che un tenant non accetta.
+
+**Una condizione prima che qualsiasi tenant si sposti: OpenBao è raggiunto via TLS con un certificato verificato, in entrambi gli hub.** Altrimenti qualcuno nel mezzo potrebbe leggere le password, o mettere una propria chiave pubblica al posto di quella della destinazione, e l'origine sigillerebbe i dati del tenant per lui. **La prova locale non ha questo.**
+
+**2. Azure SQL Managed Instance.** Con una chiave gestita dal servizio i suoi database non possono andare su SQL Server; con una chiave del cliente [la destinazione deve avere accesso a quella stessa chiave](https://learn.microsoft.com/azure/azure-sql/managed-instance/managed-instance-link-migrate?view=azuresql). Due vie, in quest'ordine, entrambe **[account]**:
+
+- *Rimuovere la protezione prima di partire.* [Disattivare](https://learn.microsoft.com/en-us/azure/azure-sql/database/transparent-data-encryption-tde-overview?view=azuresql) la cifratura del database (TDE), aspettare che la decifratura sia terminata, eliminare la database key, fare un nuovo full backup e cifrarlo come file. SQL Server vuole prima un backup del log (prova preliminare); qui il servizio li fa da sé, quindi se occorra aspettarne uno è UNVERIFIED. Che un backup così si ripristini fuori da Azure è UNVERIFIED. Il tenant acconsente prima.
+- *Raggiungere la chiave solo per la copia.* La destinazione la legge in Key Vault per il restore, poi passa subito a un certificato proprio, e fa un nuovo full backup.
+
+**3. SQL Server con TDE, autogestito o su Cloud SQL.** Un altro server apre il database [solo con il certificato e la sua chiave privata](https://learn.microsoft.com/en-us/sql/relational-databases/security/encryption/move-a-tde-protected-database-to-another-sql-server?view=sql-server-ver17). Rimuovere prima il TDE, dopo un backup del log, senza il quale SQL Server ha rifiutato di disattivarlo (prova preliminare). Oppure trasportare il certificato, sostituirlo a destinazione, e dimostrarlo con un restore fatto con il solo nuovo. **SQL Server qui non dà alcun avviso** (prova preliminare): il primo backup del log dopo il cambio richiede ancora il vecchio certificato, e il server permette di eliminarlo. Perciò:
+
+1. nessuna transazione è aperta al momento del cambio;
+2. dopo di esso un backup del log, *poi* un full;
+3. quel full backup, e un backup del log fatto dopo di esso, sono ripristinati su un server che ha solo il nuovo certificato;
+4. solo allora il vecchio viene tolto dalla destinazione. Il custode lo conserva finché esiste un qualsiasi backup o log precedente.
+
+**Il controllo prima che l'origine chiuda.** Ogni riga si prova, non si legge:
+
+- [ ] Ogni database a destinazione viene riavviato, e il suo backup più recente ripristinato, mentre il servizio di chiavi, i certificati e l'OpenBao dell'origine sono irraggiungibili.
+- [ ] Ogni campo cifrato o data key si apre con la chiave della destinazione.
+- [ ] Nessuna chiave dell'origine è nominata da un [cluster Atlas](https://www.mongodb.com/docs/atlas/security-kms-encryption.md), dal sigillo di OpenBao, dalla image policy o dal backup store.
+
+Poi le vecchie chiavi vengono disabilitate, e distrutte una settimana dopo (proposto).
+
+## DNS e certificati
+
+**Un solo scrittore per ogni zona (MV-D11).** Con ExternalDNS e `policy=sync`, due cluster in una stessa zona [possono cancellarsi a vicenda i record](https://kubernetes-sigs.github.io/external-dns/latest/docs/registry/txt/).
+
+- *Durante le ondate* il lato dell'origine detiene la zona dei tenant, e la destinazione non ha alcuna credenziale per essa. Al passo 11 una persona nominata cambia un record.
+- *Dopo l'ultima ondata*, una volta sola: lo scrittore dell'origine viene fermato, la sua credenziale revocata **e provata**, lo scrittore della destinazione avviato, e la zona elencata prima e dopo.
+- *Se entrambi gli hub devono scrivere*: due owner id e [`--policy=upsert-only`](https://raw.githubusercontent.com/kubernetes-sigs/external-dns/master/docs/flags.md) finché non resta un solo scrittore.
+- *Certificati*: la destinazione ha bisogno dei propri prima della prima ondata, con una [DNS challenge](https://cert-manager.io/docs/configuration/acme/dns01/). Che due issuer non si disturbino a vicenda sullo stesso nome di challenge è UNVERIFIED, quindi quello della destinazione si fa in un giorno in cui quello dell'origine non viene rinnovato. Let's Encrypt concede [50 certificati per ogni dominio registrato in 7 giorni](https://letsencrypt.org/docs/rate-limits/): con un certificato per ogni tenant sotto un solo dominio, un'ondata può raggiungere quel limite (inferenza).
+
+## Servizio per servizio
+
+Ogni riga cloud è **[account]**: letta, non eseguita. **Sforzo e durata sono da stimare per ogni riga.**
+
+**Database**
+
+| Servizio | In uscita | Che cosa lo rende costoso |
+|---|---|---|
+| **PostgreSQL flexible server** (premium) | [Dump](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore), oppure [replica logica](https://learn.microsoft.com/azure/postgresql/configure-maintain/concepts-logical) | I suoi backup non escono, e neppure [le password dei ruoli](https://learn.microsoft.com/azure/postgresql/migrate/how-to-migrate-using-dump-and-restore). Un replication slot abbandonato riempie il disco |
+| **Cloud SQL for PostgreSQL** (premium) | Dump, oppure [replica logica](https://docs.cloud.google.com/sql/docs/postgres/replication/configure-logical-replication), dopo un riavvio per attivarla | [Le estensioni proprie di Google](https://docs.cloud.google.com/sql/docs/postgres/extensions) e gli utenti IAM. Il tipo di chiave [non si può cambiare dopo la creazione](https://docs.cloud.google.com/sql/docs/postgres/cmek). Un'istanza con alta disponibilità [non può essere un subscriber](https://docs.cloud.google.com/sql/docs/postgres/replication/configure-external-replica) |
+| **Azure SQL Database**, eccezione | Solo un file BACPAC, [coerente solo senza scritture, o da una copia coerente](https://learn.microsoft.com/azure/azure-sql/database/database-export?view=azuresql) | 200 GB al massimo verso blob storage; SqlPackage consigliato sopra 150 GB; un export di oltre 20 ore può essere annullato; nessun immutable storage come destinazione. Il file [non è cifrato](https://learn.microsoft.com/azure/azure-sql/database/transparent-data-encryption-tde-overview?view=azuresql). [Non può pubblicare modifiche](https://learn.microsoft.com/azure/azure-sql/managed-instance/replication-transactional-overview?view=azuresql) |
+| **Azure SQL Managed Instance** | [Backup copy-only](https://learn.microsoft.com/azure/azure-sql/managed-instance/restore-database-to-sql-server?view=azuresql), oppure il link | [Chiavi](#chiavi). Persa per sempre una volta che la update policy è ["Always-up-to-date"](https://learn.microsoft.com/azure/azure-sql/managed-instance/update-policy?view=azuresql) |
+| **Cloud SQL for SQL Server** | [File di backup full, poi differenziali](https://docs.cloud.google.com/sql/docs/sqlserver/import-export/import-export-bak), oppure [replica transazionale](https://docs.cloud.google.com/sql/docs/sqlserver/replication/configure-external-replica) | Qualsiasi altro full backup nel mezzo rompe la base differenziale. [Un export alla volta](https://docs.cloud.google.com/sql/docs/sqlserver/import-export). Che un file sotto TDE si apra altrove con [il certificato esportato](https://docs.cloud.google.com/sdk/gcloud/reference/sql/export/tde) è UNVERIFIED |
+| **SQL Server, autogestito** | Backup, con l'ultimo log o differenziale dentro il fermo | [Login, job, linked server](https://learn.microsoft.com/en-us/sql/relational-databases/databases/manage-metadata-when-making-a-database-available-on-another-server?view=sql-server-ver17) non sono nel database |
+| **MongoDB, autogestito** | [`mongodump`](https://www.mongodb.com/docs/database-tools/mongodump/) di un database, con le scritture ferme | Utenti e ruoli solo con un'opzione. `mongosync` [non è testato dal suo vendor sulle build Community](https://www.mongodb.com/docs/mongosync/current/reference/limitations/) |
+| **MongoDB Atlas** | [Cambio di provider sul posto](https://www.mongodb.com/docs/atlas/reference/faq/deployment.md), oppure `mongosync` | Gli indirizzi cambiano e i percorsi privati vanno rifatti. Può dipendere ancora dalla chiave del vecchio provider |
+| **Azure DocumentDB**, eccezione | [`mongoexport`](https://learn.microsoft.com/azure/documentdb/how-to-migrate-native-tools) | I backup [non escono](https://learn.microsoft.com/azure/documentdb/how-to-restore-cluster). Microsoft [dichiara](https://learn.microsoft.com/azure/documentdb/at-a-glance) una replica con DocumentDB self-hosted; non è stata trovata una procedura |
+| **Firestore with MongoDB compatibility**, eccezione | Letto e riscritto tramite il driver (inferenza) | Il suo export ha [un formato proprio di Google](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/export-import) |
+
+**Tutto il resto**
+
+| Parte | Come si sposta | Che cosa la rende costosa |
+|---|---|---|
+| **AKS, GKE, RKE2** | Un nuovo cluster dal modulo della destinazione; i workload arrivano da Git | Nomi delle storage class, load balancer, intervalli di indirizzi. Su GKE [i volumi sopravvivono al cluster](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/persistent-volumes) |
+| **Registry delle immagini** | Per digest: [ORAS o Docker da Azure](https://learn.microsoft.com/azure/reliability/reliability-container-registry), [`gcrane` da Google](https://docs.cloud.google.com/artifact-registry/docs/docker/copy-images) | Le firme sono [oggetti separati](https://docs.sigstore.dev/cosign/signing/signing_with_containers/) |
+| **Workload identity** | Ogni binding rifatto | Al massimo [20 federated credential per ogni identità](https://learn.microsoft.com/azure/aks/identity-bindings-concepts) in Entra. Un issuer on-premises [deve essere raggiungibile da internet](https://learn.microsoft.com/azure/azure-arc/kubernetes/workload-identity) |
+| **Oggetti da Google** | [Strumenti S3](https://docs.cloud.google.com/storage/docs/interoperability), oppure [AzCopy verso Azure](https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azcopy-google-cloud) | Il servizio di trasferimento di Google [non scrive mai su un altro cloud](https://docs.cloud.google.com/storage-transfer/docs/sources-and-sinks) |
+| **Oggetti da Azure** | [AzCopy](https://learn.microsoft.com/azure/storage/common/storage-use-azcopy-v10), tra Azure e un disco locale | Con esso non è stato trovato un percorso diretto verso Google o uno store S3. Il servizio di Google può leggere da Azure |
+| **Oggetti da Ceph** | `rclone`, controllato con [`rclone check`](https://rclone.org/commands/rclone_check/), oppure [multisite](https://docs.ceph.com/en/latest/radosgw/multisite/) tra due Ceph | Versioni, lock ed elenchi di accesso non sono trasportati da una copia semplice (inferenza) |
+| **Keycloak** | Il suo database, una volta sola, con lo stesso host name | Le sessioni. Un export dalla console [maschera i secret](https://www.keycloak.org/server/importExport) |
+| **Messaggi** | Non spostati: l'outbox è svuotata al passo 5 ([ADR 0015](/adr/0015-service-contracts-and-events.md)) | Una coda che non si può svuotare: il mirroring [rinomina i topic](https://kafka.apache.org/43/operations/geo-replication-cross-cluster-data-mirroring/) |
+| **Rancher** | Lasciato indietro, perché [i suoi cluster funzionano senza](https://ranchermanager.docs.rancher.com/faq/rancher-is-no-longer-needed), oppure [spostato con il proprio backup](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/backup-restore-and-disaster-recovery/migrate-rancher-to-new-cluster) | Registra AKS [solo con gli account locali attivi](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/kubernetes-clusters-in-rancher-setup/register-existing-clusters), e non GKE Autopilot |
+| **Rete** | Nuovi indirizzi pubblici | Gli intervalli uniti da VPN non devono sovrapporsi; Azure offre il [NAT su alcuni gateway](https://learn.microsoft.com/azure/vpn-gateway/nat-overview). Due cluster RKE2 con [gli intervalli predefiniti](https://docs.rke2.io/reference/server_config) si sovrappongono (inferenza) |
+
+**Strumenti del lato di arrivo.** Non fanno parte dei dodici passi, e nessuno è stato eseguito. Contano per un tenant con un server proprio:
+
+| Verso | Strumento | Limiti che decidono |
+|---|---|---|
+| **Azure, PostgreSQL** | [Il servizio di migrazione](https://learn.microsoft.com/azure/postgresql/migrate/migration-service/overview-migration-service-postgresql), online o offline | [Una persona avvia il cutover](https://learn.microsoft.com/azure/postgresql/migrate/migration-service/tutorial-migration-service-cloud-sql-online) dopo che le scritture si sono fermate e la latenza è vicina a zero. Ciò che restava è perso |
+| **Google, PostgreSQL** | [Database Migration Service](https://docs.cloud.google.com/database-migration/docs/postgres/configure-source-database), dopo un riavvio dell'origine | [Large object, ruoli e login non si spostano](https://docs.cloud.google.com/database-migration/docs/postgres/known-limitations), né modifiche e cancellazioni in tabelle senza chiave primaria |
+| **Google, SQL Server** | [Import di file di backup](https://docs.cloud.google.com/sql/docs/sqlserver/import-export/import-export-bak) | Nessun import differenziale mentre è attivo il ripristino a un momento; nessun file di una versione superiore |
+| **Azure, immagini** | [`az acr import`](https://learn.microsoft.com/azure/container-registry/container-registry-import-images), tutte le architetture comprese | Se le firme vengano con esse è UNVERIFIED: verificare a destinazione |
+
+## Registro dei punti di lock-in
+
+Ogni progetto tiene il registro dell'ADR 0003 nel proprio repository. Si aggiungono tre colonne: **Fissato alla creazione?**; **Termina il**, la data di un lock, di un impegno o dell'ultimo backup di una chiave; **Misurato**, l'ultima prova generale con la sua data, e "da stimare" fino ad allora.
+
+**Una riga fissata alla creazione si decide prima che la risorsa esista.** Dalle più difficili (l'ordine è un'inferenza):
+
+| Punto | Fissato alla creazione? | Via d'uscita |
+|---|---|---|
+| Chiave creata nel servizio di chiavi di un provider | **Sì.** Una chiave che deve essere portabile si crea fuori e si importa ([Azure](https://learn.microsoft.com/azure/key-vault/general/migrate-key-workloads), [Google](https://docs.cloud.google.com/kms/docs/importing-a-key)) | Nuova chiave, cifrare di nuovo |
+| Formato di database nativo che richiede la chiave dell'origine | Tipo di chiave scelto all'inizio | [Chiavi](#chiavi), casi 2 e 3 |
+| Update policy di una Managed Instance | Irreversibile una volta "Always-up-to-date" | Tenere una policy con versione |
+| Azure SQL Database | **Sì** | BACPAC, con un fermo |
+| Storage bloccato | Retention impostata all'inizio | Aspettare la data |
+| Chiave propria del tenant in OpenBao | No, ma solo in un senso: si può rendere esportabile in seguito, e mai più richiudere | Cifrare di nuovo, oppure [trasportare la chiave](#chiavi) (Q5) |
+| Il formato di Firestore | **Sì** | Tramite il driver |
+| Tipo di chiave di un'istanza Cloud SQL | **Sì** | Nuova istanza |
+| Atlas su una chiave di un provider; il sigillo di OpenBao | No | Cambiato prima che l'origine chiuda |
+| Impegni | All'acquisto: quelli di Google [non si possono annullare](https://docs.cloud.google.com/compute/docs/instances/signing-up-committed-use-discounts). Quelli di Azure non studiati | Data di fine |
+| Nomi delle storage class | In ogni volume claim | Un nome neutro su ogni target |
+| Estensioni e utenti di un solo provider | No | Non usati, o sostituiti prima dello spostamento |
+| Identity binding | No | Rifatti; il loro numero è la misura |
+| Indirizzi pubblici | No, a meno che il prefisso sia nostro | Clienti avvisati in anticipo |
+
+**Una volta l'anno si fa la prova generale di un tenant per ogni progetto**, e si compila la colonna "Misurato".
+
+## Dopo lo spostamento
+
+![Linea temporale dopo l'accettazione, da cui non c'è via di ritorno: le cinque date che decidono quando si può chiudere l'origine, e i backup a destinazione che ricominciano al passo 7](pathname:///diagrams/04-business-continuity/closing-the-source.svg)
+
+**Quando si può chiudere l'origine?** All'ultima di queste date:
+
+| | Che cosa termina | Quando |
+|---|---|---|
+| 1 | **Rientro** | 30 giorni dopo l'apertura dell'ultimo tenant (proposto) |
+| 2 | **Le copie all'origine** vengono sottoposte a purge | Alla fine di quei 30 giorni, solo con il `taken` della destinazione. Il segno "departed" da solo non cancella nulla |
+| 3 | **L'ultimo backup** all'origine | 36 giorni dopo la purge, 43 su Google Cloud (ADR 0016): **66 giorni dopo l'ultima apertura, o 73** |
+| 4 | **L'ultimo lock** sulle evidenze | 12 o 24 mesi dopo la loro scrittura (ADR 0006). Un [bucket bloccato](https://docs.cloud.google.com/storage/docs/bucket-lock) o un [container](https://learn.microsoft.com/azure/storage/blobs/data-protection-overview) non si può cancellare prima, **quindi il suo account resta aperto e viene pagato** |
+| 5 | **Le chiavi dell'origine** | Quando [il controllo delle chiavi](#chiavi) è passato, e le vecchie chiavi sono disabilitate senza effetti |
+
+- **I record dell'origine** vengono copiati nello store della destinazione e nelle evidenze bloccate, e confrontati per hash *prima* che lo store dell'origine sia chiuso. Restano finché vive l'hub di destinazione.
+- **Cercare ciò che si nasconde**: un database a destinazione ancora aperto da una chiave dell'origine, volumi orfani, replication slot, chiavi di service account, copie di prove generali, record DNS con il vecchio owner.
+- **"Cancellato" non è "eliminato".** Che cosa resta, e per quanto:
+
+| Che cosa | Per quanto |
+|---|---|
+| Un flexible server cancellato | [5 giorni](https://learn.microsoft.com/azure/postgresql/backup-restore/how-to-restore-deleted-server) |
+| Backup a lungo termine di Azure SQL | [La loro retention propria](https://learn.microsoft.com/azure/azure-sql/database/long-term-retention-overview?view=azuresql), anche dopo che il server non c'è più |
+| Chiavi cancellate | Key Vault [da 7 a 90 giorni](https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview); Cloud KMS [30 per impostazione predefinita](https://docs.cloud.google.com/kms/docs/create-key) |
+| Oggetti cancellati in Cloud Storage | [7 giorni per impostazione predefinita](https://docs.cloud.google.com/storage/docs/soft-delete) |
+| Tutto, dopo il contratto | Al massimo 180 giorni, presso [Microsoft](https://learn.microsoft.com/compliance/assurance/assurance-privacy) e presso [Google](https://cloud.google.com/terms/data-processing-addendum) |
+| Dischi on-premises | Finché non vengono sovrascritti, a meno che fossero [cifrati dall'inizio](https://rook.io/docs/rook/latest-release/CRDs/Cluster/ceph-cluster-crd/) e [ogni copia della chiave sia distrutta](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-88r2.pdf) |
+
+## Che cosa chiedono le regole
+
+Supporto tecnico, non consulenza legale.
+
+| Regola | Che cosa chiede |
+|---|---|
+| [DORA](http://publications.europa.eu/resource/cellar/0caf473a-85bd-11ed-9887-01aa75ed71a1.0006.03/DOC_1), articoli 28(8), 30(2)(d), 30(3)(f) | Strategie di uscita per i servizi che supportano funzioni essenziali o importanti, dati restituiti in un formato facilmente accessibile, un periodo di transizione adeguato. **Nessun numero di giorni** |
+| [Data Act](http://publications.europa.eu/resource/cellar/ef51c6ab-a06c-11ee-b164-01aa75ed71a1.0006.03/DOC_1), articolo 25 | Preavviso di al massimo due mesi; passaggio entro 30 giorni di calendario, o fino a sette mesi se non è fattibile; poi almeno 30 giorni per recuperare i dati. Il cliente può [prorogare una volta](https://bundesnetzagentur.de/EN/Areas/Digitalisation/DataAct/background/3-provider/start.html) |
+| Data Act, articolo 29 | **Nessun costo di passaggio dal 12 gennaio 2027** |
+| Data Act, articolo 31 | I servizi realizzati per un solo cliente sono esentati da alcuni di questi obblighi, tra cui l'articolo 29. Questo incide su Q6 |
+| [GDPR, articolo 28(3)(g)](https://gdpr-info.eu/art-28-gdpr/) (una riproduzione) | Alla fine il responsabile del trattamento cancella o restituisce i dati personali, copie comprese |
+
+**Queste regole possono cambiare.** La proposta "Digital Omnibus" modificherebbe il Data Act. Secondo [il resoconto di una società di consulenza](https://www.datavalleyconsulting.com/en/post/digital-omnibus-the-council-adopts-its-position-on-the-gdpr-the-data-act-and-cookies) il Consiglio ha concordato la sua posizione e il Parlamento non ne ha ancora una; fino ad allora il Data Act si applica così com'è.
+
+### Il calendario di un'uscita
+
+- **Uno spostamento a ondate è più lungo di 30 giorni** (inferenza). Perciò il preavviso dichiara la proroga dall'inizio, e si dà solo dopo la fase 5.
+- **Google**: un'uscita il cui completamento non è notificato entro [180 giorni è considerata ritirata](https://cloud.google.com/security/compliance/eudataact). Perciò le ondate dopo il preavviso stanno in 180 giorni, oppure il preavviso si dà più tardi (inferenza). Il suo trasferimento gratuito è [solo via internet](https://cloud.google.com/exit-cloud), e solo quando si lascia un servizio intero. Dopo un'uscita parziale la "cancellazione completa" [aspetta che termini l'intero accordo](https://cloud.google.com/terms/service-terms), quindi i dati li cancelliamo noi (inferenza). Altri dodici mesi di servizio sono [nel suo contratto solo per i servizi finanziari](https://services.google.com/fh/files/misc/eu_dora_gcp_mapping.pdf): una clausola da far firmare, non un'impostazione predefinita (inferenza).
+- **Microsoft**: il credito per il trasferimento [copre al massimo 60 giorni, senza VPN ed ExpressRoute](https://learn.microsoft.com/azure/cost-management-billing/manage/cancel-azure-subscription). Per indirizzi di fatturazione e data centre nel Regno Unito sono 180. La stessa pagina invita chi ha bisogno di più di 60 giorni a dirlo nella prima richiesta, prima che qualcosa sia spostato; **se poi ne venga accreditato di più è UNVERIFIED**, quindi si pianifichi con 60. I termini di Microsoft per il passaggio ai sensi del Data Act non sono stati trovati (UNVERIFIED).
+- **Un conflitto da risolvere prima del preavviso**: quel credito chiede di annullare ogni subscription, e uno store bloccato non si può cancellare prima della sua data. Che cosa succeda allora è UNVERIFIED.
+- **Potremmo dovere lo stesso ai nostri tenant** (Q6): una piattaforma venduta come servizio [può essa stessa contare come un tale fornitore](https://www.eu-data-act.com/Data_Act_Article_2.html) (inferenza).
+
+### Quanto costa il trasferimento
+
+Prezzi di listino per i dati in uscita verso internet, letti il 2026-12-24. Non sono una stima di uno spostamento: quella richiede i volumi dell'inventario (fase 1).
+
+| Da | Per ogni mese |
+|---|---|
+| [Azure, West Europe](https://prices.azure.com/api/retail/prices?currencyCode=%27EUR%27&$filter=serviceName%20eq%20%27Bandwidth%27%20and%20armRegionName%20eq%20%27westeurope%27%20and%20priceType%20eq%20%27Consumption%27), in EUR per ogni GB | I primi 100 GB gratuiti, poi 0,0729 fino a 10.100 GB, 0,0592 fino a 50.100, 0,0547 fino a 150.100, e 0,0365 oltre |
+| [Google Cloud Storage](https://cloud.google.com/storage/pricing), in tutto il mondo eccetto Asia e Australia, in USD per ogni GiB | 0,12 fino a 10 TiB, 0,11 fino a 150 TiB, 0,08 oltre |
+
+**Che cosa resta da pagare benché l'uscita sia gratuita:**
+
+- *Le ondate prima del preavviso.* Google accredita un cliente che chiude l'accordo per quel servizio, [non una parte di esso](https://cloud.google.com/exit-cloud). I tenant spostati prima vengono fatturati (inferenza), e anche le prove generali.
+- *Le immagini presso Google.* Il registry [non è tra i prodotti con trasferimento gratuito](https://cloud.google.com/terms/data-portability).
+- *Cold storage presso Google.* Gli oggetti cancellati in anticipo vengono addebitati: prima di [30, 90 o 365 giorni](https://cloud.google.com/storage/pricing), secondo la classe.
+- *Percorsi privati in uscita da Azure.* VPN ed ExpressRoute sono fuori dal credito.
+- *Ciò che si sposta dopo il giorno 60 presso Microsoft*, a meno che non sia stato concordato di più.
+
+Dal 12 gennaio 2027 il Data Act vieta i costi di passaggio. Se i termini di Microsoft cambino in quel giorno è UNVERIFIED.
+
+## L'interfaccia di infrastruttura
+
+`reference/infra/` è fatta per un modulo per ogni target, con **un unico insieme comune di output**. **Oggi ha un solo modulo, `local`**, e due cartelle che lo usano, `site-a` e `site-b`, entrambe cluster su una sola macchina; `site-b` non è mai stata applicata. È la forma che OpenTofu descrive come [un modulo di implementazione per ogni vendor](https://opentofu.org/docs/language/modules/develop/composition/).
+
+| Output | A che cosa serve |
+|---|---|
+| `provider` | La cartella dei file di rilascio, e il nome del target |
+| `kube_context` | Il context che ogni comando nomina |
+| `api_server`, indirizzo e porta | La regola di rete dei server di database |
+| `storage_provisioner` | La storage class dei dati dei tenant |
+
+Vanno in un unico file, `target.json`. Dopo di esso nessuno dovrebbe dover chiedere di quale provider si tratti. Un modulo cloud aggiungerà altri output (proposto).
+
+**Al 2026-12-25 nulla legge quel file.** Il bootstrap e le prove nominano ancora da sé il cluster locale, ed esiste solo il modulo locale. I moduli per Azure, Google Cloud e Rancher sono aperti (Q3). Controllati con [un provider simulato (mock)](https://opentofu.org/docs/cli/commands/test/) mostrerebbero di rispettare l'interfaccia, non che un provider li accetti.
+
+## Che cosa non è risolto
+
+- **Un tenant tra due hub reali.** Ciascuna metà è passata su un hub reale, con l'altro lato interpretato da qualcos'altro. Il 2026-12-24 due hub non stavano sulla macchina del progetto: mancavano 4.891 MiB di disco con il bootstrap di questo repository, e 2.087 con uno più snello fatto solo per la prova preliminare. Finché non ci stanno, **il controllo che il progetto si è posto, lo stesso carico e gli stessi dati su un secondo cluster con il primo spento, non è soddisfatto.** La cosa più vicina: un tenant che era entrato nell'hub ha continuato a funzionare dopo che i container dell'altro lato erano stati fermati e rimossi.
+- **Un ripristino a un momento precedente allo spostamento**: non costruito, nessuna prova (Q4).
+- **Il prodotto avviato sulla copia prima del punto di non ritorno**: si è deciso di non costruirlo. In una prova preliminare un piccolo prodotto sostitutivo è stato avviato così.
+- **Come un prodotto apre i propri campi cifrati**: una questione dell'ADR 0005.
+- **TLS verso OpenBao**, una condizione per il primo tenant.
+- **Due residui che nulla segnala.** Uno spostamento di un tenant che dura più di un giorno non genera alcun alert, quindi uno spostamento dimenticato conserva i suoi file nell'hub. Dopo un arrivo rifiutato la chiave del tenant resta nell'OpenBao di destinazione, e nessun elenco la nomina. Una persona deve cercare entrambi.
+- **I tenant su SQL Server e MongoDB non possono spostarsi**: non hanno un Job che copi, carichi o confronti. Anche chi possa caricare lì è aperto, perché un restore è un diritto del server.
+- **Una seconda persona alla partenza, rilasci trattenuti, immagini, evidenza e backup**: [nessun servizio li controlla](#che-cosa-nessun-servizio-controlla). Lo script chiede tutto tranne i rilasci trattenuti.
+- **Sforzo**: quali passi ha fatto uno script, quali richiedono una persona, quante righe differiscono tra due target. Questi numeri arrivano con la prova completa, e oggi non se ne conosce nessuno. Non si sa neppure se cinque persone riescano a gestirlo.
+- **Gli altri registri dicono dal 2026-12-25 ciò che questo chiede loro**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. Due cose sono in essi decise e non costruite: il prodotto come Application propria (ADR 0012), e una seconda persona alla partenza (ADR 0008).
+
+**Aperte per l'owner.** A Q2 (OpenTofu, e un secondo cluster locale per la prova) ha risposto l'owner, e a Q7 (se si possano cambiare il servizio, i chart e chi scrive i rilasci) il coordinatore per conto dell'owner, in entrambi i casi con un sì il 2026-12-24. Perciò i numeri hanno dei salti.
+
+| | Domanda | Raccomandato |
+|---|---|---|
+| **Q1** | Spazio per due hub: cancellare i volumi inutilizzati delle nostre prove, o ingrandire il disco della macchina? | Lasciare aperta la prova completa |
+| **Q3** | Moduli per Azure, Google Cloud e Rancher, controllati con mock: ora o più tardi? | Più tardi |
+| **Q4** | Nessun ripristino a cavallo di uno spostamento: accettato così com'è, o costruito prima del primo tenant reale? | Decidere prima del primo contratto che prometta 30 giorni |
+| **Q5** | La chiave propria di un tenant resta non esportabile? L'altra via accorcia il fermo, e lascia che la chiave esca da OpenBao ([entrambe a confronto](#chiavi)) | Sì |
+| **Q6** | Per un avvocato: siamo un "servizio di trattamento dei dati" verso i nostri tenant, e quali clausole vogliamo far firmare? | Chiedere prima del primo preavviso |
+| **Q8** | La replica inversa si offre ai tenant premium? | Solo dove [la tabella](#replica-inversa-preparata) la ammette, per contratto |
+| **Q9** | Una Managed Instance: cifratura disattivata per la copia, o raggiungere la vecchia chiave? | Disattivata, se una prova in un account lo conferma |
+| **Q10** | Il rifiuto di emergenza dovrebbe richiedere due firme invece di due nomi? | Sì, prima di un'installazione (proposto) |
+
+## Copiare
+
+Pezzi eseguibili: `reference/provider-migration/`, i passi di uno spostamento con le loro prove, e `reference/infra/`, l'interfaccia di infrastruttura. Le prove mostrano le parti di uno spostamento, non uno spostamento tra due cluster. **Servono solo ai tenant standard su PostgreSQL.**
+
+```bash
+task provider-migration:check         # offline: record store, stand-in of the cluster, scripts; under a minute
+task provider-migration:model         # offline: the rules, smaller scenarios; under a minute
+task infra:check                      # offline: the interface, with a mock and a stand-in; seconds
+task ref:provider-migration-jobs      # the Jobs, two PostgreSQL and two OpenBao in containers; 6 to 7 minutes
+task ref:provider-migration-records   # two real services, the twelve steps, every way back; 6 to 8 minutes
+task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 31 minutes
+task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 34 minutes
+```
+
+I primi due richiedono Node, Git e OpenSSL, il terzo OpenTofu, Node e `jq`. I due successivi richiedono la macchina Podman `cad`, e il secondo di essi anche .NET e GnuPG. Gli ultimi due giocano ciascuno una metà di uno spostamento sul cluster locale, in 31 e 34 minuti. Richiedono `cad`, .NET, Node e GnuPG. **Cancellano il profilo di cluster `cad`, lo ricreano e lo lasciano consumato.**
+
+| Prendere | Percorso |
+|---|---|
+| Il runbook, da stampare | `reference/provider-migration/RUNBOOK.md` |
+| I dodici passi | `reference/provider-migration/move.sh` |
+| Il record store, con l'hook che accetta solo record nuovi | `reference/provider-migration/store/` |
+| Il servizio che firma e rifiuta, "Moves between hubs" nel suo `README.md` | `reference/control-plane/` |
+| I campi del file di un tenant in spostamento, con un esempio per ogni stato | `reference/gitops/tenants/` |
+| Il recinto, e che cosa fare quando di notte rifiuta un sync | `reference/gitops/fence/` |
+| Le regole come modello, con ciò che si rompe quando se ne toglie una | `reference/provider-migration/model/` |
+| Il modulo, i due target e il controllo di `target.json` | `reference/infra/` |
+
+**I passi di uno spostamento, in ordine.** Il blocco mostra le chiamate e non si esegue da sé. `MOVE_HUBS`, `MOVE_ME` e `MOVE_DIR` sono spiegate nel runbook; tenant, nomi, ore e indirizzo sono esempi:
+
+```bash
+cd reference/provider-migration
+./move.sh acme-1 1 --tenant acme --from site-a --to site-b --accepts "2 hours" \
+  --columns app.customers.tax_id --by ada --and ben --looked carla
+./move.sh acme-1 2 --images-seen-by carla                       # the images first, then the key pair and `arrival`
+./move.sh acme-1 3                                              # rehearsal, as often as needed
+./move.sh acme-1 4 --approver "Dora of acme" --at 2027-02-06T22:00:00+01:00
+./move.sh acme-1 5 --unsent 0 --seen-by ada                     # the stop begins
+./move.sh acme-1 6                                              # copy
+./move.sh acme-1 7                                              # load and compare
+./move.sh acme-1 8 --go --by ada                                # needs a backup and the evidence; or --back --by ada
+./move.sh acme-1 9                                              # another operator, with their own token
+./move.sh acme-1 10                                             # no way back from here
+./move.sh acme-1 11 --url https://acme.example.com --changed-by eva
+./move.sh acme-1 12 --taken --tried-by ada
+./move.sh acme-1 12 --ask                                       # an offboarder of the source
+./move.sh acme-1 12 --approve                                   # another offboarder
+```
+
+**Un tenant che ritorna** è un nuovo spostamento nell'altra direzione. Dopo il suo passo 1, e prima del suo passo 2, due offboarder dell'hub che ha lasciato acconsentono, ciascuno con il proprio token. Sono avvertiti che la vecchia copia è persa, anche se il ritorno viene poi rifiutato:
+
+```bash
+./move.sh acme-2 1 --tenant acme --from site-b --to site-a --accepts "2 hours" \
+  --columns app.customers.tax_id --by ada --and ben --looked carla
+./move.sh acme-2 agree-return                                   # an offboarder of site-a: ends with NOT YET
+./move.sh acme-2 agree-return                                   # another offboarder of site-a: ends with OK
+./move.sh acme-2 2 --images-seen-by carla                       # and on as above
+```
+
+**Come termina un passo.** L'ultima riga comincia con una di tre parole:
+
+| Parola | Exit | Che cosa significa | Che cosa fare |
+|---|---|---|---|
+| `OK` | 0 | Il passo è fatto | Il passo successivo |
+| `REFUSED` | 1 | Un servizio, un Job o una persona ha detto no. Nulla viene ritentato da sé | Leggere perché |
+| `REFUSED` | 2 | La chiamata lascia qualcosa di non detto, come un'opzione, o arriva troppo presto | Correggere la chiamata |
+| `NOT YET` | 3 | Nulla è stato deciso, oppure lo script è fallito | Lo stesso passo di nuovo |
+| `NOT YET` dopo `12 --taken`, `12 --ask` o il primo `agree-return` | 3 | **È andato bene, e manca la persona successiva** | **Non la stessa chiamata dalla stessa persona.** Dopo `--taken` un offboarder esegue `--ask`, dopo `--ask` un altro esegue `--approve`, dopo il primo `agree-return` lo esegue anche un altro |
+
+`./move.sh acme-1 back --by ada` torna indietro in qualsiasi momento prima del passo 10.
+
+**Da cambiare prima dell'uso:**
+
+- **Raggiungere OpenBao via TLS**, con un certificato verificato, in entrambi gli hub.
+- **Dare al record store un posto reale**: fuori dall'hub, sotto altri amministratori, con un lock. Nella prova è un container.
+- **Dire allo script come chiedere**: nel file degli hub, il programma che stampa il record di evidenza di una build, e quello che chiede al registry le sue immagini. Senza il secondo, un nome è tutto ciò che ha.
+- **Spostare nei servizi i controlli di [questo elenco](#che-cosa-nessun-servizio-controlla)**, anzitutto la seconda persona alla partenza. Fino ad allora nessuno chiama i servizi se non tramite lo script (proposto).
+- **I nomi dopo `--by`, `--and`, `--looked`, `--images-seen-by`, `--approver`, `--seen-by` e `--tried-by` sono annotati, non controllati.**
+- **Dopo un `kill -9` o una mancanza di corrente** può restare un diritto di entrare in un Pod. Il passo successivo lo rimuove; se non ce n'è uno, il runbook ha il controllo.
+
+### Checklist di adozione
+
+**Prima di scegliere un provider**
+
+- [ ] Compila il registro, con le tre nuove colonne, e decidi ogni riga fissata alla creazione.
+- [ ] Fai leggere a un avvocato le clausole di uscita: preavviso, proroga, transizione, trasferimento dei dati.
+
+**Prima del primo tenant**
+
+- [ ] Costruisci l'hub di destinazione da Git, con un nuovo OpenBao, un nuovo repository dei tenant e chiavi proprie.
+- [ ] Metti TLS con un certificato verificato tra OpenBao e tutto ciò che lo chiama, in entrambi gli hub.
+- [ ] Scambia le chiavi pubbliche degli hub, e leggi le fingerprint ad alta voce con due persone.
+- [ ] Copia le immagini per digest, e verifica ogni firma e attestazione a destinazione.
+- [ ] Decidi chi copia le immagini di ogni rilascio che l'origine fa durante le ondate.
+- [ ] Esegui il controllo del recinto sulla destinazione, e di nuovo dopo una nuova versione di Kubernetes o CloudNativePG.
+- [ ] Sposta un tenant sintetico là e indietro, con [`agree-return`](#copiare) prima del suo ritorno.
+
+**Per ogni tenant**
+
+- [ ] Controlla che sia un tenant standard su PostgreSQL: nessun altro può ancora spostarsi.
+- [ ] Prima del passo 2, copia le immagini della build che esegue, e verifica firma e attestazione a destinazione.
+- [ ] Elenca colonne cifrate, estensioni, impostazioni ed elenchi di indirizzi, e fai guardare l'elenco a qualcuno esterno al team di prodotto.
+- [ ] Di' al tenant per iscritto che nessun momento precedente allo spostamento si può ripristinare.
+- [ ] Fai la prova generale, e confronta il doppio del fermo misurato con ciò che il tenant accetta.
+- [ ] Dall'accordo al fermo, fai trattenere i suoi rilasci a una persona nominata. Se al fermo lo script trova un'altra build, ritira il rilascio, oppure rifiuta l'arrivo e apri un altro spostamento.
+- [ ] Fai firmare la partenza da qualcuno che non ha detto avanti.
+- [ ] Dopo il caricamento, fai un backup a destinazione. Non prendere `--no-backup` come un modo per risparmiare tempo.
+- [ ] Finché il tenant non è aperto a destinazione, dai ogni ordine di chiusura in entrambi gli hub.
+
+**Prima che l'origine chiuda**
+
+- [ ] Riavvia e ripristina ogni database di destinazione con le chiavi dell'origine irraggiungibili.
+- [ ] Copia i record dell'origine nello store della destinazione e nelle evidenze bloccate, e confrontali per hash.
+- [ ] Dai una data e un nome a ogni lock, backup e impegno presso l'origine.
+
+## Stato di verifica
+
+Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24 e 25. I totali delle due matrici e dei pesi modificati sono stati ricalcolati per questo capitolo il 2026-12-25.
+
+**Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo.
+
+- **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, questo capitolo è l'unico resoconto:
+  - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo il 2026-12-26 a `ae74ad2`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
+  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 casi**, 374 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732`, `64b0685` e `7572f9a`.
+  - `task ref:provider-migration-records`, nella notte tra il 2026-12-25 e il 26, commit `da3f684`: **exit 0, 15 casi**, 378 s. In precedenza anche su `2fe9732` e `64b0685`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono comprese in questa esecuzione. Gli stessi casi con registri in memoria, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 superati e uno saltato perché richiede PostgreSQL.
+
+    | Parte | Che cosa si è visto |
+    |---|---|
+    | **Job**: i dati | Un tenant con 200.000 righe, 1.001 campi cifrati e un large object di 1,5 MB è stato copiato tra due server PostgreSQL 17.12 con impostazioni predefinite diverse, e gli elenchi erano uguali. Anche una prova generale mentre il tenant scriveva è risultata uguale, e la destinazione di nuovo vuota dopo di essa |
+    | **Job**: solo ciò che è firmato | Un byte cambiato in ciascun file, i file di un fermo più vecchio, una prova generale al posto di un fermo e il contrario: rifiutati, e nulla nel database è cambiato |
+    | **Job**: uccisi | Durante il caricamento: non è rimasta alcuna tabella. Attorno al cambio di password: una password nota ha sempre aperto. Durante l'accettazione: il tenant è rimasto chiuso, e il Job successivo l'ha conclusa. Un caricamento tardivo non ha svuotato nulla |
+    | **Job**: diritti | Quindici richieste fuori dal diritto dello spostamento hanno ricevuto `403`. Il codice del tenant non ha ottenuto alcun diritto, e le righe di un vicino sono rimaste. L'audit log ha nominato ruolo, account e chiave di ogni uso, e nessun valore |
+    | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
+    | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
+
+  - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 casi**, 1.846 s con il nuovo profilo. L'hub `cad` è reale: servizio, chart, Argo CD, recinto, operator del database, OpenBao, Job. *Sostituto*: l'altro hub è un servizio reale senza cluster, e ciò che hanno fatto i suoi Job è soltanto dichiarato. Quindi nessuno ha visto lì il tenant al lavoro.
+  - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 casi**, 2.022 s con il nuovo profilo. L'hub `cad` è di nuovo reale. *Sostituto*: l'altro lato è un servizio reale, un record store, un PostgreSQL e un OpenBao in container sulla stessa macchina, **non un cluster**: lì nessun chart, nessun Argo CD e nessun recinto.
+
+    | Parte, sul cluster | Che cosa si è visto |
+    |---|---|
+    | **Partire**: la prova generale | File creati dal tenant in funzione e firmati. Non davano alcun diritto di partire né di accettare. Una sospensione ordinata durante una prova generale era in vigore dopo 51 s, mentre la prova generale era ancora in attesa |
+    | **Partire**: il fermo | Con un Pod o una sessione del tenant ancora presenti il Job non ha creato file. Il suo Pod è stato interrotto due volte, ed è terminato con file interi. Richiamato a metà strada, il tenant aveva password, prodotto e dati come prima |
+    | **Partire**: dopo | Non restava alcun prodotto, login, Job, cartella o volume, e un nuovo rilascio non ha risvegliato il tenant. Due persone hanno fatto fare il purge della vecchia copia. Un ritorno è stato concordato da due persone, e poi abbandonato |
+    | **Entrare**: il caricamento | File reali, creati dall'altro PostgreSQL. Righe, una sequence e un large object erano uguali sui due server, e 1.001 campi erano sotto la chiave di questo hub. File di una prova generale al posto di quelli di un fermo sono stati rifiutati prima che si caricasse qualcosa |
+    | **Entrare**: l'accettazione | Il prodotto è partito solo allora, con i dati. Coppia di chiavi, account, cartella e volume non c'erano più |
+    | **Tornare** | Un tenant che aveva lasciato questo hub è tornato come generazione 3 ed è stato accettato, dopo la rimozione della sua vecchia copia. *I dati che portava erano stati creati di nuovo sull'altro lato*, perché lì nessun Job aveva caricato ciò che era partito |
+    | **Gli altri** | In ogni esecuzione un tenant rimasto ha scritto circa 6.300 volte in 21 minuti: nessuna scrittura rifiutata, nessuna persa |
+    | **Il diritto dello spostamento** | L'account ha aperto la chiave e la voce del proprio tenant, e ha ricevuto `403` per un vicino il cui nome inizia allo stesso modo, per le credenziali, la piattaforma e le policy. Un amministratore ha chiesto il suo token al posto del Job |
+    | **L'altro lato sparito** | Il suo servizio, record store, PostgreSQL e OpenBao sono stati fermati e rimossi, poi il server di database e il prodotto su `cad` sono stati riavviati. Il tenant ha scritto, le sue righe erano quelle dell'origine, e tutti i 1.001 campi si sono aperti. Nessun indirizzo, chiave o credenziale dell'origine era nel suo file, namespace, Secret, OpenBao o database |
+
+    *Un limite dell'ultima riga*: il server di database ha lo stesso nome host sui due lati, quindi uno rimasto indietro non si vedrebbe dal nome. Il nome e gli hash dell'origine restano di proposito nei record firmati e nel registro.
+
+    **Prima di queste esecuzioni ciascuna metà era fallita due volte** ed era passata una (in partenza al commit `20c5d87`, in entrata al commit `97f0ae2`). Una delle quattro ha mostrato due difetti che avrebbero bloccato uno spostamento reale, poi corretti: la sessione di un Job interrotto teneva il suo lock sul server mentre il tenant era fermato, e un tenant che tornava non riceveva mai la sua coppia di chiavi. In quell'esecuzione qualcuno ha aiutato a mano, due volte. Le altre tre sono fallite per difetti degli script.
+
+  - `task services:test`: il servizio su due record store con firme reali, e 381.956 combinazioni di origini vecchie e perdute (il resoconto non dà ora né commit). `task services:test:db`, 2026-12-25, commit `2fe9732`: passato, 35 test del provisioner su PostgreSQL 17. Di nuovo nello stesso giorno a `dc4c171`, `20c5d87` e `edcf920`, ciascuna con exit 0; l'ultima con 74 test del registro e 36 del provisioner.
+  - Il modello completo, `node run.mjs rules` e `faults` in `reference/provider-migration/model/`, 2026-12-25: 29.737.418 stati in 19 scenari, ogni ricerca terminata, nessuna violazione. Di 56 regole tolte una alla volta, la perdita di 53 è stata notata.
+  - Il recinto, sul profilo minikube `cad`: `task ref:gitops-bootstrap`, 2026-12-25, commit `a0ed1f4`, **exit 0, 23 asserzioni** (`reference/gitops/bootstrap/RESULTS.md`). Ha accettato e rifiutato oggetti come li chiederebbe l'account di Argo CD. Non conteneva alcuno spostamento; le due esecuzioni su un hub qui sopra sono passate attraverso lo stesso recinto.
+- **Limiti di quelle esecuzioni:**
+  - Nei due task in container account, diritti, Pod e stato del cluster venivano da sostituti, e nel secondo i file erano byte casuali. Nei due sul cluster l'altro lato era un sostituto, come detto sopra.
+  - Sul cluster è stato lo script della prova a chiamare i servizi e a trasportare i file, **non `move.sh`**, e lo ha fatto un amministratore, senza il diritto limitato a entrare in un solo Pod.
+  - Un solo script ha interpretato ogni persona. Che siano persone diverse non è mostrato.
+  - OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
+- **Non provato:**
+  - **Un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
+  - `move.sh` su un cluster, con una persona o due. Un primo backup a destinazione: quell'hub non ha uno store per i backup, e la domanda del passo 8 non ne ha trovato alcuno, come deve.
+  - Su un cluster: un Job di un fermo o di un caricamento che arriva troppo tardi, e ciò che dice allora il log del server di database. Entrambi si sono visti in container.
+  - **Ogni servizio cloud**, e ogni riga di [Servizio per servizio](#servizio-per-servizio) che ne nomina uno.
+  - `reference/infra/` su un cluster: `apply.sh` non è stato eseguito con lo script reale.
+  - TLS verso OpenBao; il lock e il custode di un record store reale.
+  - Tenant premium, switchover, replica logica, ogni replica inversa.
+  - SQL Server e MongoDB, salvo le prove preliminari qui sotto.
+  - DNS, certificati, Keycloak, oggetti, un'outbox con un broker, RKE2, Rancher, Ceph.
+  - Il controllo delle chiavi prima che l'origine chiuda, la chiusura stessa, e la prova generale annuale.
+
+### Le prove prima del pezzo eseguibile
+
+Il 2026-12-24 cinque prove preliminari sono girate sulla macchina `cad`, con script propri. Le affermazioni segnate "prova preliminare" poggiano solo su di esse. Gli script stanno nei file di lavoro del topic, non in questo repository. **Perciò questo è un resoconto, non una prova che un lettore possa ripetere.**
+
+| Prova | Che cosa ha mostrato |
+|---|---|
+| T1, due cluster | Due cluster vuoti stanno sulla macchina. Due hub no: mancavano 4.891 MiB di disco con il bootstrap di questo repository, 2.087 con uno più snello fatto solo per la prova |
+| T4, la prova generale | Elenchi e dump da un unico snapshot erano uguali mentre il tenant scriveva, salvo le sequenze. Un piccolo prodotto sostitutivo è stato avviato sulla copia, e le sue mail, i suoi eventi e le sue chiamate non sono usciti |
+| T5, il confronto | Quali impostazioni vanno fissate, su PostgreSQL. Che cosa `dbHash` e `CHECKSUM_AGG` non vedono |
+| T6, SQL Server con TDE | Entrambe le vie del caso 3, tra container di SQL Server 2022 con un database di 7 MB |
+| T7, firme | `cosign copy` e ORAS, tra due registry locali. Nessun registry di un provider |

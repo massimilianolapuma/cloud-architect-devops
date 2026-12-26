@@ -1,0 +1,110 @@
+// What the writer checks on a packaged product chart: what it says it is, and what it renders.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseYaml } from './format.mjs';
+import { chartFile } from './oci.mjs';
+
+// No namespace, quota, network policy, database object or volume claim: they belong to the platform,
+// and pruning would delete a claim with its data. A StatefulSet is out because it can make claims.
+export const KINDS = new Set(['ConfigMap', 'CronJob', 'Deployment', 'HorizontalPodAutoscaler', 'Job', 'PodDisruptionBudget', 'Service', 'ServiceAccount']);
+const OFF_WHEN_SUSPENDED = new Set(['CronJob', 'HorizontalPodAutoscaler', 'Job']);
+
+// Renders as Argo CD does: tenant file, release file, then the chart's own values, then the parameters.
+export function renderChart(chart, { tenantText, releaseText, expected }) {
+  const dir = mkdtempSync(join(tmpdir(), 'gp-render-'));
+  try {
+    const tgz = Buffer.isBuffer(chart) ? chart : readFileSync(chart);
+    const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+    const args = ['template', 'product', file('product.tgz', tgz), '-f', file('tenant.yaml', tenantText), '-f', file('release.yaml', releaseText), '-f', file('values.yaml', chartFile(tgz, 'product/values.yaml'))];
+    for (const [k, v] of Object.entries(expected)) args.push('--set-string', `${k}=${v}`);
+    return execFileSync('helm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    throw new Error(`the chart refuses the files: ${(e.stderr || e.message).trim()}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function yq(text, ...args) {
+  try { return execFileSync('yq', ['-p=yaml', ...args], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 28 }); } catch (e) {
+    throw new Error(`the chart renders YAML that cannot be read: ${(e.stderr || e.message).trim()}`);
+  }
+}
+// The rendered objects, read by a full YAML parser: a check on the text misses what is written in
+// another form. What readers may take differently is refused before the conversion to JSON: keys given
+// twice, anchors, aliases, merge keys, and any key or value outside the plain tags (`...` visits keys too).
+const TAGS = ['map', 'seq', 'str', 'int', 'float', 'bool', 'null', 'timestamp'].map((t) => `tag != "!!${t}"`).join(' and ');
+export function objects(rendered) {
+  const count = (what) => yq(rendered, `[${what}] | length`).split('\n').some((l) => l.trim() && !['0', '---'].includes(l.trim()));
+  if (count('... | select(kind == "alias")') || count('... | select(anchor != "")')) throw new Error('the chart renders an anchor or an alias');
+  if (count(`... | select(${TAGS})`)) throw new Error('the chart renders a merge key or a tag that is not plain');
+  if (count('.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")')) throw new Error('the chart renders a key that is not a string');
+  if (count('.. | select(tag == "!!map") | keys | select(length != (unique | length))')) throw new Error('the chart renders a key twice');
+  return yq(rendered, '-o=json', '-I=0', '.').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o !== null).map((o) => {
+    if (typeof o !== 'object' || Array.isArray(o) || typeof o.kind !== 'string' || o.metadata === null || typeof o.metadata !== 'object') throw new Error(`the chart renders a document that is not an object that can be read: ${JSON.stringify(o).slice(0, 200)}`);
+    return o;
+  });
+}
+
+export function checkObjects(rendered, { suspended, allowHooks }) {
+  for (const { kind, metadata, spec } of objects(rendered)) {
+    if (!KINDS.has(kind)) throw new Error(`the chart renders a ${kind}, which a product chart may not hold`);
+    if (Object.hasOwn(metadata, 'namespace')) throw new Error(`the chart names a namespace for a ${kind}: objects go to the tenant's namespace`);
+    if (!allowHooks && Object.keys(metadata.annotations ?? {}).some((k) => /^(argocd\.argoproj\.io|helm\.sh)\/hook/.test(k))) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);
+    // With these Argo CD deletes an object before it makes the new one, whoever's it is.
+    const option = Object.keys(metadata.annotations ?? {}).find((k) => k.startsWith('argocd.argoproj.io/') && k !== 'argocd.argoproj.io/sync-wave' && !/^argocd\.argoproj\.io\/hook/.test(k));
+    if (option) throw new Error(`the chart gives a ${kind} the annotation ${option}: of Argo CD's own a product has the wave only`);
+    if (kind === 'Service' && ((spec?.type ?? 'ClusterIP') !== 'ClusterIP' || ['externalIPs', 'externalName', 'loadBalancerIP'].some((k) => Object.hasOwn(spec ?? {}, k)))) throw new Error('the chart renders a Service that is reached from outside the cluster');
+    if (suspended && (OFF_WHEN_SUSPENDED.has(kind) || (kind === 'Deployment' && spec?.replicas !== 0))) throw new Error(`the chart leaves a ${kind} on when the tenant is suspended`);
+  }
+}
+
+// Version, commit and image digests against the pipeline's record of the build.
+export function checkIdentity(tgz, record) {
+  const meta = parseYaml(chartFile(tgz, 'product/Chart.yaml'));
+  const values = parseYaml(chartFile(tgz, 'product/values.yaml'));
+  if (meta.name !== 'product' || meta.version !== record.build || meta.appVersion !== record.build) throw new Error(`the chart's version is ${meta.version} (application ${meta.appVersion}), the record says ${record.build}`);
+  if (meta.annotations?.['shop.example/commit'] !== record.commit) throw new Error(`the chart's commit is ${meta.annotations?.['shop.example/commit']}, the record says ${record.commit}`);
+  if (values.product.image.digest !== record.images?.app) throw new Error(`the chart's image digest is ${values.product.image.digest}, the record says ${record.images?.app}`);
+}
+
+// Functions whose answer is another one when Argo CD renders the chart: the clock, chance, the cluster, the
+// machine. `tpl` could put any of them together from text.
+const UNSTABLE = new Set(['now', 'ago', 'date', 'dateInZone', 'dateModify', 'mustDateModify', 'date_in_zone', 'date_modify', 'must_date_modify', 'htmlDate', 'htmlDateInZone', 'lookup', 'tpl', 'env', 'expandenv', 'getHostByName',
+  'randAlpha', 'randAlphaNum', 'randAscii', 'randBytes', 'randInt', 'randNumeric', 'shuffle', 'uuidv4', 'bcrypt', 'htpasswd', 'genCA', 'genCAWithKey', 'genPrivateKey', 'genSelfSignedCert', 'genSelfSignedCertWithKey', 'genSignedCert', 'genSignedCertWithKey', 'encryptAES']);
+export function checkTemplates(tgz) {
+  const names = execFileSync('tar', ['-tzf', '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter((n) => n.includes('/templates/') && !n.endsWith('/'));
+  for (const name of names) for (const [action] of chartFile(tgz, name).matchAll(/\{\{[\s\S]*?\}\}/g)) {
+    if (/^\{\{-?\s*\/\*/.test(action)) continue;
+    const code = action.replace(/"(?:[^"\\]|\\.)*"|`[^`]*`/g, '""');
+    const bad = [...code.matchAll(/(?<![.$\w])[A-Za-z_]\w*/g)].map(([w]) => w).find((w) => UNSTABLE.has(w)) ?? (/\.Capabilities\b/.test(code) ? '.Capabilities' : null);
+    if (bad) throw new Error(`${name} uses ${bad}: Argo CD would render something else than what is checked here`);
+  }
+}
+
+// The words that a tenant file can have, and which of them close the tenant. Argo CD renders the chart again at
+// each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
+// policy at the cluster (reference/gitops/fence) is the first.
+const LIFECYCLES = { active: false, suspended: true, purge: true };
+const MOVES = { '': false, 'standard-to-premium': false, 'standard-to-premium-retire': false, departing: true, departed: true, prepared: true, arriving: true, refused: true };
+const swept = new Set();
+export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks = false }) {
+  const check = (lifecycle, move) => {
+    const text = `${tenantText.replace(/^(lifecycle|move):.*\n/gm, '')}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`;
+    // A word that is not known here has to close the tenant.
+    const suspended = (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true);
+    try { checkObjects(renderChart(tgz, { tenantText: text, releaseText, expected }), { suspended, allowHooks }); } catch (e) {
+      throw new Error(`with lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}: ${e.message}`);
+    }
+  };
+  const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
+  check(now('lifecycle', 'active'), now('move', ''));
+  check('suspended', '');
+  // The other words once for each chart in a run, with the first tenant: ten renders for each would be minutes.
+  const chart = createHash('sha256').update(tgz).digest('hex');
+  if (swept.has(chart)) return;
+  for (const move of Object.keys(MOVES)) check('active', move);
+  check('purge', '');
+  swept.add(chart);
+}

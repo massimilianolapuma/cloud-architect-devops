@@ -1,0 +1,88 @@
+# OpenBao, NOT in dev mode (plan point 7): standalone server, storage in the PostgreSQL database
+# openbao-db (manifests/postgres.yaml), TLS off inside the cluster. parts.sh fills in the two lines
+# marked __...__: how it is opened (a static key or shares) and, during a rebuild only, the second
+# listener for a new root token. The root token is revoked at the end of the bootstrap. Two audit devices, both declared
+# here: one to stdout, one to a file on its own emptyDir, which reference/operator-access
+# reads for its assertion E8 (user decision OA-D26).
+injector:
+  enabled: false
+csi:
+  enabled: false
+ui:
+  enabled: false
+server:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  dataStorage:
+    enabled: false
+  auditStorage:
+    enabled: false
+  authDelegator:
+    enabled: true
+  # With a static key: the Pod waits until the key is in its memory. No Secret holds it. In an installation the
+  # provider's secret store is mounted here instead, with OpenBao's own identity.
+  extraInitContainers:
+    - name: wait-key
+      image: quay.io/openbao/openbao:2.7.3
+      command: [sh, -c, "until [ -f /key/given ]; do sleep 1; done"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources:
+        requests: {cpu: 5m, memory: 8Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+      volumeMounts: [{name: key, mountPath: /key}]
+  extraSecretEnvironmentVars:
+    # A name that no driver reads. Not PGPASSWORD: the driver of the database engine takes it from this environment,
+    # and whoever may define a connection there (oa-admin) came into OpenBao's own database with it (seen on
+    # 2026-12-24). For the same reason the demand for TLS below is in the address and not in PGSSLMODE, which would
+    # change the connections of that engine too.
+    - {envName: OPENBAO_DB_PASSWORD, secretName: openbao-db-app, secretKey: password}
+  # The chart writes these after the ones from Secrets, so Kubernetes fills the password in. The server's
+  # certificate and its name are checked against CloudNativePG's CA. The short name: with all its parts and no dot
+  # at the end, a search domain answers it here with 127.0.0.1; with the dot it is not a name of the certificate.
+  extraEnvironmentVars:
+    BAO_PG_CONNECTION_URL: "postgresql://openbao:$(OPENBAO_DB_PASSWORD)@openbao-db-rw.openbao:5432/openbao?sslmode=verify-full&sslrootcert=/db-ca/ca.crt"
+  volumes:
+    - name: key
+      emptyDir: {medium: Memory, sizeLimit: 1Mi}
+    # The certificate only: the Secret holds the CA's key too.
+    - name: db-ca
+      secret: {secretName: openbao-db-ca, items: [{key: ca.crt, path: ca.crt}]}
+    - name: audit
+      emptyDir: {sizeLimit: 512Mi}
+  volumeMounts:
+    - name: key
+      mountPath: /key
+    - name: db-ca
+      mountPath: /db-ca
+      readOnly: true
+    - name: audit
+      mountPath: /openbao/audit
+  standalone:
+    enabled: true
+    config: |
+      ui = false
+      listener "tcp" {
+        tls_disable = 1
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+      }
+      storage "postgresql" {
+        ha_enabled = "true"
+        max_parallel = "16"
+      }
+      # __SEAL__
+      # __ROOT_LISTENER__
+      # Declarative audit device (API creation is off by default in OpenBao 2.x).
+      audit "file" "to-stdout" {
+        description = "Audit log of the proof, to the pod's standard output."
+        options {
+          file_path = "stdout"
+        }
+      }
+      audit "file" "to-file" {
+        description = "Audit log of the proof, to a file read by reference/operator-access (E8)."
+        options {
+          file_path = "/openbao/audit/audit.log"
+        }
+      }

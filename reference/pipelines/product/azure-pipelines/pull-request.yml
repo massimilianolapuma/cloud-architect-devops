@@ -1,0 +1,21 @@
+# A pull request on Azure Repos: started by the build validation of the branch policy, not by `pr:`.
+# No service connection and no variable group. Builds of forks are off in the project.
+trigger: none
+pr: none
+
+jobs:
+  - job: test
+    timeoutInMinutes: 30
+    pool: {vmImage: ubuntu-24.04}
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: false
+      - script: task exceptions:check
+      - script: task product:test
+      - script: task product:build
+        env:
+          TAG: v0.0.0
+          REGISTRY: not-pushed.invalid

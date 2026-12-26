@@ -1,0 +1,43 @@
+# The one image in which every task runs: all tools by digest, in one place. The platform owns it, and the
+# wrappers name it by digest too. A product on Azure or Google Cloud adds az or gcloud (registry:login and
+# evidence:store call them); they are left out here because nothing local uses them.
+FROM gcr.io/projectsigstore/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d AS cosign
+FROM gcr.io/go-containerregistry/crane@sha256:a7c3de7971100561a150ba68fd3f4beff59555320f7273acaedcfa58fa59a5c7 AS crane
+FROM docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
+FROM docker.io/alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67 AS helm
+FROM docker.io/mikefarah/yq:4.55.1@sha256:fa87b3ad7c976c0bed64906caf15d7038da29b47d70259a613aa7694de6dc71b AS yq
+FROM ghcr.io/oras-project/oras:v1.5.0@sha256:c5ae490bc6a3a095a6400107134433414bce6bf7f95610eaff1b82d8c935d4d4 AS oras
+
+# What the tools stand on. The proof builds only this stage and mounts the binaries below from the Mac's
+# disk, because the machine is short of space (proof/lib.sh, tools_unpack).
+FROM docker.io/library/node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
+ARG TARGETARCH
+ARG TASK_VERSION=v3.55.0
+ARG TASK_SHA256_amd64=82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
+ARG TASK_SHA256_arm64=6dadcfe592c04b1ac4cbb3175cf4388a61e01359ce699164a2ddf441a50d36db
+# These five come from Alpine's repository at build time and are not pinned: the digest of this image is.
+RUN apk add --no-cache bash git gnupg tar ca-certificates \
+ && eval "sum=\$TASK_SHA256_${TARGETARCH}" && cd /tmp \
+ && wget -qO task.tgz "https://github.com/go-task/task/releases/download/${TASK_VERSION}/task_linux_${TARGETARCH}.tar.gz" \
+ && echo "$sum  task.tgz" | sha256sum -c - && tar -xzf task.tgz -C /usr/local/bin task && rm task.tgz \
+ && git config --system --add safe.directory '*'
+# In the platform's own build the two public keys are copied to /etc/shop, so that a product cannot change
+# them:   COPY cut-key.asc release.pub /etc/shop/
+ENV CUT_KEY_FILE=/etc/shop/cut-key.asc PUBLIC_KEY_FILE=/etc/shop/release.pub
+
+FROM base
+ARG TARGETARCH
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_amd64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_arm64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
+# Only the release workflow needs gh.
+RUN eval "sum=\$GH_SHA256_${TARGETARCH}" && cd /tmp \
+ && wget -qO gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" \
+ && echo "$sum  gh.tgz" | sha256sum -c - \
+ && tar -xzf gh.tgz --strip-components=2 -C /usr/local/bin "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" && rm gh.tgz
+COPY --from=cosign /ko-app/cosign /usr/local/bin/cosign
+COPY --from=crane /ko-app/crane /usr/local/bin/crane
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+COPY --from=helm /usr/bin/helm /usr/local/bin/helm
+COPY --from=oras /bin/oras /usr/local/bin/oras
+COPY --from=yq /usr/bin/yq /usr/local/bin/yq

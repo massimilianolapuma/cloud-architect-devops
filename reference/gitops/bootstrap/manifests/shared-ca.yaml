@@ -1,0 +1,90 @@
+# The CA of the shared database server, for the provisioning Jobs: they check with it that they talk to that
+# server. CloudNativePG keeps certificate and private key together in the Secret data/shared-ca, and a right on a
+# Secret covers all its keys. So the certificate is copied alone inside `data` first, and what works in
+# `provisioning`, where the tenants' Jobs run, can read that copy only. Both copies follow a renewal of the CA
+# within the hour. Applied by part_shared_ca (parts.sh), first `data`, then `provisioning`.
+#
+# reference/database-releases/cluster makes and deletes data/shared-ca-cert of its own: hence the other names.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: shared-ca-copier, namespace: data}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: shared-ca-copier, namespace: data}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [shared-ca], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: shared-ca-copier, namespace: data}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shared-ca-copier}
+subjects:
+  - {kind: ServiceAccount, name: shared-ca-copier, namespace: data}
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: shared-ca, namespace: data}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: data
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount: {name: shared-ca-copier}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: shared-ca-public, namespace: data}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: shared-ca}
+  target: {name: shared-ca-public, creationPolicy: Owner}
+  data:
+    - {secretKey: ca.crt, remoteRef: {key: shared-ca, property: ca.crt}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: shared-ca-reader, namespace: data}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [shared-ca-public], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: shared-ca-reader, namespace: data}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shared-ca-reader}
+subjects:
+  - {kind: ServiceAccount, name: shared-ca-reader, namespace: provisioning}
+---
+# Not `tenant-*`: OpenBao gives accounts of that name in this namespace the role of a move.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: shared-ca-reader, namespace: provisioning}
+automountServiceAccountToken: false
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: shared-ca, namespace: provisioning}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: data
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount: {name: shared-ca-reader}
+---
+# platform.sharedDatabase.caSecret of the tenant chart, and sharedCaSecret of the fence.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: shared-ca-cert, namespace: provisioning}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: shared-ca}
+  target: {name: shared-ca-cert, creationPolicy: Owner}
+  data:
+    - {secretKey: ca.crt, remoteRef: {key: shared-ca-public, property: ca.crt}}

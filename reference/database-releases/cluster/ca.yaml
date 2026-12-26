@@ -1,0 +1,43 @@
+# The platform's part, once for each PostgreSQL server: a copy of the CA's certificate, without its key.
+# CloudNativePG keeps both in the Secret <cluster>-ca, and a right on a Secret covers all its keys, so a
+# tenant must not be given that one. The copy follows a renewal of the CA. Read by charts/tenant/ca.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dbrel-ca, namespace: data, labels: {cad.piece: database-releases}}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: dbrel-ca, namespace: data, labels: {cad.piece: database-releases}}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [shared-ca], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dbrel-ca, namespace: data, labels: {cad.piece: database-releases}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dbrel-ca}
+subjects:
+  - {kind: ServiceAccount, name: dbrel-ca, namespace: data}
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: dbrel-ca, namespace: data, labels: {cad.piece: database-releases}}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: data
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount: {name: dbrel-ca}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: shared-ca-cert, namespace: data, labels: {cad.piece: database-releases}}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: dbrel-ca}
+  target: {name: shared-ca-cert, creationPolicy: Owner}
+  data:
+    - {secretKey: ca.crt, remoteRef: {key: shared-ca, property: ca.crt}}

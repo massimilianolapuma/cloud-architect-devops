@@ -1,0 +1,221 @@
+# The piece's own services: a Git server (the bootstrap's image), the S3 store and the Pod that talks to it.
+# In an installation the store is a Ceph of its own, administered by the backup custodian (ADR 0016).
+apiVersion: v1
+kind: Namespace
+metadata: {name: rec-platform, labels: {cad.piece: tenant-recovery, pod-security.kubernetes.io/enforce: restricted}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: rec-store, labels: {cad.piece: tenant-recovery, pod-security.kubernetes.io/enforce: restricted}}
+---
+# The shared server of the standard tenants.
+apiVersion: v1
+kind: Namespace
+metadata: {name: rec-data, labels: {cad.piece: tenant-recovery, pod-security.kubernetes.io/enforce: restricted}}
+---
+# The closed place for a copy that holds every tenant of a server. In an installation: the recovery cluster.
+apiVersion: v1
+kind: Namespace
+metadata: {name: rec-copy, labels: {cad.piece: tenant-recovery, pod-security.kubernetes.io/enforce: restricted}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: git, namespace: rec-platform}
+data:
+  start.sh: |
+    #!/bin/sh
+    set -eu
+    for r in platform tenants; do
+      [ -d "/srv/git/$r.git" ] || git init --quiet --bare --initial-branch=main "/srv/git/$r.git"
+    done
+    git -C /srv/git/tenants.git config core.hooksPath /usr/local/share/git-hooks/tenants
+    exec lighttpd -D -f /etc/rec-git/lighttpd.conf
+  # Reads are anonymous, a push needs a password.
+  lighttpd.conf: |
+    server.modules = ("mod_alias", "mod_auth", "mod_authn_file", "mod_cgi", "mod_setenv")
+    server.port = 8080
+    server.document-root = "/srv/git"
+    server.pid-file = "/tmp/lighttpd.pid"
+    server.upload-dirs = ("/tmp")
+    server.errorlog = "/dev/stderr"
+    auth.backend = "plain"
+    auth.backend.plain.userfile = "/etc/git-server/users"
+    alias.url = ("/git" => "/usr/libexec/git-core/git-http-backend")
+    $HTTP["url"] =~ "^/git" {
+      cgi.assign = ("" => "")
+      setenv.set-environment = ("GIT_PROJECT_ROOT" => "/srv/git", "GIT_HTTP_EXPORT_ALL" => "1", "HOME" => "/tmp")
+      $HTTP["querystring"] =~ "service=git-receive-pack" { auth.require = ("/" => ("method" => "basic", "realm" => "git", "require" => "user=platform")) }
+      $HTTP["url"] =~ "/git-receive-pack$" { auth.require = ("/" => ("method" => "basic", "realm" => "git", "require" => "user=platform")) }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: git, namespace: rec-platform}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: git}}
+  template:
+    metadata: {labels: {app: git}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: git
+          image: __GIT_SERVER_IMAGE__
+          imagePullPolicy: Never
+          command: [sh, /etc/rec-git/start.sh]
+          readinessProbe: {tcpSocket: {port: 8080}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 300m, memory: 96Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /srv/git}
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /etc/rec-git, readOnly: true}
+            - {name: users, mountPath: /etc/git-server, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {sizeLimit: 64Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        - {name: config, configMap: {name: git}}
+        - {name: users, secret: {secretName: git-users, defaultMode: 0440}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: git, namespace: rec-platform}
+spec: {selector: {app: git}, ports: [{port: 8080}]}
+---
+# Argo CD only; the scripts use port-forward, which network policies do not see.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: argocd-only, namespace: rec-platform}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress: [{from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: argocd}}}]}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: store, namespace: rec-store}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: store}}
+  template:
+    metadata: {labels: {app: store}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: rustfs
+          image: __RUSTFS_IMAGE__
+          command: [rustfs]
+          env:
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - {name: RUSTFS_ADDRESS, value: ":9000"}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - {name: RUSTFS_OBS_LOG_DIRECTORY, value: /logs}
+            - {name: RUSTFS_TLS_PATH, value: /tls}
+            - {name: RUSTFS_ACCESS_KEY, valueFrom: {secretKeyRef: {name: store-users, key: root.ak}}}
+            - {name: RUSTFS_SECRET_KEY, valueFrom: {secretKeyRef: {name: store-users, key: root.sk}}}
+          ports: [{containerPort: 9000}]
+          readinessProbe: {tcpSocket: {port: 9000}, periodSeconds: 3}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: logs, mountPath: /logs}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {sizeLimit: 1Gi}}
+        - {name: logs, emptyDir: {sizeLimit: 64Mi}}
+        - {name: tls, secret: {secretName: store-tls}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: store, namespace: rec-store}
+spec: {selector: {app: store}, ports: [{port: 9000}]}
+---
+# s3.py as each user of the store. It holds every credential and every key, which nobody does in an
+# installation: there each role has its own, and the keys are the servers' and the custodian's.
+apiVersion: v1
+kind: Pod
+metadata: {name: s3, namespace: rec-store, labels: {app: s3}}
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: s3
+      image: __SIDECAR_IMAGE__
+      command: [python3, -c, "import signal; signal.pause()"]
+      # Without a trailing dot: with it the store answers SignatureDoesNotMatch.
+      env: [{name: ENDPOINT, value: "https://store.rec-store.svc:9000"}, {name: PYTHONDONTWRITEBYTECODE, value: "1"}]
+      resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: "1", memory: 384Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: app, mountPath: /app, readOnly: true}
+        - {name: creds, mountPath: /creds, readOnly: true}
+        - {name: keys, mountPath: /keys, readOnly: true}
+        - {name: ca, mountPath: /tls, readOnly: true}
+  volumes:
+    - {name: app, configMap: {name: s3}}
+    - {name: creds, secret: {secretName: store-users, defaultMode: 0440}}
+    - {name: keys, secret: {secretName: backup-keys, defaultMode: 0440}}
+    - {name: ca, configMap: {name: store-ca}}
+---
+# Who reaches the store: the servers that archive, the copy, and the Pod above. Not a tenant's product.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: servers-only, namespace: rec-store}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchExpressions: [{key: kubernetes.io/metadata.name, operator: In, values: [rec-data, rec-copy]}]}
+        - namespaceSelector: {matchLabels: {tenant.cad/tier: premium}}
+          podSelector: {matchExpressions: [{key: cnpg.io/cluster, operator: Exists}]}
+      ports: [{port: 9000}]
+---
+# The shared server: its tenants, the provisioning Job and the operator, as in the bootstrap's namespace data.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: platform, namespace: rec-data}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: provisioning}}
+      ports: [{port: 5432}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}}]
+      ports: [{port: 8000}, {port: 5432}]
+---
+# Apart from the other, so that a rebuilt server can stay closed to tenants until it is clean.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: tenants, namespace: rec-data}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: tenant.cad/id, operator: Exists}]}}]
+      ports: [{port: 5432}]
+---
+# The closed place: only the operator comes in; out go DNS, the API server and the store.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: closed, namespace: rec-copy}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}}]
+      ports: [{port: 8000}, {port: 5432}]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53}]
+    - to: [{ipBlock: {cidr: __API__/32}}]
+      ports: [{port: __API_PORT__}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rec-store}}}]
+      ports: [{port: 9000}]

@@ -1,0 +1,132 @@
+{
+  "id": "hotfix-path",
+  "title": {
+    "en": "A bug in production: which path the fix takes",
+    "it": "Un bug in produzione: quale percorso segue la correzione"
+  },
+  "nodes": [
+    { "id": "bug", "label": { "en": "Bug in production", "it": "Bug in produzione" }, "x": 0, "y": 0 },
+    { "id": "wait", "label": { "en": "Can it wait?", "it": "Può attendere?" }, "x": 0, "y": 75 },
+    { "id": "next", "label": { "en": "Merge to main only", "it": "Solo merge su main" }, "x": 174, "y": 75 },
+    { "id": "affected", "label": { "en": "Releases with the bug", "it": "Release con il bug" }, "x": 0, "y": 150 },
+    { "id": "main", "label": { "en": "Can main take it?", "it": "main può riceverla?" }, "x": 174, "y": 150 },
+    { "id": "fix-main", "label": { "en": "Fix on main", "it": "Correzione su main" }, "x": 360, "y": 150 },
+    { "id": "h3", "label": { "en": "H3: release branch first", "it": "H3: prima sul branch" }, "x": 174, "y": 225 },
+    { "id": "newest", "label": { "en": "Newest release first", "it": "Prima la più recente" }, "x": 360, "y": 225 },
+    { "id": "conditions", "label": { "en": "Does H1 apply?", "it": "Vale H1?" }, "x": 204, "y": 300 },
+    { "id": "h1", "label": { "en": "H1: tag on main", "it": "H1: tag su main" }, "x": 360, "y": 300 },
+    { "id": "h2", "label": { "en": "H2: copy to its branch", "it": "H2: copia sul suo branch" }, "x": 204, "y": 375 },
+    { "id": "list", "label": { "en": "List of the fixes", "it": "Lista delle correzioni" }, "x": 360, "y": 375 },
+    { "id": "sign", "label": { "en": "A person signs", "it": "Firma di una persona" }, "x": 360, "y": 450 },
+    { "id": "cut", "label": { "en": "Build is cut", "it": "Taglio della build" }, "x": 204, "y": 525 },
+    { "id": "missing", "label": { "en": "Not signed: no tag", "it": "Non firmata: niente tag" }, "x": 360, "y": 525 },
+    { "id": "older", "label": { "en": "Next older release?", "it": "Altra più vecchia?" }, "x": 0, "y": 600 },
+    { "id": "replace", "label": { "en": "Replace the prepared one", "it": "Sostituire la preparata" }, "x": 174, "y": 600 }
+  ],
+  "edges": [
+    { "from": "bug", "to": "wait" },
+    { "from": "wait", "to": "next" },
+    { "from": "wait", "to": "affected" },
+    { "from": "affected", "to": "main" },
+    { "from": "main", "to": "fix-main" },
+    { "from": "main", "to": "h3" },
+    { "from": "fix-main", "to": "newest" },
+    { "from": "h3", "to": "newest" },
+    { "from": "newest", "to": "conditions" },
+    { "from": "conditions", "to": "h1" },
+    { "from": "conditions", "to": "h2" },
+    { "from": "h1", "to": "list" },
+    { "from": "h2", "to": "list" },
+    { "from": "list", "to": "sign" },
+    { "from": "sign", "to": "cut" },
+    { "from": "sign", "to": "missing" },
+    { "from": "cut", "to": "older" },
+    { "from": "older", "to": "conditions" },
+    { "from": "older", "to": "replace" },
+    { "from": "next", "to": "list" },
+    { "from": "replace", "to": "list" },
+    { "from": "h3", "to": "list" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Can it wait for the next release?", "it": "Può attendere la prossima release?" },
+      "body": {
+        "en": "If it can, merge the fix to main and do nothing else. This is the normal case: no patch build, no release branch. The fix ships with the next release, and that release is cut only after a person has checked and signed its full fix list.",
+        "it": "Se può, si fa il merge della correzione su main e nient'altro. È il caso normale: nessuna patch build, nessun branch di release. La correzione esce con la prossima release, che viene tagliata solo dopo che una persona ha controllato e firmato la lista completa delle correzioni."
+      },
+      "highlight": ["bug", "wait", "next", "sign"]
+    },
+    {
+      "title": { "en": "It cannot wait: which releases have the bug?", "it": "Non può attendere: quali release hanno il bug?" },
+      "body": {
+        "en": "Write down in the ticket which releases under patch have the bug: the candidate, the current and the previous release. Every one of them is patched. The previous release gets the fix only if it is critical.",
+        "it": "Si scrive nel ticket quali delle release che ricevono patch hanno il bug: la candidata, la corrente e la precedente. Vengono corrette tutte. La precedente riceve la correzione solo se è critica."
+      },
+      "highlight": ["wait", "affected"]
+    },
+    {
+      "title": { "en": "Main can take it: fix on main first", "it": "main può riceverla: prima la correzione su main" },
+      "body": {
+        "en": "Write the fix on main, in one commit with the test that shows the bug, then bring it to each release that has the bug. A fix that starts on main cannot come back as a bug in the next release because somebody forgot the port.",
+        "it": "La correzione si scrive su main, in un solo commit con il test che mostra il bug, e poi si porta su ogni release che ha il bug. Una correzione che parte da main non può tornare come bug nella prossima release perché qualcuno ha dimenticato di riportarla."
+      },
+      "highlight": ["main", "fix-main"]
+    },
+    {
+      "title": { "en": "H3: main cannot take it", "it": "H3: main non può riceverla" },
+      "body": {
+        "en": "Two exceptions let the fix start on a release branch. Main is blocked and reverting the cause takes too long: a port to main is then owed. Or the bug is not on main: the reason is then written down. Both are rows of the next fix list, so a person sees them before the next release is cut. The other releases with the bug get their copy by H2.",
+        "it": "Due eccezioni permettono di partire da un branch di release. main è bloccato e annullare la causa richiede troppo tempo: allora resta dovuto il riporto su main. Oppure il bug non è su main: allora si scrive il motivo. Entrambe sono righe della prossima lista delle correzioni, quindi una persona le vede prima del taglio della prossima release. Le altre release con il bug ricevono la copia con H2."
+      },
+      "highlight": ["main", "h3"]
+    },
+    {
+      "title": { "en": "One release at a time, newest first", "it": "Una release alla volta, dalla più recente" },
+      "body": {
+        "en": "H1 or H2 is asked once for each release that has the bug, not once for the fix. Take the candidate first, then the current release, then the previous one. In another order, a tenant that moves up to a newer release would lose the fix.",
+        "it": "La scelta tra H1 e H2 si fa una volta per ogni release che ha il bug, non una volta per la correzione. Prima la candidata, poi la corrente, poi la precedente. In un altro ordine, un tenant che passa a una release più recente perderebbe la correzione."
+      },
+      "highlight": ["newest", "conditions"]
+    },
+    {
+      "title": { "en": "H1: a patch tag on main", "it": "H1: un tag di patch su main" },
+      "body": {
+        "en": "H1 needs all of this: the release is the newest one cut, and it is the candidate or the current release; its release branch was never opened; main holds the fix, and no feature or breaking change since the last tag of that release. Example: 1.6 is the candidate and only fixes were merged since v1.6.0, so v1.6.1 is a tag on main.",
+        "it": "H1 richiede tutto questo: la release è l'ultima tagliata, ed è la candidata o la corrente; il suo branch di release non è mai stato aperto; main contiene la correzione, e nessuna funzionalità o modifica incompatibile dall'ultimo tag di quella release. Esempio: 1.6 è la candidata e dopo v1.6.0 sono entrate solo correzioni, quindi v1.6.1 è un tag su main."
+      },
+      "highlight": ["conditions", "h1"]
+    },
+    {
+      "title": { "en": "H2: a copy on the release branch", "it": "H2: una copia sul branch di release" },
+      "body": {
+        "en": "Every other release takes H2, the usual path. The branch is opened from the last tag of that release, if it is not open yet. The fix is copied by pull request, and the commit names another copy with the line Same-fix-as. Example: the same fix takes H1 on 1.6, then H2 on 1.5: a copy on release/1.5 and the tag v1.5.1.",
+        "it": "Ogni altra release segue H2, il percorso abituale. Il branch si apre dall'ultimo tag di quella release, se non è già aperto. La correzione si copia con una pull request, e il commit indica un'altra copia con la riga Same-fix-as. Esempio: la stessa correzione segue H1 su 1.6 e poi H2 su 1.5: una copia su release/1.5 e il tag v1.5.1."
+      },
+      "highlight": ["conditions", "h2"]
+    },
+    {
+      "title": { "en": "Then the next older release", "it": "Poi la release più vecchia successiva" },
+      "body": {
+        "en": "After each cut, ask whether an older release under patch has the bug too. If so, ask the H1 question again for that release. Each patch build has a short list of its own, which a person signs before the tag. A candidate that is patched starts again from the first step of the rings, so it can miss its slot.",
+        "it": "Dopo ogni taglio ci si chiede se anche una release più vecchia, tra quelle che ricevono patch, ha il bug. Se sì, si ripete la domanda su H1 per quella release. Ogni patch build ha la propria lista breve, che una persona firma prima del tag. Una candidata che riceve una patch riparte dal primo passo dei ring, quindi può perdere il suo slot."
+      },
+      "highlight": ["cut", "older", "conditions", "sign"]
+    },
+    {
+      "title": { "en": "A prepared release is replaced", "it": "Una release preparata viene sostituita" },
+      "body": {
+        "en": "A prepared release is cut but not yet in the rings, so no tenant has it. If it lacks the fix, it is not patched: its number is abandoned and the next one is cut from main, with a full fix list of its own that a person signs.",
+        "it": "Una release preparata è tagliata ma non è ancora nei ring, quindi nessun tenant la usa. Se le manca la correzione non riceve una patch: il suo numero viene abbandonato e il successivo si taglia da main, con una propria lista completa delle correzioni firmata da una persona."
+      },
+      "highlight": ["older", "replace", "sign"]
+    },
+    {
+      "title": { "en": "Every path ends with a person who signs", "it": "Ogni percorso finisce con una persona che firma" },
+      "body": {
+        "en": "A release approver, neither the person who cuts nor the author of a fix or revert on the list, checks every row and signs. A script may print the raw list; it accepts and refuses nothing. If a fix is missing, the approver does not sign and nobody tags, unless the approver accepts the absence in writing, with the reason and the release by which it is due.",
+        "it": "Un approvatore delle release, che non è chi esegue il taglio né l'autore di una correzione o di un revert presente nella lista, controlla ogni riga e firma. Uno script può stampare la lista grezza; non accetta e non rifiuta nulla. Se manca una correzione l'approvatore non firma e nessuno crea il tag, a meno che l'approvatore accetti l'assenza per iscritto, con il motivo e la release entro cui va risolta."
+      },
+      "highlight": ["list", "sign", "missing", "cut"]
+    }
+  ]
+}

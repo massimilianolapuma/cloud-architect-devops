@@ -1,0 +1,89 @@
+# tenant-manager in the proof. No secret value lives here: the bootstrap creates the
+# Secrets named below with values generated for each run (reference/gitops/bootstrap/up.sh).
+image: localhost/cad/tenant-manager:0.1.0
+
+# Registry: the CloudNativePG cluster "registry" in this namespace (design D1, PC1).
+registry:
+  host: registry-rw.control-plane.svc.cluster.local.
+  appSecret: registry-app
+  # For a registry made before the environment and the cluster were stored (ADR 0012): the values
+  # that its rows get, once. Without them the service does not start on such a registry, and says so.
+  # The cluster is the one that the tenants' files name today.
+  migration:
+    env: ""
+    standardCluster: ""
+    premiumCluster: ""
+
+auth:
+  # Secret with key signing-key: base64 of 32 random bytes, generated per run.
+  secret: tenant-manager-auth
+  issuer: cad-proof
+  audience: tenant-manager
+
+offboarding:
+  graceDays: 30
+
+gitops:
+  # Secret with key remote: the URL of the tenants repository, with the write credential.
+  remoteSecret: tenant-manager-git
+  # Secret with keys private-key (ASCII armored) and fingerprint: the service's GnuPG key.
+  gpgSecret: tenant-manager-gpg
+  branch: main
+  pollSeconds: 5
+
+# The cluster of a new tenant, by its name in Argo CD. The tenant keeps it: changing this moves nobody.
+placement:
+  standardCluster: in-cluster
+  premiumCluster: "premium-{id}"
+
+argocd:
+  namespace: argocd
+  # The AppProject of the tenants' Applications: its sync windows are read.
+  project: tenants
+
+# The observer (design D7, D9, D10; ADR 0012): reads Applications, the project's sync windows, the
+# provisioning Jobs, namespaces and PersistentVolumes, and moves tenants to ready, failed or deleted. It
+# starts a sync for a suspension or a purge in a closed window, and for nothing else.
+observer:
+  enabled: true
+  provisioningNamespace: provisioning
+  # The failed deadline: 30 minutes (CP-D18); for a premium tenant a setting of the proof (Q22).
+  failedAfterMinutes: 30
+  # Digest of the placeholder chart, as in the ApplicationSets (reference/gitops/applicationsets.sh);
+  # the bootstrap sets it. A tenant on it has no product.
+  placeholderChart: ""
+  placeholderAfterMinutes: 30
+  pollSeconds: 10
+
+# The reconciler (design D3): registry against repository, repairs by adding only. The
+# design proposes 30 s. The proof waits longer so that, in A8, Argo CD has deleted the
+# Applications of the removed files before the files come back (measured on 2026-12-07:
+# deletion started 40 s after the push and removed one sync wave about every 5 s).
+reconciler:
+  periodSeconds: 150
+  confirmations: 2
+
+# After a disaster (ADR 0017): the service starts without writing to Git, starts no sync and no purge, and its
+# API refuses changes and names the contact. A value of the chart, so that a rebuilt service never starts in
+# normal mode first.
+recovery:
+  enabled: false
+  contact: ""
+
+# Moves of tenants between two hubs (reference/control-plane/README.md, "Moves between hubs"). Off without `hub`. Once a
+# tenant has moved, the service does not start without these settings. A hub of an earlier pair (`Moves:Former`) is
+# not in this chart yet.
+moves:
+  hub: ""
+  # The hub that onboards new customers until a list of ids is signed: the same value at both.
+  onboardsFirst: ""
+  peer: {name: "", fingerprint: ""}
+  emergencyKey: ""
+  # Keys peer.asc and emergency.asc: public keys. They count for records only.
+  keysConfigMap: ""
+  # Key remote: the URL of this hub's own record store, with its credential.
+  storeSecret: ""
+
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 256Mi}

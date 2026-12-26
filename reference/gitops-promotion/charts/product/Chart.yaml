@@ -1,0 +1,7 @@
+apiVersion: v2
+name: product
+description: The product as one build
+version: __VERSION__
+appVersion: __VERSION__
+annotations:
+  shop.example/commit: "__COMMIT__"

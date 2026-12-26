@@ -1,0 +1,654 @@
+---
+doc_type: chapter
+title: 'Repository strategy: monorepo, multi-repo and the GitOps repository'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-23
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import repositoryCut from '@site/src/data/flows/repository-cut.json';
+
+# Repository strategy: monorepo, multi-repo and the GitOps repository
+
+## Understand
+
+**The problem.** A *repository* is a store of files with their full history, kept by a tool called Git. A product is made of many parts: several services, the libraries they share, the code that creates its infrastructure, and the files that say what must run in each environment. All of it can go in one repository, or in many. The choice looks like housekeeping, but it settles four things at once:
+
+- **who can read** the code;
+- **who has to approve** a change;
+- **what can change in one step**, reviewed and undone as one;
+- **what is released together**, and where that set is written down.
+
+**Why it matters.**
+
+- *Reading follows the repository.* Git is [not designed to restrict access to certain files in a repository](https://raw.githubusercontent.com/fluxcd/website/main/content/en/flux/guides/repository-structure.md). If somebody may not see part of the code, that part needs a repository of its own.
+- *A change spread over many repositories is a sequence, not a step.* Microsoft's guidance for .NET calls this ["the final and most important disadvantage"](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) of one repository per service: each repository needs its own change, with its own review, one after the other.
+- *Regulated customers ask for evidence.* They want to know who approved a change, and what exactly was in a release. The number of repositories decides how directly the records answer.
+- *It is expensive to change later.* Taking a repository apart with the usual tool [changes the identity of every commit and removes the signatures](https://raw.githubusercontent.com/newren/git-filter-repo/main/Documentation/git-filter-repo.txt). (A *commit* is one recorded change.)
+
+**The outcome.** One repository per product, because the product is released as a whole, with one version number. A part leaves that repository only for a stated reason, the first of which is that somebody may not read it. What must run in each environment stays outside the application code, and the files of the tenants (the customer organisations) stay in a repository that only one service writes. The decider chose this on 2026-12-22; the [decision record](#decision-record) is still `proposed`.
+
+![The proposed repositories, who writes to each and what only that place states: product, shared code, environments, release files whose place is decided in packaging-gitops, the tenants repository apart, and the component and umbrella repositories that exist only after a cut](pathname:///diagrams/02-delivery/repository-layout.svg)
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| **Monorepo** | One repository that holds several components. Here: all components of one product, not of the whole company |
+| **Multi-repo** | One repository for each component |
+| **Hybrid** | A product repository, with at least one of the product's components in a repository of its own |
+| **Umbrella** | A repository that ties others together. Here it holds a *manifest*: a list of which version of each component makes up a build |
+| **GitOps repository** | The repository that states what must run. A tool on the platform reads it and makes the cluster match. "Environments repository" and "tenants repository" are the two used here |
+| **Forge** | The service that hosts repositories and reviews: GitHub, Azure DevOps, GitLab and others |
+| **Pull request** | A proposed change, reviewed before it is merged |
+| **Required check** | An automatic test that must succeed before a pull request can be merged |
+| **Package, registry** | A numbered, finished build of a library, and the server that stores it |
+| **Release, build** | A release is a numbered version of the product, such as 1.4. A repair makes a new build of the same release, 1.4.1 |
+
+### The repositories, one by one
+
+| Repository | Holds | Why it is separate | Who merges |
+|---|---|---|---|
+| `<product>` | All components, the product's own libraries and infrastructure code, build files, deployment templates [without environment values](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd) | It is the default | Component owners, by path |
+| `<library>` | Code that more than one product uses, published as a package | More than one product uses it | Its owner |
+| `infrastructure` | Infrastructure code that serves more than one product | The same, and Google separates [configurations with different approval requirements](https://docs.cloud.google.com/docs/terraform/best-practices/version-control) | Platform team |
+| `platform` | Cluster components, policies, shared charts | Every product uses it, and it has its own releases. Google's guidance also has [a platform repository](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/concepts/gitops-best-practices) | Platform team |
+| `pipelines` | Shared pipeline templates, which Azure Pipelines can [pin by tag or commit](https://learn.microsoft.com/azure/devops/pipelines/process/templates?view=azure-devops) | More than one product uses it | Platform team |
+| `<product>-environments` | What must run in each environment, a folder per environment | Fixed by the decider: never in the application repository | See [Who may write](#who-may-write) |
+| `tenants` | One file per tenant | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | The service `tenant-manager` only |
+| *Only after a cut:* `<component>` | A component that had to leave the product repository | Its readers or its approvers differ | Its owner |
+| *Only after a cut:* `<product>-umbrella` | The manifest, one file per build | A release now draws on more than one source repository | Release automation, by pull request |
+
+`02-delivery/packaging-gitops` may place the deployment templates elsewhere. The *release file* of each tenant (which release it runs) is not in the table, because that topic decides where it lives: see [What is handed to packaging and GitOps](#what-is-handed-to-packaging-and-gitops).
+
+## Decide
+
+**What was already fixed**, and is not weighed here: [trunk-based development with short branches](/02-delivery/branching.mdx); an application repository separate from the GitOps repository; code and builds on Azure DevOps, GitHub and Google Cloud; components in .NET, Node/TypeScript and Python; regulated sectors.
+
+**What the decider settled on 2026-12-22.** RS-D1 answered a direct question. For the others the decider approved the design with all its recommendations ("ok approvo"), as a block and not one by one; any line can still be overturned before the ADR is accepted.
+
+| Id | Decision |
+|---|---|
+| RS-D1 | The whole product is the unit of release, with one version number, so there is one monorepo per product |
+| RS-D2 | The same for premium tenants. [ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md) had left this to the delivery section |
+| RS-D3 | Where the release files of the tenants live is decided in `02-delivery/packaging-gitops` |
+| RS-D4 | Whoever works on a product is assumed to be allowed to read all of its code. If a case appears, gate G1 (below) applies |
+| RS-D5 | The weights of the matrix are confirmed. A manifest, if one is needed, lives in an umbrella repository. Packages go in the forge's own registry where it covers the languages. Production gets its own environments repository only under a stated condition. M1 to M5 of the runnable check join `task verify`. `git filter-repo` stays documented only |
+
+**What other topics decide.** Branches, version numbers and hotfixes: [Branching and release flow](/02-delivery/branching.mdx). The GitOps tool, charts and promotion: `02-delivery/packaging-gitops`. Signing, pipeline wrappers and the choice of a registry product: `02-delivery/pipelines-supply-chain`.
+
+### Options
+
+![The same small product in the four repository models: one product repository with direct references, one repository per component with packages, the same with an umbrella manifest, and a hybrid with one component cut out](pathname:///diagrams/02-delivery/repository-models.svg)
+
+Every option is scored in one configuration, with everything it needs to work: one product with several components in the three languages; several teams of one organisation; libraries that only this product uses; private code on a plan that includes ownership by path; regulated customers; and **everybody who works on the product may read all of it**.
+
+- **R1. Monorepo per product.** One folder per component; the product's libraries are used directly from their folder; one check that builds what a change affects; no package registry for internal code; no manifest. Microsoft lists [code sharing, easier refactoring and discoverability](https://learn.microsoft.com/azure/architecture/microservices/ci-cd) among the advantages, and documents [separate releases per service from one repository](https://learn.microsoft.com/azure/architecture/microservices/ci-cd-kubernetes). Google supports it as [an adaptation of its blueprint](https://docs.cloud.google.com/architecture/blueprints/enterprise-application-blueprint/deploy-blueprint), not as the default.
+- **R2. One repository per component, with versioned packages.** Each has its owner and its pipeline. Internal libraries are packages in a registry. A tool such as [self-hosted Renovate](https://docs.renovatebot.com/getting-started/running/) opens the pull requests that update them. Automation keeps the settings of the repositories equal, because regulated customers need the same protections in each (inference). Google's application blueprint [creates two repositories for each application](https://docs.cloud.google.com/architecture/blueprints/enterprise-application-blueprint/deployment-methodology), without saying whether an application is a product or a component.
+- **R3. The same, with an umbrella.** R2 plus a repository with the manifest, the automation that writes it, and a workspace file for developers. The nearest documented example is the [source manifest of .NET](https://raw.githubusercontent.com/dotnet/dotnet/main/src/source-manifest.json), which records path, repository and commit of each input. Google's [`repo` tool](https://gerrit.googlesource.com/git-repo/+/HEAD/docs/manifest-format.md) also keeps, in one Git repository, which projects to check out, where and at which revision; its documentation says that tags and commit ids should work but are not extensively tested.
+- **R4. Hybrid.** One product repository, and at least one deployable component in a repository of its own. It needs the check of R1, the packages of R2 for what crosses the cut, and the manifest of R3. No source describes it as a model. The nearest text is Google's advice to look at a federated or virtual monorepo when [projects do not share the same secrecy, legal, privacy and security requirements](https://abseil.io/resources/swe-book/html/ch16.html).
+
+Repositories that are not the product's own (platform, shared templates, a library of several products, the GitOps repositories) exist under every option. They do not turn R1 into a hybrid.
+
+**Found and not scored: a virtual monorepo.** [`dotnet/dotnet`](https://github.com/dotnet/dotnet) holds a synchronised copy of the sources of many repositories. Any commit contains all the source needed to build the product, but [a conflict stops the synchronisation until a person resolves it](https://raw.githubusercontent.com/dotnet/dotnet/main/docs/VMR-Design-And-Operation.md). It is tooling on top of R2, not a fifth layout.
+
+### Which condition points to which model
+
+This table is the decision aid. The matrix after it is a check.
+
+| Condition | R1 | R2 | R3 | R4 | Evidence |
+|---|---|---|---|---|---|
+| **Some people who work on the product may not read part of its code** | Out | Wins | Wins | Wins if the cut follows the boundary | [What the sources say about reading](#what-the-sources-say-about-reading) |
+| **Most changes touch several components** | Wins | Weak | Weak | Wins if they share a repository | A change across repositories is [one commit and one pull request in each](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) |
+| **The product is released as one numbered set** (the case here) | Wins: a commit names the set (inference) | Weak: nothing names it before a deployment | Possible, by manifest | Possible, by manifest | [ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md) |
+| **Components are released on their own** (not the case here) | Possible | Wins | Wins | Wins for what is cut out | [Documented from one repository too](https://learn.microsoft.com/azure/architecture/microservices/ci-cd-kubernetes); [autonomy favours many](https://learn.microsoft.com/azure/architecture/microservices/ci-cd) |
+| **Much shared code** | Wins | Weak | Weak | Wins inside the product | [Publish, then update](https://learn.microsoft.com/training/modules/manage-git-repositories/3-explore-monorepo-versus-multiple-repos) every consumer |
+| **One version of each dependency has to hold everywhere** | Wins | Weak | Weak | Inside the product only | [One version of each dependency](#one-version-of-each-dependency) |
+| **The log has to show who read or pushed one component's code** | No | On GitHub Enterprise Server | As R2 | As R2, for what is cut out | Its [clone, fetch and push events](https://docs.github.com/en/enterprise-server@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/audit-log-events-for-your-enterprise) list no path (inference). For other forges it is not shown |
+| **The events in the log have to be filtered by component**, for example a bypassed rule | Weak | Wins | Wins | Wins for what is cut out | Each [Azure DevOps Git event](https://learn.microsoft.com/azure/devops/organizations/audit/auditing-events?view=azure-devops) read names the repository |
+| **An audit has to show the full history of code that moves** | Wins | Weak | Weak | In between | Code moved to another repository [loses its history](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) unless [a tool carries it over](https://docs.github.com/en/get-started/using-git/splitting-a-subfolder-out-into-a-new-repository) |
+| **Parts of the product have different legal or security requirements** | Weak | Wins | Wins | Wins | [Google's book](https://abseil.io/resources/swe-book/html/ch16.html) |
+| **Number of teams** | No threshold | No threshold | No threshold | No threshold | No source read gives a number, so this chapter gives none |
+
+#### What the sources say about reading
+
+The permission pages describe read access per repository or branch on [Azure Repos](https://learn.microsoft.com/azure/devops/organizations/security/permissions?view=azure-devops), and per repository on [GitHub](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization), [GitLab](https://docs.gitlab.com/user/permissions/) and [Secure Source Manager](https://docs.cloud.google.com/secure-source-manager/docs/access-control). They name no read role for a folder. That is an absence in the pages read, not a statement that none exists. One source points the other way: an accepted [Microsoft Q&A answer](https://learn.microsoft.com/answers/a/2066911) says that Azure Repos permissions apply "per repo, folder, or branch". No official page was found that confirms it.
+
+**Gate G1** therefore rests on caution: code that somebody may not read goes in its own repository. UNVERIFIED: whether Azure Repos can deny reading of a folder. That needs a test in a real organisation.
+
+### Weighted matrix
+
+**The matrix checks the choice; it is not its reason.** The weights are the author's proposal, confirmed in the block of RS-D5.
+
+**Gate G1 comes before the score.** If some people who work on the product may not read part of its code, R1 is not admissible for the product as a whole. In the scored configuration nobody is excluded, so all four options pass.
+
+| Criterion | Weight | R1 monorepo | R2 per component | R3 with umbrella | R4 hybrid |
+|---|---|---|---|---|---|
+| C1 Access separation | 25 | 3 S | 5 S | 5 D | 4 D |
+| C2 Change across components, and a known set | 20 | 5 S/D | 2 S | 3 D | 4 D |
+| C3 Release and team independence | 15 | 3 S | 4 S/D | 3 D | 3 D |
+| C4 Cost of shared code | 15 | 5 S | 2 S | 2 D | 4 D |
+| C5 Pipelines and gates to build and keep | 15 | 2 S | 3 S | 2 D | 1 D |
+| C6 Portability across forges, build services and registries | 10 | 3 S/D | 2 S | 2 D | 1 D |
+| **Total** | **100** | **355** | **320** | **310** | **310** |
+
+- R1: 75 + 100 + 45 + 75 + 30 + 30 = **355**
+- R2: 125 + 40 + 60 + 30 + 45 + 20 = **320**
+- R3: 125 + 60 + 45 + 30 + 30 + 20 = **310**
+- R4: 100 + 80 + 45 + 60 + 15 + 10 = **310**
+
+`S`: findings state the facts that the level describes. `D`: no source describes the option on this point, and the level is deduced from its parts. `S/D`: half and half. Turning a fact into a number is the author's judgement in every cell. **All of R3 and R4 is deduced.**
+
+#### Levels
+
+A cell gets the highest level whose whole text the option meets.
+
+| Criterion | Levels |
+|---|---|
+| **C1** | 5: every component has its own read and write boundary. 4: at least one deployable component has its own. 3: approval can be required by path, and whoever reads the repository reads all of it. 1: neither |
+| **C2** | 5: one pull request changes any set of components, and its commit names the set. 4: that holds for components that change together, the others are a sequence. 3: always a sequence, with the set in one versioned and checked file. 2: always a sequence, and no file names the set before a deployment. 1: no set is recorded |
+| **C3** | 5: every component has its own release, tools, default branch and settings. 4: the same with one thing in common (settings kept equal by automation, or an entry in a manifest). 3: each can still be released on its own, but more is in common. 1: one release for all |
+| **C4** | 5: a library and its consumers change together, with no registry for internal code. 4: that holds inside a group, and packages cross the groups. 2: every shared piece is published, then updated in each consumer. 1: shared code is copied by hand |
+| **C5** | 5: the forge's defaults are enough. 3: a simple pipeline per repository, with something to keep up across them. 2: detection of what a change affects with an always-running check, or level 3 plus tooling of our own. 1: both |
+| **C6** | 5: nothing depends on the forge. 3: one mechanism is redone per forge or cloud. 2: two. 1: three or more. Counted: ownership by path, the package registry, the automation that aligns settings |
+
+**The texts of C1, C3, C5 and C6 were rewritten after the scores were known**, because the old ones did not fit the options. One cell changed, in favour of the chosen option: the older C6 also counted the always-running check, and gave R1 a 2 and a total of 345. Leaving it out rests on an inference, so the readings below show R1 both ways.
+
+#### Why each cell scores as it does
+
+| Cell | Reason |
+|---|---|
+| R1 C1 = 3 | Approval by path exists, with [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) or [included reviewers](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops); no page read describes a read role below the repository; [one leak could expose everything](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) |
+| R1 C2 = 5 | The coordination of many repositories [does not arise](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops). That a commit names the set is a deduction |
+| R1 C3 = 3 | Independent releases [are documented](https://learn.microsoft.com/azure/architecture/microservices/ci-cd-kubernetes), with [more merge conflicts and tooling that must scale](https://learn.microsoft.com/azure/architecture/microservices/ci-cd); GitHub's [activity limits](https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits) are per repository |
+| R1 C4 = 5 | Direct references in all three languages: [`ProjectReference`](https://learn.microsoft.com/visualstudio/msbuild/build-process-overview?view=visualstudio), [npm workspaces](https://docs.npmjs.com/cli/v11/using-npm/workspaces), [uv workspaces](https://docs.astral.sh/uv/concepts/projects/workspaces/) |
+| R1 C5 = 2 | Path filters, required checks and a build graph per language have to be designed |
+| R1 C6 = 3 | One mechanism, ownership by path: a file on GitHub, a policy outside the repository on Azure Repos, [a paid tier on GitLab](https://docs.gitlab.com/user/project/codeowners/), [Preview without groups](https://docs.cloud.google.com/secure-source-manager/docs/codeowners) on Secure Source Manager |
+| R2 C1 = 5 | Roles per repository; Google's book notes that separate repositories [can have different sets of authorized developers](https://abseil.io/resources/swe-book/html/ch16.html) |
+| R2 C2 = 2 | One pull request in each repository, in succession. Not 1, because the GitOps repository still records [what each environment runs](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd) |
+| R2 C3 = 4 | [Clear ownership and enforced decoupling](https://learn.microsoft.com/azure/architecture/microservices/ci-cd). That settings must be kept equal is a deduction |
+| R2 C4 = 2 | Publish, then [update each consumer by hand](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) or with a tool; [version conflicts](https://learn.microsoft.com/dotnet/standard/library-guidance/dependencies); [version lock](https://semver.org/) |
+| R2 C5 = 3 | Shared templates are needed against [scattered knowledge](https://learn.microsoft.com/azure/architecture/microservices/ci-cd), and an updater. Aligning is cheaper on Azure Repos, which [applies policies across a project](https://learn.microsoft.com/azure/devops/repos/git/repository-settings?view=azure-devops) |
+| R2 C6 = 2 | Two mechanisms. The registry: [no NuGet in Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/supported-formats), [no Python in GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages). The alignment of settings: [project-wide on Azure Repos](https://learn.microsoft.com/azure/devops/repos/git/repository-settings?view=azure-devops), [copied and not linked on GitLab](https://docs.gitlab.com/user/project/repository/push_rules/) |
+| R3 | As R2, except: the set is recorded but the change is not atomic (C2 = 3); alignment and the manifest entry are two things in common (C3 = 3); the manifest needs tooling (C5 = 2). All inference |
+| R4 | Only what is cut out has its own boundary (C1 = 4); one pull request inside, a sequence across (C2 = 4); direct references inside, packages across (C4 = 4); the check of R1 plus repositories to align plus the manifest (C5 = 1); three mechanisms (C6 = 1). All inference |
+
+#### How the score reads
+
+[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) gives the rule: a difference of 15 points or less is a tie, decided by the lower exit cost, then the higher operational gain, then the topic. A lead that rests only on unsupported scores cannot win.
+
+R1 leads by 35, outside the tie band, **and the lead is not robust**. The part beyond the band rests on three deductions: that settings are aligned across repositories, that a commit names the set, and that the always-running check is not redone per forge. These readings take the lead away:
+
+| Reading | R1 | R1, check counted | R2 | R3 | R4 | Result; in brackets with the check counted |
+|---|---|---|---|---|---|---|
+| **Stated configuration** | 355 | 345 | 320 | 310 | 310 | R1 leads by 35 (by 25) |
+| **Own settings**: each repository keeps its own (R2 C3 = 5, C6 = 3; R3 C3 = 4, C6 = 3; R4 C6 = 2) | 355 | 345 | 345 | 335 | 320 (310) | R1 and R2 tie (level) |
+| **Audit** by component counted in C1 (R1 C1 = 2) | 330 | 320 | 320 | 310 | 310 | R1 and R2 tie (level) |
+| R1 C2 = 4 (the deduced half not granted) | 335 | 325 | 320 | 310 | 310 | R1 and R2 tie (tie) |
+| **Own settings and audit** | 330 | 320 | **345** | 335 | 320 (310) | **R2 first** by 15, a tie (**by 25, no tie with R1**) |
+| **Own settings and R1 C2 = 4** | 335 | 325 | **345** | 335 | 320 (310) | **R2 first** by 10, a tie (**by 20, no tie with R1**) |
+| Own settings and R3 C2 = 4 | 355 | 345 | 345 | 355 | 320 (310) | R1 and R3 level, R2 ties (R3 first, a tie) |
+
+- **R4 has the same check as R1.** Its total changes only with own settings, shown in brackets: elsewhere it already has three mechanisms, the lowest level of C6. No result changes.
+- **Audit is not scored, and that favours R1.** Counting it takes 25 points off R1 and leaves a tie.
+- **In a tie the rule comes down to the topic.** No source gives a figure for exit cost, and none weighs the simpler pipelines of R2 against the cheaper shared code of R1. The topic decides on the unit of release.
+- **Single changes that leave R1 ahead by more than 15**, in the stated configuration: R1 C3 = 2 (340); R2 C3 = 5 or 3 (335 or 305); C5 of R2 and R3 one level higher (335 and 325); C3 of R3 and R4 = 4 (325 each); R4 C1 = 3 (285); C1 of R2 and R3 = 4 (295 and 285); R2 C2 = 1 (300); R3 C2 = 4 (330); C5 and C6 of R4 = 2 (335).
+
+**Sensitivity to the weights.** Ten points moved from the row's criterion to the column's, in the stated configuration. Each cell is R1/R2/R3/R4.
+
+| From \ to | C1 | C2 | C3 | C4 | C5 | C6 |
+|---|---|---|---|---|---|---|
+| **C1** | - | 375/290/290/310 | 355/310/290/300 | 375/290/280/310 | 345/300/280/280 | 355/290/280/280 |
+| **C2** | 335/350/330/310 | - | 335/340/310/300 | 355/320/300/310 | 325/330/300/280 | 335/320/300/280 |
+| **C3** | 355/330/330/320 | 375/300/310/320 | - | 375/300/300/320 | 345/310/300/290 | 355/300/300/290 |
+| **C4** | 335/350/340/310 | 355/320/320/310 | 335/340/320/300 | - | 325/330/310/280 | 335/320/310/280 |
+| **C5** | 365/340/340/340 | 385/310/320/340 | 365/330/320/330 | 385/310/310/340 | - | 365/310/310/310 |
+| **C6** | 355/350/340/340 | 375/320/320/340 | 355/340/320/330 | 375/320/310/340 | 345/330/310/310 | - |
+
+R1 is first in 24 of the 30 moves and R2 in 6, all six ties; R1 leads by more than the tie band in 19. With the check counted, R2 is first in 8, and in two of them (ten points from C2 or C4 to C1) it leads by 25. With own settings, R1 is alone in first place in 17 moves, R2 in 10, and three are shared. Equal weights give 350/300/283/283, rounded.
+
+**What this says.** The score does not justify the choice, and in some combined readings it favours one repository per component. The unit of release justifies it.
+
+### Recommendation
+
+**R1, one repository per product**, for these reasons:
+
+1. **The whole product is released, with one version number.** ADR 0009 is written for one numbered product: one candidate at a time, one release per tenant. In one repository, a commit names the set of components (inference). R2 has no such name before a deployment. R3 gets one from a manifest, at the price of one more repository and its automation to state what a commit already states.
+2. **A change across components is one pull request** instead of a sequence, and the product's own libraries need no registry.
+
+**What it costs.** Everybody who can read the product reads all of it. The check that finds what a change affects has to be built, and is a risk if it fails silently. A change to shared code or to a common file tests every component that it affects: one after the other in [the gate of the sample](#the-gate), or on more build machines (inference). Ownership by path depends on the forge and on the plan. The log cannot be filtered by component.
+
+#### What the sources say for and against
+
+| Source | Says | Points to |
+|---|---|---|
+| Microsoft, .NET e-book | ["in most cases, the management, and engineering overhead of operating in a single repository isn't worth the meager advantages"](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops). The same page calls the coordination of changes the most important disadvantage of many repositories | **Against R1**, with its own counter-argument |
+| Google, "Software Engineering at Google" | ["no, we don't think the monorepo approach as we've described it is the perfect answer for everyone"](https://abseil.io/resources/swe-book/html/ch16.html) | **Against R1 as a general rule** |
+| Google, application blueprint | [Two new Git repositories](https://docs.cloud.google.com/architecture/blueprints/enterprise-application-blueprint/deployment-methodology) for each application; a monorepo is [a documented adaptation](https://docs.cloud.google.com/architecture/blueprints/enterprise-application-blueprint/deploy-blueprint) | Neither: an application may be a product or a component |
+| Google, Terraform guidance | Repositories along team boundaries are ["the best structure for most enterprise scenarios"](https://docs.cloud.google.com/docs/terraform/best-practices/version-control) | Against R1, for infrastructure code only |
+| Nx, vendor of a monorepo tool | Several repositories when [strict access control is a hard requirement or little code is shared](https://nx.dev/docs/kb/monorepo-vs-polyrepo) | Against R1 under those conditions |
+| Azure Architecture Center | Both are widely used; it [depends on team topology, tooling maturity and shared code](https://learn.microsoft.com/azure/architecture/microservices/ci-cd) | Neither |
+| Google, One-Version principle | [Developers never choose a version](https://abseil.io/resources/swe-book/html/ch16.html), and this matters more than the layout | For R1, indirectly |
+| Study at Google, 2018 | Engineers who knew both [preferred the single repository](https://acawiki.org/Advantages_and_Disadvantages_of_a_Monolithic_Repository). One company with its own tooling, read as an excerpt of a secondary summary | For R1, weak evidence |
+
+**The two sources that take a side on the general question do not recommend a monorepo as the default.** This choice departs from them because the product is released as one numbered set. If that stops being true, their advice is the better guide.
+
+### When a part leaves the product repository
+
+Answer the questions for one component. The conditions behind them are listed below.
+
+<FlowExplorer flow={repositoryCut} />
+
+- **K1. Readers differ (mandatory).** Somebody who works on the product may not read the part (this is gate G1), or somebody outside the product must read it. The second case is not in G1 nor in the scored configuration.
+- **K2. The approving owner differs, and the forge in use cannot enforce approval by path.** Examples: [GitLab Free](https://docs.gitlab.com/user/project/codeowners/), or a private GitHub repository on [a plan without code owners](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/code-owners.md).
+- **K3. More than one product uses it.** It gets its own versions, and is used as a package, an image or a pinned module.
+- **K4. It is a product of its own**, released to its own users at its own pace (inference).
+
+**A component of this product that wants its own pace is not a cut.** It reopens the unit of release, and with it ADR 0009.
+
+**What a cut costs.** When a deployable component leaves under K1 or K2, the product becomes the hybrid, R4: packages or images across the cut, a manifest, and three mechanisms to redo on another forge. It is accepted because a condition forces it, not because the hybrid scores well. Cut out only the restricted part: that changes least (inference). A *library* that leaves under K3 needs no manifest, because its exact version is in the product's own files and the commit still names the set (inference).
+
+**Size and number of teams are not conditions**: no source gives a threshold. Coming close to a [documented limit](#documented-limits) is a reason to look again. The README of each repository says which condition it meets.
+
+### When to deviate
+
+- **R4, one part cut out**: K1 or K2 holds for a part, and the rest still changes together.
+- **R3, one repository per component with the umbrella**: K1, K2 or K3 holds for most components. The product is still released as one set, so the manifest is needed.
+- **R2, one repository per component without it**: single components are released on their own. **This requires rewriting ADR 0009 first**: its release train, its limits on how far a tenant may be behind, and its release file all assume one numbered product.
+- **A production environments repository**: somebody asks that people without production rights can neither read nor write its state, or the forge cannot enforce approval by path. Google calls it [a good idea to separate production and non-production repositories](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/concepts/gitops-best-practices); Flux names the price, [a slower promotion](https://fluxcd.io/flux/guides/repository-structure/).
+- **A virtual monorepo**: only if the whole product must be built from source at one commit across many repositories, and a team can own the synchronisation.
+
+A repository that departs from the rule without meeting a condition needs an exception record under [ADR 0002](/adr/0002-guideline-governance-in-the-repository.md).
+
+### Decision record
+
+[ADR 0011](/adr/0011-repository-strategy.md), status `proposed`. It follows [ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md) on what a release is and [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) on the tenants repository, and asks for no change to either.
+
+## How work is done in each model
+
+### Incremental builds by path
+
+An *incremental build* builds only what a change affects. Microsoft recommends triggers limited to a path [whatever the model](https://learn.microsoft.com/azure/architecture/microservices/ci-cd).
+
+| | GitHub Actions | Azure Pipelines | Cloud Build |
+|---|---|---|---|
+| Filter | [`paths` on the workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) | [`paths` in the YAML trigger](https://learn.microsoft.com/azure/devops/pipelines/repos/azure-repos-git?view=azure-devops), case-sensitive. With Azure Repos, a pull request is validated by [a branch policy with its own path filter](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops), [outside the YAML](https://learn.microsoft.com/azure/devops/pipelines/yaml-schema/pr?view=azure-pipelines) | [Included and ignored files](https://docs.cloud.google.com/build/docs/automating-builds/create-manage-triggers) on the trigger |
+| Documented trap | Over 3,000 changed files, a match outside the first 3,000 [does not start the workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) | A policy path that starts with neither `/` nor a wildcard [has no effect](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) | The clone holds [one commit](https://docs.cloud.google.com/build/docs/automating-builds/create-manage-triggers): to compute the change, run `git fetch --unshallow`. At most [600 triggers](https://docs.cloud.google.com/build/quotas) (UNVERIFIED: per project or per region) |
+| Several repositories in one build | [A token that the user supplies](https://github.com/actions/checkout) | [Several `checkout` steps](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/multi-repo-checkout?view=azure-devops), with limits on Server | [`dependencies`](https://docs.cloud.google.com/build/docs/building/manage-dependencies) with a required revision |
+| Forges it reads | GitHub; the job's token is [limited to its repository](https://docs.github.com/en/actions/concepts/security/github_token) | YAML `pr` triggers only for [GitHub and Bitbucket Cloud](https://learn.microsoft.com/azure/devops/pipelines/yaml-schema/pr?view=azure-pipelines) | [GitHub, GitLab and Bitbucket](https://docs.cloud.google.com/build/docs/repositories). Azure Repos is not in the list |
+
+- **A path filter knows paths, not dependencies.** The folder of a shared library has to be in the filter of every component that uses it, or the affected set has to be computed (inference).
+- **Do not rely on a push to a GitHub repository starting an Azure pipeline through a repository resource.** [One Microsoft page](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/multi-repo-checkout?view=azure-devops) says that it does not work, [another](https://learn.microsoft.com/azure/devops/pipelines/build/triggers?view=azure-devops) says that it does. UNVERIFIED until tested in a real organisation.
+
+### Required checks that never run
+
+When a path filter skips a check that is required, the forges behave differently:
+
+| Where | What happens |
+|---|---|
+| GitHub Actions, also on [Enterprise Server](https://docs.github.com/en/enterprise-server@latest/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks) | The check [stays "Pending" and blocks the merge](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks). A single job skipped by a condition [reports "Success"](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions) |
+| GitHub, workflow required by a ruleset | The filter [is ignored](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets): it always runs |
+| Azure Pipelines on a GitHub repository | [A `neutral` status](https://learn.microsoft.com/en-us/azure/devops/release-notes/2021/sprint-194-update) |
+| Azure Repos, filter in the build policy | The policy [applies only to files that match](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops). That the pull request can then complete is a reading |
+| Azure Repos, filter in the YAML instead | UNVERIFIED |
+| Cloud Build trigger, required on GitHub | UNVERIFIED |
+| GitLab | With ["Pipelines must succeed"](https://docs.gitlab.com/user/project/merge_requests/auto_merge/) on, two cases. **No pipeline at all**: the merge request is blocked, and the documented remedy is rules that create a pipeline for every merge request. **A skipped pipeline**: blocked too, unless "Skipped pipelines are considered successful" is set |
+| Gitea Actions | [Counts as success](https://docs.gitea.com/usage/actions/comparison), except for filtered `pull_request` workflows from forks |
+
+![A required check with a path filter stays pending and blocks the merge on GitHub Actions; one gate that always starts selects the affected components, passes when none is affected or all their jobs pass, and fails when a job or the detection fails](pathname:///diagrams/02-delivery/required-check-gate.svg)
+
+**The pattern: one required check, always started, with no path filter.** It works out which components are affected, runs their jobs, and fails if one of them failed **or if the working out itself failed**. It relies on none of the behaviours above (inference).
+
+The last clause matters. On GitHub a skipped job counts as success, so an error in the detection would let untested code through (inference). The script in [Copy](#copy) treats an empty list of changes as an error for this reason.
+
+If GitHub's merge queue is used, the workflow must also [listen to `merge_group`](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue). Whether to use one, and on which plan, is in [Branching and release flow](/02-delivery/branching.mdx#forge-settings-side-by-side).
+
+### Build graph tools
+
+A *build graph* is the map of which part depends on which.
+
+| Language | References and graph | What a change affects | Limits |
+|---|---|---|---|
+| .NET | [`ProjectReference` and `msbuild -graph`](https://learn.microsoft.com/visualstudio/msbuild/build-process-overview?view=visualstudio); [solution filters](https://learn.microsoft.com/visualstudio/msbuild/solution-filters?view=visualstudio); versions in [one `Directory.Packages.props`](https://learn.microsoft.com/nuget/consume-packages/central-package-management) | [`dotnet-affected`](https://github.com/leonardochaia/dotnet-affected), a community tool under MIT, [7.0.1 of 2026-10-07](https://www.nuget.org/packages/dotnet-affected) | MSBuild's own incremental build [compares timestamps](https://learn.microsoft.com/visualstudio/msbuild/how-to-build-incrementally?view=visualstudio), so it saves little on a fresh build machine (inference) |
+| Node/TypeScript | [npm workspaces](https://docs.npmjs.com/cli/v11/using-npm/workspaces) | [`nx affected`](https://nx.dev/docs/features/ci-features/affected), or [`turbo run --affected`](https://turborepo.dev/docs/reference/run), which treats everything as changed when the clone is too shallow | Outside Nx Cloud, [base and head must be set in the pipeline](https://nx.dev/docs/features/ci-features/affected) |
+| Python | [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/): one lock file, one `requires-python` | [Pants `--changed-since`](https://www.pantsbuild.org/dev/docs/using-pants/advanced-target-selection) (read as a search excerpt) | A uv workspace [does not suit members with conflicting requirements](https://docs.astral.sh/uv/concepts/projects/workspaces/) |
+
+[Bazel](https://bazel.build/about/intro) covers many languages and is not proposed: [its page of recommended rules](https://bazel.build/rules) lists Python and Node, and no .NET. Community rules were not checked.
+
+### Ownership, versions, and a change that crosses components
+
+| | R1 | R2 | R3 | R4 |
+|---|---|---|---|---|
+| Ownership | By path: [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners), or [included reviewers](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) on Azure Repos, kept outside the repository | The repository | The repository | By path inside, the repository outside |
+| Version | [One for the product](/02-delivery/branching.mdx#versions) | One per repository | One per repository, plus the release in the manifest | One for the product, one per repository cut out, plus the release in the manifest |
+| A change to a library and three users of it | One pull request | Release the library, then three pull requests | The same, then one on the manifest | One, if the library is the product's; otherwise as R3 |
+| Order across repositories (inference) | Not needed | Compatible change first, users next, removal last | The same | The same, only across a cut |
+
+## Shared code
+
+### Four ways to share
+
+| Way | What it is | Documented failures | Use it |
+|---|---|---|---|
+| **Direct reference** | The library's source is built from its folder | A change to it [can affect every service at once](https://learn.microsoft.com/azure/architecture/microservices/ci-cd) | Inside one repository |
+| **Versioned package** | A numbered build in a registry | [Two libraries that want different versions](https://learn.microsoft.com/dotnet/standard/library-guidance/dependencies); [a public package taken for a private one](https://learn.microsoft.com/nuget/concepts/security-best-practices); [version lock](https://semver.org/); each user [has to be updated](https://learn.microsoft.com/dotnet/architecture/cloud-native/devops) | Across repositories, with an updater: [Dependabot](https://docs.github.com/en/code-security/dependabot/ecosystems-supported-by-dependabot/supported-ecosystems-and-repositories) or [Renovate](https://docs.renovatebot.com/getting-started/running/) |
+| **Git submodule** | A pointer to an exact commit of another repository | [An empty folder after a plain clone, lost commits, a parent pushed without its submodule](https://git-scm.com/book/en/v2/Git-Tools-Submodules); in Azure Pipelines, [a relative URL and the same project or organisation](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/pipeline-options-for-git?view=azure-devops); in Argo CD, [the same credentials as the parent](https://argo-cd.readthedocs.io/en/stable/user-guide/private-repositories/) | Not for shared code |
+| **Git subtree** | A copy of the other repository in a folder | [Duplicate commits in the log, and a confusing history when one commit mixes library and application](https://raw.githubusercontent.com/git/git/master/contrib/subtree/git-subtree.adoc). Nothing says that the copy is old (inference) | To move code with its history |
+
+"Not for shared code" is not "never": something that has no package format and is needed at an exact commit is an exception under [ADR 0002](/adr/0002-guideline-governance-in-the-repository.md).
+
+### One version of each dependency
+
+Google's engineers put this above the layout: what matters is not the monorepo but the *One-Version principle*, under which ["Developers must never have a choice"](https://abseil.io/resources/swe-book/html/ch16.html) of which version of a component to depend on.
+
+- **Inside one repository** the build can hold the rule. .NET keeps versions in one file and [rejects floating versions by default](https://learn.microsoft.com/nuget/reference/errors-and-warnings/nu1011); a [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) has one lock file. UNVERIFIED: an equivalent for npm workspaces. The product's own libraries have no version to choose.
+- **Across repositories** the rule is lost, because each user of a package picks a version.
+- **Proposed rule for packages that cross a repository** (inference): one supported version at a time per library; every user pins an exact version; the updater opens the pull requests; and within one build of the product no two components use different versions of an internal library.
+
+The manifest alone cannot check the last point: it holds repository, version and commit, not the libraries that each component uses. A check has to read the dependency files of every component at the recorded commit, so its credential needs read access to all of those repositories. Under R2, with no manifest, nothing checks it.
+
+### Package registries
+
+R1 needs language packages only for code that more than one product uses. The registry for images and charts is a tie in [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) and is not decided here.
+
+| Registry | NuGet | npm | Python | Licence or price | Support |
+|---|---|---|---|---|---|
+| Azure Artifacts, Services | Yes | Yes | [Yes](https://learn.microsoft.com/azure/devops/artifacts/reference/limits?view=azure-devops) | [2 GiB free, then per GiB](https://azure.microsoft.com/en-us/pricing/details/devops/azure-devops-services/) | Microsoft service |
+| Azure Artifacts, Server | Yes | Yes | [Yes](https://learn.microsoft.com/en-us/azure/devops/artifacts/start-using-azure-artifacts?view=azure-devops-server) | With Azure DevOps Server (price not researched) | [Server 2022](https://learn.microsoft.com/azure/devops/server/install/servicing?view=azure-devops-server): mainstream to 2028-01-12, extended to 2033-01-12 |
+| GitHub Packages | Yes | Yes | **[Not listed](https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages)**, nor on [Enterprise Server](https://docs.github.com/en/enterprise-server@latest/packages/learn-github-packages/introduction-to-github-packages) | [Included amounts per plan](https://docs.github.com/en/billing/concepts/product-billing/github-packages) | GitHub service |
+| Artifact Registry | **[Not listed](https://docs.cloud.google.com/artifact-registry/docs/supported-formats)** | Yes | Yes | [0.5 GiB-month free, then per GiB-hour](https://cloud.google.com/artifact-registry/pricing) | Google service |
+| GitLab Self-Managed | Yes | Yes | [Yes, in Free too](https://docs.gitlab.com/user/packages/package_registry/supported_functionality/) | By tier; forwarding to public registries needs a paid one | Not researched for Free |
+| Gitea | Yes | Yes | [Yes](https://docs.gitea.com/usage/packages/overview) | [MIT](https://raw.githubusercontent.com/go-gitea/gitea/main/README.md) | Not researched |
+| Forgejo | Yes | Yes | [Yes](https://forgejo.org/docs/latest/user/packages/) | [GPL v3 or later](https://forgejo.org/faq/) | Not researched |
+| Nexus Repository Community | Yes | Yes | [Yes](https://help.sonatype.com/en/nexus-repository-feature-matrix.html) | [40,000 components and 100,000 requests a day](https://help.sonatype.com/en/ce-onboarding.html), under an EULA | High availability needs the paid edition |
+| Artifactory | [Commercial subscription](https://docs.jfrog.com/installation/docs/feature-comparison-matrix-for-self-mangaged-jpds) | The same | The same | Commercial | Not researched |
+| ProGet Free | Not confirmed | Not confirmed | Not confirmed | [Commercial use permitted, with limits](https://docs.inedo.com/docs/proget/administration/license) | Not researched |
+| Single-language servers | [BaGetter](https://github.com/bagetter/BaGetter/releases), licence UNVERIFIED | [Verdaccio](https://raw.githubusercontent.com/verdaccio/verdaccio/master/README.md), MIT | [devpi](https://pypi.org/project/devpi-server/), MIT | As listed | Community |
+| Pulp | Not mentioned | [Yes](https://pulpproject.org/) | Yes | [GPL-2.0-or-later](https://raw.githubusercontent.com/pulp/pulpcore/main/README.md) | Not researched |
+| Harbor, SUSE Private Registry | [Not mentioned](https://goharbor.io/docs/main/working-with-projects/working-with-oci/) | Not mentioned | Not mentioned | [Apache 2](https://raw.githubusercontent.com/goharbor/harbor/main/README.md); [SUSE's is paid](https://documentation.suse.com/cloudnative/suse-private-registry/html/private-registry/pr-faq.html) | [SUSE, 18 months per release](https://documentation.suse.com/cloudnative/suse-private-registry/html/private-registry/pr-relnotes.html) |
+
+**The rule (RS-D5): use the registry of the forge that holds the code, where it covers the languages in use.** No product is chosen here; that needs a score sheet under ADR 0003, in `02-delivery/pipelines-supply-chain`. Three cases need more:
+
+- **Python on GitHub** needs a second registry, because GitHub Packages does not list Python.
+- **GitHub Packages read from outside GitHub Actions** (developers, Azure Pipelines, Cloud Build) accepts only [a classic personal access token](https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages): a personal credential to issue, rotate and revoke (inference).
+- **Google Cloud** has a registry that belongs to the cloud, not to a forge. It is the alternative for npm and Python, with [roles per repository](https://docs.cloud.google.com/artifact-registry/docs/access-control). .NET needs another registry in any case.
+
+## What an umbrella holds
+
+Four different things go by this name.
+
+| Kind | What it gives | What it does not give |
+|---|---|---|
+| **Manifest of versions**: component, repository, version, commit | A named set that can be reviewed, as in [.NET](https://raw.githubusercontent.com/dotnet/dotnet/main/src/source-manifest.json) | One step for a change that crosses repositories; proof that the set works, unless a test runs on it (inference) |
+| **Umbrella chart**: one Helm chart with [each component as a subchart](https://helm.sh/docs/howto/charts_tips_and_tricks/) | A set that can be [locked](https://helm.sh/docs/helm/helm_dependency/) and deployed | Independence: Helm [makes one release of it](https://helm.sh/docs/topics/charts/), so the components go forward and back together (inference) |
+| **Developer workspace**: a file that [opens several clones together](https://code.visualstudio.com/docs/editing/workspaces/multi-root-workspaces) | Editing and searching across repositories | Any record of versions |
+| **Source mirror**, or a repository of submodules | [A full build from one commit](https://raw.githubusercontent.com/dotnet/dotnet/main/docs/VMR-Design-And-Operation.md) | Simplicity: synchronisation and conflicts, or the failures of submodules |
+
+**Proposed: the manifest, and only when the deployable components of a release come from more than one source repository.** With one product repository the commit names the set, and there is no umbrella. From the first cut the manifest is required (inference).
+
+- **One file per build, never overwritten.** A patch build keeps the number of its release, so one file per release would lose what earlier tenants ran (inference).
+- **In a repository of its own**, not in the environments repository: the set must exist and be tested before an environment uses it, and its writer is another one (inference).
+- **A workspace file may sit next to it** as a convenience. Whether to use an umbrella chart is for `02-delivery/packaging-gitops`.
+
+This is `builds/1.4.1.yaml` of the sample, with invented names and commits. `orders` and `storefront` come from the product repository, `notify` was cut out:
+
+```yaml
+product: shop
+release: "1.4"
+build: 1.4.1
+components:
+  - name: orders
+    repository: shop
+    version: 1.4.1
+    commit: e08d3a6f514bc7290fd8a1e6c53b7294d06fbe18
+  - name: storefront
+    repository: shop
+    version: 1.4.1
+    commit: e08d3a6f514bc7290fd8a1e6c53b7294d06fbe18
+  - name: notify
+    repository: shop-notify
+    version: 2.3.1
+    commit: c41f0b7d92ae5836f1d4e7a09b3c5d2816fae074
+```
+
+## The GitOps repositories
+
+### One per product, per environment or per platform
+
+| Layout | For | Against | Verdict |
+|---|---|---|---|
+| **One per product**, all environments | One place per product. Microsoft's GitOps repository holds [the desired state of all environments](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd) | A folder restricts who approves, not who reads: [permissions stay at repository level](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/concepts/gitops-best-practices). Argo CD warns of a slowdown with [50 or more applications in one repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) | **Proposed** |
+| One per environment | [Access to production for a subset of people](https://raw.githubusercontent.com/fluxcd/website/main/content/en/flux/guides/repository-structure.md), clearer production changes | [Promotion can take more time](https://fluxcd.io/flux/guides/repository-structure/); more repositories | For production only, under a condition of [When to deviate](#when-to-deviate) |
+| One for the platform, all products | One place to look | Microsoft warns of [a bottleneck](https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-workload-management) with different responsibilities and access levels; Argo CD's warning is met sooner | Not proposed |
+
+No source names "one per product, with all environments". Flux's layouts are [a monorepo, or a repository per environment, team or application](https://fluxcd.io/flux/guides/repository-structure/), and this is a reading of the last.
+
+**With Rancher Fleet** the layout stands with one `GitRepo` object that [lists paths](https://fleet.rancher.io/explanations/gitrepo-content) and [targets](https://fleet.rancher.io/how-tos-for-users/gitrepo-targets). Several `GitRepo` objects on the same repository and branch are [advised against](https://documentation.suse.com/cloudnative/continuous-delivery/latest/en/tutorials/best-practices.html), and so are more than 100 watched repositories.
+
+### Folders or branches per environment
+
+**Folders, on one branch.** Google advises [folders instead of branches](https://docs.cloud.google.com/kubernetes-engine/config-sync/docs/concepts/gitops-best-practices), because with branches an upcoming change cannot be told from a permanent difference. Red Hat calls environment branches [an antipattern with Kustomize and Helm](https://developers.redhat.com/articles/2022/07/20/git-workflows-best-practices-gitops-deployments). The price is that a promotion is a copy between folders, not a merge.
+
+Not every source agrees. Microsoft's Arc article [merges to a branch per environment](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd), while [its own tutorial](https://learn.microsoft.com/azure/azure-arc/kubernetes/tutorial-gitops-flux2-ci-cd) uses one branch. For **infrastructure code** Google recommends the opposite, [a separate branch for each environment](https://docs.cloud.google.com/docs/terraform/best-practices/version-control). That is another subject: this rule does not extend to it, and it stays undecided here.
+
+### Which file states what
+
+One fact, one file. No version is written in two places.
+
+| Fact | The only source | Never stated in |
+|---|---|---|
+| **What a build contains** | The commit of the product repository it was made from, which [the tag of the build](/02-delivery/branching.mdx#versions) names; after a cut, the manifest of that build | `<product>-environments`, `tenants` |
+| **Which release and build a tenant runs** | The tenant's [release file](/01-multi-tenant/tenant-releases.mdx#conventions-to-copy). Its repository is not decided here | `tenants` |
+| **Which tenants exist**, with tier, cluster and state | `tenants/<id>.yaml` | `<product>-environments` |
+| **The configuration of an environment** | `<product>-environments`, in the folder of the environment | `tenants` |
+| **The version of something that no tenant file governs**: a development environment without tenants, a component shared by all | `<product>-environments`, in the folder of the environment | `tenants` |
+
+**An environment where tenants run has no single version.** Under ADR 0009 the candidate and the current release run at the same time, and premium tenants stay behind within limits. One version for the whole environment, for an application that tenants run, is therefore an error, and the check refuses it. A file with the release of one tenant is not refused: where those files live is open.
+
+### Who may write
+
+| Writer | `<product>-environments` | `tenants` | What enforces it |
+|---|---|---|---|
+| Developers | Pull request, approved by the owner of the environment's folder | No | [Protected branch, second reviewer, code owners where useful](https://learn.microsoft.com/azure/architecture/example-scenario/gitops-aks/gitops-blueprint-aks) |
+| The build pipeline | [Opens a pull request](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2-ci-cd), does not push | No | A credential for this repository only, and the protected branch. Microsoft's tutorial instead [turns off a protection of the pipeline](https://learn.microsoft.com/azure/azure-arc/kubernetes/tutorial-gitops-flux2-ci-cd) |
+| The promotion step | Versions that no tenant file governs, by pull request. Release files too, if they are placed here | No | A convention, unless a forge rule on paths backs it |
+| `tenant-manager` | No | The only writer, with signed commits | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) |
+| Administrators | Pull request; in an emergency, a recorded bypass | **No commits**: they use the API of the service | Only the service's credential may push. On Azure DevOps a bypass is [an audit event](https://learn.microsoft.com/azure/devops/organizations/audit/auditing-events?view=azure-devops) |
+
+**A path is not a permission.** A credential that may write to a repository may write to all of it. "This writer touches only these files" holds only with a forge rule: [a rule on paths](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) on GitHub, which [needs a paid plan for private repositories](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/repo-rules.md), or [included reviewers](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) on Azure Repos. Without one it is a convention.
+
+**Write access here is a path to the clusters.** Whoever writes to a repository that an Argo CD ApplicationSet reads [can create Applications](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Git/). A flaw in Fleet, [fixed in Rancher 2.14.1](https://documentation.suse.com/cloudnative/rancher-manager/v2.14/en/release-notes/v2.14.1.html), let a tenant with push access read secrets of other namespaces. The pages read on Argo CD's [`AppProject`](https://argo-cd.readthedocs.io/en/stable/user-guide/projects/) and Fleet's [`Policy`](https://fleet.rancher.io/reference/ref-policy) describe limits by repository, none by path.
+
+**Nobody commits by hand to `tenants`, not even in an emergency.** A commit without the trusted key at the head of the branch stops the synchronisation of the tenants, and `tenant-manager` writes nothing on top of it.
+
+- **An urgent change to a tenant** goes through the API of `tenant-manager`. If the service is down, [the tenants keep running, but none can be onboarded, moved, suspended or offboarded](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane) until it is restored. **That includes a suspension during a security incident**: it is the price of having no manual way round.
+- **If a foreign commit lands all the same**, an administrator removes it and returns the branch to the last signed commit, with a recorded lifting of the protection. In the proof of ADR 0006 the service wrote again once the commit was gone (`reference/control-plane/RESULTS.md`, A9); there a test script removed it.
+- **What is left.** A stolen credential can still leave an unsigned commit and stop the synchronisation: a residual risk recorded in [Security of the control plane](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane).
+
+### What is handed to packaging and GitOps
+
+**Where the release files of the tenants live was handed to `02-delivery/packaging-gitops`** (RS-D3). The decider approved the answer on 2026-12-23, in [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md), still `proposed`: two repositories of their own per product, `<product>-releases` and `<product>-releases-prod`, written only by the release writer. Three gaps went with the question. ADR 0012 answers the first two, and accepts the first half of the third as a cost:
+
+1. **Patch builds.** One release has several builds. The tag names the commit of each; something still has to map a build to the digests (the fingerprints) of its artifacts, which ADR 0009 asks for as evidence.
+2. **The first and the last release file of a tenant.** `tenant-manager` writes only the tenant file, and the promotion step has no trigger when a tenant arrives. If the chart needs a release file, onboarding stops, and ADR 0006 marks the tenant `failed` after 30 minutes. When a tenant leaves, nobody removes the file.
+3. **Coupling and unverified values.** With two verified sources in one Application, an unsigned commit among the release files could also stop a suspension that `tenant-manager` has signed (inference). And if the tenants' Applications read shared configuration from `<product>-environments`, which has several writers and is not verified, the rule of ADR 0006 does not cover all of a tenant's values.
+
+Handed over with them: an urgent path for a release, which ADR 0012 gives to a script with an emergency key; and whether Argo CD can verify two repositories, each with its own key, which a trial on the test bed showed on 2026-12-23. Still open: a tenant that uses more than one product; and scale, because [any commit invalidates the cache of every application in the repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) unless an annotation is set.
+
+## Access control, audit and documented limits
+
+### One large repository or many, per forge
+
+| | One large repository | Many repositories |
+|---|---|---|
+| Read separation | None described in the pages read | Per repository |
+| Approval by path, GitHub | [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners): the last match wins, any one listed owner is enough, under 3 MB. [Paid plan](https://raw.githubusercontent.com/github/docs/main/data/reusables/gated-features/code-owners.md) for private repositories | Needed less |
+| Approval by path, Azure Repos | [Included reviewers](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) with a path filter. UNVERIFIED: support for `CODEOWNERS`, which no official page found confirms or denies | Policies can be set [for all repositories of a project](https://learn.microsoft.com/azure/devops/repos/git/repository-settings?view=azure-devops). The Azure DevOps CLI [is not supported on Server](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-policies?view=azure-devops) |
+| Approval by path, GitLab | [Premium or Ultimate](https://docs.gitlab.com/user/project/codeowners/). Users allowed to push directly skip it, and [an ineligible owner is approved automatically](https://docs.gitlab.com/user/project/codeowners/troubleshooting/) | Push rules are [copied to new projects, not linked](https://docs.gitlab.com/user/project/repository/push_rules/) |
+| Approval by path, Gitea | [An option requires code owner approval, and protected file patterns block direct pushes](https://docs.gitea.com/usage/access-control/protected-branches) | Needed less |
+| Approval by path, Forgejo | Not researched: do not assume it from Gitea | Not researched |
+| Approval by path, Secure Source Manager | [Preview, with no groups](https://docs.cloud.google.com/secure-source-manager/docs/codeowners) | [Roles per repository](https://docs.cloud.google.com/secure-source-manager/docs/access-control) |
+| Audit log, GitHub Enterprise Server | [Clone, fetch and push](https://docs.github.com/en/enterprise-server@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/audit-log-events-for-your-enterprise) name the repository and list no path | The repository is the component |
+| Audit log, Azure DevOps | The [Git events](https://learn.microsoft.com/azure/devops/organizations/audit/auditing-events?view=azure-devops) read cover creation, deletion, renaming, default branch and bypass. They include no clone, fetch or ordinary push. UNVERIFIED: whether those are logged | The same events, filtered by component through the repository name. The missing events stay missing |
+| Audit log, Secure Source Manager | [Repository, pull request, branch rule and comment operations](https://docs.cloud.google.com/secure-source-manager/docs/audit-logging) are Data Access events; changes to the access policy of a repository are Admin Activity events. The page lists no method for a push. UNVERIFIED: whether pushes are logged | The same events. Not researched: whether they can be filtered by repository |
+| Credentials of the pipelines | One repository | Tokens across repositories: [limit their scope](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/access-tokens?view=azure-devops) |
+
+**What each platform keeps.**
+
+| Platform | Availability | Retention |
+|---|---|---|
+| Azure DevOps Services | [Public preview, off by default, needs Microsoft Entra ID](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops) | 90 days; streaming for longer |
+| Azure DevOps Server | **[No auditing](https://learn.microsoft.com/azure/devops/organizations/audit/azure-devops-auditing?view=azure-devops)** | None |
+| GitHub Enterprise Cloud | [Audit log and Git events](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/about-the-audit-log-for-your-enterprise) | 180 days, Git events 7; both can be streamed |
+| GitHub Enterprise Server | Git events [only by API, streaming or export](https://docs.github.com/en/enterprise-server@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/audit-log-events-for-your-enterprise) | Not researched |
+| GitLab | [Premium or Ultimate; streaming needs Ultimate](https://docs.gitlab.com/user/compliance/audit_event_types/) | Not researched |
+| Google Cloud, Secure Source Manager | [Data Access events](https://docs.cloud.google.com/secure-source-manager/docs/audit-logging) for repositories and pull requests: check in each project that they are logged. Admin Activity events for the access policy | Not researched |
+| Google Cloud, Cloud Build | [Admin Activity events](https://docs.cloud.google.com/build/docs/securing-builds/audit-logs), a category that is always recorded: creating, updating and running a trigger, creating and approving a build | Not researched |
+
+The two retentions found, for Azure DevOps Services and GitHub Enterprise Cloud, are below the 12 and 24 months of evidence that [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) and [ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md) keep. So the log is streamed or exported **where the platform allows it**. On Azure DevOps Server it cannot be, and the evidence rests on the Git history, the pull requests and the pipeline records (inference). **On Google Cloud**, do not count on the log of Secure Source Manager for who pushed what: whether it records a push is unverified, and its repository events have to be checked project by project. Retention and export there were not researched, so settle both before relying on it as evidence. The number of repositories changes how the log can be filtered, not how long it is kept.
+
+### Documented limits
+
+| Limit | GitHub | Azure Repos (Services) |
+|---|---|---|
+| Repository size | [10 GB recommended](https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits) | [250 GB, below 10 GB recommended](https://learn.microsoft.com/en-us/azure/devops/repos/git/limits) |
+| One push | 2 GB | 5 GB |
+| One file | 100 MB, 1 MB recommended | 100 MB |
+| Shape, recommended | 3,000 entries per folder, depth 50, 5,000 branches | No recommendation found; a path has at most 32,766 characters |
+| Activity per repository | Recommended: 6 pushes a minute, 15 Git reads a second. Also listed: 1,000 open pull requests on one branch, 1 merged pull request a minute | None found |
+| Path filter | [Over 1,000 commits it always runs; over 3,000 files it may not run](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) | None found |
+| Number of repositories | 100,000 | [Advice against thousands in one project](https://learn.microsoft.com/en-us/azure/devops/organizations/security/permission-performance-recommendations?view=azure-devops); [1,000 projects](https://learn.microsoft.com/azure/devops/organizations/settings/work/object-limits?view=azure-devops) |
+
+[GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@latest/repositories/creating-and-managing-repositories/repository-limits) repeats GitHub's guidance on size, push and shape. For Azure DevOps Server no figure was found. GitLab's page [states no size limit](https://docs.gitlab.com/administration/instance_limits/). Secure Source Manager has [500 users and 100 GB per instance](https://docs.cloud.google.com/secure-source-manager/docs/quotas), shared by its repositories.
+
+## Moving from one model to another
+
+| Move | How | Kept | Lost or changed |
+|---|---|---|---|
+| Split a folder out | [`git filter-repo`](https://docs.github.com/en/get-started/using-git/splitting-a-subfolder-out-into-a-new-repository), or [`git subtree split`](https://raw.githubusercontent.com/git/git/master/contrib/subtree/git-subtree.adoc) | The history of the folder | Commit ids; the branches and tags of the original; with `filter-repo`, [signatures](https://raw.githubusercontent.com/newren/git-filter-repo/main/Documentation/git-filter-repo.txt) |
+| Join repositories | [`git filter-repo --to-subdirectory-filter`](https://raw.githubusercontent.com/newren/git-filter-repo/main/README.md) with a tag prefix, then merge | History and prefixed tags | Commit ids and signatures |
+| Move a repository unchanged | [Mirror clone and mirror push](https://docs.cloud.google.com/source-repositories/docs/csr-ssm-migration-guide), while nobody writes | Branches and tags; commit ids too (inference) | [Permissions, policies and pipelines are redone](https://learn.microsoft.com/azure/devops/repos/git/move-git-repos-between-team-projects?view=azure-devops); the Azure Repos import [leaves out large file objects](https://learn.microsoft.com/azure/devops/repos/git/import-git-repository?view=azure-devops) (LFS) |
+| Azure DevOps to GitHub | [GitHub Enterprise Importer](https://docs.github.com/en/migrations/using-github-enterprise-importer/migrating-from-azure-devops-to-github-enterprise-cloud/about-migrations-from-azure-devops-to-github-enterprise-cloud) | Source, pull requests, work item links, repository policies | LFS objects, user-scoped and cross-repository policies; size limits |
+
+[Copybara](https://github.com/google/copybara), Google's tool to keep moving code between repositories, exists and is not proposed: its weekly snapshots are released ["without any manual testing"](https://github.com/google/copybara).
+
+- **Keep the original as evidence** (inference): leave the old repository read-only for as long as its evidence has to be kept, and archive the `commit-map` that `git filter-repo` writes. Old commit ids and signatures can be checked only there.
+- **Cut inside first** (inference): give the part its folder and its owner, and remove every reference across the line. Then move the folder. A folder that still has such references is not ready to leave.
+- **Cost: no source gives a figure**, so there is no estimate here. The work is: history, permissions, policies, pipelines, open pull requests, and everything that uses the code.
+
+## Copy
+
+Runnable piece: `reference/multirepo-sample/`, a documented skeleton of the repositories above with a check of its rules. **Each folder under `repos/` stands for one repository; they are not real separate repositories**, and the components hold no code. It needs Git with `git subtree`, Node and `yq`: no container, no cluster, no account, no network.
+
+```bash
+task multirepo:check
+```
+
+The default of this chapter is a product repository with no cut. The sample shows one cut on purpose, because only a cut makes the umbrella necessary.
+
+```text
+reference/multirepo-sample/repos/
+  shop/                 the product repository: two components, one library, owners, the gate
+  shop-notify/          a component cut out under K1; its README says what the cut costs
+  lib-contracts/        a library that more than one product uses (K3)
+  shop-umbrella/        builds/<build>.yaml, one per build, and a workspace file
+  shop-environments/    environments/<env>/
+  platform/  infrastructure/  tenants/     a README only
+```
+
+| Id | What the check refuses |
+|---|---|
+| M1 | A build whose manifest misses a component, names an unknown repository, or has an inexact version or an incomplete commit id; two versions of one internal library in one build |
+| M2 | A reference from one repository into another by path, a library of another repository without an exact version, a `.gitmodules` file |
+| M3 | A component folder of `shop` without an owner; the last matching line of `CODEOWNERS` decides |
+| M4 | A gate that passes when a job fails or when the detection fails |
+| M5 | An environment that is not a folder; one version for an environment where tenants run the application; a tenant file in `tenants` |
+
+M6 and M7 observe Git: a split keeps the history under new commit ids, and a plain clone leaves the folder of a submodule empty.
+
+### The gate
+
+Copy `repos/shop/ci/` and `components.json` into the product repository. Start it on every pull request, with no path filter:
+
+```bash
+set -e
+git -c core.quotePath=off diff --name-only --no-renames origin/main...HEAD > changed.txt
+node ci/gate.mjs changed.txt -- npm test
+```
+
+| What changed | What runs |
+|---|---|
+| A component | That component |
+| A library of the product | Every component that uses it, also through another library |
+| Documentation (`docs/`, and every `*.md` file, also inside a component) | Nothing, and the gate reports success |
+| Any other file | Every component |
+
+It ends with 1 if a job failed and with 2 if the detection failed. The clone needs the history back to the common ancestor with `main`. The default clone of a build service may not have it: `actions/checkout` [fetches one commit](https://github.com/actions/checkout) unless `fetch-depth` says otherwise. To make the clone of a large repository lighter, a [partial clone](https://git-scm.com/docs/partial-clone) keeps the history and fetches file contents on demand, so the server must stay reachable; a [sparse checkout](https://git-scm.com/docs/git-sparse-checkout), still marked experimental in Git's manual, leaves folders out.
+
+**Limits.** Read them before you copy it:
+
+- **It reads `package.json` only.** A component folder without that file makes the detection fail. .NET and Python need a reader of their own, or a tool from [Build graph tools](#build-graph-tools).
+- **It runs one and the same command in every affected component.** For a product in .NET, Node and Python, a dependency reader is not enough: the command has to be a script of yours that picks the right job for the folder it runs in, or the gate has to be extended with a job per component.
+- **The jobs run one after the other, on one build machine.** A change that selects every component takes the sum of all jobs. Running them in parallel means passing the list of affected components to separate jobs of the build service, with one last check that fails if any of them, or the detection, failed (inference; not in the sample).
+- **A Markdown file never selects a component.** If a component ships Markdown as content, a change to it passes the gate with no test. Narrow the rule `isDocumentation` in `ci/affected.mjs` first.
+- **It trusts the list it is given**, so a list cut short selects too little.
+
+M1 reads the dependency files as they are in the folders, not at the commit that the manifest names. The limits of the other checks are in `reference/multirepo-sample/README.md`. The file that starts the gate on each forge belongs to `02-delivery/pipelines-supply-chain`.
+
+### Adoption checklist
+
+**Decide**
+
+- [ ] Confirm that the product is released as a whole, with one version number. If not, stop: ADR 0009 has to be rewritten first.
+- [ ] Ask whether anybody who works on the product may not read part of it. If so, name the part: it gets a repository of its own (K1).
+- [ ] Check that the forge and the plan can require approval by path. If not, look at K2.
+- [ ] Compare the size and the activity of the repository with the [documented limits](#documented-limits).
+
+**Set up the product repository**
+
+- [ ] Create one folder per component, and use the product's libraries directly from their folders.
+- [ ] Give every component folder an owner, and an owner to the ownership file itself. Do the same for `ci/` and `components.json`: a pull request could otherwise change the gate that judges it (inference).
+- [ ] Keep dependency versions in one place per language.
+- [ ] Give the gate a job for each language in use, and narrow its Markdown rule if a component ships Markdown as content.
+- [ ] Add the gate as the only required check of the build, with no path filter. Break it on purpose once: a failing job and a failing detection must both block the merge.
+
+**Set up the other repositories**
+
+- [ ] Write in the README of each repository which condition it meets.
+- [ ] Create `<product>-environments` with a folder per environment on one branch, a protected branch and an approver per folder.
+- [ ] Let the build pipeline open pull requests there, with a credential for that repository only.
+- [ ] For each rule on paths, record which forge rule enforces it, or write that it is a convention.
+- [ ] Keep `tenants` apart, with `tenant-manager` as its only writer.
+- [ ] Pin packages of other repositories to an exact version, and set up the updater.
+- [ ] Stream or export the audit log where the platform allows it. On Secure Source Manager, check in each project that Data Access events are logged.
+
+**Only after a cut**
+
+- [ ] Create the umbrella repository, with one manifest per build, never overwritten.
+- [ ] Check that no two components of a build use different versions of one internal library.
+- [ ] Keep the original repository read-only for as long as its evidence is needed.
+
+## Verification status
+
+Product statements were read from documentation on 2026-12-22 by the three research lanes of this topic, for the most part through tools that return extracts. The sentences quoted from the .NET e-book, Google's book, the Terraform guidance and Copybara were compared with the live pages on 2026-12-23.
+
+- **Exercised live locally** (macOS 27.3 arm64, Node v26.15.1, git 2.54.0, yq v4.55.1; no container, cluster, network or account):
+  - `task multirepo:check`, 2026-12-23, recorded in `reference/multirepo-sample/RESULTS.md`: **exit 0, 68 tests, 68 passed, 0 skipped**. It covers M1 to M7, each kind of refusal with a control that passes. The task was run again while this chapter was written, the same day: 68 of 68 passed.
+  - `check.sh --ci`, 2026-12-23 (same file), M1 to M5 only: 66 tests, 66 passed.
+  - The gate with a real `git diff`, 2026-12-23 (same file), in a throwaway repository, against a local `main` and with a `node` command as the job: a change in `orders` ran the job of `orders` only, exit 0; with an unknown base, `git diff` failed, left an empty list, and the gate ended with 2.
+  - The gate on a throwaway copy of `repos/shop`, 2026-12-23, with small `node` commands as the job: with `package.json` changed, the jobs of `orders` and `storefront` ran one after the other, exit 0; with only a Markdown file inside `orders` changed, no job ran, exit 0; with the `package.json` of `orders` removed, the detection failed, exit 2.
+  - The check broken on purpose, 2026-12-23 (same file): 41 faults put into copies of the scripts one at a time. The tests caught 39; one test was corrected and one added, and the other two were then caught.
+  - `git subtree split` and a plain clone with a submodule, 2026-12-23 (M6 and M7): of five commits, the three that touched the component were kept, all under new ids; the folder of the submodule was empty until `git submodule update --init`.
+  - The totals, the readings and every sensitivity figure of the matrix, recomputed from the cells on 2026-12-23 with a short Node script: all as printed here.
+  - `task content:lint` and `task site:build`, 2026-12-23: `content lint OK`, and exit 0 for both locales. They show that the chapter and ADR 0011 have the required sections and that the page compiles, nothing about the products.
+- **Not exercised:**
+  - Every forge and build service: path filters, required checks, the enforcement of `CODEOWNERS`, included reviewers, rules on paths, the merge queue, audit logs and their retention. M4 tests the selection as data, not GitHub, Azure Pipelines or Cloud Build.
+  - The gate with `npm test` or with real components, and with .NET or Python projects.
+  - The check on Linux or in a CI runner, and with other versions of Git, Node or `yq`. M1 to M5 are in the CI workflow of this repository, which had not run with them on 2026-12-23.
+  - Every package registry, the updaters, and the build graph tools (`dotnet-affected`, Nx, Turborepo, Pants).
+  - Reading the dependency files at the commits that a manifest names, across real repositories.
+  - `git filter-repo`, joining repositories, and every move between forges.
+  - The environments repository with a GitOps tool: Argo CD, Flux or Fleet. The tenants repository was exercised in the proof of ADR 0006, not here.
+  - The workspace file in an editor.

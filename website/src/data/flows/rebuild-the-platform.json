@@ -1,0 +1,557 @@
+{
+  "id": "rebuild-the-platform",
+  "title": {
+    "en": "Rebuilding the platform in 15 steps",
+    "it": "Ricostruire la piattaforma in 15 passi"
+  },
+  "nodes": [
+    {
+      "id": "open",
+      "label": {
+        "en": "1 Open",
+        "it": "1 Apri"
+      },
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "arch",
+      "label": {
+        "en": "2 Envelopes, archive",
+        "it": "2 Buste, archivio"
+      },
+      "x": 154,
+      "y": 0
+    },
+    {
+      "id": "shut",
+      "label": {
+        "en": "3 Shut the old out",
+        "it": "3 Escludi il vecchio"
+      },
+      "x": 308,
+      "y": 0
+    },
+    {
+      "id": "place",
+      "label": {
+        "en": "4 New cluster",
+        "it": "4 Nuovo cluster"
+      },
+      "x": 0,
+      "y": 72
+    },
+    {
+      "id": "ident",
+      "label": {
+        "en": "5 Identities",
+        "it": "5 Identità"
+      },
+      "x": 154,
+      "y": 72
+    },
+    {
+      "id": "git",
+      "label": {
+        "en": "6 Git, read only",
+        "it": "6 Git, sola lettura"
+      },
+      "x": 308,
+      "y": 72
+    },
+    {
+      "id": "argo",
+      "label": {
+        "en": "7 Argo CD, sync off",
+        "it": "7 Argo CD, sync spento"
+      },
+      "x": 0,
+      "y": 144
+    },
+    {
+      "id": "db",
+      "label": {
+        "en": "8 Databases",
+        "it": "8 Database"
+      },
+      "x": 154,
+      "y": 144
+    },
+    {
+      "id": "bao",
+      "label": {
+        "en": "9 OpenBao",
+        "it": "9 OpenBao"
+      },
+      "x": 308,
+      "y": 144
+    },
+    {
+      "id": "dns",
+      "label": {
+        "en": "10 DNS, certificates",
+        "it": "10 DNS, certificati"
+      },
+      "x": 0,
+      "y": 216
+    },
+    {
+      "id": "cmp",
+      "label": {
+        "en": "11 Compare and sign",
+        "it": "11 Confronta e firma"
+      },
+      "x": 154,
+      "y": 216
+    },
+    {
+      "id": "write",
+      "label": {
+        "en": "12 Write the list",
+        "it": "12 Scrivi la lista"
+      },
+      "x": 308,
+      "y": 216
+    },
+    {
+      "id": "kc",
+      "label": {
+        "en": "13 Keycloak",
+        "it": "13 Keycloak"
+      },
+      "x": 0,
+      "y": 288
+    },
+    {
+      "id": "ten",
+      "label": {
+        "en": "14 Tenants",
+        "it": "14 Tenant"
+      },
+      "x": 154,
+      "y": 288
+    },
+    {
+      "id": "try",
+      "label": {
+        "en": "15 Try it",
+        "it": "15 Prova"
+      },
+      "x": 308,
+      "y": 288
+    },
+    {
+      "id": "moved",
+      "label": {
+        "en": "Something moved",
+        "it": "Qualcosa è cambiato"
+      },
+      "x": 0,
+      "y": 372
+    },
+    {
+      "id": "back",
+      "label": {
+        "en": "Back to 11",
+        "it": "Torna all'11"
+      },
+      "x": 154,
+      "y": 372
+    },
+    {
+      "id": "sign",
+      "label": {
+        "en": "Two new signatures",
+        "it": "Due nuove firme"
+      },
+      "x": 308,
+      "y": 372
+    },
+    {
+      "id": "gone",
+      "label": {
+        "en": "Git is gone",
+        "it": "Git è perso"
+      },
+      "x": 0,
+      "y": 444
+    },
+    {
+      "id": "stop",
+      "label": {
+        "en": "Stop all writers",
+        "it": "Ferma chi scrive"
+      },
+      "x": 154,
+      "y": 444
+    },
+    {
+      "id": "three",
+      "label": {
+        "en": "Steps 6, 11, 12",
+        "it": "Passi 6, 11, 12"
+      },
+      "x": 308,
+      "y": 444
+    },
+    {
+      "id": "attack",
+      "label": {
+        "en": "Attack, or unknown",
+        "it": "Attacco, o dubbio"
+      },
+      "x": 0,
+      "y": 516
+    },
+    {
+      "id": "before",
+      "label": {
+        "en": "Archive from before",
+        "it": "Archivio precedente"
+      },
+      "x": 154,
+      "y": 516
+    },
+    {
+      "id": "empty",
+      "label": {
+        "en": "New, empty OpenBao",
+        "it": "OpenBao nuovo, vuoto"
+      },
+      "x": 308,
+      "y": 516
+    }
+  ],
+  "edges": [
+    {
+      "from": "open",
+      "to": "arch"
+    },
+    {
+      "from": "arch",
+      "to": "shut"
+    },
+    {
+      "from": "shut",
+      "to": "place"
+    },
+    {
+      "from": "place",
+      "to": "ident"
+    },
+    {
+      "from": "ident",
+      "to": "git"
+    },
+    {
+      "from": "git",
+      "to": "argo"
+    },
+    {
+      "from": "argo",
+      "to": "db"
+    },
+    {
+      "from": "db",
+      "to": "bao"
+    },
+    {
+      "from": "bao",
+      "to": "dns"
+    },
+    {
+      "from": "dns",
+      "to": "cmp"
+    },
+    {
+      "from": "cmp",
+      "to": "write"
+    },
+    {
+      "from": "write",
+      "to": "kc"
+    },
+    {
+      "from": "kc",
+      "to": "ten"
+    },
+    {
+      "from": "ten",
+      "to": "try"
+    },
+    {
+      "from": "moved",
+      "to": "back"
+    },
+    {
+      "from": "back",
+      "to": "sign"
+    },
+    {
+      "from": "gone",
+      "to": "stop"
+    },
+    {
+      "from": "stop",
+      "to": "three"
+    },
+    {
+      "from": "attack",
+      "to": "before"
+    },
+    {
+      "from": "before",
+      "to": "empty"
+    }
+  ],
+  "steps": [
+    {
+      "title": {
+        "en": "1. Open the incident",
+        "it": "1. Apri l'incidente"
+      },
+      "body": {
+        "en": "Needs: two people, one who acts and one who reads aloud. Say whether it is a loss or an attack; if nobody knows, it is an attack. The step writes the time of the loss and the minutes of data that may be lost into the incident file. The last line of every step begins with OK. After two failures of one person, somebody else goes on.",
+        "it": "Serve: due persone, una che agisce e una che legge ad alta voce. Di' se è una perdita o un attacco; se nessuno lo sa, è un attacco. Il passo scrive nel file dell'incidente l'ora della perdita e i minuti di dati che si possono perdere. L'ultima riga di ogni passo inizia con OK. Dopo due errori della stessa persona, continua qualcun altro."
+      },
+      "highlight": [
+        "open"
+      ]
+    },
+    {
+      "title": {
+        "en": "2. Open the envelopes, then the archive",
+        "it": "2. Apri le buste, poi l'archivio"
+      },
+      "body": {
+        "en": "Needs: one pair of sealed envelopes and the daily archive, both kept outside the platform. The signature is checked with the public key on paper before anything from the archive is run. An older archive is never taken in silence: a person names it and gives a reason. In the local run files in one folder stood in for the envelopes.",
+        "it": "Serve: una coppia di buste sigillate e l'archivio giornaliero, entrambi conservati fuori dalla piattaforma. La firma si controlla con la chiave pubblica su carta prima di eseguire qualsiasi cosa presa dall'archivio. Un archivio più vecchio non si prende mai in silenzio: una persona lo indica per nome e ne scrive il motivo. Nella prova locale, al posto delle buste c'erano file in una cartella."
+      },
+      "highlight": [
+        "arch"
+      ]
+    },
+    {
+      "title": {
+        "en": "3. Shut the old platform out",
+        "it": "3. Escludi la vecchia piattaforma"
+      },
+      "body": {
+        "en": "Needs: the emergency accounts from the envelopes. The old management cluster loses its access to Git, to the stores and to the tenants' clusters. Each old credential is tried and has to be refused. Otherwise two platforms could give orders at the same time. Not exercised in the local run.",
+        "it": "Serve: gli account di emergenza che stanno nelle buste. Il vecchio cluster di gestione perde l'accesso a Git, agli storage e ai cluster dei tenant. Ogni vecchia credenziale viene provata e deve essere rifiutata. Altrimenti due piattaforme potrebbero dare ordini nello stesso momento. Non esercitato nella prova locale."
+      },
+      "highlight": [
+        "shut"
+      ]
+    },
+    {
+      "title": {
+        "en": "4. Build the place",
+        "it": "4. Costruisci il posto"
+      },
+      "body": {
+        "en": "Needs: the accounts, the state files from the archive and the copy of the images. Network and cluster are made new from code. A lost cluster is never repaired. You see the nodes ready, and no credential of any tenant's cluster on it.",
+        "it": "Serve: gli account, i file di stato presi dall'archivio e la copia delle immagini. Rete e cluster nascono nuovi dal codice. Un cluster perso non si ripara mai. Vedi i nodi pronti, e nessuna credenziale dei cluster dei tenant al loro interno."
+      },
+      "highlight": [
+        "place"
+      ]
+    },
+    {
+      "title": {
+        "en": "5. Give it its identities",
+        "it": "5. Assegna le identità"
+      },
+      "body": {
+        "en": "Needs: the new cluster and a person with an emergency account. To the cloud a new cluster is a stranger, so it cannot read the backups until a person grants it access. You see a test Pod read one backup file. Not exercised: no cloud was used.",
+        "it": "Serve: il nuovo cluster e una persona con un account di emergenza. Per il cloud un cluster nuovo è uno sconosciuto, quindi non può leggere i backup finché una persona non gli dà accesso. Vedi un Pod di prova leggere un file di backup. Non esercitato: non è stato usato nessun cloud."
+      },
+      "highlight": [
+        "ident"
+      ]
+    },
+    {
+      "title": {
+        "en": "6. Bring Git back, read only",
+        "it": "6. Riporta Git, in sola lettura"
+      },
+      "body": {
+        "en": "Needs: the old platform shut out, and the Git host or the newest bundles of the archive. Nobody may write yet. You see the last commit with its hour, and a test push that is refused.",
+        "it": "Serve: la vecchia piattaforma esclusa, e l'host Git oppure i bundle più recenti dell'archivio. Nessuno può ancora scrivere. Vedi l'ultimo commit con la sua ora, e un push di prova rifiutato."
+      },
+      "highlight": [
+        "git"
+      ]
+    },
+    {
+      "title": {
+        "en": "7. Install Argo CD with sync off",
+        "it": "7. Installa Argo CD con il sync spento"
+      },
+      "body": {
+        "en": "Needs: the cluster, Git, the images and the public keys from the archive. A person syncs only the platform's own parts, by hand. The controller that creates the tenants' Applications stays at zero. You see 0 tenants and 0 automatic syncs: nothing may act on tenants before the comparison is signed.",
+        "it": "Serve: il cluster, Git, le immagini e le chiavi pubbliche dell'archivio. Una persona sincronizza a mano solo le parti della piattaforma. Il controller che crea le Application dei tenant resta a zero. Vedi 0 tenant e 0 sync automatici: nulla può agire sui tenant prima che il confronto sia firmato."
+      },
+      "highlight": [
+        "argo"
+      ]
+    },
+    {
+      "title": {
+        "en": "8. Recover the databases",
+        "it": "8. Recupera i database"
+      },
+      "body": {
+        "en": "Needs: the operators, the backups and the key that opens them. The tenant registry and OpenBao come back to one and the same moment. A gap larger than the one accepted in step 1 is refused until a person accepts it by name. If the backups are gone, only the dumps in the archive are left, up to a day old. That way back has never been run, and no script does it yet.",
+        "it": "Serve: gli operator, i backup e la chiave che li apre. Il registro dei tenant e OpenBao tornano a uno stesso momento. Un intervallo più grande di quello accettato al passo 1 viene rifiutato finché una persona non lo accetta con il proprio nome. Se i backup sono persi restano solo i dump nell'archivio, vecchi al massimo di un giorno. Questa via non è mai stata provata, e nessuno script la esegue ancora."
+      },
+      "highlight": [
+        "db"
+      ]
+    },
+    {
+      "title": {
+        "en": "9. Open OpenBao and read it whole",
+        "it": "9. Apri OpenBao e leggilo per intero"
+      },
+      "body": {
+        "en": "Needs: its database, and its key from the provider's secret store, or two shares of three on premises. A damaged copy can open without an error, so every key is read and the parts are compared. Then the old tokens and the root token are revoked. Only now the service tenant-manager starts, in recovery mode: it changes nothing, and answers 503 to a test change. Its signing key is in OpenBao.",
+        "it": "Serve: il suo database, e la sua chiave dal secret store del provider, oppure due quote su tre on premises. Una copia danneggiata può aprirsi senza errori, quindi si legge ogni chiave e si confrontano le parti. Poi si revocano i vecchi token e il root token. Solo ora parte il servizio tenant-manager, in modalità di recupero: non cambia nulla, e risponde 503 a una modifica di prova. La sua chiave di firma sta in OpenBao."
+      },
+      "highlight": [
+        "bao"
+      ]
+    },
+    {
+      "title": {
+        "en": "10. DNS, certificates, images",
+        "it": "10. DNS, certificati, immagini"
+      },
+      "body": {
+        "en": "Needs: the accounts for DNS, and the secrets from OpenBao. On premises the object store comes first, then the registry of images. You see an image pulled by its digest, with a good signature. In the local run only the registry of charts came back; DNS and certificates were not exercised.",
+        "it": "Serve: gli account per il DNS, e i segreti presi da OpenBao. On premises viene prima l'object storage, poi il registry delle immagini. Vedi un'immagine scaricata tramite il suo digest, con una firma valida. Nella prova locale è tornato solo il registry dei chart; DNS e certificati non sono stati esercitati."
+      },
+      "highlight": [
+        "dns"
+      ]
+    },
+    {
+      "title": {
+        "en": "11. Compare, ask, sign",
+        "it": "11. Confronta, chiedi, firma"
+      },
+      "body": {
+        "en": "Needs: the registry, Git, the last known list, the incident file and the state of each living cluster, or a person who declares that cluster lost. For each tenant the later generation wins and, within it, the more closed state. Ask those who gave orders in the gap. Then two different people sign the list.",
+        "it": "Serve: il registro, Git, l'ultima lista nota, il file dell'incidente e lo stato di ogni cluster ancora vivo, oppure una persona che dichiara perso quel cluster. Per ogni tenant vince la generazione più recente e, al suo interno, lo stato più chiuso. Chiedi a chi ha dato ordini nell'intervallo. Poi due persone diverse firmano la lista."
+      },
+      "highlight": [
+        "cmp"
+      ]
+    },
+    {
+      "title": {
+        "en": "12. Write only that list",
+        "it": "12. Scrivi solo quella lista"
+      },
+      "body": {
+        "en": "Needs: the list and its two signatures. The list is made again from the sources, and is applied only if it is the signed one, byte for byte. Rows are written first, then files. You see 0 differences.",
+        "it": "Serve: la lista e le sue due firme. La lista viene rifatta dalle fonti, e si applica solo se è identica a quella firmata, byte per byte. Prima si scrivono le righe, poi i file. Vedi 0 differenze."
+      },
+      "highlight": [
+        "write"
+      ]
+    },
+    {
+      "title": {
+        "en": "13. Clean Keycloak, then open it",
+        "it": "13. Ripulisci Keycloak, poi aprilo"
+      },
+      "body": {
+        "en": "Needs: its database, the signed list, secrets and certificates. The backup also brings back accounts that were closed and persons who were erased since. They are removed before anybody can sign in; a second run says 0 and 0. Not exercised in the local run.",
+        "it": "Serve: il suo database, la lista firmata, i segreti e i certificati. Il backup riporta anche gli account chiusi e le persone cancellate nel frattempo. Si rimuovono prima che chiunque possa accedere; una seconda esecuzione dice 0 e 0. Non esercitato nella prova locale."
+      },
+      "highlight": [
+        "kc"
+      ]
+    },
+    {
+      "title": {
+        "en": "14. Connect the tenants",
+        "it": "14. Collega i tenant"
+      },
+      "body": {
+        "en": "Needs: everything above, one cluster at a time. On a lost cluster the tenants' server is restored before the sync. Its databases are compared with the registry: one that no living tenant has stops the step until a named person decides. Every tenant there stays closed until one person records its restore and somebody else resumes it. On a living cluster External Secrets stops first and newer passwords are written back to OpenBao; otherwise an old password replaces the good one without an error.",
+        "it": "Serve: tutto ciò che precede, un cluster alla volta. Su un cluster perso il server dei tenant si ripristina prima del sync. I suoi database si confrontano con il registro: se uno non appartiene a nessun tenant attivo, il passo si ferma finché una persona non decide e lo scrive a suo nome. Ogni tenant di quel cluster resta chiuso finché una persona non registra il suo ripristino e un'altra non lo riattiva. Su un cluster vivo si ferma prima External Secrets e si riscrivono in OpenBao le password più recenti; altrimenti una vecchia password sostituisce quella buona senza un errore."
+      },
+      "highlight": [
+        "ten"
+      ]
+    },
+    {
+      "title": {
+        "en": "15. Try it and stop the clock",
+        "it": "15. Prova e ferma l'orologio"
+      },
+      "body": {
+        "en": "Needs: connected tenants, CI and alerts. A synthetic tenant is suspended and resumed, a test alert arrives by a path outside the platform, and each purge on hold is confirmed or withdrawn by name. Backups start in new folders and a new archive is made. What was opened from the envelopes is destroyed, and new envelopes are sealed.",
+        "it": "Serve: i tenant collegati, la CI e gli allarmi. Un tenant sintetico viene sospeso e riattivato, un allarme di prova arriva per una via esterna alla piattaforma, e ogni purge in attesa viene confermata o ritirata per nome. I backup ripartono in cartelle nuove e si crea un nuovo archivio. Ciò che è stato aperto dalle buste viene distrutto, e si sigillano buste nuove."
+      },
+      "highlight": [
+        "try"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: something moved after the signature",
+        "it": "Deviazione: qualcosa è cambiato dopo la firma"
+      },
+      "body": {
+        "en": "A row, the head of Git or an order changed after the two people signed, for example an urgent suspension. Step 12 refuses the list. Go back to step 11, make the list again and have it signed again. In the local run a head that moved and the signatures of another list were both refused.",
+        "it": "Una riga, l'ultimo commit di Git o un ordine è cambiato dopo le due firme, per esempio per una sospensione urgente. Il passo 12 rifiuta la lista. Torna al passo 11, rifai la lista e falla firmare di nuovo. Nella prova locale sono stati rifiutati sia un commit arrivato dopo la firma sia le firme di un'altra lista."
+      },
+      "highlight": [
+        "write",
+        "moved",
+        "back",
+        "cmp",
+        "sign"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: Git is gone, the platform lives",
+        "it": "Deviazione: Git è perso, la piattaforma è viva"
+      },
+      "body": {
+        "en": "At once, whatever the reason: sync off, the controller of the Applications at zero, tenant-manager in recovery mode. An older Git could open a closed tenant. Then only steps 6, 11 and 12, against the living registry. Sync never comes back without a comparison. In a local trial with an older copy of Git nobody was opened.",
+        "it": "Subito, qualunque sia il motivo: sync spento, controller delle Application a zero, tenant-manager in modalità di recupero. Un Git più vecchio potrebbe aprire un tenant chiuso. Poi solo i passi 6, 11 e 12, rispetto al registro vivo. Il sync non torna mai senza un confronto. In una prova locale con una copia di Git più vecchia non si è aperto nessun tenant."
+      },
+      "highlight": [
+        "gone",
+        "stop",
+        "three",
+        "git",
+        "cmp",
+        "write"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: an attack, or nobody knows",
+        "it": "Deviazione: un attacco, o nessuno lo sa"
+      },
+      "body": {
+        "en": "Step 1 also takes the start of the first intrusion. The archive and the moment of the registry must be from before it. For the tenants' data a named person chooses and says why: an earlier moment, or the newest, which may bring back what the intruder wrote. The changes to the platform since that date are read, OpenBao starts new and empty, and the signing keys are replaced. In the local run an archive, a moment and a named moment for the tenants' data from after the intrusion were refused; choosing the newest data is allowed, with a reason. The new, empty OpenBao is not built, so step 9 is refused too.",
+        "it": "Il passo 1 registra anche l'inizio della prima intrusione. L'archivio e il momento del registro devono essere precedenti. Per i dati dei tenant una persona indicata per nome sceglie e dice perché: un momento precedente, oppure il più recente, che può riportare ciò che ha scritto l'intruso. Si leggono le modifiche fatte alla piattaforma da quella data, OpenBao riparte nuovo e vuoto, e le chiavi di firma si sostituiscono. Nella prova locale sono stati rifiutati un archivio, un momento e un momento indicato per i dati dei tenant successivi all'intrusione; scegliere i dati più recenti è permesso, con un motivo. L'OpenBao nuovo e vuoto non è costruito, quindi anche il passo 9 viene rifiutato."
+      },
+      "highlight": [
+        "attack",
+        "before",
+        "empty",
+        "open",
+        "arch",
+        "bao"
+      ]
+    }
+  ]
+}

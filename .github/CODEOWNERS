@@ -10,17 +10,22 @@
 # Default owner of everything.
 * @massilp
 
-# This file, and the workflow that runs the gates.
+# This file, the workflow that runs the gates, and the action that prepares its jobs.
 /.github/CODEOWNERS @massilp
+/.github/actions/ @massilp
 /.github/workflows/ @massilp
 
 # Section folders, English and Italian.
 /website/docs/00-foundations/ @massilp
 /website/docs/adr/ @massilp
 /website/docs/compliance/ @massilp
+/website/docs/01-multi-tenant/ @massilp
+/website/docs/02-delivery/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/00-foundations/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/adr/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/compliance/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/ @massilp
 
 # Chapter 00-foundations/docs-as-code: the chapter and its folder of exception records.
 /website/docs/00-foundations/docs-as-code.mdx @massilp
@@ -33,3 +38,99 @@
 /website/i18n/it/docusaurus-plugin-content-docs/current/00-foundations/governance.md @massilp
 /website/docs/exceptions/00-foundations/governance/ @massilp
 /website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/00-foundations/governance/ @massilp
+
+# Chapter 01-multi-tenant/agnostic-vs-native: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/agnostic-vs-native.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/agnostic-vs-native.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/agnostic-vs-native/ @massilp
+
+# Chapter 01-multi-tenant/control-plane: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/control-plane.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/control-plane.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/control-plane/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/control-plane/ @massilp
+
+# Chapter 01-multi-tenant/identity-routing: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/identity-routing.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/identity-routing.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/identity-routing/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/identity-routing/ @massilp
+
+# Chapter 01-multi-tenant/operator-access: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/operator-access.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/operator-access.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/operator-access/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/operator-access/ @massilp
+
+# Chapter 01-multi-tenant/tenancy-models: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenancy-models.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenancy-models.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenancy-models/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenancy-models/ @massilp
+
+# Chapter 01-multi-tenant/tenant-data: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenant-data.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-data.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenant-data/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-data/ @massilp
+
+# Chapter 01-multi-tenant/tenant-releases: the chapter and its folder of exception records.
+/website/docs/01-multi-tenant/tenant-releases.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/01-multi-tenant/tenant-releases.mdx @massilp
+/website/docs/exceptions/01-multi-tenant/tenant-releases/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/01-multi-tenant/tenant-releases/ @massilp
+
+# Chapter 02-delivery/branching: the chapter and its folder of exception records.
+/website/docs/02-delivery/branching.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/branching.mdx @massilp
+/website/docs/exceptions/02-delivery/branching/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/branching/ @massilp
+
+# Chapter 02-delivery/repo-strategy: the chapter and its folder of exception records.
+/website/docs/02-delivery/repo-strategy.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/repo-strategy.mdx @massilp
+/website/docs/exceptions/02-delivery/repo-strategy/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/repo-strategy/ @massilp
+
+# Chapter 02-delivery/packaging-gitops: the chapter and its folder of exception records.
+/website/docs/02-delivery/packaging-gitops.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/packaging-gitops.mdx @massilp
+/website/docs/exceptions/02-delivery/packaging-gitops/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/packaging-gitops/ @massilp
+
+# Chapter 02-delivery/pipelines-supply-chain: the chapter and its folder of exception records.
+/website/docs/02-delivery/pipelines-supply-chain.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/02-delivery/pipelines-supply-chain.mdx @massilp
+/website/docs/exceptions/02-delivery/pipelines-supply-chain/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/02-delivery/pipelines-supply-chain/ @massilp
+
+# Chapter 03-database-releases/schema-change-and-rollback: the chapter and its folder of exception records.
+/website/docs/03-database-releases/schema-change-and-rollback.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/schema-change-and-rollback.mdx @massilp
+/website/docs/exceptions/03-database-releases/schema-change-and-rollback/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/schema-change-and-rollback/ @massilp
+
+# Chapter 03-database-releases/service-contracts-and-events: the chapter and its folder of exception records.
+/website/docs/03-database-releases/service-contracts-and-events.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/03-database-releases/service-contracts-and-events.mdx @massilp
+/website/docs/exceptions/03-database-releases/service-contracts-and-events/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/03-database-releases/service-contracts-and-events/ @massilp
+
+# Chapter 04-business-continuity/tenant-recovery: the chapter and its folder of exception records.
+/website/docs/04-business-continuity/tenant-recovery.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/tenant-recovery.mdx @massilp
+/website/docs/exceptions/04-business-continuity/tenant-recovery/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/tenant-recovery/ @massilp
+
+# Chapter 04-business-continuity/platform-recovery: the chapter and its folder of exception records.
+/website/docs/04-business-continuity/platform-recovery.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/platform-recovery.mdx @massilp
+/website/docs/exceptions/04-business-continuity/platform-recovery/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/platform-recovery/ @massilp
+
+# Chapter 04-business-continuity/provider-migration: the chapter and its folder of exception records.
+/website/docs/04-business-continuity/provider-migration.mdx @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/04-business-continuity/provider-migration.mdx @massilp
+/website/docs/exceptions/04-business-continuity/provider-migration/ @massilp
+/website/i18n/it/docusaurus-plugin-content-docs/current/exceptions/04-business-continuity/provider-migration/ @massilp

@@ -1,0 +1,60 @@
+# The piece's namespaces (design point 2). The five tenants carry their id, tier and ring
+# (ADR 0004, ADR 0009) and Pod Security restricted; tenant-releases holds the piece's Git
+# server and webhook receiver. None of these names is used by another piece.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-releases
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-tr-int
+  labels:
+    tenant.cad/id: tr-int
+    tenant.cad/tier: standard
+    tenant.cad/ring: internal
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-tr-early
+  labels:
+    tenant.cad/id: tr-early
+    tenant.cad/tier: standard
+    tenant.cad/ring: early
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-tr-std-a
+  labels:
+    tenant.cad/id: tr-std-a
+    tenant.cad/tier: standard
+    tenant.cad/ring: standard
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-tr-std-b
+  labels:
+    tenant.cad/id: tr-std-b
+    tenant.cad/tier: standard
+    tenant.cad/ring: standard
+    pod-security.kubernetes.io/enforce: restricted
+---
+# Stands in for a dedicated cluster: a namespace on the shared node.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-tr-prem
+  labels:
+    tenant.cad/id: tr-prem
+    tenant.cad/tier: premium
+    tenant.cad/ring: premium
+    pod-security.kubernetes.io/enforce: restricted

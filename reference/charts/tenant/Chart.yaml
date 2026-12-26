@@ -1,0 +1,10 @@
+apiVersion: v2
+name: tenant
+description: >-
+  One tenant of the platform (ADR 0004, 0005, 0006): namespace tenant-<id> with the
+  isolation guardrails, the tenant's database (standard: Database and DatabaseRole on the
+  shared CloudNativePG cluster; premium: a CloudNativePG cluster of its own), the
+  provisioning Job and the delivery of the database credential through OpenBao and
+  External Secrets. Values are the tenant file tenants/<id>.yaml plus platform settings.
+type: application
+version: 0.1.0

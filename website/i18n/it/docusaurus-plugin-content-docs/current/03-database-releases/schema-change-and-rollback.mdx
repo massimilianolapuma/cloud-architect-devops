@@ -1,0 +1,723 @@
+---
+doc_type: chapter
+title: 'Modifica dello schema e rollback garantito'
+owner: Massimiliano La Puma
+owner_handle: '@massilp'
+status: draft
+last_reviewed: 2026-12-24
+source_sha256: 72eada50e1e0e4d2d51bae89259fc73839231b6aafbfcc39c584c3b915e1b213
+---
+
+import FlowExplorer from '@site/src/components/FlowExplorer';
+import expandContract from '@site/src/data/flows/expand-contract.json';
+
+# Modifica dello schema e rollback garantito
+
+## Capire
+
+**Il problema.** Una nuova versione di un programma ha spesso bisogno del suo database in una forma nuova: un'altra colonna, un altro tipo, un'altra regola. Se la nuova versione si rivela sbagliata, il programma si può ripristinare in un minuto. Il database no: è cambiato, gli utenti hanno continuato a scriverci, e ciò che è stato rimosso è perso.
+
+**Perché conta.**
+
+- *I clienti non si muovono insieme.* Una release raggiunge i tenant nell'arco di settimane, e fino a [cinque release sono in produzione nello stesso momento](/01-multi-tenant/tenant-releases.mdx#il-vincolo). Ogni tenant ha [un database proprio](/01-multi-tenant/tenant-data.mdx), quindi ogni database è a un punto diverso della storia.
+- *Un backup non è una via di ritorno.* Ripristinare un database a stamattina cancella anche tutto ciò che è stato salvato da stamattina, dati buoni compresi.
+- *I vecchi programmi non sempre si fermano quando gli si dice di farlo.* Uno che resta bloccato per dieci minuti e si risveglia può ancora scrivere in un database che è andato avanti.
+
+**Il risultato.** Un team può ritirare una release senza toccare il database e senza perdere nulla di quanto memorizzato. Il prezzo è la pazienza: cambiare la forma dei dati esistenti richiede quattro release, non una.
+
+![Una colonna rinominata in quattro release: per R1, R2, R3 e R4, che cosa deve valere prima che la release parta, quali colonne scrive e legge, i valori che accetta, i due login che hanno diritti, e perché tornare indietro di una release è sicuro](pathname:///diagrams/03-database-releases/expand-contract.svg)
+
+**Che cosa fa un team per rinominare una colonna:**
+
+- **R1.** Aggiunge la nuova colonna. Scrive in entrambe, legge la vecchia. Copia in background i valori esistenti.
+- **R2.** Legge la nuova, scrive ancora in entrambe.
+- **R3.** Scrive solo la nuova.
+- **R4.** Rimuove la vecchia.
+
+*Una volta per ciascun prodotto, prima della sua prima modifica di questo tipo*, c'è una release in più. Non cambia alcun dato e si limita a dare all'applicazione un login di database proprio.
+
+**Che cosa dà in cambio la piattaforma:**
+
+- **È il database stesso a tenere fuori le vecchie release.** Solo la release più recente e quella precedente possono lavorare sui dati di un tenant.
+- **Una release che non può girare viene rifiutata prima che cambi i dati.** Quel tenant resta sulla sua versione, e gli altri proseguono.
+- **Nulla che contenga dati viene rimosso senza una copia** che sia stata riletta e confrontata.
+
+### Quattro vie di ritorno
+
+Vanno dalla più economica alla più costosa. Solo l'ultima perde dati, quindi solo l'ultima richiede un'approvazione prima dell'atto.
+
+![Quattro livelli di rollback, dallo spegnere un flag al ripristinare un tenant a un istante: quando usare ciascuno, che cosa si perde, quando non è disponibile e chi decide](pathname:///diagrams/03-database-releases/rollback-levels.svg)
+
+### Una modifica, passo per passo
+
+Le diramazioni mostrano un rollback, un secondo rollback che viene rifiutato, e un tenant la cui migrazione viene rifiutata.
+
+<FlowExplorer flow={expandContract} />
+
+### Le parole usate qui
+
+| Parola | Significato |
+|---|---|
+| **Schema** | La forma di un database: le sue tabelle, colonne, tipi e regole |
+| **Migrazione** | La modifica che una release apporta a uno schema |
+| **Tenant** | Un cliente, o un'unità di un cliente, con i propri dati. Un **tenant sintetico** è uno dei nostri, usato per i test in produzione |
+| **Release, build** | 1.6 è una release; 1.6.2 è una sua build. Una **patch build** corregge una release già uscita |
+| **`previous`** | La release precedente, come la dichiara la build stessa. Le due insieme sono **la coppia** |
+| **R0, R1, R2, R3, R4** | La release precedente a un cambio di forma, e le quattro che lo realizzano |
+| **Backfill** | Il lavoro in background che riempie la nuova colonna a partire dalla vecchia |
+| **Migrator** | Il nostro piccolo programma che esegue una migrazione, con i suoi controlli e limiti |
+| **Login, diritti, sessione** | Il nome con cui un programma entra in un database, ciò che quel nome può fare, e una connessione aperta |
+| **Escludere** | Togliere i diritti di una release e terminarne le sessioni |
+| **Barriera** | Un breve lock su tutte le tabelle di un tenant. Aspetta finché ogni scrittura aperta è finita |
+| **Rifiutato, fallito** | Un tenant rifiutato resta sulla sua build, i suoi dati sono invariati e nulla è rotto. Uno fallito richiede una riparazione. Un tenant *trattenuto* è un'altra cosa: aspetta [una finestra chiusa](/01-multi-tenant/control-plane.mdx#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito) |
+| **Release writer, file di release** | L'unico programma che decide che cosa esegue un tenant, e [il file firmato](/02-delivery/packaging-gitops.mdx#il-file-di-release) in cui lo dice |
+| **Job, CronJob, wave, sync** | Un Job è un programma che Kubernetes esegue una volta; un CronJob, secondo una pianificazione. Argo CD applica i file di un tenant in *wave* ordinate; un passaggio è una *sync* |
+
+## Decidere
+
+**Già fissato, e qui non pesato**: un database per ciascun tenant ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)); ring, attese e un backup prima di un recupero ([ADR 0009](/adr/0009-tenant-release-rings-and-version-policy.md)); flag e patch build ([ADR 0010](/adr/0010-trunk-based-release-flow.md)); la migrazione come [semplice Job in una wave prima dell'applicazione](/02-delivery/packaging-gitops.mdx#perché-la-migrazione-non-è-un-hook) ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)).
+
+**Come è stata decisa.** Il 2026-12-23 il decisore ha approvato in anticipo i design di questa fase, a condizione che si fondino sulle best practice e abbiano senso. Le righe marcate (c) sono scelte fatte in forza di quell'approvazione mentre si scriveva il design, non dal decisore. Qualsiasi riga può essere ribaltata prima che l'ADR sia accettato.
+
+| Id | Decisione |
+|---|---|
+| SR-D1 | Prima lo schema, poi l'applicazione |
+| SR-D2 | Un cambio di forma richiede quattro release. Un nuovo valore viene letto una release prima di essere scritto (c) |
+| SR-D3 | Tre classi di migrazione e un segno "lungo", dichiarati in un manifest e controllati offline |
+| SR-D4 | Quattro livelli di rollback. In produzione uno schema si corregge in avanti, mai con una `down` |
+| SR-D5 | Strumenti nativi dietro un unico contratto: EF Core, Alembic, migrate-mongo |
+| SR-D6 | Un login per release. Il migrator è proprietario del database e dà diritti a due sole release (c) |
+| SR-D7 | Limiti sul Job; `retry.refresh: true` in Argo CD |
+| SR-D8 | Lavoro lungo in un CronJob del chart del prodotto |
+| SR-D9 | Il gate: una copia di ciò che viene rimosso, riletta e confrontata |
+| SR-D10 | Al massimo 10 tenant per commit, e nessun commit successivo dopo un fallimento. Un rifiuto non è un fallimento (c) |
+| SR-D11 | Una patch build rimuove solo un indice o una regola che la sua stessa release ha creato e che non sostituiva nulla (c) |
+| SR-D12 | Un tenant sospeso non viene fatto avanzare (c) |
+
+**Da dove viene un'affermazione.** Un link è una fonte. *Visto* significa il pezzo eseguibile il 2026-12-24 (casi da E0 a E7 e da K1 a K3, [Stato di verifica](#stato-di-verifica)). *Prova preliminare* significa un tentativo precedente su singole parti nei tre motori, il 2026-12-23. Che cosa ha eseguito e visto è in [una sezione a sé](#la-prova-preliminare-del-2026-12-23); i suoi script e log non sono in questo repository, quindi da qui non si può ripetere. *Esplorato* significa che un programma ha provato ogni ordine degli eventi entro i suoi limiti. "Inferenza" è una deduzione di questo capitolo, "proposto" una cifra senza fonte, UNVERIFIED un'affermazione che nessuno ha controllato.
+
+**Ordine di adozione (c).** Prima un solo motore e un solo linguaggio, PostgreSQL dove la scelta è libera. Una seconda coppia solo dopo che la prima ha girato per alcuni mesi. Nessuna rimozione automatica su un MongoDB condiviso da più tenant. Per un team di cinque persone, tre motori e tre strumenti insieme sono troppo.
+
+### Opzioni
+
+**Lo strumento di migrazione.** Viene prima il gate dell'[ADR 0003](/adr/0003-agnostic-or-native-per-capability.md): un componente aperto richiede una licenza open source, una manutenzione attiva e un percorso di supporto nominato (senza quest'ultimo passa con un flag).
+
+| Candidato | Che cos'è | Gate |
+|---|---|---|
+| **Strumenti nativi dietro un unico contratto** | [EF Core](https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying) per .NET e [Alembic](https://github.com/sqlalchemy/alembic) per Python su PostgreSQL e SQL Server; [migrate-mongo](https://github.com/seppevs/migrate-mongo) per MongoDB in ogni linguaggio | Passa, con un flag: nessun percorso di supporto trovato per Alembic e migrate-mongo. [Per i tenant regolamentati va trovato prima della produzione](/adr/0003-agnostic-or-native-per-capability.md) |
+| **Solo Alembic e migrate-mongo** | Due strumenti scelti in base al motore, per ogni linguaggio | Passa, stesso flag |
+| **Flyway open source** | [Apache 2.0](https://github.com/flyway/flyway) e [rilasciato attivamente](https://api.github.com/repos/flyway/flyway/releases?per_page=5); [nessun undo nell'edizione gratuita](https://documentation.red-gate.com/fd/feature-summary-165740620.html); su MongoDB [la sua storia non può essere bloccata con un lock](https://documentation.red-gate.com/fd/flyway-native-connectors-mongodb-271583122.html) | Passa, stesso flag |
+| **Flyway e migrate-mongo** | Flyway solo per i motori relazionali | Passa, stesso flag |
+| **Liquibase Community** | [Il rollback a un tag, a una data o per numero](https://docs.liquibase.com/community/user-guide-5-0-3/what-is-a-rollback) è gratuito; MongoDB tramite [un'estensione mantenuta](https://github.com/liquibase/liquibase-mongodb/releases) | **Non passa**: dalla 5.0 sotto la [Functional Source License](https://www.liquibase.com/blog/liquibase-community-for-the-future-fsl), il cui sorgente è aperto alla lettura ma il cui uso ha limiti |
+
+*Non valutati:* Atlas, la cui [edizione gratuita](https://atlasgo.io/community-edition) non ha né `down` né SQL Server; gli [elastic job](https://learn.microsoft.com/azure/azure-sql/database/elastic-jobs-overview?view=azuresql) e [SqlPackage](https://learn.microsoft.com/sql/tools/sqlpackage/sqlpackage-publish?view=sql-server-ver17), per una sola famiglia di motori; Liquibase 4.x, di cui non è stata trovata la fine del supporto; le edizioni a pagamento.
+
+**Le altre scelte**, confrontate a parole; gli argomenti sono nell'[ADR 0014](/adr/0014-schema-change-and-rollback.md).
+
+| Scelta | Scelta fatta | Scartate |
+|---|---|---|
+| Un cambio di forma | Quattro release senza flag | Tre, con un flag che sceglie che cosa si legge: il flag vive fuori dal database, e un ripristino non lo riporta indietro |
+| Tenere fuori una vecchia release | Un login per release | Un solo login con un ruolo per release: il vecchio codice può chiedere il ruolo più recente. Un registro dei processi vivi: un processo congelato ha scritto comunque (prova preliminare) |
+| Lavoro lungo | Un CronJob a fette | Un Job nella stessa sync, che una sospensione aspetta; un worker nell'applicazione; un Job avviato a mano |
+| Il gate prima di una rimozione | Una copia di ciò che viene rimosso | Un controllo che il ripristino a un istante sia attivo; un backup dell'intero server, che riporta indietro tutti i tenant |
+
+### Matrice pesata
+
+**Le regole**, dall'ADR 0003. I punteggi vanno da 1 a 5; un totale è la somma di peso x punteggio. Uno scarto di 15 punti o meno è un pareggio, deciso dal costo di uscita più basso (qui T5), poi dall'argomento trattato. Criteri e pesi sono propri di questo argomento (proposti).
+
+**Che cosa è valutato**: edizioni gratuite, versioni del 2026-12-23; PostgreSQL 17, SQL Server 2022 e MongoDB 8 gestiti da noi, on-premises; un database per tenant; un Job per tenant e build; ogni strumento *senza* il nostro migrator. **Liquibase è valutato solo a titolo informativo**, per mostrare quanto costa il gate.
+
+**Le lettere.** `F`: una fonte afferma il fatto. `I`: inferito da fonti. `A`: non è stato trovato nulla.
+
+| Criterio | Peso | Strumenti nativi | Alembic + migrate-mongo | Flyway open source | Flyway + migrate-mongo | *Liquibase, a titolo informativo* |
+|---|---|---|---|---|---|---|
+| T1 Copre i motori | 25 | 4 I | 4 I | 3 F | 4 I | *4 I* |
+| T2 Una via di ritorno nell'edizione gratuita | 25 | 4 F | 4 F | 1 F | 1 F | *4 F* |
+| T3 Due esecuzioni insieme, un'esecuzione interrotta | 20 | 3 I | 2 A | 2 A | 2 A | *4 I* |
+| T4 Apprendimento ed esercizio | 15 | 3 I | 2 I | 4 I | 3 I | *4 I* |
+| T5 Licenza, manutenzione, uscita | 15 | 3 F | 3 F | 3 F | 3 F | *2 F* |
+| **Totale** | **100** | **350** | **315** | **245** | **255** | *370* |
+
+- Strumenti nativi: 25x4 + 25x4 + 20x3 + 15x3 + 15x3 = 100 + 100 + 60 + 45 + 45 = **350**
+- Alembic e migrate-mongo: 25x4 + 25x4 + 20x2 + 15x2 + 15x3 = 100 + 100 + 40 + 30 + 45 = **315**
+- Flyway open source: 25x3 + 25x1 + 20x2 + 15x4 + 15x3 = 75 + 25 + 40 + 60 + 45 = **245**
+- Flyway e migrate-mongo: 25x4 + 25x1 + 20x2 + 15x3 + 15x3 = 100 + 25 + 40 + 45 + 45 = **255**
+- *Liquibase: 25x4 + 25x4 + 20x4 + 15x4 + 15x2 = 100 + 100 + 80 + 60 + 30 = 370*
+
+<details>
+<summary>I livelli di ciascun criterio, e perché ogni cella ha il suo punteggio</summary>
+
+| Id | 5 | 4 | 3 | 2 | 1 |
+|---|---|---|---|---|---|
+| T1 | Tutti e tre i motori, con le nostre versioni dichiarate | Tutti e tre; una versione o una coppia inferita | Tutti e tre, uno con restrizioni documentate | Due | Uno |
+| T2 | Gratuita, testata dallo strumento stesso | Gratuita, per passo o fino a un punto | Gratuita, in parte | A mano, fuori dallo strumento | Nessuna nell'edizione gratuita |
+| T3 | Un lock su ogni motore, liberato quando il processo muore | Un lock su ogni motore, che un'esecuzione interrotta può lasciare | Un lock predefinito su alcuni motori | Nessuno predefinito sulla maggior parte | Nessuno possibile |
+| T4 | Un solo strumento, nel linguaggio di ciascun team | Un solo strumento, un formato nuovo per i team | Diversi, ciascuno vicino al proprio team | Strumenti in un linguaggio estraneo alla maggior parte dei team | Un server da gestire |
+| T5 | Aperto, attivo, con supporto nominato, portabile | Aperto e attivo, con un limite | Aperto, con due o più limiti | Source-available, o un evento di licenza | Chiuso o abbandonato |
+
+- *T1.* EF Core [non ha migrazioni su MongoDB](https://www.mongodb.com/docs/entity-framework/current/limitations/); migrate-mongo sì. L'estensione di Liquibase [esegue qualsiasi comando](https://raw.githubusercontent.com/liquibase/liquibase-mongodb/main/README.md) e [nomina MongoDB 8](https://github.com/liquibase/liquibase-mongodb/releases). Flyway dichiara le [versioni 5 e 9](https://documentation.red-gate.com/fd/mongodb-341246448.html).
+- *T2.* Tutti tranne Flyway tornano indietro gratuitamente. Liquibase lo fa [non automaticamente per i changelog SQL](https://docs.liquibase.com/community/reference-guide-5-0-4/init-update-and-rollback-commands/rollback).
+- *T3.* EF Core [usa un lock dalla versione 9](https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying). Per Alembic non è stato trovato alcun lock. Quello di migrate-mongo è [disattivato per impostazione predefinita](https://raw.githubusercontent.com/seppevs/migrate-mongo/master/README.md), e con esso attivo due esecuzioni sono andate avanti entrambe (prova preliminare). La storia di Flyway [non può essere bloccata con un lock su MongoDB](https://documentation.red-gate.com/fd/flyway-native-connectors-mongodb-271583122.html); per i suoi motori relazionali non è stato trovato nulla, da cui la `A`. Un livello in più non cambierebbe l'ordine (265 e 275). Quello di Liquibase [può restare dopo un'esecuzione interrotta](https://docs.liquibase.com/release-locks), salvo su PostgreSQL [con un'opzione](https://github.com/liquibase/liquibase/releases/tag/v5.0.5).
+- *T5.* L'ultima release di migrate-mongo ha [un anno](https://registry.npmjs.org/migrate-mongo) e [non elenca la versione 8 del driver](https://registry.npmjs.org/migrate-mongo/latest). Flyway ha cambiato [il modo in cui raggiunge MongoDB](https://documentation.red-gate.com/fd/release-notes-for-flyway-engine-179732572.html) nell'arco di circa un anno.
+
+</details>
+
+**Come si legge il punteggio.**
+
+- **Fra i candidati che superano il gate, gli strumenti nativi sono in testa di 35.** Lo sono anche a pesi uguali (340 a 300) e spostando dieci punti da T1 a T4 (340 a 295). Venti dei 35 punti poggiano su un lock che per Alembic *non è stato trovato*. Se ci fosse, il vantaggio sarebbe di 15, un pareggio; T5 è pari, e l'argomento trattato porterebbe comunque a scegliere gli strumenti nativi, per i linguaggi propri dei team.
+- **Senza il gate vincerebbe Liquibase, di 20 punti.** Quindi a decidere contro di esso è la regola sulle licenze dell'ADR 0003, non la sua qualità. Il decisore può cambiare la regola, e allora questa scelta si riapre.
+
+### Raccomandazione
+
+**Strumenti nativi dietro un unico contratto** (SR-D5), perché:
+
+1. Sono in testa fra i candidati che superano il gate sulla licenza, e ciascuno ha una via di ritorno gratuita, che Flyway non ha.
+2. Ciò che rende sicuro un rollback non è in nessuno strumento: escludere una vecchia release, non fare nulla quando il database è più avanti, il gate, i limiti. Qualsiasi strumento richiederebbe il nostro migrator attorno (inferenza).
+3. Ogni team cambia il proprio schema nel linguaggio che già usa, fatta eccezione per Node.js sui motori relazionali.
+
+| Servizio | Motore | Strumento |
+|---|---|---|
+| .NET | PostgreSQL, SQL Server | EF Core |
+| Python | PostgreSQL, SQL Server | Alembic. *Su SQL Server non provato* |
+| Node.js o TypeScript | PostgreSQL, SQL Server | Alembic con SQL semplice, solo nell'immagine del migrator. *Non provato* |
+| Qualsiasi | MongoDB | migrate-mongo, solo nell'immagine del migrator |
+
+**Il prezzo**: tre piccoli programmi da mantenere, e tre formati per il controllo delle classi. Se migrate-mongo non ha release entro la prossima revisione annuale, o rifiuta un driver che ci serve, il nostro programma esegue i suoi file da sé: sono moduli con `up` e `down` (inferenza).
+
+**Il flag ha una conseguenza.** L'ADR 0003 consente di usare un componente senza un percorso di supporto documentato, ma per i tenant regolamentati un percorso di supporto si trova prima della produzione. Non ne è stato trovato alcuno per Alembic o migrate-mongo. Quindi oggi nessun servizio che usi l'uno o l'altro può andare in produzione per un tenant regolamentato.
+
+### Quando derogare
+
+| Condizione | Allora |
+|---|---|
+| Il gate sulla licenza viene sospeso per questo tipo di strumento, oppure Liquibase 5.0 [diventa Apache 2.0 due anni dopo il suo rilascio](https://www.liquibase.com/blog/liquibase-community-for-the-future-fsl), cioè da settembre 2027 | Liquibase Community torna in gioco, e con i punteggi di oggi vince di 20 |
+| Il prodotto non ha tenant, o può fermarsi per un'ora | I quattro passi possono susseguirsi con la rapidità con cui ciascuno viene confermato. Login e gate restano |
+| Tabelle condivise con row-level security (l'eccezione dichiarata dell'ADR 0005) | Nessuna ondata per tenant, una sola coppia per tutti; ripristinare un tenant è un'esportazione filtrata |
+| **Un team piccolo che inizia** | Un motore e un linguaggio. Poi le parti in questo ordine: gli elenchi, la coppia, i test delle vicine, la conversione esatta; un login per release; il gate; il resto |
+| SQL Server Standard con una tabella il cui indice non sta nella finestra | Enterprise per quell'istanza, oppure Azure SQL |
+| **Un tenant regolamentato**, finché non si trova un percorso di supporto per Alembic e migrate-mongo | Non in produzione con quei due. EF Core non porta questo flag: .NET su PostgreSQL o SQL Server è aperto. Per MongoDB, e per i servizi Python e Node.js, questo capitolo non ha altri strumenti che passino: deve scegliere il decisore |
+| Cosmos DB for MongoDB (RU), e il vecchio campo ha una regola di unicità | Lì R3 e il gate si escludono a vicenda: vedi [il gate](#il-gate) |
+| Il contratto di un tenant fissa un tempo di ripristino che un cluster PostgreSQL condiviso non può rispettare | Un'istanza propria |
+
+### Registro della decisione
+
+[ADR 0014](/adr/0014-schema-change-and-rollback.md), proposto il 2026-12-23. Chiede modifiche ad ADR 0006, ADR 0009, ADR 0010, ADR 0012, a un capitolo e ai chart della piattaforma. Il 2026-12-24 i testi dei quattro ADR e del capitolo sui rilasci dei tenant sono stati modificati, e altri capitoli allineati; i chart, il Job di provisioning e il release writer no, quindi la piattaforma non segue ancora queste regole. Le modifiche sono nell'ADR, in [Modifiche richieste da questa decisione](/adr/0014-schema-change-and-rollback.md#modifiche-richieste-da-questa-decisione).
+
+## Che cosa deve valere sempre
+
+| | Regola | Chi la fa rispettare | Che cosa si è visto | Che cosa può ancora romperla |
+|---|---|---|---|---|
+| I1 | **Solo due release possono leggere o scrivere: la più recente che ha migrato questo database, e la sua `previous`** | **Il motore**: diritti e sessioni | E2 ed E7 sui tre motori; E1 per un server che i tenant condividono | Un amministratore; vecchio codice a cui viene dato un nuovo login; la release precedente all'adozione, finché la password dell'owner non viene cambiata |
+| I2 | Le release vicine lavorano su ciò che l'altra ha migrato e scritto | La nostra pipeline rifiuta la release | E4, con applicazioni di esempio | Un valore, una cancellazione o una sovrascrittura completa che nessun test compie |
+| I3 | Una build parte solo se gli elenchi delle migrazioni si combinano | Il nostro migrator | E3 | Lo strumento avviato a mano |
+| I4 | La nuova forma si legge solo dopo un backfill completo | Il motore per l'esclusione, il nostro codice per il passaggio | E5 | Una conversione errata |
+| I5 | Nessuna conversione perde un valore originale | Il nostro backfill; gli autori dell'applicazione; i test | E5 | Un'applicazione che accetta un valore che una delle due forme non può contenere |
+| I6 | Ciò che contiene dati viene rimosso solo con una copia confrontata | Il nostro migrator | E6 | Una copia cancellata in seguito |
+| I7 | Un rifiuto non cambia nulla nei dati, e il programma in esecuzione resta | Il nostro codice; l'ordine delle wave | E3, K2 | Un oggetto di configurazione condiviso applicato prima del Job. Due rifiuti costano la via di ritorno alla release più vecchia, che è stata esclusa prima di essi: uno al [gate](#il-gate), su ogni motore, e uno alla barriera di [un MongoDB condiviso](#un-server-condiviso-da-più-tenant) |
+| I8 | Il file di un tenant sospeso o rifiutato nomina una build che può girare | Il release writer; una persona | Test offline; K2 per un tenant | Un commit manuale. Allora il tenant è fermo, e nessun dato va perso |
+
+**Tre parole, da tenere distinte.**
+
+- *Garantito*: solo I1, dal motore. Un difetto in un'applicazione non può romperlo. Uno nel migrator, che dà e toglie i diritti, può.
+- *Testato*: ciò che la pipeline fa con codice reale, per i valori che i suoi test scrivono.
+- *Esplorato*: le regole sono state trasformate in un programma che prova ogni sequenza di azioni entro i suoi limiti, con crash, processi congelati, ritorni, sospensione, ritiro di una release, cambio di livello e ripristino. In una versione precedente di queste regole ha trovato due modi di perdere dati e tre vicoli ciechi. Con le regole di questo capitolo non trova nulla.
+
+**Che cosa l'esplorazione non copre**: i motori; il nostro codice; due tenant o un'ondata; due modifiche insieme; l'abbandono di un cambio dopo R3; un crash dentro un cambio di livello o dentro il Job che crea i login; quanti login contiene il file; quanto dura qualsiasi cosa. È un'evidenza sulle regole, non una prova del sistema.
+
+**Chi cambia una regola cambia prima il programma**, lo vede passare, e poi cambia il testo e il codice.
+
+## Tornare indietro in sicurezza
+
+**Prima lo schema, poi l'applicazione.** La pratica della stessa Microsoft è [l'inverso](https://learn.microsoft.com/devops/operate/achieving-no-downtime-versioned-service-updates), con programmi che funzionano con lo schema N e N-1. Qui la migrazione gira prima dell'applicazione, quindi la vecchia applicazione deve funzionare sul nuovo schema. È ciò che Microsoft chiede ai database multitenant: [compatibili con almeno una versione precedente dello schema, e modifiche distruttive distribuite su più versioni](https://learn.microsoft.com/azure/architecture/guide/multitenant/approaches/storage-data). DORA dà un nome all'effetto: [rollback dell'applicazione senza rollback del database](https://dora.dev/capabilities/database-change-management/).
+
+### Le quattro release
+
+Per una colonna rinominata. Il pattern è il [parallel change](https://martinfowler.com/bliki/ParallelChange.html). La sua fase centrale è divisa in due, così che lettura e scrittura non si spostino mai nella stessa release (inferenza).
+
+| Release | La sua migrazione | Scrive | Legge | Una release indietro |
+|---|---|---|---|---|
+| **R1** | Aggiunge la nuova colonna, vuota | Entrambe. *Solo valori che entrambe le forme contengono esattamente* | Vecchia | R0 legge la vecchia colonna, che R1 ha tenuto aggiornata |
+| **R2** | Nessuna. **Rifiutata finché il backfill non è completo** | Entrambe, *stesso limite* | Nuova | R1 legge la vecchia colonna, che R2 ha tenuto aggiornata |
+| **R3** | Consente che la vecchia colonna sia vuota e **sposta la sua regola di unicità sulla nuova colonna** | Nuova, *stesso limite* | Nuova | R2 legge la nuova colonna |
+| **R4** | Rimuove la vecchia colonna, attraverso il gate | Nuova, qualsiasi valore | Nuova | R3 non conosce la vecchia colonna |
+
+- **Il costo è una release in più delle consuete tre.** Una release diventa corrente [al massimo ogni 14 giorni](/adr/0009-tenant-release-rings-and-version-policy.md), quindi R4 arriva al più presto 42 giorni dopo R1, e si scrive in due posti per 28 di quei giorni (calcolo aritmetico).
+- **Solo un cambio di forma ne costa quattro.** Un'aggiunta ne richiede una. Rimuovere qualcosa senza successore ne richiede tre: smettere di leggere, smettere di scrivere, rimuovere.
+- **Una vecchia colonna con una regola di unicità** richiede che in R3 la regola sia *rimossa*, non solo allentata per ignorare i valori vuoti. R3 lascia il vecchio valore in una riga il cui nuovo valore cambia. Quando un'altra riga prende quel valore, dopo un ritorno R2 viene rifiutata (visto; il design l'aveva sbagliato).
+- **Da R1 fino a R4 l'applicazione accetta solo valori che entrambe le forme contengono esattamente.** Un valore salvato dopo il backfill non viene mai più guardato: se la nuova forma non può contenerlo, R2 ne mostra uno sbagliato. Nessun motore fa rispettare questa regola. Spetta agli autori dell'applicazione, e ai loro test.
+- **Una conversione deve essere esatta.** Il backfill converte ogni valore e lo riconverte. Quello che non torna identico viene copiato in una tabella `kept_`, e una persona lo risolve.
+- **Un nuovo valore di un campo esistente**, come uno stato, è letto dalla release N e scritto dalla release N+1.
+- **Ignora i campi che non conosci, scrivi solo quelli che conosci.** Una vecchia release che sostituisce un intero documento cancella ciò che la nuova ha memorizzato.
+- **Un flag può nascondere una funzionalità.** Non decide mai quale copia dei dati è quella giusta.
+- *Un'altra tabella come nuova forma*: R1 e R2 scrivono in entrambi i posti in un'unica transazione, e l'ultimo passaggio rimuove anche le nuove righe la cui sorgente non c'è più. Non provato.
+
+### Una release, e non di più
+
+Il manifest di una build nomina la sua release e la sua `previous`. Quando una release più recente inizia a migrare, il migrator scrive questa coppia nel database del tenant e dà diritti solo a queste due. Quindi la via di ritorno è sempre di una release dalla più recente che il database abbia visto: dopo R1, R2 e il ritorno a R1, R0 non ha diritti.
+
+- **In avanti**, una build deve contenere ogni migrazione che il database ha. **Indietro**, il database deve avere ogni migrazione della build. Altrimenti viene rifiutata (E3). Un tenant su 1.6.2, con una correzione che manca a 1.7.0, aspetta la 1.7.1.
+- **Nessuna release viene saltata.** Il migrator passa a un'altra release solo dalla `previous` di quella release, e solo se questa si è avviata su questo tenant almeno una volta.
+- **Avanti o indietro si giudica dalla coppia registrata**, mai dal log. Dopo un crash il log può ancora nominare la release precedente.
+- **Una sola via di ritorno alla volta.** Il writer non ne registra una seconda prima che la prima sia stata eseguita.
+- **Una release ritirata lascia le sue righe.** La release successiva ha quella corrente come `previous`, ed è testata anche su un database che quella ritirata ha scritto (E3, E4). Abbandonare un cambio dopo il suo R3 è un nuovo cambio di forma nella direzione opposta, con un proprio backfill.
+
+### Tenant che sono indietro
+
+- **Un tenant sospeso non viene fatto avanzare.** Alla ripresa prende la build nel suo file, oppure la `previous` di quella release se nel frattempo è stata ritirata. Poi va avanti una release alla volta, ogni passo dopo che il precedente è sano. Il costo: quelle build vanno conservate.
+- **Un recupero** inizia con [un backup dell'intero database](/01-multi-tenant/tenant-releases.mdx#il-vincolo). Dal suo secondo passo in poi, la release da cui è partito è fuori portata.
+- **Un report che legge i database di più tenant** segue il tenant più lento e qui non ha un login. Dovrebbe leggere attraverso l'interfaccia del prodotto.
+
+### Patch build
+
+Una patch build porta una migrazione solo per correggerne una, o quando la correzione non può esistere senza. Può aggiungere, allentare una regola, o rimuovere **un indice o una regola che la sua stessa release ha creato e che non sostituiva nulla**. Una colonna aggiunta per errore resta, inutilizzata, fino a una release normale. La correzione va prima in [ogni release più recente ancora coperta da patch](/02-delivery/branching.mdx#correzioni-e-branch-di-release). Ogni patch build è testata con le build in servizio precedente e successiva a essa, e con quella che sostituisce.
+
+## Un login per release
+
+Togliere i diritti a una release non basta. **Servono entrambe le cose: togliere i diritti, poi terminare le sessioni.** Un'istruzione già in esecuzione, o una transazione che deve solo fare commit, passa ancora una volta dopo che i diritti sono spariti. Terminate anche le sessioni, una release più vecchia non ha memorizzato nulla in nessuno stato: inattiva, congelata, dentro un'istruzione, dentro una transazione, riconnessa (E2, sui tre motori). Nemmeno disabilitare un login serve: una connessione aperta continua a scrivere (prova preliminare).
+
+**L'ordine nel migrator: chiudere prima, aprire dopo.**
+
+1. Scrivere la nuova coppia e togliere i diritti della release più vecchia, in un'unica transazione su PostgreSQL e SQL Server. Su MongoDB due passi, prima la coppia.
+2. Terminare le sessioni della release più vecchia, oppure alzare la barriera.
+3. Migrare. Poi dare i diritti alle due release.
+
+Ogni esecuzione rifà i passi 1 e 2, per ogni login fuori dalla coppia. Così un crash fra i due viene sanato dall'esecuzione successiva (E7).
+
+**Il migrator è proprietario del database; l'applicazione non possiede nulla.** L'applicazione non può cambiare le tabelle. Può leggere la coppia, l'elenco, i backfill e le copie, e non può scriverne nessuno; aggiunge solo una riga quando si avvia. **Su MongoDB quella riga può essere falsificata**: nulla la lega al login che la scrive, quindi un'applicazione potrebbe scrivere l'avvio di un'altra release (visto). PostgreSQL lo impedisce con un diritto su una sola colonna, SQL Server con un check.
+
+### Un server condiviso da più tenant
+
+Terminare le sessioni richiede un diritto sull'intero server: [`ALTER ANY CONNECTION`](https://learn.microsoft.com/sql/t-sql/language-elements/kill-transact-sql?view=sql-server-ver17) su SQL Server, `killAnySession` su MongoDB (è il diritto che il pezzo concede, `typescript/dbrel.ts`). Su un server condiviso il migrator non lo riceve, e usa una barriera. PostgreSQL non ha questo problema: l'owner è membro dei login applicativi, e ciò basta.
+
+| | SQL Server | MongoDB |
+|---|---|---|
+| La barriera | Un lock esclusivo su ogni tabella del tenant, nella transazione del passo 1 | [`collMod`](https://www.mongodb.com/docs/manual/reference/command/collMod/), che blocca la collection, su ogni collection, con un limite di tempo |
+| Dietro una transazione aperta o un'istruzione in esecuzione | Aspetta. Ciò di cui fanno commit è presente prima che ritorni; la scrittura successiva è rifiutata | Lo stesso |
+| **Al suo limite** | **Tutto viene annullato**, exit 11 | Nulla viene migrato, exit 11, **ma la coppia e i diritti si sono spostati**: la via di ritorno alla release più vecchia è persa |
+| Nel frattempo un'altra scrittura della transazione aperta | O la vecchia release viene scelta come vittima del deadlock e non memorizza nulla, oppure aspetta finché il migrator rinuncia, ed entrambe le sue scritture vengono memorizzate | Rifiutata. **Ciò non termina la transazione**: anche l'esecuzione successiva è rifiutata, finché non termina |
+| Effetto collaterale | Aspetta anche chi legge la coppia | - |
+
+Tutto questo si è visto in E1. Un caso resta aperto: una scrittura MongoDB che continua a ritentare dopo un conflitto è arrivata *prima* della barriera in tutti i 20 giri, quindi l'altro ordine non si è visto. Con la barriera, un'applicazione su SQL Server imposta anche `XACT_ABORT ON`: senza, una seconda scrittura rifiutata lascia la prima confermata (prova preliminare).
+
+### Da dove vengono i login
+
+Il file di release nomina la release precedente e i login da mantenere, quattro al massimo. Il chart del tenant crea un login per ciascuno, con il [`DatabaseRole` di CloudNativePG](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) su PostgreSQL. Il suo nome, `tenant_<id>__r_1_6`, è uno che nessun tenant può avere: `tenant_<id>_1_6` sarebbe l'owner di un tenant chiamato `<id>-1-6`, che così entrerebbe. SQL Server e MongoDB qui non hanno un operator: per loro va esteso il Job di provisioning della piattaforma. *È pianificato, non costruito.*
+
+```yaml
+# The release file of ADR 0012 with two fields more, as the sample's writer prints them
+release:
+  number: "1.7"
+  build: "1.7.1"
+  # commit, chart, attempt and config as before
+  previous: "1.6"
+  logins: ["1.7","1.6","1.5"]   # 1.5 goes in a later commit, after a healthy move forward
+```
+
+- L'applicazione monta la credenziale della propria release; solo il Job di migrazione monta quella dell'owner. Un programma che riceve la credenziale di un'altra release si ferma.
+- Il writer toglie un login solo dopo un passo in *avanti* finito bene e sano. Sul cluster il login è poi sparito dal server senza una nuova esecuzione del migrator (K1).
+- Sono state confrontate altre due vie. *Due login fissi a rotazione*: meno oggetti, ma un login ha bisogno di una nuova password ogni volta che cambia release, altrimenti il vecchio codice rientra con essa. *Li crea OpenBao*: [nessun plugin per SQL Server o MongoDB](https://openbao.org/docs/secrets/databases/).
+- Una sospensione spegne ogni login del tenant; una purge deve rimuoverli tutti.
+
+### Adozione, nell'ordine
+
+1. Il chart del tenant e il Job della piattaforma accettano i due nuovi campi, e renderizzano ciò che renderizzano oggi finché i campi mancano.
+2. La **prima release del prodotto sotto queste regole non cambia alcuna forma**. Si limita a spostare l'applicazione sul proprio login.
+3. Per ciascun tenant, quando quella release è sana, la password dell'owner viene cambiata e le altre sessioni dell'owner vengono terminate. Un segno lo registra nel database del tenant.
+4. Il migrator di una R1 si rifiuta di partire senza quel segno (E3).
+
+Fino al passo 3 la vecchia applicazione *è* l'owner, e nulla può escluderla.
+
+**È troppo pesante?** Su PostgreSQL è un ciclo in un chart che esiste. Senza, restano gli elenchi, la coppia come controllo nel nostro codice e l'ordine del writer. Fermano ogni errore fatto nell'ordine normale, ma non un processo congelato o un batch Job dimenticato di una vecchia release: lì una scrittura può andare persa. Un team che lo accetta può partire senza.
+
+## Classi di migrazione
+
+| Classe | Esempi | Richiede |
+|---|---|---|
+| **Additiva** | Nuova tabella; nuova colonna che può essere vuota; nuovo indice non univoco; allentamento di una regola | Il test con le vicine; limiti; una down che conserva i dati |
+| **Trasformativa** | Dati spostati o convertiti; una regola che righe esistenti o la vecchia release possono violare: [un indice univoco](https://atlasgo.io/lint/analyzers), un [validator](https://www.mongodb.com/docs/manual/core/schema-validation/) più severo | Quanto sopra; le quattro release; un backfill fuori dal deployment. Una regola più severa arriva dopo la release che già la rispetta |
+| **Distruttiva** | Rimozione di una tabella, colonna, collection o campo; rimozione di un indice o di una regola *che nulla sostituisce* | Una release successiva all'ultima che la usa (`last_used`). Il gate, per ciò che contiene dati. Una down che fallisce di proposito |
+| **Non ammessa in un solo passo** | Una rinomina; un altro tipo; cancellare righe di una tabella in uso | Una rinomina e un altro tipo sono le quattro release. Le righe si spostano, come lavoro lungo, in una tabella `kept_`, che una release successiva rimuove |
+
+**Una rimozione non è nella classe distruttiva: la regola di unicità della vecchia colonna in R3.** La stessa migrazione elimina il vecchio indice univoco e ne crea uno sulla nuova colonna, quindi è *trasformativa*, e `last_used` non viene richiesto anche se R2 scrive ancora la vecchia colonna. È sicuro perché R2 scrive anche la nuova colonna, che ora ha la regola, e le conversioni sono esatte (inferenza); si è visto R2 funzionare dopo un ritorno (E4). Il controllo delle classi lascia passare un indice eliminato solo se la sua migrazione ne crea anche uno univoco. Non vede su quale colonna: quello spetta al revisore. Un *constraint* di unicità, eliminato come tale, resta distruttivo per il controllo, quindi crea la regola come indice univoco.
+
+Un secondo segno, **lungo**, si applica a qualsiasi classe: lavoro la cui durata dipende dalla dimensione dei dati. Non gira mai nel deployment.
+
+**Chi classifica.** Nessuna fonte nomina un ruolo. Proposto: l'autore dichiara, il revisore conferma, e lo strumento può solo **alzare** una classe. Legge l'SQL che EF Core genera, le istruzioni nei file di Alembic e il JavaScript di una migrazione MongoDB, con pattern nostri.
+
+- Per PostgreSQL si può aggiungere [Squawk](https://squawkhq.com/docs/): gratuito, e [senza un database](https://github.com/sbdchd/squawk). Non è nel pezzo. Per SQL Server non è stato trovato alcun linter gratuito, ma SqlPackage può servire da secondo controllo: per impostazione predefinita [si ferma quando una modifica potrebbe perdere dati](https://learn.microsoft.com/sql/tools/sqlpackage/sqlpackage-publish?view=sql-server-ver17), e [riporta che cosa cambierebbe una pubblicazione](https://learn.microsoft.com/sql/tools/sqlpackage/cli-reference?view=sql-server-ver17). Neanche questo è nel pezzo. Per MongoDB non è stato trovato nulla.
+- EF Core marca un'operazione che [potrebbe perdere dati](https://learn.microsoft.com/dotnet/api/microsoft.entityframeworkcore.migrations.operations.migrationoperation.isdestructivechange). UNVERIFIED: come marca l'SQL grezzo.
+- I pattern sono una rete. Il codice che costruisce i propri comandi a runtime li inganna, quindi viene rifiutato dove lo si può riconoscere.
+
+**La prova è il test delle vicine (I2).** Le immagini della release precedente eseguono i propri test su un database che la nuova build ha migrato e scritto; poi i test della nuova build girano su ciò che la più vecchia ha scritto. Una volta con tutti i flag accesi, una con tutti spenti. Per un cambio di forma il test offre inoltre a R1, R2 e R3 un valore che solo una forma può contenere, e si aspetta un rifiuto. Una rimozione arrivata troppo presto fallisce qui.
+
+## Quattro livelli di rollback
+
+| | **1. Flag spento** | **2. Una release indietro, lo schema resta** | **3. Correggere lo schema in avanti** | **4. Ripristinare un tenant a un istante** |
+|---|---|---|---|---|
+| Usalo quando | Il nuovo comportamento è sbagliato | La nuova release è sbagliata | Lo *schema* fa danni: una regola rifiuta scritture valide, un indice le rallenta | Dei dati sono stati distrutti o corrotti e non si possono ricostruire |
+| Che cosa si perde | Nulla | Nulla di memorizzato. Ciò che solo la nuova release mostra resta nascosto finché non torna | Nulla | **Tutto ciò che è stato scritto dopo l'istante scelto**, a meno che non si recuperi a mano |
+| Non disponibile quando | Il comportamento non ha un flag | Il tenant è già tornato indietro una volta da lì; sarebbero due release; la build più vecchia ha una migrazione che a questo database manca | Il danno è una colonna o una tabella: resta, inutilizzata | L'istante è più vecchio della retention |
+| Quanto dura | Non misurato. [Non serve un deployment](https://learn.microsoft.com/devops/operate/progressive-experimentation-feature-flags) | 50 s per un tenant, dal commit allo stato sano (K1, un'esecuzione locale) | Una patch build; non misurato | Su Azure da [minuti](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) a ["diverse ore"](https://learn.microsoft.com/azure/azure-sql/database/recovery-using-backups?view=azuresql); **su SQL Managed Instance [di solito meno di 12 ore, ma può richiedere di più](https://learn.microsoft.com/azure/azure-sql/managed-instance/automated-backups-overview?view=azuresql)**. Non è stata trovata alcuna cifra in base alla dimensione |
+| Chi decide | La persona di turno del prodotto | Un operatore nominato, tramite [il percorso di emergenza](/02-delivery/packaging-gitops.mdx#una-correzione-critica); approvato entro la fine del giorno lavorativo successivo | Lo stesso, con l'autore della migrazione | L'approvatore nominato del tenant **e** l'approvatore di release della piattaforma, prima dell'atto (c) |
+
+**Il livello 2 non chiama lo strumento.** Il migrator della build precedente gira su uno schema più recente e non deve fare nulla. EF Core e migrate-mongo lì non fanno nulla da soli; **Alembic si ferma con un errore** (E7), e la vecchia applicazione non partirebbe mai. Quindi il migrator decide da sé, assegna i diritti e termina con successo.
+
+**Fai le prove generali.** Il consiglio di Google è netto: [se non fai un rollback da qualche settimana, fanne uno](https://cloud.google.com/blog/products/gcp/reliable-releases-and-rollbacks-cre-life-lessons). A ogni release il tenant sintetico di ciascuno stamp va avanti, indietro e di nuovo avanti (proposto).
+
+**Il livello 3, e perché non una `down`.** Le guide di Microsoft sono in disaccordo: [poco valore](https://learn.microsoft.com/devops/operate/achieving-no-downtime-versioned-service-updates) nel codice di rollback, oppure [uno script di rollback testato per ogni modifica](https://learn.microsoft.com/azure/well-architected/service-guides/azure-horizondb). La documentazione di EF Core indica la via di mezzo: scrivi una down [solo quando i valori originali si possono ricostruire](https://learn.microsoft.com/ef/core/managing-schemas/migrations/managing), altrimenti fallisci esplicitamente. Qui una down è provata solo nella pipeline. In produzione la correzione è una nuova migrazione, perché l'immagine più vecchia non contiene la down più recente (inferenza).
+
+## Il Job di migrazione
+
+![Una sync di un tenant: prima i login, poi il Job di migrazione che prende il lock, controlla, esclude la release più vecchia, migra e assegna i diritti, poi l'applicazione e il CronJob per il lavoro lungo, con dove portano gli exit 0, 10, 11 e 12](pathname:///diagrams/03-database-releases/migration-job.svg)
+
+**Il migrator** è un piccolo programma in un'immagine propria, con [un'identità di database che può cambiare lo schema, mentre quella dell'applicazione non può](https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying). Chiama la libreria dello strumento e non il bundle di EF Core che Microsoft raccomanda, perché i limiti devono condividere la sua sessione. Nell'ordine:
+
+1. prende un proprio lock per il tenant, su una seconda connessione: [un advisory lock](https://www.postgresql.org/docs/17/explicit-locking.html) su PostgreSQL, [`sp_getapplock`](https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp-getapplock-transact-sql?view=sql-server-ver17) su SQL Server, un documento con un lease su MongoDB. Serve anche per un solo Job, perché Kubernetes [può avviare lo stesso programma due volte](https://kubernetes.io/docs/concepts/workloads/controllers/job/);
+2. confronta la coppia, il log, le righe di avvio e gli elenchi. *Se torna indietro*: riapre i backfill che la release più vecchia renderebbe obsoleti, assegna i diritti, esce con 0. *Se non è ammesso*: rifiuta;
+3. *se va avanti*, controlla i backfill e il segno dell'owner, esclude la release più vecchia, controlla la copia;
+4. esegue lo strumento con i suoi limiti, e controlla che ogni migrazione della build sia nell'elenco;
+5. assegna i diritti alla coppia, e scrive il log.
+
+### Come chiamare ciascuno strumento
+
+| Strumento | Regola | Che cosa è successo senza (prova preliminare) |
+|---|---|---|
+| **EF Core** | `Migrate()` senza target, **mai `Migrate(target)`** | Con una correzione già applicata ha eseguito la `Down` di quella correzione: **la colonna e i suoi valori sono spariti, con exit 0** |
+| | Aprire prima la connessione e tenerla aperta | I limiti impostati su una connessione chiusa sono andati persi |
+| **Alembic** | `upgrade heads`, mai `head` | Fallisce con due head |
+| | Fare commit del `SET` dei limiti prima di passare la connessione | Ogni migrazione è svanita, e l'esecuzione ha riportato successo |
+| | Scrivere un elenco nostro tramite [`on_version_apply`](https://alembic.sqlalchemy.org/en/latest/api/runtime.html) | La sua tabella contiene una posizione, non un elenco |
+| **migrate-mongo** | Un nostro lock | Il suo lock ha lasciato andare avanti due esecuzioni insieme |
+| | [`maxTimeMS`](https://www.mongodb.com/docs/manual/tutorial/terminate-running-operations/) su **ogni** operazione. *Non è un limite su Firestore*, che [può ignorarlo](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences) | Nessun limite valeva per l'intero client |
+
+**Una migrazione su due linee di release mantiene il suo identificatore.** In Alembic è [un branch](https://alembic.sqlalchemy.org/en/latest/branches.html) dalla propria release, unito dalla successiva. In migrate-mongo è il nome del file. In EF Core viene [aggiunta di nuovo sul modello più recente](https://learn.microsoft.com/ef/core/managing-schemas/migrations/teams), e poi **riottiene a mano il suo primo identificatore**, nell'attributo e nei nomi dei file. Altrimenti il tenant fallisce su una colonna che esiste (prova preliminare).
+
+**Un passo fuori da una transazione controlla prima il proprio risultato.** Un `CREATE INDEX CONCURRENTLY` interrotto lascia [un indice non valido](https://www.postgresql.org/docs/17/sql-createindex.html); la seconda esecuzione lo ha sostituito (E7). Con il solo `IF NOT EXISTS` l'esecuzione riesce sopra quello non valido (prova preliminare). Un valore si imposta, non si somma mai.
+
+**Un nuovo tenant.** Il migrator scrive lo stato `new` in un database vuoto e lo toglie quando la prima esecuzione finisce bene. In quello stato non si richiede alcun backfill, avvio o copia. Un database con tabelle e senza stato è un prodotto esistente: il migrator rifiuta, e una persona lo adotta, una volta.
+
+### Exit, rifiutato e fallito
+
+| Exit | Significato | Kubernetes | Il writer |
+|---|---|---|---|
+| 0 | Fatto, o nulla da fare | Successo | Prosegue |
+| 10 | La migrazione è errata | Fallisce subito | **Fallito**: nessun commit successivo |
+| 11 | Rifiutata; nessun dato è stato cambiato. *Al gate, e alla barriera di un MongoDB condiviso, la release più vecchia resta esclusa* | Fallisce subito | **Rifiutato**: restituisce il file al tenant, prosegue |
+| 12 | Occupato: un lock, o nessuna connessione | Ritenta, al massimo due volte | Fallito, se fallisce ancora |
+| Qualsiasi altro | Un crash, un kill, memoria esaurita | Come per 12: una seconda esecuzione è sicura | Fallito, se fallisce ancora |
+
+"Subito" usa la [`podFailurePolicy`](https://kubernetes.io/docs/concepts/workloads/controllers/job/).
+
+- **Un tenant fallito ferma l'ondata**, [come chiede Microsoft](https://learn.microsoft.com/azure/well-architected/operational-excellence/safe-deployments). **Uno rifiutato no**: il writer rimette l'ultimo file la cui esecuzione è finita con 0, e la persona di turno del prodotto ha tempo fino allo slot successivo per rimuovere la causa.
+- **Due rifiuti la fermano comunque** (proposto): quello del tenant sintetico, e più di uno in un gruppo di 10. Allora la causa probabile è la release.
+- **Un'ondata viene divisa in commit di al massimo 10 tenant** (proposto), perché Argo CD non può fermarsi dentro un commit.
+- **Ogni oggetto del prodotto tranne il Job va nella wave dell'applicazione**, così che un rifiuto non cambi nulla di quella in esecuzione. In K2 il Pod è rimasto, ed è tornato sulla propria build dopo un riavvio.
+
+**Un file restituito non arriva da solo.** Dopo un rifiuto, Argo CD continua a ritentare la build rifiutata. Quella sync mantiene il chart della build rifiutata e legge i file più recenti, che ora nominano un altro chart, quindi ogni tentativo fallisce, **anche con `retry.refresh: true`**. Lasciato a sé stesso, il Job del file restituito è comparso circa **16 minuti** dopo il suo commit; con quella sync terminata a mano il tenant era in ordine dopo **71 s** (K2, un'osservazione ciascuno). Quindi **termina la sync della build rifiutata**, come fa `argocd app terminate-op`. Chi lo fa, e con quale diritto, è una questione aperta. Nel frattempo il tenant funziona, sulla build che aveva.
+
+### Limiti
+
+Tutti proposti. Lock, istruzione e Job sono ciascuno più brevi del successivo, così che sia il server a fermarsi per primo.
+
+| Limite | Valore | Perché |
+|---|---|---|
+| Attesa di un lock | 5 s, fino a 5 tentativi, a 10 s l'uno dall'altro | Anche una modifica in attesa [blocca le query dietro di sé](https://www.postgresql.org/docs/17/functions-info.html) (inferenza). L'impostazione predefinita è aspettare per sempre, su [PostgreSQL](https://www.postgresql.org/docs/17/runtime-config-client.html) e su [SQL Server](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql?view=sql-server-ver16) |
+| Una istruzione | 120 s | Ciò che richiede di più è lavoro lungo |
+| Client perso, PostgreSQL | [`client_connection_check_interval`](https://www.postgresql.org/docs/17/runtime-config-connection.html) 1 s | L'istruzione di un migrator interrotto ha continuato per 7,2 s mentre il nostro lock era già libero; con il controllo è terminata entro 0,5 s (prova preliminare) |
+| Job, `activeDeadlineSeconds` | 600 s; 1.800 s quando la build ha un gate | [Prevale sui tentativi](https://kubernetes.io/docs/concepts/workloads/controllers/job/) |
+| `backoffLimit`, `podReplacementPolicy` | 2, `Failed` | I valori predefiniti sono [6, e un nuovo Pod mentre il vecchio sta ancora terminando](https://kubernetes.io/docs/concepts/workloads/controllers/job/) |
+
+- **Impostali nella sessione del migrator, non sul server**, come [consiglia la pagina di PostgreSQL](https://www.postgresql.org/docs/17/runtime-config-client.html). Sul flexible server di Azure il controllo del client perso è [di sola lettura a livello di server](https://learn.microsoft.com/azure/postgresql/parameters/parameters-connections-authentication-tcp-settings). UNVERIFIED: che una sessione possa impostarlo lì.
+- **SQL Server ne richiede tre insieme**: `LOCK_TIMEOUT`; `XACT_ABORT ON`, perché [un timeout non annulla la transazione aperta](https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-3617-database-engine-error?view=sql-server-ver17); e un command timeout, perché il valore predefinito in .NET è [30 s](https://learn.microsoft.com/sql/connect/ado-net/execute-command?view=sql-server-ver17).
+- **Su Firestore con compatibilità MongoDB i primi due limiti non valgono.** `maxTimeMS`, l'unico che il migrator può impostare su MongoDB, ["è accettato dalla maggior parte dei comandi ma può essere ignorato"](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences). Resta solo la scadenza del Job. Termina il migrator, non ciò che il servizio sta ancora facendo, e [`killOp` lì non esiste](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80) (inferenza).
+
+**Che cosa ne segue per una sospensione.** L'ADR 0012 l'aveva lasciata [senza un limite superiore](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione). Con questi limiti aspetta la scadenza del Job, una pausa fino a 2 minuti, e la sync: **circa 13 minuti, circa 33 con un gate** (calcolo aritmetico, non misurato). Durante un backfill ha impiegato da 88 a 119 s in tre esecuzioni (K3).
+
+**Dopo un rifiuto quella cifra non vale.** Una volta registrato il file restituito, ogni tentativo della sync rifiutata fallisce, e una sospensione aspetta dietro gli stessi tentativi: fino a circa **16 minuti** dal ritorno del file, il tempo visto per quel file in K2 (inferenza; lì non è stata provata alcuna sospensione). Non è un limite superiore. Quindi, prima di sospendere un tenant appena rifiutato, termina la sync della build rifiutata. **Se l'accesso va tagliato adesso, non aspettare affatto una sync**: [lo fa una persona a mano](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
+
+## Lavoro lungo
+
+**Un CronJob del chart del prodotto**, renderizzato solo mentre una release ha lavoro lungo. Gira ogni 5 minuti, [mai due alla volta](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/), lavora al massimo per 4 minuti e termina con successo, finito o no. La sync non lo aspetta: Argo CD v3.6.7 riporta un CronJob in esecuzione [come sano](https://github.com/argoproj/argo-cd/blob/v3.6.7/resource_customizations/batch/CronJob/health.lua), e come degradato dopo un'ultima esecuzione fallita.
+
+**Un backfill** appartiene al chart di R1. Esso:
+
+- percorre la chiave in ordine, in lotti di 1.000 righe. SQL Server può bloccare l'intera tabella [oltre i 5.000 lock](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/resolve-blocking-problems-caused-lock-escalation);
+- blocca le righe del lotto e salva la sua posizione nella stessa transazione. Su MongoDB questa deve terminare [entro un minuto](https://www.mongodb.com/docs/manual/core/transactions-production-consideration/);
+- **confronta, e non si limita a riempire i vuoti.** Mentre gira R1, è la vecchia colonna quella giusta. Un backfill che riempie solo i vuoti lascia un valore più vecchio (E5);
+- **prima del suo passaggio finale esclude R0**, così che nessuno possa scrivere solo la vecchia colonna. Prende il lock del migrator per questo passo e per quello che avvia il passaggio; senza, un ritorno a R0 potrebbe sovrapporsi, e si perderebbero dati (esplorato).
+
+*Completo* significa: questo passaggio non ha trovato differenze, una persona ha risolto l'elenco dei valori inesatti, e R0 non ha ancora diritti. **Un ritorno a R0 resta possibile**: il suo migrator riapre il backfill dalla posizione zero, e solo dopo ridà a R0 i suoi diritti.
+
+### Tabelle con dati, per motore
+
+| | PostgreSQL 17 | SQL Server 2022 e 2025 | MongoDB |
+|---|---|---|---|
+| Modifica dello schema in una transazione | [Sì](https://wiki.postgresql.org/wiki/Transactional_DDL_in_PostgreSQL:_A_Competitive_Analysis) (un wiki di progetto) | Sì per le tabelle: inferenza dall'[elenco delle eccezioni](https://learn.microsoft.com/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide?view=sql-server-ver17) | Un indice solo su [una collection nuova o vuota](https://www.mongodb.com/docs/manual/core/transactions/) |
+| Aggiungere una colonna o un campo | Istantaneo se vuota; un default variabile o un altro tipo [riscrive la tabella](https://www.postgresql.org/docs/17/sql-altertable.html) | Aggiungila vuota: un default è istantaneo [in Enterprise](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql?view=sql-server-ver16) | Nulla da fare |
+| Indice senza bloccare | [`CONCURRENTLY`](https://www.postgresql.org/docs/17/sql-createindex.html), fuori da una transazione, uno alla volta per tabella | Online e riprendibile [solo in Enterprise](https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2022?view=sql-server-ver16); anche [in Azure SQL](https://learn.microsoft.com/sql/relational-databases/indexes/perform-index-operations-online?view=sql-server-ver17) | [Un lock esclusivo solo all'inizio e alla fine](https://www.mongodb.com/docs/manual/core/index-creation/) |
+| Rendere obbligatoria una colonna | [`NOT VALID`, poi `VALIDATE`, poi `SET NOT NULL`](https://www.postgresql.org/docs/17/sql-altertable.html), senza una scansione | `ALTER COLUMN` con [`ONLINE`, disattivato per impostazione predefinita](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql?view=sql-server-ver17), solo Enterprise. In Standard: nella finestra | Un validator: rifiuta le scritture della vecchia release. [Nessuno su Firestore](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences): lì può controllare solo l'applicazione |
+| Rimuovere una colonna | [Istantaneo; lo spazio torna più tardi](https://www.postgresql.org/docs/17/sql-altertable.html) | Prima il suo default constraint, poi la colonna; visto in E6 su poche righe. Tabelle grandi: non studiate | `$unset` è lavoro lungo, aperto solo dopo il gate (inferenza). Non costruito |
+
+Due fatti cambiano un piano:
+
+- **SQL Server Standard non ha indici online.** Uno grande richiede [la finestra settimanale dello stamp](/01-multi-tenant/tenant-releases.mdx). L'edizione Developer usata nei test lo nasconde, perché ha [tutte le funzioni di Enterprise](https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2022?view=sql-server-ver16). Questo capitolo presume Standard; quale edizione sia in uso spetta al responsabile dirlo.
+- **Su MongoDB la costruzione di un indice o un `collMod` in attesa dietro una transazione aperta blocca le scritture sull'intera collection** (prova preliminare).
+
+Il MongoDB gestito è più ristretto. Azure DocumentDB: un indice univoco su una collection piena [blocca letture e scritture](https://learn.microsoft.com/azure/documentdb/background-indexing), e una transazione termina [dopo 30 s](https://learn.microsoft.com/azure/documentdb/limitations). Firestore con compatibilità MongoDB [non ha validator, e può ignorare `maxTimeMS`](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences). Non ha [né `collMod` né rinomina](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80), e un indice costa [minuti anche su un database vuoto](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/indexing).
+
+## Il gate e il ripristino di un tenant
+
+### Il gate
+
+Una rimozione di qualsiasi cosa contenga dati viene eseguita solo se una copia:
+
+1. è stata fatta **nello stesso Job di migrazione, dopo che R2 è stata esclusa**. Non esiste una copia precedente;
+2. è stata **riletta e confrontata**: ogni valore ancora presente nell'oggetto vivo è anche in essa;
+3. sopravvive alla perdita del database del tenant e del suo server, con la retention e la cifratura del tenant;
+4. è ancora lì quando la rimozione inizia, e non sostituisce mai una precedente.
+
+**Il Job lo fa in questo ordine**: escludere, copiare, confrontare, rimuovere; i primi passi sono init container. Una copia a cui manca un valore non viene registrata, una copia cancellata viene notata, e i valori sono stati riletti dalla copia dopo la rimozione (E6).
+
+**Un rifiuto qui non è gratuito.** Il Job esclude R2 prima di copiare. Se la copia fallisce o le manca un valore, l'esecuzione finisce con 11, nulla viene rimosso e il tenant torna a R3, **ma R2 resta esclusa**: da allora R3 non ha alcuna release alle spalle, su ogni motore (visto in E6: dopo il rifiuto R2 riceve un errore). Un difetto in R3 si corregge allora in avanti. Quindi controlla lo store delle copie e il suo spazio libero prima che R4 inizi.
+
+*Quanto vale*: nulla scrive più la vecchia colonna, quindi la copia ne contiene tutti i valori. Non viene tenuta aggiornata da R3 in poi: riporta indietro ciò che una conversione ha perso, non un database per una release più vecchia.
+
+Non è stata trovata alcuna fonte che richieda un gate del genere per i nostri motori. La più vicina è il consiglio di Azure di [trattare ogni cancellazione come irreversibile](https://learn.microsoft.com/azure/well-architected/operational-excellence/safe-deployments) e conservarne prima una copia, detto dei componenti.
+
+| Motore o servizio | La copia | Come viene riletta |
+|---|---|---|
+| PostgreSQL, gestito da noi o come servizio | [`pg_dump`](https://www.postgresql.org/docs/17/app-pgdump.html) delle tabelle, senza bloccare lettori o scrittori | [`pg_restore`](https://www.postgresql.org/docs/17/app-pgrestore.html) in un database di appoggio |
+| SQL Server, gestito da noi | [Un backup copy-only](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/copy-only-backups-sql-server?view=sql-server-ver16) | Ripristinato [a fianco, con un altro nome](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-transact-sql?view=sql-server-ver16). [`RESTORE VERIFYONLY`](https://learn.microsoft.com/sql/t-sql/statements/restore-statements-verifyonly-transact-sql?view=sql-server-ver17) non basta: non esamina la struttura dei dati |
+| Azure SQL Database | [Una copia del database su un altro server logico](https://learn.microsoft.com/azure/azure-sql/database/database-copy?view=azuresql) | Letta direttamente. Da cancellare dopo |
+| Azure SQL Managed Instance | Un backup copy-only, [non possibile con la cifratura gestita dal servizio](https://learn.microsoft.com/azure/azure-sql/managed-instance/transact-sql-tsql-differences-sql-server?view=azuresql); in quel caso, [il ripristino del servizio](https://learn.microsoft.com/azure/azure-sql/managed-instance/point-in-time-restore?view=azuresql) in un'altra istanza | Ripristinato a fianco, o letto lì |
+| Cloud SQL for SQL Server | [Un'esportazione di un database](https://docs.cloud.google.com/sql/docs/sqlserver/import-export/import-export-bak), [una alla volta per istanza](https://docs.cloud.google.com/sql/docs/sqlserver/import-export) | Importata con un nuovo nome |
+| MongoDB, gestito da noi o Atlas (inferenza); Azure DocumentDB (UNVERIFIED durante le scritture) | [`mongodump`](https://www.mongodb.com/docs/database-tools/mongodump/) delle collection | [`mongorestore`](https://www.mongodb.com/docs/database-tools/mongorestore/) con un altro nome |
+| Cosmos DB for MongoDB (RU) | [Un ripristino in un nuovo account](https://learn.microsoft.com/azure/cosmos-db/restore-in-account-continuous-backup-introduction), che richiede il backup continuo. **Non insieme a R3 quando il vecchio campo è univoco**, vedi sotto | Letto lì |
+| Firestore con compatibilità MongoDB | [Un'esportazione e importazione, oppure un clone](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/pitr) | Letto nel nuovo database |
+
+Sono state provate solo le righe "gestito da noi", in container. **Dove un servizio non può soddisfare il gate, la rimozione viene registrata come saltata**: un oggetto inutilizzato costa solo spazio.
+
+**Su Cosmos DB for MongoDB (RU) il gate e le quattro release possono escludersi a vicenda.** Il gate richiede il backup continuo. Con esso, [non si può aggiungere un indice univoco a una collection esistente](https://learn.microsoft.com/azure/cosmos-db/continuous-backup-restore-introduction), ed è ciò che fa R3 quando il vecchio campo ha una regola di unicità. Due vie d'uscita, nessuna provata (inferenza):
+
+- la nuova forma va in una nuova collection, che ha l'indice univoco fin dalla creazione;
+- l'account non ha il backup continuo: la rimozione viene allora registrata come saltata, e il ripristino di un tenant a un istante, come descritto sotto, non è disponibile.
+
+Senza una regola di unicità sul vecchio campo non c'è conflitto.
+
+**Ogni copia, database conservato e database di appoggio è registrato per il suo tenant, fuori dal suo database, con una scadenza.** Altrimenti i dati di un tenant cancellato restano in giro. Il pezzo registra le copie solo *dentro* il database del tenant, quindi questa parte è ancora da costruire.
+
+*Non sono un gate*: un backup dell'intero server; gli [snapshot del cluster](https://docs.rke2.io/datastore/backup_restore) o dei [suoi volumi](https://longhorn.io/docs/1.13.0/snapshots-and-backups/snapshot-groups/); un database snapshot di SQL Server, [non pensato per il media recovery](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-transact-sql?view=sql-server-ver16).
+
+### Servizi gestiti e un login per release
+
+Non è stato eseguito nulla su un servizio gestito. Dove I1 non si può ottenere, un cambio di forma si fa con il tenant sospeso fra un passo e l'altro, oppure la protezione più debole viene accettata per iscritto.
+
+| Servizio | Può tenere fuori una vecchia release? |
+|---|---|
+| Azure flexible server, Cloud SQL, AlloyDB for PostgreSQL | Come su PostgreSQL (inferenza). UNVERIFIED: che il migrator possa terminare le sessioni di un altro login |
+| Azure SQL Database | Contained user, e [`KILL` con un diritto sul database](https://learn.microsoft.com/sql/t-sql/language-elements/kill-transact-sql?view=sql-server-ver17), oppure la barriera. Non eseguito |
+| Azure SQL Managed Instance, Cloud SQL for SQL Server | La barriera (inferenza). Non eseguito |
+| MongoDB Atlas | Come su un MongoDB di un solo tenant (inferenza). Non eseguito |
+| Azure DocumentDB | **Non prima di una prova**: i ruoli per un database o una collection sono in anteprima ([ADR 0005](/adr/0005-tenant-data-isolation-model.md)) |
+| Cosmos DB for MongoDB (RU) | UNVERIFIED: non è stato studiato nulla. Non farci affidamento |
+| Firestore con compatibilità MongoDB | **No**: diritti solo su un intero database, e [nessun `collMod`](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80) |
+
+### Ripristinare un tenant a un istante
+
+| Dove | Che cosa ripristina il servizio | La via di ritorno per un tenant |
+|---|---|---|
+| PostgreSQL: CloudNativePG condiviso, Azure flexible server, Cloud SQL, AlloyDB | [L'intero cluster](https://www.postgresql.org/docs/17/continuous-archiving.html), [in uno nuovo](https://cloudnative-pg.io/docs/1.30/recovery/) | `pg_dump` e `pg_restore` di un database (inferenza). **Tempo e disco crescono con tutti i tenant**. Su CloudNativePG i backup [devono passare al plugin Barman Cloud](https://cloudnative-pg.io/docs/1.30/backup/): la 1.32.0 rimuove il supporto integrato |
+| SQL Server, gestito da noi | [Un database](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-sql-server-database-to-a-point-in-time-full-recovery-model?view=sql-server-ver16), a fianco | Rinominare i due |
+| Azure SQL Database, Managed Instance | [Un database, come nuovo](https://learn.microsoft.com/azure/azure-sql/database/recovery-using-backups?view=azuresql); al massimo 4 alla volta in un elastic pool | Rinominare i due |
+| Cloud SQL for SQL Server | [Un database, in una nuova istanza](https://docs.cloud.google.com/sql/docs/sqlserver/backup-recovery/pitr) | Esportazione e importazione (inferenza) |
+| MongoDB, gestito da noi | [Il server gratuito non ha uno strumento](https://www.mongodb.com/docs/manual/core/backups/). [Percona Backup for MongoDB](https://docs.percona.com/percona-backup-mongodb/details/versions.html) funziona con esso | Solo attraverso [un replica set di appoggio](https://docs.percona.com/percona-backup-mongodb/features/restore-new-env.html), poi dump e restore con un altro nome (inferenza) |
+| MongoDB Atlas | [Database selezionati, come nuovi](https://www.mongodb.com/docs/atlas/backup/cloud-backup/restore-from-db-coll/) | Mai con l'opzione di sovrascrittura |
+| Azure DocumentDB | [L'intero cluster, in uno nuovo](https://learn.microsoft.com/azure/documentdb/how-to-restore-cluster) | Dump e restore (inferenza) |
+| Cosmos DB for MongoDB (RU), Firestore | Il database del tenant, in [un nuovo account](https://learn.microsoft.com/azure/cosmos-db/restore-in-account-continuous-backup-introduction) o in [un nuovo database](https://docs.cloud.google.com/sdk/gcloud/reference/firestore/databases/clone) | Cambiare l'indirizzo |
+
+**Non usare mai `pbm restore --ns="<db>.*"` sul cluster vivo di un tenant.** [Elimina prima l'intero database](https://docs.percona.com/percona-backup-mongodb/usage/restore-selective.html), comprese le collection che non sono nel backup.
+
+**L'atto**, nell'ordine. Nulla di questo è stato eseguito nel suo insieme.
+
+1. Sospendi il tenant. Copia il database danneggiato e conservalo.
+2. Ripristina *a fianco*, mai sopra. Confronta. Passa al ripristinato, con una rinomina o cambiando l'indirizzo nel record del tenant (non costruito).
+3. *Prima che l'applicazione venga fatta entrare*, una persona rimette il file di release **della release che il log ripristinato nomina**, o della sua `previous` se è stata ritirata, con i login della coppia ripristinata e di quella in uso.
+4. Il Job di provisioning adegua i login; il migrator assegna i diritti alla coppia nel database ripristinato. Vai avanti una release alla volta.
+5. Riprendi. Consegna al tenant l'elenco di ciò che è andato perso, ricavato dalla copia conservata.
+
+Una prova generale una volta a trimestre per ciascun motore, in un posto di appoggio (proposto).
+
+**Perché un ripristino non sostituisce mai uno schema compatibile.** Perde ogni scrittura successiva, comprese quelle buone; il livello 2 non ne perde alcuna. Quanto indietro arriva è un secondo limite: per impostazione predefinita 7 giorni su [Azure SQL](https://learn.microsoft.com/azure/azure-sql/database/automated-backups-overview?view=azuresql), [Azure flexible server](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore) e [Cloud SQL Enterprise](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/configure-pitr), fino a 35 sui primi due e su Cloud SQL Enterprise Plus.
+
+## Copiare
+
+Pezzo eseguibile: `reference/database-releases/`. Un cambio di forma, una colonna rinominata e di altro tipo, attraversa le sue quattro release su tre motori, con rollback, crash e rifiuti lungo la strada.
+
+```bash
+task db-releases:check              # offline: the rules, the class check, the charts, the release writer; seconds
+task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
+task ref:database-releases -- postgres   # one engine only
+task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only; about 18 minutes
+task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
+```
+
+Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine `cad` con Rosetta e 3 GB di disco libero al suo interno, il .NET SDK 11, uv, Node e npm. Il terzo richiede `cad` e `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, su richiesta, misura quanto aspetta un file restituito quando nessuno termina la vecchia sync.
+
+| Prendi | Percorso nel pezzo |
+|---|---|
+| Le regole come programma | `model/`, `model/rules.md` |
+| Il manifest delle build, le classi delle migrazioni | `builds.json`, `migrations.json` |
+| Il controllo delle classi | `manifest/check.mjs` |
+| I fatti conservati nel database del tenant | `contract/` |
+| Il migrator, il backfill e l'applicazione di esempio del tuo linguaggio | `python/`, `dotnet/` oppure `typescript/` |
+| La copia prima di una rimozione | `gate/` |
+| Che cosa decide il release writer | `writer/writer.mjs` |
+| Le modifiche al chart del tenant e al chart del prodotto | `charts/` |
+| I casi, gli stessi per ogni stack | `suite/` |
+
+**Il manifest**, abbreviato dal pezzo:
+
+```json
+{
+  "1.6.2": {"release": "1.6", "previous": "1.5", "shape": "R1", "asks_owner_mark": true,
+            "backfill": "number", "migrations": ["init", "number", "fix"]},
+  "1.7.1": {"release": "1.7", "previous": "1.6", "shape": "R2", "asks_owner_mark": true,
+            "needs_backfill": ["number"], "migrations": ["init", "number", "note", "fix"]}
+}
+```
+
+```json
+{
+  "number": {"file": "20260201000000_number", "release": "1.6", "class": "additive"},
+  "remove": {"file": "20260601000000_remove", "release": "1.9", "class": "destructive",
+             "last_used": "1.7", "holds_data": true}
+}
+```
+
+`needs_backfill` è mantenuto da ogni release successiva, che abbia una migrazione o no.
+
+**Il Job**, le righe che contano (`charts/product/migration.yaml`):
+
+```yaml
+spec:
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  activeDeadlineSeconds: 600        # 1800 when the build removes something
+  podFailurePolicy:
+    rules:
+      - {action: FailJob, onExitCodes: {operator: In, values: [10, 11]}}
+  template:
+    spec:
+      restartPolicy: Never
+```
+
+**Da cambiare prima dell'uso:**
+
+- **Cifratura verso il database.** Rendila obbligatoria, e controlla il certificato e il nome dell'host: il migrator invia la password dell'owner. I tre client del pezzo e la copia prima di una rimozione lo fanno per ogni host tranne esattamente `127.0.0.1`, `::1` e `localhost`, dove stanno i container di test, e non c'è un interruttore per disattivarlo. `DR_DB_CA` indica il file dell'autorità di certificazione. Due limiti: il driver .NET per SQL Server non accetta un file simile, quindi l'autorità va aggiunta a quelle fidate del sistema; e il driver Python non ha un elenco di autorità pubbliche, quindi gli serve un file per ogni server remoto. CloudNativePG tiene il certificato e la sua chiave privata in un solo Secret: dai ai tenant soltanto il certificato (`cluster/ca.yaml`).
+- Qui un solo binario contiene ogni build, e `DR_BUILD` ne sceglie una. Un'immagine reale contiene i file della propria build, con il suo numero compilato dentro.
+- `DR_PAUSE`, `DR_BREAK`, `DR_OUT` e il verbo `admin` esistono per la dimostrazione. Toglili.
+- Il gate gira come `sa` su SQL Server, e il suo store è una cartella. Dagli un'identità di backup e uno store che sopravviva al server.
+
+### Checklist di adozione
+
+**Prima del primo cambio di forma**
+
+- [ ] Scegli un motore e un linguaggio.
+- [ ] Per i tenant regolamentati: trova un percorso di supporto per Alembic o migrate-mongo prima della produzione, se il prodotto li usa.
+- [ ] Estendi il chart del tenant e il Job di provisioning; con un file di release privo dei nuovi campi, controlla che renderizzino ciò che renderizzano oggi.
+- [ ] Dai al Job di migrazione un'identità propria, e togli all'applicazione ogni diritto di cambiare le tabelle.
+- [ ] Rilascia una release che non cambia alcuna forma e sposta l'applicazione sul proprio login.
+- [ ] Per ciascun tenant: cambia la password dell'owner, termina le altre sessioni dell'owner, scrivi il segno.
+- [ ] Imposta `retry.refresh: true`, e decidi chi termina la sync di una build rifiutata. Una sospensione può aspettare dietro di essa.
+
+**Nella pipeline del prodotto**
+
+- [ ] Esegui il controllo delle classi su ogni pull request con una migrazione; il revisore conferma la classe.
+- [ ] Testa ogni build con le sue vicine, per digest, con i flag accesi e spenti.
+- [ ] Per un cambio di forma, offri a R1, R2 e R3 un valore che solo una forma può contenere, e aspettati un rifiuto.
+- [ ] Esegui up, down e di nuovo up su un database con dati.
+
+**Per ogni cambio di forma**
+
+- [ ] R1: aggiungi, scrivi in entrambe, avvia il backfill. Risolvi l'elenco dei valori inesatti.
+- [ ] R2: leggi la nuova, dopo che il backfill è completo.
+- [ ] R3: scrivi solo la nuova. Rimuovi una regola di unicità dalla vecchia colonna e mettila sulla nuova.
+- [ ] R4: rimuovi la vecchia, attraverso il gate. Registra la copia con una scadenza.
+
+**In esercizio**
+
+- [ ] Nomina gli approvatori di un ripristino che perde dati, e scrivilo nel contratto con il tenant.
+- [ ] Fai una prova generale di una via di ritorno a ogni release, e di un ripristino una volta a trimestre.
+- [ ] Misura i tempi di copia e di ripristino prima di prometterne.
+- [ ] Conserva ogni build di cui un tenant sospeso o rifiutato ha ancora bisogno.
+
+## Stato di verifica
+
+Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-23. I totali della matrice e le due variazioni dei pesi sono stati ricalcolati per questo capitolo il 2026-12-24.
+
+- **Provato dal vivo in locale** (un solo Mac con Apple silicon; PostgreSQL 17, SQL Server 2022 edizione Developer sotto Rosetta, MongoDB 8 con un solo membro; EF Core 11.0.1, Alembic 1.20.1, migrate-mongo 14.0.7; Kubernetes 1.37.0 su minikube). Salvo diversa indicazione in una riga, i risultati sono in `reference/database-releases/RESULTS.md`:
+  - `task db-releases:check`, 2026-12-24: **exit 0, 85 test superati**. La modalità rapida del modello non trova nulla in 8 scenari e trova i 15 difetti inseriti di proposito nelle regole. Quattro test controllano offline quali host possono fare a meno di un certificato verificato, e sette che due tenant non condividano mai un nome.
+  - `task db-releases:model`, 2026-12-24, rieseguito quando questo capitolo è stato corretto: **exit 0**, 313,7 s secondo il suo stesso orologio. Tutti gli 11 scenari sono terminati con "complete, nothing found", cioè senza più stati da visitare. Il più piccolo (`tx-new3`) ha 5.549 stati, il più grande (`tx-life`) 6.302.385. Due scenari più grandi, che questo task non esegue, non sono stati percorsi fino in fondo con la regola `oneWayBack` disattivata; l'osservazione su quella regola in `model/rules.md` riguarda loro. Le regole vengono poi disattivate una alla volta; quattro di esse possono essere disattivate senza una violazione nel modello: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone`. Vengono mantenute: per `listForward` il modello è troppo debole per mostrarne la necessità, perché non sa che cosa rompe una migrazione mancante.
+  - `task ref:database-releases`, 2026-12-24: **exit 0, 134 casi superati**, in 16 min 31 s: PostgreSQL 62, con Alembic e con EF Core; SQL Server 36; MongoDB 36. Prima di questi, 25 controlli dei driver veri contro un piccolo server TLS.
+
+    | Id | Che cosa è passato |
+    |---|---|
+    | E0 | Un server il cui certificato viene da un'altra autorità è rifiutato, sui tre motori. Tenant con nomi che iniziano allo stesso modo non si raggiungono |
+    | E1 | La barriera su SQL Server e MongoDB condivisi, dietro una transazione aperta e un'istruzione in esecuzione, e al suo limite |
+    | E2 | Una release più vecchia inattiva, congelata, dentro un'istruzione, dentro una transazione o riconnessa non ha memorizzato nulla. Con le sessioni lasciate vive una scrittura è passata |
+    | E3 | Rifiutati: una build a cui manca una migrazione, una release saltata, R3 quando R2 non è mai partita, R1 senza il segno dell'owner. Una release ritirata, indietro e avanti. Una migrazione errata finisce con 10, e dopo una riparazione l'esecuzione successiva si completa |
+    | E4 | Ogni valore letto da entrambe le vicine nelle quattro release; tre varianti difettose falliscono come devono |
+    | E5 | Il backfill interrotto, ripreso, incontrato da un ritorno a R0, con un R0 congelato, un valore inesatto, e un ripristino a metà: nessun valore mancato |
+    | E6 | Nessuna rimozione senza una copia confrontata della stessa esecuzione |
+    | E7 | Interrotto in tre punti: la seconda esecuzione si è completata. Un secondo migrator esce con 12. Il limite sul lock regge |
+
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s.
+
+    | Id | Che cosa è passato | Tempo, un'esecuzione locale ciascuno |
+    |---|---|---|
+    | K1 | Avanti, una release indietro, di nuovo avanti, con una sessione aperta di una release più vecchia terminata | 44 s, 50 s, 47 s |
+    | K2 | Una build rifiutata; il Pod in esecuzione è rimasto; il file restituito, con la vecchia sync terminata a mano; la release successiva accettata | 71 s |
+    | K3 | Una sospensione durante un backfill, la ripresa, una purge che non ha lasciato ruoli, database o Secret | 88 s per la sospensione |
+
+  - Regole violate di proposito: 11 su 12 offline sono state notate subito, e il controllo è stato esteso per la dodicesima. Nel migrator ne sono state notate 9 su 11. **Non notata**: dichiarare completo un backfill senza chiedere che l'ultimo passaggio non abbia trovato differenze. **Nessun verdetto**: un ultimo passaggio che non esclude la release più vecchia; quell'esecuzione non è terminata in 200 s.
+- **Limiti di quella dimostrazione:**
+  - Le release di uno stack condividono il codice in un unico binario. Le vicine non sono immagini separate per digest.
+  - Le migrazioni di EF Core sono scritte a mano; non viene confrontato alcun model snapshot.
+  - "Ripristino" è una copia del database fatta prima, non un ripristino a un istante scelto.
+  - Sul cluster i file di release sono firmati dal controllo stesso con una chiave di test; le approvazioni non sono di mezzo. Il segno "password dell'owner cambiata" è scritto dal controllo.
+- **Non provato:**
+  - **Il chart del tenant, il Job di provisioning e le notifiche della piattaforma stessa.** Al 2026-12-24 erano invariati: il pezzo sovrappone i propri file ai chart di `reference/gitops-promotion/`.
+  - **Ogni servizio cloud o gestito**, quindi ogni affermazione su di essi viene dalla documentazione. Anche RKE2.
+  - `task ref:database-releases-cluster-failures` come task. La sua unica misura, 16 minuti, è stata presa a mano.
+  - OpenBao come via per le credenziali dei login; un cambio di livello; R3, R4 e il gate sul cluster; una purge con copie registrate.
+  - Una migrazione riparata dopo un fallimento con questi chart. Nell'esempio dell'ADR 0012 ha richiesto [42 s con `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
+  - Una migrazione più lunga della sua scadenza; la scadenza di 1.800 s; exit 12 con un nuovo tentativo di Kubernetes; una sospensione con un'istruzione lunga.
+  - I gruppi di 10 tenant del writer su un cluster; una pipeline reale con il test delle vicine, con i flag accesi e spenti; forge e approvazioni.
+  - Un ripristino a un istante su qualsiasi motore, e qualsiasi tempo di copia o di ripristino. SQL Server con un login ricreato dopo un ripristino.
+  - MongoDB con tre membri e un cambio di primary; lo strumento di Percona.
+  - Alembic su SQL Server, e per i servizi Node.js; SQL Server Standard; tabelle grandi; Squawk; una `down` eseguita in una pipeline.
+  - SQL Server sotto Rosetta [non è supportato da Microsoft](https://learn.microsoft.com/azure/azure-sql/database/local-dev-experience-dev-containers?view=azuresql).
+
+### La prova preliminare del 2026-12-23
+
+È venuta prima del pezzo eseguibile e ha provato singole parti, in container, un motore alla volta. È stata eseguita da script (`run-t1.sh`, `run-t2-ef.sh`, `run-t3-pg.sh`, `run-t3-mongo.sh`) che, come i loro log, sono rimasti nei file di lavoro dell'argomento. **Questo è quindi un resoconto, non una dimostrazione che un lettore possa ripetere.** `reference/database-releases/RESULTS.md` contiene la stessa tabella. Dove l'ultima colonna nomina un caso, il pezzo mostra di nuovo quel punto.
+
+Versioni: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (edizione Developer, sotto Rosetta), MongoDB 8.3.17; EF Core 10.0.16, Alembic 1.20.1, migrate-mongo 14.0.7 con driver 7.10.1.
+
+| Che cosa è stato provato | Risultato | Di nuovo nel pezzo |
+|---|---|---|
+| Diritti tolti, sessioni lasciate vive, sui tre motori | Un'istruzione in esecuzione e una transazione aperta che fa solo commit vengono ancora memorizzate. Terminate anche le sessioni, nulla | E2 |
+| Il login disabilitato, su PostgreSQL e SQL Server | Una connessione aperta continua a scrivere | No |
+| Una seconda scrittura rifiutata in una transazione aperta su SQL Server, con `XACT_ABORT` al valore predefinito | La prima scrittura viene comunque confermata | No |
+| Un solo login con un ruolo per ogni release | Il vecchio codice può chiedere il ruolo più recente, e la sua scrittura viene memorizzata | No |
+| Un registro dei processi vivi, con un processo congelato fra il suo controllo e la sua scrittura | La scrittura viene memorizzata sui tre motori | No |
+| EF Core, `Migrate(target)` con una correzione successiva già applicata, su SQL Server e PostgreSQL | Ha eseguito la `Down` della correzione: colonna e valore spariti, exit 0 | Solo rifiutato dal controllo delle classi |
+| EF Core, una correzione aggiunta di nuovo sul modello più recente con un nuovo identificatore | "Column specified more than once". È passata rimettendo il primo identificatore | No |
+| EF Core, limiti impostati su una connessione chiusa | Persi: ha aspettato 7,6 s, finché il bloccante è terminato | No |
+| Alembic, `upgrade head` con due head | Un errore | Solo rifiutato dal controllo delle classi |
+| Alembic, limiti non confermati con commit prima di passare la connessione | Nessuna tabella e nessun elenco dopo, e l'esecuzione diceva di essere riuscita | No |
+| migrate-mongo, due esecuzioni insieme con il suo lock attivo | Entrambe hanno girato; la voce era due volte nell'elenco | No |
+| migrate-mongo, un limite per l'intero client | Nessun effetto; `maxTimeMS` su ogni operazione funziona | No |
+| PostgreSQL, un migrator interrotto durante un'istruzione | Il lock sulla seconda connessione si è liberato subito; l'istruzione ha continuato per 7,2 s, e al massimo 0,5 s con `client_connection_check_interval` a 1 s | No |
+| PostgreSQL, `CREATE INDEX CONCURRENTLY IF NOT EXISTS` sopra un indice non valido | Exit 0, e l'indice è ancora non valido | Il modo giusto, in E7 |
+| MongoDB, la costruzione di un indice o un `collMod` in attesa dietro una transazione aperta | Le scritture su altri documenti della collection sono bloccate | No |

@@ -16,6 +16,20 @@ tasks:
     cmds:
       - task: doctor
       - task: test:tools
+      - task: fix-list:test
+      - task: multirepo:check:ci
+      - task: release-files:check
+      - task: pipelines:check
+      - task: db-releases:check
+      - task: service-contracts:check
+      - task: tenant-recovery:check
+      - task: platform-recovery:check
+      - task: platform-recovery:model
+      - task: provider-migration:check
+      - task: provider-migration:model
+      - task: services:test
+      - task: charts:check
+      - task: infra:check
       - task: content:lint
       - task: codeowners:check
       - task: i18n:check
@@ -23,6 +37,99 @@ tasks:
       - task: flows:check
       - task: agentic:lint
       - task: site:build
+
+  services:test:
+    desc: Run the tests of the .NET services that need no database or cluster (HTTP contract, fake registry, provisioning Job arguments)
+    cmds:
+      - dotnet test reference/control-plane/tenant-manager --filter "Category!=Database"
+      - dotnet test reference/control-plane/provisioning --filter "Category!=Cluster&Category!=Database"
+
+  services:test:db:
+    desc: Run the tenant-manager and provisioning Job tests that need a real PostgreSQL, in a container of machine cad; not part of verify or CI
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/tenant-manager/test-db.sh
+
+  fix-list:test:
+    desc: Run the tests of the raw fix list printed for a person at a release cut (throwaway Git repositories; no machine, no cluster); tests the script, never a release
+    cmds:
+      - node --test "reference/delivery/fix-list/*.test.mjs"
+
+  multirepo:check:
+    desc: Check the multi-repo skeleton offline (manifest of versions, no reference across repositories, owners, affected-component gate, environments, subtree split, submodule clone); no machine, no cluster
+    cmds:
+      - bash reference/multirepo-sample/check.sh
+
+  multirepo:check:ci:
+    desc: The same without M6 and M7 (git subtree was not checked on the CI runner); part of verify
+    cmds:
+      - bash reference/multirepo-sample/check.sh --ci
+
+  release-files:check:
+    desc: Run the tests of the release writer, the format of its files, the product chart and the rules of the Git server (F1-F10; Git, GnuPG, Helm, yq and Node; no network, no cluster)
+    cmds:
+      - node --test "reference/gitops-promotion/**/*.test.mjs" "reference/gitops/**/*.test.mjs"
+
+  pipelines:check:
+    desc: Check the pipelines of the sample product offline (wrappers of three forges, pins, identities, exceptions of the scan, release workflow, evidence bundle; C1-C8; needs actionlint); no network, no machine
+    cmds:
+      - bash reference/pipelines/checks/check.sh
+
+  db-releases:check:
+    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L7; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
+    cmds:
+      - node --test "reference/database-releases/**/*.test.mjs"
+      - node reference/database-releases/model/run.mjs quick
+
+  platform-recovery:check:
+    desc: Check the rules of a rebuild offline (the incident file, the order of the steps, the moment, the checks of a copy of OpenBao, the store's client; Node only); no network, no machine
+    cmds:
+      - node --test "reference/platform-recovery/*.test.mjs"
+
+  platform-recovery:model:
+    desc: Check the rules of the platform recovery's comparison in their model (every order of events for one tenant, id used twice), and that the service's rule is the model's; about 10 seconds
+    cmds:
+      - node --test "reference/platform-recovery/model/*.test.mjs"
+
+  provider-migration:check:
+    desc: Check the record store of a hub offline (its Git hook takes new records and refuses a change, a deletion, a forced push and a second answer), and the stand-in of a cluster for K2 to K4 (Node, Git and OpenSSL only); no network, no machine
+    cmds:
+      - node --test "reference/provider-migration/store/*.test.mjs" "reference/provider-migration/jobs/*.test.mjs" "reference/provider-migration/*.test.mjs"
+
+  provider-migration:records:
+    desc: Run the cases of stage A and the twelve steps of move.sh with two real services and registries in memory; about 3 minutes, needs .NET, Git and GnuPG; no machine. It is not the proof, which is ref:provider-migration-records
+    cmds:
+      - node reference/provider-migration/stage-a/records.mjs
+
+  provider-migration:model:
+    desc: Check the rules of a move between two hubs in their model, in its smaller scenarios; about 25 seconds. The service's rules play its sequences in services:test
+    cmds:
+      - node --test "reference/provider-migration/model/*.test.mjs"
+
+  service-contracts:check:
+    desc: Check the contract files of the sample offline (against the release before and the last six; envelope, names, rule of the connection; K1 to K3, K5, and K4 with oasdiff only when it is on the PATH); no network, no machine
+    cmds:
+      - node --test "reference/service-contracts/contracts/*.test.mjs" "reference/service-contracts/service/*.test.mjs"
+
+  tenant-recovery:check:
+    desc: Check the rules of a tenant's restore offline (the incident file, the moment, copy or switch, names, erasures; Node only); no network, no machine
+    cmds:
+      - node --test "reference/tenant-recovery/*.test.mjs"
+
+  db-releases:model:
+    desc: On request. Explore the rules of database releases in full mode (11 scenarios, every rule switched off in turn); 6 to 7 minutes
+    cmds:
+      - node reference/database-releases/model/run.mjs full
+
+  charts:check:
+    desc: helm lint, helm template and kubeconform on the tenant and tenant-manager charts (examples standard, premium), chart assertions, the policy around a tenant's Application (needs Go), the ApplicationSets and the AppProject, sum of memory requests
+    cmds:
+      - bash reference/charts/check.sh
+
+  infra:check:
+    desc: Check the infrastructure interface offline (tofu fmt, validate and test with a mock; both targets applied with a stand-in for the cluster; I1-I5; the profile that every script names; OpenTofu, Node and jq); no network, no machine, no cluster
+    cmds:
+      - node --test "reference/infra/*.test.mjs" "reference/testbed/*.test.mjs"
 
   i18n:check:
     desc: Fail if any Italian doc is missing, orphaned or stale versus English
@@ -89,14 +196,247 @@ tasks:
     cmds:
       - bash reference/testbed/podman/machine.sh status
 
-  testbed:down:
-    desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active)
+  e2e:
+    desc: Run every ref:* piece in order against the cad machine; not part of verify or CI (needs the machine)
     cmds:
-      - bash reference/testbed/podman/machine.sh status
-      - |
-        orig="$(kubectl config current-context 2>/dev/null || true)"
-        for c in $(podman --connection cad ps -aq --filter 'name=^cad-smoke-'); do
-          podman --connection cad rm -f "$c"
-        done
-        CONTAINER_CONNECTION=cad minikube delete -p cad || true
-        if [ -n "$orig" ]; then kubectl config use-context "$orig" >/dev/null 2>&1 || true; fi
+      - task: machine:status
+      - task: ref:isolation
+      - task: ref:tenant-data
+      - task: services:test:db
+      - task: ref:gitops-bootstrap
+      - task: ref:control-plane
+      - task: ref:tenant-releases
+      - task: ref:operator-access
+      # ref:control-plane leaves tenant-acme and tenant-globex on the profile, and the identity
+      # piece stops at its guard on them (exit 2), so e2e runs it with ids of its own.
+      - task: ref:identity
+        vars:
+          IDENTITY_TENANT_A: idr-acme
+          IDENTITY_TENANT_B: idr-globex
+      - task: ref:gitops-promotion
+      - task: ref:pipelines
+      - task: ref:database-releases
+      - task: ref:database-releases-cluster
+      - task: ref:service-contracts
+      - task: ref:tenant-recovery
+      - task: ref:provider-migration-records
+      - task: ref:provider-migration-jobs
+      # Each deletes the profile and makes it again.
+      - task: ref:provider-migration-source
+      - task: ref:provider-migration-target
+      # Last: it deletes the profile and makes it again, twice.
+      - task: ref:platform-recovery
+
+  ref:provider-migration-records:
+    desc: Stage A of a move between hubs, two real tenant-manager with a PostgreSQL and a record store each in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/records.sh
+
+  ref:provider-migration-jobs:
+    desc: K2 to K4 of a move between hubs, the provisioner's real image with two PostgreSQL and two OpenBao in containers (takes the lock of the machine; no cluster)
+    cmds:
+      - task: machine:status
+      - bash reference/provider-migration/jobs.sh
+
+  ref:provider-migration-source:
+    desc: C1 of a move between hubs, its source half (trial T2), on minikube cad with the real chart, Argo CD, fence and operator; the other hub is a service without a cluster. Deletes the profile and makes it again first, and leaves it used up; results in reference/provider-migration/RESULTS.md
+    cmds:
+      - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
+      - bash reference/provider-migration/one-hub.sh
+
+  ref:provider-migration-target:
+    desc: C2 of a move between hubs, minikube cad as the target (trials T2 and T3), with real files from a second PostgreSQL and OpenBao in containers. Deletes the profile and makes it again first, and leaves it used up; results in reference/provider-migration/RESULTS.md
+    cmds:
+      - task: machine:status
+      - task: testbed:down
+      - task: controlplane:up
+      - bash reference/provider-migration/one-hub-target.sh
+
+  ref:isolation:
+    desc: Prove namespace isolation of two standard tenants on minikube cad (NetworkPolicy, quota, LimitRange, Kyverno, Pod Security)
+    cmds:
+      - task: machine:status
+      - bash reference/isolation/up.sh
+      - bash reference/isolation/check.sh
+
+  ref:tenant-data:
+    desc: Prove tenant data isolation on PostgreSQL, SQL Server and MongoDB (database per tenant, row-level security, PgBouncer transaction mode)
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-data/check.sh
+
+  controlplane:up:
+    desc: Bring up the control-plane bootstrap on minikube cad (Argo CD, CloudNativePG, OpenBao, External Secrets, git server, tenant-manager); idempotent; remove with testbed:down
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+
+  provisioning:test:
+    desc: Run the provisioning Job tests in cad against the bootstrap's shared PostgreSQL and OpenBao (needs controlplane:up)
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/provisioning/test-cluster.sh
+
+  ref:gitops-bootstrap:
+    desc: Prove the control-plane bootstrap on minikube cad (components healthy, source integrity strict, OpenBao not in dev mode, memory) and the provisioning Job tests
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/gitops/bootstrap/check.sh
+      - bash reference/control-plane/provisioning/test-cluster.sh
+
+  ref:control-plane:
+    desc: Prove the tenant control plane end to end on minikube cad (assertions A0-A11 of the design, A12-A14 for the layout of ADR 0012; needs an empty registry, so run after testbed:down and controlplane:up)
+    cmds:
+      - task: machine:status
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/control-plane/check.sh
+
+  ref:control-plane-failures:
+    desc: Slow and failure cases of the tenant control plane on minikube cad (a closed window, the one sync that the service may start, no purge before an applied suspension, a statement that outlives its Pod, a tier change with a connected product, another placement); after ref:control-plane or controlplane:up; not in e2e; about 80 minutes, added up from two partial runs
+    cmds:
+      - task: machine:status
+      - bash reference/control-plane/check-failures.sh
+
+  ref:tenant-releases:
+    desc: Prove release rings per tenant with Argo CD on minikube cad (a version per tenant, a failed migration stops its tenant only, a deny window, a catch-up one release at a time, an event per deployment, RollingSync observed); needs ref:gitops-bootstrap; about 25 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-releases/down.sh
+      - bash reference/tenant-releases/up.sh
+      - bash reference/tenant-releases/check.sh
+      - bash reference/tenant-releases/down.sh
+
+  ref:operator-access:
+    desc: Prove operator access to one tenant's data on minikube cad (approval by a second person, expiry, audit join, object lock, Kubernetes audit); needs ref:gitops-bootstrap; about 20 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/operator-access/up.sh
+      - bash reference/operator-access/check.sh
+      - bash reference/operator-access/down.sh
+
+  ref:identity:
+    desc: Prove that a tenant's token opens that tenant's host only on minikube cad (Traefik Proxy with a ForwardAuth validator, Keycloak, the check again in the service); needs tenant-acme and tenant-globex free, or other ids in IDENTITY_TENANT_A and IDENTITY_TENANT_B; about 3 minutes once the images are cached
+    env:
+      IDENTITY_TENANT_A: '{{.IDENTITY_TENANT_A}}'
+      IDENTITY_TENANT_B: '{{.IDENTITY_TENANT_B}}'
+    cmds:
+      - task: machine:status
+      - bash reference/identity/down.sh
+      - bash reference/identity/up.sh
+      - bash reference/identity/check.sh
+      - bash reference/identity/down.sh
+
+  ref:gitops-promotion:
+    desc: Prove promotion by signed release files on minikube cad (a chart per tenant by digest, an unsigned commit and its repair, suspension, purge, a failed migration, a deny window, an event per deployment; G1-G11); needs ref:gitops-bootstrap
+    cmds:
+      - task: machine:status
+      - bash reference/gitops-promotion/down.sh
+      - bash reference/gitops-promotion/up.sh
+      - bash reference/gitops-promotion/check.sh
+      - bash reference/gitops-promotion/down.sh
+
+  ref:gitops-promotion-failures:
+    desc: Record the slow cases of G5 on minikube cad (how long a commit waits behind a migration or its retries, with retry.refresh off and on, and with a PreSync hook); on request, not part of e2e; needs ref:gitops-bootstrap
+    cmds:
+      - task: machine:status
+      - bash reference/gitops-promotion/down.sh
+      - bash reference/gitops-promotion/up.sh
+      - bash reference/gitops-promotion/check.sh failures
+      - bash reference/gitops-promotion/down.sh
+
+  ref:pipelines:
+    desc: Prove signing without a service and admission on minikube cad (unsigned, other key, moved tag, missing provenance, snapshot key, copy to a second registry, key in OpenBao, scan gate, GitHub wrapper with act; P0-P11); needs Kyverno from ref:isolation; stops at 20 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/pipelines/proof/down.sh
+      - bash reference/pipelines/proof/up.sh
+      - bash reference/pipelines/proof/check.sh
+      - bash reference/pipelines/proof/down.sh
+
+  ref:pipelines-failures:
+    desc: On request, not in e2e. Show what admission does with the registry down, Kyverno down, its webhook deleted and a key removed (X1-X4); stops new Pods in every namespace that Kyverno covers while it runs; stops at 45 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/pipelines/proof/down.sh
+      - bash reference/pipelines/proof/up.sh --memory 2m
+      - bash reference/pipelines/proof/failures.sh
+      - bash reference/pipelines/proof/down.sh
+
+  ref:database-releases:
+    desc: Prove on PostgreSQL, SQL Server and MongoDB that an old release is shut out, that a refusal changes nothing and that no value is lost (EF Core, Alembic, migrate-mongo; E0-E7); containers only; name engines after -- to run some
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/check.sh {{.CLI_ARGS}}
+
+  ref:database-releases-cluster:
+    desc: Prove one login per release through Argo CD on minikube cad, PostgreSQL only (move forward and back, a refused build, a suspension during a backfill, a purge; K1-K3); needs ref:gitops-bootstrap
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/cluster/down.sh
+      - bash reference/database-releases/cluster/up.sh
+      - bash reference/database-releases/cluster/check.sh
+      - bash reference/database-releases/cluster/down.sh
+
+  ref:database-releases-cluster-failures:
+    desc: On request, not in e2e. Measure on minikube cad how long a returned release file waits behind the retries of a refused build when nobody ends its sync; about 25 minutes
+    cmds:
+      - task: machine:status
+      - bash reference/database-releases/cluster/down.sh
+      - bash reference/database-releases/cluster/up.sh
+      - bash reference/database-releases/cluster/check.sh failures
+      - bash reference/database-releases/cluster/down.sh
+
+  ref:service-contracts:
+    desc: Prove contracts and events between two services on PostgreSQL and NATS (oasdiff, the connection, outbox, order, tenants, a release back, the list after a restore, a saga; K4, B1-B7); containers only; name cases after -- to run some
+    cmds:
+      - task: machine:status
+      - bash reference/service-contracts/check.sh {{.CLI_ARGS}}
+
+  ref:tenant-recovery:
+    desc: Prove the restore of one tenant on minikube cad, PostgreSQL only (locked backups, recovery beside, copy and switch, steps killed and taken over, an erased person stays erased; R1-R10); needs ref:gitops-bootstrap and 3 GB of free disk
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-recovery/down.sh
+      - bash reference/tenant-recovery/up.sh
+      - bash reference/tenant-recovery/check.sh
+      - bash reference/tenant-recovery/down.sh
+
+  ref:tenant-recovery-failures:
+    desc: On request, not in e2e. Prove on minikube cad a lost shared server rebuilt without its purged tenant, a second restore, a false backup and a clean bucket, an object that outlives its first copy (F1-F4)
+    cmds:
+      - task: machine:status
+      - bash reference/tenant-recovery/down.sh
+      - bash reference/tenant-recovery/up.sh
+      - bash reference/tenant-recovery/failures.sh
+      - bash reference/tenant-recovery/down.sh
+
+  ref:platform-recovery:
+    desc: Prove that the platform comes back on minikube cad after its profile was deleted (a store outside it, a signed archive, one moment for registry and OpenBao, a torn copy, the signed list, tenants resumed one by one; P1-P3, T3); DELETES the profile cad and makes it again; needs 3 GB of free disk
+    cmds:
+      - task: machine:status
+      - bash reference/platform-recovery/down.sh
+      - task: testbed:down
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/platform-recovery/up.sh
+      - bash reference/platform-recovery/check.sh
+      - bash reference/platform-recovery/down.sh
+
+  ref:platform-recovery-failures:
+    desc: On request, not in e2e. Show on minikube cad what the order of the rebuild is for (the comparison left out, a living stamp let in too early, a stolen signing key; F1-F3); DELETES the profile cad and makes it again
+    cmds:
+      - task: machine:status
+      - bash reference/platform-recovery/down.sh
+      - task: testbed:down
+      - bash reference/gitops/bootstrap/up.sh
+      - bash reference/platform-recovery/up.sh
+      - bash reference/platform-recovery/failures.sh
+      - bash reference/platform-recovery/down.sh
+
+  testbed:down:
+    desc: Remove the cad-smoke-* containers and the minikube profile cad (only while machine cad is active); with CAD_PROFILE=cad-b CAD_MIGRATION_PROOF=yes the profile cad-b instead
+    cmds:
+      - bash reference/testbed/down.sh

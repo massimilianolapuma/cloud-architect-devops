@@ -1,0 +1,268 @@
+{{- if not (or (and (eq (include "tenant.moveState" .) "prepared") (not (include "tenant.oldCopy" .))) (include "tenant.onlyRehearsal" .)) }}
+{{- $prov := .Values.platform.provisioning -}}
+{{- $bao := .Values.platform.openbao -}}
+{{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
+{{- $copy := include "tenant.copy" . -}}
+{{- $hasSource := include "tenant.hasSource" . -}}
+{{- $sourceSecret := printf "%s/tenant-%s-db" .Values.platform.sharedDatabase.namespace .Values.id -}}
+{{- if or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .) }}
+# The provisioner may read one Secret: the tenant role's credential.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provision-tenant-{{ .Values.id }}
+  namespace: {{ index $cred 0 }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ index $cred 1 }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision-tenant-{{ .Values.id }}
+  namespace: {{ index $cred 0 }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision-tenant-{{ .Values.id }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $prov.serviceAccount }}
+    namespace: {{ $prov.namespace }}
+{{- if include "tenant.moveAccount" . }}
+  # The Job of a move connects with the tenant's own login (templates/move.yaml).
+  - kind: ServiceAccount
+    name: tenant-{{ .Values.id }}
+    namespace: {{ $prov.namespace }}
+{{- end }}
+{{- if $hasSource }}
+---
+# During a tier change the provisioner also reads the source's credential: to freeze the
+# source, to compare the copy with it, and to verify that it is gone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provision-tenant-{{ .Values.id }}--source
+  namespace: {{ .Values.platform.sharedDatabase.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [tenant-{{ .Values.id }}-db]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision-tenant-{{ .Values.id }}--source
+  namespace: {{ .Values.platform.sharedDatabase.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision-tenant-{{ .Values.id }}--source
+subjects:
+  - kind: ServiceAccount
+    name: {{ $prov.serviceAccount }}
+    namespace: {{ $prov.namespace }}
+{{- end }}
+{{- if and $copy (eq .Values.lifecycle "active") }}
+---
+# Copy phase of a tier change, wave 4, before the new cluster (wave 5): the source stops
+# accepting writes. The Job sets default_transaction_read_only on the tenant's database,
+# as its owner, ends the tenant role's other sessions there and verifies that a new
+# session is read-only. Reads go on; CloudNativePG's import reads the frozen source.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: freeze-{{ .Values.id }}-{{ include "tenant.stateDigest" . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    {{- include "tenant.jobLabels" . | nindent 4 }}
+    app.kubernetes.io/component: freeze
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  {{- include "tenant.databaseJob" (dict "root" . "mode" "freeze") | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- $endMove := include "tenant.endMove" . -}}
+{{- $accepting := include "tenant.accepting" . -}}
+{{- $oldCopy := include "tenant.oldCopy" . -}}
+{{- $moveState := ternary "" (include "tenant.moveState" .) (not (empty $oldCopy)) -}}
+{{- if and (not $moveState) (not $oldCopy) .Values.arrivalChart (ne .Values.lifecycle "purge") }}{{ $moveState = "accepted" }}{{ end }}
+{{- if or $endMove $oldCopy (has $moveState (list "departing" "arriving")) (and (ne .Values.lifecycle "suspended") (ne $moveState "departed")) }}
+---
+# Wave 4 (5 when the database is dropped, after it): what no resource declares (design D6 step 4, plan Task 10):
+# REVOKE CONNECT ... FROM PUBLIC on the tenant database; in OpenBao the tenant's
+# transit key and the database credential at its KV v2 path;
+# postconditions verified before exit. With lifecycle purge it removes the OpenBao
+# objects and verifies their absence and the database's. Idempotent.
+# A plain resource of the Application, not an Argo CD hook: Argo CD puts a finalizer on a
+# hook that nothing removes when the Application is deleted, and the Application of a
+# removed tenant stayed in deletion (seen on 2026-12-07). The Job is named after the
+# tenant file's state, so it runs once per state: a new state is a new Job, the old one is
+# pruned, and Argo CD waits for it (Job health) before the next wave.
+# During a tier change it also compares the copy with the frozen source before it writes
+# the new credential (copy), or verifies that the source database is gone (retire).
+# Its labels name the tenant file it was rendered from (generation, tier, lifecycle,
+# move): tenant-manager reads them, and the Job's completion, to know that the Job of
+# the current state succeeded (design D7), without the Job holding a registry credential.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-{{ .Values.id }}-{{ include "tenant.stateDigest" . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+    {{- include "tenant.jobLabels" . | nindent 4 }}
+    app.kubernetes.io/component: provision
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ if or (include "tenant.removes" .) (include "tenant.retire" .) }}"5"{{ else if $copy }}"6"{{ else }}"4"{{ end }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: tenant-provisioner
+    spec:
+      serviceAccountName: {{ $prov.serviceAccount }}
+      restartPolicy: Never
+      securityContext:
+        {{- if $accepting }}
+        fsGroup: 1654
+        {{- end }}
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: provision
+          image: {{ $prov.image }}
+          imagePullPolicy: Never
+          args:
+            - --mode
+            - {{ if include "tenant.removes" . }}deprovision{{ else if $endMove }}end-move{{ else }}provision{{ end }}
+            - --tenant
+            - {{ .Values.id | quote }}
+            {{- if $endMove }}
+            - --move-state
+            - {{ $moveState }}
+            - --generation
+            - {{ include "tenant.int" .Values.generation | quote }}
+            {{- else }}
+            - --tier
+            - {{ .Values.tier | quote }}
+            - --credential-secret
+            - {{ include "tenant.credentialSecret" . }}
+            - --db-host
+            - {{ include "tenant.dbHost" . }}
+            - --db-name
+            - {{ include "tenant.db" . }}
+            - --tenant-namespace
+            - {{ include "tenant.ns" . }}
+            {{- end }}
+            - --openbao-address
+            - {{ $bao.address }}
+            - --openbao-auth-mount
+            - {{ $bao.authMount }}
+            - --openbao-role
+            - {{ $bao.provisionerRole }}
+            - --kv-mount
+            - {{ $bao.kvMount }}
+            - --transit-mount
+            - {{ $bao.transitMount }}
+            {{- if and $moveState (not $endMove) }}
+            # Departing: it makes the entry of this stop, without a password. Accepted: under the lock of the load it
+            # deletes the pair, ends the other sessions of the role and removes the mark, before the product's wave.
+            - --move-state
+            - {{ $moveState }}
+            - --generation
+            - {{ include "tenant.int" .Values.generation | quote }}
+            {{- end }}
+            {{- if and (eq $moveState "accepted") .Values.copied }}
+            # What was accepted: the mark on the database has to name it.
+            - --source-result
+            - {{ .Values.copied.result | quote }}
+            - --source-stop
+            - {{ include "tenant.int" .Values.copied.stop | quote }}
+            - --source-generation
+            - {{ include "tenant.int" .Values.copied.generation | quote }}
+            {{- if $accepting }}
+            - --move-folder
+            - /move
+            {{- end }}
+            {{- end }}
+            {{- if and .Values.stop (not $endMove) }}
+            # Departing: the stop that begins. Afterwards: the last stop, whose password this Job takes back.
+            - --stop
+            - {{ include "tenant.int" .Values.stop | quote }}
+            {{- end }}
+            {{- if $oldCopy }}
+            - --keep-key
+            - "true"
+            {{- end }}
+            {{- if not $endMove }}
+            - --db-ca-file
+            - /db-ca/ca.crt
+            {{- end }}
+            {{- if $hasSource }}
+            - --move-phase
+            - {{ if $copy }}copy{{ else }}retire{{ end }}
+            - --source-credential-secret
+            - {{ $sourceSecret }}
+            - --source-db-host
+            - {{ .Values.platform.sharedDatabase.host }}
+            - --source-db-ca-file
+            - /source-db-ca/ca.crt
+            {{- end }}
+          resources:
+            {{- toYaml $prov.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if not $endMove }}
+            {{- include "tenant.caMount" "db-ca" | nindent 12 }}
+            {{- end }}
+            {{- if $hasSource }}
+            {{- include "tenant.caMount" "source-db-ca" | nindent 12 }}
+            {{- end }}
+            {{- if $accepting }}
+            {{- include "tenant.folderMount" true | nindent 12 }}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        {{- if not $endMove }}
+        {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" .)) | nindent 8 }}
+        {{- end }}
+        {{- if $hasSource }}
+        {{- include "tenant.caVolume" (dict "name" "source-db-ca" "secret" .Values.platform.sharedDatabase.caSecret) | nindent 8 }}
+        {{- end }}
+        {{- if $accepting }}
+        {{- include "tenant.folderVolume" (dict "claim" (include "tenant.moveClaim" .) "readOnly" true) | nindent 8 }}
+      {{- include "tenant.besideCarry" (include "tenant.moveClaim" .) | nindent 6 }}
+        {{- end }}
+{{- end }}
+{{- end }}

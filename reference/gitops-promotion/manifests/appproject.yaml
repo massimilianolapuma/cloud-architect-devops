@@ -1,0 +1,44 @@
+# Each repository of files has its own policy: the tenants repository trusts the tenant key; a release
+# repository trusts the writer's key for its environments and the emergency key. up.sh sets the key ids.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: gitops-promotion
+  namespace: argocd
+  labels: {cad.piece: gitops-promotion}
+spec:
+  sourceRepos:
+    - http://git.gitops-promotion.svc.cluster.local.:8080/git/platform.git
+    - http://git.gitops-promotion.svc.cluster.local.:8080/git/tenants.git
+    - http://git.gitops-promotion.svc.cluster.local.:8080/git/releases.git
+    - http://git.gitops-promotion.svc.cluster.local.:8080/git/releases-prod.git
+    - oci://registry.gitops-promotion.svc.cluster.local.:5000/charts/product
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "tenant-gp-*"}
+    - {server: https://kubernetes.default.svc, namespace: data}
+  clusterResourceWhitelist: [{group: "", kind: Namespace}]
+  namespaceResourceWhitelist:
+    # The tenant chart.
+    - {group: "", kind: ResourceQuota}
+    - {group: "", kind: ServiceAccount}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: rbac.authorization.k8s.io, kind: Role}
+    - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+    - {group: external-secrets.io, kind: ExternalSecret}
+    - {group: external-secrets.io, kind: SecretStore}
+    - {group: generators.external-secrets.io, kind: Password}
+    - {group: postgresql.cnpg.io, kind: Database}
+    - {group: postgresql.cnpg.io, kind: DatabaseRole}
+    # The product chart.
+    - {group: "", kind: ConfigMap}
+    - {group: apps, kind: Deployment}
+    - {group: batch, kind: Job}
+  sourceIntegrity:
+    git:
+      policies:
+        - repos: [{url: "http://git.gitops-promotion.svc.cluster.local.:8080/git/tenants.git"}]
+          gpg: {mode: strict, keys: [__TENANTS__]}
+        - repos: [{url: "http://git.gitops-promotion.svc.cluster.local.:8080/git/releases.git"}]
+          gpg: {mode: strict, keys: [__WRITER__, __EMERGENCY__]}
+        - repos: [{url: "http://git.gitops-promotion.svc.cluster.local.:8080/git/releases-prod.git"}]
+          gpg: {mode: strict, keys: [__WRITER_PROD__, __EMERGENCY__]}

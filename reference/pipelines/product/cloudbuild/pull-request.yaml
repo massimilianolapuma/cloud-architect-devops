@@ -1,0 +1,18 @@
+# A pull request on Cloud Build. The build file may come from the pull request itself, so the account of
+# this trigger has no secret and no right to push.
+steps:
+  - name: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: task
+    args:
+      - exceptions:check
+      - product:test
+      - product:build
+
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/shop-pull-request@$PROJECT_ID.iam.gserviceaccount.com
+timeout: 900s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - TAG=v0.0.0
+    - REGISTRY=not-pushed.invalid

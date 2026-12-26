@@ -1,0 +1,51 @@
+# The record store of the hub `cad` in the proof: the Git repository that store/init.sh makes, with its hook, served by
+# `git daemon` from the bootstrap's Git image. In an installation it is outside the platform, with a credential for the
+# service and backups of its own. Here only the service reaches it, and it lives as long as its Pod.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cad-records
+  labels: {cad.piece: provider-migration, pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: records, namespace: cad-records}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: control-plane}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: tenant-manager}}
+      ports: [{protocol: TCP, port: 9418}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: records, namespace: cad-records}
+spec:
+  selector: {app.kubernetes.io/name: records}
+  ports: [{name: git, port: 9418, targetPort: git}]
+---
+# Not a Deployment: a second Pod would be a second, empty store, and the service would stop on it, rightly.
+apiVersion: v1
+kind: Pod
+metadata: {name: records, namespace: cad-records, labels: {app.kubernetes.io/name: records}}
+spec:
+  restartPolicy: Always
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: git
+      image: __GIT_SERVER_IMAGE__
+      imagePullPolicy: Never
+      command: [sh, -c, "sh /store/init.sh /srv/records.git __HUB__ && exec git daemon --reuseaddr --base-path=/srv --export-all --enable=receive-pack --port=9418 /srv/records.git"]
+      env: [{name: HOME, value: /tmp}]
+      ports: [{name: git, containerPort: 9418}]
+      readinessProbe: {tcpSocket: {port: git}, periodSeconds: 3}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: srv, mountPath: /srv}, {name: tmp, mountPath: /tmp}, {name: store, mountPath: /store, readOnly: true}]
+  volumes:
+    - {name: srv, emptyDir: {sizeLimit: 64Mi}}
+    - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+    - {name: store, configMap: {name: record-store}}

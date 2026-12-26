@@ -1,0 +1,51 @@
+{{- include "t.check" . -}}
+{{- $db := .Values.platform.database -}}
+# The namespace comes one wave before everything else, so that a suspension can put the product's
+# workload to zero (wave -1) before the database steps.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "t.ns" . }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" -2 "keep" true) | nindent 4 }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tenant-quota
+  namespace: {{ include "t.ns" . }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 0) | nindent 4 }}
+spec:
+  hard:
+    requests.cpu: {{ .Values.platform.quota.cpu }}
+    requests.memory: {{ .Values.platform.quota.memory }}
+    pods: {{ .Values.platform.quota.pods | quote }}
+---
+# No traffic in; out only to the DNS server and the shared database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guardrail
+  namespace: {{ include "t.ns" . }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 0) | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $db.namespace }}}}
+          podSelector: {matchLabels: {cnpg.io/cluster: {{ $db.cluster }}}}
+      ports: [{protocol: TCP, port: 5432}]

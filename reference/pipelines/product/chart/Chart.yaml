@@ -1,0 +1,5 @@
+apiVersion: v2
+name: product
+description: The product as one build
+version: 0.0.0 # written by chart:push
+appVersion: 0.0.0

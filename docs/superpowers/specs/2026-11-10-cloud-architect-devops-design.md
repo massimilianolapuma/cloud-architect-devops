@@ -23,6 +23,7 @@ lo stesso flusso gestito da un orchestratore, e le stesse skill servono poi ai t
 | Tenant | Livelli misti (standard condiviso / premium dedicato) + unità interne dello stesso gruppo |
 | Orchestratore | Entrambi: far crescere il repo **e** skill per i team sui progetti reali |
 | Ambienti di prova | **Tutto provabile in locale sul Mac, costo cloud zero all'inizio.** Sandbox Azure/GCP e Rancher di test esistono ma si usano solo più avanti, su tua richiesta esplicita |
+| Macchina Podman dedicata | Il banco di prova vive in una macchina Podman sua, `cad` (applehv, Rosetta, 6 CPU, 16 GiB), separata dalla tua `podman-machine-default`. Podman ne tiene accesa una alla volta: lo scambio lo fai tu, a mano. Provata il 2026-12-04 (`reference/testbed/RESULTS.md`) |
 | Branching | Trunk-based con feature branch brevi |
 | "Agnostico" | Evitare lock-in quando richiesto e poter **migrare su un altro provider col minimo sforzo**. Non piattaforma attiva su più cloud insieme |
 | Control plane | Servizio vero fin dalla prima versione, anche con pochi tenant |
@@ -59,8 +60,10 @@ lo stesso flusso gestito da un orchestratore, e le stesse skill servono poi ai t
 13. **Prova di "agnostico" = prova di migrazione, fatta in locale**: lo stesso carico, dati compresi,
     spostato tra due cluster minikube distinti cambiando solo il modulo infrastruttura, con lo sforzo
     misurato e scritto. DR attivo-attivo tra cloud resta scenario documentato, non costruito.
-14. **Sostituti locali dei servizi cloud**, tutti in container: MinIO (object storage), Keycloak
-    (identità), Vault (segreti, via External Secrets), registry locale, i tre database.
+14. **Sostituti locali dei servizi cloud**, tutti in container: un object storage compatibile S3 (da
+    scegliere dopo una ricerca: MinIO community è archiviato), Keycloak (identità), OpenBao (segreti, via
+    External Secrets; sostituisce Vault, ora sotto licenza BSL 1.1 — decisione dell'utente del 2026-11-20,
+    ADR 0003), registry locale, i tre database.
     Modulo `infra/local` applicato per davvero su minikube, con la stessa interfaccia dei moduli
     `azure/` e `gcp/`. Questi ultimi in locale si verificano senza credenziali né risorse:
     `validate`, tflint, trivy e `terraform test` con provider simulati.
@@ -148,10 +151,11 @@ Regole che il capitolo fissa e l'implementazione dimostra:
 4. Quattro livelli di rollback, dal più economico: flag spento → rollback app (schema resta) →
    down-migration provata in CI. I primi tre **non perdono dati**: sono la regola. Quarto livello,
    ripristino point-in-time per tenant: perde dati, quindi ammesso solo come eccezione approvata e registrata.
-5. Migrazione a **ondate per tenant** dove il tenant ha schema o database proprio: tenant canarino →
-   standard → premium, stop al primo errore, versione schema tracciata per tenant. Nel tier condiviso
-   con RLS lo schema è uno solo: lì l'ondata non esiste e il ripristino di un singolo tenant richiede
-   export/import logico filtrato — limite dichiarato nella matrice di scelta del modello dati.
+5. Migrazione a **ondate per tenant**: tenant canarino → standard → premium, stop al primo errore,
+   versione schema tracciata per tenant. Il tier standard ha un database per tenant (decisione dell'utente
+   del 2026-11-18, ADR 0005), quindi l'ondata vale anche lì. Solo nell'eccezione dichiarata con RLS lo
+   schema è uno: lì l'ondata non esiste e il ripristino di un singolo tenant richiede export/import
+   logico filtrato.
 6. Tra microservizi: nessun DB condiviso; contratti API/eventi versionati, outbox + saga, test di contratto.
    Eventi già emessi dalla v2 non si ritirano: consumatori tolleranti alla versione + compensazione.
 7. Backfill lunghi e DDL su tabelle grandi fuori dagli hook: Job separato a lotti, riprendibile, senza
@@ -257,15 +261,15 @@ di feature; niente push senza tua conferma.
   (+ installazione `gcloud`, assente), kubeconfig del Rancher di test, tetto di spesa.
   Per l'on-prem servono anche: virtualizzazione, storage, identity provider, come sono erogati
   SQL Server e MongoDB, se air-gapped.
-- Rischi del banco di prova locale, da chiudere in fase 0 prima di tutto il resto (segnalati dal
-  revisore, non ancora verificati da me):
-  - `docker` gira su Podman Desktop, macchina con circa 7,5 GiB: stretta per Argo CD + tre motori →
-    alzare la memoria o avviare i motori a turno. Con tutto in locale (due cluster nella prova di
-    migrazione, più Keycloak, Vault, MinIO) questo è il vincolo principale: `task e2e` va diviso in
-    scenari che girano uno alla volta, ciascuno entro la memoria disponibile.
-  - Mac arm64: l'immagine Linux di SQL Server potrebbe essere solo amd64 → emulazione, oppure test
-    SQL Server spostati su CI/sandbox.
-  - La prova NetworkPolicy richiede un CNI che la applichi → minikube avviato con Calico o Cilium.
+- Rischi del banco di prova locale: i tre segnalati dal revisore sono chiusi dalla prova del
+  2026-12-04 sulla macchina `cad` (`reference/testbed/RESULTS.md`): cluster e tre motori girano
+  insieme e lasciano circa 13 GiB disponibili su 16; SQL Server (immagine solo amd64) parte sotto
+  Rosetta; Calico applica le NetworkPolicy. Restano due cose:
+  - `cad` va avviata con il comando che stampa `task machine:status` (Rosetta si decide a ogni
+    avvio, non alla creazione): con l'avvio semplice SQL Server va in crash.
+  - La memoria è misurata con un cluster quasi vuoto. Il carico delle fasi successive (due cluster
+    nella prova di migrazione, Argo CD, Keycloak, OpenBao, object storage S3) non è misurato: se
+    non ci sta, `task e2e` va diviso in scenari che girano uno alla volta.
 
 ## Verifica
 

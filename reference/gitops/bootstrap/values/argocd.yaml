@@ -1,0 +1,140 @@
+# Argo CD in the proof: one replica of each component, requests and limits on each,
+# no Dex, no commit server. The GnuPG public key of tenant-manager is added by up.sh
+# (configs.gpg.keys) with --set-file.
+# The notifications controller is on since 2026-12-10 with no service, template or
+# subscription of its own: the tenant-releases proof (ADR 0009) shares this Argo CD and
+# adds and removes its own entries, named with the prefix tr-.
+dex:
+  enabled: false
+notifications:
+  enabled: true
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+commitServer:
+  enabled: false
+configs:
+  params:
+    server.insecure: true
+  cm:
+    # Argo CD's default, pinned: the fence around a tenant's Application (reference/gitops/fence) knows an object's
+    # Application by this annotation, and refuses everything without it.
+    application.resourceTrackingMethod: annotation
+    # A setting of the proof, like the ApplicationSet's requeueAfterSeconds: Argo CD looks
+    # at the repositories of existing Applications every 30 s instead of every 120 s (plus
+    # up to 60 s of jitter), so that each commit of a tier change or an offboarding is
+    # applied without waiting minutes. No assertion checks it.
+    timeout.reconciliation: 30s
+    timeout.reconciliation.jitter: 5s
+    # CloudNativePG DatabaseRole: Healthy once the current generation is applied. Argo CD
+    # ships health checks for Cluster and Database, not for DatabaseRole (checked in the
+    # v3.6.4 tree); without one the role would count as healthy at once and wave 3
+    # (the Database it owns) would not wait for it.
+    resource.customizations.health.postgresql.cnpg.io_DatabaseRole: |
+      local hs = { status = "Progressing", message = "Waiting for CloudNativePG to reconcile DatabaseRole" }
+      if obj.status == nil then
+        return hs
+      end
+      local observed = obj.metadata == nil or obj.metadata.generation == nil or
+        obj.status.observedGeneration == obj.metadata.generation
+      if obj.status.applied == true and observed then
+        hs.status = "Healthy"
+        hs.message = obj.status.message or ""
+        return hs
+      end
+      if obj.status.message ~= nil and obj.status.message ~= "" then
+        hs.message = obj.status.message
+      end
+      return hs
+    # CloudNativePG Cluster: Argo CD's own check (v3.6.7) with one change. It calls a hibernated
+    # cluster Suspended, and a sync waits in the cluster's wave until it is Healthy: the sync that
+    # suspends a premium tenant would run for ever, and no later one, the purge included, could start
+    # (gitops-engine, sync_context.go: a running task ends as Healthy or Degraded only). Here a cluster
+    # that was asked to hibernate is Healthy once it does, and Progressing until then.
+    resource.customizations.health.postgresql.cnpg.io_Cluster: |
+      local hs = { status = "Progressing", message = "Waiting for CloudNativePG" }
+      local annotations = (obj.metadata or {}).annotations or {}
+      if annotations["cnpg.io/reconciliationLoop"] == "disabled" then
+        return { status = "Suspended", message = "Cluster reconciliation is suspended" }
+      end
+      if obj.status == nil then
+        return hs
+      end
+      local hibernated = nil
+      for _, condition in pairs(obj.status.conditions or {}) do
+        if condition.type == "cnpg.io/hibernation" then
+          hibernated = condition
+        end
+      end
+      local asked = annotations["cnpg.io/hibernation"] == "on"
+      if asked or hibernated ~= nil then
+        if asked and hibernated ~= nil and hibernated.status == "True" then
+          return { status = "Healthy", message = "Hibernated, as asked" }
+        end
+        hs.message = hibernated ~= nil and hibernated.message or "Waiting for the hibernation"
+        return hs
+      end
+      local states = {
+        ["Cluster in healthy state"] = "Healthy",
+        ["Setting up primary"] = "Progressing",
+        ["Creating a new replica"] = "Progressing",
+        ["Upgrading cluster"] = "Progressing",
+        ["Waiting for the instances to become active"] = "Progressing",
+        ["Promoting to primary cluster"] = "Progressing",
+        ["Switchover in progress"] = "Degraded",
+        ["Failing over"] = "Degraded",
+        ["Upgrading Postgres major version"] = "Degraded",
+        ["Cluster upgrade delayed"] = "Degraded",
+        ["Waiting for user action"] = "Degraded",
+        ["Primary instance is being restarted in-place"] = "Degraded",
+        ["Primary instance is being restarted without a switchover"] = "Degraded",
+        ["Cluster cannot execute instance online upgrade due to missing architecture binary"] = "Degraded",
+        ["Online upgrade in progress"] = "Degraded",
+        ["Applying configuration"] = "Degraded",
+        ["Unable to create required cluster objects"] = "Suspended",
+        ["Cluster cannot proceed to reconciliation due to an unknown plugin being required"] = "Suspended",
+        ["Cluster has incomplete or invalid image catalog"] = "Suspended",
+        ["Cluster is unrecoverable and needs manual intervention"] = "Suspended",
+      }
+      if obj.status.conditions ~= nil then
+        hs.status = states[obj.status.phase] or "Unknown"
+      end
+      hs.message = obj.status.phaseReason or obj.status.phase or hs.message
+      return hs
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    # 512Mi was enough until Kyverno was on the profile first (the order of `task e2e`):
+    # its CRDs are over half of the CRD schemas the controller loads. On 2026-12-22 it was
+    # OOMKilled at 512Mi and peaked at 676 MiB while syncing four tenants.
+    # OOMKilled at 1Gi on 2026-12-24, while nine tenants with a product synced for the first time at once
+    # (reference/platform-recovery/t2.sh): what it needs grows with the syncs that run together.
+    limits: {cpu: "1", memory: 2Gi}
+repoServer:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 384Mi}
+  copyutil:
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+server:
+  replicas: 1
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 192Mi}
+applicationSet:
+  replicas: 1
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 192Mi}
+redis:
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+redisSecretInit:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 64Mi}

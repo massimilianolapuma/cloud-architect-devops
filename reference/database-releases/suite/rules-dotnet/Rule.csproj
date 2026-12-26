@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- dotnet/Tls.cs and dotnet/Names.cs alone, for suite/rules.test.mjs. No package, so building it asks nothing of the network. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../dotnet/Tls.cs" />
+    <Compile Include="../../dotnet/Names.cs" />
+  </ItemGroup>
+</Project>

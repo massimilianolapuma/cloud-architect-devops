@@ -1,0 +1,8 @@
+id: "ops-hq"
+env: "prod"
+generation: 1
+tier: "standard"
+class: "internal"
+cluster: "in-cluster"
+ring: "internal"
+lifecycle: "active"

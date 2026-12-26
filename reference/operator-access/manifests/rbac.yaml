@@ -1,0 +1,146 @@
+# Kubernetes RBAC of the proof.
+#
+# Baseline (closed by default, D1): the operators' group may see namespaces, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oa-baseline
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oa-baseline
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oa-baseline
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: oa-operators
+---
+# Break-glass (L3): a shell in the database namespace, bound to one named identity.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oa-breakglass
+  namespace: oa-data
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oa-breakglass
+  namespace: oa-data
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oa-breakglass
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: oa-breakglass
+---
+# The elevation Role of level L1 in each tenant namespace: exists all the time, bound to
+# nobody. OpenBao binds it to a service account it creates for the length of one access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oa-l1
+  namespace: tenant-oa-a
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oa-l1
+  namespace: tenant-oa-b
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list"]
+---
+# OpenBao's service account (openbao/openbao) on the reduced permission set of D3, in the
+# two tenant namespaces only: create and delete service accounts, their tokens and
+# RoleBindings, and `bind` on the named elevation Role. No `escalate`, no ClusterRole, no
+# Role creation. (The documented full set is "essentially a cluster administrator account".)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oa-openbao-issuer
+  namespace: tenant-oa-a
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    resourceNames: ["oa-l1"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oa-openbao-issuer
+  namespace: tenant-oa-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oa-openbao-issuer
+subjects:
+  - kind: ServiceAccount
+    name: openbao
+    namespace: openbao
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oa-openbao-issuer
+  namespace: tenant-oa-b
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    resourceNames: ["oa-l1"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oa-openbao-issuer
+  namespace: tenant-oa-b
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oa-openbao-issuer
+subjects:
+  - kind: ServiceAccount
+    name: openbao
+    namespace: openbao

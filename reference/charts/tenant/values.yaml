@@ -1,0 +1,82 @@
+# The tenant's own fields (id, env, generation, tier, class, cluster, ring, lifecycle, move, databaseServer, and
+# those of a move to another hub: stop, arrival, arrivalChart, copied, rehearsal, encryptedColumns) come
+# only from its file tenants/<id>.yaml in the tenants repository, read by Argo CD as a
+# values file at the revision it verified (design D5). They have no defaults here: a
+# render without the tenant file fails on values.schema.json. `expectedId` and
+# `expectedCluster` are what the ApplicationSet's generator read, and what it named the
+# Application and its destination after; the chart refuses a file that says otherwise.
+# `ring` is for the release writer: the chart accepts it and does not use it. Everything
+# under `platform` is set by the platform, never by a tenant file.
+platform:
+  # `tenant`: everything. `rehearsal`: only the Job of a rehearsal at the source, for the second Application
+  # (reference/gitops/rehearsals.yaml sets it as a parameter).
+  part: tenant
+  # Shared CloudNativePG cluster of the standard tier (bootstrap, namespace data).
+  sharedDatabase:
+    namespace: data
+    cluster: shared
+    host: shared-rw.data.svc.cluster.local.
+    # Secret in the provisioning namespace with ca.crt only: the certificate of that server's CA, without its
+    # private key. The platform makes it and names it here, per cluster. Required: nothing renders without it.
+    caSecret: ""
+  # Namespace and identity of the provisioning Job (plan Task 10, D6 step 4).
+  provisioning:
+    namespace: provisioning
+    serviceAccount: provisioner
+    image: localhost/cad/tenant-provisioner:0.1.0
+    # How long a Job of a move to another hub may work: its lists grow with the data.
+    moveDeadlineSeconds: 14400
+    # The Job holds the sealed fields in memory. A proposal, not measured: a tenant with more needs more.
+    moveResources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+    # Room for the dump; at the target it is copied before it is used, so for two. Also a proposal.
+    moveScratch: 4Gi
+    # The files of one run, for the Job and the Pod `carry`: the whole sealed dump. The class deletes the volume
+    # with the claim, because there are personal data in it; the bootstrap makes it.
+    moveVolume: {storageClass: move-files, size: 4Gi}
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 192Mi}
+  openbao:
+    namespace: openbao
+    address: http://openbao.openbao.svc.cluster.local.:8200
+    kvMount: secret
+    transitMount: transit
+    authMount: kubernetes
+    provisionerRole: provisioner
+    # The one role with which every tenant's SecretStore signs in.
+    credentialRole: tenant-credential
+    # The one role of all moves. Its policy opens the paths named after the account that signed in.
+    moveRole: tenant-move
+  # Service account of the tenant namespace that this role is bound to.
+  secretsServiceAccount: tenant-secrets
+  cnpgOperatorNamespace: cnpg-system
+  # Quota per tier (ADR 0004). Requests only; limits are required per container.
+  quota:
+    standard: {cpu: 500m, memory: 512Mi, pods: "8"}
+    premium: {cpu: "1", memory: 1Gi, pods: "10"}
+  defaultRequest: {cpu: 50m, memory: 64Mi}
+  # The premium tenant's own CloudNativePG cluster (locally; on cloud a managed instance).
+  premium:
+    image: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+    instances: 1
+    storage: 1Gi
+    storageClass: tenant-data-retain
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "30"
+  # Archive and backups of the premium tenant's server, off while `objectStore` is empty. The ObjectStore of
+  # the Barman Cloud plugin and its Secrets have to be in the tenant's namespace: no chart makes them yet.
+  backup:
+    objectStore: ""
+    storeNamespace: ""
+    storePort: 9000
+  # API server endpoint of this cluster, for the egress of CloudNativePG instances
+  # (Calico applies policy after the Service address is translated). Set per cluster.
+  apiServer:
+    cidr: ""
+    port: 8443

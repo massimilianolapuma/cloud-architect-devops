@@ -1,0 +1,500 @@
+{
+  "id": "restore-one-tenant",
+  "title": {
+    "en": "Restoring one tenant in 14 steps",
+    "it": "Ripristinare un tenant in 14 passi"
+  },
+  "nodes": [
+    {
+      "id": "open",
+      "label": {
+        "en": "1 Open",
+        "it": "1 Apri"
+      },
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "moment",
+      "label": {
+        "en": "2 Moment",
+        "it": "2 Momento"
+      },
+      "x": 154,
+      "y": 0
+    },
+    {
+      "id": "recover",
+      "label": {
+        "en": "3 Recover beside",
+        "it": "3 Recupera a fianco"
+      },
+      "x": 308,
+      "y": 0
+    },
+    {
+      "id": "check",
+      "label": {
+        "en": "4 Check",
+        "it": "4 Controlla"
+      },
+      "x": 0,
+      "y": 72
+    },
+    {
+      "id": "clean",
+      "label": {
+        "en": "5 Clean",
+        "it": "5 Ripulisci"
+      },
+      "x": 154,
+      "y": 72
+    },
+    {
+      "id": "sign",
+      "label": {
+        "en": "6 Two signatures",
+        "it": "6 Due firme"
+      },
+      "x": 308,
+      "y": 72
+    },
+    {
+      "id": "suspend",
+      "label": {
+        "en": "7 Suspend",
+        "it": "7 Sospendi"
+      },
+      "x": 0,
+      "y": 144
+    },
+    {
+      "id": "bring",
+      "label": {
+        "en": "8 Bring the data",
+        "it": "8 Porta i dati"
+      },
+      "x": 154,
+      "y": 144
+    },
+    {
+      "id": "name",
+      "label": {
+        "en": "9 Give the name",
+        "it": "9 Assegna il nome"
+      },
+      "x": 308,
+      "y": 144
+    },
+    {
+      "id": "objects",
+      "label": {
+        "en": "10 Objects",
+        "it": "10 Oggetti"
+      },
+      "x": 0,
+      "y": 216
+    },
+    {
+      "id": "events",
+      "label": {
+        "en": "11 Events",
+        "it": "11 Eventi"
+      },
+      "x": 154,
+      "y": 216
+    },
+    {
+      "id": "resume",
+      "label": {
+        "en": "12 Open again",
+        "it": "12 Riapri"
+      },
+      "x": 308,
+      "y": 216
+    },
+    {
+      "id": "try",
+      "label": {
+        "en": "13 Try",
+        "it": "13 Prova"
+      },
+      "x": 0,
+      "y": 288
+    },
+    {
+      "id": "cleanup",
+      "label": {
+        "en": "14 Clean up",
+        "it": "14 Fai pulizia"
+      },
+      "x": 154,
+      "y": 288
+    },
+    {
+      "id": "refused",
+      "label": {
+        "en": "Refused at 6: go to 14",
+        "it": "Rifiuto al 6: vai al 14"
+      },
+      "x": 308,
+      "y": 288
+    },
+    {
+      "id": "file",
+      "label": {
+        "en": "Incident file",
+        "it": "File incidente"
+      },
+      "x": 0,
+      "y": 372
+    },
+    {
+      "id": "again",
+      "label": {
+        "en": "No OK: run it again",
+        "it": "Niente OK: ripeti"
+      },
+      "x": 154,
+      "y": 372
+    },
+    {
+      "id": "second",
+      "label": {
+        "en": "A second person",
+        "it": "Seconda persona"
+      },
+      "x": 308,
+      "y": 372
+    },
+    {
+      "id": "lost",
+      "label": {
+        "en": "Whole server lost",
+        "it": "Server intero perso"
+      },
+      "x": 0,
+      "y": 444
+    },
+    {
+      "id": "closed",
+      "label": {
+        "en": "Recovered, but closed",
+        "it": "Recuperato, ma chiuso"
+      },
+      "x": 154,
+      "y": 444
+    },
+    {
+      "id": "each",
+      "label": {
+        "en": "Opened one by one",
+        "it": "Aperto uno per volta"
+      },
+      "x": 308,
+      "y": 444
+    }
+  ],
+  "edges": [
+    {
+      "from": "open",
+      "to": "moment"
+    },
+    {
+      "from": "moment",
+      "to": "recover"
+    },
+    {
+      "from": "recover",
+      "to": "check"
+    },
+    {
+      "from": "check",
+      "to": "clean"
+    },
+    {
+      "from": "clean",
+      "to": "sign"
+    },
+    {
+      "from": "sign",
+      "to": "suspend"
+    },
+    {
+      "from": "suspend",
+      "to": "bring"
+    },
+    {
+      "from": "bring",
+      "to": "name"
+    },
+    {
+      "from": "name",
+      "to": "objects"
+    },
+    {
+      "from": "objects",
+      "to": "events"
+    },
+    {
+      "from": "events",
+      "to": "resume"
+    },
+    {
+      "from": "resume",
+      "to": "try"
+    },
+    {
+      "from": "try",
+      "to": "cleanup"
+    },
+    {
+      "from": "file",
+      "to": "again"
+    },
+    {
+      "from": "again",
+      "to": "second"
+    },
+    {
+      "from": "lost",
+      "to": "closed"
+    },
+    {
+      "from": "closed",
+      "to": "each"
+    }
+  ],
+  "steps": [
+    {
+      "title": {
+        "en": "1. Open the incident",
+        "it": "1. Apri l'incidente"
+      },
+      "body": {
+        "en": "One person acts, a second reads aloud and checks. The step creates the incident file, which carries the restore from here to the end. You write one question that is false on the damaged data and true on good data, and you ask the backup custodian for a hold, so that no good backup expires while people decide. If the damage goes on, suspend a standard tenant now, a premium one only after step 2, because its server goes to sleep.",
+        "it": "Una persona agisce, una seconda legge ad alta voce e controlla. Il passo crea il file dell'incidente, che accompagna il ripristino da qui alla fine. Scrivi una domanda che è falsa sui dati danneggiati e vera su quelli buoni, e chiedi al custode dei backup un blocco, così nessun backup buono scade mentre le persone decidono. Se il danno continua, sospendi subito un tenant standard, uno premium solo dopo il passo 2, perché il suo server va a dormire."
+      },
+      "highlight": [
+        "open",
+        "file"
+      ]
+    },
+    {
+      "title": {
+        "en": "2. Choose the moment",
+        "it": "2. Scegli il momento"
+      },
+      "body": {
+        "en": "Give the moment with its offset from UTC, for example 14:30+01:00; without one it is refused. The script answers in UTC and says how long ago it was. Read it aloud, then confirm. The script also computes the act: a switch only if the tenant had the same server of its own then and has it now, a copy in every other case.",
+        "it": "Indica il momento con il suo scarto da UTC, per esempio 14:30+01:00; senza, viene rifiutato. Lo script risponde in UTC e dice quanto tempo è passato. Leggilo ad alta voce, poi conferma. Lo script calcola anche l'azione: uno switch solo se il tenant aveva allora, e ha ancora oggi, lo stesso server tutto suo; una copia in ogni altro caso."
+      },
+      "highlight": [
+        "moment"
+      ]
+    },
+    {
+      "title": {
+        "en": "3. Recover beside",
+        "it": "3. Recupera a fianco"
+      },
+      "body": {
+        "en": "A new server is made from the backups, beside the live one and never over it. For a shared server it stands in a closed namespace, because it holds the data of every tenant. You see \"1 of 1 ready\" and the date by which the copy has to be deleted.",
+        "it": "Dai backup nasce un nuovo server, a fianco di quello in uso e mai al suo posto. Per un server condiviso sta in un namespace chiuso, perché contiene i dati di tutti i tenant. Vedi \"1 of 1 ready\" e la data entro cui la copia va eliminata."
+      },
+      "highlight": [
+        "recover"
+      ]
+    },
+    {
+      "title": {
+        "en": "4. Check the copy",
+        "it": "4. Controlla la copia"
+      },
+      "body": {
+        "en": "The last row of recovery_check is less than two minutes older than the moment, no damage is found in the files, and the question of step 1 is true. The product's owner looks and says: this is our data. If the question is false, run step 2 again with another moment: it removes this copy.",
+        "it": "L'ultima riga di recovery_check precede il momento di meno di due minuti, nei file non risultano danni e la domanda del passo 1 è vera. Il responsabile del prodotto guarda e dice: sono i nostri dati. Se la domanda è falsa, riesegui il passo 2 con un altro momento: rimuove questa copia."
+      },
+      "highlight": [
+        "check"
+      ]
+    },
+    {
+      "title": {
+        "en": "5. Clean the copy",
+        "it": "5. Ripulisci la copia"
+      },
+      "body": {
+        "en": "A restore also brings back what was erased on purpose. The erasures and purges made since the moment are applied to the copy; a second run says 0 and 0. For a switch the tables are also rewritten before the new server archives anything, or the erased values would enter the new backups.",
+        "it": "Un ripristino riporta anche ciò che era stato cancellato di proposito. Le cancellazioni e le purge fatte dopo il momento si applicano alla copia; una seconda esecuzione dice 0 e 0. Per uno switch si riscrivono anche le tabelle, prima che il nuovo server archivi qualcosa: altrimenti i valori cancellati entrerebbero nei nuovi backup."
+      },
+      "highlight": [
+        "clean"
+      ]
+    },
+    {
+      "title": {
+        "en": "6. Get two signatures",
+        "it": "6. Raccogli due firme"
+      },
+      "body": {
+        "en": "The tenant's approver and the release approver sign under the moment and under what will be lost. Up to here the restore has changed nothing in the live database. The script writes the two names down; it does not verify the approvals.",
+        "it": "L'approvatore del tenant e l'approvatore delle release firmano sotto il momento e sotto ciò che andrà perso. Fin qui il ripristino non ha cambiato nulla nel database in uso. Lo script annota i due nomi; non verifica le approvazioni."
+      },
+      "highlight": [
+        "sign",
+        "file"
+      ]
+    },
+    {
+      "title": {
+        "en": "7. Suspend the tenant",
+        "it": "7. Sospendi il tenant"
+      },
+      "body": {
+        "en": "The tenant is suspended and you wait for \"suspended, 0 sessions\": up to 13 minutes. During a removal it can take about 33, so run the step up to three times. From now on nobody writes to the damaged database.",
+        "it": "Il tenant viene sospeso e aspetti \"suspended, 0 sessions\": fino a 13 minuti. Durante una rimozione possono volercene circa 33, quindi esegui il passo fino a tre volte. Da ora nessuno scrive più nel database danneggiato."
+      },
+      "highlight": [
+        "suspend"
+      ]
+    },
+    {
+      "title": {
+        "en": "8. Bring the data",
+        "it": "8. Porta i dati"
+      },
+      "body": {
+        "en": "Copy: the database is dumped, encrypted, and loaded under a new name beside the damaged one. The step ends well only if rows and checksums of all tables are equal. Switch: there is nothing to load, because the recovered server is the new home.",
+        "it": "Copia: il database viene esportato in un dump cifrato e caricato con un nuovo nome a fianco di quello danneggiato. Il passo finisce bene solo se righe e checksum di tutte le tabelle coincidono. Switch: non c'è nulla da caricare, perché il server recuperato è la nuova casa."
+      },
+      "highlight": [
+        "bring"
+      ]
+    },
+    {
+      "title": {
+        "en": "9. Give the name to the restored data",
+        "it": "9. Assegna il nome ai dati ripristinati"
+      },
+      "body": {
+        "en": "Copy: two renames in one transaction, so the tenant's name opens the restored database. Switch: the tenant file names the recovered server. The damaged database is closed to the tenant and kept for 30 days. For a copy, until step 10 is started this step can also go back to the damaged database without loss; the way back of a switch is not built.",
+        "it": "Copia: due rinomine in una sola transazione, così il nome del tenant apre il database ripristinato. Switch: il file del tenant indica il server recuperato. Il database danneggiato viene chiuso al tenant e conservato per 30 giorni. Per una copia, finché il passo 10 non è avviato questo passo può anche tornare al database danneggiato senza perdite; il ritorno da uno switch non è costruito."
+      },
+      "highlight": [
+        "name"
+      ]
+    },
+    {
+      "title": {
+        "en": "10. Compare the objects",
+        "it": "10. Confronta gli oggetti"
+      },
+      "body": {
+        "en": "The database names files that live in object storage. Hidden ones are brought back; for the missing and the unknown a person decides and signs. No tool compares them yet: the script only writes the decision into the incident file.",
+        "it": "Il database cita file che stanno nell'object storage. Quelli nascosti si riportano indietro; su quelli mancanti e su quelli sconosciuti decide e firma una persona. Nessuno strumento li confronta ancora: lo script scrive soltanto la decisione nel file dell'incidente."
+      },
+      "highlight": [
+        "objects"
+      ]
+    },
+    {
+      "title": {
+        "en": "11. Settle the events",
+        "it": "11. Sistema gli eventi"
+      },
+      "body": {
+        "en": "Other services may already hold events that the restored database no longer knows. A list for each receiver shows them, and each line needs a decision and a signature before the tenant opens. In the local run only the decision was written down; the list was not made.",
+        "it": "Altri servizi possono già avere eventi che il database ripristinato non conosce più. Un elenco per ogni ricevente li mostra, e ogni riga richiede una decisione e una firma prima che il tenant riapra. Nella prova locale è stata solo annotata la decisione; l'elenco non è stato prodotto."
+      },
+      "highlight": [
+        "events"
+      ]
+    },
+    {
+      "title": {
+        "en": "12. Put back the release and open",
+        "it": "12. Rimetti la release e riapri"
+      },
+      "body": {
+        "en": "The release that the restored database names is put back, or its previous one if that was withdrawn, and the tenant is resumed. From this moment, going back loses what the tenant writes. The script resumes the tenant; the release belongs to the control plane and was not part of the local run.",
+        "it": "Si rimette la release indicata dal database ripristinato, o la precedente se quella è stata ritirata, e il tenant viene riattivato. Da questo momento tornare indietro fa perdere ciò che il tenant scrive. Lo script riattiva il tenant; la release spetta al control plane e non faceva parte della prova locale."
+      },
+      "highlight": [
+        "resume"
+      ]
+    },
+    {
+      "title": {
+        "en": "13. Let the tenant try it",
+        "it": "13. Fai provare il tenant"
+      },
+      "body": {
+        "en": "The tenant's approver tries the product and says yes. The clock stops, and the tenant receives the list of what was lost.",
+        "it": "L'approvatore del tenant prova il prodotto e dà il suo sì. L'orologio si ferma e il tenant riceve l'elenco di ciò che è andato perso."
+      },
+      "highlight": [
+        "try"
+      ]
+    },
+    {
+      "title": {
+        "en": "14. Clean up",
+        "it": "14. Fai pulizia"
+      },
+      "body": {
+        "en": "The recovered copy, its volume and the dump are deleted; after a switch the recovered server stays, because it is now the live one. Then look into the store itself: a base backup and a log file of today, by name. A server without an archive also reports that archiving works, so its status proves nothing.",
+        "it": "Si eliminano la copia recuperata, il suo volume e il dump; dopo uno switch il server recuperato resta, perché ora è quello in uso. Poi guarda nello storage dei backup: un backup di base e un file di log di oggi, per nome. Anche un server senza archivio dichiara che l'archiviazione funziona, quindi il suo stato non prova nulla."
+      },
+      "highlight": [
+        "cleanup",
+        "file"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: a signature is refused",
+        "it": "Deviazione: una firma viene rifiutata"
+      },
+      "body": {
+        "en": "If one of the two says no at step 6, the refusal is written down and you go straight to step 14. The copy is deleted and the live database was never touched. A few lost rows can still be read from the cleaned copy before that, and put in as an ordinary reviewed correction. The rule was tested offline; a refused restore was not run on the cluster.",
+        "it": "Se al passo 6 uno dei due dice no, il rifiuto viene annotato e vai direttamente al passo 14. La copia viene eliminata e il database in uso non è mai stato toccato. Prima, poche righe perse si possono ancora leggere dalla copia ripulita e inserire come una normale correzione revisionata. La regola è stata provata offline; un ripristino rifiutato non è stato eseguito sul cluster."
+      },
+      "highlight": [
+        "sign",
+        "refused",
+        "cleanup"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: a step failed",
+        "it": "Deviazione: un passo è fallito"
+      },
+      "body": {
+        "en": "A step went well only if its last line begins with OK. If not, run the same command again: it reads the incident file and ends in the same state. If it fails twice, call the second name on the sheet, who goes on from the file. REFUSED is different: read why. The live database is as it was, but steps 3 and 8 may already have made or dropped something. In the local run steps 8 and 9 were killed halfway, and a second run finished them.",
+        "it": "Un passo è andato bene solo se la sua ultima riga inizia con OK. Altrimenti ripeti lo stesso comando: legge il file dell'incidente e arriva allo stesso stato. Se fallisce due volte, chiama il secondo nome sul foglio, che continua dal file. REFUSED è diverso: leggi il motivo. Il database vivo è com'era, ma i passi 3 e 8 possono aver già creato o eliminato qualcosa. Nella prova locale i passi 8 e 9 sono stati interrotti a metà, e una seconda esecuzione li ha completati."
+      },
+      "highlight": [
+        "file",
+        "again",
+        "second"
+      ]
+    },
+    {
+      "title": {
+        "en": "Branch: the whole shared server is lost",
+        "it": "Deviazione: si perde l'intero server condiviso"
+      },
+      "body": {
+        "en": "There is one file for the server and the moment is the latest one possible. The server takes its old name, but the network lets no tenant in. Purges and erasures are applied for all tenants, the tables are rewritten, and only then the archive and a base backup start. Steps 10 to 13 follow for each tenant, whose network opens at 12. The step script does not cover this case yet: a separate local run rebuilt and cleaned the server, without opening it tenant by tenant.",
+        "it": "C'è un solo file per il server, e il momento è l'ultimo possibile. Il server riprende il vecchio nome, ma la rete non fa entrare nessun tenant. Purge e cancellazioni si applicano per tutti i tenant, le tabelle vengono riscritte e solo dopo partono l'archivio e un backup di base. Seguono i passi da 10 a 13 per ogni tenant, la cui rete si apre al 12. Lo script dei passi non copre ancora questo caso: una prova locale separata ha ricostruito e ripulito il server, senza aprirlo un tenant alla volta."
+      },
+      "highlight": [
+        "lost",
+        "closed",
+        "each"
+      ]
+    }
+  ]
+}

@@ -3,10 +3,11 @@
 # `task verify` itself is not used here: its first step, `doctor`, requires the local test bed
 # tools (docker, minikube, kubectl, helm, drawio), which a hosted runner does not all have.
 # Each remaining gate runs as its own step, through the same Taskfile task as on a workstation,
-# so a failure shows which gate broke. Keep the list equal to `verify` in Taskfile.yml, minus `doctor`.
+# so a failure shows which gate broke. The gates are split over jobs that run side by side.
+# tools/verify-workflow.test.mjs keeps their list equal to `verify` in Taskfile.yml, minus `doctor`.
 #
 # This workflow reports a result; it stops a merge only if the branch protection of the
-# repository makes the job `gates` a required status check.
+# repository makes the job `gates` a required status check. That job passes only if all the others did.
 name: verify
 
 on:
@@ -23,8 +24,98 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gates:
-    name: gates
+  services:
+    name: the tests of the .NET services
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          dotnet: 'true'
+
+      - name: 'Gate: service tests (no database)'
+        run: task services:test
+
+  charts:
+    name: charts, policies and infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: 'true'
+
+      # Go, for the policy reference/gitops/fence, is on the runner image; it fetches the version of go.mod.
+      - name: 'Gate: charts (helm lint, helm template, kubeconform, memory requests)'
+        run: task charts:check
+
+      - name: 'Gate: infrastructure interface (I1 to I5)'
+        run: task infra:check
+
+  pieces:
+    name: the runnable pieces, offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: 'true'
+
+      - name: 'Gate: tests of the release fix list script'
+        run: task fix-list:test
+
+      - name: 'Gate: multi-repo sample (M1 to M5)'
+        run: task multirepo:check:ci
+
+      # Git, GnuPG and Helm; the runner image brings the first two.
+      - name: 'Gate: release writer and release files (F1 to F10)'
+        run: task release-files:check
+
+      - name: 'Gate: pipelines of the sample product (C1 to C8)'
+        run: task pipelines:check
+
+      - name: 'Gate: database release rules (L1 to L7)'
+        run: task db-releases:check
+
+      # K4 needs oasdiff, which the runner does not have: it is skipped here and runs with the containers.
+      - name: 'Gate: contracts and events (K1 to K3, K5)'
+        run: task service-contracts:check
+
+      - name: 'Gate: rules of a tenant restore (Node only)'
+        run: task tenant-recovery:check
+
+      - name: 'Gate: rules of a rebuild of the platform (Node only)'
+        run: task platform-recovery:check
+
+      - name: 'Gate: model of the comparison after a disaster'
+        run: task platform-recovery:model
+
+      - name: 'Gate: record store of a hub (its Git hook)'
+        run: task provider-migration:check
+
+      - name: 'Gate: model of a move between two hubs'
+        run: task provider-migration:model
+
+  content:
+    name: gate scripts, content and site
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,22 +124,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10.33.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          cache: pnpm
-
-      - name: Install the task runner
-        run: npm install --global @go-task/cli@3.54.0
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Set up
+        uses: ./.github/actions/setup
 
       - name: 'Gate: unit tests of the gate scripts'
         run: task test:tools
@@ -73,3 +150,19 @@ jobs:
 
       - name: 'Gate: site build (en, it)'
         run: task site:build
+
+  # One result for the whole, under the name that a required status check would use.
+  # `always()`: without it a failed job would leave this one skipped, and GitHub counts skipped as passed.
+  gates:
+    name: gates
+    if: always()
+    needs: [services, charts, pieces, content]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

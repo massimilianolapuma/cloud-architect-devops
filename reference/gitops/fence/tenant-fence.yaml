@@ -1,0 +1,522 @@
+# The fence around a tenant's Application, at the API server (decision D1 of the provider migration).
+#
+# Two charts make one Application: the tenant chart, which is the platform's, and the product chart. The
+# AppProject `tenants` allows both what the first one needs, also in `data` and `provisioning`. The release
+# writer checks what a product chart renders, but once, and Argo CD renders it again at every later state. This
+# policy looks at every object when Argo CD writes it.
+#
+# The principle: **nothing is listed as forbidden.** It cannot tell which of the two charts an object is from,
+# and if both render the same one the later chart wins. So an object with the kind or the name of a platform
+# object has to be, field by field, what the tenant chart makes. That part is generated from the chart
+# (generate.mjs); the Job, whose arguments are partly free, has lists of the fields that may be there.
+# `task charts:check` fails when the chart and this file do not agree.
+#
+# Whose object it is: the annotation argocd.argoproj.io/tracking-id, `<Application>:<group>/<kind>:<ns>/<name>`.
+# Argo CD writes it over whatever a chart put there (README.md names the places in its source).
+#
+# Every refusal has the reason Forbidden. The default, Invalid, makes `kubectl apply --force`, which Argo CD
+# runs for the sync option Force, delete the object and make it again.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tenant-fence
+  namespace: argocd
+data:
+  # The platform's values, those of reference/charts/tenant/values.yaml and of this cluster.
+  provisionerImage: localhost/cad/tenant-provisioner:0.1.0
+  postgresImage: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+  sharedDatabaseHost: shared-rw.data.svc.cluster.local.
+  sharedCaSecret: shared-ca-cert
+  openbaoAddress: http://openbao.openbao.svc.cluster.local.:8200
+  # The API server of this cluster, as in values-cluster.yaml. The bootstrap writes both.
+  apiServerCidr: 192.0.2.10/32
+  apiServerPort: "8443"
+  # The archive of premium servers (platform.backup of the chart). `none`: switched off.
+  backupObjectStore: none
+  backupNamespace: none
+  backupPort: "9000"
+  # The volumes with the files of a move (platform.provisioning.moveVolume of the chart).
+  moveStorageClass: move-files
+  moveVolumeSize: 4Gi
+  # Beginnings of Application names that pass, separated by commas: another proof on the same cluster sets its
+  # own while it runs. Empty in an installation.
+  proofs: ""
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-fence
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["*"]
+  matchConditions:
+    - name: from-argocd
+      expression: request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+    # A question about rights stores nothing.
+    - name: stores-something
+      expression: request.kind.group != 'authorization.k8s.io'
+    # What Argo CD writes for itself: never from a chart, which always gets a tracking id.
+    - name: not-its-own
+      expression: >-
+        !(object.metadata.?namespace.orValue('') == 'argocd'
+          && object.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('') == ''
+          && (request.kind.group + '/' + request.kind.kind) in ['argoproj.io/Application', 'argoproj.io/AppProject', '/Event', 'events.k8s.io/Event'])
+  variables:
+    - name: tracking
+      expression: object.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('').split(':')
+    - {name: application, expression: "variables.tracking[0]"}
+    - {name: kind, expression: "request.kind.group + '/' + request.kind.kind"}
+    - {name: ns, expression: "object.metadata.?namespace.orValue('')"}
+    - {name: name, expression: "object.metadata.?name.orValue('')"}
+    # An id has no two hyphens in a row: what the platform adds to it begins with two. The second
+    # Application of a tenant is its rehearsal (rehearsals.yaml).
+    - name: readable
+      expression: >-
+        size(variables.tracking) == 3 && variables.application != '' && variables.tracking[1] == variables.kind
+        && (variables.ns == '' || variables.tracking[2].startsWith(variables.ns + '/'))
+        && (!variables.application.startsWith('tenant-')
+          || variables.application.matches('^tenant-[a-z][a-z0-9]*(-[a-z0-9]+)*(--rehearsal)?$'))
+    # Applications that are no tenant's: the AppProject `tenants` has none.
+    - name: skipped
+      expression: >-
+        variables.readable && (!variables.application.startsWith('tenant-')
+          || params.data.?proofs.orValue('').split(',').exists(p, p != '' && variables.application.startsWith(p)))
+    - {name: rehearsal, expression: "variables.application.endsWith('--rehearsal')"}
+    - {name: tenant, expression: "variables.application.split('--')[0]"}
+    - {name: id, expression: "variables.tenant.startsWith('tenant-') ? variables.tenant.substring(7) : '?'"}
+    - {name: db, expression: "'tenant_' + variables.id.replace('-', '_')"}
+    - {name: here, expression: "!variables.skipped && variables.ns == variables.tenant"}
+    - {name: inData, expression: "!variables.skipped && variables.ns == 'data'"}
+    - {name: inJobs, expression: "!variables.skipped && variables.ns == 'provisioning'"}
+    # A premium tenant's server: tenant-<id>, or one that a recovery made, tenant-<id>--<incident>. Where an
+    # object names one, it is taken from there, and only if it has that form.
+    - {name: serverForm, expression: "variables.tenant + '(--[a-z0-9]{1,11})?'"}
+    - name: serverNamed
+      expression: >-
+        variables.kind == 'postgresql.cnpg.io/Cluster' ? variables.name
+        : variables.kind == 'networking.k8s.io/NetworkPolicy' ? object.?spec.?podSelector.?matchLabels[?'cnpg.io/cluster'].orValue('')
+        : variables.kind == 'rbac.authorization.k8s.io/Role' ? object.?rules[?0].?resourceNames[?0].orValue('').replace('-ca', '').replace('-app', '')
+        : variables.kind == 'external-secrets.io/ExternalSecret' && variables.name.startsWith('ca-') ? variables.name.substring(3) : ''
+    - {name: server, expression: "variables.serverNamed.matches('^' + variables.serverForm + '$') ? variables.serverNamed : variables.tenant"}
+    # The kinds that a product may have. Every other kind is the platform's.
+    - name: product
+      expression: >-
+        variables.here && variables.kind in ['/ConfigMap', '/Service', 'apps/Deployment', 'batch/Job', 'batch/CronJob',
+          'autoscaling/HorizontalPodAutoscaler', 'policy/PodDisruptionBudget', '/ServiceAccount']
+        && !(variables.kind == '/ServiceAccount' && variables.name == 'tenant-secrets')
+    - {name: isJob, expression: "variables.inJobs && variables.kind == 'batch/Job'"}
+    - {name: pod, expression: "variables.isJob ? object.spec.template.spec : {}"}
+    - {name: args, expression: "variables.isJob ? variables.pod.containers[0].?args.orValue([]) : []"}
+    # What it mounts follows from its arguments.
+    - name: mounts
+      expression: "['tmp'] + ('--db-ca-file' in variables.args ? ['db-ca'] : []) + ('--source-db-ca-file' in variables.args ? ['source-db-ca'] : []) + ('--move-folder' in variables.args ? ['move'] : [])"
+    # The run `erasures`, which reaches nothing but the folder.
+    - {name: alone, expression: "variables.isJob && variables.name.startsWith('move-') && variables.name.contains('--erasures-')"}
+    # The claims of this tenant's moves; the Pod beside each has the same name, but for its beginning.
+    - {name: runForm, expression: "variables.id + '--(out|in|rehearsal|rehearsal-in)-[0-9]+$'"}
+    # The arguments as one text, with a line break on both sides of each.
+    - {name: argText, expression: "'\\n' + variables.args.join('\\n') + '\\n'"}
+  validations:
+    - expression: variables.readable
+      reason: Forbidden
+      message: "tenant-fence: no tracking id of an Application on this object, or one that does not fit it"
+    - expression: >-
+        variables.skipped || (variables.rehearsal ? variables.inJobs && (variables.kind + ' ' + variables.name).matches('^((batch/Job|/PersistentVolumeClaim) move-|/Pod carry-)' + variables.id + '--rehearsal-[0-9]+$')
+          : variables.ns == '' ? variables.kind == '/Namespace' && variables.name == variables.tenant
+          : variables.ns in [variables.tenant, 'data', 'provisioning'])
+      reason: Forbidden
+      message: "tenant-fence: a tenant's Application writes in its own namespace, in data and in provisioning; its rehearsal writes one Job, with its claim and its Pod"
+    # The names, and what is in the objects, are for the rules below.
+    - expression: >-
+        variables.skipped || variables.product || variables.ns == ''
+        || (variables.here && variables.kind in ['/ServiceAccount', '/ResourceQuota', '/LimitRange', 'networking.k8s.io/NetworkPolicy',
+          'rbac.authorization.k8s.io/Role', 'rbac.authorization.k8s.io/RoleBinding', 'external-secrets.io/SecretStore',
+          'external-secrets.io/ExternalSecret', 'postgresql.cnpg.io/Cluster'])
+        || (variables.inData && variables.kind in ['rbac.authorization.k8s.io/Role', 'rbac.authorization.k8s.io/RoleBinding',
+          'generators.external-secrets.io/Password', 'external-secrets.io/ExternalSecret', 'postgresql.cnpg.io/Database', 'postgresql.cnpg.io/DatabaseRole'])
+        || (variables.inJobs && variables.kind in ['/ServiceAccount', 'external-secrets.io/SecretStore', 'external-secrets.io/ExternalSecret', 'batch/Job',
+          '/PersistentVolumeClaim', '/Pod'])
+      reason: Forbidden
+      message: "tenant-fence: a kind that neither a product nor the tenant chart has there"
+
+    # --- metadata ---
+    # Of a platform object: what the tenant chart sets, what the API server fills in, and the rest as it was.
+    - expression: >-
+        variables.skipped || variables.product || (
+          object.metadata.all(k, k in ['name', 'namespace', 'labels', 'annotations', 'uid', 'resourceVersion', 'generation', 'creationTimestamp',
+            'managedFields', 'selfLink'] || (k == 'finalizers' && variables.kind == '/PersistentVolumeClaim' && object.metadata.finalizers == ['kubernetes.io/pvc-protection'])
+            || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
+          && object.metadata.?annotations.orValue({}).all(k, k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave', 'kubectl.kubernetes.io/last-applied-configuration']
+            || (k == 'argocd.argoproj.io/sync-options' && object.metadata.annotations[k] == 'Prune=false,Delete=false')
+            || (k == 'argocd.argoproj.io/compare-options' && variables.kind == '/Namespace' && object.metadata.annotations[k] == 'IgnoreExtraneous')
+            || (k == 'cnpg.io/hibernation' && variables.kind == 'postgresql.cnpg.io/Cluster' && object.metadata.annotations[k] == 'on')
+            || (request.operation == 'UPDATE' && !k.startsWith('argocd.argoproj.io/') && !k.startsWith('helm.sh/')
+              && object.metadata.annotations[?k] == oldObject.metadata.?annotations[?k]))
+          && object.metadata.?labels[?'tenant.cad/id'].orValue('') == variables.id
+          && object.metadata.?labels.orValue({}).all(k, k in ['tenant.cad/id', 'tenant.cad/tier', 'tenant.cad/env', 'tenant.cad/lifecycle', 'tenant.cad/generation',
+              'tenant.cad/move', 'tenant.cad/stop', 'tenant.cad/mode', 'tenant.cad/rehearsal', 'app.kubernetes.io/part-of', 'app.kubernetes.io/component']
+            || (variables.kind == '/Pod' && k in ['app.kubernetes.io/name', 'tenant.cad/claim', 'tenant.cad/network'])
+            || (variables.kind == '/Namespace' && ((k == 'kubernetes.io/metadata.name' && object.metadata.labels[k] == variables.name)
+              || (k in ['pod-security.kubernetes.io/enforce', 'pod-security.kubernetes.io/warn'] && object.metadata.labels[k] == 'restricted')))
+            || (request.operation == 'UPDATE' && variables.kind != '/Namespace' && object.metadata.labels[?k] == oldObject.metadata.?labels[?k])))
+      reason: Forbidden
+      message: "tenant-fence: a name, label, annotation or owner on a platform object that the tenant chart does not set"
+    # Of a product's object. Sync options and hooks let Argo CD delete an object before it makes the new one.
+    - expression: >-
+        !variables.product || (
+          object.metadata.?annotations.orValue({}).all(k, !k.startsWith('helm.sh/') && (!k.startsWith('argocd.argoproj.io/')
+            || k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave']))
+          && object.metadata.all(k, !(k in ['ownerReferences', 'finalizers']) || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k])))
+      reason: Forbidden
+      message: "tenant-fence: an object of a product has a hook, a sync option, an owner or a finalizer"
+    - expression: >-
+        variables.skipped || variables.kind != '/Namespace' || (object.metadata.?labels[?'pod-security.kubernetes.io/enforce'].orValue('') == 'restricted'
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) && object.?spec.orValue({}).all(k, k == 'finalizers')
+          && object.?spec.?finalizers.orValue([]).all(f, f == 'kubernetes'))
+      reason: Forbidden
+      message: "tenant-fence: a tenant's namespace keeps Pod Security restricted"
+
+    # --- a product's objects that reach out of its Pods ---
+    - expression: >-
+        !variables.product || variables.kind != '/Service' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP'
+          && object.spec.all(k, k in ['type', 'ports', 'selector', 'clusterIP', 'clusterIPs', 'ipFamilies', 'ipFamilyPolicy', 'sessionAffinity',
+            'sessionAffinityConfig', 'internalTrafficPolicy', 'publishNotReadyAddresses']))
+      reason: Forbidden
+      message: "tenant-fence: a Service of a product is inside the cluster only"
+    # The network rules of a premium tenant's server follow this label.
+    - expression: >-
+        !variables.product || !(variables.kind in ['apps/Deployment', 'batch/Job', 'batch/CronJob'])
+        || (variables.kind == 'batch/CronJob' ? object.?spec.?jobTemplate.?spec.?template : object.?spec.?template).?metadata.?labels.orValue({}).all(k, !k.contains('cnpg.io/'))
+      reason: Forbidden
+      message: "tenant-fence: a Pod of a product takes the label of a database server"
+
+    # --- what the tenant chart makes, whole ---
+    # BEGIN generated by generate.mjs
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'external-secrets.io/ExternalSecret') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == variables.tenant + '-db' && ((object[?'spec'] == optional.of(dyn({'dataFrom': dyn([dyn({'sourceRef': dyn({'generatorRef': dyn({'apiVersion': dyn('generators.external-secrets.io/v1alpha1'), 'kind': dyn('Password'), 'name': dyn(variables.tenant + '-db')})})})]), 'refreshInterval': dyn('1h0m0s'), 'refreshPolicy': dyn('CreatedOnce'), 'target': dyn({'creationPolicy': dyn('Owner'), 'deletionPolicy': dyn('Retain'), 'immutable': dyn(true), 'name': dyn(variables.tenant + '-db'), 'template': dyn({'data': dyn({'password': dyn('{{ .password }}'), 'username': dyn(variables.db)}), 'engineVersion': dyn('v2'), 'mergePolicy': dyn('Replace'), 'metadata': dyn({'labels': dyn({'cnpg.io/reload': dyn('true'), 'tenant.cad/id': dyn(variables.id)})}), 'type': dyn('kubernetes.io/basic-auth')})})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a ExternalSecret in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'generators.external-secrets.io/Password') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == variables.tenant + '-db' && ((object[?'spec'] == optional.of(dyn({'allowRepeat': dyn(true), 'digits': dyn(8), 'encoding': dyn('raw'), 'length': dyn(32), 'noUpper': dyn(false), 'symbols': dyn(0)})))))))
+      reason: Forbidden
+      message: "tenant-fence: a Password in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'postgresql.cnpg.io/Database') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == variables.tenant && ((object[?'spec'] == optional.of(dyn({'cluster': dyn({'name': dyn('shared')}), 'databaseReclaimPolicy': dyn('retain'), 'ensure': dyn('absent'), 'name': dyn(variables.db), 'owner': dyn(variables.db)})))
+          || (object[?'spec'] == optional.of(dyn({'cluster': dyn({'name': dyn('shared')}), 'databaseReclaimPolicy': dyn('retain'), 'ensure': dyn('present'), 'name': dyn(variables.db), 'owner': dyn(variables.db)})))))))
+      reason: Forbidden
+      message: "tenant-fence: a Database in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'postgresql.cnpg.io/DatabaseRole') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == variables.tenant && ((object[?'spec'] == optional.of(dyn({'cluster': dyn({'name': dyn('shared')}), 'connectionLimit': dyn(20), 'createdb': dyn(false), 'createrole': dyn(false), 'databaseRoleReclaimPolicy': dyn('retain'), 'ensure': dyn('present'), 'inherit': dyn(true), 'login': dyn(false), 'name': dyn(variables.db), 'passwordSecret': dyn({'name': dyn(variables.tenant + '-db')}), 'superuser': dyn(false)})))
+          || (object[?'spec'] == optional.of(dyn({'cluster': dyn({'name': dyn('shared')}), 'connectionLimit': dyn(20), 'createdb': dyn(false), 'createrole': dyn(false), 'databaseRoleReclaimPolicy': dyn('retain'), 'ensure': dyn('present'), 'inherit': dyn(true), 'login': dyn(true), 'name': dyn(variables.db), 'passwordSecret': dyn({'name': dyn(variables.tenant + '-db')}), 'superuser': dyn(false)})))
+          || (object[?'spec'] == optional.of(dyn({'cluster': dyn({'name': dyn('shared')}), 'connectionLimit': dyn(25), 'createdb': dyn(false), 'createrole': dyn(false), 'databaseRoleReclaimPolicy': dyn('delete'), 'ensure': dyn('present'), 'inherit': dyn(true), 'login': dyn(true), 'name': dyn(variables.db), 'passwordSecret': dyn({'name': dyn(variables.tenant + '-db')}), 'superuser': dyn(false)})))))))
+      reason: Forbidden
+      message: "tenant-fence: a DatabaseRole in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'rbac.authorization.k8s.io/Role') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'rules'])
+          && ((variables.name == 'provision-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))
+          || (variables.name == 'provision-' + variables.tenant + '--source' && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))))
+      reason: Forbidden
+      message: "tenant-fence: a Role in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inData && variables.kind == 'rbac.authorization.k8s.io/RoleBinding') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'roleRef', 'subjects'])
+          && ((variables.name == 'provision-' + variables.tenant && ((object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('provision-' + variables.tenant)})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn('provisioner'), 'namespace': dyn('provisioning')}), dyn({'kind': dyn('ServiceAccount'), 'name': dyn(variables.tenant), 'namespace': dyn('provisioning')})])))
+          || (object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('provision-' + variables.tenant)})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn('provisioner'), 'namespace': dyn('provisioning')})])))))
+          || (variables.name == 'provision-' + variables.tenant + '--source' && ((object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('provision-' + variables.tenant + '--source')})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn('provisioner'), 'namespace': dyn('provisioning')})])))))))
+      reason: Forbidden
+      message: "tenant-fence: a RoleBinding in data is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == '/LimitRange') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'tenant-defaults' && ((object[?'spec'] == optional.of(dyn({'limits': dyn([dyn({'defaultRequest': dyn({'cpu': dyn('50m'), 'memory': dyn('64Mi')}), 'type': dyn('Container')})])})))))))
+      reason: Forbidden
+      message: "tenant-fence: a LimitRange in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == '/ResourceQuota') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'tenant-quota' && ((object[?'spec'] == optional.of(dyn({'hard': dyn({'pods': dyn('10'), 'requests.cpu': dyn('1'), 'requests.memory': dyn('1Gi')})})))
+          || (object[?'spec'] == optional.of(dyn({'hard': dyn({'pods': dyn('8'), 'requests.cpu': dyn('500m'), 'requests.memory': dyn('512Mi')})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a ResourceQuota in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == '/ServiceAccount') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'automountServiceAccountToken'])
+          && ((variables.name == 'tenant-secrets' && ((object[?'automountServiceAccountToken'] == optional.of(dyn(false)))))))
+          || variables.name != 'tenant-secrets'
+      reason: Forbidden
+      message: "tenant-fence: a ServiceAccount in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'external-secrets.io/ExternalSecret') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'db-credentials' && ((object[?'spec'] == optional.of(dyn({'dataFrom': dyn([dyn({'extract': dyn({'key': dyn('tenants/' + variables.tenant + '/db')})})]), 'refreshInterval': dyn('1m'), 'secretStoreRef': dyn({'kind': dyn('SecretStore'), 'name': dyn('openbao')}), 'target': dyn({'creationPolicy': dyn('Owner'), 'deletionPolicy': dyn('Retain'), 'name': dyn('db-credentials')})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a ExternalSecret in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'external-secrets.io/SecretStore') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'openbao' && ((object[?'spec'] == optional.of(dyn({'provider': dyn({'vault': dyn({'auth': dyn({'kubernetes': dyn({'mountPath': dyn('kubernetes'), 'role': dyn('tenant-credential'), 'serviceAccountRef': dyn({'name': dyn('tenant-secrets')})})}), 'path': dyn('secret'), 'server': dyn(string(params.data.openbaoAddress)), 'version': dyn('v2')})})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a SecretStore in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'networking.k8s.io/NetworkPolicy') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'allow-backup-store-egress' && ((object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(int(params.data.backupPort)), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn(string(params.data.backupNamespace))})})})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.server)})}), 'policyTypes': dyn([dyn('Egress')])})))
+          || (object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(int(params.data.backupPort)), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn(string(params.data.backupNamespace))})})})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.tenant)})}), 'policyTypes': dyn([dyn('Egress')])})))))
+          || (variables.name == 'allow-cnpg-apiserver-egress' && ((object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(int(params.data.apiServerPort)), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'ipBlock': dyn({'cidr': dyn(string(params.data.apiServerCidr))})})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.server)})}), 'policyTypes': dyn([dyn('Egress')])})))
+          || (object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(int(params.data.apiServerPort)), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'ipBlock': dyn({'cidr': dyn(string(params.data.apiServerCidr))})})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.tenant)})}), 'policyTypes': dyn([dyn('Egress')])})))))
+          || (variables.name == 'allow-cnpg-operator' && ((object[?'spec'] == optional.of(dyn({'ingress': dyn([dyn({'from': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('cnpg-system')})})})]), 'ports': dyn([dyn({'port': dyn(8000), 'protocol': dyn('TCP')}), dyn({'port': dyn(5432), 'protocol': dyn('TCP')})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.server)})}), 'policyTypes': dyn([dyn('Ingress')])})))
+          || (object[?'spec'] == optional.of(dyn({'ingress': dyn([dyn({'from': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('cnpg-system')})})})]), 'ports': dyn([dyn({'port': dyn(8000), 'protocol': dyn('TCP')}), dyn({'port': dyn(5432), 'protocol': dyn('TCP')})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.tenant)})}), 'policyTypes': dyn([dyn('Ingress')])})))))
+          || (variables.name == 'allow-dns-egress' && ((object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(53), 'protocol': dyn('UDP')}), dyn({'port': dyn(53), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('kube-system')})}), 'podSelector': dyn({'matchLabels': dyn({'k8s-app': dyn('kube-dns')})})})])})]), 'podSelector': dyn({}), 'policyTypes': dyn([dyn('Egress')])})))))
+          || (variables.name == 'allow-provisioner' && ((object[?'spec'] == optional.of(dyn({'ingress': dyn([dyn({'from': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('provisioning')})})})]), 'ports': dyn([dyn({'port': dyn(5432), 'protocol': dyn('TCP')})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.server)})}), 'policyTypes': dyn([dyn('Ingress')])})))
+          || (object[?'spec'] == optional.of(dyn({'ingress': dyn([dyn({'from': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('provisioning')})})})]), 'ports': dyn([dyn({'port': dyn(5432), 'protocol': dyn('TCP')})])})]), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn(variables.tenant)})}), 'policyTypes': dyn([dyn('Ingress')])})))))
+          || (variables.name == 'allow-same-namespace' && ((object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'to': dyn([dyn({'podSelector': dyn({})})])})]), 'ingress': dyn([dyn({'from': dyn([dyn({'podSelector': dyn({})})])})]), 'podSelector': dyn({}), 'policyTypes': dyn([dyn('Ingress'), dyn('Egress')])})))))
+          || (variables.name == 'allow-shared-database-egress' && ((object[?'spec'] == optional.of(dyn({'egress': dyn([dyn({'ports': dyn([dyn({'port': dyn(5432), 'protocol': dyn('TCP')})]), 'to': dyn([dyn({'namespaceSelector': dyn({'matchLabels': dyn({'kubernetes.io/metadata.name': dyn('data')})}), 'podSelector': dyn({'matchLabels': dyn({'cnpg.io/cluster': dyn('shared')})})})])})]), 'podSelector': dyn({}), 'policyTypes': dyn([dyn('Egress')])})))))
+          || (variables.name == 'default-deny' && ((object[?'spec'] == optional.of(dyn({'podSelector': dyn({}), 'policyTypes': dyn([dyn('Ingress'), dyn('Egress')])})))))))
+      reason: Forbidden
+      message: "tenant-fence: a NetworkPolicy in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'postgresql.cnpg.io/Cluster') || request.operation != 'CREATE' || (variables.name == variables.tenant && (object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'initdb': dyn({'database': dyn(variables.db), 'encoding': dyn('UTF8'), 'localeCType': dyn('C'), 'localeCollate': dyn('C'), 'owner': dyn(variables.db), 'postInitSQL': dyn([dyn('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC'), dyn('REVOKE CONNECT ON DATABASE template1 FROM PUBLIC')])})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}
+          || object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'initdb': dyn({'database': dyn(variables.db), 'encoding': dyn('UTF8'), 'localeCType': dyn('C'), 'localeCollate': dyn('C'), 'owner': dyn(variables.db), 'postInitSQL': dyn([dyn('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC'), dyn('REVOKE CONNECT ON DATABASE template1 FROM PUBLIC')])})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'plugins': dyn([dyn({'enabled': dyn(true), 'isWALArchiver': dyn(true), 'name': dyn('barman-cloud.cloudnative-pg.io'), 'parameters': dyn({'barmanObjectName': dyn(string(params.data.backupObjectStore))})})]), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}
+          || object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'initdb': dyn({'database': dyn(variables.db), 'encoding': dyn('UTF8'), 'import': dyn({'databases': dyn([dyn(variables.db)]), 'source': dyn({'externalCluster': dyn('source')}), 'type': dyn('microservice')}), 'localeCType': dyn('C'), 'localeCollate': dyn('C'), 'owner': dyn(variables.db), 'postInitSQL': dyn([dyn('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC'), dyn('REVOKE CONNECT ON DATABASE template1 FROM PUBLIC')])})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'externalClusters': dyn([dyn({'connectionParameters': dyn({'dbname': dyn(variables.db), 'host': dyn(string(params.data.sharedDatabaseHost)), 'sslmode': dyn('require'), 'user': dyn(variables.db)}), 'name': dyn('source'), 'password': dyn({'key': dyn('password'), 'name': dyn('db-credentials')})})]), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}
+          || object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'initdb': dyn({'database': dyn(variables.db), 'encoding': dyn('UTF8'), 'import': dyn({'databases': dyn([dyn(variables.db)]), 'source': dyn({'externalCluster': dyn('source')}), 'type': dyn('microservice')}), 'localeCType': dyn('C'), 'localeCollate': dyn('C'), 'owner': dyn(variables.db), 'postInitSQL': dyn([dyn('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC'), dyn('REVOKE CONNECT ON DATABASE template1 FROM PUBLIC')])})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'externalClusters': dyn([dyn({'connectionParameters': dyn({'dbname': dyn(variables.db), 'host': dyn(string(params.data.sharedDatabaseHost)), 'sslmode': dyn('require'), 'user': dyn(variables.db)}), 'name': dyn('source'), 'password': dyn({'key': dyn('password'), 'name': dyn('db-credentials')})})]), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'plugins': dyn([dyn({'enabled': dyn(true), 'isWALArchiver': dyn(true), 'name': dyn('barman-cloud.cloudnative-pg.io'), 'parameters': dyn({'barmanObjectName': dyn(string(params.data.backupObjectStore))})})]), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}))
+          || (variables.name == variables.server && variables.name != variables.tenant && (object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'recovery': dyn({'database': dyn('app'), 'owner': dyn('app'), 'source': dyn('only-a-recovery-makes-this-server')})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}
+          || object.spec == {'affinity': dyn({'podAntiAffinityType': dyn('preferred')}), 'bootstrap': dyn({'recovery': dyn({'database': dyn('app'), 'owner': dyn('app'), 'source': dyn('only-a-recovery-makes-this-server')})}), 'enablePDB': dyn(true), 'enableSuperuserAccess': dyn(false), 'failoverDelay': dyn(0), 'imageName': dyn(string(params.data.postgresImage)), 'inheritedMetadata': dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})}), 'instances': dyn(1), 'logLevel': dyn('info'), 'maxSyncReplicas': dyn(0), 'minSyncReplicas': dyn(0), 'monitoring': dyn({'customQueriesConfigMap': dyn([dyn({'key': dyn('queries'), 'name': dyn('cnpg-default-monitoring')})]), 'disableDefaultQueries': dyn(false), 'enablePodMonitor': dyn(false)}), 'plugins': dyn([dyn({'enabled': dyn(true), 'isWALArchiver': dyn(true), 'name': dyn('barman-cloud.cloudnative-pg.io'), 'parameters': dyn({'barmanObjectName': dyn(string(params.data.backupObjectStore))})})]), 'postgresGID': dyn(26), 'postgresUID': dyn(26), 'postgresql': dyn({'parameters': dyn({'archive_mode': dyn('on'), 'archive_timeout': dyn('5min'), 'dynamic_shared_memory_type': dyn('posix'), 'full_page_writes': dyn('on'), 'log_destination': dyn('csvlog'), 'log_directory': dyn('/controller/log'), 'log_filename': dyn('postgres'), 'log_rotation_age': dyn('0'), 'log_rotation_size': dyn('0'), 'log_truncate_on_rotation': dyn('false'), 'logging_collector': dyn('on'), 'max_connections': dyn('30'), 'max_parallel_workers': dyn('32'), 'max_replication_slots': dyn('32'), 'max_worker_processes': dyn('32'), 'shared_buffers': dyn('32MB'), 'shared_memory_type': dyn('mmap'), 'shared_preload_libraries': dyn(''), 'ssl_max_protocol_version': dyn('TLSv1.3'), 'ssl_min_protocol_version': dyn('TLSv1.3'), 'wal_keep_size': dyn('512MB'), 'wal_level': dyn('logical'), 'wal_log_hints': dyn('on'), 'wal_receiver_timeout': dyn('5s'), 'wal_sender_timeout': dyn('5s')}), 'syncReplicaElectionConstraint': dyn({'enabled': dyn(false)})}), 'primaryUpdateMethod': dyn('restart'), 'primaryUpdateStrategy': dyn('unsupervised'), 'probes': dyn({'liveness': dyn({'isolationCheck': dyn({'connectionTimeout': dyn(1000), 'enabled': dyn(true), 'requestTimeout': dyn(1000)})})}), 'replicationSlots': dyn({'highAvailability': dyn({'enabled': dyn(true), 'slotPrefix': dyn('_cnpg_')}), 'synchronizeReplicas': dyn({'enabled': dyn(true)}), 'updateInterval': dyn(30)}), 'resources': dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})}), 'smartShutdownTimeout': dyn(180), 'startDelay': dyn(3600), 'stopDelay': dyn(1800), 'storage': dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')}), 'switchoverDelay': dyn(3600)}))
+      reason: Forbidden
+      message: "tenant-fence: a premium tenant's server is not made as the tenant chart makes it"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'postgresql.cnpg.io/Cluster') || request.operation != 'UPDATE' || (
+          object.spec.instances in [dyn(1)]
+          && object.spec.imageName in [dyn(string(params.data.postgresImage))]
+          && object.spec.enableSuperuserAccess in [dyn(false)]
+          && object.spec.storage in [dyn({'resizeInUseVolumes': dyn(true), 'size': dyn('1Gi'), 'storageClass': dyn('tenant-data-retain')})]
+          && object.spec.resources in [dyn({'limits': dyn({'cpu': dyn('500m'), 'memory': dyn('256Mi')}), 'requests': dyn({'cpu': dyn('100m'), 'memory': dyn('256Mi')})})]
+          && object.spec.inheritedMetadata in [dyn({'labels': dyn({'app.kubernetes.io/part-of': dyn('tenant'), 'tenant.cad/id': dyn(variables.id), 'tenant.cad/tier': dyn('premium')})})]
+          && (!has(object.spec.plugins) || object.spec.plugins in [dyn([]), dyn([dyn({'enabled': dyn(true), 'isWALArchiver': dyn(true), 'name': dyn('barman-cloud.cloudnative-pg.io'), 'parameters': dyn({'barmanObjectName': dyn(string(params.data.backupObjectStore))})})])] || object.spec[?'plugins'] == oldObject.spec[?'plugins'])
+          && object.spec.all(k, k in ['instances', 'imageName', 'enableSuperuserAccess', 'storage', 'resources', 'inheritedMetadata', 'plugins', 'postgresql'] || object.spec[?k] == oldObject.spec[?k])
+          && oldObject.spec.all(k, k in object.spec)
+          && oldObject.spec.postgresql.all(k, k in object.spec.postgresql) && oldObject.spec.postgresql.parameters.all(k, k in object.spec.postgresql.parameters)
+          && object.spec.postgresql.all(k, k == 'parameters' || object.spec.postgresql[?k] == oldObject.spec.postgresql[?k])
+          && object.spec.postgresql.parameters.all(k, object.spec.postgresql.parameters[?k] == oldObject.spec.postgresql.parameters[?k]
+            || (k in {'max_connections': dyn('30'), 'shared_buffers': dyn('32MB')} && object.spec.postgresql.parameters[k] == {'max_connections': dyn('30'), 'shared_buffers': dyn('32MB')}[k])))
+      reason: Forbidden
+      message: "tenant-fence: a field of a premium tenant's server is neither the tenant chart's nor what it was"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'rbac.authorization.k8s.io/Role') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'rules'])
+          && ((variables.name == 'ca-reader-' + variables.id && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.server + '-ca')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
+          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-ca')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))
+          || (variables.name == 'move-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resources': dyn([dyn('pods')]), 'verbs': dyn([dyn('list')])})])))))
+          || (variables.name == 'provision-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.server + '-app')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
+          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-app')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))))
+      reason: Forbidden
+      message: "tenant-fence: a Role in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.here && variables.kind == 'rbac.authorization.k8s.io/RoleBinding') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'roleRef', 'subjects'])
+          && ((variables.name == 'ca-reader-' + variables.id && ((object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('ca-reader-' + variables.id)})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn('ca-reader-' + variables.id), 'namespace': dyn('provisioning')})])))))
+          || (variables.name == 'move-' + variables.tenant && ((object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('move-' + variables.tenant)})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn(variables.tenant), 'namespace': dyn('provisioning')})])))))
+          || (variables.name == 'provision-' + variables.tenant && ((object[?'roleRef'] == optional.of(dyn({'apiGroup': dyn('rbac.authorization.k8s.io'), 'kind': dyn('Role'), 'name': dyn('provision-' + variables.tenant)})) && object[?'subjects'] == optional.of(dyn([dyn({'kind': dyn('ServiceAccount'), 'name': dyn('provisioner'), 'namespace': dyn('provisioning')})])))))))
+      reason: Forbidden
+      message: "tenant-fence: a RoleBinding in the tenant's namespace is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inJobs && variables.kind == '/ServiceAccount') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'automountServiceAccountToken'])
+          && ((variables.name == 'ca-reader-' + variables.id && ((object[?'automountServiceAccountToken'] == optional.of(dyn(false)))))
+          || (variables.name == variables.tenant && ((object[?'automountServiceAccountToken'] == optional.of(dyn(false)))))))
+      reason: Forbidden
+      message: "tenant-fence: a ServiceAccount in provisioning is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inJobs && variables.kind == 'external-secrets.io/ExternalSecret') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'ca-' + variables.server && ((object[?'spec'] == optional.of(dyn({'data': dyn([dyn({'remoteRef': dyn({'key': dyn(variables.server + '-ca'), 'property': dyn('ca.crt')}), 'secretKey': dyn('ca.crt')})]), 'refreshInterval': dyn('1h'), 'secretStoreRef': dyn({'kind': dyn('SecretStore'), 'name': dyn('ca-reader-' + variables.id)}), 'target': dyn({'creationPolicy': dyn('Owner'), 'deletionPolicy': dyn('Retain'), 'name': dyn('ca-' + variables.server)})})))))
+          || (variables.name == 'ca-' + variables.tenant && ((object[?'spec'] == optional.of(dyn({'data': dyn([dyn({'remoteRef': dyn({'key': dyn(variables.tenant + '-ca'), 'property': dyn('ca.crt')}), 'secretKey': dyn('ca.crt')})]), 'refreshInterval': dyn('1h'), 'secretStoreRef': dyn({'kind': dyn('SecretStore'), 'name': dyn('ca-reader-' + variables.id)}), 'target': dyn({'creationPolicy': dyn('Owner'), 'deletionPolicy': dyn('Retain'), 'name': dyn('ca-' + variables.tenant)})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a ExternalSecret in provisioning is not one that the tenant chart makes"
+    - expression: >-
+        variables.skipped || !(variables.inJobs && variables.kind == 'external-secrets.io/SecretStore') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
+          && ((variables.name == 'ca-reader-' + variables.id && ((object[?'spec'] == optional.of(dyn({'provider': dyn({'kubernetes': dyn({'auth': dyn({'serviceAccount': dyn({'name': dyn('ca-reader-' + variables.id)})}), 'remoteNamespace': dyn(variables.tenant), 'server': dyn({'caProvider': dyn({'key': dyn('ca.crt'), 'name': dyn('kube-root-ca.crt'), 'type': dyn('ConfigMap')}), 'url': dyn('https://kubernetes.default.svc')})})})})))))))
+      reason: Forbidden
+      message: "tenant-fence: a SecretStore in provisioning is not one that the tenant chart makes"
+    # END generated
+
+    # --- the Jobs in provisioning: the provisioner's program, as it is, for this tenant ---
+    - expression: >-
+        !variables.isJob || (variables.name.matches('^((provision|freeze|end-sessions)-' + variables.id + '-[0-9a-f]{8}|move-' + variables.id
+            + '--(pair-[0-9]+|out-[0-9]+|erasures-[0-9]+|(rehearsal-)?in-[0-9]+-[0-9a-f]{8}|rehearsal-[0-9]+))$')
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
+          && object.spec.all(k, k in ['backoffLimit', 'activeDeadlineSeconds', 'template', 'parallelism', 'completions', 'completionMode', 'suspend',
+            'selector', 'podReplacementPolicy', 'manualSelector'])
+          && !object.spec.?manualSelector.orValue(false)
+          && object.spec.?backoffLimit.orValue(6) == 3 && object.spec.?activeDeadlineSeconds.orValue(0) in [300, 600, 900, 14400]
+          && object.spec.?parallelism.orValue(1) == 1 && object.spec.?completions.orValue(1) == 1 && object.spec.?completionMode.orValue('NonIndexed') == 'NonIndexed'
+          && !object.spec.?suspend.orValue(false) && object.spec.?podReplacementPolicy.orValue('TerminatingOrFailed') == 'TerminatingOrFailed'
+          && object.spec.?selector.orValue({}).all(k, k == 'matchLabels') && object.spec.?selector.?matchLabels.orValue({}).all(k, k == 'batch.kubernetes.io/controller-uid')
+          && object.spec.template.all(k, k in ['metadata', 'spec'])
+          && object.spec.template.?metadata.orValue({}).all(k, k in ['labels', 'creationTimestamp'])
+          && object.spec.template.?metadata.?labels.orValue({}).all(k, (k == 'tenant.cad/id' && object.spec.template.metadata.labels[k] == variables.id)
+            || (k == 'app.kubernetes.io/name' && object.spec.template.metadata.labels[k] == 'tenant-provisioner')
+            || (k == 'tenant.cad/network' && object.spec.template.metadata.labels[k] == 'none')
+            || k in ['tenant.cad/tier', 'app.kubernetes.io/part-of', 'batch.kubernetes.io/controller-uid', 'batch.kubernetes.io/job-name', 'controller-uid', 'job-name'])
+          && (!variables.alone || object.spec.template.?metadata.?labels[?'tenant.cad/network'].orValue('') == 'none'))
+      reason: Forbidden
+      message: "tenant-fence: a Job in provisioning has another name or shape than the tenant chart's"
+    - expression: >-
+        !variables.isJob || (size(variables.pod.containers) == 1
+          && variables.pod.all(k, k in ['containers', 'volumes', 'serviceAccountName', 'serviceAccount', 'automountServiceAccountToken',
+            'restartPolicy', 'securityContext', 'terminationGracePeriodSeconds', 'dnsPolicy', 'schedulerName', 'affinity'])
+          && variables.pod.?dnsPolicy.orValue('ClusterFirst') == 'ClusterFirst' && variables.pod.?schedulerName.orValue('default-scheduler') == 'default-scheduler'
+          && variables.pod.?restartPolicy.orValue('') == 'Never' && variables.pod.?terminationGracePeriodSeconds.orValue(30) == 30
+          && variables.pod.?automountServiceAccountToken.orValue(true) == !variables.alone && variables.pod.?serviceAccount.orValue(variables.pod.?serviceAccountName.orValue('')) == variables.pod.?serviceAccountName.orValue('')
+          && variables.pod.?securityContext == optional.of('--move-folder' in variables.args
+            ? dyn({'fsGroup': dyn(1654), 'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})})
+            : dyn({'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})}))
+          && variables.pod.containers.all(c, c.all(k, k in ['name', 'image', 'imagePullPolicy', 'args', 'resources', 'securityContext', 'volumeMounts',
+              'terminationMessagePath', 'terminationMessagePolicy'])
+            && c.name in ['provision', 'move', 'freeze', 'end-sessions', 'erasures'] && c.image == params.data.provisionerImage && c.?imagePullPolicy.orValue('') == 'Never'
+            && c.?terminationMessagePath.orValue('/dev/termination-log') == '/dev/termination-log' && c.?terminationMessagePolicy.orValue('File') == 'File'
+            && c.?resources.orValue(dyn({})) in [dyn({'requests': dyn({'cpu': '50m', 'memory': '96Mi'}), 'limits': dyn({'cpu': '500m', 'memory': '192Mi'})}),
+              dyn({'requests': dyn({'cpu': '50m', 'memory': '256Mi'}), 'limits': dyn({'cpu': '1', 'memory': '1Gi'})})]
+            && c.?securityContext == optional.of(dyn({'allowPrivilegeEscalation': dyn(false), 'readOnlyRootFilesystem': dyn(true), 'capabilities': dyn({'drop': ['ALL']})}))
+            && c.?volumeMounts.orValue([]).all(m, m.all(k, k in ['name', 'mountPath', 'readOnly', 'recursiveReadOnly']) && m.name in ['tmp', 'db-ca', 'source-db-ca', 'move']
+              && m.mountPath == '/' + m.name && m.?readOnly.orValue(false) == (m.name.endsWith('db-ca') || (m.name == 'move' && variables.name.startsWith('provision-'))) && !has(m.recursiveReadOnly))))
+      reason: Forbidden
+      message: "tenant-fence: a Job in provisioning has one container, the provisioner's, with nothing that the tenant chart does not set"
+    - expression: >-
+        !variables.isJob || ((has(variables.pod.affinity) == ('--move-folder' in variables.args)) && variables.pod.?volumes.orValue([]).map(v, v.name) == variables.mounts
+          && variables.pod.containers[0].?volumeMounts.orValue([]).map(m, m.name) == variables.mounts
+          && variables.pod.volumes.all(v, v.name == 'tmp'
+          ? v.all(k, k in ['name', 'emptyDir']) && v.?emptyDir.orValue({}).all(k, k == 'sizeLimit') && v.?emptyDir.?sizeLimit.orValue('') in ['16Mi', '4Gi']
+          : v.name == 'move' ? v.all(k, k in ['name', 'persistentVolumeClaim']) && v.persistentVolumeClaim.all(k, k in ['claimName', 'readOnly'])
+            && v.persistentVolumeClaim.claimName.matches('^move-' + variables.runForm)
+            && v.persistentVolumeClaim.?readOnly.orValue(false) == variables.name.startsWith('provision-')
+            && variables.pod.?affinity == optional.of(dyn({'podAffinity': dyn({'preferredDuringSchedulingIgnoredDuringExecution': dyn([dyn({'weight': dyn(100),
+              'podAffinityTerm': dyn({'topologyKey': dyn('kubernetes.io/hostname'), 'labelSelector': dyn({'matchLabels': dyn({'tenant.cad/claim': v.persistentVolumeClaim.claimName})})})})])})}))
+          : v.name in ['db-ca', 'source-db-ca'] && v.all(k, k in ['name', 'secret']) && v.secret.all(k, k in ['secretName', 'items', 'defaultMode'])
+            && v.secret.?defaultMode.orValue(420) == 420 && v.secret.?items == optional.of(dyn([dyn({'key': 'ca.crt', 'path': 'ca.crt'})]))
+            && (v.secret.?secretName.orValue('') == params.data.sharedCaSecret
+              || (v.name == 'db-ca' && v.secret.?secretName.orValue('').matches('^ca-' + variables.serverForm + '$')))))
+      reason: Forbidden
+      message: "tenant-fence: a Job in provisioning mounts a scratch folder, the certificates of its database servers and the folder of its own move"
+    # The account and the role in OpenBao belong to the mode, and the mode to the name.
+    - expression: >-
+        !variables.isJob || (variables.alone
+          ? variables.pod.?serviceAccountName.orValue('default') == 'default' && !('--openbao-role' in variables.args) && !('--credential-secret' in variables.args)
+            && variables.argText.contains('\n--mode\nerasures\n')
+          : variables.name.startsWith('move-')
+          ? variables.pod.?serviceAccountName.orValue('') == variables.tenant && variables.argText.contains('\n--openbao-role\ntenant-move\n')
+            && variables.argText.contains('\n--mode\n' + (variables.name.contains('--pair-') ? 'pair' : variables.name.contains('--out-') ? 'out'
+              : variables.name.matches('--(rehearsal-)?in-') ? 'in' : 'rehearsal') + '\n')
+          : variables.pod.?serviceAccountName.orValue('') == 'provisioner'
+            && (variables.name.startsWith('provision-') ? variables.argText.matches('\n--mode\n(provision|deprovision|end-move)\n')
+                && variables.argText.contains('\n--openbao-role\nprovisioner\n')
+              : variables.argText.contains('\n--mode\n' + (variables.name.startsWith('freeze-') ? 'freeze' : 'end-sessions') + '\n')))
+      reason: Forbidden
+      message: "tenant-fence: the account of a Job in provisioning is the one of its mode"
+    # Every argument has a value from here, and is there once: the program takes the last of two.
+    - expression: >-
+        !variables.isJob || (variables.args.all(a, !a.contains('\n')) && '--tenant' in variables.args
+          && size(variables.args) == 2 * size(variables.args.filter(a, a.startsWith('--')))
+          && variables.args.filter(a, a.startsWith('--')).all(f, variables.args.exists_one(a, a == f)
+            && variables.argText.matches('\n' + f + '\n(' + {
+              '--mode': '[a-z-]+', '--tier': 'standard|premium', '--tenant': variables.id, '--tenant-namespace': variables.tenant,
+              '--credential-secret': 'data/' + variables.tenant + '-db|' + variables.tenant + '/' + variables.serverForm + '-app',
+              '--source-credential-secret': 'data/' + variables.tenant + '-db',
+              '--db-name': variables.db, '--db-ca-file': '/db-ca/ca[.]crt', '--source-db-ca-file': '/source-db-ca/ca[.]crt',
+              '--db-host': params.data.sharedDatabaseHost.replace('.', '[.]') + '|' + variables.serverForm + '-rw[.]' + variables.tenant + '[.]svc[.]cluster[.]local[.]',
+              '--source-db-host': params.data.sharedDatabaseHost.replace('.', '[.]'),
+              '--openbao-address': params.data.openbaoAddress.replace('.', '[.]'), '--openbao-auth-mount': 'kubernetes',
+              '--openbao-role': 'provisioner|tenant-move', '--kv-mount': 'secret', '--transit-mount': 'transit',
+              '--move-phase': 'copy|retire', '--move-state': 'departing|arriving|refused|accepted',
+              '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
+              '--source-result': '[0-9a-f]{64}', '--source-stop': '[0-9]+', '--transit-key': variables.tenant, '--move-entry': 'moves/' + variables.tenant,
+              '--move-key': variables.tenant + '--move-[0-9]+', '--move-public-key': '[A-Za-z0-9+/]+={0,2}',
+              '--encrypted-columns': '[a-z0-9_.,]+', '--move-folder': '/move', '--keep-key': 'true'
+            }[?f].orValue('[^\\s\\S]') + ')\n')))
+      reason: Forbidden
+      message: "tenant-fence: an argument of a Job in provisioning is unknown, there twice, or names something that is not this tenant's or the platform's"
+    # --- the folder of a move: one claim for each run, and the Pod beside it. No other claim or Pod. ---
+    - expression: >-
+        !variables.inJobs || variables.kind != '/PersistentVolumeClaim' || (variables.name.matches('^move-' + variables.runForm)
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
+          && object.spec.all(k, k in ['accessModes', 'storageClassName', 'resources', 'volumeMode']
+            || (k == 'volumeName' && request.operation == 'UPDATE' && object.spec[?k] == oldObject.spec[?k]))
+          && object.spec.?accessModes.orValue([]) == ['ReadWriteOnce'] && object.spec.?volumeMode.orValue('Filesystem') == 'Filesystem'
+          && object.spec.?storageClassName.orValue('') == params.data.moveStorageClass
+          && object.spec.?resources == optional.of(dyn({'requests': dyn({'storage': string(params.data.moveVolumeSize)})})))
+      reason: Forbidden
+      message: "tenant-fence: a volume claim in provisioning is not the one of a run of this tenant's move"
+    # What the API server fills in is there with its one value; a living Pod keeps the rest as it was.
+    - expression: >-
+        !variables.inJobs || variables.kind != '/Pod' || (variables.name.matches('^carry-' + variables.runForm)
+          && object.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status'])
+          && object.metadata.?labels[?'app.kubernetes.io/name'].orValue('') == 'tenant-carry' && object.metadata.?labels[?'tenant.cad/network'].orValue('') == 'none'
+          && object.metadata.?labels[?'tenant.cad/claim'].orValue('') == 'move-' + variables.name.substring(6)
+          && object.spec.all(k, k in ['containers', 'volumes', 'restartPolicy', 'terminationGracePeriodSeconds', 'automountServiceAccountToken', 'enableServiceLinks',
+              'securityContext', 'serviceAccountName', 'serviceAccount', 'dnsPolicy', 'schedulerName', 'priority', 'preemptionPolicy', 'tolerations']
+            || (request.operation == 'UPDATE' && object.spec[?k] == oldObject.spec[?k]))
+          && object.spec.?restartPolicy.orValue('Always') == 'Always' && object.spec.?terminationGracePeriodSeconds.orValue(0) == 5
+          && object.spec.?automountServiceAccountToken.orValue(true) == false && object.spec.?enableServiceLinks.orValue(true) == false
+          && object.spec.?serviceAccountName.orValue('default') == 'default' && object.spec.?serviceAccount.orValue('default') == 'default'
+          && object.spec.?dnsPolicy.orValue('ClusterFirst') == 'ClusterFirst' && object.spec.?schedulerName.orValue('default-scheduler') == 'default-scheduler'
+          && object.spec.?priority.orValue(0) == 0 && object.spec.?preemptionPolicy.orValue('PreemptLowerPriority') == 'PreemptLowerPriority'
+          && (!has(object.spec.tolerations) || object.spec.tolerations == ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'].map(k,
+            dyn({'key': dyn(k), 'operator': dyn('Exists'), 'effect': dyn('NoExecute'), 'tolerationSeconds': dyn(300)})))
+          && object.spec.?securityContext == optional.of(dyn({'fsGroup': dyn(1654), 'runAsNonRoot': dyn(true), 'seccompProfile': dyn({'type': 'RuntimeDefault'})}))
+          && object.spec.?volumes == optional.of(dyn([dyn({'name': dyn('move'), 'persistentVolumeClaim': dyn({'claimName': 'move-' + variables.name.substring(6)})})]))
+          && size(object.spec.containers) == 1
+          && object.spec.containers.all(c, c.all(k, k in ['name', 'image', 'imagePullPolicy', 'args', 'resources', 'securityContext', 'volumeMounts',
+              'terminationMessagePath', 'terminationMessagePolicy'])
+            && c.name == 'carry' && c.image == params.data.provisionerImage && c.?imagePullPolicy.orValue('') == 'Never' && c.?args.orValue([]) == ['--mode', 'carry']
+            && c.?terminationMessagePath.orValue('/dev/termination-log') == '/dev/termination-log' && c.?terminationMessagePolicy.orValue('File') == 'File'
+            && c.?resources == optional.of(dyn({'requests': dyn({'cpu': '50m', 'memory': '96Mi'}), 'limits': dyn({'cpu': '500m', 'memory': '192Mi'})}))
+            && c.?securityContext == optional.of(dyn({'allowPrivilegeEscalation': dyn(false), 'readOnlyRootFilesystem': dyn(true), 'capabilities': dyn({'drop': ['ALL']})}))
+            && c.?volumeMounts == optional.of(dyn([dyn({'name': 'move', 'mountPath': '/move'})]))))
+      reason: Forbidden
+      message: "tenant-fence: a Pod in provisioning is not the one that waits beside the folder of this tenant's move"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-fence
+spec:
+  policyName: tenant-fence
+  validationActions: [Deny]
+  # Without the ConfigMap everything is refused.
+  paramRef: {name: tenant-fence, namespace: argocd, parameterNotFoundAction: Deny}
+---
+# A deletion does not say for which Application it is asked. Two rules of Argo CD keep one tenant's Application
+# from another's objects: the sync option FailOnSharedResource, set in the ApplicationSets, stops a sync that
+# renders an object with another Application's tracking id before anything is deleted. It says nothing of objects
+# without one, such as the shared database server, nor does anything else: Replace and Force, and every hook,
+# delete the object that is there first. So:
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-fence-delete
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [DELETE]
+        resources: ["*"]
+  matchConditions:
+    - name: from-argocd
+      expression: request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+  validations:
+    - expression: oldObject.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('') != ''
+      reason: Forbidden
+      message: "tenant-fence: Argo CD deletes only what it made"
+    # Argo CD itself never deletes such an object: not when it prunes, nor with the Application. A purge takes
+    # the mark off first.
+    - expression: "!oldObject.metadata.?annotations[?'argocd.argoproj.io/sync-options'].orValue('').split(',').exists(o, o.trim() == 'Delete=false')"
+      reason: Forbidden
+      message: "tenant-fence: this object holds data and is marked Delete=false"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-fence-delete
+spec:
+  policyName: tenant-fence-delete
+  validationActions: [Deny]

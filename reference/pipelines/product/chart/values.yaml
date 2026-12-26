@@ -1,0 +1,3 @@
+product:
+  # Written by chart:push: every image by digest.
+  images: {}

@@ -1,0 +1,5 @@
+# Exceptions of the scan, by pull request with the approval of a security owner. Each one ends:
+#   - id: CVE-2021-23337
+#     expired_at: 2027-03-01            # at most 30 days for CRITICAL, 90 for HIGH
+#     statement: "HIGH SHOP-214: the template function is not called"
+vulnerabilities: []

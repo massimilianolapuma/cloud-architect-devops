@@ -1,0 +1,7 @@
+{
+  "name": "service-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@nats-io/jetstream": "3.5.0", "@nats-io/transport-node": "3.5.0", "gray-matter": "4.0.3", "pg": "8.23.1" }
+}

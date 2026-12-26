@@ -1,0 +1,94 @@
+{
+  "id": "tenant-tier-change",
+  "title": {
+    "en": "Moving a tenant from the standard to the premium tier",
+    "it": "Spostare un tenant dal livello standard al livello premium"
+  },
+  "nodes": [
+    { "id": "request", "label": { "en": "PUT tier premium", "it": "PUT tier premium" }, "x": 0, "y": 0 },
+    { "id": "migrating", "label": { "en": "State: migrating", "it": "Stato: migrating" }, "x": 154, "y": 0 },
+    { "id": "commit-copy", "label": { "en": "Commit: copy", "it": "Commit: copia" }, "x": 308, "y": 0 },
+    { "id": "source", "label": { "en": "Shared DB (source)", "it": "DB condiviso (origine)" }, "x": 0, "y": 200 },
+    { "id": "freeze", "label": { "en": "Writes stopped", "it": "Scritture ferme" }, "x": 0, "y": 270 },
+    { "id": "placement", "label": { "en": "Tenant's own DB cluster", "it": "Cluster DB del tenant" }, "x": 154, "y": 200 },
+    { "id": "import", "label": { "en": "Import: dump, restore", "it": "Import: dump, restore" }, "x": 154, "y": 270 },
+    { "id": "check", "label": { "en": "Copy compared", "it": "Copia confrontata" }, "x": 154, "y": 340 },
+    { "id": "credential", "label": { "en": "New credential", "it": "Nuova credenziale" }, "x": 308, "y": 270 },
+    { "id": "workload", "label": { "en": "Tenant workload", "it": "Workload del tenant" }, "x": 308, "y": 340 },
+    { "id": "commit-retire", "label": { "en": "Commit: retire", "it": "Commit: dismissione" }, "x": 0, "y": 540 },
+    { "id": "dropped", "label": { "en": "Source dropped", "it": "Origine eliminata" }, "x": 154, "y": 540 },
+    { "id": "ready", "label": { "en": "State: ready", "it": "Stato: ready" }, "x": 308, "y": 540 }
+  ],
+  "edges": [
+    { "from": "request", "to": "migrating" },
+    { "from": "migrating", "to": "commit-copy" },
+    { "from": "commit-copy", "to": "placement" },
+    { "from": "source", "to": "freeze" },
+    { "from": "freeze", "to": "import" },
+    { "from": "placement", "to": "import" },
+    { "from": "import", "to": "check" },
+    { "from": "check", "to": "credential" },
+    { "from": "credential", "to": "workload" },
+    { "from": "check", "to": "commit-retire" },
+    { "from": "commit-retire", "to": "dropped" },
+    { "from": "dropped", "to": "ready" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Ask for the move", "it": "Chiedere lo spostamento" },
+      "body": {
+        "en": "An operator calls PUT /tenants/{id}/tier with premium. It is accepted only from the state ready; the move from premium back to standard answers 409, because it is not built. The registry sets the state migrating and the service writes a signed commit, change tier to premium, with the move value standard-to-premium in the tenant file. Writable: yes. Data: on the shared server only. Rollback: revert the commit; nothing is lost.",
+        "it": "Un operatore chiama PUT /tenants/{id}/tier con premium. La richiesta è accettata solo dallo stato ready; lo spostamento inverso, da premium a standard, risponde 409 perché non è realizzato. Il registro imposta lo stato migrating e il servizio scrive un commit firmato, change tier to premium, con il valore di spostamento standard-to-premium nel file del tenant. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: si annulla il commit; non si perde nulla."
+      },
+      "highlight": ["request", "migrating", "commit-copy"]
+    },
+    {
+      "title": { "en": "Stop writes on the source", "it": "Fermare le scritture sull'origine" },
+      "body": {
+        "en": "A freeze Job sets the tenant's database on the shared server to read-only (default_transaction_read_only). The freeze is soft: a session can turn it off for itself. From here every write is refused and the downtime starts. Writable: no. Data: on the shared server, frozen. Rollback: lift the freeze; nothing is lost.",
+        "it": "Un Job di congelamento mette in sola lettura il database del tenant sul server condiviso (default_transaction_read_only). Il congelamento è morbido: una sessione può disattivarlo per sé. Da qui ogni scrittura è rifiutata e inizia il fermo. Scrivibile: no. Dati: sul server condiviso, congelati. Rollback: si toglie il congelamento; non si perde nulla."
+      },
+      "highlight": ["source", "freeze"]
+    },
+    {
+      "title": { "en": "Prepare the placement and copy", "it": "Preparare la destinazione e copiare" },
+      "body": {
+        "en": "The tenant's own CloudNativePG cluster starts and imports the one database from the frozen source, with pg_dump and pg_restore over the network; roles are not imported. The namespace name does not change. Locally the new cluster runs in the tenant's namespace on the same Kubernetes cluster; on cloud the adapter first creates a dedicated cluster and a managed instance, which is not exercised. Writable: no. Data: on the source, which is authoritative, and on the copy. Rollback: lift the freeze and discard the copy; nothing is lost.",
+        "it": "Il cluster CloudNativePG del tenant si avvia e importa l'unico database dall'origine congelata, con pg_dump e pg_restore attraverso la rete; i ruoli non sono importati. Il nome del namespace non cambia. In locale il nuovo cluster gira nel namespace del tenant sullo stesso cluster Kubernetes; sul cloud l'adapter crea prima un cluster dedicato e un'istanza gestita, cosa non verificata. Scrivibile: no. Dati: sull'origine, che fa fede, e sulla copia. Rollback: si toglie il congelamento e si scarta la copia; non si perde nulla."
+      },
+      "highlight": ["commit-copy", "placement", "import"]
+    },
+    {
+      "title": { "en": "Verify the copy", "it": "Verificare la copia" },
+      "body": {
+        "en": "Before it switches anything, the provisioning Job checks that the source is still frozen and that both databases have the same tables with the same number of rows each. If not, the Job fails and writes no new credential: the source stays authoritative. Writable: no. Data: the same on both. Rollback: as in the step before; nothing is lost.",
+        "it": "Prima di cambiare qualcosa, il Job di provisioning controlla che l'origine sia ancora congelata e che i due database abbiano le stesse tabelle con lo stesso numero di righe ciascuna. Se non è così, il Job fallisce e non scrive alcuna nuova credenziale: l'origine resta quella che fa fede. Scrivibile: no. Dati: identici su entrambi. Rollback: come nel passo precedente; non si perde nulla."
+      },
+      "highlight": ["check"]
+    },
+    {
+      "title": { "en": "Switch the credential", "it": "Cambiare la credenziale" },
+      "body": {
+        "en": "The Job writes the credential of the new database to the tenant's path in OpenBao. External Secrets refreshes it (every minute) and the kubelet updates the mounted Secret; the workload's next connection reaches the new cluster. The first accepted write there ends the downtime. Writable: yes, on the destination. Data: the destination is authoritative; the frozen source is still there. Rollback: from now on it is a move in the other direction, which the piece does not build; pointing back to the frozen source loses every write made since the switch.",
+        "it": "Il Job scrive la credenziale del nuovo database nel percorso del tenant in OpenBao. External Secrets la aggiorna (ogni minuto) e il kubelet aggiorna il Secret montato; la connessione successiva del workload raggiunge il nuovo cluster. La prima scrittura accettata lì chiude il fermo. Scrivibile: sì, sulla destinazione. Dati: fa fede la destinazione; l'origine congelata c'è ancora. Rollback: da qui è uno spostamento nella direzione opposta, che la prova non realizza; tornare all'origine congelata perde ogni scrittura fatta dopo il cambio."
+      },
+      "highlight": ["check", "credential", "workload"]
+    },
+    {
+      "title": { "en": "Retire the source", "it": "Dismettere l'origine" },
+      "body": {
+        "en": "When the copy commit is applied, the service writes a second commit, change tier to premium with the move value standard-to-premium-retire: the source database and role are dropped from the shared server and their absence is verified. A third commit removes the move value, and the source's objects are pruned. The design leaves a rollback window before this step; the proof retires at once. Writable: yes. Data: on the destination only, plus the shared cluster's backups until they expire. Rollback: a move back, which is not built, or a recovery of the shared cluster followed by a copy.",
+        "it": "Quando il commit di copia è applicato, il servizio scrive un secondo commit, change tier to premium con il valore di spostamento standard-to-premium-retire: database e ruolo di origine sono eliminati dal server condiviso e la loro assenza è verificata. Un terzo commit toglie il valore di spostamento e gli oggetti dell'origine vengono rimossi. Il design lascia una finestra di rollback prima di questo passo; la prova dismette subito. Scrivibile: sì. Dati: solo sulla destinazione, più i backup del cluster condiviso fino alla loro scadenza. Rollback: uno spostamento all'indietro, che non è realizzato, oppure un recupero del cluster condiviso seguito da una copia."
+      },
+      "highlight": ["commit-retire", "dropped"]
+    },
+    {
+      "title": { "en": "Back to ready, and what was measured", "it": "Di nuovo ready, e cosa è stato misurato" },
+      "body": {
+        "en": "When the last commit is applied the tenant is ready again, now premium. On the local proof the downtime, from the first refused write on the source to the first accepted write on the destination, was 87.8 to 164.9 seconds for 26 MB in three runs (92.4, 87.8 and 164.9 s; the parts were not timed separately), with PostgreSQL and the offline method, inside one Kubernetes cluster. Not measured: moving workloads and routing between clusters, SQL Server, MongoDB and the online method with logical replication.",
+        "it": "Quando l'ultimo commit è applicato il tenant torna ready, ora premium. Nella prova locale il fermo, dalla prima scrittura rifiutata sull'origine alla prima scrittura accettata sulla destinazione, è stato di 87,8-164,9 secondi per 26 MB in tre esecuzioni (92,4, 87,8 e 164,9 s; le parti non sono state cronometrate separatamente), con PostgreSQL e il metodo offline, dentro un solo cluster Kubernetes. Non misurati: lo spostamento di workload e instradamento tra cluster, SQL Server, MongoDB e il metodo online con replica logica."
+      },
+      "highlight": ["ready"]
+    }
+  ]
+}

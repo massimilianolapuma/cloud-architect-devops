@@ -1,0 +1,180 @@
+// The functions of the shell scripts that decide something, with the cluster, the store and OpenBao replaced.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const here = import.meta.dirname;
+/** Runs bash after lib.sh, with a TMPDIR and a folder of keys of its own. kubectl and podman fail unless replaced. */
+function bash(script, { dir = mkdtempSync(join(tmpdir(), 'pr-')), before = '' } = {}) {
+  mkdirSync(join(dir, 'keys'), { recursive: true });
+  const r = spawnSync('bash', ['-c', `set -euo pipefail\nkubectl() { return 1; }\npodman() { return 1; }\n${before}\n. "${here}/lib.sh"\ntrap 'rc=$?; rm -rf "$WORK"; exit $rc' EXIT\n${script}`],
+    { encoding: 'utf8', env: { ...process.env, TMPDIR: dir, CAD_KEYS_DIR: join(dir, 'keys') } });
+  return { code: r.status, out: r.stdout.trim(), err: r.stderr, dir };
+}
+const folder = (dir, name, files) => { mkdirSync(join(dir, 'keys', name), { recursive: true }); for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, 'keys', name, f), t); };
+const tmp = () => mkdtempSync(join(tmpdir(), 'pr-'));
+
+test('a new OpenBao removes the key folders of its own profile whose cluster is gone, and no other', () => {
+  const dir = tmp();
+  folder(dir, 'openbao-1', { seal: 'static', owner: 'cad old\n' }); folder(dir, 'openbao-2', { seal: 'static', owner: 'cad now\n' }); folder(dir, 'openbao-3', { seal: 'static', owner: 'cad-b old\n' });
+  folder(dir, 'openbao-4', { seal: 'static' }); folder(dir, 'openbao-5', { seal: 'static', owner: 'cad old\n', keep: '' }); folder(dir, 'openbao-6', { seal: 'static', owner: 'cad\n' });
+  const r = bash('kc() { case "$*" in *kube-system*) printf now ;; *annotate*) echo "$*" > "$TMPDIR/said" ;; *) return 1 ;; esac; }\nbao_keys_new static >/dev/null', { dir });
+  assert.equal(r.code, 0, r.err);
+  const left = readdirSync(join(dir, 'keys')).sort(), made = left.find((n) => n.endsWith('-cad')) ?? '';
+  assert.deepEqual(left.filter((n) => n !== made), ['openbao-2', 'openbao-3', 'openbao-4', 'openbao-5', 'openbao-6']); assert.match(made, /^openbao-\d{8}T\d{6}Z-cad$/);
+  assert.equal(readFileSync(join(dir, 'keys', made, 'owner'), 'utf8'), 'cad now\n'); assert.match(readFileSync(join(dir, 'said'), 'utf8'), new RegExp(made));
+});
+test('a cluster that cannot be read makes no new keys and removes none', () => {
+  const dir = tmp(); folder(dir, 'openbao-1', { seal: 'static', owner: 'cad old\n' });
+  assert.notEqual(bash('kc() { return 1; }\nbao_keys_new static', { dir }).code, 0); assert.deepEqual(readdirSync(join(dir, 'keys')), ['openbao-1']);
+  const r = bash('wait_for() { return 0; }\nbao_install() { echo INSTALLED; }\nkc() { return 1; }\npart_openbao', { dir });
+  assert.notEqual(r.code, 0); assert.match(r.err, /cannot be read/); assert.doesNotMatch(r.out, /INSTALLED/); assert.deepEqual(readdirSync(join(dir, 'keys')), ['openbao-1']);
+});
+const openbao = (note) => `wait_for() { return 0; }\nbao_install() { :; }\nbao_start() { BAO=x; }\nbao_open() { :; }\nbao_status() { echo true; }\nkc() { echo '{"metadata":{"annotations":${JSON.stringify(note)}}}'; }\npart_openbao`;
+test('an OpenBao whose configuration did not come to its end is refused', () => {
+  const dir = tmp(); folder(dir, 'openbao-1', { seal: 'static' });
+  const r = bash(openbao({ 'cad.bootstrap/keys': 'openbao-1' }), { dir }); assert.notEqual(r.code, 0); assert.match(r.err, /root token may be alive/);
+  assert.notEqual(bash(openbao({ 'cad.bootstrap/keys': 'openbao-1', 'cad.bootstrap/configured': 'openbao-0' }), { dir }).code, 0);
+  const ok = bash(openbao({ 'cad.bootstrap/keys': 'openbao-1', 'cad.bootstrap/configured': 'openbao-1' }), { dir }); assert.equal(ok.code, 0, ok.err);
+});
+
+const secrets = (ids, { bao = {}, living = {}, own = {}, opens = true }) => `
+bao_connect() { BAO=http://x; }
+kc() { case "$*" in *"create token"*) echo jwt ;; *"get secrets -A"*) printf '%s' '${JSON.stringify({ items: ids.map((i) => ({ metadata: { namespace: `tenant-${i}` } })) })}' ;; *) return 1 ;; esac; }
+secret_field() { local f="$TMPDIR/$1.$2"; [ -s "$f" ] && cat "$f"; }
+tenant_sql() { cat >/dev/null; ${opens ? 'echo 1' : 'return 1'}; }
+curl() { local url="\${!#}" id; case "$url" in *login) cat >/dev/null; echo '{"auth":{"client_token":"t"}}' ;; *) id="\${url##*tenants/tenant-}"; id="\${id%/db}"; case "$*" in *POST*) jq -r .data.password > "$TMPDIR/new"; mv "$TMPDIR/new" "$TMPDIR/bao.$id" ;; *) [ -s "$TMPDIR/bao.$id" ] && jq -Rn '{data: {data: {password: input}}}' < "$TMPDIR/bao.$id" ;; esac ;; esac; }
+${Object.entries(bao).map(([i, v]) => `echo '${v}' > "$TMPDIR/bao.${i}"`).join('\n')}
+${Object.entries(living).map(([i, v]) => `printf '%s' '${v}' > "$TMPDIR/tenant-${i}.db-credentials"`).join('\n')}
+${Object.entries(own).map(([i, v]) => `printf '%s' '${v}' > "$TMPDIR/data.tenant-${i}-db"`).join('\n')}
+living_secrets; echo "$LIVING_SAID"`;
+test('living Secrets: what is newer is written back, and the number compared is said', () => {
+  const r = bash(secrets(['a', 'b'], { bao: { a: 'old', b: 'same' }, living: { a: 'new', b: 'same' }, own: { a: 'new', b: 'same' } }));
+  assert.equal(r.code, 0, r.err); assert.equal(r.out, '2 living values compared, 1 newer than OpenBao and written back, 0 left'); assert.equal(readFileSync(join(r.dir, 'bao.a'), 'utf8'), 'new\n');
+});
+test('living Secrets: nothing read is not nothing to do', () => {
+  for (const [why, script, said] of [
+    ['no Secret', secrets([], {}), /nothing was compared/], ['kubectl fails', `kc() { return 1; }\nliving_secrets`, /cannot be read/],
+    ['both reads fail', secrets(['a'], {}), /OpenBao gives no credential/], ['the living one cannot be read', secrets(['a'], { bao: { a: 'x' } }), /its living Secret cannot be read/],
+    ['neither value opens the database', secrets(['a'], { bao: { a: 'old' }, living: { a: 'new' }, own: { a: 'new' }, opens: false }), /neither value/],
+    ['the database has a third value', secrets(['a'], { bao: { a: 'old' }, living: { a: 'new' }, own: { a: 'third' } }), /neither value/],
+  ]) { const r = bash(script); assert.notEqual(r.code, 0, why); assert.match(r.err, said, why); }
+});
+test('an archive is not made where a failure would not be seen', () => {
+  const r = bash('x="$(archive_make /dev/null)"; echo "made $x"'); assert.notEqual(r.code, 0); assert.match(r.err, /where a failure is not seen/);
+});
+test('an archive that cannot be signed has no name', () => {
+  const r = bash('gpg() { cat >/dev/null; return 2; }\nmkdir "$WORK/d"; n="$(archive_seal "$WORK/d" 2026-12-24T03:00:00Z)" || { echo "refused:$n"; exit 0; }; echo "named $n"'); assert.equal(r.out, 'refused:');
+});
+test('a tar that was cut short is not whole, wherever it was cut', () => {
+  const r = bash(`mkdir "$WORK/t"; for i in 1 2 3; do printf "%0600d" "$i" > "$WORK/t/$i"; done; tar -C "$WORK/t" -cf "$WORK/x" 1 2 3
+    whole_tar "$WORK/x" && echo whole
+    for n in 512 1024 2048 1500 4608; do head -c "$n" "$WORK/x" > "$WORK/cut"; ! whole_tar "$WORK/cut" || echo "passed at $n"; done; : > "$WORK/cut"; ! whole_tar "$WORK/cut" || echo "passed empty"`);
+  assert.equal(r.out, 'whole', r.err);
+});
+test('a bundle is whole when a clone of it has the head', () => {
+  const r = bash(`export GIT_CONFIG_GLOBAL=/dev/null; cd "$WORK"; git init --quiet -b main r; git -C r -c user.name=a -c user.email=a@b commit --quiet --allow-empty -m a; h="$(git -C r rev-parse HEAD)"; git -C r bundle create --quiet "$WORK/b" --all
+    whole_bundle "$WORK/b" "$h" && echo whole; ! whole_bundle "$WORK/b" "" || echo "no head"; ! whole_bundle "$WORK/b" "\${h%?}x" || echo "another head"; head -c 150 "$WORK/b" > "$WORK/c"; ! whole_bundle "$WORK/c" "$h" || echo cut`);
+  assert.equal(r.out, 'whole', r.err);
+});
+test('the opened envelopes go as a whole, and closing twice is no fault', () => {
+  const r = bash('mkdir -p "$OPENED/stick" "$OPENED/gpg"; echo k > "$OPENED/stick/shares.json"; archive_close; archive_close; [ ! -e "$OPENED" ] && echo gone'); assert.equal(r.out, 'gone', r.err); assert.ok(!existsSync(join(r.dir, 'cad-pr/opened')));
+});
+test('a second listener that could not be asked for is not one that is gone', () => {
+  assert.equal(bash('kc() { echo "ended 1"; }\nno_second_listener && echo gone').out, 'gone');
+  for (const kc of ['return 1', 'echo "ended 0"', 'echo "ended 2"', ':']) assert.notEqual(bash(`kc() { ${kc}; }\nno_second_listener`).code, 0, kc);
+});
+test("tenant-manager's password at the Git server and in its remote", () => {
+  const s = (users, remote) => bash(`secret_field() { case "$2" in git-server-users) ${users} ;; *) ${remote} ;; esac; }\ngit_writers_agree`).code === 0;
+  const users = 'printf "platform:x\\ntenant-manager:pw\\n"', remote = 'printf "http://tenant-manager:pw@%s/git/tenants.git" "$GIT_SVC"';
+  assert.equal(s(users, remote), true);
+  for (const [u, r] of [['return 1', remote], [users, 'return 1'], ['return 1', 'return 1'], ['echo nobody:x', remote], [users, 'echo http://git/tenants.git']]) assert.equal(s(u, r), false, `${u} / ${r}`);
+});
+test('a server taken over while it is not healthy gets the secret of today, a healthy one is left alone', () => {
+  const s = (healthy) => bash(`mkdir -p "$STORE_DIR"; echo '{"ak":"rebuild-registry","sk":"today"}' > "$STORE_DIR/rebuild-registry.json"
+    kc() { printf at; }\nn=0; healthy() { n=$((n + 1)); ${healthy ? 'true' : '[ $n -gt 1 ]'}; }\nobject_store() { cat >/dev/null; echo "secret for $1/$2"; }\nrecover control-plane/registry g1 at`).out;
+  assert.match(s(false), /secret for control-plane\/rebuild-registry/); assert.doesNotMatch(s(true), /secret for/);
+});
+test('a server that restarts for its sidecar is waited for before anything is asked of it', () => {
+  const r = bash(`echo 0 > "$TMPDIR/n"; mkdir -p "$STORE_DIR"; echo '{}' > "$STORE_DIR/registry.json"; sleep() { :; }; object_store() { cat >/dev/null; }; healthy() { true; }
+up() { [ "$(cat "$TMPDIR/n")" -ge 3 ]; }
+kc() { case "$*" in *"get pod"*) echo $(($(cat "$TMPDIR/n") + 1)) > "$TMPDIR/n"; if up; then echo '{"spec":{"containers":[{"name":"plugin-barman-cloud"}]}}'; else echo '{"spec":{"containers":[]}}'; fi ;; esac; }
+sql() { local q; q="$(cat)"; up || { echo 'the database system is shutting down' >&2; return 2; }; case "$q" in *INSERT*) echo BEAT ;; *pg_switch_wal*) echo t ;; *) echo 1 ;; esac; }
+backup() { echo BACKUP; }
+archive_on control-plane/registry x`);
+  assert.equal(r.code, 0, r.err); assert.equal(r.out, 'BEAT\nBACKUP');
+});
+test('a base backup that failed is made again; one that ended is not', () => {
+  const s = (first) => bash(`echo ${first} > "$TMPDIR/phase"\nkc() { case "$*" in *delete*) echo DELETED; : > "$TMPDIR/phase" ;; *apply*) cat >/dev/null; echo completed > "$TMPDIR/phase"; echo MADE >&2 ;; *) cat "$TMPDIR/phase" ;; esac; }\nbackup ns srv x`);
+  assert.equal(s('failed').code, 0); assert.match(s('failed').err, /MADE/);
+  const never = bash('kc() { case "$*" in *apply*) cat >/dev/null ;; *delete*) : ;; *) echo failed ;; esac; }\nbackup ns srv x'); assert.notEqual(never.code, 0);
+});
+test('a try that was called dead does not begin another act on a database', () => {
+  const s = (act, rc) => bash(`mkdir -p "$STORE_DIR"; echo '{}' > "$STORE_DIR/rebuild-registry.json"; still() { [ ${rc} = 0 ] || exit ${rc}; }\ns3n() { echo ACT; }\nobject_store() { cat >/dev/null; echo ACT; }\nhealthy() { true; }\n`
+    + `kc() { case "$*" in *apply*) cat >/dev/null; echo ACT >&2 ;; *patch*|*delete*) echo ACT >&2 ;; *annotations*) : ;; *) return 1 ;; esac; }\n${act}`);
+  for (const act of ['recover control-plane/registry g1 at', 'stand_alone control-plane/registry']) {
+    const dead = s(act, 3), alive = s(act, 0); assert.equal(dead.code, 3); assert.doesNotMatch(dead.out + dead.err, /ACT/, act); assert.equal(alive.code, 0, alive.err); assert.match(alive.err, /ACT/, act);
+  }
+});
+
+/** A StatefulSet in a file, with the version that every write raises and a conditional write has to name. What stands
+ *  in $TMPDIR/after-read happens once, right after somebody has read it. */
+const FAKE = String.raw`
+sts="$TMPDIR/sts"
+write() { jq "$@" "$sts" | jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' > "$sts.new"; mv "$sts.new" "$sts"; }
+mark() { write --arg m "$1" '.metadata.annotations["cad.recovery/try"] = $m'; }
+kc() {
+  local all="$*" v; v="${'$'}{all##*--resource-version=}"
+  case "$all" in
+    *"get statefulset"*) [ ! -e "$sts" ] || cat "$sts"; if [ -e "$TMPDIR/after-read" ]; then . "$TMPDIR/after-read"; rm -f "$TMPDIR/after-read"; fi ;;
+    *"get pod"*) [ "$(jq .spec.replicas "$sts")" = 0 ] || echo pod/openbao-0 ;;
+    *annotate*|*scale*)
+      [ "$v" = "$(jq -r .metadata.resourceVersion "$sts")" ] || { echo Conflict >&2; return 1; }
+      case "$all" in *annotate*) v="${'$'}{all##*cad.recovery/try=}"; mark "${'$'}{v%% *}" ;; *) write '.spec.replicas = 0' ;; esac ;;
+  esac
+}
+state() { jq -r '"\(.metadata.annotations["cad.recovery/try"]) \(.spec.replicas)"' "$sts"; }
+BAO=http://x
+`;
+const sts = (mark, curl = 'return 7') => `${mark === null ? '' : `echo '${JSON.stringify({ metadata: { resourceVersion: '7', annotations: mark ? { 'cad.recovery/try': mark } : {} }, spec: { replicas: 1 } })}' > "$TMPDIR/sts"`}\n${FAKE}\ncurl() { ${curl}; }`;
+test('OpenBao is taken by one try, also when two of them reach for it', () => {
+  assert.equal(bash(`${sts('old')}\nbao_take mine; state`).out, 'mine 1'); assert.equal(bash(`${sts('')}\nbao_take mine; state`).out, 'mine 1');
+  const status = bash(`${sts('old')}\necho 'write .status=1' > "$TMPDIR/after-read"; bao_take mine; state`); assert.equal(status.out, 'mine 1', status.err); // only its status moved
+  const other = bash(`${sts('old')}\necho 'mark other' > "$TMPDIR/after-read"; (bao_take mine) || echo refused; state`);
+  assert.equal(other.out, 'refused\nother 1', other.err); assert.match(other.err, /another try has taken OpenBao/);
+  assert.notEqual(bash('kc() { return 1; }\nbao_take mine').code, 0);
+});
+test('an OpenBao that has just been installed is taken only while nobody has it', () => {
+  assert.equal(bash(`${sts('')}\nbao_take mine new; state`).out, 'mine 1'); assert.equal(bash(`${sts('mine')}\nbao_take mine new; state`).out, 'mine 1');
+  const r = bash(`${sts('other')}\n(bao_take mine new) || echo refused; state`); assert.equal(r.out, 'refused\nother 1'); assert.match(r.err, /another try has taken OpenBao/);
+});
+test('an act on OpenBao needs the mark of this try', () => {
+  assert.equal(bash(`${sts('mine')}\nbao_mine mine; echo on`).out, 'on');
+  for (const s of [`${sts('other')}`, `${sts('')}`, `${sts(null)}`, 'kc() { return 1; }']) assert.notEqual(bash(`${s}\nbao_mine mine; echo on`).code, 0);
+  assert.equal(bash(`${sts('mine')}\nstill() { exit 3; }\nbao_mine mine; echo on`).code, 3); // called dead
+});
+test('a try stops the OpenBao that it has, and no other one', () => {
+  const mine = bash(`${sts('mine')}\nbao_stop mine; state`); assert.equal(mine.out, 'mine 0', mine.err); assert.match(mine.err, /OpenBao was stopped/);
+  const other = bash(`${sts('other')}\nbao_stop mine; state`); assert.equal(other.out, 'other 1'); assert.match(other.err, /belongs to another try.*left alone/);
+  const between = bash(`${sts('mine')}\necho 'mark other' > "$TMPDIR/after-read"; bao_stop mine; state`); assert.equal(between.out, 'other 1', between.err); // taken after the look
+  assert.equal(bash(`${sts(null)}\nbao_stop mine`).code, 0); // never installed
+  const away = bash('kc() { return 1; }\nuntil_ok() { return 1; }\nbao_stop mine'); assert.notEqual(away.code, 0); assert.match(away.err, /OpenBao may be open.*scale statefulset openbao --replicas=0/s);
+});
+test('the root token of a try is revoked before the stop, or its owner is told', () => {
+  const s = (curl) => bash(`${sts('mine', curl)}\nBAO_ROOT_TOKEN=s.x; bao_stop mine; echo "[\${BAO_ROOT_TOKEN:-none}]"; state`);
+  const ok = s('case "$*" in *revoke-self*) echo "revoked at $(jq .spec.replicas "$sts")" >&2 ;; *lookup-self*) printf 403 ;; esac'); assert.equal(ok.out, '[none]\nmine 0', ok.err); assert.match(ok.err, /revoked at 1/); assert.doesNotMatch(ok.err, /could not be revoked/);
+  for (const bad of ['return 7', 'case "$*" in *lookup-self*) printf 200 ;; esac']) { const r = s(bad); assert.equal(r.out, '[none]\nmine 0', r.err); assert.match(r.err, /root token of this try could not be revoked/); assert.doesNotMatch(r.err, /s\.x/); }
+});
+test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparison, and to the writing', () => {
+  const text = readFileSync(join(here, 'rebuild.sh'), 'utf8'), part = (n) => new RegExp(`^step_${n}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)[0];
+  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${/^applied_says.*$/m.exec(text)[0]}\n${part(11)}\n${part(12)}\n`;
+  let r = bash(`${start}step_11 --move-records "none:Bea" a=lost b=f; echo "$MADE" | jq -c .`); assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /SAID compare --move-records none:Bea --cluster a=lost --cluster b=f --out /); assert.match(r.out, /\{"moves":"none:Bea","clusters":\["a=lost","b=f"\]\}/);
+  for (const args of ['', 'a=lost', '--move-records', '--move-records none a=lost', '--move-records none:Bea', '--move-records a=lost b=lost']) { r = bash(`${start}step_11 ${args}`); assert.notEqual(r.code, 0, args); assert.doesNotMatch(r.err, /SAID/, args); }
+  r = bash(`${start}recovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "WARNING y"; echo "FOR THE OTHER HUB: /f"; echo "OK x"; }\nstep_12 l s t; echo "[$SAID]"`); assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\[x\nFOR THE OTHER HUB: \/f\]/, 'what goes on the screen and into the incident file');
+  assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
+});

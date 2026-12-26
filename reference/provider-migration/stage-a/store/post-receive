@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stage A only. The record is in the store now, and its writer has not been told: `hold-after` keeps it so, and the
+# writer can be killed.
+set -eu
+[ -e hold-after ] || exit 0
+: > held
+i=0; while [ -e hold-after ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+rm -f held

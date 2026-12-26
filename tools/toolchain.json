@@ -7,12 +7,18 @@
   { "name": "kubectl", "cmd": "kubectl", "versionArgs": ["version", "--client"], "versionPattern": "Client Version: v(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install kubernetes-cli" },
   { "name": "helm", "cmd": "helm", "versionArgs": ["version", "--short"], "versionPattern": "v(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install helm" },
   { "name": "drawio", "cmd": "drawio", "versionArgs": ["--version"], "versionPattern": "(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew reinstall --cask drawio", "note": "Probe is `drawio --version`; the desktop binary may open a GUI, so the probe runs under a timeout." },
+  { "name": "gpg", "cmd": "gpg", "versionArgs": ["--version"], "versionPattern": "gpg \\(GnuPG\\) (\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install gnupg", "note": "Required since the tenant-manager GitOps writer tests (signed commits, task services:test)." },
   { "name": "terraform", "cmd": "terraform", "versionArgs": ["version"], "versionPattern": "Terraform v(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install terraform" },
-  { "name": "dotnet", "cmd": "dotnet", "versionArgs": ["--version"], "versionPattern": "(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install --cask dotnet-sdk" },
+  { "name": "tofu", "cmd": "tofu", "versionArgs": ["version"], "versionPattern": "OpenTofu v(\\d+\\.\\d+\\.\\d+)", "min": "1.10.0", "required": true, "install": "brew install opentofu", "note": "Required since task infra:check (in verify)." },
+  { "name": "go", "cmd": "go", "versionArgs": ["version"], "versionPattern": "go(\\d+\\.\\d+(?:\\.\\d+)?)", "min": "1.21.0", "required": true, "install": "brew install go", "note": "Required since task charts:check evaluates the policy reference/gitops/fence with the API server's own code (in verify). From 1.21 on it fetches the version that go.mod asks for." },
+  { "name": "dotnet", "cmd": "dotnet", "versionArgs": ["--version"], "versionPattern": "(\\d+\\.\\d+\\.\\d+)", "min": "11.0.100", "required": true, "install": "brew install --cask dotnet-sdk", "note": "Required since tenant-manager (task services:test, in verify)." },
   { "name": "uv", "cmd": "uv", "versionArgs": ["--version"], "versionPattern": "uv (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install uv" },
   { "name": "trivy", "cmd": "trivy", "versionArgs": ["--version"], "versionPattern": "Version: (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install trivy" },
   { "name": "argocd", "cmd": "argocd", "versionArgs": ["version", "--client", "--short"], "versionPattern": "v(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install argocd" },
-  { "name": "kubeconform", "cmd": "kubeconform", "versionArgs": ["-v"], "versionPattern": "v?(\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install kubeconform" },
+  { "name": "kubeconform", "cmd": "kubeconform", "versionArgs": ["-v"], "versionPattern": "v?(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install kubeconform", "note": "Required since task charts:check (in verify)." },
+  { "name": "yq", "cmd": "yq", "versionArgs": ["--version"], "versionPattern": "version v(\\d+\\.\\d+\\.\\d+)", "min": "4.0.0", "required": true, "install": "brew install yq", "note": "mikefarah/yq; required since task charts:check (in verify)." },
   { "name": "tflint", "cmd": "tflint", "versionArgs": ["--version"], "versionPattern": "TFLint version (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install tflint" },
-  { "name": "act", "cmd": "act", "versionArgs": ["--version"], "versionPattern": "act version (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install act" }
+  { "name": "act", "cmd": "act", "versionArgs": ["--version"], "versionPattern": "act version (\\d+\\.\\d+\\.\\d+)", "required": false, "install": "brew install act" },
+  { "name": "actionlint", "cmd": "actionlint", "versionArgs": ["--version"], "versionPattern": "^v?(\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install actionlint", "note": "required since task pipelines:check (in verify)." },
+  { "name": "gpg", "cmd": "gpg", "versionArgs": ["--version"], "versionPattern": "gpg \\(GnuPG\\) (\\d+\\.\\d+\\.\\d+)", "required": true, "install": "brew install gnupg", "note": "required since task release-files:check (in verify)." }
 ]

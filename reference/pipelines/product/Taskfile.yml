@@ -1,0 +1,103 @@
+version: '3'
+
+# Everything a step does. The wrappers of the forges call these tasks and add nothing: a step that can
+# run on a workstation is here. Settings come from the environment (README, "Settings of the tasks").
+silent: true
+
+env:
+  PROJECT: shop
+  SERVICES: orders storefront
+  # docker.io/library/busybox:1.38.0
+  BASE_IMAGE: '{{.BASE_IMAGE | default "docker.io/library/busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"}}'
+  PLATFORM: '{{.PLATFORM | default "linux/amd64"}}'
+
+tasks:
+  # --- Runs the product's code: a pull request and Build only ---------------------------------------
+  product:test:
+    desc: Run the product's own tests; the result goes to out/
+    cmds:
+      - mkdir -p out
+      - node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=out/tests.tap "services/*.test.mjs"
+
+  product:build:
+    desc: Build one image per service into build/
+    cmds:
+      - node ci/build.mjs images
+
+  product:push:
+    desc: Push the images and write their digests to out/handover.json
+    cmds:
+      - node ci/build.mjs push
+
+  # --- Run neither the product's services nor their dependencies --------------------------------------
+  # These scripts are in the product's repository and Sign runs them next to the key: the platform team has to own them.
+  exceptions:check:
+    desc: Refuse an exception of the scan without date, reason or ticket, too long or expired
+    cmds:
+      - node ci/exceptions.mjs
+
+  registry:login:
+    desc: Sign in to the registry with the identity of the job (REGISTRY_AUTH is acr, gcp or none)
+    cmds:
+      - sh ci/login.sh
+
+  tag:verify:
+    desc: "The tag is signed by the cut key and is on main or release/*"
+    cmds:
+      - node ci/tag.mjs verify
+
+  handover:verify:
+    desc: Version, commit and digests from the job before match the tag
+    cmds:
+      - node ci/handover.mjs verify
+
+  handover:from-cloud-build:
+    desc: Cloud Build only. Make the hand-over from the record of the finished build, then check it
+    cmds:
+      - node ci/handover.mjs from-cloud-build
+
+  check:sbom:
+    desc: SPDX SBOM of each image, by digest
+    cmds:
+      - node ci/scan.mjs sbom
+
+  check:scan:
+    desc: Stop on a Critical or High flaw that has a fix and no valid exception
+    cmds:
+      - node ci/scan.mjs scan
+
+  chart:push:
+    desc: Package the chart with the digests and push it
+    cmds:
+      - node ci/chart.mjs
+
+  sign:release:
+    desc: Sign images and chart, attest provenance, SBOM and scan, with the key at SIGNING_KEY
+    cmds:
+      - node ci/sign.mjs
+
+  verify:release:
+    desc: Verify a chart and every image it names with the public key (pass -- <chart digest>; default the one just made)
+    cmds:
+      - node ci/verify.mjs {{.CLI_ARGS}}
+
+  copy:release:
+    desc: Copy a release to another registry with its signatures and attestations (TARGET_REGISTRY), then verify it there
+    cmds:
+      - node ci/copy.mjs
+
+  evidence:store:
+    desc: Write and sign the index of the evidence bundle, and store it
+    cmds:
+      - node ci/evidence.mjs store
+
+  # --- The release workflow --------------------------------------------------------------------------
+  release:
+    desc: "cut, open, copy, close (pass -- <command>); a person decides and confirms the number"
+    cmds:
+      - node ci/release.mjs {{.CLI_ARGS}}
+
+  release:on-github:
+    desc: "The same from the GitHub workflow: imports the cut key and reads the command from COMMAND"
+    cmds:
+      - sh ci/on-github.sh
