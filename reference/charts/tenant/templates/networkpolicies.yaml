@@ -11,7 +11,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    argocd.argoproj.io/sync-wave: "0"
+    {{- include "tenant.guardrail" . | nindent 4 }}
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]

@@ -84,6 +84,11 @@
             "moveDeadlineSeconds": {
               "type": "integer"
             },
+            "podsWaitSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9999
+            },
             "moveResources": {
               "type": "object",
               "additionalProperties": false,
@@ -210,6 +215,18 @@
         },
         "secretsServiceAccount": {
           "type": "string"
+        },
+        "controlPlane": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string"
+            },
+            "serviceAccount": {
+              "type": "string"
+            }
+          }
         },
         "cnpgOperatorNamespace": {
           "type": "string"

@@ -28,7 +28,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    argocd.argoproj.io/sync-wave: "0"
+    {{- include "tenant.guardrail" . | nindent 4 }}
 spec:
   hard:
     {{- $q := index .Values.platform.quota .Values.tier }}
@@ -45,7 +45,7 @@ metadata:
   labels:
     {{- include "tenant.labels" . | nindent 4 }}
   annotations:
-    argocd.argoproj.io/sync-wave: "0"
+    {{- include "tenant.guardrail" . | nindent 4 }}
 spec:
   limits:
     - type: Container
