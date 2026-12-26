@@ -191,19 +191,23 @@ pass "S6: refused by the fence while impersonation is off, synced as ${WHO} when
 step "O6 an unsigned release commit, then a suspension"
 releases_clone; releases_push none "unsigned"
 until_true 420 "Argo CD reports the commit that it refuses" app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | length > 0'
+# As long as the refused commit changes nothing that is rendered, the status stays as it was (trial T9).
+expect_eq "$(app "$A" | jq -r '"\(.status.sync.status) \(.status.health.status)"')" "Synced Healthy" "status of the product's Application, which does not show the error"
 suspend spl-a
 closed() { [ "$(role_login spl-a)" = f ]; }
 until_true 600 "the login is closed" closed
 asked() { [ "$(field spl-a .suspension)" = asked ]; }
 stays 180 "O6: the suspension counts as applied beside a refused commit" asked
-expect_eq "$(app "$A" | jq -r .status.sync.status)" Synced "status of the product's Application, which does not show it"
+# Now it renders something else, and shows it. Nothing of a refused comparison is applied: the product runs on, without a login.
+app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | length > 0' || fail "O6: the error has gone, although the commit is still unsigned"
+runs spl-a || fail "O6: something of the refused comparison was applied"
 writer seal --second piero --reason "an unsigned commit"
 wait_field spl-a .suspension applied 900 "O6, after the seal"
 releases_clone
 jq -n --arg h "$(g -C "${RELEASE}/releases" rev-parse HEAD)" '{action: "adopt", env: "test", head: $h, startedBy: "sara", approvedBy: "piero", url: "https://ci.example.invalid/approval"}' > "${WORK}/adopt.json"
 writer adopt --approval "${WORK}/adopt.json"
 resume spl-a; wait_field spl-a .state ready 1200 "O6, the resume"; until_true 300 "spl-a runs again" runs spl-a
-pass "O6: login closed under an unsigned commit; not applied for 180 s although the Application says Synced; applied after the seal"
+pass "O6: login closed under an unsigned commit; not applied for 180 s, and nothing of the refused comparison either; before the suspension the Application said Synced and Healthy beside the error; applied after the seal"
 
 # ================================================================== S1
 step "S1 what a product chart may not make: RBAC refuses it, with the fence off and the project wide open"
