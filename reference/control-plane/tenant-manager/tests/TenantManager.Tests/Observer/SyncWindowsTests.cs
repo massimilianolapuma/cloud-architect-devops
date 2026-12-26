@@ -112,4 +112,20 @@ public sealed class SyncWindowsTests
     public void APatternWithOtherGlobSyntax_IsAnError() =>
         Assert.Throws<FormatException>(() => Windows(new { kind = "deny", schedule = "* * * * *", duration = "1h", applications = new[] { "tenant-{acme,beta}" } })
             .CanSync(Acme, manual: false, Now));
+
+    /// <summary>Two projects have the same windows also when one names a tenant's Application and the other the one of its product.</summary>
+    [Fact]
+    public void TheWindowsOfTwoProjects_AreCompared_WhateverTheirOrder()
+    {
+        static SyncWindows Of(params (string Name, string Duration)[] windows) => SyncWindows.Parse(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            spec = new { syncWindows = windows.Select(w => new { kind = "deny", schedule = "0 2 * * *", duration = w.Duration, applications = new[] { w.Name } }) },
+        }));
+
+        Assert.True(SyncWindows.None.SameAs(SyncWindows.None));
+        Assert.True(Of(("tenant-acme", "1h"), ("*", "2h")).SameAs(Of(("*", "2h"), ("tenant-acme--product", "1h"))));
+        Assert.False(Of(("*", "1h")).SameAs(SyncWindows.None));
+        Assert.False(Of(("*", "1h")).SameAs(Of(("*", "2h"))));
+        Assert.False(Of(("tenant-acme", "1h")).SameAs(Of(("tenant-globex--product", "1h"))));
+    }
 }

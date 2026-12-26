@@ -106,6 +106,9 @@ internal sealed class RecoveryScenario : IDisposable
 
     public Func<string, Task>? Step { get; set; }
 
+    /// <summary>The product of a tenant has an Application of its own.</summary>
+    public bool ProductApart { get; set; } = true;
+
     public void Dispose() => Repo.Dispose();
 
     public static Tenant Row(string id, string state, int generation) =>
@@ -243,7 +246,7 @@ internal sealed class RecoveryScenario : IDisposable
     private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions
     {
         Enabled = true, Contact = "x", Signers = [new() { Name = "Rita", Fingerprint = _people.Rita }, new() { Name = "Sara", Fingerprint = _people.Sara }],
-    }, TimeProvider.System, Records) { StepForTests = Step };
+    }, TimeProvider.System, Records) { StepForTests = Step, ProductApart = ProductApart };
 
     public Task<Comparison> Compare() => Run().CompareAsync(Inputs(), CancellationToken.None);
 

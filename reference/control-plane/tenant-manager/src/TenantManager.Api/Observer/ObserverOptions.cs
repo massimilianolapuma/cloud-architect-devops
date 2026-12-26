@@ -21,6 +21,26 @@ public sealed class ObserverOptions
     /// <summary>The AppProject of the tenants' Applications, whose sync windows are read.</summary>
     public string Project { get; set; } = "tenants";
 
+    /// <summary>
+    /// The AppProject of the products' Applications (<c>tenant-&lt;id&gt;--product</c>). Empty: a tenant has one
+    /// Application, with its product as one of its sources.
+    /// </summary>
+    public string ProductsProject { get; set; } = "";
+
+    public bool ProductApart => Enabled && !string.IsNullOrEmpty(ProductsProject);
+
+    /// <summary>After how long the Applications and the namespace of a removed tenant are reported. Behind the retries of a failed sync a deletion takes 16 minutes (T3).</summary>
+    public int DeletionLateMinutes { get; set; } = 30;
+
+    /// <summary>After how long a purge that waits for the last Pod is reported.</summary>
+    public int PurgePodsLateMinutes { get; set; } = 30;
+
+    /// <summary>
+    /// How much later than the commit that shut the door a comparison has to be, to say that no release waits: more than
+    /// Argo CD keeps what it read of a repository, and the time after which a release writer that has looked gives up.
+    /// </summary>
+    public int CloseSettleSeconds { get; set; } = 240;
+
     /// <summary>Digest of the placeholder chart, the one that the ApplicationSet gives to a tenant without a release file.</summary>
     public string? PlaceholderChart { get; set; }
 

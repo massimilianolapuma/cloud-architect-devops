@@ -39,6 +39,17 @@ public sealed partial class SyncWindows
             .ToList());
     }
 
+    /// <summary>Whether two projects have the same windows. A window that names an Application names the product's in the other one.</summary>
+    public bool SameAs(SyncWindows other) => Texts().SequenceEqual(other.Texts());
+
+    private IEnumerable<string> Texts() => _windows
+        .Select(w => JsonSerializer.Serialize(w with
+        {
+            Applications = w.Applications.Select(a => a.EndsWith(Product, StringComparison.Ordinal) ? a[..^Product.Length] : a).Order(StringComparer.Ordinal).ToArray(),
+        })).Order(StringComparer.Ordinal);
+
+    private const string Product = "--product";
+
     /// <summary>Whether a new sync of the Application may start now, automatic or manual.</summary>
     public bool CanSync(ApplicationState app, bool manual, DateTimeOffset now)
     {

@@ -36,7 +36,11 @@ public sealed record TenantSpec(
     string Ring,
     Lifecycle Lifecycle,
     string? Move = null,
-    HubFields? OfHubs = null);
+    HubFields? OfHubs = null)
+{
+    /// <summary>The product chart renders no Pod and no Job; only of an active tenant. The tenant chart takes no notice.</summary>
+    public bool ProductWaits { get; init; }
+}
 
 /// <summary>The fields of a move between hubs, in the order of the file.</summary>
 /// <param name="Stop">The number of the last stop of this generation. It stays after a call-off.</param>

@@ -29,7 +29,7 @@ public class TenantFileExamplesTests
         static Tenant Do(Tenant? row, Decision decision)
         {
             Assert.True(decision.Kind == ResultKind.Accepted, decision.Reason);
-            return decision.NewRow ?? TenantRules.Apply(row!, decision, null, Now);
+            return decision.NewRow ?? TenantRules.Apply(row!, decision, Now);
         }
 
         // The key of the examples is a word, not a key: the writer does not look into it, the signed `arrival` was checked before.
@@ -56,6 +56,9 @@ public class TenantFileExamplesTests
         made["accepted"] = Row(TenantStates.Ready, 5, copied.HubMove!.Rest());
         var accepting = copied.HubMove.Rest()! with { Accepting = true };
         made["accepting"] = Row(TenantStates.Provisioning, 5, accepting);
+        // The first of the two commits of an opening, where the product has an Application of its own; the first one of a tier change is the same.
+        made["accepting-waits"] = made["accepting"] with { ProductWaits = true };
+        made["opening"] = Row(TenantStates.Provisioning, 3) with { ProductWaits = true };
         made["accepting-suspended"] = Row(TenantStates.Suspended, 5, accepting with { Mark = ClosedMarks.Suspended });
         made["accepted-suspended"] = Row(TenantStates.Suspended, 5, copied.HubMove.Rest()! with { Mark = ClosedMarks.Suspended });
         return made;

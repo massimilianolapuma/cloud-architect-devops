@@ -134,10 +134,14 @@ spec:
             - {name: Observer__Enabled, value: {{ .Values.observer.enabled | quote }}}
             - {name: Observer__ArgoNamespace, value: {{ .Values.argocd.namespace | quote }}}
             - {name: Observer__Project, value: {{ .Values.argocd.project | quote }}}
+            - {name: Observer__ProductsProject, value: {{ .Values.argocd.productsProject | quote }}}
             {{- if .Values.observer.placeholderChart }}
             - {name: Observer__PlaceholderChart, value: {{ .Values.observer.placeholderChart | quote }}}
             {{- end }}
             - {name: Observer__PlaceholderAfterMinutes, value: {{ .Values.observer.placeholderAfterMinutes | quote }}}
+            - {name: Observer__DeletionLateMinutes, value: {{ .Values.observer.deletionLateMinutes | quote }}}
+            - {name: Observer__PurgePodsLateMinutes, value: {{ .Values.observer.purgePodsLateMinutes | quote }}}
+            - {name: Observer__CloseSettleSeconds, value: {{ .Values.observer.closeSettleSeconds | quote }}}
             - {name: Observer__ProvisioningNamespace, value: {{ .Values.observer.provisioningNamespace | quote }}}
             - {name: Observer__FailedAfterMinutes, value: {{ .Values.observer.failedAfterMinutes | quote }}}
             - {name: Observer__PollSeconds, value: {{ .Values.observer.pollSeconds | quote }}}

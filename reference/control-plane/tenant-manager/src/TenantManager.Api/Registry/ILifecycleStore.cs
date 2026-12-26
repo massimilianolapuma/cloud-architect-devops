@@ -21,6 +21,18 @@ public interface ILifecycleStore
         string? commitSha, JsonObject? detail, CancellationToken ct);
 
     /// <summary>
+    /// Lets the product of a tenant that is being opened start: the platform's part of the row as it was read is
+    /// applied. Same rule on the row as read.
+    /// </summary>
+    Task<bool> OpenProductAsync(Tenant asRead, JsonObject detail, CancellationToken ct);
+
+    /// <summary>From the first phase of a tier change to the copy, with the new tier and ring. Same rule on the row as read.</summary>
+    Task<bool> StartCopyAsync(Tenant asRead, string tier, string ring, JsonObject detail, CancellationToken ct);
+
+    /// <summary>Ends a tier change in its first phase: the tenant opens again as it was. Same rule on the row as read.</summary>
+    Task<bool> CallOffTierChangeAsync(Tenant asRead, string reason, CancellationToken ct);
+
+    /// <summary>
     /// Records that the suspension of the row as it was read is applied. False, and nothing
     /// written, when the row changed in between: a tenant resumed and suspended again is another
     /// suspension.

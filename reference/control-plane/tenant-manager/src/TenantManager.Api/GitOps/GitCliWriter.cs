@@ -171,6 +171,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException($"invalid move {spec.Move}", nameof(spec));
         }
+        if (spec.ProductWaits && (spec.Lifecycle != Lifecycle.Active || TenantRules.IsFileWord(spec.Move)))
+        {
+            throw new ArgumentException("a file that closes a tenant has no productWaits", nameof(spec));
+        }
         if (WhyNotWritten(spec) is { } unfit)
         {
             throw new ArgumentException($"the fields of a move between hubs do not fit together: {unfit}", nameof(spec));
@@ -188,6 +192,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         if (spec.Move is not null)
         {
             sb.Append($"move: \"{spec.Move}\"\n");
+        }
+        if (spec.ProductWaits)
+        {
+            sb.Append("productWaits: true\n");
         }
         if (spec.OfHubs is { } move)
         {
@@ -247,12 +255,14 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// <summary>
     /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|change ring to &lt;ring&gt;|suspend|resume|purge</c>,
     /// from what changes against the file on the head; <c>offboard</c> is the
-    /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs. A change
+    /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs;
+    /// <c>close-product</c> is the first commit of a tier change, <c>open-product</c> the last one of an opening. A change
     /// outside these is <c>update</c>.
     /// </summary>
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
+        static bool Waits(string yaml) => yaml.Contains("\nproductWaits: true\n", StringComparison.Ordinal);
         string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantRules.IsFileWord(move) ? move : null;
         var verb = content is null ? "offboard"
             : HubMoveIn(content) is { } now && (old is null || now != HubMoveIn(old)) ? $"move {now}"
@@ -264,6 +274,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             : Field(content, "lifecycle") == "active" && Field(old, "lifecycle") == "suspended" ? "resume"
             : Field(content, "tier") != Field(old, "tier") || Field(content, "move") != Field(old, "move") ? $"change tier to {Field(content, "tier")}"
             : Field(content, "ring") != Field(old, "ring") ? $"change ring to {Field(content, "ring")}"
+            : Waits(content) != Waits(old) ? Waits(content) ? "close-product" : "open-product"
             : "update";
         return $"tenant({id}): {verb}";
     }
@@ -331,7 +342,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     }
 
     /// <summary>
-    /// The same file, `suspended`, and without what removes data: `oldCopy`, and a rehearsal with what only its Job needs. A tenant may live here all the
+    /// The same file, `suspended`, without `productWaits`, which only an open tenant has, and without what removes data: `oldCopy`, and a rehearsal with what only its Job needs. A tenant may live here all the
     /// same: the file can be older than that. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
     /// The rest stays, also `prepared` and `refused` and the stop of an old copy: the file may be the only witness of them. <paramref name="kept"/>: a comparison has
     /// written down what the file says, so these go too, and the tenant chart sees an ordinary tenant that is closed. Null for a file that is being purged: that one is closed.
@@ -345,7 +356,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             return null;
         }
         var absent = lines.Any(l => l is "move: \"prepared\"" or "move: \"refused\"");
-        string[] leaves = ["oldCopy", "rehearsal", .. Has("rehearsal") && !Has("move") ? ["arrival", "encryptedColumns"] : Array.Empty<string>(),
+        string[] leaves = ["productWaits", "oldCopy", "rehearsal", .. Has("rehearsal") && !Has("move") ? ["arrival", "encryptedColumns"] : Array.Empty<string>(),
             .. kept && absent ? ["move", "stop", "arrivalChart", "copied", "encryptedColumns"] : Array.Empty<string>()];
         return string.Concat(lines.Where(l => !leaves.Any(f => l.StartsWith(f + ":", StringComparison.Ordinal))).Select(l => (l.StartsWith("lifecycle:", StringComparison.Ordinal) ? "lifecycle: \"suspended\"" : l) + "\n"));
     }

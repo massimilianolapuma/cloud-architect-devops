@@ -99,7 +99,8 @@ public sealed class RecoveryModeTests
         using var service = new Service(enabled, contact: null);
         service.CreateClient();
 
-        Assert.Equal([typeof(OutboxWorker), typeof(ReconcilerWorker), typeof(ObserverWorker)], service.Workers);
+        // Before the three comes the look whether the rows fit the setting of the products.
+        Assert.Equal([typeof(ProductLayoutCheck), typeof(OutboxWorker), typeof(ReconcilerWorker), typeof(ObserverWorker)], service.Workers);
         Assert.Equal(2, service.Writers);
     }
 

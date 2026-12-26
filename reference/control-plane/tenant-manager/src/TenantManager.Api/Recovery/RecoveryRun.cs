@@ -37,6 +37,9 @@ public sealed record Applied(int Rows, int Files, IReadOnlyList<string> SignedBy
 public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, RecoveryOptions options, TimeProvider clock,
     Func<IReadOnlyDictionary<string, string>, CancellationToken, Task<MovesRead>>? records = null)
 {
+    /// <summary>The product of a tenant has an Application of its own, in the settings of the service that goes on from here.</summary>
+    public bool ProductApart { get; init; }
+
     /// <summary>Test seam: runs after each row, before the push and after it, to kill the run or to move a source.</summary>
     internal Func<string, Task>? StepForTests { get; set; }
 
@@ -159,7 +162,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct) };
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct), ProductApart = ProductApart };
     }
 
     /// <summary>

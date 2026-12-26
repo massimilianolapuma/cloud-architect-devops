@@ -19,7 +19,7 @@ public sealed class MoveRulesTests
     private static Tenant Do(Tenant? row, Decision decision)
     {
         Assert.True(decision.Kind == ResultKind.Accepted, decision.Reason);
-        return decision.NewRow ?? TenantRules.Apply(row!, decision, null, Now);
+        return decision.NewRow ?? TenantRules.Apply(row!, decision, Now);
     }
 
     private static string Refused(Decision decision)
@@ -889,7 +889,7 @@ public sealed class MoveRulesTests
         Refused(TenantRules.TakenArrived(Ready(), right, null, Records.A));
         Assert.Equal(EventKinds.TakenReceived, TenantRules.TakenArrived(row, right, null, Records.A).EventKind);
 
-        var ordered = TenantRules.Apply(row, TenantRules.Suspend(row), null, Now);
+        var ordered = TenantRules.Apply(row, TenantRules.Suspend(row), Now);
         Assert.Equal(EventKinds.TakenWithLowerMark, TenantRules.TakenArrived(ordered, right, null, Records.A).EventKind);
         Assert.Equal(EventKinds.TakenReceived, TenantRules.TakenArrived(ordered, right with { Closed = ClosedMarks.Suspended }, null, Records.A).EventKind);
     }
@@ -913,7 +913,7 @@ public sealed class MoveRulesTests
             Assert.Contains("not in force", decision.Reason);
             Assert.Contains(hub, decision.Reason);
             Assert.Equal(EventKinds.SuspensionNotInForce, decision.EventKind); // no reader of the events takes it for a suspension
-            var written = TenantRules.Apply(row, decision, null, Now);
+            var written = TenantRules.Apply(row, decision, Now);
             Assert.Equal((row.State, ClosedMarks.Suspended), (written.State, written.HubMove!.Mark));
             Assert.Equal(row.HubMove!.Paper, written.HubMove.Paper); // what was signed does not change
         }
@@ -952,7 +952,7 @@ public sealed class MoveRulesTests
         Assert.Equal(ResultKind.NotInForce, TenantRules.RequestOffboarding(row, null).Kind);
         var decision = TenantRules.ApproveOffboarding(row, "rita", "ada", 30, Now);
         Assert.Equal(ResultKind.NotInForce, decision.Kind);
-        var ordered = TenantRules.Apply(row, decision, null, Now);
+        var ordered = TenantRules.Apply(row, decision, Now);
 
         var back = Do(ordered, TenantRules.TakeBack(ordered, Records.Refused(), null, Records.A, Now));
         Assert.Equal((TenantStates.Suspended, ClosedMarks.Offboarding, 1), (back.State, back.HubMove!.Mark, back.HeldPurge!.Generation));

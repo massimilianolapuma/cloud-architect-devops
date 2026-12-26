@@ -40,9 +40,13 @@ argocd:
   namespace: argocd
   # The AppProject of the tenants' Applications: its sync windows are read.
   project: tenants
+  # The AppProject of the products' Applications, where the product has one of its own (`tenant-<id>--product`).
+  # Empty: one Application for each tenant, with its product in it. Not to be emptied again while a tenant file says
+  # `productWaits`: the service then refuses to start, and names the tenants.
+  productsProject: ""
 
-# The observer (design D7, D9, D10; ADR 0012): reads Applications, the project's sync windows, the
-# provisioning Jobs, namespaces and PersistentVolumes, and moves tenants to ready, failed or deleted. It
+# The observer (design D7, D9, D10; ADR 0012): reads Applications, the projects' sync windows, the
+# provisioning Jobs, the Pods of a tenant before its purge, namespaces and PersistentVolumes, and moves tenants to ready, failed or deleted. It
 # starts a sync for a suspension or a purge in a closed window, and for nothing else.
 observer:
   enabled: true
@@ -53,6 +57,15 @@ observer:
   # the bootstrap sets it. A tenant on it has no product.
   placeholderChart: ""
   placeholderAfterMinutes: 30
+  # When Applications or namespace of a removed tenant are reported. A deletion waits for the retries of a failed
+  # sync, 16 minutes were seen.
+  deletionLateMinutes: 30
+  # When a purge that waits for the last Pod of its tenant is reported. It starts by itself once the Pod has ended.
+  # The right to list Pods is not in this chart: the tenant chart gives it in each tenant's namespace.
+  purgePodsLateMinutes: 30
+  # How much later than the first commit of a tier change Argo CD has to have compared, to say that no release waits:
+  # more than it keeps what it read of a repository (timeout.reconciliation and its jitter), and 20 s of the release writer.
+  closeSettleSeconds: 240
   pollSeconds: 10
 
 # The reconciler (design D3): registry against repository, repairs by adding only. The

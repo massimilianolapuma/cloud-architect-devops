@@ -64,8 +64,19 @@ public sealed record Tenant(
     /// </summary>
     public string? DataGone { get; init; }
 
+    /// <summary>
+    /// The tenant is being opened and its product waits: the platform's part of its file is not seen applied yet. It is
+    /// set only where the product has an Application of its own, and only while the tenant is <c>provisioning</c>, or
+    /// <c>failed</c> on the way there; a tenant that is closed has none. During a tier change the file says so for the
+    /// phase, not for this (<see cref="ProductIsHeldBack"/>).
+    /// </summary>
+    public bool ProductWaits { get; init; }
+
     /// <summary>What the row holds of a move between hubs; null for a tenant that was never in one.</summary>
     public HubMove? HubMove { get; init; }
+
+    /// <summary>Whether the tenant file says <c>productWaits</c>: in an opening, and in every phase of a tier change. Never of a tenant that is closed.</summary>
+    public bool ProductIsHeldBack => (ProductWaits || MovePhase is not null) && State is TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating or TenantStates.Failed;
 
     /// <summary>
     /// Which write of the row this is: the registry raises it at every write, whoever writes. What was
@@ -85,7 +96,10 @@ public sealed record Tenant(
         return this with
         {
             State = state,
-            MovePhase = movePhase,
+            // The first phase is of a tenant that is migrating: whoever closes it there ends it, and nothing was begun.
+            MovePhase = movePhase == MovePhases.Close && state != TenantStates.Migrating ? null : movePhase,
+            // No closed tenant keeps it: no file would show it, and the service would not start with one Application again.
+            ProductWaits = ProductWaits && state is TenantStates.Provisioning or TenantStates.Failed,
             UpdatedAt = now,
             SuspensionAppliedAt = keep ? SuspensionAppliedAt : null,
             PurgeAfter = keep ? PurgeAfter : null,
@@ -113,12 +127,14 @@ public sealed record HeldPurge(int Generation, DateTimeOffset Since, string Reas
 
 /// <summary>
 /// The phases of a tier change from standard to premium (design D10), each one commit:
-/// <c>copy</c> (the source is frozen and imported into the tenant's own cluster, the
+/// <c>close</c> (only the product is held back, and the service looks whether there is one: nothing is frozen, tier and
+/// ring are still the old ones, and the change can be called off), <c>copy</c> (the source is frozen and imported into the tenant's own cluster, the
 /// credential switched), <c>retire</c> (the source is dropped), then no phase while the
 /// tenant is still <c>migrating</c> (the source objects are pruned).
 /// </summary>
 public static class MovePhases
 {
+    public const string Close = "close";
     public const string Copy = "copy";
     public const string Retire = "retire";
 }
@@ -280,6 +296,18 @@ public static class EventKinds
     /// <summary>A sync failed for the current state, or the deadline passed (design D7).</summary>
     public const string Failed = "failed";
 
+    /// <summary>The platform's part of an opening was applied: the file lets the product start.</summary>
+    public const string ProductOpened = "product-opened";
+
+    /// <summary>The tenant has a product, or the first phase of its tier change was not applied: the tenant is as it was.</summary>
+    public const string TierChangeCalledOff = "tier-change-called-off";
+
+    /// <summary>A purge that could begin is held up by Pods of the tenant, or because nobody can tell whether there are any.</summary>
+    public const string PurgeWaitsForPods = "purge-waits-for-pods";
+
+    /// <summary>Applications or namespace are still there long after the tenant file was removed.</summary>
+    public const string DeletionLate = "deletion-late";
+
     /// <summary>The copy phase of a tier change was applied: the data is on the new cluster.</summary>
     public const string MoveCopied = "move-copied";
 
@@ -394,6 +422,9 @@ public static class OutboxKinds
     public const string Suspend = "suspend";
     public const string Purge = "purge";
     public const string Resume = "resume";
+
+    /// <summary>The file lets the product start: the last commit of an opening, or of a tier change that is called off.</summary>
+    public const string OpenProduct = "open-product";
 
     /// <summary>A state of a move between hubs begins or ends.</summary>
     public const string Move = "move";

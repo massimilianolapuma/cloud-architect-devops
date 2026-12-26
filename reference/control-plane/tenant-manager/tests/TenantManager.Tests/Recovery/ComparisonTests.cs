@@ -884,6 +884,116 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("move: \"standard-to-premium\"", _s.FileOf("acme"));
     }
 
+    private void Seed(string state, string? phase = null, bool waits = false) =>
+        _s.Registry.Seed(RecoveryScenario.Row("acme", state, 1) with { MovePhase = phase, ProductWaits = waits });
+
+    private static string Waiting(string file) => file.Replace("lifecycle: \"active\"\n", "lifecycle: \"active\"\nproductWaits: true\n");
+
+    private bool FileWaits() => _s.FileOf("acme")!.Contains("productWaits: true\n");
+
+    /// <summary>
+    /// The registry is of before the tier change, and a person says that the file counts. Whoever made the row, the file of
+    /// a phase holds the product back: without that a first release would start it on a database that is frozen, then dropped.
+    /// </summary>
+    [Theory]
+    [InlineData("standard-to-premium", "copy")]
+    [InlineData("standard-to-premium-retire", "retire")]
+    public async Task ARecoveryInTheMiddleOfATierChange_LetsNoProductStart(string word, string phase)
+    {
+        _s.Tenant("acme", "ready/1", cluster: "active/1");
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1, "premium", word)); // from before the field
+        _s.Order("acme", 1, "settings", "file");
+
+        await Recover();
+
+        Assert.Equal((TenantStates.Migrating, phase, false), (_s.RowOf("acme")!.State, _s.RowOf("acme")!.MovePhase, _s.RowOf("acme")!.ProductWaits));
+        Assert.True(FileWaits());
+    }
+
+    /// <summary>In its first phase nothing of a tier change was begun. The comparison sees an ordinary tenant whose product waits, asks nobody, and that is a call-off.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecoveryInTheFirstPhaseOfATierChange_CallsItOff(bool apart)
+    {
+        _s.ProductApart = apart;
+        _s.Tenant("acme", list: "migrating/1", cluster: "active/1");
+        Seed(TenantStates.Migrating, MovePhases.Close);
+        _s.Push("acme", Waiting(RecoveryScenario.File("acme", "active", 1)));
+
+        Assert.Null(Of(await Recover()).Undecided);
+
+        var row = _s.RowOf("acme")!;
+        Assert.Equal((TenantStates.Provisioning, null, "standard"), (row.State, row.MovePhase, row.Tier));
+        // With one Application nobody would open the product, and the service would not start: there it opens now.
+        Assert.Equal((apart, apart), (row.ProductWaits, FileWaits()));
+        Assert.Null(new ProductLayout(apart).WhyNotStart([row]));
+    }
+
+    /// <summary>A tenant that has the word of a tier change in the list or in the row, and has the new tier, is in the middle of one.</summary>
+    [Fact]
+    public async Task AMigratingTenantOfTheNewTier_StillWaitsForAPerson()
+    {
+        _s.Tenant("acme", file: "active/1", list: "migrating/1", cluster: "active/1");
+        _s.Known("acme", "tier", "premium");
+
+        Assert.NotNull(Of(await _s.Compare()).Undecided);
+    }
+
+    /// <summary>
+    /// The file has the say: a difference in this field alone is no disagreement of the copies, no running product is
+    /// stopped, and none that waits is let go. Without a file of that generation the row keeps what it says.
+    /// </summary>
+    [Theory]
+    [InlineData(TenantStates.Ready, false, true, true)]
+    [InlineData(TenantStates.Provisioning, false, true, true)]
+    [InlineData(TenantStates.Provisioning, true, false, false)]
+    [InlineData(TenantStates.Provisioning, true, null, true)]
+    [InlineData(TenantStates.Provisioning, false, null, false)]
+    [InlineData(TenantStates.Ready, false, false, false)]
+    public async Task WhetherAProductWaits_IsWhatTheFileSays(string state, bool rowWaits, bool? fileWaits, bool waits)
+    {
+        _s.Tenant("acme", cluster: "active/1");
+        Seed(state, waits: rowWaits);
+        if (fileWaits is { } f)
+        {
+            _s.Push("acme", f ? Waiting(RecoveryScenario.File("acme", "active", 1)) : RecoveryScenario.File("acme", "active", 1));
+        }
+
+        Assert.Null(Of(await Recover()).Undecided);
+
+        Assert.Equal((waits, waits), (_s.RowOf("acme")!.ProductWaits, FileWaits()));
+        Assert.Null(Of(await _s.Compare()).Row); // nothing is left to write
+    }
+
+    /// <summary>A row is lost: the new one is made from the file, and waits as that says.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARowThatIsLost_WaitsAsItsFileSays(bool waits)
+    {
+        _s.Tenant("acme", cluster: "active/1");
+        _s.Push("acme", waits ? Waiting(RecoveryScenario.File("acme", "active", 1)) : RecoveryScenario.File("acme", "active", 1));
+
+        await Recover();
+
+        Assert.Equal((TenantStates.Provisioning, waits, waits), (_s.RowOf("acme")!.State, _s.RowOf("acme")!.ProductWaits, FileWaits()));
+    }
+
+    /// <summary>A tenant that ends closed has neither, whatever its copies said.</summary>
+    [Fact]
+    public async Task ATenantThatIsClosedByTheComparison_WaitsForNothing()
+    {
+        _s.Tenant("acme", cluster: "active/1");
+        Seed(TenantStates.Provisioning, waits: true);
+        _s.Push("acme", Waiting(RecoveryScenario.File("acme", "active", 1)));
+        _s.Order("acme", 1, "suspend");
+
+        await Recover();
+
+        Assert.Equal((TenantStates.Suspended, false, false), (_s.RowOf("acme")!.State, _s.RowOf("acme")!.ProductWaits, FileWaits()));
+    }
+
     /// <summary>A tier change does not hide a purge: neither the source nor the target has the data.</summary>
     [Fact]
     public async Task ATierChangeUnderWay_WithoutAnyDatabase_IsMarked()

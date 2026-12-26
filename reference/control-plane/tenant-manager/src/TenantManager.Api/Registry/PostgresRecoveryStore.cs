@@ -45,12 +45,12 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             ? $"""
               INSERT INTO tenants ({PostgresTenantRegistry.Columns})
               VALUES (@id, @display_name, @env, @tier, @cluster, @state, @generation, @now, @phase, @applied, @purge, @held, @held_reason, @ring, @class,
-                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1, @data_gone, @hub_move)
+                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1, @data_gone, @hub_move, @product_waits)
               ON CONFLICT (id) DO NOTHING
               """
             : """
               UPDATE tenants SET display_name = @display_name, env = @env, tier = @tier, cluster = @cluster, state = @state, generation = @generation,
-                     updated_at = @now, move_phase = @phase, suspension_applied_at = @applied, purge_after = @purge, held_since = @held, held_reason = @held_reason,
+                     updated_at = @now, move_phase = @phase, product_waits = @product_waits, suspension_applied_at = @applied, purge_after = @purge, held_since = @held, held_reason = @held_reason,
                      ring = @ring, class = @class, purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason,
                      purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone, hub_move = @hub_move
                WHERE id = @id
@@ -71,6 +71,7 @@ public sealed class PostgresRecoveryStore(NpgsqlDataSource dataSource, TimeProvi
             write.Parameters.Add(PostgresTenantRegistry.Text("held_reason", t.HeldReason));
             write.Parameters.AddWithValue("ring", t.Ring);
             write.Parameters.AddWithValue("class", t.Class);
+            write.Parameters.AddWithValue("product_waits", t.ProductWaits);
             PostgresTenantRegistry.AddMark(write, t);
             if (await write.ExecuteNonQueryAsync(ct) == 0)
             {

@@ -17,6 +17,7 @@ cluster: "in-cluster"
 ring: "standard"
 lifecycle: "active"
 move: "standard-to-premium"   # only during a tier change: copy, then retire phase
+productWaits: true            # only while the product of an active tenant is held back
 ```
 
 The file holds these fields, in this order, and nothing else. Every string is
@@ -33,12 +34,32 @@ quoted.
 | `ring` | `internal`, `early`, `standard`, `premium` | The release ring (ADR 0009). The release writer reads it; the charts accept it and do not use it. Rules: `reference/control-plane/README.md` |
 | `lifecycle` | `active`, `suspended`, `purge` | `suspended`: access cut, data kept. `purge`: the chart ends the role's sessions, removes the protection marks and declares the database absent; never before a suspension has been applied |
 | `move` | `departing`, `departed`, `prepared`, `arriving`, `refused` | The state of a move to another hub: the next section |
-| `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only during the first two of the three commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
+| `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only in the two middle ones of the four commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
+| `productWaits` | `true`, otherwise absent | Only with `lifecycle: "active"`: the product chart renders no Pod and no Job. The next section |
+
+### `productWaits`: the product after the platform
+
+Where the product has an Application of its own (`argocd.productsProject` of the chart of `tenant-manager`), its waves
+do not wait for those of the tenant chart. So the service opens a tenant in two commits: the first with this field, the
+second without it, once the platform's part of the first is seen applied. That holds for an onboarding, a resume, an
+accepted move and a stop that is called off. With one Application for each tenant an opening is one commit.
+
+- **A file that closes a tenant never has it**: `suspended`, `purge`, and every word of a move between hubs. Both ways
+  in which the service writes a closing file leave it out.
+- **Every file of a phase of a tier change has it**, in both layouts, whoever made the row: first alone (tier still
+  `standard`, no `move`), then with each of the two words. The first commit is there to find out whether the tenant has
+  a product. If it has one, the field goes again and nothing was changed.
+- It stands after `lifecycle` or, where there is one, `move`, and before `oldCopy`. It is not in the state digest of the
+  Jobs: taking it out starts nothing again in the platform's part.
+- A file that is written back says what the row says. After a disaster it is the other way round: the row gets the
+  field if the file has it.
+
+Examples: `examples/opening.yaml`, `examples/accepting-waits.yaml`, `reference/charts/tenant/examples/premium-move.yaml`.
 
 ### Fields of a move to another hub
 
 The one written form, for the service that writes it, both charts and the release writer. Standard tenants only.
-The fields come after `lifecycle`, in the order of this table; the maps are JSON on one line, with a space after
+The fields come after `lifecycle`, `move` and `productWaits`, in the order of this table; the maps are JSON on one line, with a space after
 `:` and `,`. `examples/` has one file for each state. **Both test suites read those files**: the service's, that
 it writes them byte for byte, and the charts', that they render what the state asks for.
 
@@ -81,7 +102,9 @@ Branch `main` holds these files and no other. The Git server of the proof refuse
 | Message | When |
 |---|---|
 | `tenant(<id>): onboard` | The file appears |
-| `tenant(<id>): change tier to <tier>` | `tier` or `move` changes: three commits for one tier change |
+| `tenant(<id>): change tier to <tier>` | `tier` or `move` changes: the last three of the four commits of a tier change |
+| `tenant(<id>): close-product` | `productWaits` appears alone: the first commit of a tier change |
+| `tenant(<id>): open-product` | `productWaits` goes alone: the second commit of an opening, or a tier change that is called off |
 | `tenant(<id>): change ring to <ring>` | `ring` changes alone; with a tier change it is part of that commit |
 | `tenant(<id>): suspend` | `lifecycle` becomes `suspended` |
 | `tenant(<id>): resume` | `lifecycle` returns from `suspended` to `active` (an operator lifted the suspension) |

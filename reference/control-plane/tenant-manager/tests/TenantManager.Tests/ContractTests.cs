@@ -212,7 +212,8 @@ public sealed class ContractTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var json = await Json(response);
-        Assert.Equal("premium", json.GetProperty("tier").GetString());
+        Assert.Equal("standard", json.GetProperty("tier").GetString()); // tier and ring change with the copy, once no product is found
+        Assert.True(json.GetProperty("productWaits").GetBoolean());
         Assert.Equal("migrating", json.GetProperty("state").GetString());
         Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.ChangeTier), Assert.Single(_factory.Fake.Outbox));
     }
@@ -517,14 +518,28 @@ public sealed class ContractTests : IDisposable
     }
 
     [Fact]
-    public async Task PutTier_ToPremium_StartsTheCopyPhaseOfTheMove()
+    public async Task GetTenant_SaysWhetherItsProductWaits_AndForWhichPodsItsPurgeDoes()
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow) { ProductWaits = true });
+        _factory.Fake.Seed(new Tenant("globex", "Globex", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Suspended, 1, DateTimeOffset.UtcNow));
+        _factory.Services.GetRequiredService<ProductStatus>().PublishPods(new Dictionary<string, IReadOnlyList<string>> { ["globex"] = ["web-1"] });
+
+        var acme = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+        var globex = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/globex"));
+
+        Assert.Equal((true, JsonValueKind.Null), (acme.GetProperty("productWaits").GetBoolean(), acme.GetProperty("waitsForPods").ValueKind));
+        Assert.Equal((false, "web-1"), (globex.GetProperty("productWaits").GetBoolean(), globex.GetProperty("waitsForPods")[0].GetString()));
+    }
+
+    [Fact]
+    public async Task PutTier_ToPremium_ShutsTheDoorFirst()
     {
         _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", TenantStates.Ready, 1, DateTimeOffset.UtcNow));
 
         await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
 
         var row = (await _factory.Fake.GetAsync("acme", CancellationToken.None))!;
-        Assert.Equal(MovePhases.Copy, row.MovePhase);
+        Assert.Equal((MovePhases.Close, Tiers.Standard), (row.MovePhase, row.Tier));
     }
 
     [Fact]

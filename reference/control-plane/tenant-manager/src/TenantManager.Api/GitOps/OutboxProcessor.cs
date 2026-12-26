@@ -94,8 +94,8 @@ public sealed class OutboxProcessor(
             TenantStates.Provisioning or TenantStates.Ready or TenantStates.Migrating or TenantStates.Failed => Lifecycle.Active,
             _ => throw new ArgumentException($"a tenant in state {tenant.State} has no file", nameof(tenant)),
         };
-        // During a tier change the row already holds the target tier, and the phase says
-        // which commit of the move the file is (design D10). Only standard to premium is built.
+        // During a tier change the phase says which commit of the move the file is (design D10); from the copy on the
+        // row holds the target tier. The first phase has no word: only the product waits. Only standard to premium is built.
         var tierMove = tenant.MovePhase switch
         {
             MovePhases.Copy => "standard-to-premium",
@@ -105,7 +105,10 @@ public sealed class OutboxProcessor(
         return new TenantSpec(tenant.Id, tenant.Env, tenant.Generation, tenant.Tier, tenant.Class, tenant.Cluster, tenant.Ring, lifecycle,
             // The ordinary purge of a tenant that is at the other hub: the file goes on saying so.
             tierMove ?? (lifecycle == Lifecycle.Purge && tenant.HubMove is { HasDeparted: true } ? TenantStates.Departed : null),
-            tenant.HubMove is { } rest ? OfHubs(tenant, rest) : null);
+            tenant.HubMove is { } rest ? OfHubs(tenant, rest) : null)
+        {
+            ProductWaits = tenant.ProductIsHeldBack,
+        };
     }
 
     private static HubFields? OfHubs(Tenant tenant, HubMove move)

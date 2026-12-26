@@ -1,5 +1,6 @@
 using Npgsql;
 using TenantManager.Api.Auth;
+using TenantManager.Api.Domain;
 using TenantManager.Api.Endpoints;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Moves;
@@ -24,6 +25,9 @@ builder.Services.AddTenantManagerAuth(builder.Configuration);
 builder.Services.AddSingleton<ReconciliationStatus>();
 builder.Services.AddSingleton<ProductStatus>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<PlacementOptions>() ?? new PlacementOptions());
+
+var observer = builder.Configuration.GetSection("Observer").Get<ObserverOptions>() ?? new ObserverOptions();
+builder.Services.AddSingleton(new ProductLayout(observer.ProductApart));
 
 var recovery = RecoveryOptions.From(builder.Configuration);
 
@@ -55,6 +59,7 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
         throw new InvalidOperationException(
             "GitOps:Remote needs ConnectionStrings:Registry, GitOps:WorkDir and GitOps:SigningKey");
     }
+    builder.Services.AddHostedService<ProductLayoutCheck>(); // the first of them, so before anything writes
     builder.Services.AddSingleton(gitOps);
     builder.Services.AddSingleton<PostgresOutbox>();
     builder.Services.AddSingleton<IOutboxStore>(sp => sp.GetRequiredService<PostgresOutbox>());
@@ -73,7 +78,6 @@ if (!recovery.Enabled && !string.IsNullOrEmpty(gitOps?.Remote))
     builder.Services.AddHostedService<ReconcilerWorker>();
 
     // The observer of design D7, D9 and D10: needs the cluster's API, so only in a pod.
-    var observer = builder.Configuration.GetSection("Observer").Get<ObserverOptions>() ?? new ObserverOptions();
     if (observer.Enabled)
     {
         builder.Services.AddSingleton(observer);

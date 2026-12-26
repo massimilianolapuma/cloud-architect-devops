@@ -182,7 +182,10 @@ public sealed class TenantRingTests : IDisposable
 
         var response = await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" });
 
-        Assert.Equal("premium", (await ContractTests.Json(response)).GetProperty("ring").GetString());
+        Assert.Equal(before, (await ContractTests.Json(response)).GetProperty("ring").GetString()); // not before the copy begins
+        var row = (await _factory.Fake.GetAsync("acme", CancellationToken.None))!;
+        Assert.True(await _factory.Fake.StartCopyAsync(row, Tiers.Premium, Rings.AfterTierChange(row.Class, Tiers.Premium, row.Ring), [], CancellationToken.None));
+        Assert.Equal((Tiers.Premium, Rings.Premium), ((await _factory.Fake.GetAsync("acme", CancellationToken.None))! is var copied ? (copied.Tier, copied.Ring) : default));
     }
 
     /// <summary>A ring chosen earlier than the default stays where the new tier allows it.</summary>

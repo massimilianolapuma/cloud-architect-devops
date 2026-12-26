@@ -13,6 +13,10 @@ namespace TenantManager.Tests.Support;
 public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, IRecoveryStore, IRepositoryHeads, IWriterLease, TenantManager.Api.Moves.IMovePapers
 {
     private int _processedOutbox;
+
+    /// <summary>The setting of the service: the product has an Application of its own.</summary>
+    public bool ProductApart { get; set; }
+
     private readonly object _gate = new();
     private readonly Dictionary<string, Tenant> _tenants = new(StringComparer.Ordinal);
     private readonly List<TenantEvent> _events = [];
@@ -47,6 +51,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             }
             var row = new Tenant(tenant.Id, tenant.DisplayName, tenant.Env, tenant.Tier, tenant.Cluster,
                 TenantStates.Provisioning, generation, DateTimeOffset.UtcNow) { Class = tenant.Class, Ring = tenant.Ring, HubMove = HubMove.AfterOnboarding(existing?.HubMove) };
+            row = TenantRules.WithProductBehind(existing, row, ProductApart);
             Put(row);
             Record(row, EventKinds.Onboard, audit, OutboxKinds.Onboard, null, tenant.EventDetail);
             return Task.FromResult(RegistryResult.Accepted(row));
@@ -77,7 +82,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     }
 
     public Task<RegistryResult> MoveAsync(string id, Audit audit, Func<Tenant?, IReadOnlyList<(string Kind, string Subject)>, Decision> decide, CancellationToken ct) =>
-        Apply(id, audit, t => decide(t, History(t)), t => t);
+        Apply(id, audit, t => decide(t, History(t)));
 
     public Task<Tenant?> GetAsync(string id, CancellationToken ct)
     {
@@ -97,10 +102,10 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     }
 
     public Task<RegistryResult> ChangeTierAsync(string id, string tier, string targetCluster, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.ChangeTier(t, tier, targetCluster), t => t with { Tier = tier });
+        Apply(id, audit, t => TenantRules.ChangeTier(t, tier, targetCluster));
 
     public Task<RegistryResult> ChangeRingAsync(string id, string ring, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.ChangeRing(t, ring), t => t);
+        Apply(id, audit, t => TenantRules.ChangeRing(t, ring));
 
     public Task<IReadOnlyList<TenantEvent>> EventsAsync(string id, CancellationToken ct)
     {
@@ -113,36 +118,47 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
 
     public Task<RegistryResult> RequestOffboardingAsync(string id, Audit audit, CancellationToken ct) =>
         Apply(id, audit, t => TenantRules.RequestOffboarding(
-            t, TenantRules.OpenRequestSubject(t, History(t)), TenantRules.SuspendedByOperator(History(t))), t => t);
+            t, TenantRules.OpenRequestSubject(t, History(t)), TenantRules.SuspendedByOperator(History(t))));
 
     public Task<RegistryResult> ApproveOffboardingAsync(string id, Audit audit, int graceDays, CancellationToken ct) =>
         Apply(id, audit,
-            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(t, History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow),
-            t => t);
+            t => TenantRules.ApproveOffboarding(t, TenantRules.OpenRequestSubject(t, History(t)), audit.Subject, graceDays, DateTimeOffset.UtcNow));
 
     public Task<RegistryResult> SuspendAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, TenantRules.Suspend, t => t);
+        Apply(id, audit, TenantRules.Suspend);
 
     public Task<RegistryResult> ResumeAsync(string id, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.Resume(t, History(t), audit.Subject), t => t);
+        Apply(id, audit, t => TenantRules.Resume(t, History(t), audit.Subject));
 
     public Task<RegistryResult> ConfirmPurgeAsync(string id, int generation, int graceDays, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.ConfirmPurge(t, generation, History(t), graceDays, DateTimeOffset.UtcNow), t => t);
+        Apply(id, audit, t => TenantRules.ConfirmPurge(t, generation, History(t), graceDays, DateTimeOffset.UtcNow));
 
     public Task<RegistryResult> RequestPurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.RequestPurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
+        Apply(id, audit, t => TenantRules.RequestPurgeWithdrawal(t, generation, History(t), audit.Subject));
 
     public Task<RegistryResult> RefusePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.RefusePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
+        Apply(id, audit, t => TenantRules.RefusePurgeWithdrawal(t, generation, History(t), audit.Subject));
 
     public Task<RegistryResult> ApprovePurgeWithdrawalAsync(string id, int generation, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.ApprovePurgeWithdrawal(t, generation, History(t), audit.Subject), t => t);
+        Apply(id, audit, t => TenantRules.ApprovePurgeWithdrawal(t, generation, History(t), audit.Subject));
 
     /// <summary>Test seam: runs once between the observer's read and its next transition.</summary>
     public Func<Task>? BeforeNextTransition { get; set; }
 
-    public async Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
-        string? commitSha, JsonObject? detail, CancellationToken ct)
+    public Task<bool> TransitionAsync(Tenant from, string toState, string? toMovePhase, string eventKind, string? outboxKind,
+        string? commitSha, JsonObject? detail, CancellationToken ct) =>
+        ChangeAsync(from, t => t.MoveTo(toState, toMovePhase, DateTimeOffset.UtcNow), eventKind, outboxKind, commitSha, detail);
+
+    public Task<bool> OpenProductAsync(Tenant asRead, JsonObject detail, CancellationToken ct) =>
+        ChangeAsync(asRead, t => TenantRules.ProductOpened(t, DateTimeOffset.UtcNow), EventKinds.ProductOpened, OutboxKinds.OpenProduct, null, detail);
+
+    public Task<bool> StartCopyAsync(Tenant asRead, string tier, string ring, JsonObject detail, CancellationToken ct) =>
+        ChangeAsync(asRead, t => TenantRules.CopyStarted(t, tier, ring, DateTimeOffset.UtcNow), EventKinds.ChangeTier, OutboxKinds.ChangeTier, null, detail);
+
+    public Task<bool> CallOffTierChangeAsync(Tenant asRead, string reason, CancellationToken ct) =>
+        ChangeAsync(asRead, t => TenantRules.TierChangeCalledOff(t, DateTimeOffset.UtcNow), EventKinds.TierChangeCalledOff, OutboxKinds.OpenProduct, null, new JsonObject { ["reason"] = reason });
+
+    private async Task<bool> ChangeAsync(Tenant from, Func<Tenant, Tenant> change, string eventKind, string? outboxKind, string? commitSha, JsonObject? detail)
     {
         if (BeforeNextTransition is { } first)
         {
@@ -155,7 +171,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             {
                 return false;
             }
-            var updated = current.MoveTo(toState, toMovePhase, DateTimeOffset.UtcNow);
+            var updated = change(current);
             Put(updated);
             Record(updated, eventKind, new Audit("tenant-manager", "observer"), outboxKind, commitSha, detail);
             return true;
@@ -201,7 +217,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     }
 
     public Task<RegistryResult> RecordDataRestoreAsync(string id, int generation, Audit audit, CancellationToken ct) =>
-        Apply(id, audit, t => TenantRules.RecordDataRestore(t, generation), t => t);
+        Apply(id, audit, t => TenantRules.RecordDataRestore(t, generation));
 
     public Task<IReadOnlyList<RegistryResult>> RecordDataRestoresAsync(IReadOnlyList<(string Id, int Generation)> tenants, Audit audit, CancellationToken ct)
     {
@@ -417,7 +433,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     private void Put(Tenant row) =>
         _tenants[row.Id] = _tenants.TryGetValue(row.Id, out var before) ? row with { Version = before.Version + 1 } : row with { Version = 1 };
 
-    private Task<RegistryResult> Apply(string id, Audit audit, Func<Tenant?, Decision> decide, Func<Tenant, Tenant> change)
+    private Task<RegistryResult> Apply(string id, Audit audit, Func<Tenant?, Decision> decide)
     {
         lock (_gate)
         {
@@ -427,7 +443,7 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
             {
                 return Task.FromResult(new RegistryResult(decision.Kind, current, decision.Reason));
             }
-            var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, change(current!).Tier, DateTimeOffset.UtcNow);
+            var updated = decision.NewRow ?? TenantRules.Apply(current!, decision, DateTimeOffset.UtcNow, ProductApart);
             if (HubMove.WouldDrop(current?.HubMove, updated.HubMove) is { } lost)
             {
                 return Task.FromResult(RegistryResult.Conflict(lost));

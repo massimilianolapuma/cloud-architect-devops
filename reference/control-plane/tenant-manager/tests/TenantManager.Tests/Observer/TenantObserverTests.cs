@@ -26,6 +26,9 @@ public sealed class TenantObserverTests
     private readonly ProductStatus _products = new();
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
+    /// <summary>Unless a test says otherwise Argo CD compared the file that the row has now.</summary>
+    public TenantObserverTests() => _files.Of = () => GitCliWriter.Render(OutboxProcessor.SpecOf(Row()));
+
     private TenantObserver Observer(IRepositoryHeads? heads = null, MoveService? moves = null, MoveGuard? guard = null) => new(_registry, _registry, _cluster, _files, _writer, _syncer, _products,
         new ObserverOptions { FailedAfterMinutes = 30, PlaceholderChart = "sha256:empty", PlaceholderAfterMinutes = 30 },
         new Clock(() => _now), NullLogger<TenantObserver>.Instance, heads, moves, guard);
@@ -46,7 +49,7 @@ public sealed class TenantObserverTests
         DateTimeOffset? created = null, DateTimeOffset? finished = null, bool deleting = false) =>
         new(created ?? T0.AddSeconds(30), deleting, sync, ["p1", "t1"], health, phase, finished ?? T0.AddSeconds(90), ["p1", "t1"], "msg")
         {
-            Name = "tenant-acme", ResourceVersion = "42", TenantsRevision = "t1", DestinationNamespace = "tenant-acme",
+            Name = "tenant-acme", Project = "tenants", ResourceVersion = "42", TenantsRevision = "t1", DestinationNamespace = "tenant-acme",
             SyncOptions = ["RespectIgnoreDifferences=true"],
         };
 
@@ -395,15 +398,15 @@ public sealed class TenantObserverTests
         var left = Seed(TenantStates.Deleting) with { HubMove = new HubMove { Stop = 1, HasDeparted = true } };
         var purge = OutboxProcessor.SpecOf(left);
         Assert.Equal((Lifecycle.Purge, "departed"), (purge.Lifecycle, purge.Move));
-        ObservationKind Purge(params JobState[] jobs) => ObserverRules.Evaluate(left, purge, App(), jobs, GitCliWriter.Render(purge)).Kind;
+        ObservationKind Purge(params JobState[] jobs) => ObserverRules.EvaluatePlatform(left, purge, App(), jobs, GitCliWriter.Render(purge)).Kind;
         Assert.Equal(ObservationKind.Pending, Purge());
         Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "suspended", move: "departed")));
         Assert.Equal(ObservationKind.Pending, Purge(Job(lifecycle: "purge", move: "departed", succeeded: false)));
         Assert.Equal(ObservationKind.Applied, Purge(Job(lifecycle: "purge", move: "departed")));
 
         var moving = new TenantSpec("acme", "prod", 1, "standard", "customer", "in-cluster", "standard", Lifecycle.Active, TenantRules.Prepared);
-        Assert.Equal(ObservationKind.Pending, ObserverRules.Evaluate(left, moving, App(), [Job(move: TenantRules.Prepared)], "another file").Kind);
-        Assert.Equal(ObservationKind.Applied, ObserverRules.Evaluate(left, moving, App(), [], GitCliWriter.Render(moving)).Kind);
+        Assert.Equal(ObservationKind.Pending, ObserverRules.EvaluatePlatform(left, moving, App(), [Job(move: TenantRules.Prepared)], "another file").Kind);
+        Assert.Equal(ObservationKind.Applied, ObserverRules.EvaluatePlatform(left, moving, App(), [], GitCliWriter.Render(moving)).Kind);
     }
 
     [Fact]
@@ -1125,11 +1128,14 @@ internal sealed class FakeFiles : ITenantRepository
     /// <summary>The tenant's file by commit.</summary>
     public Dictionary<string, string> At { get; } = [];
 
+    /// <summary>The file at a commit that is not in <see cref="At"/>.</summary>
+    public Func<string?> Of { get; set; } = () => null;
+
     public RepositoryHead? Head { get; set; }
 
     public Task<RepositoryHead> ReadHeadAsync(CancellationToken ct) => Head is { } head ? Task.FromResult(head) : throw new InvalidOperationException("Git does not answer");
 
-    public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.GetValueOrDefault(commit));
+    public Task<string?> FileAtAsync(string commit, string tenantId, CancellationToken ct) => Task.FromResult(At.TryGetValue(commit, out var file) ? file : commit.StartsWith('t') ? Of() : null);
 }
 
 internal sealed class RecordingSyncer : IApplicationSyncer
@@ -1147,7 +1153,27 @@ internal sealed class FakeCluster : IClusterReader
 {
     public SyncWindows Windows { get; set; } = SyncWindows.None;
 
-    public Task<SyncWindows> SyncWindowsAsync(CancellationToken ct) => Task.FromResult(Windows);
+    public SyncWindows ProductWindows { get; set; } = SyncWindows.None;
+
+    public Task<SyncWindows> SyncWindowsAsync(string project, CancellationToken ct) => Task.FromResult(project == "products" ? ProductWindows : Windows);
+
+    /// <summary>The Application of the product, where it has one of its own.</summary>
+    public ApplicationState? ProductApp { get; set; }
+
+    public Task<IReadOnlyList<ApplicationState>> ProductApplicationsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ApplicationState>>(ProductApp is null ? [] : [ProductApp]);
+
+    /// <summary>The Pods that have not ended; null: the list cannot be read.</summary>
+    public List<string>? Pods { get; set; } = [];
+
+    public Task<IReadOnlyList<string>?> LivingPodsAsync(string ns, CancellationToken ct)
+    {
+        Assert.Equal("tenant-acme", ns);
+        return Task.FromResult<IReadOnlyList<string>?>(Pods?.ToList());
+    }
+
+    /// <summary>The cluster's API does not answer.</summary>
+    public bool Down { get; set; }
 
     public Task<IReadOnlyList<ApplicationState>> TenantApplicationsAsync(CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<ApplicationState>>(App is null ? [] : [App]);
@@ -1170,7 +1196,8 @@ internal sealed class FakeCluster : IClusterReader
 
     public List<string> Volumes { get; } = [];
 
-    public Task<ApplicationState?> GetApplicationAsync(string name, CancellationToken ct) => Task.FromResult(App);
+    public Task<ApplicationState?> GetApplicationAsync(string name, CancellationToken ct) => Down ? throw new InvalidOperationException("no answer")
+        : Task.FromResult(name == "tenant-acme--product" ? ProductApp : name == "tenant-acme" ? App : null);
 
     public Task<IReadOnlyList<JobState>> ProvisioningJobsAsync(string tenantId, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<JobState>>(Jobs.ToList());

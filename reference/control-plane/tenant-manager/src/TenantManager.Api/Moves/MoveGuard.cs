@@ -124,7 +124,7 @@ public static class MoveGuardMiddleware
 {
     private const string Said = "MoveGuard";
     private const string ByHand = ". The order is written down and NOT IN FORCE YET; it goes out by itself once the file can be written. Until then close by hand, two people: "
-        + "with the sync of the tenant's Application off, scale every workload in its namespace to 0, and take the login from its role in the database";
+        + "with the sync of both Applications of the tenant off (tenant-<id> and tenant-<id>--product; one where the product has none of its own), scale every workload in its namespace to 0, and take the login from its role in the database";
 
     /// <summary>Marks the one call that passes while the records object: the suspension.</summary>
     public sealed record OnlyCloses;

@@ -68,6 +68,12 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MoveView? Move { get; init; }
 
+    /// <summary>The tenant is being opened, or its tier changes, and its product does not run yet: what the tenant file says.</summary>
+    public bool ProductWaits { get; init; }
+
+    /// <summary>What a purge that could begin waits for: the names of the tenant's Pods, or why nobody can tell; null when it waits for none.</summary>
+    public IReadOnlyList<string>? WaitsForPods { get; init; }
+
     /// <summary>What an accepted answer has to add in words; left out when there is nothing.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Note { get; init; }
@@ -76,7 +82,7 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t) };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t), ProductWaits = t.ProductIsHeldBack, WaitsForPods = products.PodsOf(t.Id) };
 }
 
 public static partial class TenantEndpoints
@@ -206,7 +212,15 @@ public static partial class TenantEndpoints
             {
                 return BadRequest("tier must be standard or premium");
             }
-            return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, placement.ClusterFor(body.Tier!, id), AuditOf(http), ct));
+            var cluster = placement.ClusterFor(body.Tier!, id);
+            // A quick answer, on what the service can see now. It is not the guarantee: that is the first phase of the change,
+            // which shuts the door before it looks. The registry decides again on the row as it is then.
+            if (TenantRules.ChangeTier(await registry.GetAsync(id, ct), body.Tier!, cluster).Kind == ResultKind.Accepted
+                && await WhyNoTierChangeAsync(http.RequestServices, id, ct) is { } why)
+            {
+                return ToHttp(RegistryResult.Conflict(why));
+            }
+            return ToHttp(await registry.ChangeTierAsync(id, body.Tier!, cluster, AuditOf(http), ct));
         }).RequireAuthorization(AuthSetup.Operate);
 
         // The role that changes the tier; the event says who, when, and from which ring.
@@ -299,6 +313,28 @@ public static partial class TenantEndpoints
                 ? Results.Accepted(value: results.Select(r => TenantView.From(r.Tenant!, products)))
                 : Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: $"nothing was recorded. {string.Join("; ", refused)}");
         }).RequireAuthorization(AuthSetup.Offboard);
+    }
+
+    /// <summary>
+    /// Why the tier of a tenant is not changed, as far as its product goes: one is seen, wanted or compared, or the Application that holds it
+    /// cannot be read. Null where nothing reads a cluster at all: no tenant becomes ready there, and no phase of a change ends.
+    /// </summary>
+    private static async Task<string?> WhyNoTierChangeAsync(IServiceProvider services, string id, CancellationToken ct)
+    {
+        if (services.GetService<IClusterReader>() is not { } cluster || services.GetService<ObserverOptions>() is not { } options)
+        {
+            return null;
+        }
+        const string unread = "the Application that holds the tenant's product cannot be read, so nobody can tell whether it has one: a tier change with a product is not built";
+        try
+        {
+            return await TenantParts.ProductAsync(cluster, options, id, ct) is not { } holder ? unread
+                : TenantParts.WhyAProduct(holder, options.PlaceholderChart) is { } product ? $"{product}. A tier change with a product is not built" : null;
+        }
+        catch (Exception e) when (e is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return unread;
+        }
     }
 
     /// <summary>Why the registry may be older than the tenants repository, read now; null when its head is recorded, or none is configured.</summary>
