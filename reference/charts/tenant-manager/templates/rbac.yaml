@@ -1,6 +1,6 @@
 # Read access to Argo CD Applications (design D7, PC7): the service learns a tenant's sync and
-# health status, and its product, from the Application. Of the projects it reads one, for its sync
-# windows: the Application does not say that a window holds it (ADR 0009, TR-D25).
+# health status, and its product, from the Application. Of the projects it reads that of the tenants and, where there is one,
+# that of the products, for their sync windows: the Application does not say that a window holds it (ADR 0009, TR-D25).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -14,7 +14,7 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: [argoproj.io]
     resources: [appprojects]
-    resourceNames: [{{ .Values.argocd.project }}]
+    resourceNames: [{{ .Values.argocd.project }}{{ with .Values.argocd.productsProject }}, {{ . }}{{ end }}]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -93,8 +93,13 @@ spec:
         && object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
         && object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([])
       message: tenant-manager may not change the metadata of an Application
+    {{- if .Values.argocd.productsProject }}
+    - expression: object.spec.project in ['{{ .Values.argocd.project }}', '{{ .Values.argocd.productsProject }}']
+      message: tenant-manager may start a sync in projects {{ .Values.argocd.project }} and {{ .Values.argocd.productsProject }} only
+    {{- else }}
     - expression: object.spec.project == '{{ .Values.argocd.project }}'
       message: tenant-manager may start a sync in project {{ .Values.argocd.project }} only
+    {{- end }}
     - expression: has(object.operation) && has(object.operation.sync) && !has(oldObject.operation)
       message: tenant-manager may only start a sync, and only where none is waiting
     - expression: >-
