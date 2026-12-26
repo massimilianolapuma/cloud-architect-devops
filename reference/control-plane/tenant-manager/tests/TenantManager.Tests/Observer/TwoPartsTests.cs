@@ -809,6 +809,60 @@ public sealed class TwoPartsTests
         Assert.Equal(["Application tenant-acme absent", "Application tenant-acme--product absent", "namespace tenant-acme absent", "no PersistentVolume claimed in tenant-acme"], verified);
     }
 
+    /// <summary>
+    /// A purge that has started and is never applied, whichever part or window keeps it. Counted from its start, and the
+    /// removal of the file begins a wait of its own.
+    /// </summary>
+    [Theory]
+    [InlineData("platform", false)]
+    [InlineData("product", false)]
+    [InlineData("product", true)]
+    public async Task APurgeThatIsNeverApplied_IsReportedOnce_AndWhatComesAfterItToo(string part, bool window)
+    {
+        Prepare("purge");
+        var started = _registry.Events.Last(e => e.Kind == EventKinds.PurgeStarted).At;
+        (_cluster.App, _cluster.ProductApp) = part == "platform" ? (Break(Platform(), "out of sync"), Product()) : (Platform(), Break(Product(), "out of sync"));
+        _cluster.ProductWindows = window ? Closed("*", manualSync: false) : SyncWindows.None;
+
+        _now = started.AddMinutes(30).AddMilliseconds(-1);
+        await Round();
+        Assert.Equal(0, Count(EventKinds.DeletionLate));
+        _now = started.AddMinutes(30);
+        await Round();
+        _observer = null;
+        await Round();
+        var late = Assert.Single(_registry.Events, e => e.Kind == EventKinds.DeletionLate);
+        Assert.Contains("OutOfSync", late.Detail!["reason"]!.GetValue<string>());
+        Assert.Equal((TenantStates.Deleting, 0), (Row().State, _writer.Removed.Count));
+
+        (_cluster.App, _cluster.ProductApp) = (Platform(), Product());
+        await Round();
+        Assert.Single(_writer.Removed);
+        _now = DateTimeOffset.UtcNow.AddMinutes(31);
+        await Round();
+        await Round();
+        Assert.Equal(2, Count(EventKinds.DeletionLate)); // the Applications do not go: another wait
+    }
+
+    /// <summary>An earlier purge of the same generation, held after a disaster, says nothing of this one.</summary>
+    [Fact]
+    public async Task APurgeThatStartsAgain_HasItsOwnClock()
+    {
+        Prepare("purge");
+        _registry.AddEvent("acme", 1, EventKinds.DeletionLate, "tenant-manager");
+        await Task.Delay(20);
+        _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
+        var again = _registry.Events[^1].At;
+        _cluster.App = Break(Platform(), "degraded");
+
+        _now = again.AddMinutes(30).AddMilliseconds(-1);
+        await Round();
+        Assert.Equal(1, Count(EventKinds.DeletionLate));
+        _now = again.AddMinutes(30);
+        await Round();
+        Assert.Equal(2, Count(EventKinds.DeletionLate));
+    }
+
     /// <summary>A volume waits for a person, however long.</summary>
     [Fact]
     public async Task AVolumeThatWaitsForItsExplicitPurge_IsNotLate()

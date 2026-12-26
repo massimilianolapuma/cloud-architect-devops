@@ -576,6 +576,11 @@ public sealed class TenantObserver(
             var job = ObserverRules.JobOf(spec, jobs);
             if (seen.Kind != ObservationKind.Applied)
             {
+                if (events.LastOrDefault(e => e.Kind == EventKinds.PurgeStarted) is { } begun && IsLate(begun))
+                {
+                    await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.DeletionLate, null, new JsonObject { ["reason"] = $"the purge is not applied: {seen.Reason}" }, ct);
+                    logger.LogWarning("observer: {Tenant}: {Minutes} minutes after its purge started it is not applied: {Reason}", tenant.Id, options.DeletionLateMinutes, seen.Reason);
+                }
                 await WaitForWindowAsync(tenant, parts, ct);
                 return;
             }
@@ -611,7 +616,7 @@ public sealed class TenantObserver(
         }
         if (left.Count > 0)
         {
-            if (clock.GetUtcNow() - removed.At >= TimeSpan.FromMinutes(options.DeletionLateMinutes) && !thisPurge.Any(e => e.Kind == EventKinds.DeletionLate))
+            if (IsLate(removed))
             {
                 await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.DeletionLate, null, new JsonObject { ["left"] = new JsonArray(left.Select(l => (JsonNode?)l).ToArray()) }, ct);
                 logger.LogWarning("observer: {Tenant}: {Minutes} minutes after its file was removed there is still {Left}", tenant.Id, options.DeletionLateMinutes, string.Join(", ", left));
@@ -624,6 +629,9 @@ public sealed class TenantObserver(
             logger.LogInformation("observer: {Tenant} waits for the explicit purge of {Count} retained volume(s)", tenant.Id, volumes.Count);
             return;
         }
+
+        // Each of the two waits, for the purge and then for the Applications, is reported once, from its own beginning.
+        bool IsLate(TenantEvent from) => clock.GetUtcNow() - from.At >= TimeSpan.FromMinutes(options.DeletionLateMinutes) && !events.Any(e => e.Kind == EventKinds.DeletionLate && e.Id > from.Id);
 
         var approval = events.LastOrDefault(e => e.Kind == EventKinds.OffboardingApproved);
         var started = events.LastOrDefault(e => e.Kind == EventKinds.PurgeStarted);

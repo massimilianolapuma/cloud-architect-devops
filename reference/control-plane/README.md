@@ -219,7 +219,7 @@ What a tenant looks like:
     verification, what was verified absent, the date, and that no backup is
     configured in the proof.
     What is still there after `Observer:DeletionLateMinutes` (30) is reported once, `deletion-late`: a deletion waits for the
-    retries of a failed sync, 16 minutes were seen.
+    retries of a failed sync, 16 minutes were seen. The same event, with a `reason`, reports a purge that is not applied that long after `purge-started`.
   - Rights: get, list and watch on Applications and get on the AppProjects `tenants` and `products` in `argocd`, list
     on Jobs in `provisioning`, list on Pods in each tenant's namespace (bound by the tenant chart), get on namespaces, list on PersistentVolumes; and one write, below.
 - **A closed window** (`Observer/SyncWindows.cs`; TR-D25). *How the service learns of it*: it reads the

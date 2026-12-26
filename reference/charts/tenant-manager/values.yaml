@@ -57,7 +57,7 @@ observer:
   # the bootstrap sets it. A tenant on it has no product.
   placeholderChart: ""
   placeholderAfterMinutes: 30
-  # When Applications or namespace of a removed tenant are reported. A deletion waits for the retries of a failed
+  # When a purge that is not applied is reported, and then Applications or namespace of a removed tenant. A deletion waits for the retries of a failed
   # sync, 16 minutes were seen.
   deletionLateMinutes: 30
   # When a purge that waits for the last Pod of its tenant is reported. It starts by itself once the Pod has ended.

@@ -13,5 +13,5 @@ public sealed class ProductLayoutCheck(ITenantRegistry registry, ProductLayout l
         }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => layout.Apart ? Task.CompletedTask : registry.ListAsync(cancellationToken);
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
