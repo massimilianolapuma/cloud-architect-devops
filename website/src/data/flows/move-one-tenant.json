@@ -294,8 +294,8 @@
         "it": "6. Copia"
       },
       "body": {
-        "en": "A Job at the source closes the login, sees no Pod and no session, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
-        "it": "Un Job nell'hub di origine chiude il login, verifica che non ci siano Pod né sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
+        "en": "A Job at the source first waits until the tenant has no Pod, 45 minutes at most; if the wait runs out, nothing was changed and the stop is called off. Then it closes the login, sees no session, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
+        "it": "Un Job nell'hub di origine aspetta prima che il tenant non abbia più Pod, al massimo 45 minuti; se l'attesa scade, nulla è cambiato e il fermo viene annullato. Poi chiude il login, verifica che non ci siano sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
       },
       "highlight": [
         "copy",
@@ -352,8 +352,8 @@
         "it": "10. Accetta: da qui non si torna indietro"
       },
       "body": {
-        "en": "The target checks the departure, the lists, the fields and the erasures, then signs taken. Only then the key pair is deleted and the product starts, with the same digest. You see \"ready\". This is the point of no return.",
-        "it": "L'hub di arrivo controlla departure, elenchi, campi e cancellazioni, poi firma taken. Solo allora la coppia di chiavi viene eliminata e il prodotto parte, con lo stesso digest. Vedi \"ready\". Questo è il punto di non ritorno."
+        "en": "The target checks the departure, the lists, the fields and the erasures, then signs taken. Only then the key pair is deleted and the tenant opens: the platform's part first, the product by a second commit, with the same digest. You see \"ready\". This is the point of no return.",
+        "it": "L'hub di arrivo controlla departure, elenchi, campi e cancellazioni, poi firma taken. Solo allora la coppia di chiavi viene eliminata e il tenant si apre: prima la parte della piattaforma, poi il prodotto con un secondo commit, con lo stesso digest. Vedi \"ready\". Questo è il punto di non ritorno."
       },
       "highlight": [
         "accept",
