@@ -459,6 +459,17 @@ test('W8 5: no Pod runs as an account of the platform', () => {
     const none = product(kind); delete template(none).spec.serviceAccountName; assert.deepEqual(ask([none], FENCED)[0].messages, [], 'the default account');
   }
 });
+// As long as a product is in the tenant's Application, Argo CD's own account writes it, and the other policy has to say it.
+test('W8 5: the same in the one Application of both charts', () => {
+  const why = /tenant-fence: .*account of the platform/; const both = (kind) => pick(applied(EIGHT, 'tenant-acme', 'tenant-acme'), kind, 'web');
+  for (const kind of ['Deployment', 'Job', 'CronJob']) {
+    refuses(both(kind), ['product-deployer', 'tenant-secrets', 'tenant-acme', 'tenant-acme--inc43'].flatMap((a) => [[a, (o) => { template(o).spec.serviceAccountName = a; template(o).spec.automountServiceAccountToken = true; }, why],
+      [`${a}, by the old field`, (o) => { delete template(o).spec.serviceAccountName; template(o).spec.serviceAccount = a; }, why], [`${a}, in one field of the two`, (o) => { template(o).spec.serviceAccount = a; }, why]]));
+    const none = both(kind); delete template(none).spec.serviceAccountName; const living = both(kind); template(living).spec.serviceAccount = 'web';
+    assert.deepEqual(ask([none, living, [living, living]]).flatMap((a) => a.messages), [], 'the default account, and one of its own');
+  }
+  assert.deepEqual(ask(applied([...sample(), ...sample('suspended')], 'tenant-acme', 'tenant-acme')).flatMap((a) => a.messages), [], 'the sample product');
+});
 test('W8 every refusal is Forbidden, is told apart by its beginning, and nothing opens it', () => {
   const objects = yaml(readFileSync(PRODUCT, 'utf8')); const [policy, binding] = objects;
   assert.deepEqual(objects.map((o) => `${o.kind}/${o.metadata.name}`), ['ValidatingAdmissionPolicy/product-fence', 'ValidatingAdmissionPolicyBinding/product-fence']);
