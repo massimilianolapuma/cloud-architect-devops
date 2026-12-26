@@ -4,7 +4,7 @@ using TenantProvisioner.Moves;
 // The provisioning Job of the tenant chart (plan Task 10), its freeze Job (tier change,
 // design D10), its Job that ends sessions before a purge (ADR 0012), the Jobs of a move to another hub
 // (Moves/), and the probe of reference/control-plane/check.sh. Exit 0 only when every
-// postcondition holds; the report names what changed and what was verified, never a
+// postcondition holds, 12 when `out` waited for the tenant's Pods in vain, 1 for every other failure; the report names what changed and what was verified, never a
 // password or a token.
 if (args.Length > 0 && args[0] == "probe")
 {
@@ -106,5 +106,5 @@ catch (Exception e)
     {
         JobSays.Refusing(e).Write();
     }
-    return 1;
+    return Failures.ExitCode(e);
 }

@@ -33,6 +33,25 @@ public class MoveOptionsTests
         Assert.Equal(("data", "tenant-acme-db", "tenant_acme", "tenant-move"), (o.SecretNamespace, o.SecretName, o.DbName, o.OpenBaoRole));
         Assert.Equal(new DbEndpoint("shared-rw.data.svc.cluster.local.", 5432, CaFile: "/db-ca/ca.crt"), o.Server);
         Assert.Equal("/move", o.Folder);
+        Assert.Equal(TimeSpan.FromMinutes(45), o.PodsWait);
+    }
+
+    /// <summary>Only a stop waits for the tenant's Pods. Without the argument, as an older chart starts it, the Job looks once.</summary>
+    [Fact]
+    public void TheWaitForThePods_IsAnArgumentOfOutOnly_AndCanBeMissing()
+    {
+        const string Flag = "--pods-wait-seconds";
+        string[] without = [.. Args("departing", "move-").Chunk(2).Where(a => a[0] != Flag).SelectMany(a => a)];
+
+        Assert.Equal(TimeSpan.Zero, MoveOptions.Parse(without).PodsWait);
+        Assert.Equal(TimeSpan.FromSeconds(60), MoveOptions.Parse([.. without, Flag, "60"]).PodsWait);
+        foreach (var bad in new[] { "0", "-1", "060", "60s", "" })
+        {
+            Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. without, Flag, bad]));
+        }
+        string[][] others = [Args("copied", "move-acme--in-"), Args("copied", "move-acme--erasures-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-"), Args("refused", "provision-")];
+        Assert.All(others, args => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, Flag, "60"])));
+        Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("departing", "provision-"), Flag, "60"]));
     }
 
     /// <summary>The lists have the generation of the source at both hubs, or they could not be compared.</summary>
@@ -98,8 +117,8 @@ public class MoveOptionsTests
         {
             for (var i = 0; i < args.Length; i += 2)
             {
-                // A tenant can have no encrypted column. Without the folder the program stops before it touches anything.
-                if (args[i] != "--encrypted-columns" && (args[i] != "--move-folder" || args[1] == "erasures"))
+                // A tenant can have no encrypted column. Without the folder the program stops before it touches anything. An older chart gives no wait.
+                if (args[i] is not ("--encrypted-columns" or "--pods-wait-seconds") && (args[i] != "--move-folder" || args[1] == "erasures"))
                 {
                     Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args[..i], .. args[(i + 2)..]]));
                 }
@@ -169,7 +188,7 @@ public class MoveOptionsTests
 
     /// <summary>A little below the Job's own limit in the chart, so that the program can say why it ends.</summary>
     [Theory]
-    [InlineData("out", 14400)]
+    [InlineData("out", 17100)] // and the wait for the Pods
     [InlineData("in", 14400)]
     [InlineData("rehearsal", 14400)]
     [InlineData("erasures", 14400)]
@@ -182,8 +201,12 @@ public class MoveOptionsTests
     public void TheLimit_FollowsTheMode(string mode, int chart)
     {
         Assert.InRange(ModeLimits.Of(mode).TotalSeconds, 200, chart - 1);
-        Assert.Equal(chart == 14400 && mode != "pair", ModeLimits.Of(mode) > TimeSpan.FromHours(3));
+        Assert.Equal(chart >= 14400 && mode != "pair", ModeLimits.Of(mode) > TimeSpan.FromHours(3));
     }
+
+    [Fact]
+    public void TheWaitForThePods_TakesNothingFromTheCopy() =>
+        Assert.Equal(MoveOptions.Parse(Args("departing", "move-")).PodsWait, ModeLimits.Of("out") - ModeLimits.Of("in"));
 
     // ---- what the provisioning Job does for a move
 

@@ -58,6 +58,9 @@ public sealed partial record MoveOptions
     /// <summary>Where the files of the move are. The chart has no argument for it yet.</summary>
     public string? Folder { get; init; }
 
+    /// <summary>In <c>out</c>: how long it waits for the tenant's Pods to end. Zero without the argument: it looks once.</summary>
+    public TimeSpan PodsWait { get; init; }
+
     public static bool Knows(string mode) => mode is "pair" or "out" or "in" or "rehearsal" or "end-move" or "erasures";
 
     public static MoveOptions Parse(IReadOnlyList<string> args)
@@ -67,7 +70,7 @@ public sealed partial record MoveOptions
         {
             "pair" => ["--move-key"],
             "end-move" => ["--move-state"],
-            "out" => [.. Database, "--stop", "--move-entry", "--move-key", "--move-public-key", .. Optional],
+            "out" => [.. Database, "--stop", "--pods-wait-seconds", "--move-entry", "--move-key", "--move-public-key", .. Optional],
             "rehearsal" => [.. Database, "--rehearsal", "--move-key", "--move-public-key", .. Optional],
             "in" => [.. Database, "--stop", "--rehearsal", "--source-generation", "--source-result", "--move-key", .. Optional],
             "erasures" => ["--stop", "--source-generation", "--source-result", "--move-folder"],
@@ -146,6 +149,7 @@ public sealed partial record MoveOptions
             Mark = mode == "in" ? new LoadMark(values.ContainsKey("--rehearsal"), JobOptions.Number("the number", values.GetValueOrDefault("--stop") ?? Get("--rehearsal")), ResultHash(Get("--source-result"))) : null,
             PublicKey = mode == "in" ? null : Get("--move-public-key"),
             Encrypted = values.ContainsKey("--encrypted-columns") ? Columns(Get("--encrypted-columns")) : [],
+            PodsWait = values.ContainsKey("--pods-wait-seconds") ? TimeSpan.FromSeconds(JobOptions.Number("--pods-wait-seconds", Get("--pods-wait-seconds"))) : TimeSpan.Zero,
             Folder = values.ContainsKey("--move-folder") ? Get("--move-folder") : null,
         };
     }
@@ -186,7 +190,8 @@ public static class ModeLimits
 {
     public static TimeSpan Of(string mode) => mode switch
     {
-        "out" or "in" or "rehearsal" or "erasures" => TimeSpan.FromMinutes(235), // moveDeadlineSeconds: 14400
+        "out" => TimeSpan.FromMinutes(280), // 17100: the same work, and 45 minutes for the tenant's Pods
+        "in" or "rehearsal" or "erasures" => TimeSpan.FromMinutes(235), // moveDeadlineSeconds: 14400
         "carry" => TimeSpan.FromDays(7), // a move's folder that is older is reported
         "freeze" or "end-sessions" => TimeSpan.FromSeconds(280), // 300
         _ => TimeSpan.FromMinutes(14), // 900; the pair has the limit of a move and does not need it

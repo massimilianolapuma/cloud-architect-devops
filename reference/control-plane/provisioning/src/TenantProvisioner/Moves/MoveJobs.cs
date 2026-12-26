@@ -27,7 +27,7 @@ public interface ITenantData
 }
 
 /// <summary>
-/// Mode <c>out</c>, at the source, in a stop: closes the login, sees that nothing runs, makes the files, and looks
+/// Mode <c>out</c>, at the source, in a stop: waits until the tenant has no Pod, closes the login, sees that nothing runs, makes the files, and looks
 /// again. If one thing is not so it fails and there is no result. The login stays closed: a later Job opens it
 /// (<see cref="StopPassword.ReopenAsync"/>).
 /// </summary>
@@ -36,11 +36,18 @@ public sealed class OutJob(StopPassword password, ITenantPods pods, ITenantData 
     public TimeSpan Wait { get; init; } = TimeSpan.FromMinutes(3);
     public TimeSpan Pause { get; init; } = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>How long it waits for the Pods before it touches the login. Zero: it looks once.</summary>
+    public TimeSpan PodsWait { get; init; }
+    public TimeSpan PodsPause { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan SayEvery { get; init; } = TimeSpan.FromMinutes(1);
+    public Action<string> Say { get; init; } = Console.WriteLine;
+
     public async Task<SourceResult> RunAsync(MoveTask task, TargetKey target, CancellationToken ct)
     {
         var stop = task.Header.Stop ?? throw new MoveRefusedException("mode out needs a stop: a rehearsal has a mode of its own");
         files.Begin();
         var erasures = await SourceFiles.ErasuresAsync(files, ct); // before the login is closed: a person brings it
+        await WaitForPodsAsync(task.Header.Tenant, ct);
         await using var login = await password.CloseAsync(stop, ct); // holds the lock until the end
         await CheckNothingRunsAsync(task, login.Session, ct);
         var (lists, result) = await SourceFiles.MakeAsync(task, target, login.Password, erasures, data, cipher, files, ct);
@@ -48,6 +55,28 @@ public sealed class OutJob(StopPassword password, ITenantPods pods, ITenantData 
         await password.CheckOldIsRefusedAsync(ct);
         await files.FinishAsync(lists, result.ToString(), ct);
         return result;
+    }
+
+    /// <summary>A migration may be running, and it needs the login. Whoever is still there at the end stops the move, and nothing was changed.</summary>
+    private async Task WaitForPodsAsync(string tenant, CancellationToken ct)
+    {
+        var clock = Stopwatch.StartNew();
+        TimeSpan? said = null;
+        int living;
+        while ((living = await pods.LivingAsync(MoveNames.Key(tenant), ct)) > 0)
+        {
+            var left = PodsWait - clock.Elapsed;
+            if (left <= TimeSpan.Zero)
+            {
+                throw new PodsLeftException(tenant, living);
+            }
+            if (said is null || clock.Elapsed - said >= SayEvery)
+            {
+                Say($"waits for {living} Pod(s) of tenant {tenant} to end");
+                said = clock.Elapsed;
+            }
+            await Task.Delay(left < PodsPause ? left : PodsPause, ct);
+        }
     }
 
     private async Task CheckNothingRunsAsync(MoveTask task, ILoginSession session, CancellationToken ct)

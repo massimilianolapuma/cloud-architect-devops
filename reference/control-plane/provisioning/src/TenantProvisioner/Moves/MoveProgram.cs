@@ -52,7 +52,7 @@ public static class MoveProgram
         var result = o.Mode == MoveMode.Rehearsal
             ? await new RehearsalJob(data, cipher, folder!).RunAsync(task, credential.Password, target, ct)
             : await new OutJob(new StopPassword(new BaoMoveEntries(bao, o.Mounts.KvMount, o.Tenant), new PostgresLogin(server, credential.Username, o.DbName, Wait), credential.Password),
-                new KubernetesPods(), data, cipher, folder!).RunAsync(task, target, ct);
+                new KubernetesPods(), data, cipher, folder!) { PodsWait = o.PodsWait }.RunAsync(task, target, ct);
         Say(JobSays.Of(result), report);
         return report;
     }
