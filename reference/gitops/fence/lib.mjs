@@ -76,13 +76,13 @@ export const examples = Object.fromEntries(readdirSync(EXAMPLES).map((f) => [f.r
 export const file = (over = {}) => Object.entries({ id: 'acme', env: 'prod', generation: 3, tier: 'standard', class: 'customer', cluster: 'in-cluster', ring: 'standard', lifecycle: 'active', ...over }).map(([k, v]) => `${k}: ${JSON.stringify(v)}\n`).join('');
 export const BACKUP = { objectStore: 'backup', storeNamespace: 'backup-store', storePort: 9000 };
 // values: more platform values. Argo CD's part is done here: the namespace of the destination, the tracking id.
-export function tenant(text, { part = 'tenant', platform } = {}) {
+export function tenant(text, { part = 'tenant', platform, chart = CHART } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fence-t-'));
   try {
     writeFileSync(join(dir, 'tenant.yaml'), text);
     writeFileSync(join(dir, 'more.yaml'), JSON.stringify(platform ? { platform } : {}));
     const id = /^id: "?([^"\n]*)/m.exec(text)[1];
-    const out = execFileSync('helm', ['template', 't', CHART, '-f', join(dir, 'tenant.yaml'), '-f', `${CHART}/values.yaml`, '-f', `${CHART}/testdata/cluster.yaml`, '-f', join(dir, 'more.yaml'), '--set-string', `expectedId=${id},expectedCluster=in-cluster,platform.part=${part}`], { encoding: 'utf8' });
+    const out = execFileSync('helm', ['template', 't', chart, '-f', join(dir, 'tenant.yaml'), '-f', `${chart}/values.yaml`, '-f', `${CHART}/testdata/cluster.yaml`, '-f', join(dir, 'more.yaml'), '--set-string', `expectedId=${id},expectedCluster=in-cluster,platform.part=${part}`], { encoding: 'utf8' });
     return part === 'rehearsal' ? applied(yaml(out), `tenant-${id}--rehearsal`, 'provisioning') : applied(yaml(out), `tenant-${id}`, `tenant-${id}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

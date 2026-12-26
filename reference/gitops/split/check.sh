@@ -29,7 +29,6 @@ case "$PART" in application | changeover) ;; *) echo "usage: check.sh applicatio
 SERVER=https://kubernetes.default.svc
 CONTROLLER='[{"server":"https://kubernetes.default.svc","namespace":"*","defaultServiceAccount":"argocd:argocd-application-controller"}]'
 FENCES="tenant-fence tenant-fence-delete product-fence"
-FENCE=tenant-spx- # the tenants of the change-over
 SAVED="${WORK}/saved"; mkdir "$SAVED"
 
 # ------------------------------------------------------------------ shared things, always put back
@@ -44,6 +43,9 @@ fence_off() {
   for f in $FENCES; do kc delete validatingadmissionpolicybinding "$f" >/dev/null; done
   sleep 15; note "the fence is off"
 }
+fence_of() { # fence_of <file>: its policies and bindings. The ConfigMap with this cluster's values stays
+  yq 'select(.kind != "ConfigMap")' "$1" | kc apply -f - >/dev/null; sleep 15
+}
 fence_on() {
   local f
   for f in $FENCES; do if [ -s "${SAVED}/${f}.json" ]; then kc apply -f - < "${SAVED}/${f}.json" >/dev/null; fi; done
@@ -57,9 +59,11 @@ put_back() {
     kc -n argocd delete application spl-none --ignore-not-found >/dev/null || true
     kc -n argocd delete appproject spl-none --ignore-not-found >/dev/null || true
     kc delete namespace spl-none --ignore-not-found --wait=false >/dev/null || true
-  elif fence_close "$FENCE" || rc=1; [ "$rc" -ne 0 ]; then
-    echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
-  elif [ -s "${SAVED}/tenants" ]; then set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
+  elif [ -s "${SAVED}/tenants" ]; then
+    fence_of "${HERE}/../fence/tenant-fence.yaml" || { rc=1; echo "NOT PUT BACK: the policy tenant-fence" >&2; }
+    if [ "$rc" -ne 0 ]; then echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
+    else set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
+  fi
   finish
   exit "$rc"
 }
@@ -301,14 +305,14 @@ for id in spl-a spl-b; do wait_field "$id" .state deleted 1800 "$id"; done
 
 else
 # ================================================================== the old layout
-step "the old layout: the sets, the project and the setting from before the split, on a hub without tenants"
+step "the old layout: the sets, the project, the fence and the setting from before the split, on a hub without tenants"
 kc -n argocd get appproject tenants -o json | jq -c .spec > "${SAVED}/tenants"
 PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
 kc -n argocd delete applicationset products-nonprod products-prod >/dev/null
 # The keys are those of this hub.
 set_spec tenants "$(jq -c --argjson keys "$(kc -n argocd get appproject products -o json | jq -c .spec.sourceIntegrity)" '.spec | .sourceIntegrity = $keys' "${HERE}/one-application/appproject.json")"
-# The policy of now knows no product in the tenant's Application any more. It lets these tenants pass until the end.
-fence_open "$FENCE"
+# The policy of now knows no product in the tenant's Application any more. This is the one of a hub that is changed over.
+fence_of "${HERE}/one-application/tenant-fence.yaml"
 for s in tenants-nonprod tenants-prod; do sed "s|__PLACEHOLDER__|${PLACEHOLDER}|g" "${HERE}/one-application/${s}.json" | kc apply -f - >/dev/null; done
 force=""; case "$(hc upgrade --help)" in *--force-conflicts*) force=--force-conflicts ;; esac
 hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= >/dev/null
