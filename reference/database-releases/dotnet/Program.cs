@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dbrel;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 
-// The same verbs as python/dbrel.py: migrate [--until-shut], backfill, app, admin, tool-alone; and
+// The same verbs as python/dbrel.py: migrate [--until-shut], backfill, app, serve, admin, tool-alone; and
 // sql <folder>, which writes the SQL that EF Core generates, for the class check.
 try
 {
@@ -18,6 +19,7 @@ try
         case "backfill": Migrator.Backfill(); break;
         case "tool-alone": Migrator.Tool(); Migrator.Say("the tool ended without an error"); break;
         case "app": Lines(new App().Do); break;
+        case "serve": Serve(); break;
         case "admin": Lines(new Admin().Do); break;
         case "sql": Generate(args[1]); break;
         default: throw new Stop(2, "unknown command");
@@ -35,6 +37,32 @@ static void Lines(Func<JsonObject, JsonNode?> run)
         try { o["ok"] = run(JsonNode.Parse(line)!.AsObject()); }
         catch (Exception e) { o["error"] = Db.One(e); }
         Migrator.Say(o.ToJsonString());
+    }
+}
+
+// The application in a Pod: writes one item every second, until SIGTERM.
+static void Serve()
+{
+    var app = new App();
+    using var stop = new ManualResetEventSlim();
+    using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, s => { s.Cancel = true; stop.Set(); });
+    var release = int.Parse(Migrator.Me.Release.Split('.')[1], System.Globalization.CultureInfo.InvariantCulture);
+    var started = false;
+    for (var n = 1; !stop.IsSet; n++)
+    {
+        try
+        {
+            if (!started)
+            {
+                app.Do(new JsonObject { ["op"] = "start" });
+                started = true;
+                Migrator.Say($"{Migrator.Name} started as {Env.Get("DR_USER")}");
+                File.WriteAllText("/tmp/ready", "");
+            }
+            app.Do(new JsonObject { ["op"] = "put", ["id"] = 1000L + release, ["label"] = Migrator.Name, ["number"] = 1000L + (10 * release) + (n % 10) });
+        }
+        catch (Exception e) { Migrator.Say(Db.One(e)); }
+        stop.Wait(1000);
     }
 }
 

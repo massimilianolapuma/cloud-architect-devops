@@ -28,7 +28,7 @@ async function script(name, args, more) {
 function postgres(name, argv, more) {
   const db = `tenant_${name.toLowerCase().replace(/-/g, "_")}`; const box = 'cad-dbrel-postgres';
   return new Stack(name, argv, env(db, 'postgres', { DR_ENGINE: 'postgres' }), {
-    denied: /42501/, keepsHolder: /2BP01/, untrusted: /certificate|SSL/, invalidIndex: true, duplicate: /23505/, tamper: { ...tamper('app'), 'a right for itself': sql(`GRANT ${db} TO ${db}__r_1_6`) }, reads, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']],
+    denied: /42501/, keepsHolder: /2BP01/, serves: true, untrusted: /certificate|SSL/, invalidIndex: true, duplicate: /23505/, tamper: { ...tamper('app'), 'a right for itself': sql(`GRANT ${db} TO ${db}__r_1_6`) }, reads, kills: [['1.6.1', 'number'], ['1.6.2', 'fix']],
     copy(build, attempt, dir, x) { this.env.DR_COPIES = dir; return script('pg-copy.sh', [build, attempt, dir], { DR_DB: db, PGUSER: `backup_${db}`, PGPASSWORD: process.env.DR_PASSWORD, PGHOST: '127.0.0.1', PG_RUN: `podman ${PODMAN.join(' ')} -e PGUSER -e PGPASSWORD -e PGHOST ${box}`, ...x }); },
     loseCopies: async (dir) => clear(dir),
     async readCopy(dir) {

@@ -1,6 +1,6 @@
 // E0 and E2 to E7: the same cases for every engine and tool. Each returns after its assertions or throws.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Lines, Stack, sleep } from './harness.mjs';
@@ -111,6 +111,15 @@ export const cases = {
     // The control: 1.6 has its rights. Only PostgreSQL refuses to drop it, so elsewhere what the login holds is the proof, not the drop.
     assert.ok((await holds('1.6')).length > 0, 'the control has to see the rights of 1.6'); const kept = await drop('1.6');
     if (w.s.keepsHolder) { error(kept, w.s.keepsHolder); eq(await w.do('names'), names('1.6', '1.7')); eq((await w.facts()).rights, ['1.6', '1.7']); } else { eq(Object.keys(kept), ['ok']); eq(await w.do('names'), names('1.7')); w.note('this engine drops a login that still has its rights too'); }
+  },
+  'E2 the application as a Pod runs it: ready after its start row, a write every second, and a good end on SIGTERM': async (w) => {
+    if (!w.s.serves) { w.note('not run: this stack has no Pod on the cluster, so its program has no such command'); return; }
+    const ready = '/tmp/ready'; rmSync(ready, { force: true }); await w.fresh(); const run = w.s.start('serve', { DR_BUILD: '1.5.1', DR_USER: w.s.login('1.5') });
+    try {
+      await run.until(/1\.5\.1 started as /); const code = async () => (await w.rows())[1005]?.code; const end = Date.now() + 20000; const seen = new Set();
+      while (seen.size < 2) { assert.ok(Date.now() < end, `two different values did not come: ${[...seen]}: ${run.out}`); const c = await code(); if (c) seen.add(c); await sleep(200); }
+      assert.ok(existsSync(ready), 'the probe of the Pod looks for this file'); run.p.kill('SIGTERM'); assert.equal((await run.done).code, 0, run.out);
+    } finally { await run.kill(); rmSync(ready, { force: true }); }
   },
   'E2 the application against each fact: every write is refused, its own start row is accepted': async (w) => {
     await w.fresh(); const { '1.6.1': a } = await w.upTo('1.6.1'); const before = await w.facts();

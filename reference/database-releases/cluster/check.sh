@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# K1 to K3 of design.md on PostgreSQL, through Argo CD. The writer's decisions come from ../writer; the
+# K1 to K3 of design.md on PostgreSQL, through Argo CD, with the image of DR_STACK (python, dotnet). The writer's decisions come from ../writer; the
 # commits are signed with the test key of the promotion piece. PASS: asserted. RECORDED: observed.
 #   check.sh            K1 to K3
 #   check.sh failures   up to the returned file of K2, and then how long it waits when nobody ends the sync
@@ -13,6 +13,7 @@ PART="${1:-normal}"
 connect
 has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
 
+note "the image: ${DR_IMAGE}"
 step "K1 a tenant and its first release under the rules"
 sync_clone tenants; tenant "$T" prod early active; push_as tenants tenant-manager "tenant(${T}): onboard"
 expect 420 "${T} on the placeholder" "$T" on_placeholder "$T"
@@ -23,6 +24,7 @@ commit_file advance 1.5.1; released
 pass "K1 DatabaseRole and External Secrets made the login of 1.5; the application runs with it, the migration Job with the owner's"
 open_sessions() { sql postgres "select count(*) filter (where s.ssl) || ' of ' || count(*) from pg_stat_ssl s join pg_stat_activity a using (pid) where a.usename = '$(login_of 1.5)'"; }
 n="$(open_sessions)"; [ "${n% of *}" = "${n#* of }" ] && [ "${n% of *}" != 0 ] || fail "K1: sessions of 1.5 with TLS: ${n}"
+if [ "$DR_STACK" = python ]; then # the client of these Pods is a line of Python; Npgsql and its CA are E0, in containers
 # The workload's own image, environment and login, in a Pod that only connects; what is changed is the CA
 # file (that of the other PostgreSQL server of this cluster) or the name of the server.
 kc -n "$TNS" create configmap other-ca --from-literal=ca.crt="$(secret_field control-plane registry-ca 'ca\.crt')" >/dev/null
@@ -41,6 +43,10 @@ said="$(probe tls-other-name "(.spec.containers[0].env[] | select(.name == \"DR_
 case "$said" in *"does not match host name"*) ;; *) fail "K1: a name that is not in the certificate was not refused: ${said}" ;; esac
 kc -n "$TNS" delete configmap other-ca >/dev/null
 pass "K1 the application's sessions use TLS (${n}); the client connects with the CA of the server, and refuses another CA and a name that is not in the certificate"
+else
+  pass "K1 the application's sessions use TLS (${n})"
+  note "not run on this image: another CA and another name of the server, whose probe is written in Python"
+fi
 # Stands for the provisioning Job of the real tenant chart, which writes the mark after the change of password.
 q "update release.state set owner_mark = true" >/dev/null
 
@@ -165,4 +171,4 @@ on "$T2"
 [ "$(neighbour)" = "$second" ] && [ "$(running "$T2")" = 1.5.1 ] && [ "$(roles)" = "${TDB} $(login_of 1.5)" ] || fail "K3: ${T2} has changed: $(neighbour), roles $(roles)"
 pass "K3 after every move and the purge of the first tenant, ${T2} has the same Pod, password, roles and rights"
 FINISHED=yes
-echo; echo "K1 to K3 done in $((SECONDS - started)) s"
+echo; echo "K1 to K3 done with the ${DR_STACK} image in $((SECONDS - started)) s"

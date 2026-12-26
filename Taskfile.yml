@@ -76,7 +76,7 @@ tasks:
       - bash reference/pipelines/checks/check.sh
 
   db-releases:check:
-    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L7; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
+    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L8; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
     cmds:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick
@@ -391,13 +391,10 @@ tasks:
       - bash reference/database-releases/check.sh {{.CLI_ARGS}}
 
   ref:database-releases-cluster:
-    desc: Prove one login per release through Argo CD on minikube cad, PostgreSQL only (move forward and back, a refused build, a suspension during a backfill, a purge; K1-K3); needs ref:gitops-bootstrap
+    desc: Prove one login per release through Argo CD on minikube cad, PostgreSQL only (move forward and back, a refused build, a suspension during a backfill, a purge; K1-K3), with the Python image and then the .NET one; needs ref:gitops-bootstrap; name python or dotnet after -- to run one
     cmds:
       - task: machine:status
-      - bash reference/database-releases/cluster/down.sh
-      - bash reference/database-releases/cluster/up.sh
-      - bash reference/database-releases/cluster/check.sh
-      - bash reference/database-releases/cluster/down.sh
+      - bash reference/database-releases/cluster/run.sh {{.CLI_ARGS}}
 
   ref:database-releases-cluster-failures:
     desc: On request, not in e2e. Measure on minikube cad how long a returned release file waits behind the retries of a refused build when nobody ends its sync; about 25 minutes

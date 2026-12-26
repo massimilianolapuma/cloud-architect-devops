@@ -15,12 +15,15 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 | Command | Result |
 |---|---|
 | `task db-releases:check` | 2026-12-24, exit 0 in 7.3 s: 85 tests, 31 of them of the model, 4 of the rule of the connection (L6) and 7 of the names (L7); its quick mode finds nothing in 8 scenarios and finds the 15 seeded faults |
+| The same, with L8 and the correction below | 2026-12-26, 14:05, exit 0 in 7.0 s: 88 tests |
 | `task ref:database-releases` | 2026-12-24, exit 0 in 16 min 31 s, builds included: 25 checks of the drivers' TLS and 134 cases, on PostgreSQL 62 (31 for each stack), SQL Server 36, MongoDB 36 |
 | `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 20 min 18 s, 12 PASS (K1 to K3), on a profile made new |
 | The same, commit `6295e5a` | 2026-12-25, 11:49 to 12:09, exit 0 in 1227 s, 12 PASS, on a hub with the fence, which let `tenant-gp-*` through while the piece ran; `down.sh` closed it |
 | The same, commit `a2cc505` | 2026-12-26, 02:00 to 02:19, exit 0 in 1137 s, 12 PASS; the fence let `tenant-gp-*` through again |
 | `task ref:database-releases-cluster-failures` | **Not run as a task.** Its one measure was taken by hand, see K2 |
 | `task db-releases:model` | exit 0 in 313.7 s on 2026-12-24: 11 scenarios, each 'complete, nothing found' (5,549 to 6,302,385 states). With one rule off at a time, four show no violation: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone` |
+
+**Every run on the cluster in this table used the Python image**, and every run in containers came before the correction of 2026-12-26.
 
 The engines keep their data in memory, one engine at a time. The programs are processes of the Mac that reach the engine through a published port.
 
@@ -38,6 +41,11 @@ The engines keep their data in memory, one engine at a time. The programs are pr
 - *Rendered charts, offline.* Eight tenants, among them `acme`, `acme-1-6`, `acme-1-7`, `acme-corp`, `acme-db-ca`: no object, role of the server or Secret opened by a Role is shared. With the old names 16 were: for `acme-1-6` and for `acme-1-7`, the Secret with the password, its generator, the ExternalSecret, the role in the server, its `DatabaseRole`, the Role, its binding and the right to read the Secret. With the longest id and release number every name fits in 63 characters.
 - *The engines, on every stack.* `tenant_acme` moved two releases, shut one out and was made again; `tenant_acme_corp` and `tenant_acme_1_6` kept rights and data, and an open session of each went on writing. The owner of `tenant_acme_1_6` is refused at the door of `tenant_acme`'s database.
 - *The same with the old names put back on purpose.* On SQL Server the owner of `tenant_acme_1_6` got into the database of `tenant_acme` and its migration tool ran there with exit 0. On PostgreSQL it got in and was stopped only at a table. MongoDB keeps the users of each database apart, so there the names did not meet; that run ended earlier, at a fault of the client that it uncovered and that is repaired.
+
+**L8, the rights that the .NET migrator gives and takes**, offline: it reads the SQL and runs none.
+
+- Until 2026-12-26 the migrator gave `USAGE` on the schemas `app` and `release` and did not take it back. The test failed on that code for PostgreSQL ("SCHEMA app", "SCHEMA release") and passed for SQL Server, which is given no right on a schema. After the correction in `dotnet/Rights.cs` both pass.
+- That PostgreSQL then drops the login is **not seen yet**: see "Not exercised live".
 
 **E1, the barrier of a shared server** (the owner has no right on the server).
 
@@ -59,7 +67,7 @@ While the barrier waits, SQL Server also blocks whoever reads the pair.
 - *E6.* No removal without a compared copy of the same run; a copy that lacks a value is not recorded; a deleted copy is noticed; the values were read back from the copy after the removal.
 - *E7.* Killed after the rights, while it waited for a lock, and in a first run: the second run completed. On PostgreSQL the killed index build left an **invalid index**, which the second run replaced. A second migrator exits 12. With a limit of 1 s and two tries the migrator gave up after 3.5 to 3.7 s (MongoDB, with 5 s: 11.2 s), and the release before kept working. Alone, going back: EF Core and migrate-mongo do nothing, Alembic ends with an error.
 
-**K1 to K3**, PostgreSQL through Argo CD, times from the commit to a healthy tenant.
+**K1 to K3**, PostgreSQL through Argo CD, the Python image only, times from the commit to a healthy tenant.
 
 - *The connection.* The Jobs and the application verify the server's certificate with the CA of CloudNativePG, which the charts deliver; the application's session was encrypted. The same Pod with the CA of the cluster's other PostgreSQL server was refused ("certificate verify failed"), and so was the right CA with the server's address instead of its name ("does not match host name").
 - *Two tenants side by side*, `gp-dr` and `gp-dr-1-5`. Each has its own roles and rights, and the Kubernetes API lets each read its own Secrets and none of the other's. After every move and the purge of the first, the second had the same Pod, password, roles and rights.
@@ -116,6 +124,8 @@ Versions: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (Developer edition, under R
 
 ## Not exercised live
 
+- **The correction of 2026-12-26 on an engine.** The machine was taken by another series of runs. Not run: the two new cases of E2, "a login that was shut out can be dropped" and "the application as a Pod runs it", on any stack; and so neither the failure of the .NET stack before the correction nor its success after it.
+- **The .NET image on the cluster**: it was never built there, and K1 to K3 have not run on it. On the Mac only its folder was laid out, and its program was started from there without a database (exit 12, "busy").
 - **A CA in the trust store of the system**, SqlClient with a CA on macOS or Windows, and a renewal of CloudNativePG's CA while a tenant runs.
 - **`gate/pg-copy.sh` with a server that is not loopback**: only what it hands to `psql` and `pg_dump` was looked at. Its container in the chart got the address of the server (`PGHOST` and the other names that these tools read) after the cluster run: a chart test covers it, no run does.
 - **OpenBao in K1**: the piece's chart delivers the Secrets with External Secrets from the database's namespace.
