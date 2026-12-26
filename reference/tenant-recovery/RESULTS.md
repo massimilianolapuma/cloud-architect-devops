@@ -1,5 +1,16 @@
 # Restore of one tenant: results
 
+## 2026-12-26: after the moves between hubs came in
+
+Commit `a2cc505`, on a bootstrap made new for it. The provisioner, the tenant chart and the fence had changed since the runs below. Lowest free disk of the machine 3,996 MiB.
+
+| Command | When | Result |
+|---|---|---|
+| `task ref:tenant-recovery` | 02:26 to 02:44, 1061 s | **Exit 0**: `R1 to R10 passed in 684 s` |
+| `task ref:tenant-recovery-failures` | 02:44 to 03:02, 1077 s | **Exit 0**: `F1 to F4 passed in 654 s` |
+
+As below, the fence lets `tenant-rec-*` through, and no tenant that has moved between hubs was restored.
+
 ## 2026-12-25: with the CA of the database servers and the fence
 
 Commit `5ed9ea3`, on the bootstrap of the same day.

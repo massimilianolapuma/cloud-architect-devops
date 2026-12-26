@@ -2,6 +2,8 @@
 
 ## On a hub with the fence
 
+The latest run is on commit `a2cc505`, after the moves between hubs came into the provisioner, the tenant chart and the fence: `task ref:gitops-promotion`, 2026-12-26 00:47 to 01:48 local time, **exit 0**, `G1 to G11 passed, in 3534 s`, 26 assertions. As in the run below, the fence let `tenant-gp-*` through.
+
 `task ref:gitops-promotion`, commit `7f385b6`, 2026-12-25 13:28 to 14:30 local time, **exit 0**: `gitops-promotion: G1 to G11 passed, in 3675 s`. The fence around tenants' Applications let `tenant-gp-*` through while the piece ran, because it has a tenant chart of its own, and `down.sh` closed it. So the run shows nothing of the fence.
 
 ## Second run, with the settings that are recommended now

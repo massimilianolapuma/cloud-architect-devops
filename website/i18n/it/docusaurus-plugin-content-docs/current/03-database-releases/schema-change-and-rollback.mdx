@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 5a4235dc7fd94c717a83a85d7cd484a1f14f756813d15a42d1dd3a3302a3a44f
+source_sha256: 72eada50e1e0e4d2d51bae89259fc73839231b6aafbfcc39c584c3b915e1b213
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -671,7 +671,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | E6 | Nessuna rimozione senza una copia confrontata della stessa esecuzione |
     | E7 | Interrotto in tre punti: la seconda esecuzione si è completata. Un secondo migrator esce con 12. Il limite sul lock regge |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s.
 
     | Id | Che cosa è passato | Tempo, un'esecuzione locale ciascuno |
     |---|---|---|

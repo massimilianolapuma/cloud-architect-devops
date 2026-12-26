@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-09
-source_sha256: 05af885cefb252f9c25c49b343dad40c8f9609dd35a612b982c3eb2b42095183
+source_sha256: f8ca0ff8aeb5d103414c58362db8abf1a0b67f84f4c38857f34bb5012e05cd87
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -1103,7 +1103,7 @@ Ciò che il pezzo non può mostrare, per progetto: la condizione C1; ogni serviz
 
 - **Provato dal vivo in locale:**
   - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:operator-access` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` È l'esecuzione che copre la policy di admission `oa-openbao-issuer`: sei tentativi di OpenBao fuori dal prefisso `oa-bao-` rifiutati, e i controlli superati (E7). Quella policy non controllava ancora il Role di un binding.
-  - `task ref:operator-access`, 2026-12-22, dopo quell'esecuzione, con la policy mostrata in questo capitolo: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` Un settimo tentativo, il binding del Role proprio di OpenBao, è rifiutato (E7).
+  - `task ref:operator-access`, 2026-12-22, dopo quell'esecuzione, con la policy mostrata in questo capitolo: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` Un settimo tentativo, il binding del Role proprio di OpenBao, è rifiutato (E7). L'ultima esecuzione, 2026-12-26 al commit `a2cc505`: **exit 0**, le stesse asserzioni, in 634 s.
   - **`task ref:operator-access`, 2026-12-10: exit 0** (`reference/operator-access/RESULTS.md`). `check.sh` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` È stato eseguito sulla macchina Podman `cad`, profilo minikube `cad` v1.39.0 con Kubernetes v1.37.0, OpenBao 2.7.3, CloudNativePG 1.30.2 con PostgreSQL 17.12 e pgaudit 17.2, e RustFS 1.0.6. Che cosa ha mostrato, ciascuno solo su quelle versioni:
     - **Base chiusa (E1):** all'identità dell'operatore sono stati rifiutati `pods/exec`, `pods/log`, `pods/portforward` e `get secrets` in un namespace di tenant e `pods/exec` nel namespace del database.
     - **Approvazione da parte di una seconda persona (E2):** la richiesta è stata trattenuta; l'autorizzazione del richiedente stesso è stata rifiutata (`token owner cannot be approver`); l'autorizzazione di un utente fuori dal gruppo degli approvatori non ha sbloccato nulla; quella dell'approvatore sì.
