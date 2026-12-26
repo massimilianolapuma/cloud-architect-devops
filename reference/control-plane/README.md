@@ -219,12 +219,13 @@ What a tenant looks like:
     verification, what was verified absent, the date, and that no backup is
     configured in the proof.
     What is still there after `Observer:DeletionLateMinutes` (30) is reported once, `deletion-late`: a deletion waits for the
-    retries of a failed sync, 16 minutes were seen.
+    retries of a failed sync, 16 minutes were seen. The same event, with a `reason`, reports a purge that is not applied that long after `purge-started`.
   - Rights: get, list and watch on Applications and get on the AppProjects `tenants` and `products` in `argocd`, list
     on Jobs in `provisioning`, list on Pods in each tenant's namespace (bound by the tenant chart), get on namespaces, list on PersistentVolumes; and one write, below.
 - **A closed window** (`Observer/SyncWindows.cs`; TR-D25). *How the service learns of it*: it reads the
-  sync windows of both AppProjects and evaluates them. They have to be the same: if they differ the closed one holds the
-  tenant, and the log says so once. The Application does not say it: in Argo CD
+  sync windows of both AppProjects and evaluates them. They have to match both Applications of a tenant alike, so a window names
+  `tenant-<id>` and `tenant-<id>--product` in both projects. Where they do not, the closed one holds a tenant that is being opened, but a
+  release runs whenever the product's is open: the log names each such tenant once, and `held` says nothing of it. The Application does not say it: in Argo CD
   v3.6.7 the controller only logs "Sync prevented by sync window" and leaves the Application
   `OutOfSync` without a condition (`controller/appcontroller.go`). The evaluation follows that version's
   code (deny before allow, `manualSync`, time zones, the matching rules, robfig/cron schedules); 20,000

@@ -223,6 +223,13 @@ public sealed class ProductWaitsTests
         Assert.Null(one.WhyNotStart([Row(TenantStates.Migrating, MovePhases.Close), Row(TenantStates.Failed, MovePhases.Copy)]));
     }
 
+    /// <summary>A service that ends reads nothing: its database may be the reason why it ends.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheCheck_HasNothingToDo_WhenTheServiceStops(bool apart) =>
+        Assert.Same(Task.CompletedTask, new ProductLayoutCheck(null!, new ProductLayout(apart)).StopAsync(default));
+
     /// <summary>The way back of the change-over: no file has the field, so the service has to start, or nobody could close a tenant.</summary>
     [Fact]
     public async Task ATenantThatWasSuspendedWhileItWaited_DoesNotKeepTheServiceFromStarting()

@@ -29,7 +29,7 @@ public sealed class ObserverOptions
 
     public bool ProductApart => Enabled && !string.IsNullOrEmpty(ProductsProject);
 
-    /// <summary>After how long the Applications and the namespace of a removed tenant are reported. Behind the retries of a failed sync a deletion takes 16 minutes (T3).</summary>
+    /// <summary>After how long a purge that is not applied is reported, and then the Applications and the namespace of a removed tenant. Behind the retries of a failed sync a deletion takes 16 minutes (T3).</summary>
     public int DeletionLateMinutes { get; set; } = 30;
 
     /// <summary>After how long a purge that waits for the last Pod is reported.</summary>

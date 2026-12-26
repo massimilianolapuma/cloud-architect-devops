@@ -39,16 +39,16 @@ public sealed partial class SyncWindows
             .ToList());
     }
 
-    /// <summary>Whether two projects have the same windows. A window that names an Application names the product's in the other one.</summary>
-    public bool SameAs(SyncWindows other) => Texts().SequenceEqual(other.Texts());
+    /// <summary>
+    /// Whether the two Applications of one tenant have the same windows, each in its own project. The windows that match
+    /// them count, not the names in them: a window that names <c>tenant-x</c> in both projects matches nothing in that of
+    /// the products, whose Application is <c>tenant-x--product</c>.
+    /// </summary>
+    public bool SameFor(ApplicationState app, SyncWindows other, ApplicationState otherApp) => Of(app).SetEquals(other.Of(otherApp));
 
-    private IEnumerable<string> Texts() => _windows
-        .Select(w => JsonSerializer.Serialize(w with
-        {
-            Applications = w.Applications.Select(a => a.EndsWith(Product, StringComparison.Ordinal) ? a[..^Product.Length] : a).Order(StringComparer.Ordinal).ToArray(),
-        })).Order(StringComparer.Ordinal);
-
-    private const string Product = "--product";
+    /// <summary>The windows that match an Application, without what they match it by.</summary>
+    private HashSet<(string, string, string, bool, string)> Of(ApplicationState app) =>
+        _windows.Where(w => Matches(w, app)).Select(w => (w.Kind, w.Schedule, w.Duration, w.ManualSync, string.IsNullOrEmpty(w.TimeZone) ? "UTC" : w.TimeZone)).ToHashSet();
 
     /// <summary>Whether a new sync of the Application may start now, automatic or manual.</summary>
     public bool CanSync(ApplicationState app, bool manual, DateTimeOffset now)

@@ -305,7 +305,7 @@ public static class EventKinds
     /// <summary>A purge that could begin is held up by Pods of the tenant, or because nobody can tell whether there are any.</summary>
     public const string PurgeWaitsForPods = "purge-waits-for-pods";
 
-    /// <summary>Applications or namespace are still there long after the tenant file was removed.</summary>
+    /// <summary>A purge is not applied long after it started, or Applications or namespace are still there long after the tenant file was removed.</summary>
     public const string DeletionLate = "deletion-late";
 
     /// <summary>The copy phase of a tier change was applied: the data is on the new cluster.</summary>

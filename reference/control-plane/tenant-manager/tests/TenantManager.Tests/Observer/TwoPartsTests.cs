@@ -650,6 +650,29 @@ public sealed class TwoPartsTests
         Assert.Single(_log.All, l => l.Contains("windows of the projects tenants and products differ"));
     }
 
+    /// <summary>
+    /// One name in both projects: in that of the products it matches nothing, so a release runs at once. A ready tenant
+    /// waits for nothing and is not held, so the report is all that tells it, and it names the tenant.
+    /// </summary>
+    [Fact]
+    public async Task AWindowThatMissesTheProduct_IsReported_WithTheTenant_AndAgainWhenItComesBack()
+    {
+        Seed(TenantStates.Ready);
+        (_cluster.Windows, _cluster.ProductWindows) = (Closed("tenant-acme"), Closed("tenant-acme"));
+        int Reports() => _log.All.Count(l => l.Contains("windows of the projects tenants and products differ") && l.Contains("acme"));
+
+        await Round();
+        await Round();
+        Assert.Equal(1, Reports());
+        Assert.Null(Row().HeldSince);
+
+        _cluster.ProductWindows = Closed("tenant-acme--product");
+        await Round();
+        _cluster.ProductWindows = Closed("tenant-acme");
+        await Round();
+        Assert.Equal(2, Reports());
+    }
+
     // ---------------------------------------------------------------- a purge waits for the last Pod
 
     public static IEnumerable<object[]> BothPurges => [["offboarding", true], ["offboarding", false], ["copy", true]];
@@ -784,6 +807,60 @@ public sealed class TwoPartsTests
         Assert.Equal(TenantStates.Deleted, Row().State);
         var verified = _registry.Events.Single(e => e.Kind == EventKinds.Deleted).Detail!["verified"]!.AsArray().Select(v => v!.GetValue<string>()).ToArray();
         Assert.Equal(["Application tenant-acme absent", "Application tenant-acme--product absent", "namespace tenant-acme absent", "no PersistentVolume claimed in tenant-acme"], verified);
+    }
+
+    /// <summary>
+    /// A purge that has started and is never applied, whichever part or window keeps it. Counted from its start, and the
+    /// removal of the file begins a wait of its own.
+    /// </summary>
+    [Theory]
+    [InlineData("platform", false)]
+    [InlineData("product", false)]
+    [InlineData("product", true)]
+    public async Task APurgeThatIsNeverApplied_IsReportedOnce_AndWhatComesAfterItToo(string part, bool window)
+    {
+        Prepare("purge");
+        var started = _registry.Events.Last(e => e.Kind == EventKinds.PurgeStarted).At;
+        (_cluster.App, _cluster.ProductApp) = part == "platform" ? (Break(Platform(), "out of sync"), Product()) : (Platform(), Break(Product(), "out of sync"));
+        _cluster.ProductWindows = window ? Closed("*", manualSync: false) : SyncWindows.None;
+
+        _now = started.AddMinutes(30).AddMilliseconds(-1);
+        await Round();
+        Assert.Equal(0, Count(EventKinds.DeletionLate));
+        _now = started.AddMinutes(30);
+        await Round();
+        _observer = null;
+        await Round();
+        var late = Assert.Single(_registry.Events, e => e.Kind == EventKinds.DeletionLate);
+        Assert.Contains("OutOfSync", late.Detail!["reason"]!.GetValue<string>());
+        Assert.Equal((TenantStates.Deleting, 0), (Row().State, _writer.Removed.Count));
+
+        (_cluster.App, _cluster.ProductApp) = (Platform(), Product());
+        await Round();
+        Assert.Single(_writer.Removed);
+        _now = DateTimeOffset.UtcNow.AddMinutes(31);
+        await Round();
+        await Round();
+        Assert.Equal(2, Count(EventKinds.DeletionLate)); // the Applications do not go: another wait
+    }
+
+    /// <summary>An earlier purge of the same generation, held after a disaster, says nothing of this one.</summary>
+    [Fact]
+    public async Task APurgeThatStartsAgain_HasItsOwnClock()
+    {
+        Prepare("purge");
+        _registry.AddEvent("acme", 1, EventKinds.DeletionLate, "tenant-manager");
+        await Task.Delay(20);
+        _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
+        var again = _registry.Events[^1].At;
+        _cluster.App = Break(Platform(), "degraded");
+
+        _now = again.AddMinutes(30).AddMilliseconds(-1);
+        await Round();
+        Assert.Equal(1, Count(EventKinds.DeletionLate));
+        _now = again.AddMinutes(30);
+        await Round();
+        Assert.Equal(2, Count(EventKinds.DeletionLate));
     }
 
     /// <summary>A volume waits for a person, however long.</summary>
