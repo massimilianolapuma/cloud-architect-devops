@@ -163,7 +163,8 @@ test('F2 refuses an archive that is read in two ways: a schema hidden by .helmig
     return gzipSync(readFileSync(join(dir, 'a.tar')));
   };
   checkTemplates(changed('as-it-was', () => {})); // control
-  for (const [name, member, content, why] of [['hidden', 'product/.helmignore', 'values.schema.json\n', /\.helmignore/], ['second', 'product/values.schema.json', '{}', /values\.schema\.json.*twice/], ['outside', 'other.yaml', 'a: 1\n', /other\.yaml.*outside/]])
+  for (const [name, member, content, why] of [['hidden', 'product/.helmignore', 'values.schema.json\n', /\.helmignore/], ['second', 'product/values.schema.json', '{}', /values\.schema\.json.*twice/], ['outside', 'other.yaml', 'a: 1\n', /other\.yaml.*outside/],
+    ['overrides', 'product/.argocd-source.yaml', 'helm: {skipSchemaValidation: true}\n', /\.argocd-source\.yaml.*overrides/], ['for-one', 'product/.argocd-source-tenant-acme--product.yaml', 'helm: {}\n', /\.argocd-source-tenant.*overrides/]])
     assert.throws(() => checkTemplates(changed(name, (dir, add) => { writeFileSync(join(dir, member), content); add(member); })), why, name);
   assert.throws(() => checkTemplates(changed('a-link', (dir, add) => { symlinkSync('../values.yaml', join(dir, 'product/templates/link.yaml')); add('product/templates/link.yaml'); })), /neither a file nor a folder/);
   assert.throws(() => checkTemplates(changed('a-name', (dir, add) => { writeFileSync(join(dir, 'product/templates\\x.yaml'), 'a: 1\n'); add('product/templates\\x.yaml'); })), /name.*not plain/);
