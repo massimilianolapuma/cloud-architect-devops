@@ -215,6 +215,8 @@ for account in tenant-secrets product-deployer tenant-bprobe; do b24_no "a Pod t
 b24_no "a Service on a node's port" "$service" '.spec.type = "NodePort"'
 b24_no "a Service with addresses outside" "$service" '.spec.externalIPs = ["192.0.2.1"]'
 b24_no "an object with a finalizer" "$map" '.metadata.finalizers = ["example.com/never"]'
+b24_no "a Pod with a finalizer" "$workload" '.spec.template.metadata.finalizers = ["example.com/never"]'
+b24_no "a Pod that pushes others out" "$workload" '.spec.template.spec.priorityClassName = "system-node-critical"'
 b24_no "an object with an owner" "$map" '.metadata.ownerReferences = [{apiVersion: "v1", kind: "ConfigMap", name: "x", uid: "x"}]'
 b24_no "an object with the platform's mark" "$map" '.metadata.annotations["argocd.argoproj.io/tracking-id"] |= sub("--product"; "")'
 b24_no "an object that Argo CD may replace" "$map" '.metadata.annotations["argocd.argoproj.io/sync-options"] = "Replace=true,Force=true"'
@@ -223,4 +225,4 @@ b24_refused "a change of tenant-secrets" "$out"
 if out="$(kc -n tenant-bprobe delete serviceaccount tenant-secrets --as "$deployer" --dry-run=server 2>&1)"; then fail "a product may delete tenant-secrets"; fi
 b24_refused "the deletion of tenant-secrets" "$out"
 b24_down; trap cleanup EXIT
-pass "product-deployer has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product (${kinds% }) passes the fence, eleven other requests do not; tenant-manager lists Pods only where the tenant chart lets it"
+pass "product-deployer has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product (${kinds% }) passes the fence, thirteen other requests do not; tenant-manager lists Pods only where the tenant chart lets it"

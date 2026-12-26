@@ -58,6 +58,8 @@ export function checkObjects(rendered, { suspended, allowHooks }) {
     for (const of of [metadata, job?.metadata, pod?.metadata]) for (const k of ['ownerReferences', 'finalizers']) if (Object.hasOwn(of ?? {}, k)) throw new Error(`the chart gives a ${kind} ${k}`);
     const account = [kind === 'ServiceAccount' ? metadata.name : null, pod?.spec?.serviceAccountName, pod?.spec?.serviceAccount].find((a) => PLATFORM_ACCOUNT.test(a ?? ''));
     if (account) throw new Error(`the chart uses the account ${account} in a ${kind}: it is the platform's`);
+    // A Pod with a higher priority pushes others out of a full node: the platform's, or another tenant's.
+    if (pod?.spec?.priorityClassName || Object.hasOwn(pod?.spec ?? {}, 'priority')) throw new Error(`the chart gives the Pods of a ${kind} a priority`);
     if (!KINDS.has(kind)) throw new Error(`the chart renders a ${kind}, which a product chart may not hold`);
     if (Object.hasOwn(metadata, 'namespace')) throw new Error(`the chart names a namespace for a ${kind}: objects go to the tenant's namespace`);
     if (!allowHooks && Object.keys(metadata.annotations ?? {}).some((k) => /^(argocd\.argoproj\.io|helm\.sh)\/hook/.test(k))) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);

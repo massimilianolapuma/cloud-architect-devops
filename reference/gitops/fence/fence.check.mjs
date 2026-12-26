@@ -1,4 +1,4 @@
-// Checks W0 to W8, part of `task charts:check`: the policies of tenant-fence.yaml and product-fence.yaml, without a cluster.
+// Checks W0 to W9, part of `task charts:check`: the policies of tenant-fence.yaml and product-fence.yaml, without a cluster.
 // The expressions run in the API server's own code (eval/main.go, k8s.io/apiserver 0.37.0). The objects are
 // what the tenant chart renders, with the tracking id that Argo CD writes and the fields that the API server and
 // CloudNativePG add; the wrong ones are the same objects with one thing changed. Helm, yq, curl and Go; the Go
@@ -24,7 +24,7 @@ before(() => execFileSync('go', ['build', '-o', join(tmp, 'eval'), '.'], { cwd: 
 
 let dearest = { cost: 0 }; let largest = { largest: 0 };
 // A case is an object that is made, [object, old one], or { gone: object }; for the policy on deletions the old one alone.
-function ask(cases, { user = ARGO, params = {}, policy = 'tenant-fence', cost = false, both = true, raw = false } = {}) {
+function ask(cases, { user = ARGO, params = {}, policy = 'tenant-fence', cost = false, both = true, raw = false, from: file_ = policy === 'product-fence' ? PRODUCT : POLICY } = {}) {
   const form = raw ? (o) => o : made;
   const input = JSON.stringify(cases.map((c) => ({ ...(policy === 'tenant-fence-delete' ? { old: c } : c.gone ? { old: form(c.gone) } : Array.isArray(c) ? { object: form(c[0]), old: form(c[1]) } : { object: form(c) }), user, params: { ...PARAMS, data: { ...PARAMS.data, ...params } } })));
   // Through files: megabytes through pipes in both directions got stuck once.
@@ -32,7 +32,7 @@ function ask(cases, { user = ARGO, params = {}, policy = 'tenant-fence', cost = 
   writeFileSync(from, input);
   const run = (env) => {
     const [i, o] = [openSync(from, 'r'), openSync(to, 'w')];
-    try { execFileSync(join(tmp, 'eval'), [policy === 'product-fence' ? PRODUCT : POLICY, policy], { stdio: [i, o, 'inherit'], env: { ...process.env, ...env } }); } finally { closeSync(i); closeSync(o); }
+    try { execFileSync(join(tmp, 'eval'), [file_, policy], { stdio: [i, o, 'inherit'], env: { ...process.env, ...env } }); } finally { closeSync(i); closeSync(o); }
     return JSON.parse(readFileSync(to, 'utf8'));
   };
   const answers = run(cost ? { FENCE_COST: '1' } : {});
@@ -440,6 +440,22 @@ test('W8 4: no owner, finalizer, hook or sync option', () => {
   const held = product('Deployment'); held.metadata.finalizers = ['foregroundDeletion']; const more = structuredClone(held); more.metadata.finalizers.push('example.com/never');
   const [same, added] = ask([[held, held], [more, held]], FENCED); assert.deepEqual(same.messages, []); assert.match(added.messages.join(), why);
 });
+test('W8 4: the same in the templates: of the Pods, and of the Jobs that a CronJob makes', () => {
+  const why = /product-fence: .*hook, a sync option, an owner or a finalizer/; const owner = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; const never = ['example.com/never'];
+  const cases = (at_, where) => [[`an owner of ${where}`, (o) => { (at_(o).metadata ??= {}).ownerReferences = owner; }, why], [`a finalizer of ${where}`, (o) => { (at_(o).metadata ??= {}).finalizers = never; }, why]];
+  for (const kind of ['Deployment', 'Job', 'CronJob']) refuses(product(kind), cases(template, 'its Pods'), FENCED);
+  refuses(product('CronJob'), cases((o) => o.spec.jobTemplate, 'its Jobs'), FENCED);
+  // A template is the chart's alone, so what the living one has is no excuse; and a deletion is not held up.
+  const held = product('Deployment'); template(held).metadata.finalizers = never;
+  const [changed, gone] = ask([[held, held], { gone: held }], FENCED); assert.match(changed.messages.join(), why); assert.deepEqual(gone.messages, []);
+});
+test('W8 6: no Pod takes a priority, by a class or by a number', () => {
+  const why = /product-fence: .*priority/;
+  for (const kind of ['Deployment', 'Job', 'CronJob']) {
+    refuses(product(kind), [...['system-node-critical', 'system-cluster-critical', 'anything'].map((c) => [c, (o) => { template(o).spec.priorityClassName = c; }, why]), ...[2000001000, 1, 0].map((p) => [`the number ${p}`, (o) => { template(o).spec.priority = p; }, why])], FENCED);
+    const none = product(kind); template(none).spec.priorityClassName = ''; assert.deepEqual(ask([none], FENCED)[0].messages, [], 'an empty name is none');
+  }
+});
 test('W8 5: no Pod runs as an account of the platform', () => {
   const why = /product-fence: .*account of the platform/;
   for (const kind of ['Deployment', 'Job', 'CronJob']) {
@@ -454,6 +470,46 @@ test('W8 every refusal is Forbidden, is told apart by its beginning, and nothing
   assert.equal(policy.spec.failurePolicy, 'Fail'); assert.equal(policy.spec.paramKind, undefined);
   assert.deepEqual(policy.spec.matchConstraints, { resourceRules: [{ apiGroups: ['*'], apiVersions: ['*'], operations: ['CREATE', 'UPDATE', 'DELETE'], resources: ['*'] }] });
   assert.deepEqual(binding.spec, { policyName: 'product-fence', validationActions: ['Deny'] });
+});
+
+// --- W9: the policy of a hub that is being changed over, ../split/one-application/tenant-fence.yaml ------------------
+// It goes on the hub before anything else (../split/README.md, step 0): with it the old tenant chart passes and the new
+// one, with the product in the tenant's Application beside them.
+const ONE = { from: at('../split/one-application/tenant-fence.yaml') }; const OLD = at('../split/one-application/tenant-chart');
+const passing = (objects, more = ONE) => ask([...objects, ...objects.map((o) => [o, o])], more).filter((a) => !a.matched || a.messages.length).map((a) => `${a.what}: ${a.messages}`);
+const old = () => Object.entries(states()).filter(([, text]) => !/^productWaits:/m.test(text)); // its schema does not have the field
+const beside = () => applied([...EIGHT, ...sample(), ...sample('suspended')], 'tenant-acme', 'tenant-acme');
+test('W9 the old tenant chart, the new one and the product beside them pass, in every state', () => {
+  assert.deepEqual(passing(beside()), []);
+  const now = Object.values(states()).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part })));
+  assert.deepEqual(passing(now), []);
+  const before_ = old().flatMap(([, text]) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part, chart: OLD })));
+  assert.ok(before_.length > 300, `${before_.length}`); assert.deepEqual(passing(before_), []);
+});
+test('W9 the two other policies do not do: the older one refuses the new chart, that of the hub at the end the product', () => {
+  assert.ok(passing(beside(), {}).length > 0);
+  // What the older one refuses is what it does not know. Its text is not kept; this is why step 0 is there.
+  const marks = tenant(file()).filter((o) => /IgnoreExtraneous/.test(o.metadata.annotations['argocd.argoproj.io/compare-options'])); assert.ok(marks.length > 4, `${marks.length}`);
+  assert.deepEqual(tenant(file(), { chart: OLD }).filter((o) => /IgnoreExtraneous/.test(o.metadata.annotations['argocd.argoproj.io/compare-options'])).map((o) => o.kind), ['Namespace']);
+});
+test('W9 a bad object of a product is refused, and so is one of the platform', () => {
+  const by = (kind) => pick(applied(EIGHT, 'tenant-acme', 'tenant-acme'), kind, 'web'); const why = /tenant-fence: /;
+  refuses(by('Service'), [['a node\'s port', (o) => { o.spec.type = 'NodePort'; }, /inside the cluster only/], ['addresses outside', (o) => { o.spec.externalIPs = ['192.0.2.1']; }, /inside the cluster only/]], ONE);
+  refuses(by('ConfigMap'), [['a hook', (o) => { o.metadata.annotations['argocd.argoproj.io/hook'] = 'PreSync'; }, /a hook, a sync option/], ['Replace', (o) => { o.metadata.annotations['argocd.argoproj.io/sync-options'] = 'Replace=true'; }, /a hook, a sync option/], ['another tenant\'s mark', (o) => track(o, 'tenant-globex'), why],
+    ['in data', (o) => { o.metadata.namespace = 'data'; track(o, 'tenant-acme'); }, why], ['a Secret', (o) => { o.kind = 'Secret'; track(o, 'tenant-acme'); }, why], ['the second Application, by the controller', (o) => track(o, 'tenant-acme--product'), /no tracking id/]], ONE);
+  for (const kind of ['Deployment', 'Job', 'CronJob']) refuses(by(kind), [...['product-deployer', 'tenant-secrets', 'tenant-acme'].map((a) => [a, (o) => { template(o).spec.serviceAccountName = a; }, /account of the platform/]), ['the label of a server', (o) => { template(o).metadata.labels['cnpg.io/cluster'] = 'x'; }, /label of a database server/]], ONE);
+  // As product-fence has them, for the days until the product has its own Application.
+  const template_ = /owner, a finalizer or a priority/; const never = ['example.com/never']; const owner = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }];
+  for (const kind of ['Deployment', 'Job', 'CronJob']) refuses(by(kind), [['a finalizer of its Pods', (o) => { template(o).metadata.finalizers = never; }, template_], ['an owner of its Pods', (o) => { template(o).metadata.ownerReferences = owner; }, template_],
+    ['a class of priority', (o) => { template(o).spec.priorityClassName = 'system-node-critical'; }, template_], ['a priority', (o) => { template(o).spec.priority = 0; }, template_]], ONE);
+  refuses(by('CronJob'), [['a finalizer of its Jobs', (o) => { o.spec.jobTemplate.metadata = { finalizers: never }; }, template_], ['an owner of its Jobs', (o) => { o.spec.jobTemplate.metadata = { ownerReferences: owner }; }, template_]], ONE);
+  refuses(by('ServiceAccount'), ['tenant-acme', 'tenant-acme--inc43', 'tenant-other'].map((name) => [name, (o) => { o.metadata.name = name; track(o, 'tenant-acme'); }, /takes the name of an account of the platform/]), ONE);
+  // These two are the platform's own objects here, and have to be what the tenant chart makes.
+  for (const name of ['product-deployer', 'tenant-secrets']) assert.ok(ask([(() => { const o = by('ServiceAccount'); o.metadata.name = name; track(o, 'tenant-acme'); return o; })()], ONE)[0].messages.length, name);
+  const out = (chart) => pick(tenant(examples.departing, chart), 'Job', /--out-/); const shape = /another name or shape/;
+  refuses(out({}), [['the wait without its rule', (o) => { delete o.spec.podFailurePolicy; delete o.spec.podReplacementPolicy; }, shape]], ONE);
+  refuses(out({ chart: OLD }), [['the longer time without the wait', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the rule without the wait', (o) => { o.spec.podFailurePolicy = out({}).spec.podFailurePolicy; }, shape]], ONE);
+  refuses(pick(tenant(file()), 'RoleBinding', 'product-deployer'), [['another right for the product', (o) => { o.roleRef.name = 'cluster-admin'; }, why]], ONE);
 });
 
 // --- W4 ----------------------------------------------------------------------------------------

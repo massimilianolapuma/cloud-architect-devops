@@ -18,7 +18,7 @@ only a product has are refused like any other: **if impersonation is ever switch
 | `product-fence.yaml` | One policy with its binding, by hand, for the users `system:serviceaccount:tenant-*:product-deployer`: see "The product's own Application" |
 | `generate.mjs` | Writes the middle part of the policy from the tenant chart, rendered in every state: for each object, the whole forms that it may have |
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
-| `fence.check.mjs`, `eval/` | W0 to W8, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
+| `fence.check.mjs`, `eval/` | W0 to W9, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
 | `check-live.sh` | B20 to B24 of `reference/gitops/bootstrap/check.sh`; results in its `RESULTS.md` |
 
@@ -43,8 +43,9 @@ What the account may touch is a right: eight kinds in its own namespace, five ve
 1. It makes, changes and deletes only objects with the mark of this tenant's `--product` Application, the living object included. So nothing of the platform, of the database operator or of a person.
 2. A Service has the closed list of fields of `tenant-fence`, word for word, and is `ClusterIP`.
 3. No Pod has a label of `cnpg.io/`.
-4. No owner, finalizer, hook or sync option.
+4. No owner, finalizer, hook or sync option. No owner and no finalizer in the template of its Pods either, nor in that of the Jobs that a CronJob makes.
 5. No Pod runs as `product-deployer`, `tenant-secrets` or `tenant-*`, and no account of the product has such a name.
+6. No Pod has a `priorityClassName` or a `priority`: it could push Pods of the platform, or of another tenant, out of a full node. The release writer refuses it too.
 
 It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. B24 asks a cluster for it, `task ref:product-application` with a real sync; neither has run yet.
 
@@ -102,4 +103,4 @@ A deletion does not say for which Application it is asked. Read in the same sour
 - *The folder of a move*: in `provisioning` exactly two forms are admitted, the claim `move-<id>--<run>-<number>` of the platform's class and size, and the Pod `carry-<id>--<run>-<number>` beside it. A Job mounts only a claim of its own tenant, the provisioning Job read-only. Argo CD may delete claim, Pod and Jobs at the end of a run: they have its tracking id and no `Delete=false` (W5).
 - **What it does not stop**: a platform chart that renders, for its **own** tenant, an object of an admitted form at the wrong moment; the deletion of unmarked objects of its own tenant. Deletions of what Argo CD did not make, and of the tenants' data, it does stop.
 - **Applications of other proofs.** `tenant-gp-*` and `tenant-rec-*` have charts or servers of their own and would be refused. Their `up.sh` names the beginning in the ConfigMap (`fence_open`, `reference/gitops/bootstrap/lib.sh`), and their `down.sh` empties it, also when it stops halfway. One proof at a time: a second one refuses to start. Between a proof that was killed and its `down.sh` the fence stays open for that beginning. An Application whose name does not begin with `tenant-` passes; the AppProject `tenants` has none.
-- **It belongs to a hub with two Applications for each tenant.** On one that is not changed over yet it refuses every product (`../split/README.md`).
+- **It belongs to a hub with two Applications for each tenant.** On one that is not changed over yet it refuses every product. Until then such a hub has `../split/one-application/tenant-fence.yaml` (`../split/README.md`, step 0; W9).

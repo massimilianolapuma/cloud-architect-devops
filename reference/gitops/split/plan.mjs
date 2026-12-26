@@ -127,17 +127,48 @@ export const running = (list) => list.filter(({ kind, metadata: m }) => m.namesp
 // --- when it may begin ---------------------------------------------------------------------------------------------------
 const MARKS = ['Prune=false', 'Delete=false'];
 const CLOSED = new Set(['deleted', 'departed']); // a row without a file
+// The windows of a project that hold an Application, as Argo CD finds them (types.go, SyncWindows.Matches): by the name of
+// the Application, by its namespace or its cluster; with `andOperator` by all that are given. A window has no name of its
+// own, so it is told by its text.
+const glob = (pattern) => {
+  if (/[[\]{}\\]/.test(pattern)) throw new Error(`the sync window for ${pattern} cannot be read here: only * and ? are`);
+  return new RegExp(`^${pattern.replace(/[.+^$()|]/g, '\\$&').replaceAll('*', '.*').replaceAll('?', '.')}$`, 's');
+};
+function windowsOf(project, name, { namespace, name: cluster, server }) {
+  const any = (patterns, ...texts) => patterns.some((p) => texts.some((t) => t && glob(p).test(t)));
+  return (project?.spec.syncWindows ?? []).filter((w) => {
+    const found = [[w.applications, name], [w.clusters, cluster, server], [w.namespaces, namespace]].filter(([p]) => p?.length).map(([p, ...texts]) => any(p, ...texts));
+    return found.length > 0 && (w.andOperator ? found.every(Boolean) : found.some(Boolean));
+  }).map((w) => `"${w.kind} ${w.schedule} for ${w.duration}, ${w.timeZone || 'UTC'}, ${w.manualSync ? 'manual sync' : 'no manual sync'}"`);
+}
+// A tenant's second Application has another name: a window by name does not hold it unless it says so.
+function windowsDiffer(app, tenants, products) {
+  const { metadata: { labels }, spec: { destination } } = app; const id = labels['tenant.cad/id']; const [one, two] = [nameOf(app), nameOf(app) + SECOND];
+  try {
+    const [a, b] = [windowsOf(tenants, one, destination), windowsOf(products, two, destination)];
+    const without = (from, all) => [...new Set(from)].filter((w) => !all.includes(w));
+    return [...without(a, b).map((w) => `${id}: the window ${w} holds ${one}, and none like it in the project products holds ${two}: put it there under that name`),
+      ...without(b, a).map((w) => `${id}: the window ${w} holds ${two}, and none like it in the project tenants holds ${one}: put it there under that name`)];
+  } catch (e) { return [`${id}: ${e.message}`]; }
+}
+const FENCE = 'the one of the change-over goes on the hub first (step 0): reference/gitops/split/one-application/tenant-fence.yaml';
 /** `back`: after a whole change-over. `back-halfway`: after one that stopped, when nothing is at rest. */
 export function preconditions(w, direction) {
   const why = []; const files = w.files.map((f) => ({ ...f, tenant: parseYaml(f.text) }));
   const project = (name) => w.projects.find((p) => p.metadata.name === name);
   for (const { tenant: t } of files) if (Object.hasOwn(t, 'productWaits')) why.push(`${t.id}: its file has productWaits: it is being opened, wait until it is ready`);
+  // A service with one Application for each tenant does not start on such a row. No file has to show it.
+  for (const r of w.rows) if (r.waits) why.push(`${r.id}: its row has product_waits: its product is being opened, or its tier changes; wait until it is ready`);
+  // The fence knows by a variable whether a product may be in the tenant's Application, and by another the marks of the new tenant chart.
+  const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
+  if (!fence.includes('product')) why.push(`the policy tenant-fence is not there, or refuses a product in the tenant's Application: ${FENCE}`);
   // Without a kind, an object with the old mark is invisible in that project instead of reported.
   const kinds = project('tenants')?.spec.namespaceResourceWhitelist ?? [];
   for (const { group, kind } of KINDS) if (!kinds.some((k) => k.kind === kind && k.group === group)) why.push(`the project tenants has no ${kind}: the kinds of a product have to be in it, before and on the way back`);
   for (const url of new Set(w.sets.flatMap((s) => s.spec.template.spec.sources.map((x) => x.repoURL)))) if (!project('tenants')?.spec.sourceRepos.includes(url)) why.push(`the project tenants does not have the source ${url}`);
   if (direction === 'back-halfway') return why;
 
+  for (const r of w.rows) if (r.pending) why.push(`${r.id}: a commit of it is still in the outbox of tenant-manager`);
   const first = new Map(w.applications.filter(isFirst).map((a) => [a.metadata.labels['tenant.cad/id'], a]));
   const file = new Map(files.map((f) => [f.tenant.id, f.tenant]));
   for (const { id, state, movePhase, applied, purge } of w.rows.filter((r) => !(CLOSED.has(r.state) && !file.has(r.id)))) {
@@ -155,6 +186,9 @@ export function preconditions(w, direction) {
   if (direction === 'back') return why;
 
   for (const a of w.applications) if (nameOf(a).endsWith(SECOND)) why.push(`${nameOf(a)}: there already`);
+  if (fence.includes('product') && !fence.includes('outlives')) why.push(`the policy tenant-fence refuses what the new tenant chart makes: ${FENCE}`);
+  if (!w.policies.some((p) => p.metadata.name === 'product-fence')) why.push('there is no policy product-fence: reference/gitops/fence/product-fence.yaml');
+  for (const [, a] of first) why.push(...windowsDiffer(a, project('tenants'), project('products')));
   if (!project('products')) why.push('there is no project products');
   for (const name of new Set(['tenants', 'products', ...w.applications.map((a) => a.spec.project)])) if (project(name) && !project(name).spec.destinationServiceAccounts?.length) why.push(`the project ${name} has no destinationServiceAccounts: with impersonation on it does not sync`);
   for (const k of ['enabled', 'enforced']) if (w.settings[`application.sync.impersonation.${k}`] !== 'true') why.push(`argocd-cm: impersonation is not ${k}`);
@@ -217,7 +251,7 @@ async function main([command, ...args]) {
   switch (command) {
     case 'preconditions': {
       const get = of(args[1]); const folder = join(args[1], 'tenants', 'tenants');
-      return no(preconditions({ ...Object.fromEntries(['rows', 'applications', 'projects', 'sets', 'accounts', 'service'].map((k) => [k, get(k)])), settings: get('settings').data ?? {}, registry: get('service').registry,
+      return no(preconditions({ ...Object.fromEntries(['rows', 'applications', 'projects', 'sets', 'accounts', 'service', 'policies'].map((k) => [k, get(k)])), settings: get('settings').data ?? {}, registry: get('service').registry,
         files: readdirSync(folder).filter((f) => f.endsWith('.yaml')).map((f) => ({ path: `tenants/${f}`, text: readFileSync(join(folder, f), 'utf8') })) }, args[0]));
     }
     case 'offline': {

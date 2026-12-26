@@ -1,0 +1,100 @@
+{{- if and (eq .Values.tier "premium") (ne .Values.lifecycle "suspended") (not (include "tenant.onlyRehearsal" .)) }}
+{{- $prov := .Values.platform.provisioning -}}
+{{- $server := include "tenant.server" . -}}
+{{- $reader := printf "ca-reader-%s" .Values.id -}}
+{{- $wave := ternary "6" "2" (eq (include "tenant.copy" .) "true") -}}
+# The certificate of the CA of the tenant's own server, for the provisioning Job. CloudNativePG keeps it in
+# the Secret <server>-ca beside the CA's private key, and a right on a Secret covers all its keys: so the Job
+# never gets that Secret, only a copy of ca.crt, which follows a renewal. The pattern of
+# reference/database-releases/cluster/ca.yaml.
+#
+# The reader may get that one Secret and nothing else. Its name does not begin with `tenant-`: OpenBao gives
+# the role of a move to the accounts tenant-* of this namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $reader }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $reader }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $server }}-ca]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $reader }}
+  namespace: {{ include "tenant.ns" . }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $reader }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $reader }}
+    namespace: {{ $prov.namespace }}
+---
+# After the server, which makes the CA. The Pod of the Job waits for the copy.
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: {{ $reader }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $wave | quote }}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: {{ include "tenant.ns" . }}
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount:
+          name: {{ $reader }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ include "tenant.ownCaSecret" . }}
+  namespace: {{ $prov.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $wave | quote }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: {{ $reader }}
+  target:
+    name: {{ include "tenant.ownCaSecret" . }}
+    creationPolicy: Owner
+  data:
+    - secretKey: ca.crt
+      remoteRef:
+        key: {{ $server }}-ca
+        property: ca.crt
+{{- end }}

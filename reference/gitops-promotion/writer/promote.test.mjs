@@ -98,7 +98,7 @@ test('F2 the checks read the objects, not their text', () => {
   for (const r of ['  replicas: 1\n', '  template: {}\n', '  template:\n    x: |\n  replicas: 0\n  replicas: 2\n', '  minReadySeconds: 1\n  note: |\n    a\n    replicas: 0\n']) assert.throws(() => check(deploy(r), { suspended: true }), /suspended|twice|duplicate|read/, r);
 });
 // What the policy at the cluster refuses too (reference/gitops/fence/product-fence.yaml), said before it is published.
-test('F2 refuses an account of the platform, an owner and a finalizer', () => {
+test('F2 refuses an account of the platform, an owner, a finalizer and a priority', () => {
   const check = (o) => checkObjects(JSON.stringify(o), { suspended: false, allowHooks: false });
   const pods = (spec, metadata = {}) => {
     const template = { metadata, spec: { containers: [], ...spec } };
@@ -110,6 +110,8 @@ test('F2 refuses an account of the platform, an owner and a finalizer', () => {
     assert.throws(() => check({ kind: 'ServiceAccount', metadata: { name } }), new RegExp(`account ${name}`));
   }
   check({ kind: 'ServiceAccount', metadata: { name: 'app' } });
+  for (const o of pods({ priorityClassName: '' })) check(o);
+  for (const spec of [{ priorityClassName: 'system-node-critical' }, { priorityClassName: 'any' }, { priority: 2000001000 }, { priority: 0 }]) for (const o of pods(spec)) assert.throws(() => check(o), /priority/, `${o.kind} ${JSON.stringify(spec)}`);
   for (const [field, value] of [['ownerReferences', [{ kind: 'Node', name: 'n' }]], ['finalizers', ['example.invalid/hold']]]) {
     assert.throws(() => check({ kind: 'ConfigMap', metadata: { name: 'x', [field]: value } }), new RegExp(field));
     for (const o of pods({}, { [field]: value })) assert.throws(() => check(o), new RegExp(field), `the Pods of a ${o.kind}`);
