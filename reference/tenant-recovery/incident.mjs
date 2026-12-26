@@ -167,6 +167,26 @@ export function whyNotNow(file) {
   if (file.productWaits) return 'the product of the tenant is not open yet (productWaits): the tenant is being opened, or begins to change its tier; let that end first';
   return null;
 }
+/**
+ * Why the tip of the tenants repository is not what runs; null if it is. A tenant of tenant-manager has a second Application
+ * for its product (ADR 0012, "The split"): suspended means both, and one that is not there yet is not applied. A tenant of this
+ * piece has one, and so has one whose Application still renders the product itself.
+ */
+export function whyNotApplied(first, second, tip) {
+  if (!first) return 'there is no Application of the tenant';
+  const apart = first.spec.project === 'tenants' && !first.spec.sources.some((s) => s.helm?.releaseName === 'product');
+  if (apart && !second) return `${first.metadata.name}--product is not there`;
+  for (const { metadata: { name }, spec, status = {} } of apart ? [first, second] : [first]) {
+    const { sync, health, operationState, conditions = [] } = status, error = conditions.find((c) => ['ComparisonError', 'InvalidSpecError'].includes(c.type));
+    if (sync?.status !== 'Synced' || health?.status !== 'Healthy') return `${name} is ${sync?.status}/${health?.status}`;
+    if (error) return `${name}: ${error.type}: ${error.message}`; // the status stays Synced beside it
+    if (sync.revisions?.[spec.sources.findIndex((s) => s.ref === 'tenants')] !== tip) return `${name} is not at the tip of the tenants repository`;
+    // The placeholder of a tenant without a release never has a sync; the tenant's own Application always had one.
+    const phase = operationState?.phase ?? (name.endsWith('--product') ? 'Succeeded' : 'missing');
+    if (phase !== 'Succeeded') return `${name}: its last sync is ${phase}`;
+  }
+  return null;
+}
 /** The file with one field changed, and every other byte as it was. */
 export function setField(text, field, value) {
   if (!['lifecycle', 'databaseServer'].includes(field)) refuse(`a restore does not change the field ${field}`);
@@ -179,7 +199,7 @@ export function setField(text, field, value) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const fns = { names, parseMoment, decideAct, open, start, done, sign, eraseSql, purgedSince, tenantFile, setField, whyNotNow };
+  const fns = { names, parseMoment, decideAct, open, start, done, sign, eraseSql, purgedSince, tenantFile, setField, whyNotNow, whyNotApplied };
   try {
     const fn = fns[process.argv[2]] ?? refuse(`no function ${process.argv[2]}`);
     const out = fn(...JSON.parse(readFileSync(0, 'utf8')));

@@ -248,10 +248,14 @@ set_field() { # set_field <id> <field> <value> <message>: one signed commit
 # --- Argo CD ----------------------------------------------------------------------------------------------------
 app() { kc -n argocd get application "tenant-$1" -o json; }
 tip() { g tenants rev-parse HEAD; }
-# applied <id>: the tip of the tenants repository is what runs
-applied() { app "$1" | jq -e --arg r "$(tip)" '.status.sync.status == "Synced" and .status.health.status == "Healthy" and .status.sync.revisions[1] == $r and .status.operationState.phase == "Succeeded"' >/dev/null; }
+# applied <id>: the tip of the tenants repository is what runs, in both Applications of a tenant that has two (incident.mjs)
+app_or_null() { local a; a="$(kc -n argocd get application "$1" -o json --ignore-not-found)" && echo "${a:-null}"; }
+applied() {
+  local first second why
+  first="$(app_or_null "tenant-$1")" && second="$(app_or_null "tenant-$1--product")" && why="$(rules whyNotApplied "$first" "$second" "$(j "$(tip)")")" && [ "$why" = null ]
+}
 app_line() { app "$1" | jq -r '"\(.status.sync.status)/\(.status.health.status), operation \(.status.operationState.phase // "-"): \(.status.operationState.message // "" | .[0:400])"'; }
-wait_applied() { until_ok "$2" applied "$1" || { app "$1" | jq -c '[.status.resources[] | select(.status != "Synced" or (.health.status // "Healthy") != "Healthy")]' >&2; fail "tenant-$1 is not at the tip of its repository after $2 s: $(app_line "$1")"; }; }
+wait_applied() { until_ok "$2" applied "$1" || { app "$1" | jq -c '[.status.resources[] | select(.status != "Synced" or (.health.status // "Healthy") != "Healthy")]' >&2; fail "tenant-$1 is not at the tip of its repository after $2 s: $(app_line "$1"); with a product of its own also tenant-$1--product"; }; }
 # live <id>: sets LIVE_NS, LIVE_SERVER and LIVE_DB from the tenant's file
 live() {
   local f; f="$(tenant_json "$1")"; LIVE_DB="$(db_of "$1")"
