@@ -98,6 +98,9 @@ until_true() { # until_true <seconds> <what> <command>...
 app_says() { app "$1" 2>/dev/null | jq -e "$2" >/dev/null; } # app_says <Application> <jq test>
 CALM='.status.sync.status == "Synced" and .status.health.status == "Healthy" and (.status.operationState.phase // "Succeeded") == "Succeeded" and .operation == null and ([.status.conditions[]? | select(.type | test("Error$"))] | length) == 0'
 on_chart() { app_says "tenant-$1--product" "${CALM} and ([.status.sync.comparedTo.sources[] | select(.helm.releaseName == \"product\") | .targetRevision][0] == \"$2\")"; }
+# back_on <id> <digest>: at rest on that chart. A sync that was refused before it wrote anything leaves nothing to do on the
+# way back: Argo CD then keeps the ended operation beside Synced.
+back_on() { app_says "tenant-$1--product" '.status.sync.status == "Synced" and .status.health.status == "Healthy" and .operation == null and .status.operationState.phase != "Running" and ([.status.sync.comparedTo.sources[] | select(.helm.releaseName == "product") | .targetRevision][0] == "'"$2"'")'; }
 runs() { [ "$(replicas "$1")" = 1/1 ]; }
 # A failed sync is retried for about 15 minutes with the chart that it began with. This ends it.
 end_sync() { kc -n argocd patch application "$1" --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}' >/dev/null 2>&1 || true; }
@@ -282,20 +285,24 @@ alive() {
     && kc -n provisioning get serviceaccount provisioner -o json | jq -c '[.metadata.uid, .metadata.resourceVersion]'
 }
 before="$(alive)" && [ -n "$before" ] || setup_fail "the shared server or the account cannot be read"
-S2='apiVersion: postgresql.cnpg.io/v1
+# Each in a chart of its own: a hook that fails before the sync would keep the replacement from being tried at all.
+over() { # over <kind/name> <what> <template>
+  PATCH=$((PATCH + 1)); V="1.6.$((PATCH + 3))"; C="$(publish "$V" "$3")"; by_hand spl-a "$V" "$C"
+  until_true 420 "$2: forbidden for ${WHO}" refused_as_deployer "$1"
+  note "$(app "$A" | jq -r --arg o "$1" '[.status.operationState.syncResult.resources[]? | select("\(.kind)/\(.name)" == $o) | .message][0]' | tr '\n' ' ' | cut -c1-300)"
+  sleep 60
+  expect_eq "$(alive)" "$before" "the shared server and the provisioner's account, after ${2}"
+  end_sync "$A"; by_hand spl-a "$GOOD" "$GOOD_CHART"; until_true 1200 "spl-a is on ${GOOD} again" back_on spl-a "$GOOD_CHART"
+}
+over Cluster/shared "Replace and Force over data/shared" 'apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata: {name: shared, namespace: data, annotations: {argocd.argoproj.io/sync-options: "Replace=true,Force=true"}}
 spec: {instances: 1, storage: {size: 1Gi}}
----
-apiVersion: v1
+'
+over ServiceAccount/provisioner "a hook over provisioning/provisioner" 'apiVersion: v1
 kind: ServiceAccount
 metadata: {name: provisioner, namespace: provisioning, annotations: {argocd.argoproj.io/hook: PreSync, argocd.argoproj.io/hook-delete-policy: BeforeHookCreation}}
 '
-V="1.6.$((PATCH + 4))"; C="$(publish "$V" "$S2")"; by_hand spl-a "$V" "$C"
-until_true 420 "both are forbidden for ${WHO}" refused_as_deployer Cluster/shared ServiceAccount/provisioner
-sleep 60
-expect_eq "$(alive)" "$before" "the shared server and the provisioner's account"
-end_sync "$A"; by_hand spl-a "$GOOD" "$GOOD_CHART"; until_true 1200 "spl-a is on ${GOOD} again" on_chart spl-a "$GOOD_CHART"
 pass "S2: Replace, Force and a hook over data/shared and provisioning/provisioner refused; its own ConfigMap replaced"
 
 # ================================================================== S3
