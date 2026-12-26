@@ -27,6 +27,9 @@ public sealed record RecoverySources(
 {
     /// <summary>The ids without a row that somebody ordered closed while the hub, or that id, was in doubt.</summary>
     public IReadOnlySet<string> ClosedIds { get; init; } = new HashSet<string>();
+
+    /// <summary>The product of a tenant has an Application of its own (<see cref="ProductLayout"/>).</summary>
+    public bool ProductApart { get; init; }
 }
 
 /// <summary>What the signed list does to a tenant file; <paramref name="Content"/> null: removes it.</summary>
@@ -479,7 +482,9 @@ public sealed class Comparison
         var said = new List<Said>();
         if (row?.Tenant is { } t)
         {
-            said.Add(new Said(Copies.Registry, "registry", t.Generation, new TenantSettings(t.Env, t.Tier, t.Class, t.Cluster, t.Ring, t.MovePhase), t.State == TenantStates.Migrating));
+            // In the first phase of a tier change nothing was begun: an ordinary tenant whose product waits. A recovery there calls the change off.
+            var close = t.MovePhase == MovePhases.Close;
+            said.Add(new Said(Copies.Registry, "registry", t.Generation, new TenantSettings(t.Env, t.Tier, t.Class, t.Cluster, t.Ring, close ? null : t.MovePhase), t.State == TenantStates.Migrating && !close));
         }
         if (file is not null)
         {
@@ -712,6 +717,14 @@ public sealed class Comparison
         {
             verdict = new Verdict(VerdictKind.Suspended, generation, [.. verdict.Reasons, "closed: without its data a tenant is opened only after the restore of ADR 0016 is recorded"]);
         }
+        // Whether the product waits is what the file says, which is what Argo CD has: a product that runs is not stopped, and one that
+        // waits is not let go. A phase of a tier change holds it by itself, whoever made the row (OutboxProcessor.SpecOf).
+        var waits = verdict.Kind == VerdictKind.Open && settings.Move is null && (file?.Voice.Generation == generation ? file.ProductWaits : same?.Tenant.ProductWaits == true);
+        if (waits && !sources.ProductApart)
+        {
+            waits = false;
+            notes.Add("its product waited; with one Application for each tenant nobody would let it go, so it starts with this list");
+        }
         var displayName = same?.Tenant.DisplayName ?? listed?.DisplayName;
         if (displayName is null)
         {
@@ -727,7 +740,7 @@ public sealed class Comparison
             : t.SuspensionAppliedAt is null || (Stays(t) && onCluster is { Says: Closedness.Suspended } && onCluster.Generation == generation);
         var knewOfThePurge = voices.Concat(closings).Where(v => v.Generation == generation && v.Says >= Closedness.Purge).Select(Judgement.Text)
             .DefaultIfEmpty(Judgement.Text(new Voice(Copies.Cluster, generation, Closedness.Purge)));
-        var wanted = Wanted(id, displayName, verdict, settings, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", doubt is null ? HubMoveOf(verdict, unsaid, standing, row?.Tenant, sources.Moves?.Hub) : InDoubt(row?.Tenant, generation, standing.Lacks));
+        var wanted = Wanted(id, displayName, verdict, settings, waits, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", doubt is null ? HubMoveOf(verdict, unsaid, standing, row?.Tenant, sources.Moves?.Hub) : InDoubt(row?.Tenant, generation, standing.Lacks));
         // The loss is recorded also where the row has the mark already: a restore is the answer to a recorded loss.
         if (doubt is not null && same?.Tenant is { } closed && (TenantStates.IsOfMove(closed.State) || (closed.State, verdict.Kind) is (TenantStates.Suspended, VerdictKind.Suspended) or (TenantStates.Deleted, _)))
         {
@@ -945,7 +958,7 @@ public sealed class Comparison
     }
 
     /// <summary>The row as it has to be; the one that was read, the same object, if that is as wanted already.</summary>
-    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, RegistryRow? same, Func<Tenant, bool> applied, DateTimeOffset? purgeNotBefore, string? data, DateTimeOffset madeAt, string purgeReason, HubMove? hubMove)
+    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, bool productWaits, RegistryRow? same, Func<Tenant, bool> applied, DateTimeOffset? purgeNotBefore, string? data, DateTimeOffset madeAt, string purgeReason, HubMove? hubMove)
     {
         var held = verdict.Kind == VerdictKind.Held;
         var state = verdict.Kind switch
@@ -967,6 +980,7 @@ public sealed class Comparison
             PurgeWithdrawalBy = held ? same?.Tenant.PurgeWithdrawalBy : null,
             DataGone = data,
             HubMove = hubMove,
+            ProductWaits = productWaits,
         };
         if (same?.Tenant is not { } now)
         {
@@ -975,7 +989,7 @@ public sealed class Comparison
         // A state of a move is that very state. In every other the row keeps what a move left, and it has to say the same of the id.
         var sameMove = TenantStates.IsOfMove(state) || TenantStates.IsOfMove(now.State) ? now.State == state && now.HubMove == wanted.HubMove
             : Lasting(now.HubMove) == Lasting(wanted.HubMove);
-        var asWanted = sameMove && Read.Of(now.State) == Read.Of(state) && (verdict.Kind == VerdictKind.Deleted || applied(now)) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
+        var asWanted = sameMove && now.ProductWaits == wanted.ProductWaits && Read.Of(now.State) == Read.Of(state) && (verdict.Kind == VerdictKind.Deleted || applied(now)) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
             && now.PurgeNotBefore == wanted.PurgeNotBefore && now.PurgeWithdrawalBy == wanted.PurgeWithdrawalBy
             && (verdict.Kind == VerdictKind.Deleted
                 || (now.DataGone == wanted.DataGone && (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase)));
@@ -1121,7 +1135,7 @@ public sealed class Comparison
             if (e.Row is not null || e.File is not null)
             {
                 var w = e.Wanted!;
-                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}");
+                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}{(w.ProductWaits ? ", its product waits for the platform's part" : "")}");
             }
             if (e.Verdict.Kind == VerdictKind.Held && e.Wanted is { } waits)
             {

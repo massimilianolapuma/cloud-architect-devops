@@ -1,6 +1,7 @@
 using System.Text;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Moves;
+using TenantManager.Api.Observer;
 using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Recovery;
@@ -62,7 +63,7 @@ public static class RecoveryCommand
             }
             using var store = MoveOptions.From(config) is { } m ? new GitRecordStore(m.Hub, m.StoreRemote, m.StoreWorkDir.TrimEnd(Path.DirectorySeparatorChar) + "-recovery") : null;
             var records = store is null ? null : Records(MoveOptions.From(config)!, store, config);
-            var run = new RecoveryRun(openRegistry(config.GetConnectionString("Registry") ?? ""), gitOps, options, TimeProvider.System, records);
+            var run = new RecoveryRun(openRegistry(config.GetConnectionString("Registry") ?? ""), gitOps, options, TimeProvider.System, records) { ProductApart = (config.GetSection("Observer").Get<ObserverOptions>() ?? new ObserverOptions()).ProductApart };
             return call.Out is { } file ? await CompareAsync(run, call.Inputs, file, output, ct) : await ApplyAsync(run, call, output, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
