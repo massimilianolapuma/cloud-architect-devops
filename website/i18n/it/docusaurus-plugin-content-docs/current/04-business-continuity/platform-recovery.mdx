@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 3c87f7326cc63b09633ddb66007bd042c9c55471aa0549c1f180e9ae5a7c1a41
+source_sha256: 1a96a06a384fcfeecd04c2736cd188653af4f5dba1af6a3c57747d9c844ba550
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -420,14 +420,14 @@ Due persone: una agisce, una legge ad alta voce. Ogni passo è un comando la cui
 | 4 | **Costruire il posto**: rete e cluster, dal codice | Nodi pronti, nessun tenant sopra |
 | 5 | **Dargli le sue identità**: quelle del cluster presso il cloud, e quelle della CI | Un test legge un file di backup |
 | 6 | **Git**: l'host risponde, oppure un nostro server è riempito con i bundle più recenti. **Nessuno può scrivere** | L'ultimo commit, la sua ora, e un push di prova rifiutato |
-| 7 | **Installare Argo CD con il sync spento per tutto**, e il controller degli ApplicationSet a zero | Immagini con i digest dell'archivio; **0 tenant, 0 sync automatici** |
+| 7 | **Installare Argo CD con il sync spento per tutto**, in entrambi i progetti dei tenant, `tenants` e `products`, e il controller degli ApplicationSet a zero | Immagini con i digest dell'archivio; **0 tenant, 0 sync automatici** |
 | 8 | **Nominare l'istante, poi recuperare registro e OpenBao a quell'unico istante** | L'ultima riga di ciascuno, e quanto prima della perdita. **Oltre il distacco accettato: rifiutato, finché qualcuno non lo accetta per nome** |
 | 9 | **Aprire OpenBao, solo per l'hub.** I quattro controlli; le versioni Transit; ogni vecchio token revocato; anche il root token. *Poi* `tenant-manager`, **in modalità di ripristino**: non scrive nulla e rifiuta le modifiche. Dopo un furto: un OpenBao nuovo e vuoto, **non costruito** | "N keys listed, N read, 0 wrong"; "0 old tokens, root token revoked, second listener gone"; una modifica di prova: 503 |
 | 10 | **DNS e certificati** della piattaforma; il registro delle immagini; on-premises l'object store prima di esso | Un chart o un'immagine scaricati per digest sono quelli |
 | 11 | **Chiedere a chi ha dato ordini dopo l'istante. Leggere i cluster vivi, confrontare, firmare.** Dire se un tenant è mai passato da o verso un altro hub (`--move-records`) | Un elenco con ogni verdetto e il suo motivo, ogni purge trattenuto con la sua data, le vecchie chiavi; due firme |
 | 12 | **Scrivere solo quell'elenco**, prima le righe, poi i file | "N files written, 0 differences". **Qualcosa si è mosso: si torna al passo 11** |
 | 13 | **Ripulire Keycloak, poi aprirlo** | Account chiusi e persone cancellate; una seconda esecuzione dice 0 e 0 |
-| 14 | **Collegare i tenant**, un cluster alla volta, prima uno senza produzione. *Uno stamp perso*: prima i suoi server. *Uno vivo*: il suo External Secrets fermato, i suoi Secret confrontati, solo dopo OpenBao. Modalità di ripristino spenta, una volta; sync acceso | Ogni tenant `Synced`, nessuna operazione fallita, nessun `ComparisonError`. I tenant di uno stamp perso sono **chiusi** |
+| 14 | **Collegare i tenant**, un cluster alla volta, prima uno senza produzione. *Uno stamp perso*: prima i suoi server. *Uno vivo*: il suo External Secrets fermato, i suoi Secret confrontati, solo dopo OpenBao. Modalità di ripristino spenta, una volta; sync acceso, prima per `tenants`, poi per ciascun prodotto dopo il suo tenant | Ogni tenant e ogni prodotto `Synced`, nessuna operazione fallita, nessun `ComparisonError`. I tenant di uno stamp perso sono **chiusi** |
 | | Un offboarder guarda ogni database ripristinato e lo registra. **Qualcun altro** riprende ogni tenant, uno per uno | `ready` |
 | 15 | **CI, alert, Rancher; di nuovo i backup; un nuovo archivio.** Sospendere e riprendere un tenant. Fermare il cronometro | Un alert di prova per un percorso fuori dal provider; il tempo di ogni passo |
 
@@ -451,6 +451,8 @@ Una revisione del 2026-12-25 ha trovato che la prima versione del pezzo perdeva 
 - **Passo 6, nessuno scrive.** Una copia più vecchia di Git è ancora validamente firmata: una firma [non mostra che un commit è l'ultimo](https://ssl.engineering.nyu.edu/papers/torres_toto_usenixsec-2016.pdf).
 - **Passo 7, il controller a zero.** La finestra `deny` di Argo CD [ferma i sync](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/sync_windows.md). Non impedisce a un ApplicationSet di cancellare un tenant il cui file manca (inferenza).
 - **Passo 8, un solo istante.** Registro e OpenBao descrivono gli stessi tenant. L'ora di un file nello store non è una prova, quindi si legge l'ultima riga tornata, che deve stare entro il distacco.
+- **Passo 14, due progetti.** Ogni tenant ha [due Application](/02-delivery/packaging-gitops.mdx#due-application-per-ogni-tenant), una per la parte della piattaforma e una per il prodotto, e le wave non le mettono in ordine l'una rispetto all'altra. Perciò si apre prima il progetto `tenants`, e il prodotto di un tenant mantiene una finestra chiusa propria finché quel tenant non è `Synced`. **Un tenant che non diventa `Synced` non blocca nessun altro.** Il passo allora termina senza `OK` e lo nomina: riparalo, e riesegui il passo. Nel frattempo è chiuso, come tutti. L'ordine evita che i prodotti esauriscano i loro tentativi prima che il loro namespace esista; non protegge i dati, perché ogni tenant di uno stamp perso è chiuso.
+- **Un archivio precedente alle Application proprie dei prodotti** riporta il vecchio segnaposto, il chart vuoto di un tenant senza release. Quello nuovo fallisce quando una release è in attesa; quello vecchio non dice nulla, e a un cambio di livello manca allora uno dei suoi due controlli. Perciò pubblica quello nuovo dopo il passo 14 e prima del primo cambio di livello, e metti il suo digest negli ApplicationSet e nell'impostazione `observer.placeholderChart`, tutto insieme.
 - **Passo 9, il root token.** OpenBao 2.7.3 ha rifiutato di crearne uno, con 405, qualunque fossero le quote (prova preliminare); questo è [il suo comportamento predefinito](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/configuration/listener/tcp.mdx). Perciò un server parte con un secondo listener che solo esso può raggiungere, dove due persone inseriscono le proprie quote. Dopo, il token è revocato, il listener rimosso e il server riavviato (visto, P2d, con la chiave statica). Un secondo listener fuori da un incidente fa scattare un alert.
 - **Passo 9, i vecchi token.** Ogni token valido al momento del backup è di nuovo valido (prova preliminare).
 - **Passo 9, accesso per nome.** Impostato come `https://kubernetes.default.svc`, l'accesso Kubernetes di OpenBao ha funzionato subito in un nuovo cluster. Impostato per indirizzo ha risposto 403 finché qualcuno non lo ha reimpostato (prova preliminare).
@@ -541,7 +543,7 @@ Un offboarder riporta i dati con [l'ordine di ADR 0016 per un server perso](/04-
 
 ### Quando è sparito solo l'host Git
 
-**Subito, qualunque sia il motivo**: sync spento, il controller degli ApplicationSet a zero, il servizio in modalità di ripristino. Poi interrogare l'host. Poi i passi 6, 11 e 12 rispetto al registro vivo. Il sync non torna mai senza un confronto, nemmeno se torna il vecchio host: potrebbe tornare più vecchio.
+**Subito, qualunque sia il motivo**: sync spento in entrambi i progetti, il controller degli ApplicationSet a zero, il servizio in modalità di ripristino. Poi interrogare l'host. Poi i passi 6, 11 e 12 rispetto al registro vivo. Il sync non torna mai senza un confronto, nemmeno se torna il vecchio host: potrebbe tornare più vecchio.
 
 ### Che cosa nessuna regola può riparare
 
@@ -606,7 +608,7 @@ Dopo una semplice perdita le chiavi di firma tornano con OpenBao e sono sostitui
 
 **La chiave del servizio nelle mani sbagliate:**
 
-1. **Subito, togliere l'id della vecchia chiave dal progetto Argo CD.** È quell'elenco la serratura, non l'anello delle chiavi pubbliche (prova preliminare). Finché l'id non è uscito la chiave è fidata: un commit che il ladro firma è valido, e può aprire un tenant (inferenza).
+1. **Subito, togliere l'id della vecchia chiave da entrambi i progetti Argo CD, `tenants` e `products`.** Entrambi leggono i file dei tenant. È quell'elenco la serratura, non l'anello delle chiavi pubbliche (prova preliminare). Finché l'id non è uscito la chiave è fidata: un commit che il ladro firma è valido, e può aprire un tenant (inferenza).
 2. Insieme, togliere la credenziale di push. Una volta uscito l'id Argo CD rifiuta i commit del ladro, ma ciascuno blocca il repository.
 3. Due persone leggono la storia e **annullano le modifiche del ladro prima del sigillo, che approva tutto ciò che sta sotto di esso**.
 4. Un commit di sigillo con la nuova chiave, un uso che [Argo CD documenta](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/source-integrity-git-gpg.md).
@@ -640,7 +642,7 @@ Il benchmark di Microsoft suggerisce test di ripristino [ogni trimestre per i si
 | **Un hub vivo il cui Git e il cui registro tornano da uno snapshot** | Le ultime ore di entrambi | **Se Git e il registro di un hub vivo tornano da uno snapshot, ferma la sync prima che Git sia ripristinato: Argo CD applica un file ripristinato che dice `active` qualunque cosa dica il servizio, e il tenant può essere al lavoro in un altro hub.** Poi la voce in `RUNBOOK.md`, "A hub that lives". Non provato nel suo insieme |
 | **OpenBao non c'è più, chiave o quote ci sono** | Minuti; i tenant funzionano con i Secret che hanno | Passi 8 e 9; poi [le password](#le-password-su-uno-stamp-vivo) |
 | **Ogni copia della chiave, o due quote su tre, è persa** | Quando OpenBao si ferma, **tutto**: [non può essere recuperato, nemmeno dai backup](https://openbao.org/docs/concepts/seal/). Per le quote è un'inferenza | Non riavviarlo. Spostare il suo contenuto in uno nuovo mentre quello vecchio risponde (UNVERIFIED) |
-| **Una chiave di firma è rubata** | La fiducia dal furto; **nessuna sospensione fino al sigillo** | Subito il suo id fuori dal progetto Argo CD e via la sua credenziale di push, poi [l'ordine qui sopra](#le-chiavi-dopo-un-furto) |
+| **Una chiave di firma è rubata** | La fiducia dal furto; **nessuna sospensione fino al sigillo** | Subito il suo id fuori da entrambi i progetti Argo CD e via la sua credenziale di push, poi [l'ordine qui sopra](#le-chiavi-dopo-un-furto) |
 | **Il provider di accesso è fermo e serve un operatore** | Nessun nuovo accesso: il sistema di backup di Entra [non serve nuove sessioni](https://learn.microsoft.com/entra/identity/conditional-access/resilience-defaults) | Se non si può aspettare, le buste. *Google Cloud*: un super administrator accede [senza il provider esterno](https://docs.cloud.google.com/architecture/identity/single-sign-on). *RKE2*: il certificato del cluster. *AKS, se fallisce solo il suo accesso*: [account locali](https://learn.microsoft.com/azure/aks/entra-id-control-plane-authentication), accesi tramite Azure Resource Manager. **In un'interruzione totale di Entra non è mostrata alcuna via d'ingresso**, perché l'archivio non contiene certificati per AKS (Q5) |
 | **Tutti gli account degli amministratori sono compromessi** | La fiducia dal primo giorno | [Altri canali per parlarsi](https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-contain-recover); blocchi prolungati; account di emergenza reimpostati, poi tutti gli altri chiusi |
 
@@ -773,9 +775,12 @@ export REBUILD_BY=ada
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24. I totali delle tre matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto.
+**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Tutte queste esecuzioni avevano una sola Application per ogni tenant.** Dal 2026-12-26 sono due, e gli script chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
+  - TODO-RUN: task ref:platform-recovery
+  - TODO-RUN: task ref:platform-recovery-failures
+  - TODO-RUN: reference/platform-recovery/t2.sh
   - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 test superati**, e 105 a `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 test superati**. Offline. Le ricerche più ampie del 2026-12-24, con un nome usato fino a tre volte, hanno attraversato 14.959.400 stati e sono tutte terminate. Dei 37 difetti inseriti di proposito nelle regole ne sono stati trovati 27. **Gli altri dieci non sono stati notati**: secondo le note di quelle esecuzioni richiedono una persona che sbaglia o un evento che il modello non ha, finiscono in un limite già elencato, oppure non fanno differenza. Perciò il modello non dice nulla a favore o contro quelle dieci regole.
   - `tsort` sull'elenco delle necessità qui sopra, con il file dell'incidente per primo, 2026-12-25: exit 0, nessun cerchio.

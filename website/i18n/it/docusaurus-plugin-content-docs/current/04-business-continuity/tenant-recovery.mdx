@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 2fe4bb4b7572c68436ae243a4f7a6725490c55fbe2d4e9f68f14716c6ae803c6
+source_sha256: 3080bc37a9d7675c01f184b690f43d5a8e7f9f0c02e0a4fb739172abb949d855
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -256,7 +256,7 @@ Lo fanno due persone: una agisce, una legge ad alta voce e controlla. Ogni passo
 | 13 | **Far provare il tenant.** Fermare il cronometro. Inviare la lista di ciò che è andato perso | L'approvatore del tenant dice sì; un'ora di fine |
 | 14 | **Fare pulizia** del server recuperato non in uso e del dump. **Guardare dentro lo store** | "Nothing left"; un backup di base e un file di log di oggi, per nome |
 
-**Che cosa lo script non fa ancora.** L'hold del passo 1, il confronto del passo 10, la lista del passo 11 e la release del passo 12 non sono costruiti. Per 6, 10, 11 e 13 lo script annota un nome e una decisione e non controlla nulla di ciò che sta dietro.
+**Che cosa lo script non fa ancora.** Non apre un tenant di `tenant-manager` nell'ordine giusto: [il passo 12 spetta al servizio](#perché-i-passi-fanno-quello-che-fanno). L'hold del passo 1, il confronto del passo 10, la lista del passo 11 e la release del passo 12 non sono costruiti. Per 6, 10, 11 e 13 lo script annota un nome e una decisione e non controlla nulla di ciò che sta dietro.
 
 **La via di ritorno, per una copia, è aperta solo finché il passo 10 non è avviato.** Fino ad allora il passo 9 con `--back` nomina di nuovo il database danneggiato, e non si perde nulla (visto, R5). **Quindi essere certi dei dati prima del passo 10.** Dal passo 10 in poi lo script lo rifiuta. Il database danneggiato c'è ancora, ma riaprirlo è un lavoro manuale che non è scritto; dopo il passo 12 perde anche ciò che il tenant ha scritto da allora. Per uno switch la via di ritorno è un commit che nomina il vecchio server; non è costruita.
 
@@ -295,7 +295,8 @@ Visto in R5: il passo 8 è stato interrotto nel mezzo del caricamento, e l'esecu
   - *Copia*: due ridenominazioni in una sola transazione. CloudNativePG [non sovrascrive le modifiche manuali a un database](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/declarative_database_management.md) finché il suo oggetto non cambia, e ha lasciato la ridenominazione com'era (prova preliminare).
   - *Switch*: il campo `databaseServer` nel file del tenant, impostato solo quando il server esiste, è sano e ospita solo questo tenant (visto, R7). Su Azure la rete, l'alta disponibilità e gli allarmi [si impostano di nuovo](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore).
   - Il database danneggiato, `tenant_acme__damaged_inc42`, resta 30 giorni (proposto). Un secondo ripristino conserva i precedenti più a lungo (visto, F2): il tempo perso può essere in uno qualsiasi di essi.
-- **Passo 12.** Dopo uno switch la credenziale del tenant ha nominato il vecchio server per un massimo di un minuto (visto). Il passo aspetta finché non nomina quello nuovo.
+- **Passo 12, un commit dove un tenant reale ne richiede due.** Un tenant di `tenant-manager` ha [due Application](/02-delivery/packaging-gitops.mdx#due-application-per-ogni-tenant). Si apre con due commit: prima la parte della piattaforma, e il prodotto quando quella parte è stata vista applicata. **`restore.sh` riprende con un solo commit, quindi le aprirebbe entrambe insieme**, e il prodotto potrebbe avviare la sua migrazione prima che il Job di provisioning abbia finito (leggendo il codice). In mezzo c'è allora solo il Secret con la credenziale, creato dopo quel Job. In un'installazione questo passo spetta a `tenant-manager`. I tenant del pezzo hanno una sola Application e nessun prodotto; l'attesa di entrambe le Application ai passi 7, 9 e 12 è provata offline, e nessun ripristino di un tenant così è stato eseguito.
+- **Passo 12, la credenziale.** Dopo uno switch la credenziale del tenant ha nominato il vecchio server per un massimo di un minuto (visto). Il passo aspetta finché non nomina quello nuovo.
 - **Passo 14.** Anche un server *senza* archivio riporta che l'archiviazione funziona (prova preliminare). Perciò l'ultimo passo cerca i file di oggi nello store stesso.
 
 ### Due trappole di uno switch
@@ -622,7 +623,7 @@ databaseServer: "tenant-globex--inc43"
 
 - **Gli script sono cablati sulla prova.** Nominano i suoi namespace (`rec-data`, `rec-store`, `rec-copy`), il suo server Git e il kube context `cad`. Un solo Pod detiene ogni credenziale e ogni chiave dello store, cosa che in un'installazione nessuno può fare.
 - **Il file del tenant è scritto dal control plane**, dopo le sue approvazioni. `tenant-manager` non conosce `databaseServer` e riscriverebbe il file senza di esso.
-- **Ogni chart di prodotto in uso deve accettare `databaseServer`** prima che un file di tenant lo riporti, altrimenti l'intera Application di quel tenant si ferma. Il chart di prodotto di esempio, `reference/gitops-promotion/charts/product`, lo accetta nel suo schema dal 2026-12-24 e non ne fa nulla.
+- **Ogni chart di prodotto in uso deve accettare `databaseServer`** prima che un file di tenant lo riporti, altrimenti la Application del prodotto di quel tenant si ferma: non cambia più nulla, e il tenant non diventa `ready`. Il chart di prodotto di esempio, `reference/gitops-promotion/charts/product`, lo accetta nel suo schema dal 2026-12-24 e non ne fa nulla.
 - **La regola di rete del chart** apre la strada verso uno store in un namespace dello stesso cluster. Uno store in un altro account, come chiede questo capitolo, richiede una regola per indirizzo.
 - **Nessun chart crea l'`ObjectStore` e i suoi Secret** nel namespace di un tenant premium. Anche la credenziale del server verso lo store sta lì, perché lì sta il suo server.
 - **Il blocco è di un giorno** nella prova. In un'installazione 32, provato prima su un bucket usa e getta: nessuno può correggere un periodo sbagliato.
@@ -667,7 +668,9 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.
-  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s.
+  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s. Queste esecuzioni sono precedenti all'introduzione nel chart del tenant dell'account, dei marcatori e del secondo blocco del 2026-12-26.
+  - TODO-RUN: task ref:tenant-recovery
+  - TODO-RUN: task ref:tenant-recovery-failures
 
     | Id | Che cosa è passato |
     |---|---|
@@ -698,6 +701,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - **Ceph RGW. Ogni servizio cloud, il suo blocco e le sue chiavi.** Le affermazioni su di essi vengono dalla documentazione.
   - Un blocco di 32 giorni e la sua fine; il lifecycle dello store; l'hold.
   - Un cluster di recupero; il test automatico; un'esercitazione con due persone.
+  - Un tenant con due Application, la parte della piattaforma e il prodotto, in qualsiasi passo; il passo 12 compiuto da `tenant-manager`.
   - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; la release del passo 12; il confronto degli oggetti; la lista per ciascun ricevente.
   - La pianificazione giornaliera dei backup di base; una riga al minuto in `recovery_check`; gli allarmi; i Job che cancellano copie e database danneggiati; la riscrittura settimanale, le sue cancellazioni nei database danneggiati che sono conservati, e il suo lock su una tabella in uso.
   - La via di ritorno di uno switch; un ripristino rifiutato dal passo 6 al passo 14 sul cluster (la regola è testata offline); un tenant che ha cambiato fascia dopo l'istante; un tenant sospeso prima del passo 7.

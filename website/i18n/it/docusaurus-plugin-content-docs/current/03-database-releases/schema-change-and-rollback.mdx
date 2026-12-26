@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 72eada50e1e0e4d2d51bae89259fc73839231b6aafbfcc39c584c3b915e1b213
+source_sha256: 02d7a528b0c6043a3f236fa5dbd65aa4567c8376cb478fcf3142d0aa42148d06
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -71,7 +71,7 @@ Le diramazioni mostrano un rollback, un secondo rollback che viene rifiutato, e 
 | **Barriera** | Un breve lock su tutte le tabelle di un tenant. Aspetta finché ogni scrittura aperta è finita |
 | **Rifiutato, fallito** | Un tenant rifiutato resta sulla sua build, i suoi dati sono invariati e nulla è rotto. Uno fallito richiede una riparazione. Un tenant *trattenuto* è un'altra cosa: aspetta [una finestra chiusa](/01-multi-tenant/control-plane.mdx#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito) |
 | **Release writer, file di release** | L'unico programma che decide che cosa esegue un tenant, e [il file firmato](/02-delivery/packaging-gitops.mdx#il-file-di-release) in cui lo dice |
-| **Job, CronJob, wave, sync** | Un Job è un programma che Kubernetes esegue una volta; un CronJob, secondo una pianificazione. Argo CD applica i file di un tenant in *wave* ordinate; un passaggio è una *sync* |
+| **Job, CronJob, wave, sync** | Un Job è un programma che Kubernetes esegue una volta; un CronJob, secondo una pianificazione. Argo CD applica i file di un tenant in *wave* ordinate; un passaggio è una *sync*. Il prodotto ha una Application propria, con wave proprie |
 
 ## Decidere
 
@@ -263,6 +263,7 @@ Il manifest di una build nomina la sua release e la sua `previous`. Quando una r
 
 ### Tenant che sono indietro
 
+- **Un tenant che viene aperto, o che cambia livello, non riceve alcuna release.** Il release writer della piattaforma lo salta finché il suo file del tenant ha `productWaits` o la parola di un cambio di livello.
 - **Un tenant sospeso non viene fatto avanzare.** Alla ripresa prende la build nel suo file, oppure la `previous` di quella release se nel frattempo è stata ritirata. Poi va avanti una release alla volta, ogni passo dopo che il precedente è sano. Il costo: quelle build vanno conservate.
 - **Un recupero** inizia con [un backup dell'intero database](/01-multi-tenant/tenant-releases.mdx#il-vincolo). Dal suo secondo passo in poi, la release da cui è partito è fuori portata.
 - **Un report che legge i database di più tenant** segue il tenant più lento e qui non ha un login. Dovrebbe leggere attraverso l'interfaccia del prodotto.
@@ -300,6 +301,8 @@ Terminare le sessioni richiede un diritto sull'intero server: [`ALTER ANY CONNEC
 Tutto questo si è visto in E1. Un caso resta aperto: una scrittura MongoDB che continua a ritentare dopo un conflitto è arrivata *prima* della barriera in tutti i 20 giri, quindi l'altro ordine non si è visto. Con la barriera, un'applicazione su SQL Server imposta anche `XACT_ABORT ON`: senza, una seconda scrittura rifiutata lascia la prima confermata (prova preliminare).
 
 ### Da dove vengono i login
+
+**Aperto dal 2026-12-26.** La Application della piattaforma non legge più il file di release, così che un commit di release non firmato non possa bloccarla. Come l'elenco qui sotto arrivi al chart del tenant non è progettato ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). L'esempio qui ha una sola Application e non incontra la questione.
 
 Il file di release nomina la release precedente e i login da mantenere, quattro al massimo. Il chart del tenant crea un login per ciascuno, con il [`DatabaseRole` di CloudNativePG](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) su PostgreSQL. Il suo nome, `tenant_<id>__r_1_6`, è uno che nessun tenant può avere: `tenant_<id>_1_6` sarebbe l'owner di un tenant chiamato `<id>-1-6`, che così entrerebbe. SQL Server e MongoDB qui non hanno un operator: per loro va esteso il Job di provisioning della piattaforma. *È pianificato, non costruito.*
 
@@ -368,7 +371,7 @@ Un secondo segno, **lungo**, si applica a qualsiasi classe: lavoro la cui durata
 
 ## Il Job di migrazione
 
-![Una sync di un tenant: prima i login, poi il Job di migrazione che prende il lock, controlla, esclude la release più vecchia, migra e assegna i diritti, poi l'applicazione e il CronJob per il lavoro lungo, con dove portano gli exit 0, 10, 11 e 12](pathname:///diagrams/03-database-releases/migration-job.svg)
+![Una release di un tenant: prima i login, poi il Job di migrazione che prende il lock, controlla, esclude la release più vecchia, migra e assegna i diritti, poi l'applicazione e il CronJob per il lavoro lungo, con dove portano gli exit 0, 10, 11 e 12](pathname:///diagrams/03-database-releases/migration-job.svg)
 
 **Il migrator** è un piccolo programma in un'immagine propria, con [un'identità di database che può cambiare lo schema, mentre quella dell'applicazione non può](https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying). Chiama la libreria dello strumento e non il bundle di EF Core che Microsoft raccomanda, perché i limiti devono condividere la sua sessione. Nell'ordine:
 
@@ -431,7 +434,7 @@ Tutti proposti. Lock, istruzione e Job sono ciascuno più brevi del successivo, 
 - **SQL Server ne richiede tre insieme**: `LOCK_TIMEOUT`; `XACT_ABORT ON`, perché [un timeout non annulla la transazione aperta](https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-3617-database-engine-error?view=sql-server-ver17); e un command timeout, perché il valore predefinito in .NET è [30 s](https://learn.microsoft.com/sql/connect/ado-net/execute-command?view=sql-server-ver17).
 - **Su Firestore con compatibilità MongoDB i primi due limiti non valgono.** `maxTimeMS`, l'unico che il migrator può impostare su MongoDB, ["è accettato dalla maggior parte dei comandi ma può essere ignorato"](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences). Resta solo la scadenza del Job. Termina il migrator, non ciò che il servizio sta ancora facendo, e [`killOp` lì non esiste](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80) (inferenza).
 
-**Che cosa ne segue per una sospensione.** L'ADR 0012 l'aveva lasciata [senza un limite superiore](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione). Con questi limiti aspetta la scadenza del Job, una pausa fino a 2 minuti, e la sync: **circa 13 minuti, circa 33 con un gate** (calcolo aritmetico, non misurato). Durante un backfill ha impiegato da 88 a 119 s in tre esecuzioni (K3).
+**Che cosa ne segue per una sospensione.** L'ADR 0012 l'aveva lasciata [senza un limite superiore](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione). Con questi limiti il workload va a zero dopo la scadenza del Job, una pausa fino a 2 minuti, e la sync: **circa 13 minuti, circa 33 con un gate** (calcolo aritmetico, non misurato). Durante un backfill ha impiegato da 88 a 119 s in tre esecuzioni (K3). **Il login si chiude senza questa attesa**, perché la parte della piattaforma è una Application a sé dal 2026-12-26 ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)). Le sessioni aperte proseguono finché il Pod non termina, comprese quelle della migrazione stessa, e la sospensione risulta applicata solo quando lo sono entrambe le parti. Da K1 a K3 si esegue l'esempio dell'ADR 0012, che mantiene una sola Application.
 
 **Dopo un rifiuto quella cifra non vale.** Una volta registrato il file restituito, ogni tentativo della sync rifiutata fallisce, e una sospensione aspetta dietro gli stessi tentativi: fino a circa **16 minuti** dal ritorno del file, il tempo visto per quel file in K2 (inferenza; lì non è stata provata alcuna sospensione). Non è un limite superiore. Quindi, prima di sospendere un tenant appena rifiutato, termina la sync della build rifiutata. **Se l'accesso va tagliato adesso, non aspettare affatto una sync**: [lo fa una persona a mano](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
 

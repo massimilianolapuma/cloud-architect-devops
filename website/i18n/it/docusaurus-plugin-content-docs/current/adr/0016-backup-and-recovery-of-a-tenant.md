@@ -4,7 +4,7 @@ title: Backup e ripristino di un tenant, sempre a fianco del database vivo, con 
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: d26c719ec9af939be1430cf7ae40eb73dd1bc2af0de6fb7d13070144f28f4216
+source_sha256: 4e56a8ac951ed05f53155dc6e1468b90b794721bae8d4dde7d22729ae59973dd
 ---
 
 # ADR 0016: Backup e ripristino di un tenant, sempre a fianco del database vivo, con backup bloccati e target che un'esercitazione ha misurato
@@ -109,7 +109,8 @@ Opzione scelta: "Recuperare il server a fianco, ricopiare un database" per i ten
 - Negativo, perché le copie complete settimanali occupano cinque volte lo storage degli oggetti.
 - Negativo, perché ogni target richiede un piccolo cluster di recupero, per i test e per i tenant regolamentati.
 - Negativo, perché un danno scoperto dopo 30 giorni non ha una copia da cui tornare.
-- Negativo, perché il campo `databaseServer` deve essere accettato da ogni chart di prodotto in uso prima che un file di tenant lo riporti: un chart che lo rifiuta ferma l'intera Application del tenant. Il chart di prodotto di esempio lo accetta dal 2026-12-24.
+- Negativo, perché il campo `databaseServer` deve essere accettato da ogni chart di prodotto in uso prima che un file di tenant lo riporti: un chart che lo rifiuta ferma la Application del prodotto, che allora non cambia più nulla, e il tenant non diventa `ready`. Il chart di prodotto di esempio lo accetta dal 2026-12-24.
+- Negativo, perché lo script del pezzo apre un tenant con un solo commit, la parte della piattaforma e il prodotto insieme (passo 12). Un tenant di `tenant-manager` ha due Application e richiede due commit, prima la piattaforma ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)), quindi in un'installazione quel passo spetta al servizio. Nessun ripristino di un tenant così è stato eseguito.
 - Neutro, perché questo registro chiede modifiche ad ADR 0003, ADR 0005, ADR 0006, ADR 0008, ADR 0014 e ADR 0015. Solo la riga del custode, X4c, è fatta; i testi sono più sotto, in [Modifiche richieste da questa decisione](#modifiche-richieste-da-questa-decisione).
 
 ### Conferma
@@ -214,7 +215,7 @@ Opzione scelta: "Recuperare il server a fianco, ricopiare un database" per i ten
 | X1 | [ADR 0003](/adr/0003-agnostic-or-native-per-capability.md) | tranne le evidenze di release di un forge sul cloud, che vanno nello storage bloccato di quel provider | tranne, sul cloud, le evidenze di release di un forge e i backup dei tenant (ADR 0016), che vanno nello storage bloccato di quel provider | Non fatta |
 | X2 | [ADR 0005](/adr/0005-tenant-data-isolation-model.md) | un restore di un solo database non è documentato nella ricerca (non verificato), quindi ripristinare un tenant | l'archivio dei log di PostgreSQL ripristina un intero server e non un suo singolo database (ADR 0016), quindi ripristinare un tenant | Non fatta |
 | X3a | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | più campi nel file del tenant (`generation`, `class`, `cluster`, `lifecycle`, `move`) | più campi nel file del tenant (`generation`, `class`, `cluster`, `lifecycle`, `move`, e `databaseServer`, il server di un tenant premium dopo un recupero, impostato solo quando esiste ed è sano, ADR 0016) | **Fatta nel chart del tenant** (`reference/charts/tenant`), disattivata per impostazione predefinita. Il chart di prodotto di esempio accetta il campo. Non fatta nel registro o in `tenant-manager` |
-| X3b | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | Una sospensione porta a zero il workload del prodotto in ogni livello, prima dei passi sul database. | *Lo stesso, poi:* Una seconda forma di essa lascia sveglio il database di un tenant premium, per i passi di un ripristino, la lista prima di un'apertura e un backup ogni 3 settimane in una sospensione lunga (ADR 0016). | Non fatta |
+| X3b | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | Una sospensione è un solo commit per entrambe le Application, senza un ordine: il workload va a zero in ogni livello, e il login si chiude senza aspettarlo. (nuova formulazione dal 2026-12-26, [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)) | *Lo stesso, poi:* Una seconda forma di essa lascia sveglio il database di un tenant premium, per i passi di un ripristino, la lista prima di un'apertura e un backup ogni 3 settimane in una sospensione lunga (ADR 0016). | Non fatta |
 | X3c | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | e quando scade l'ultimo backup che li contiene, perché | e quando scade l'ultimo backup che li contiene (per il servizio più lento usato; un hold sposta la data, e un elenco la conferma, ADR 0016), perché | Non fatta |
 | X3d | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | termina le sessioni di ogni login del tenant, dichiara il database assente | termina le sessioni di ogni login del tenant, elimina i database che un ripristino ha conservato come danneggiati, dichiara il database assente | Non fatta |
 | X4a | [ADR 0008](/adr/0008-operator-access-to-tenant-data.md) | una finestra di quattro ore per uso, | una finestra di quattro ore per uso (12 per il ripristino di un tenant, come sotto), | Non fatta |
