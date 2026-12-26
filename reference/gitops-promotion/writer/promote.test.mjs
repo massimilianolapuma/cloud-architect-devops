@@ -3,7 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -154,7 +154,7 @@ test('F2 a chart from before productWaits passes if its schema is closed, and on
 
 // Argo CD unpacks the archive and renders the folder. There Helm follows a .helmignore, which it does not in an archive,
 // and the last of two members with one name is the one that is left.
-test('F2 refuses an archive that is read in two ways: a schema hidden by .helmignore, a second schema, a member outside', () => {
+test('F2 refuses an archive that is read in two ways: a schema hidden by .helmignore, a second schema, a member outside, a link, a name that is not plain', () => {
   const changed = (name, change) => {
     const dir = join(root, name); mkdirSync(dir); const tar = (...a) => execFileSync('tar', [...a.slice(0, 1), join(dir, 'a.tar'), '-C', dir, ...a.slice(1)]);
     writeFileSync(join(dir, 'a.tar'), gunzipSync(readFileSync(builds['before-the-field'].tgz))); tar('-xf'); change(dir, (member) => tar('-rf', member));
@@ -163,6 +163,8 @@ test('F2 refuses an archive that is read in two ways: a schema hidden by .helmig
   checkTemplates(changed('as-it-was', () => {})); // control
   for (const [name, member, content, why] of [['hidden', 'product/.helmignore', 'values.schema.json\n', /\.helmignore/], ['second', 'product/values.schema.json', '{}', /values\.schema\.json.*twice/], ['outside', 'other.yaml', 'a: 1\n', /other\.yaml.*outside/]])
     assert.throws(() => checkTemplates(changed(name, (dir, add) => { writeFileSync(join(dir, member), content); add(member); })), why, name);
+  assert.throws(() => checkTemplates(changed('a-link', (dir, add) => { symlinkSync('../values.yaml', join(dir, 'product/templates/link.yaml')); add('product/templates/link.yaml'); })), /neither a file nor a folder/);
+  assert.throws(() => checkTemplates(changed('a-name', (dir, add) => { writeFileSync(join(dir, 'product/templates\\x.yaml'), 'a: 1\n'); add('product/templates\\x.yaml'); })), /name.*not plain/);
 });
 
 // --- F3 ----------------------------------------------------------------------------------------

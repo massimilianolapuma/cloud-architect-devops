@@ -83,9 +83,13 @@ export function checkIdentity(tgz, record) {
 const UNSTABLE = new Set(['now', 'ago', 'date', 'dateInZone', 'dateModify', 'mustDateModify', 'date_in_zone', 'date_modify', 'must_date_modify', 'htmlDate', 'htmlDateInZone', 'lookup', 'tpl', 'env', 'expandenv', 'getHostByName',
   'randAlpha', 'randAlphaNum', 'randAscii', 'randBytes', 'randInt', 'randNumeric', 'shuffle', 'uuidv4', 'bcrypt', 'htpasswd', 'genCA', 'genCAWithKey', 'genPrivateKey', 'genSelfSignedCert', 'genSelfSignedCertWithKey', 'genSignedCert', 'genSignedCertWithKey', 'encryptAES']);
 export function checkTemplates(tgz) {
-  const members = execFileSync('tar', ['-tzf', '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const lines = (options) => execFileSync('tar', [options, '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const members = lines('-tzf');
+  const odd = lines('-tvzf').find((l) => !/^[-d]/.test(l));
+  if (odd) throw new Error(`the chart's archive has a member that is neither a file nor a folder: ${odd}`);
   // Argo CD renders the unpacked folder, the writer the archive. These are what Helm would read otherwise there.
   for (const n of members) {
+    if (!/^[A-Za-z0-9._/-]+$/.test(n)) throw new Error(`the chart's archive has the name ${n}, which is not plain`);
     if (!n.startsWith('product/') || posix.normalize(n) !== n) throw new Error(`the chart's archive has ${n}, outside product/`);
     if (n.endsWith('/.helmignore')) throw new Error(`the chart's archive has ${n}: it hides files from Argo CD that are checked here`);
     if (members.indexOf(n) !== members.lastIndexOf(n)) throw new Error(`the chart's archive has ${n} twice`);
