@@ -3,7 +3,7 @@
 // `task release-files:check`. The same on minikube, with Argo CD: check.sh changeover.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -184,6 +184,21 @@ test('a service that does not start with the new setting: the layout is there, a
   const c = cluster(); const was = open(c); await ok(c, 'plan', c.folder); c.write((x) => { x.failOn = 'scale deployment/tenant-manager --replicas=1'; });
   const said = await refused(c, /tenant-manager did not start/, 'apply', c.folder, '--writer-stopped'); assert.doesNotMatch(said, /THE HUB IS SHUT/);
   await ok(c, 'back', c.folder); assert.deepEqual(open(c), was);
+});
+// The helpers of check.sh that put the policies back are called where `set -e` does not count: `put_back || say so`.
+test('check.sh says so when a policy is not put back: a refused change, and one that is there and not in force', () => {
+  const text = readFileSync(at('./check.sh'), 'utf8'); const [helpers] = /^bare\(\) [\s\S]*?(?=^put_back\(\))/m.exec(text); const strict = at('../fence/tenant-fence.yaml');
+  const run = (kc, call) => spawnSync('bash', ['-c', `set -euo pipefail\nSAVED="${root}"; FENCES="one two"; note() { :; }; sleep() { :; }\n${helpers}\n${kc}\n${call} || { echo "NOT PUT BACK"; exit 7; }`], { encoding: 'utf8' });
+  const living = join(root, 'living.json'); const objects = execFileSync('yq', ['-p=yaml', '-o=json', '-I=0', 'select(.kind != "ConfigMap")', strict], { encoding: 'utf8' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const answer = (change = () => {}) => { const all = structuredClone(objects); for (const o of all) { o.spec.matchPolicy = 'Equivalent'; o.metadata.uid = 'x'; } change(all); writeFileSync(living, all.map((o) => JSON.stringify(o)).join('\n')); }; // what the API server fills in is no difference
+  const kc = (apply) => `kc() { case "$1" in apply) cat >/dev/null; ${apply} ;; get) jq -c --arg k "$2" --arg n "$3" 'select((.kind | ascii_downcase) == $k and .metadata.name == $n)' "${living}" ;; esac; }`;
+  answer(); let r = run(kc('return 0'), `fence_of "${strict}"`); assert.equal(r.status, 0, r.stdout + r.stderr);
+  r = run(kc('return 1'), `fence_of "${strict}"`); assert.equal(r.status, 7, 'the apply was refused');
+  for (const change of [(all) => { all[0].spec.validations.pop(); }, (all) => { all[0].spec.variables[0].expression = 'true'; }, (all) => { all[1].spec.validationActions = ['Audit']; }, (all) => { all.pop(); }]) { answer(change); r = run(kc('return 0'), `fence_of "${strict}"`); assert.equal(r.status, 7, String(change)); }
+  for (const f of ['one', 'two']) writeFileSync(join(root, `${f}.json`), JSON.stringify({ kind: 'ValidatingAdmissionPolicyBinding', metadata: { name: f }, spec: { policyName: f } }));
+  r = run('kc() { cat >/dev/null; return 0; }', 'fence_on'); assert.equal(r.status, 0, r.stderr);
+  r = run('kc() { grep -q \'"one"\' && return 1; return 0; }', 'fence_on'); assert.equal(r.status, 7, 'the first of two is refused');
+  for (const call of ['impersonation true', 'fence_off']) assert.equal(run('kc() { return 1; }', call).status, 7, call);
 });
 test('when the limit is over nothing is opened', async () => {
   const c = cluster(); await ok(c, 'plan', c.folder);
