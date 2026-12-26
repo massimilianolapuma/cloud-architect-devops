@@ -55,6 +55,54 @@ still() { :; }
 same() { [ -n "$1" ] && [ "$1" != null ] && [ "$1" = "$2" ]; }
 j() { jq -n --arg v "$1" '$v'; } # a text as JSON
 
+# --- Argo CD: the windows and the first sync -------------------------------------------------------------------
+# A tenant has two Applications, of two projects: `tenants` for the platform's part, `products` for the product's
+# (`tenant-<id>--product`). Nothing here syncs: a window shuts a project, and is taken away.
+DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
+window() { kc -n argocd patch appproject "$1" --type merge -p "{\"spec\":{\"syncWindows\":$2}}" >/dev/null; } # window <project> <JSON list or null>
+# not_synced <label>: the tenants whose Application with this label is not Synced without a failed operation and an
+# error, one id per line; one without an Application too, and an Application without a file. The files are in WORK/t.
+not_synced() {
+  local files apps
+  files="$(git -C "${WORK}/t" ls-tree --name-only HEAD tenants/ | sed 's|^tenants/||; s|\.yaml$||')" || return 1
+  apps="$(kc -n argocd get applications -l "$1" -o json)" || return 1
+  jq -r --arg l "$1" --arg f "$files" '($f | split("\n") | map(select(. != ""))) as $files | [.items[].metadata.labels[$l]] as $all
+    | [.items[] | select(.status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded") and ([.status.conditions[]? | select(.type == "ComparisonError")] | length) == 0) | .metadata.labels[$l]] as $good
+    | (($files - $good) + ($all - $files)) | unique | .[]' <<<"$apps"
+}
+products_apart() { kc -n argocd get applicationsets -o json | jq -e 'any(.items[]; .spec.template.spec.project == "products")' >/dev/null; } # or is one Application both parts still?
+products_follow() { # the window of the products names those whose tenant is not Synced yet: nobody waits for another tenant
+  local late want
+  late="$(not_synced tenant.cad/id)" || return 1
+  want=null
+  if [ -n "$late" ]; then want="$(jq -Rnc '[{kind: "deny", schedule: "0 0 * * *", duration: "24h", applications: [inputs | "tenant-\(.)--product"], manualSync: false, timeZone: "UTC"}]' <<<"$late")"; fi
+  if [ "$want" != "${PRODUCTS_WINDOW:-}" ]; then window products "$want" || return 1; PRODUCTS_WINDOW="$want"; fi
+  [ -z "$late" ]
+}
+products_synced() { # but for those whose window is shut
+  local bad; bad="$(not_synced tenant.cad/product-of)" || return 1
+  PRODUCTS_LATE="$(grep -vxF -f <(printf '%s\n' "${LATE:-/}") <<<"$bad" || true)"; [ -z "$PRODUCTS_LATE" ]
+}
+app_says() { kc -n argocd get applications -o json | jq -r --arg ids "$1" '($ids | split("\n")) as $w | [.items[] | select((.metadata.labels["tenant.cad/id"] // .metadata.labels["tenant.cad/product-of"]) as $i | $w | index($i)) | "\(.metadata.name) \(.status.sync.status) \(.status.operationState.phase // "-") \(.status.operationState.message // "" | .[0:160])"] | join("; ")' || true; }
+# The first sync after a rebuild. The tenants first: their part makes namespace, account and rights, and a product's
+# Application that came before them would use up its retries. Then the products, each behind its tenant. A tenant that
+# does not get there keeps the window of its product, by name, and the step says so: run it again when it is repaired.
+first_sync() { # sets FIRST_SYNC
+  local n
+  PRODUCTS_WINDOW="" LATE=""
+  window tenants null
+  until_ok 900 products_follow || true
+  LATE="$(not_synced tenant.cad/id)" || fail "the Applications cannot be read"
+  products_follow || [ -n "$LATE" ] || fail "the window of the products cannot be written"
+  n="$(git -C "${WORK}/t" ls-tree --name-only HEAD tenants/ | wc -l | tr -d ' ')"
+  FIRST_SYNC="${n} tenants Synced"
+  if products_apart; then
+    until_ok 900 products_synced || fail "the first sync did not end for the products of $(paste -sd ' ' - <<<"$PRODUCTS_LATE"): $(app_says "$PRODUCTS_LATE")"
+    FIRST_SYNC="${n} tenants and ${n} products Synced"
+  fi
+  [ -z "$LATE" ] || fail "the first sync did not end for $(paste -sd ' ' - <<<"$LATE"). The window of their products stays shut, by name; every other product is open. $(app_says "$LATE")"
+}
+
 # --- PostgreSQL -----------------------------------------------------------------------------------------------
 # sql <namespace> <server> <database>: SQL on standard input, as the administrator. Only for the platform's own
 # databases and for the catalogue: a tenant's database can hold code of the tenant (tenant_sql is for that).

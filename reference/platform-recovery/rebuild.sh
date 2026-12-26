@@ -113,8 +113,6 @@ archive_key_ids() {
     gpg_values+=(--set-file "configs.gpg.keys.${!id}=${AR}/keys/${n}.asc")
   done
 }
-DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
-window() { kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null; }
 step_7() {
   local n image id compared=0 other="" unknown="" apps sets
   part_operators
@@ -130,7 +128,7 @@ step_7() {
   part_argocd --set applicationSet.replicas=0
   part_registry_secret
   part_project
-  window "$DENY_ALL"
+  window products "$DENY_ALL"; window tenants "$DENY_ALL"
   apps="$(kc -n argocd get applications -o name)" || fail "the Applications cannot be read"
   [ -z "$apps" ] || refuse "there are Applications already"
   sets="$(kc -n argocd get deployment argocd-applicationset-controller -o json | jq -r '"\(.spec.replicas) \(.status.readyReplicas // 0)"')" || fail "the ApplicationSet controller cannot be read"
@@ -308,11 +306,6 @@ step_12() {
 # The last line, and every file that a person now carries to the other hub: on the screen and, with the end of the step, in the incident file.
 applied_says() { tail -n 1 "$1" | sed 's/^OK //'; grep '^FOR THE OTHER HUB: ' "$1" || true; }
 
-all_synced() { # as many Applications as tenants with a file, each Synced with no failed operation and no error
-  local want; want="$(git -C "${WORK}/t" ls-tree --name-only HEAD tenants/ | wc -l | tr -d ' ')"
-  kc -n argocd get applications -l tenant.cad/id -o json | jq -e --argjson n "$want" '(.items | length) == $n and all(.items[];
-    .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded") and ([.status.conditions[]? | select(.type == "ComparisonError")] | length) == 0)' >/dev/null
-}
 # strangers: databases and roles tenant_* of the shared server that no living tenant of the registry
 # should have there: a purged one, or a premium one, whose data has moved. Argo CD
 # would never look at them, and nobody would know of their data. Refused until a person has said what becomes of each.
@@ -358,9 +351,8 @@ step_14() {
   pf_start gitops svc/git 8080; git clone --quiet "http://127.0.0.1:${PF_PORT}/git/tenants.git" "${WORK}/t"
   still
   kc -n argocd scale deployment/argocd-applicationset-controller --replicas=1 >/dev/null
-  window null
-  until_ok 900 all_synced || fail "the first sync did not end: $(kc -n argocd get applications -o json | jq -r '[.items[] | "\(.metadata.name) \(.status.sync.status) \(.status.operationState.phase // "-") \(.status.operationState.message // "" | .[0:160])"] | join("; ")')"
-  SAID="the tenants' data comes from: $(jq -r .said <<<"$to"); ${STRANGERS}; $(kc -n argocd get applications -l tenant.cad/id -o json | jq -r '.items | length') tenants Synced, no failed operation, no ComparisonError; closed until each restore is recorded and somebody else resumes it"
+  first_sync
+  SAID="the tenants' data comes from: $(jq -r .said <<<"$to"); ${STRANGERS}; ${FIRST_SYNC}, no failed operation, no ComparisonError; closed until each restore is recorded and somebody else resumes it"
 }
 step_15() {
   local s folder

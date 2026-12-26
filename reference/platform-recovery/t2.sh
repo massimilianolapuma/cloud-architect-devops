@@ -58,12 +58,15 @@ STARTED=$SECONDS
 WATCHER=""
 
 # ------------------------------------------------------------------ shared settings, always put back
-sync_window() { # sync_window <JSON list or null>
-  kc -n argocd patch appproject tenants --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null
+sync_window() { # sync_window <JSON list or null>: both projects; the products are shut first and opened last
+  local p order="products tenants" rc=0
+  if [ "$1" = null ]; then order="tenants products"; fi
+  for p in $order; do kc -n argocd patch appproject "$p" --type merge -p "{\"spec\":{\"syncWindows\":$1}}" >/dev/null || rc=1; done
+  return "$rc"
 }
 DENY_ALL='[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]'
 deny_for() { # deny_for <id>...: a window that holds back the syncs of these tenants, the service's own too
-  jq -cn '[{kind: "deny", schedule: "0 0 * * *", duration: "24h", applications: ($ARGS.positional | map("tenant-" + .)), manualSync: false, timeZone: "UTC"}]' --args "$@"
+  jq -cn '[{kind: "deny", schedule: "0 0 * * *", duration: "24h", applications: ($ARGS.positional | map("tenant-" + ., "tenant-" + . + "--product")), manualSync: false, timeZone: "UTC"}]' --args "$@"
 }
 generator() { # generator <0|1>: the ApplicationSet controller
   kc -n argocd scale deployment/argocd-applicationset-controller --replicas="$1" >/dev/null
@@ -122,6 +125,10 @@ no_login() { [ "$(role_login "$1")" != t ]; }
 no_sessions() { [ "$(sessions "$1")" = 0 ]; }
 pod_uids() { kc -n "tenant-$1" get pods -o json | jq -r '[.items[] | "\(.metadata.uid) \([.status.containerStatuses[]?.restartCount] | add)"] | sort | join(",")'; }
 apps() { kc -n argocd get applications -l tenant.cad/id -o name | wc -l | tr -d ' '; }
+both_apps() { # the Applications of the tenants, then those of their products
+  kc -n argocd get applications -l tenant.cad/id -o name
+  kc -n argocd get applications -l tenant.cad/product-of -o name
+}
 
 app_state() { kc -n argocd get application "tenant-$1" -o json | jq -r '"\(.status.sync.status) \(.status.health.status) \(.status.operationState.phase // "none")"'; }
 settled() { case "$(app_state "$1")" in "Synced Healthy Succeeded" | "Synced Healthy none") return 0 ;; *) return 1 ;; esac; }
@@ -131,7 +138,7 @@ dropped() { # the database is gone, and the cluster's own object says so
 purge_to_the_end() { # purge_to_the_end <id> <what>: confirmed for generation 1; then nobody does anything
   answer 202 "$1" confirmation "$T_OFF1" 1
   wait_field "$1" .state deleted 1800 "$2"
-  expect_eq "$(kc -n argocd get application "tenant-$1" -o name 2>/dev/null || true)$(kc get namespace "tenant-$1" -o name 2>/dev/null || true)" "" "$2: Application and namespace"
+  expect_eq "$(kc -n argocd get application "tenant-$1" -o name 2>/dev/null || true)$(kc -n argocd get application "tenant-$1--product" -o name 2>/dev/null || true)$(kc get namespace "tenant-$1" -o name 2>/dev/null || true)" "" "$2: both Applications and the namespace"
   if db_exists "$1"; then fail "$2: the database is still there"; fi
   expect_eq "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$(role_of "$1")'")" 0 "$2: the role in PostgreSQL"
   # Nobody here may read OpenBao: the purge's Job looks for each object there and ends well only when all are gone.
@@ -270,16 +277,16 @@ recovery_mode() { # step 8: the service starts without writing, and its API refu
 hub_lost() { # the new hub has no Application; the namespaces live. The finalizer would delete them.
   local app
   service_down; generator 0; sync_window "$DENY_ALL"
-  for app in $(kc -n argocd get applications -l tenant.cad/id -o name); do
+  for app in $(both_apps); do
     kc -n argocd patch "$app" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null
     kc -n argocd delete "$app" --wait=true >/dev/null
   done
-  expect_eq "$(apps)" 0 "Applications of the new hub"
+  expect_eq "$(both_apps)" "" "Applications of the new hub"
 }
 sync_off() { # the hub lives: nothing may sync, at once
   local app
   generator 0; sync_window "$DENY_ALL"
-  for app in $(kc -n argocd get applications -l tenant.cad/id -o name); do kc -n argocd patch "$app" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null; done
+  for app in $(both_apps); do kc -n argocd patch "$app" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null; done
 }
 redo_jobs() { # step 14: a finished Job is deleted, and Argo CD makes it again for the Application of now
   local job
@@ -296,8 +303,14 @@ sync_on() { # step 14, then the API accepts changes again
 }
 all_synced() { # t2-dropped too: its sync ends since a suspended tenant has no SecretStore
   # A living tenant whose objects already are as Git says is Synced with no operation at all: seen on 2026-12-24.
-  kc -n argocd get applications -l tenant.cad/id -o json | jq -e --argjson n "$(fresh_clone; git -C "${WORK}/tenants" ls-tree --name-only origin/main tenants/ | wc -l)" \
-    '(.items | length) == $n and all(.items[]; .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded"))' >/dev/null
+  local n label
+  fresh_clone; n="$(git -C "${WORK}/tenants" ls-tree --name-only origin/main tenants/ | wc -l)"
+  for label in tenant.cad/id tenant.cad/product-of; do
+    # Before the products had Applications of their own there was one for both parts.
+    if [ "$label" = tenant.cad/product-of ] && ! kc -n argocd get applicationsets -o json | jq -e 'any(.items[]; .spec.template.spec.project == "products")' >/dev/null; then return 0; fi
+    kc -n argocd get applications -l "$label" -o json | jq -e --argjson n "$n" \
+      '(.items | length) == $n and all(.items[]; .status.sync.status == "Synced" and (.status.operationState == null or .status.operationState.phase == "Succeeded"))' >/dev/null || return 1
+  done
 }
 
 # ------------------------------------------------------------------ clean-up
@@ -344,7 +357,7 @@ step "preflight"
 request 200 GET /tenants "$T_READER"
 expect_eq "$(printf '%s' "$BODY" | jq length)" 0 "tenants in the registry (task testbed:down, then task controlplane:up)"
 [ -z "$(head_sha)" ] || setup_fail "tenants.git is not empty: task testbed:down, then task controlplane:up"
-[ "$(kc -n argocd get appproject tenants -o json | jq '.spec.syncWindows // [] | length')" = 0 ] || setup_fail "the AppProject tenants has sync windows already"
+for p in tenants products; do [ "$(kc -n argocd get appproject "$p" -o json | jq '.spec.syncWindows // [] | length')" = 0 ] || setup_fail "the AppProject ${p} has sync windows already"; done
 kc -n control-plane exec registry-1 -c postgres -- pg_dump --version >/dev/null || setup_fail "no pg_dump in the registry's Pod"
 wait_for 180 "the last known list" gives_list || setup_fail "the running tenant-manager gives no /known-list (${CODE}): run task controlplane:up from this branch"
 dotnet publish "${CP}/tenant-manager/src/TenantManager.Api" -c Release -o "${WORK}/tm" --nologo -v quiet >/dev/null || setup_fail "the command did not build"
