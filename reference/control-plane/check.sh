@@ -338,7 +338,9 @@ T13=$SECONDS
 wait_field umbrella .product.chart "$BUILD_CHART" 600 "A13"
 measure "A13 release commit to the product's digest in the API: $((SECONDS - T13)) s"
 expect_eq "$(field umbrella '"\(.state) \(.product.placeholder)"')" "ready false" "umbrella with its product"
-expect_eq "$(replicas umbrella)" "1/1" "replicas of umbrella's product"
+# The API shows the chart that Argo CD compared, which is Synced some seconds before the Pod is ready.
+runs_umbrella() { [ "$(replicas umbrella)" = 1/1 ]; }
+wait_for 180 "umbrella's product to run" runs_umbrella || fail "A13: umbrella's product does not run: $(replicas umbrella)"
 expect_eq "$(last_syncs)" "$acme_before" "last syncs of acme, in another environment"
 expect_eq "$(app_json tenant-umbrella--product | jq -r '.spec.project + " " + (.status.operationState.phase // "none")')" "products Succeeded" "umbrella's second Application"
 expect_eq "$(kc -n tenant-umbrella get deployment app -o json | jq -r '.metadata.annotations["argocd.argoproj.io/tracking-id"]')" "tenant-umbrella--product:apps/Deployment:tenant-umbrella/app" "whose object the product's Deployment is"
@@ -573,7 +575,6 @@ done
 drain 60
 BUILD="$(next_build)"; A8_FIRST="$(publish_build "$BUILD")"; promote_test "$BUILD"
 wait_field umbrella .product.chart "$A8_FIRST" 600 "A8, umbrella's product"
-runs_umbrella() { [ "$(replicas umbrella)" = 1/1 ]; }
 wait_for 300 "umbrella's product to run" runs_umbrella || fail "A8: umbrella's product does not run"
 slow_migration umbrella 150
 BUILD="$(next_build)"; A8_BUILD="$(publish_build "$BUILD")"; promote_test "$BUILD"
