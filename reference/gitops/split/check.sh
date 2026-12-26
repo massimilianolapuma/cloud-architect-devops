@@ -369,7 +369,9 @@ jq -n '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "foreign", namespa
   "argocd.argoproj.io/compare-options": "IgnoreExtraneous", "argocd.argoproj.io/sync-options": "Prune=false"}}}' | kc apply -f - >/dev/null
 refusal "a foreign object with the old mark" "tenant-spx-std/foreign" plan "$KEPT"
 kc -n tenant-spx-std delete configmap foreign >/dev/null
-app tenant-spx-std | jq '{apiVersion, kind, metadata: {name: "tenant-spx-std--product", namespace: "argocd"}, operation: {initiatedBy: {username: "check"}, sync: {}},
+# An operation has options of its own: those of the Application are for the syncs that Argo CD starts. Without this one
+# product-fence refuses each object instead, because the living one has another Application's mark (seen on 2026-12-26).
+app tenant-spx-std | jq '{apiVersion, kind, metadata: {name: "tenant-spx-std--product", namespace: "argocd"}, operation: {initiatedBy: {username: "check"}, sync: {syncOptions: ["FailOnSharedResource=true"]}},
   spec: (.spec | {project: "products", destination, sources: [.sources[] | select(.helm.releaseName != "tenant")], syncPolicy: {syncOptions: ["FailOnSharedResource=true"]}})}' | kc apply -f - >/dev/null
 until_true 300 "the second Application fails without the marks" app_says tenant-spx-std--product '.status.operationState.phase == "Failed" and (.status.operationState.message | test("[Ss]hared"))'
 kc -n argocd delete application tenant-spx-std--product >/dev/null # it has no finalizer: its objects stay
