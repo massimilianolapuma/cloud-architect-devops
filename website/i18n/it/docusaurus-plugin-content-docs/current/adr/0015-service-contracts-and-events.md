@@ -4,7 +4,7 @@ title: Contratti ed eventi tra servizi, con versioni in cui si legge prima di in
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 6a9a830494fc9e44b013346ade4a24794d56126d46b0af46a3f5a343dd59e6ca
+source_sha256: 3b394d20be1d933429f359fa16c9e1569a2624c8a8e6994a6f3058c35eea442d
 ---
 
 # ADR 0015: Contratti ed eventi tra servizi, con versioni in cui si legge prima di inviare, una outbox nostra e file di contratto controllati nella pull request
@@ -208,7 +208,7 @@ Opzione scelta: "Una tabella outbox nostra con un relay a polling", insieme a "F
 |---|---|---|---|
 | X1a | [ADR 0014](/adr/0014-schema-change-and-rollback.md) | and forward one release at a time. SQL Server restores | and forward one release at a time. Before the tenant is opened, the list of ADR 0015 is made twice, a person decides and signs, and one approved Job carries the decision out. SQL Server restores |
 | X1b | [ADR 0014](/adr/0014-schema-change-and-rollback.md) | A pipeline that tests the neighbours as separate images is still to be built. | *Lo stesso, poi:* There the neighbours also exchange the messages that each of them sends (ADR 0015). |
-| X2a | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | A suspension takes the product's workload to zero in every tier, before the database steps. | A suspension first stops the product's relays and gives the receivers at most 10 minutes to empty the tenant's space in the broker, except in an emergency; then it takes the product's workload to zero in every tier, before the database steps. Every opening of a tenant waits for the list of ADR 0015; an empty list needs no person. |
+| X2a | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | A suspension is one commit for both Applications, in no order: the workload goes to zero in every tier, and the login closes without waiting for it. (new wording since 2026-12-26, [ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)) | A suspension first stops the product's relays and gives the receivers at most 10 minutes to empty the tenant's space in the broker, except in an emergency; then it is one commit for both Applications, in no order: the workload goes to zero in every tier, and the login closes without waiting for it. Every opening of a tenant waits for the list of ADR 0015; an empty list needs no person. |
 | X2b | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | retire the source after a rollback window. | *Lo stesso, poi:* The relays stop first. The new placement gets a new space in the broker, and the old one is deleted only when the list of ADR 0015 is empty and nothing older is unsent. |
 | X2c | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | their statement limit and check for a lost client, key-manager and identity objects) | their statement limit and check for a lost client, key-manager and identity objects, the tenant's spaces and credentials in the broker) |
 | X2d | [ADR 0006](/adr/0006-tenant-control-plane-as-a-service-writing-to-git.md) | `suspended` for a grace period of 30 days; then a purge commit | the open sagas ended, or listed and signed by the second `offboarder`; `suspended` for a grace period of 30 days; then a purge commit |

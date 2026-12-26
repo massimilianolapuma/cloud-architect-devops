@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: f77a15f5e42c9a8012c4cca026c849fd32bc8c43b64a4a47e70c8587a2247c12
+source_sha256: 257f71238815b841494f84d0bcb01b2c89f89d95a02f7c77582423a9dce7b3b9
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -74,7 +74,7 @@ Lo sforzo e la durata sono da definire e stimare con chi sviluppa.
 | **Coppia di chiavi di uno spostamento** | Creata a destinazione per un solo arrivo. Ciò che è chiuso con la sua metà pubblica può aprirlo solo la destinazione |
 | **Prova generale** | La copia, provata e cronometrata mentre il tenant lavora, poi cancellata |
 | **Accettazione** | Il passo dopo il quale il tenant appartiene alla destinazione: **il punto di non ritorno** |
-| **Recinto (fence)** | Una regola nel cluster che rifiuta gli oggetti dei tipi della piattaforma che il chart della piattaforma stessa non creerebbe |
+| **Recinto (fence)** | Regole nel cluster che rifiutano ciò che Argo CD non dovrebbe mai scrivere: con il proprio account, tutto ciò che il chart della piattaforma non creerebbe; per un prodotto, tutto ciò che non è suo |
 | **Argo CD, chart** | Il programma che costruisce ciò che i file in Git descrivono, e il pacchetto che dice quali oggetti costruire |
 
 ## Decidere
@@ -237,11 +237,11 @@ L'ordine di costruzione dell'ADR 0017 è usato così com'è: account, stato, clu
 | 3 | **Prova generale**, mentre il tenant lavora: file da un unico snapshot, caricati a destinazione, confrontati, cronometrati, cancellati | Elenchi uguali, e tre tempi misurati, la migliore stima del fermo |
 | 4 | **Concordare il momento**, e [ciò che lo spostamento non dà](#che-cosa-uno-spostamento-non-dà). Qualcuno fa trattenere i rilasci di questo tenant fino al passo 5: **nessun servizio e nessuno script lo fa**. Se nel frattempo è arrivato un rilascio, lo scopre il passo 5 | Il nome di chi approva e il momento |
 | 5 | **Fermare ogni scrittore**, [non solo quelli del database](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute). Prima, l'outbox, la coda degli eventi non inviati, è vuota. **Lo script confronta la build che il tenant esegue con quella che `arrival` nomina, e non ferma il tenant se sono diverse** | Nessun evento non inviato, e la stessa build |
-| 6 | **Copiare.** Un Job chiude il login, non vede alcun Pod né alcuna sessione, e crea i file. L'origine firma `copied`, che li nomina | `copied` è memorizzato |
+| 6 | **Copiare.** Un Job aspetta finché il tenant non ha alcun Pod, al massimo 45 minuti, poi chiude il login, non vede alcuna sessione, e crea i file. L'origine firma `copied`, che li nomina | `copied` è memorizzato |
 | 7 | **Caricare e confrontare.** Un Job carica ciò che `copied` nomina e nient'altro, cifra di nuovo i campi e compone gli stessi elenchi. Le cancellazioni dell'origine entrano nell'elenco della destinazione. Poi qualcuno vi fa un backup | Elenchi uguali, ogni cancellazione presente |
 | 8 | **Decidere**: avanti, o indietro. Per andare avanti lo script chiede alla destinazione **un backup completato, iniziato dopo la fine del caricamento**, e **il record di evidenza firmato della build del tenant**. Senza, dice `NOT YET` | Un nome e un'ora, il backup con il suo nome, la build |
 | 9 | **Far partire il tenant**, da parte di un altro operatore, cosa che solo lo script controlla. L'origine firma `departure` | "departed" |
-| 10 | **Accettare. Da qui non si torna indietro.** La destinazione firma `taken`, cancella la coppia di chiavi e avvia il prodotto | `ready`, con la stessa build |
+| 10 | **Accettare. Da qui non si torna indietro.** La destinazione firma `taken`, cancella la coppia di chiavi e apre il tenant: prima la parte della piattaforma, il prodotto con un secondo commit | `ready`, con la stessa build |
 | 11 | **Aprire.** Chi detiene la zona cambia il nome DNS. Il vecchio indirizzo rifiuta | La prima richiesta servita, con la sua ora |
 | 12 | **Chiudere.** `taken` va all'origine. Due offboarder fissano il giorno in cui la copia lì sparisce | L'ultimo giorno del periodo di rientro |
 
@@ -269,6 +269,9 @@ La purge della vecchia copia e il ritorno di un tenant sono diversi: lì è il s
 - **L'elenco delle cancellazioni viaggia.** Altrimenti un restore successivo riporterebbe una persona che era stata cancellata nell'altro hub.
 - **Il tenant parte con la build che aveva.** Un file di rilascio con un altro digest è rifiutato. Se la destinazione non ha un record firmato di quella build, chi scrive i rilasci salta questo tenant con un alert e prosegue con gli altri.
 - **Il vecchio indirizzo deve rifiutare chiaramente**, perché un resolver [può continuare a usare un record scaduto](https://www.rfc-editor.org/rfc/rfc8767.html). Gli indirizzi pubblici cambiano: i clienti con elenchi di indirizzi sono avvisati al passo 1.
+
+- **Il Job aspetta l'ultimo Pod prima di toccare il login.** Una migrazione del prodotto ancora in esecuzione può finire. L'attesa è un'impostazione, 45 minuti e mai di più. Se si esaurisce, il Job termina con un codice di uscita proprio, non parte un secondo tentativo, e nulla è stato cambiato: il fermo viene annullato, qualcuno guarda il Pod, e il passo 5 ricomincia. Una prova generale senza più Pod non mostra questa attesa, quindi pianifica il fermo tenendone conto.
+- **Il prodotto parte con un secondo commit.** Il primo file dopo l'accettazione apre la parte della piattaforma e tiene indietro il prodotto. Quando quella parte è vista applicata, l'account, il Job e il Pod dello spostamento non ci sono più, e il servizio lascia partire il prodotto. La cartella dei file se ne va dopo `ready`.
 
 ### Che cosa si confronta
 
@@ -331,9 +334,9 @@ Una sola forma, cinque tipi, firmati dal `tenant-manager` di ciascun hub. Tutti 
 ### Chi può fare che cosa nel cluster
 
 - **Il Job di uno spostamento raggiunge la chiave di un solo tenant e una sola voce di password.** Accede a OpenBao con un account `tenant-<id>`, che esiste solo finché il file firmato dice che il tenant si sta spostando. Un solo ruolo e una sola policy servono a tutti gli spostamenti: OpenBao [inserisce nel percorso ciò che sa dell'accesso](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/concepts/policies.mdx), e un accesso Kubernetes [porta il nome dell'account](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/auth/kubernetes.mdx). Altre quindici richieste hanno ricevuto `403` (visto).
-- **Il recinto, per ora.** Il chart del prodotto e quello della piattaforma vengono applicati insieme, quindi il chart di un prodotto potrebbe creare un account del genere. Una admission policy rifiuta perciò ogni oggetto di un tipo della piattaforma che non sia, campo per campo, quello che il chart del tenant crea.
-- **La separazione, come passo successivo.** Il prodotto diventa una Application a sé, applicata con un account del proprio namespace. Deciso, non costruito.
-- **Che cosa il recinto non ferma**: un prodotto che danneggia il proprio tenant; gli operatori e gli amministratori; chi può modificare il repository della piattaforma. È inoltre legato ai campi che una versione di CloudNativePG compila: una nuova versione può far fallire le modifiche dei server premium finché un file non viene rifatto.
+- **Un prodotto non può creare un account del genere.** Il prodotto è una Application a sé, che Argo CD scrive con un account del namespace del tenant. Quell'account non ha alcun diritto nel namespace in cui si creano gli account di uno spostamento ([come funziona](/02-delivery/packaging-gitops.mdx#due-application-per-ogni-tenant)). Fino al 2026-12-26 i due chart erano applicati insieme, e in mezzo c'era solo il recinto.
+- **Il recinto è la seconda serratura.** Una policy guarda ciò che Argo CD scrive con il proprio account: ogni oggetto deve essere, campo per campo, quello che il chart del tenant crea. Un'altra guarda ciò che scrive con l'account di un prodotto, che può toccare solo i propri oggetti.
+- **Che cosa nessuna delle due ferma**: un prodotto che danneggia il proprio tenant, o che monta un qualsiasi Secret del proprio namespace; gli operatori e gli amministratori; chi può modificare il repository della piattaforma. Il recinto è inoltre legato ai campi che una versione di CloudNativePG compila: una nuova versione può far fallire le modifiche dei server premium finché un file non viene rifatto.
 
 ### Che cosa i record non possono fermare
 
@@ -614,7 +617,7 @@ Vanno in un unico file, `target.json`. Dopo di esso nessuno dovrebbe dover chied
 - **I tenant su SQL Server e MongoDB non possono spostarsi**: non hanno un Job che copi, carichi o confronti. Anche chi possa caricare lì è aperto, perché un restore è un diritto del server.
 - **Una seconda persona alla partenza, rilasci trattenuti, immagini, evidenza e backup**: [nessun servizio li controlla](#che-cosa-nessun-servizio-controlla). Lo script chiede tutto tranne i rilasci trattenuti.
 - **Sforzo**: quali passi ha fatto uno script, quali richiedono una persona, quante righe differiscono tra due target. Questi numeri arrivano con la prova completa, e oggi non se ne conosce nessuno. Non si sa neppure se cinque persone riescano a gestirlo.
-- **Gli altri registri dicono dal 2026-12-25 ciò che questo chiede loro**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. Due cose sono in essi decise e non costruite: il prodotto come Application propria (ADR 0012), e una seconda persona alla partenza (ADR 0008).
+- **Gli altri registri dicono dal 2026-12-25 ciò che questo chiede loro**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 e 0017. Una cosa è in essi decisa e non costruita: una seconda persona alla partenza (ADR 0008). Il prodotto come Application propria (ADR 0012) è costruito dal 2026-12-26.
 
 **Aperte per l'owner.** A Q2 (OpenTofu, e un secondo cluster locale per la prova) ha risposto l'owner, e a Q7 (se si possano cambiare il servizio, i chart e chi scrive i rilasci) il coordinatore per conto dell'owner, in entrambi i casi con un sì il 2026-12-24. Perciò i numeri hanno dei salti.
 
@@ -747,7 +750,7 @@ cd reference/provider-migration
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24 e 25. I totali delle due matrici e dei pesi modificati sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo.
+**Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo. **Queste esecuzioni avevano una sola Application per ogni tenant**, e il Job del fermo non aspettava ancora i Pod.
 
 - **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, questo capitolo è l'unico resoconto:
   - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo il 2026-12-26 a `ae74ad2`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
@@ -763,6 +766,8 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
     | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
 
+  - TODO-RUN: task ref:provider-migration-source
+  - TODO-RUN: task ref:provider-migration-target
   - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 casi**, 1.846 s con il nuovo profilo. L'hub `cad` è reale: servizio, chart, Argo CD, recinto, operator del database, OpenBao, Job. *Sostituto*: l'altro hub è un servizio reale senza cluster, e ciò che hanno fatto i suoi Job è soltanto dichiarato. Quindi nessuno ha visto lì il tenant al lavoro.
   - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 casi**, 2.022 s con il nuovo profilo. L'hub `cad` è di nuovo reale. *Sostituto*: l'altro lato è un servizio reale, un record store, un PostgreSQL e un OpenBao in container sulla stessa macchina, **non un cluster**: lì nessun chart, nessun Argo CD e nessun recinto.
 

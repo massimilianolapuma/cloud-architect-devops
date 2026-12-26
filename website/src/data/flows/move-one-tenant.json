@@ -295,7 +295,7 @@
       },
       "body": {
         "en": "A Job at the source first waits until the tenant has no Pod, 45 minutes at most; if the wait runs out, nothing was changed and the stop is called off. Then it closes the login, sees no session, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
-        "it": "Un Job nell'hub di origine aspetta prima che il tenant non abbia più Pod, al massimo 45 minuti; se l'attesa scade, nulla è cambiato e il fermo viene annullato. Poi chiude il login, verifica che non ci siano sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
+        "it": "Un Job nell'hub di origine per prima cosa aspetta che il tenant non abbia più Pod, al massimo 45 minuti; se l'attesa scade, nulla è cambiato e il fermo viene annullato. Poi chiude il login, verifica che non ci siano sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
       },
       "highlight": [
         "copy",
