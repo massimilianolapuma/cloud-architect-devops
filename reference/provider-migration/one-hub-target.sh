@@ -98,7 +98,11 @@ accept_here() { # from the departure at the other hub to a tenant at work here
   ACCEPTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   request 202 POST "/tenants/${ID}/move/acceptance" "$T_OPERATOR" '{}'
   carry_to_b "${TO}/taken"
-  wait_field "$ID" .state ready 1200 "the tenant after the acceptance"
+  watch_acceptance
+  # With two Applications the product is let go by a commit of its own, after the platform's part was seen applied.
+  if [ "$(apps_of "tenant-${ID}" | wc -l | tr -d ' ')" = 2 ]; then
+    expect_eq "$(events_of "$ID" | jq --argjson g "$TO" '[.[] | select(.generation == $g and .kind == "product-opened")] | length')" 1 "commits that let the product go"
+  fi
   promote_test "$BUILD"
   wait_field "$ID" .product.chart "$CHART" 900 "the product at the target"
   wait_for 300 "a Pod of the product" kc -n "tenant-${ID}" wait --for=condition=Available deployment/app --timeout=5s || fail "no product at the target: $(why_not "tenant-${ID}")"
@@ -191,7 +195,7 @@ shown A4 "loaded beside others: rows, sequence, large object equal at both serve
 step "the departure and the acceptance"
 accept_here
 SAME_AS="$OF_SOURCE"
-shown A5 "accepted: the product starts only then, with the data; mark, pair, account, folder and volume are gone (T3.6), and the source stays closed" "all of cad"
+shown A5 "accepted: the product starts only then, with the data; account, Jobs and the Pod carry are gone before the tenant is ready, the folder goes after it; mark, pair and volume are gone (T3.6), and the source stays closed" "all of cad"
 
 # ================================================================== a return that is accepted
 step "${HOME_ID} leaves cad, and comes back for good"

@@ -108,7 +108,8 @@ export class Side {
     if (mode === 'erasures') return [...base, ...more, '--move-folder', '/move'];
     if (mode === 'pair') return [...base, ...bao, ...more];
     if (o.account === 'provisioner') return [...base, '--tier', 'standard', ...db, ...bao, ...more];
-    return [...base, ...db, ...bao, '--transit-key', `tenant-${id}`, '--move-folder', '/move', '--encrypted-columns', 'public.orders.card', ...more];
+    const wait = mode === 'out' ? ['--pods-wait-seconds', '2'] : []; // 2700 in the chart
+    return [...base, ...db, ...bao, ...wait, '--transit-key', `tenant-${id}`, '--move-folder', '/move', '--encrypted-columns', 'public.orders.card', ...more];
   }
 
   /** Starts a Job, without waiting. As in the chart: no root, nothing writable but /tmp and the folder of the run. */

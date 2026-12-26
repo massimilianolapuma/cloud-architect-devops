@@ -68,14 +68,37 @@ request() { # request <expected status> <method> <path> <token> [body]
 record_in() { jq -n --rawfile r "$1" '{record: $r}'; }
 carry_to_b() { request 200 GET "/move-records/${ID}/$1" "$T_READER"; b_api 202 POST /move-records "$(record_in "${WORK}/api.out")"; }
 carry_to_a() { b_api 200 GET "/move-records/${ID}/$1"; request 202 POST /move-records "$T_OPERATOR" "$(record_in "${WORK}/b.out")"; }
-app_is() { # app_is <Application>: at the head of the tenants repository, synced and healthy
-  kc -n argocd get application "$1" -o json 2>/dev/null | jq -e --arg h "$(head_sha)" '.status.sync.status == "Synced" and .status.health.status == "Healthy" and (.status.sync.revisions | index($h)) != null and .status.operationState.phase == "Succeeded"' >/dev/null
+# apps_of <Application>: it, and the product's beside it once the hub has one for each tenant. Nothing if nobody can say.
+apps_of() {
+  local sets; sets="$(kc -n argocd get applicationsets -o name)" || return 1
+  echo "$1"
+  case "$1" in *--rehearsal) ;; *) if grep '/products-' <<<"$sets" >/dev/null; then echo "$1--product"; fi ;; esac
+}
+# app_is <Application>: at the head of the tenants repository, synced and healthy, as the service asks it. `Synced` can stand
+# beside an error of the comparison. A product at the placeholder has nothing to sync, so it can be without any operation.
+app_is() {
+  kc -n argocd get application "$1" -o json 2>/dev/null | jq -e --arg h "$(head_sha)" '.metadata.deletionTimestamp == null and .operation == null and .status.sync.status == "Synced" and .status.health.status == "Healthy"
+    and (.status.sync.revisions // [] | index($h)) != null and (.status.operationState.phase // "Succeeded") == "Succeeded" and all(.status.conditions[]?; .type != "ComparisonError" and .type != "InvalidSpecError")' >/dev/null
 }
 file_has() { fresh_clone; grep -qxF -- "$1" "${WORK}/tenants/tenants/${ID}.yaml"; }
-# applied <word> [line]: the tenant file of ID says that move, and that line, and Argo CD has made the cluster so. Without the
+# applied <word> [line]: the tenant file of ID says that move, and that line, and Argo CD has made the cluster so, in each
+# Application of the tenant; one that is not there yet is pending. Without the
 # first look an older file that is still in force would pass.
-applied() { file_has "move: \"$1\"" && { [ -z "${2:-}" ] || file_has "$2"; } && app_is "tenant-${ID}"; }
-why_not() { kc -n argocd get application "$1" -o json 2>/dev/null | jq -c '[.status.sync.status, .status.health.status, .status.operationState.phase, (.status.operationState.message // "" | .[:400])]'; }
+applied() {
+  local apps a
+  file_has "move: \"$1\"" && { [ -z "${2:-}" ] || file_has "$2"; } && apps="$(apps_of "tenant-${ID}")" || return 1
+  for a in $apps; do app_is "$a" || return 1; done
+}
+why_not() { # why_not <Application>: a line for each Application of the tenant
+  local a o
+  for a in $(apps_of "$1" || echo "$1"); do
+    if o="$(kc -n argocd get application "$a" -o json 2>/dev/null)"; then
+      echo "${a}: $(jq -c '[.status.sync.status, .status.health.status, .status.operationState.phase, (.status.operationState.message // "" | .[:400]), [.status.conditions[]? | "\(.type): \(.message // "" | .[:200])"]]' <<<"$o")"
+    else echo "${a}: not there"; fi
+  done
+}
+# pods_wait: how many seconds the Job OUT waits for the tenant's Pods, as its chart says
+pods_wait() { kc -n provisioning get job "$OUT" -o json | jq -r '.spec.template.spec.containers[0].args as $a | ($a | index("--pods-wait-seconds")) as $i | if $i == null then "0" else $a[$i + 1] end'; }
 job_done() { [ "$(kc -n provisioning get job "$1" -o jsonpath='{.status.succeeded}' 2>/dev/null)" = 1 ]; }
 job_failed() { kc -n provisioning get job "$1" -o json 2>/dev/null | jq -e 'any(.status.conditions[]?; .type == "Failed" and .status == "True")' >/dev/null; }
 left_of_runs() { kc -n provisioning get jobs,pods,pvc,serviceaccounts -l "tenant.cad/id=${ID}" -o name | grep -v '/provision-' || true; } # of the moves; the provisioning Job is the tenant's
@@ -193,6 +216,26 @@ order_stop() {
   wait_for 600 "the Job ${OUT}" out_there || fail "no Job out: $(why_not "tenant-${ID}")"
 }
 out_there() { kc -n provisioning get job "$OUT" >/dev/null 2>&1; }
+
+# ------------------------------------------------------------------ a tenant is accepted at cad
+# The files stay until the tenant is ready: only a file without `accepting` takes them away.
+folder_there() { [ -n "$(kc -n provisioning get pvc -l "tenant.cad/id=${ID}" -o name)" ]; }
+right_of_move() { left_of_runs | grep -E '^(serviceaccount/|job.batch/|pod/carry-)' || true; } # not the Pod of a Job, which goes a moment after it
+watch_acceptance() { # until the tenant is ready. What is looked at first may only be there if what is looked at next is gone
+  local end=$((SECONDS + 1200)) pods folder left state
+  while :; do
+    guard
+    pods="$(app_pods "$ID")"; left="$(right_of_move)"
+    if [ "$pods" != 0 ] && [ -n "$left" ]; then fail "the product runs beside $(tr '\n' ' ' <<<"$left")"; fi
+    folder=yes; folder_there || folder=no
+    state="$(field "$ID" .state)"
+    if [ "$state" = ready ]; then break; fi
+    [ "$folder" = yes ] || fail "the folder of the move went before the tenant was ready (${state})"
+    [ "$SECONDS" -lt "$end" ] || fail "the tenant after the acceptance: ${state}, $(why_not "tenant-${ID}")"
+    sleep 3
+  done
+  expect_eq "$(right_of_move)" "" "account, Jobs and the Pod carry of a tenant that is ready"
+}
 
 others_are_well() {
   local ok bad last lost

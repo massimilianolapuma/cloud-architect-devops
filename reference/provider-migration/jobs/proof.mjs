@@ -187,6 +187,11 @@ async function cases() {
     stop += 1; await beginStop(stop);
     const f = await a.folder(`out-${stop}`); await a.put(f, 'erasures.json', erasures(GONE));
     const entry = async () => (await a.bao('GET', KV)).json?.data?.data ?? null;
+    const pods = (p) => a.ctl({ do: 'set', pods: { 'tenant-acme': p } });
+    await pods(['Running']);
+    const left = await a.refused('out', out(stop, f), 'still has 1 Pod');
+    is([left.code, await a.opens(old), typeof (await entry())?.password], [12, true, 'undefined'], 'a Pod that does not end: the exit code, and nothing was changed');
+    await pods([]);
     for (const when of ['before', 'after']) {
       await a.hold('POST', '/v1/secret/data/moves/', when);
       const job = await a.start('out', out(stop, f));
@@ -202,7 +207,6 @@ async function cases() {
     await a.refused('out', out(stop, f), 'other session(s)'); // after its three minutes
     is((await pm(['exec', f.pod, 'test', '-e', '/move/result'], { quiet: true })).code, 1, 'no result while a session is there');
     await a.sql('postgres', "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'tenant_acme' AND usename = 'postgres'"); await busy;
-    const pods = (p) => a.ctl({ do: 'set', pods: { 'tenant-acme': p } });
     await pods(['Running']); await a.refused('out', out(stop, f), 'still has 1 Pod'); await pods(['Succeeded']);
     const done = await a.good('out', out(stop, f));
     S.files = f; S.stop = stop; S.line = done.said.line;

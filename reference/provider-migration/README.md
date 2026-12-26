@@ -22,17 +22,20 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 
 | Command | Takes | Needs |
 |---|---|---|
-| `task provider-migration:check` | About 20 s | Node, Git, OpenSSL |
+| `task provider-migration:check` | About 30 s | Node, Git, OpenSSL, `jq` |
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
-| `task ref:provider-migration-source` | About 31 min: C1, the source half. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
+| `task ref:provider-migration-source` | About 31 min before the waits for a Pod were added, and since then not run: C1, the source half. **S1 waits as long as the chart says (`podsWaitSeconds`), 45 min if nobody has set less.** It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
 | `task ref:provider-migration-target` | About 34 min: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |
 | `task services:test:db` | The registry on PostgreSQL | The machine `cad` |
 
 ## The cases on one hub, and what each shows
+
+Both scripts work with one Argo CD Application for each tenant and with two (`tenant-<id>` and `tenant-<id>--product`): they look which
+ApplicationSets the hub has, and "applied" then means both. Only the helpers were tested so (`scripts.test.mjs`); no run on a cluster had two.
 
 `one-hub.sh` prints behind each PASS what was real and what was a stand-in.
 
@@ -42,8 +45,10 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | R1 | A suspension during a rehearsal is in force before the rehearsal has ended (D2a), and takes it along | |
 | R2 | The files of a working tenant, signed; a rehearsal gives no right to depart or to accept (T4) | The other hub loads nothing |
 | T3.2, T3.4 | The right of a move is one tenant's, beside a living tenant whose name begins the same; who may make its account or token | An administrator asks for the token |
-| S1, S3 | A Pod or a session that is left: no files. The Job killed twice; the operator started again and made to look twice does not put the old password back | |
-| S2, T3.3 | Called off while it runs: password, product and data as before; account, sign-in and token end | |
+| S1 | A Pod that is left: the Job waits once, ends with 12 and makes no files; no second try, and the login was never touched | |
+| S4 | A Pod that still works when the stop begins: the Job waits, and the login opens; then the login closes. What the Pod wrote is in the files | The Pod is made by the script, with the tenant's own login. It is not a migration of the product |
+| S3 | A session that is left: no files. The Job killed twice; the operator started again and made to look twice does not put the old password back | |
+| S2, T3.3 | Called off after that wait, and again while the Job runs with the password changed: password, product and data as before; account, sign-in and token end | |
 | D1 | Departed: no product, login, Job, folder or volume; not new here again; the writer of releases does not wake it | The other hub's loading and lists |
 | D2 | The copy is purged by two people, with the old password | |
 | D3 | A return needs two offboarders; the old copy is dropped with its own password before a pair is made; given up, the tenant is departed again (D5, D5c) | The other hub |
@@ -61,7 +66,7 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 | A2 | A rehearsal with real files: opened, loaded, compared, emptied; it gives no right to accept (T3: 1, 7) |
 | A3 | The files of a rehearsal in the place of a stop are refused before anything is loaded (T3: 7) |
 | A4 | Loaded beside living tenants: rows, sequence and large object equal at both servers, 1,001 fields under the key of `cad`, still no product (T2, T3: 1) |
-| A5 | Accepted: the product starts only then; mark, pair, account, folder and volume are gone (T3: 6) |
+| A5 | Accepted: the product starts only then, after account, Jobs and the Pod `carry` are gone; the folder goes after `ready`; mark, pair, account, folder and volume are gone (T3: 6) |
 | A6 | A tenant that had left `cad` comes back and is accepted: its old copy goes first. What it brings was made new at the other side, because no Job there loaded what had left `cad` |
 | P5, T3.11 | As in the first half |
 | P9, as far as it goes with a stand-in | The other side is stopped and removed for good: service, record store, PostgreSQL, OpenBao. Then the database server and the product at `cad` start again: the tenant writes, its rows are the source's, all 1,001 fields open, and no address, key or credential of the source is in its file, namespace, Secrets, OpenBao or database. **The source was containers, not a cluster.** Its name and hashes stay in the signed records and in the registry, on purpose |

@@ -97,48 +97,75 @@ for sa in provisioning:provisioner control-plane:tenant-manager openbao:openbao 
 expect_eq "$(who_may argocd:argocd-application-controller serviceaccounts) $(who_may external-secrets:external-secrets serviceaccounts token)" "yes yes" "the ones that the design names"
 shown T3.2 "the account of the move has its tenant's key and entry; the living ${NEAR}, credentials, the platform and policies: 403; who may make such an account or token is as the design says (T3.4)" "OpenBao, RBAC, chart" "none; the token was asked for by an administrator in the Job's place"
 
-step "a Pod and a session are left: no files (T2)"
+# An administrator's session holds the Job at "0 sessions", after it has changed the password and before it makes files.
+hold_session() {
+  kc -n data exec shared-1 -c postgres -- psql -X -qtA -d tenant_mv_acme -c 'SELECT pg_sleep(1800)' >/dev/null 2>&1 & BUSY=$!
+  wait_for 30 "the session that stays" busy || setup_fail "no session was opened"
+}
+busy() { [ "$(shared postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'tenant_mv_acme' AND query = 'SELECT pg_sleep(1800)'")" = 1 ]; }
+end_session() { shared postgres "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'tenant_mv_acme' AND query = 'SELECT pg_sleep(1800)'" >/dev/null; wait "$BUSY" 2>/dev/null || true; }
+no_result() { if in_folder "out-${STOP}" test -e /move/result; then fail "there is a result although $1"; fi; }
+said_of_out() { grep -F "$1" <<<"$(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=20 2>/dev/null)" >/dev/null; }
+call_off() { # the stop: the tenant is as it was
+  request 202 DELETE "/tenants/${ID}/move/stop" "$T_OPERATOR"
+  wait_field "$ID" .state ready 900 "calling off"
+  opens "$ID" || fail "after the call-off the tenant's own password does not open"
+  wait_for 300 "the product" kc -n "tenant-${ID}" wait --for=condition=Available deployment/app --timeout=5s || fail "the product does not come back"
+  wait_for 300 "the account to go" gone provisioning serviceaccount "tenant-${ID}" || fail "the account of the move stays"
+}
+
+step "a Pod is left: one wait, no files, and nothing was changed (T2)"
+WAIT="$(pods_wait)"; note "the Job waits ${WAIT} s for the Pods"
 kc -n "tenant-${ID}" run left --image="$PROBE_IMAGE" --image-pull-policy=Never --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false,"securityContext":{"runAsNonRoot":true,"runAsUser":1654,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"left","image":"'"$PROBE_IMAGE"'","imagePullPolicy":"Never","command":["sleep","86400"],"resources":{"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"cpu":"50m","memory":"32Mi"}},"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' >/dev/null
 kc -n "tenant-${ID}" wait --for=condition=Ready pod/left --timeout=120s >/dev/null || setup_fail "the extra Pod does not run"
 give_erasures "out-${STOP}"
-said_pod() { grep -F 'still has 1 Pod' <<<"$(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5 2>/dev/null)" >/dev/null; }
-wait_for 600 "the refusal for the Pod" said_pod || fail "the Job does not name the Pod that is left: $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"
-if in_folder "out-${STOP}" test -e /move/result; then fail "there is a result although a Pod was left"; fi
-wait_for 300 "the old password shut" shut "$ID" || fail "the old password opens while files are to be made"
-shown S1 "with a Pod of the tenant left the Job makes no result and names it; the login is closed already" "Job, chart, operator"
+wait_for $((WAIT + 600)) "the end of the wait" job_failed "$OUT" || fail "the Job does not end for the Pod that is left: $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"
+said_of_out 'still has 1 Pod' || fail "the Job does not name the Pod that is left"
+expect_eq "$(kc -n provisioning get pods -l "batch.kubernetes.io/job-name=${OUT}" -o json | jq -r '[.items[].status.containerStatuses[0].state.terminated.exitCode] | join(" ")')" 12 "the exit codes of the tries: one, with the code of its own"
+no_result "a Pod was left"
+opens "$ID" || fail "the old password does not open, although the Job never came to the login"
+# The first token of the account may be over by now: another one, for what the call-off has to end.
+account_token "tenant-${ID}"; cp "${WORK}/sa.token" "${WORK}/sa.stop"
+expect_eq "$(sign_in "${WORK}/sa.stop")" 200 "the sign-in before the call-off"; cp "${WORK}/bao.token" "${WORK}/bao.stop"
+expect_eq "$(entry_stop) $(jq -r '.data.data | if .password == null then "no password" else "a password" end' "${WORK}/bao.said")" "${STOP} no password" "the entry of the stop"
+rm -f "${WORK}/bao.said"
+shown S1 "with a Pod of the tenant left the Job waits ${WAIT} s once, names it and ends with 12; no second try, no result, and the login was never touched" "Job, chart, operator"
 
-step "called off while it runs, with the password changed (T2)"
-request 202 DELETE "/tenants/${ID}/move/stop" "$T_OPERATOR"
-wait_field "$ID" .state ready 900 "calling off"
+step "called off, first with nothing changed, then while it runs with the password changed (T2)"
+call_off
 kc -n "tenant-${ID}" delete pod left --wait=true >/dev/null
-opens "$ID" || fail "after the call-off the tenant's own password does not open"
-wait_for 300 "the product" kc -n "tenant-${ID}" wait --for=condition=Available deployment/app --timeout=5s || fail "the product does not come back"
-wait_for 300 "the account to go" gone provisioning serviceaccount "tenant-${ID}" || fail "the account of the move stays"
 expect_eq "$(sign_in "${WORK}/sa.stop")" 403 "a sign-in with the token of an account that is gone"
 cp "${WORK}/bao.stop" "${WORK}/bao.token"
 ended() { [ "$(bao_may GET "secret/data/moves/tenant-${ID}")" = 403 ]; }
 wait_for 150 "the end of the OpenBao token" ended || fail "an OpenBao token of the move lives longer than its two minutes"
-expect_eq "$(as_tenant "$ID" <<<"SELECT count(*) FROM orders")" 100000 "rows after a stop that was called off"
-shown S2 "called off in the middle: password, product and data as before; account gone, its sign-in refused, its token ended (T3.3)" "operator, Argo CD, OpenBao, Jobs"
-
-step "stopped for good; a session is left, the Job killed, the operator started again and made to look (T2)"
-order_stop
-# An administrator's session holds the Job at "0 sessions", after it has changed the password and before it makes files.
-kc -n data exec shared-1 -c postgres -- psql -X -qtA -d tenant_mv_acme -c 'SELECT pg_sleep(900)' >/dev/null 2>&1 & BUSY=$!
-busy() { [ "$(shared postgres "SELECT count(*) FROM pg_stat_activity WHERE datname = 'tenant_mv_acme' AND query = 'SELECT pg_sleep(900)'")" = 1 ]; }
-wait_for 30 "the session that stays" busy || setup_fail "no session was opened"
-give_erasures "out-${STOP}"
+order_stop; hold_session; give_erasures "out-${STOP}"
 wait_for 600 "the password changed" shut "$ID" || fail "the Job does not close the login"
+no_result "a session was left"
+call_off; end_session
+expect_eq "$(as_tenant "$ID" <<<"SELECT count(*) FROM orders")" 100000 "rows after a stop that was called off"
+shown S2 "called off after the wait, and in the middle: password, product and data as before; account gone, its sign-in refused, its token ended (T3.3)" "operator, Argo CD, OpenBao, Jobs"
+
+step "stopped while a migration runs: the login stays open until it has ended (T2)"
+probe_pod "tenant-${ID}" migration db-credentials # in the place of the product's migration: a Pod with the tenant's own login
+order_stop; hold_session; give_erasures "out-${STOP}"
+wait_for 300 "the Job to say that it waits" said_of_out 'waits for 1 Pod(s)' || fail "the Job does not wait for the Pod: $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"
+expect_eq "$(probe "tenant-${ID}" migration exec --db tenant_mv_acme --sql "CREATE TABLE migrated (step int); INSERT INTO migrated VALUES (1); SELECT count(*) FROM migrated")" 1 "what the migration writes with a new sign-in while the Job waits"
+no_result "a migration ran"
+kc -n "tenant-${ID}" delete pod migration --grace-period=5 --wait=true >/dev/null
+wait_for 600 "the password changed" shut "$ID" || fail "the Job does not close the login once the Pod is gone"
+shown S4 "with a Pod that still works the Job waits and the login opens; once the Pod is gone the login is closed" "Job, chart, operator" "the Pod: made by this script, not a migration of the product"
+
+step "the same stop: a session is left, the Job killed, the operator started again and made to look (T2)"
 KILLS=0
 running() { [ "$(kc -n provisioning get pods -l "batch.kubernetes.io/job-name=${OUT}" -o json | jq '[.items[] | select(.status.phase == "Running")] | length')" = 1 ]; }
 for _ in 1 2; do
   wait_for 120 "a Pod of the Job" running || fail "the Job does not start again after a kill"
-  if in_folder "out-${STOP}" test -e /move/result; then fail "there is a result although a session was left"; fi
+  no_result "a session was left"
   kc -n provisioning delete pod -l "batch.kubernetes.io/job-name=${OUT}" --force --grace-period=0 >/dev/null 2>&1; KILLS=$((KILLS + 1)); sleep 3
 done
 operator_looks
 shut "$ID" || fail "after the kills and the operator the old password opens"
-shared postgres "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'tenant_mv_acme' AND query = 'SELECT pg_sleep(900)'" >/dev/null; wait "$BUSY" 2>/dev/null || true
+end_session
 # The session of a killed Pod, and the lock with it, is given up by the server after 30 s. Nobody helps.
 if ! wait_for 300 "the Job out" job_done "$OUT"; then fail "the Job out: failed $(job_failed "$OUT" && echo yes || echo no); $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"; fi
 operator_looks
@@ -146,6 +173,7 @@ stays 60 "the operator put the old password back in a stop" shut "$ID"
 expect_eq "$(sessions "$ID") $(app_pods "$ID")" "0 0" "sessions and Pods in the stop"
 LINE="$(in_folder "out-${STOP}" cat /move/result)"
 for f in lists sealed dump; do expect_eq "$(in_folder "out-${STOP}" sha256sum "/move/${f}" | cut -d' ' -f1)" "$(grep -oE "${f}-sha256=[0-9a-f]{64}" <<<"$LINE" | cut -d= -f2)" "${f} against the signed line"; done
+grep -F migrated <<<"$(in_folder "out-${STOP}" cat /move/lists)" >/dev/null || fail "what the migration wrote is not in the lists"
 shown S3 "with a session left there were no files; the Job was killed ${KILLS} times and ended with whole files; the operator, started again and made to look twice, did not put the old password back" "operator, Job, volume" "none"
 
 # ================================================================== the departure
