@@ -26,6 +26,9 @@ platform:
     image: localhost/cad/tenant-provisioner:0.1.0
     # How long a Job of a move to another hub may work: its lists grow with the data.
     moveDeadlineSeconds: 14400
+    # How long the Job of a stop waits for the tenant's last Pod before it closes the login: 0 to 2700. Its deadline
+    # is longer by 2700, whatever this says, so that its work keeps the hours above.
+    podsWaitSeconds: 2700
     # The Job holds the sealed fields in memory. A proposal, not measured: a tenant with more needs more.
     moveResources:
       requests: {cpu: 50m, memory: 256Mi}
@@ -51,6 +54,8 @@ platform:
     moveRole: tenant-move
   # Service account of the tenant namespace that this role is bound to.
   secretsServiceAccount: tenant-secrets
+  # The account of tenant-manager: before a purge it lists the Pods that are left in the tenant's namespace.
+  controlPlane: {namespace: control-plane, serviceAccount: tenant-manager}
   cnpgOperatorNamespace: cnpg-system
   # Quota per tier (ADR 0004). Requests only; limits are required per container.
   quota:

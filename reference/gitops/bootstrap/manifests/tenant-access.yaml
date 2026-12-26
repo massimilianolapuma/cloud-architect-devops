@@ -1,0 +1,36 @@
+# Two rights that the tenant chart binds in each tenant's namespace, and nobody for the whole cluster
+# (reference/charts/tenant/templates/product-access.yaml). Before the projects: without them no product can be synced,
+# and tenant-manager can never see that the last Pod is gone, so no purge begins.
+#
+# What Argo CD may write for a product, as the account `product-deployer`: the kinds of the release writer, with the
+# five verbs that a sync needs (trial T1, 2026-12-26: no `list` and no `watch`, also for a hook or a replacement).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenant-product-deployer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, services, serviceaccounts]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, update, patch, delete]
+---
+# For tenant-manager: are there Pods left in the namespace?
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenant-pods-reader
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]

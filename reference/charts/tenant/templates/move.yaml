@@ -172,7 +172,18 @@ metadata:
     argocd.argoproj.io/sync-wave: "8"
 spec:
   backoffLimit: 3
+  {{- if eq $mode "out" }}
+  # First it waits until no Pod of the tenant is left. Exit code 12: one is still there, and nothing was changed. Then
+  # no further try begins, and the stop is called off. Kubernetes allows only `Failed` beside this policy.
+  activeDeadlineSeconds: {{ add $prov.moveDeadlineSeconds 2700 }}
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes: {containerName: move, operator: In, values: [12]}
+  {{- else }}
   activeDeadlineSeconds: {{ $prov.moveDeadlineSeconds }}
+  {{- end }}
   template:
     metadata:
       labels:
@@ -202,6 +213,10 @@ spec:
             {{- if $number }}
             - {{ if $rehearsed }}--rehearsal{{ else }}--stop{{ end }}
             - {{ $number | quote }}
+            {{- end }}
+            {{- if eq $mode "out" }}
+            - --pods-wait-seconds
+            - {{ include "tenant.int" $prov.podsWaitSeconds | quote }}
             {{- end }}
             {{- if $from }}
             - --source-generation

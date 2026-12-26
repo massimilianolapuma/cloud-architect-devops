@@ -36,6 +36,7 @@ expect() { # expect <description> <actual> <expected>
 }
 
 MARKS='Prune=false,Delete=false'
+marked() { q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .kind + "/" + .metadata.name' | sort | tr '\n' ' '; }
 sel() { echo "select(.kind == \"$1\" and .metadata.name == \"$2\")"; }
 # The Jobs are found by component, not by name: the name carries a digest of the tenant
 # file's state (generation, tier, lifecycle, move).
@@ -52,7 +53,12 @@ expect "Pod Security restricted" "$(q "$(sel Namespace tenant-acme) | .metadata.
 expect "label tenant.cad/env" "$(q "$(sel Namespace tenant-acme) | .metadata.labels[\"tenant.cad/env\"]")" "prod"
 # The product's workload goes to zero in wave -1 (reference/gitops-promotion): its namespace exists before.
 expect "namespace before the product's first wave" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")" "-2"
-expect "a namespace that a later file does not name keeps nothing OutOfSync, and only a namespace" "$(q 'select(.metadata.annotations["argocd.argoproj.io/compare-options"] != null) | .kind + " " + .metadata.annotations["argocd.argoproj.io/compare-options"]')" "Namespace IgnoreExtraneous"
+# These outlive their Application, or a later file does not name them, and nothing is OutOfSync by that.
+extraneous() { q 'select(.metadata.annotations["argocd.argoproj.io/compare-options"] == "IgnoreExtraneous") | .kind + "/" + .metadata.name' | sort | tr '\n' ' '; }
+ACCESS='RoleBinding/product-deployer RoleBinding/tenant-manager-pods ServiceAccount/product-deployer '
+OUTLIVES="LimitRange/tenant-defaults Namespace/tenant-acme NetworkPolicy/default-deny ResourceQuota/tenant-quota ${ACCESS}"
+expect "what keeps nothing OutOfSync when it is left behind" "$(extraneous)" "$OUTLIVES"
+expect "and no other compare option" "$(q 'select(.metadata.annotations["argocd.argoproj.io/compare-options"] != null) | .metadata.annotations["argocd.argoproj.io/compare-options"]' | sort -u)" "IgnoreExtraneous"
 expect "namespace carries the protection marks" "$(q "$(sel Namespace tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]")" "$MARKS"
 expect "network policies" "$(q 'select(.kind == "NetworkPolicy") | .metadata.name' | sort | tr '\n' ' ')" "allow-dns-egress allow-same-namespace allow-shared-database-egress default-deny "
 expect "egress to the shared cluster on 5432 only" "$(q "$(sel NetworkPolicy allow-shared-database-egress) | .spec.egress[0].ports[0].port")" "5432"
@@ -125,7 +131,7 @@ expect "no egress to the shared cluster" "$(q "$(sel NetworkPolicy allow-shared-
 # ------------------------------------------------------------------- purge
 CASE="standard purge"
 render umbrella standard purge
-expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
+expect "no protection marks left but on what the product's Application needs to the end" "$(marked)" "$ACCESS"
 expect "Database absent" "$(q "$(sel Database tenant-umbrella) | .spec.ensure")" "absent"
 expect "DatabaseRole reclaim delete" "$(q "$(sel DatabaseRole tenant-umbrella) | .spec.databaseRoleReclaimPolicy")" "delete"
 expect "Job deprovisions" "$(q "${PJOB} | .spec.template.spec.containers[0].args | join(\" \")" | grep -o -- '--mode [a-z]*')" "--mode deprovision"
@@ -144,7 +150,7 @@ CASE="premium purge"
 render globex premium purge
 expect "no Job that ends sessions: the database goes with its cluster" "$(q "$EJOB")" ""
 expect "Cluster stays hibernated: a purge opens nothing again" "$(q "$(sel Cluster tenant-globex) | .metadata.annotations[\"cnpg.io/hibernation\"]")" "on"
-expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
+expect "no protection marks left but on what the product's Application needs to the end" "$(marked)" "$ACCESS"
 expect "Cluster still declared until the file goes" "$(q "$(sel Cluster tenant-globex) | .metadata.name")" "tenant-globex"
 expect "Job deprovisions" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -o -- '--mode [a-z]*')" "--mode deprovision"
 
@@ -221,7 +227,7 @@ expect "sessions on the source ended, then the source dropped, then the checks" 
   "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$EJOB") $(jwave "$(sel Database tenant-acme)") $(jwave "$PJOB")" "2 3 4 5"
 expect "source Database absent, role dropped with its object, login for the Jobs" \
   "$(q "$(sel Database tenant-acme) | .spec.ensure") $(q "$(sel DatabaseRole tenant-acme) | .spec.databaseRoleReclaimPolicy + \" \" + (.spec.login|tostring)")" "absent delete true"
-expect "no protection marks left" "$(q 'select(.metadata.annotations["argocd.argoproj.io/sync-options"] != null) | .metadata.name')" ""
+expect "no protection marks left but on what the product's Application needs to the end" "$(marked)" "$ACCESS"
 expect "the last Job also verifies that the source is gone" "$(pjob | grep -o -- '--mode [a-z]*') $(pjob | grep -o -- '--move-phase [a-z]*') $(pjob | grep -o -- '--source-credential-secret [a-z0-9/-]*')" \
   "--mode deprovision --move-phase retire --source-credential-secret data/tenant-acme-db"
 
@@ -472,10 +478,30 @@ expect "no credential is delivered" "$(delivery acme)" ""
 expect "one Job of the move, named after the stop" "$(mname) $(mlabel mode) $(mlabel generation) $(mlabel stop) $(mlabel rehearsal)" "move-acme--out-123456789 out 3 123456789 null"
 expect "it runs as the account of the move" "$(q "${MJOB} | .spec.template.spec | .serviceAccountName + \" \" + (.automountServiceAccountToken | tostring)")" "tenant-acme true"
 expect "its arguments" "$(margs)" \
-  "--mode out --tenant acme --generation 3 --stop 123456789 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-folder /move --move-entry moves/tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
+  "--mode out --tenant acme --generation 3 --stop 123456789 --pods-wait-seconds 2700 ${DB} ${BAO} ${MOVE} --transit-key tenant-acme --move-folder /move --move-entry moves/tenant-acme --move-key tenant-acme--move-5 --move-public-key TUlJQ0lqQU4= ${FIELDS}"
+# It waits for the last Pod before it touches the login. That time is on top of the four hours of its work, and when it
+# runs out (exit code 12) no further try begins. Kubernetes wants `Failed` beside a podFailurePolicy.
+rules_of() { q "$1 | .spec | (.activeDeadlineSeconds | tostring) + \" \" + (.podReplacementPolicy // \"none\") + \" \" + ((.podFailurePolicy // {}) | to_json(0))"; }
+expect "its deadline has room for the wait, and exit code 12 ends it" "$(rules_of "$MJOB")" \
+  '17100 Failed {"rules":[{"action":"FailJob","onExitCodes":{"containerName":"move","operator":"In","values":[12]}}]}'
+expect "the container has the name that the rule means" "$(q "${MJOB} | .spec.template.spec.containers[0].name")" "move"
+expect "the provisioning Job has none of it" "$(rules_of "$PJOB" | cut -d' ' -f2-)" "none {}"
+for wait in 0 120; do
+  state departing --set "platform.provisioning.podsWaitSeconds=${wait}"
+  expect "a wait of this cluster's own, ${wait}: the deadline stays" "$(margs | grep -o -- '--pods-wait-seconds [0-9]*') $(rules_of "$MJOB" | cut -d' ' -f1)" "--pods-wait-seconds ${wait} 17100"
+done
+for wait in 2701 -1 text; do expect "a wait of ${wait}: refused" "$(state departing --set "platform.provisioning.podsWaitSeconds=${wait}" 2>&1 >/dev/null | grep -o podsWaitSeconds | head -1)" "podsWaitSeconds"; done
+state departing
 expect "the provisioning Job makes the entry of this stop" "$(pargs | grep -o -- '--move-state.*')" "--move-state departing --generation 3 --stop 123456789 --db-ca-file /db-ca/ca.crt"
 expect "waves: role, provisioning Job, Job of the move" "$(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$PJOB") $(jwave "$MJOB")" "2 4 8"
 first="$(q "${PJOB} | .metadata.name")"
+for f in "$EXAMPLES"/*.yaml; do
+  for part in tenant rehearsal; do
+    from_file "$f" --set-string "platform.part=${part}"
+    case "$(basename "$f" .yaml)-${part}" in departing*-tenant) continue ;; esac
+    expect "no other run waits for Pods: $(basename "$f" .yaml), ${part}" "$(q 'select(.kind == "Job") | select((.spec.podFailurePolicy != null) or .spec.activeDeadlineSeconds == 17100 or (.spec.template.spec.containers[0].args | contains(["--pods-wait-seconds"]))) | .metadata.name')" ""
+  done
+done
 state departing-suspended
 expect "a tenant suspended before: the Job may log in" "$(login)" "true"
 # A new provisioning Job would run with a password that the `out` Job has changed.
@@ -684,6 +710,47 @@ for tier in standard premium; do
   tenant_file acme "$tier" active > "${TMP}/no-ca.values"
   expect "no CA in the values, ${tier}: refused" "$(helm template t "$HERE" -f "${TMP}/no-ca.values" -f "${HERE}/values.yaml" --set platform.apiServer.cidr=192.0.2.10/32 --set-string expectedId=acme,expectedCluster=in-cluster 2>&1 >/dev/null | grep -o 'platform.sharedDatabase.caSecret is required' | head -1)" "platform.sharedDatabase.caSecret is required"
 done
+
+# --------------------------------------------------- the product's own Application
+# Its account and rights are the platform's part, and outlive the Application of the platform's part: so the
+# product's can always delete what it made. The same for the guardrails, but at a purge the namespace takes them.
+CASE="the product's Application"
+render acme standard active
+expect "its account has no token in any Pod" "$(q "$(sel ServiceAccount product-deployer) | .metadata.namespace + \" \" + (.automountServiceAccountToken | tostring)")" "tenant-acme false"
+binding() { q "$(sel RoleBinding "$1") | .metadata.namespace + \" \" + .roleRef.kind + \"/\" + .roleRef.name + \" \" + (.subjects | map(.kind + \"/\" + .namespace + \"/\" + .name) | join(\",\"))"; }
+expect "the account gets the right of a product, here only" "$(binding product-deployer)" "tenant-acme ClusterRole/tenant-product-deployer ServiceAccount/tenant-acme/product-deployer"
+expect "tenant-manager may list the Pods, here only" "$(binding tenant-manager-pods)" "tenant-acme ClusterRole/tenant-pods-reader ServiceAccount/control-plane/tenant-manager"
+render acme standard active 1 "" ; helm template tenant-acme "$HERE" -n tenant-acme -f "${OUT}.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" \
+  --set-string expectedId=acme,expectedCluster=in-cluster,platform.controlPlane.namespace=cp,platform.controlPlane.serviceAccount=tm > "${TMP}/cp.yaml"; OUT="${TMP}/cp.yaml"
+expect "the service's account is the platform's to name" "$(binding tenant-manager-pods)" "tenant-acme ClusterRole/tenant-pods-reader ServiceAccount/cp/tm"
+expect "neither account nor binding in a namespace of the platform" "$(q 'select(.metadata.name == "product-deployer" or .metadata.name == "tenant-manager-pods") | .metadata.namespace' | sort -u)" "tenant-acme"
+
+GUARDS='LimitRange/tenant-defaults NetworkPolicy/default-deny ResourceQuota/tenant-quota '
+of_two() { q "select((.kind + \"/\" + .metadata.name) as \$k | \"$1\" | split(\" \") | contains([\$k])) | .kind + \"/\" + .metadata.name + \"=\" + (.metadata.annotations[\"argocd.argoproj.io/sync-options\"] // \"none\") + \"+\" + (.metadata.annotations[\"argocd.argoproj.io/compare-options\"] // \"none\") + \"@\" + .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]" | sort | tr '\n' ' '; }
+expected_marks() { local o out=''; for o in $1; do out="${out}${o}=$2@$3 "; done; printf '%s' "$out"; }
+outlive() { # outlive <description>: in the state of OUT
+  local life; life="$(q 'select(.kind == "Namespace") | .metadata.labels["tenant.cad/lifecycle"]')"
+  if [ -z "$life" ]; then expect "$1: no namespace, none of them" "$(of_two "$ACCESS")$(of_two "$GUARDS")" ""; return; fi
+  expect "$1: account and rights, right after the namespace" "$(of_two "$ACCESS")" "$(expected_marks "$ACCESS" "${MARKS}+IgnoreExtraneous" -1)"
+  if [ "$life" = purge ]; then expect "$1: the guardrails go with the namespace" "$(of_two "$GUARDS")" "$(expected_marks "$GUARDS" none+none 0)"
+  else expect "$1: the guardrails outlive the Application" "$(of_two "$GUARDS")" "$(expected_marks "$GUARDS" "${MARKS}+IgnoreExtraneous" 0)"; fi
+}
+for tier in standard premium; do for life in active suspended purge; do render acme "$tier" "$life"; outlive "${tier} ${life}"; done; done
+for move in standard-to-premium standard-to-premium-retire; do for life in active suspended purge; do render acme premium "$life" 1 "$move"; outlive "${move} ${life}"; done; done
+for f in "$EXAMPLES"/*.yaml; do from_file "$f"; outlive "$(basename "$f" .yaml)"; done
+state rehearsal-source --set-string platform.part=rehearsal; outlive "the rehearsal's Application"
+
+# The product waits for the platform's part: that is for the product's chart. Here the word changes nothing, so
+# taking it out makes no Job again.
+CASE="productWaits"
+for tier in standard premium; do
+  render acme "$tier" active; was="$(cat "$OUT")"
+  { cat "${OUT}.values"; echo 'productWaits: true'; } > "${TMP}/waits.values"; from_file "${TMP}/waits.values"
+  expect "${tier}: the same objects, the same Jobs" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
+done
+render acme premium active 1 standard-to-premium; was="$(cat "$OUT")"
+{ cat "${OUT}.values"; echo 'productWaits: true'; } > "${TMP}/waits.values"; from_file "${TMP}/waits.values"
+expect "in a tier change too" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
 
 if [ "$fails" -ne 0 ]; then
   echo "tenant chart: ${fails} assertion(s) failed" >&2

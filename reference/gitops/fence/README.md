@@ -1,4 +1,8 @@
-# The fence around a tenant's Application
+# The fence around a tenant's Applications
+
+Two policies. `tenant-fence.yaml` looks at what Argo CD's own account writes, `product-fence.yaml` at what it writes as the
+account `product-deployer` of a tenant's namespace, for the product's own Application `tenant-<id>--product`. **Until the
+ApplicationSets of the products are there, nothing is written by that account, and the first policy covers both charts.**
 
 `tenant-fence.yaml` is a ValidatingAdmissionPolicy for everything that Argo CD's application controller creates or
 changes. A tenant's Application holds two charts, the platform's tenant chart and the product's. The release
@@ -14,9 +18,10 @@ in the tenant's namespace.
 | File | Holds |
 |---|---|
 | `tenant-fence.yaml` | Two policies with their bindings, and the ConfigMap `argocd/tenant-fence` with the platform's values. `tenant-fence` looks at what is made or changed, `tenant-fence-delete` at what is deleted |
+| `product-fence.yaml` | One policy with its binding, by hand, for the users `system:serviceaccount:tenant-*:product-deployer`: see "The product's own Application" |
 | `generate.mjs` | Writes the middle part of the policy from the tenant chart, rendered in every state: for each object, the whole forms that it may have |
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
-| `fence.check.mjs`, `eval/` | W0 to W7, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
+| `fence.check.mjs`, `eval/` | W0 to W8, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
 | `check-live.sh` | B20 to B23 of `reference/gitops/bootstrap/check.sh`; results in its `RESULTS.md` |
 
@@ -28,7 +33,23 @@ in the tenant's namespace.
 **What only the cluster knows** is what the API server writes into an object before admission. On 2026-12-25 it was one field more than the offline objects had, `manualSelector: false` in every Job, and the policy refused them all (`reference/gitops/bootstrap/RESULTS.md`). So after a new version of Kubernetes run B20 before a tenant is synced.
 
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
-out, one at a time (26,604 changes), and expects a refusal, but for a short list with the reason beside each.
+out, one at a time (26,812 changes), and expects a refusal, but for a short list with the reason beside each.
+
+**What outlives an Application.** Six objects of the tenant's namespace carry `Prune=false,Delete=false` and `IgnoreExtraneous`: `default-deny`, the quota, the limits, the account `product-deployer`, and the RoleBindings `product-deployer` and `tenant-manager-pods`. The policy knows them by name and gives the second mark to no other object but the Namespace. At a purge the first three lose both marks; the namespace takes the other three along.
+
+**The Job of a stop** (`move-<id>--out-<n>`) first waits until no Pod of the tenant is left. So its deadline is 17,100 s, 14,400 and the longest wait, 2,700; `--pods-wait-seconds` is a whole number from 0 to 2,700, the value of this cluster. And it has one `podFailurePolicy`, exit code 12 ends it. Beside that Kubernetes sets `podReplacementPolicy: Failed`, the only value it then allows, and the policy wants it there and `TerminatingOrFailed` for every other Job.
+
+## The product's own Application
+
+What the account may touch is a right: eight kinds in its own namespace, five verbs (`../bootstrap/manifests/tenant-access.yaml`). Rights know no names and no contents, so `product-fence` says:
+
+1. It makes, changes and deletes only objects with the mark of this tenant's `--product` Application, the living object included. So nothing of the platform, of the database operator or of a person.
+2. A Service has the closed list of fields of `tenant-fence`, word for word, and is `ClusterIP`.
+3. No Pod has a label of `cnpg.io/`.
+4. No owner, finalizer, hook or sync option.
+5. No Pod runs as `product-deployer`, `tenant-secrets` or `tenant-*`, and no account of the product has such a name.
+
+It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. No cluster has run it yet.
 
 ## When the fence refuses a sync in the night
 
@@ -75,11 +96,12 @@ A deletion does not say for which Application it is asked. Read in the same sour
 
 ## Limits
 
-- *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 32,600 of 10,000,000 for the policy, 30,500 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
+- *Cost*, in the units of CEL, on the dearest object of the chart (a Job of a move with the longest id): 35,000 of 10,000,000 for the policy, 32,700 of 1,000,000 for the dearest expression. W4 fails above a tenth of either.
 - **The premium tenant's `Cluster` ties this policy to one version of CloudNativePG.** Its webhook fills in fields before admission. When a Cluster is made, all of it has to be equal to the chart's with exactly those fields (`cnpg-filled.json`, see above). When it is changed, these are only compared with the old object: `bootstrap`, `externalClusters`, `affinity`, `logLevel`, `monitoring`, `probes`, `replicationSlots`, the fields with a default in the CRD, everything under `postgresql` but the chart's own parameters, and `plugins` if they are not the chart's. **A new version of the operator that fills in one field more makes Argo CD's changes of premium servers fail** until the file is made again.
 - *A recovered server*: Argo CD can make only the inert form, which CloudNativePG refuses. The recovery makes the server itself, with another account.
 - *Extensions* of a database: none, because the chart declares none.
 - *The folder of a move*: in `provisioning` exactly two forms are admitted, the claim `move-<id>--<run>-<number>` of the platform's class and size, and the Pod `carry-<id>--<run>-<number>` beside it. A Job mounts only a claim of its own tenant, the provisioning Job read-only. Argo CD may delete claim, Pod and Jobs at the end of a run: they have its tracking id and no `Delete=false` (W5).
 - **What it does not stop**: a product chart that renders, for its **own** tenant, an object of an admitted form at the wrong moment; whatever a product does in its own namespace; the deletion of unmarked objects of its own tenant. Deletions of what Argo CD did not make, and of the tenants' data, it does stop.
 - **Applications of other proofs.** `tenant-gp-*` and `tenant-rec-*` have charts or servers of their own and would be refused. Their `up.sh` names the beginning in the ConfigMap (`fence_open`, `reference/gitops/bootstrap/lib.sh`), and their `down.sh` empties it, also when it stops halfway. One proof at a time: a second one refuses to start. Between a proof that was killed and its `down.sh` the fence stays open for that beginning. An Application whose name does not begin with `tenant-` passes; the AppProject `tenants` has none.
-- The later goal is the product as an Application of its own, in a project without `data` and `provisioning`. Most of this file would then go.
+- *While a product is in the tenant's Application*, `tenant-fence` refuses its Pods the accounts of the platform too (`product-deployer`, `tenant-secrets`, `tenant-*`), as point 5 of `product-fence` does.
+- The rule for the eight kinds of a product goes from `tenant-fence.yaml` once every product has its own Application.

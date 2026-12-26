@@ -441,10 +441,11 @@ cluster_values() {
   printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n  sharedDatabase:\n    caSecret: shared-ca-cert\n' \
     "$PROFILE" "$1" "$2"
 }
-# part_fence <address> <port>: the policies around a tenant's Application, with this cluster's API server
+# part_fence <address> <port>: the policies around a tenant's Applications, with this cluster's API server
 part_fence() {
   sed "s|^  apiServerCidr: .*|  apiServerCidr: $1/32|; s|^  apiServerPort: .*|  apiServerPort: \"$2\"|" \
     "${ROOT}/reference/gitops/fence/tenant-fence.yaml" | kc apply -f -
+  kc apply -f "${ROOT}/reference/gitops/fence/product-fence.yaml"
 }
 # The platform repository: the tenant chart and this cluster's values. The fence goes first: no Application may
 # render the chart without it.
@@ -513,20 +514,23 @@ part_releases() {
 }
 
 # The placeholder chart: PLACEHOLDER is its digest.
+# By the version of the chart: a registry that lives, or came back from an archive, may hold an older one.
 part_placeholder() {
+  local version
+  version="$(yq -r .version "${PROMOTION}/charts/placeholder/Chart.yaml")"
   step "chart registry: the placeholder, the chart of a tenant without a release file"
   pf_start gitops svc/registry 5000
   CHARTS_URL="http://127.0.0.1:${PF_PORT}/charts/product"
   wait_for 60 "chart registry" curl -fsS -o /dev/null "http://127.0.0.1:${PF_PORT}/v2/"
   # An archive holds the time it was made, so packaging again gives another digest: the first one stays.
-  PLACEHOLDER="$(curl -sS -o /dev/null -D - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/0.0.0" \
+  PLACEHOLDER="$(curl -sS -o /dev/null -D - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/${version}" \
     | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }')"
   if [ -z "$PLACEHOLDER" ]; then
     helm package "${PROMOTION}/charts/placeholder" -d "$WORK" >/dev/null
     PLACEHOLDER="$(node --input-type=module -e '
       const [oci, url, tgz] = process.argv.slice(1);
       const { packChart, pushChart } = await import(oci);
-      process.stdout.write(await pushChart(url, packChart(tgz)));' "${PROMOTION}/writer/oci.mjs" "$CHARTS_URL" "${WORK}/product-0.0.0.tgz")"
+      process.stdout.write(await pushChart(url, packChart(tgz)));' "${PROMOTION}/writer/oci.mjs" "$CHARTS_URL" "${WORK}/product-${version}.tgz")"
   fi
   case "$PLACEHOLDER" in sha256:*) echo "placeholder: ${PLACEHOLDER}" ;; *) setup_fail "no digest for the placeholder chart: '${PLACEHOLDER}'" ;; esac
 }
@@ -541,11 +545,13 @@ stringData: {type: oci, name: product-registry, url: "oci://registry.gitops.svc.
 EOF_REGISTRY
 }
 
-# The AppProject, from its template and the key ids.
+# The AppProjects, from their templates and the key ids. First the two rights that the tenant chart binds.
 part_project() {
-  step "AppProject tenants (sourceIntegrity strict)"
-  sed "s/__SERVICE_KEY_ID__/${KEY_ID}/; s/__WRITER_KEY_ID__/${WRITER_KEY_ID}/; s/__WRITER_PROD_KEY_ID__/${WRITER_PROD_KEY_ID}/; s/__EMERGENCY_KEY_ID__/${EMERGENCY_KEY_ID}/" \
-    "${BOOT}/manifests/appproject.yaml" | kc apply -f -
+  local f
+  step "AppProjects tenants and products (sourceIntegrity strict)"
+  kc apply -f "${BOOT}/manifests/tenant-access.yaml" || return 1
+  for f in appproject appproject-products; do sed "s/__SERVICE_KEY_ID__/${KEY_ID}/; s/__WRITER_KEY_ID__/${WRITER_KEY_ID}/; s/__WRITER_PROD_KEY_ID__/${WRITER_PROD_KEY_ID}/; s/__EMERGENCY_KEY_ID__/${EMERGENCY_KEY_ID}/" \
+    "${BOOT}/manifests/${f}.yaml" | kc apply -f - || return 1; done
 }
 
 # The ApplicationSets: two for the tenants, one for the rehearsals of moves.

@@ -7,7 +7,7 @@
 #   3. the behaviour assertions of each chart (tests.sh);
 #   4. the sum of the memory requests of each render, and a failure if any
 #      container lacks a CPU or memory request or limit;
-#   5. the policy around a tenant's Application (reference/gitops/fence), against what the tenant chart renders;
+#   5. the policies around a tenant's two Applications (reference/gitops/fence), against what the tenant chart and the sample product render;
 #   6. the assertions on the ApplicationSets and the AppProject (reference/gitops/tests.sh), and
 #      kubeconform on them and on the bootstrap manifests.
 set -euo pipefail
@@ -84,7 +84,7 @@ echo "==> ApplicationSets and AppProject: assertions"
 bash "${ROOT}/reference/gitops/tests.sh" "$TMP"
 
 echo "==> ApplicationSets and bootstrap manifests"
-validate "${TMP}/applicationsets.yaml" "${ROOT}/reference/gitops/rehearsals.yaml" "${ROOT}/reference/gitops/fence/tenant-fence.yaml" "${ROOT}"/reference/gitops/bootstrap/manifests/*.yaml
+validate "${TMP}/applicationsets.yaml" "${ROOT}/reference/gitops/rehearsals.yaml" "${ROOT}/reference/gitops/fence/tenant-fence.yaml" "${ROOT}/reference/gitops/fence/product-fence.yaml" "${ROOT}"/reference/gitops/bootstrap/manifests/*.yaml
 
 echo "==> pinned images agree with versions.sh"
 same() { # same <what> <actual> <expected>

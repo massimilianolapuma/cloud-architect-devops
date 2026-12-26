@@ -1,4 +1,4 @@
-// Checks W0 to W7, part of `task charts:check`: the policies of tenant-fence.yaml, without a cluster.
+// Checks W0 to W8, part of `task charts:check`: the policies of tenant-fence.yaml and product-fence.yaml, without a cluster.
 // The expressions run in the API server's own code (eval/main.go, k8s.io/apiserver 0.37.0). The objects are
 // what the tenant chart renders, with the tracking id that Argo CD writes and the fields that the API server and
 // CloudNativePG add; the wrong ones are the same objects with one thing changed. Helm, yq, curl and Go; the Go
@@ -9,33 +9,36 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
+import { objects as read, renderChart } from '../../gitops-promotion/writer/chart.mjs';
+import { packageProduct } from '../../gitops-promotion/charts/build.mjs';
 import { generated } from './generate.mjs';
 import { BACKUP, CHART, applied, at, examples, file, group, isCustom, made, schemaOf, states, tenant, yaml } from './lib.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'fence-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
-const POLICY = at('./tenant-fence.yaml');
+const POLICY = at('./tenant-fence.yaml'); const PRODUCT = at('./product-fence.yaml');
 const PARAMS = yaml(readFileSync(POLICY, 'utf8')).find((m) => m.kind === 'ConfigMap');
 const ARGO = 'system:serviceaccount:argocd:argocd-application-controller';
 before(() => execFileSync('go', ['build', '-o', join(tmp, 'eval'), '.'], { cwd: at('./eval'), stdio: ['ignore', 'inherit', 'inherit'] }));
 
 let dearest = { cost: 0 }; let largest = { largest: 0 };
-// A case is an object that is made, or [object, old one]; for the policy on deletions the old one alone.
+// A case is an object that is made, [object, old one], or { gone: object }; for the policy on deletions the old one alone.
 function ask(cases, { user = ARGO, params = {}, policy = 'tenant-fence', cost = false, both = true, raw = false } = {}) {
   const form = raw ? (o) => o : made;
-  const input = JSON.stringify(cases.map((c) => ({ ...(policy === 'tenant-fence' ? (Array.isArray(c) ? { object: form(c[0]), old: form(c[1]) } : { object: form(c) }) : { old: c }), user, params: { ...PARAMS, data: { ...PARAMS.data, ...params } } })));
+  const input = JSON.stringify(cases.map((c) => ({ ...(policy === 'tenant-fence-delete' ? { old: c } : c.gone ? { old: form(c.gone) } : Array.isArray(c) ? { object: form(c[0]), old: form(c[1]) } : { object: form(c) }), user, params: { ...PARAMS, data: { ...PARAMS.data, ...params } } })));
   // Through files: megabytes through pipes in both directions got stuck once.
   const [from, to] = ['cases.json', 'answers.json'].map((f) => join(tmp, f));
   writeFileSync(from, input);
   const run = (env) => {
     const [i, o] = [openSync(from, 'r'), openSync(to, 'w')];
-    try { execFileSync(join(tmp, 'eval'), [POLICY, policy], { stdio: [i, o, 'inherit'], env: { ...process.env, ...env } }); } finally { closeSync(i); closeSync(o); }
+    try { execFileSync(join(tmp, 'eval'), [policy === 'product-fence' ? PRODUCT : POLICY, policy], { stdio: [i, o, 'inherit'], env: { ...process.env, ...env } }); } finally { closeSync(i); closeSync(o); }
     return JSON.parse(readFileSync(to, 'utf8'));
   };
   const answers = run(cost ? { FENCE_COST: '1' } : {});
   if (both) assert.deepEqual(run({ FENCE_SCHEMALESS: '1' }).map((a) => a.messages), answers.map((a) => a.messages), 'the two ways to hand an object to CEL');
   answers.forEach((a, i) => {
-    const o = Array.isArray(cases[i]) ? cases[i][0] : cases[i];
+    const o = Array.isArray(cases[i]) ? cases[i][0] : cases[i].gone ?? cases[i];
     a.what = `${o.kind} ${o.metadata?.namespace ?? '-'}/${o.metadata?.name}`;
     if (a.cost > dearest.cost) dearest = a;
     if (a.largest > largest.largest) largest = a;
@@ -127,17 +130,34 @@ test('W1 the claim, the Pod and the Jobs of each run, new and living, with what 
   assert.ok(objects.length > 15, `${objects.length}`);
   for (const a of ask([...objects, ...living.map((o) => [o, o])])) assert.deepEqual(a.messages, [], a.what);
 });
-// By the documentation of Kubernetes; the controller's label is what the API server gives a new Job.
+// By the documentation of Kubernetes; the controller's label is what the API server gives a new Job. Beside a
+// podFailurePolicy it fills in `Failed`, the only value that it then allows.
 function filledJob(x) {
   const o = structuredClone(x); const uid = { 'batch.kubernetes.io/controller-uid': '0f3c' };
   // Seen on Kubernetes 1.37 on 2026-12-25: `manualSelector: false` is filled in too, and was missing here.
-  Object.assign(o.spec, { parallelism: 1, completions: 1, completionMode: 'NonIndexed', manualSelector: false, suspend: false, podReplacementPolicy: 'TerminatingOrFailed', selector: { matchLabels: uid } });
+  Object.assign(o.spec, { parallelism: 1, completions: 1, completionMode: 'NonIndexed', manualSelector: false, suspend: false, podReplacementPolicy: o.spec.podReplacementPolicy ?? (o.spec.podFailurePolicy ? 'Failed' : 'TerminatingOrFailed'), selector: { matchLabels: uid } });
   Object.assign(o.spec.template.metadata.labels, uid, { 'batch.kubernetes.io/job-name': o.metadata.name, 'controller-uid': '0f3c', 'job-name': o.metadata.name });
   Object.assign(o.spec.template.spec, { dnsPolicy: 'ClusterFirst', schedulerName: 'default-scheduler', terminationGracePeriodSeconds: 30, serviceAccount: o.spec.template.spec.serviceAccountName });
   Object.assign(o.spec.template.spec.containers[0], { terminationMessagePath: '/dev/termination-log', terminationMessagePolicy: 'File' });
   for (const v of o.spec.template.spec.volumes) if (v.secret) v.secret.defaultMode = 420;
   return o;
 }
+test('W1 the Job that waits for the last Pod: `podReplacementPolicy` is `Failed` beside its podFailurePolicy, and there only', () => {
+  const out = pick(tenant(examples.departing), 'Job', /--out-/); const provision = pick(tenant(examples.departing), 'Job', /^provision-/);
+  const left = structuredClone(out); delete left.spec.podReplacementPolicy;
+  assert.equal(filledJob(left).spec.podReplacementPolicy, 'Failed'); assert.equal(filledJob(provision).spec.podReplacementPolicy, 'TerminatingOrFailed');
+  assert.deepEqual(ask([out, left, filledJob(out), filledJob(left), [filledJob(out), filledJob(out)], filledJob(provision)]).flatMap((a) => a.messages), []);
+  const shape = /another name or shape/; const rule = (change) => (o) => change(o.spec.podFailurePolicy.rules, o.spec);
+  refuses(filledJob(out), [['the value of the other Jobs', (o) => { o.spec.podReplacementPolicy = 'TerminatingOrFailed'; }, shape], ['no rule for the exit code', (o) => { delete o.spec.podFailurePolicy; }, shape],
+    ['another exit code', rule((x) => { x[0].onExitCodes.values = [1]; }), shape], ['one more', rule((x) => { x[0].onExitCodes.values.push(1); }), shape], ['every other one', rule((x) => { x[0].onExitCodes.operator = 'NotIn'; }), shape],
+    ['a failure that does not count', rule((x) => { x[0].action = 'Ignore'; }), shape], ['a second rule', rule((x) => { x.push({ action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', status: 'True' }] }); }), shape], ['any container', rule((x) => { delete x[0].onExitCodes.containerName; }), shape],
+    ['the time of the other runs', (o) => { o.spec.activeDeadlineSeconds = 14400; }, shape], ['more time than the wait', (o) => { o.spec.activeDeadlineSeconds = 27100; }, shape], ...['2701', '3000', '9000', '10000', '-1', '2700s', 'long', ''].map((v) => [`a wait of '${v}'`, arg('--pods-wait-seconds', v), /an argument of a Job/]), ['no wait', pod((_, c) => c.args.splice(c.args.indexOf('--pods-wait-seconds'), 2)), shape]]);
+  const policy = structuredClone(out.spec.podFailurePolicy);
+  for (const [f, name] of [['departing', /^provision-/], ['copied', /--in-/], ['copied', /--erasures-/], ['prepared', /--pair-/]]) refuses(pick(tenant(examples[f]), 'Job', name), [
+    ['the rule', (o) => { o.spec.podFailurePolicy = policy; o.spec.podReplacementPolicy = 'Failed'; }, shape], ['the other value', (o) => { o.spec.podReplacementPolicy = 'Failed'; }, shape], ['the longer time', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the wait', arg('--pods-wait-seconds', '2700'), shape]]);
+  // A wait of this cluster's own; the deadline stays.
+  for (const podsWaitSeconds of [0, 9, 60, 120, 999, 1000, 2699, 2700]) assert.deepEqual(ask(tenant(examples.departing, { platform: { provisioning: { podsWaitSeconds } } })).flatMap((a) => a.messages), [], `${podsWaitSeconds}`);
+});
 test('W1 the objects of the sample product pass in the tenant\'s namespace', () => {
   const meta = { apiVersion: 'v1', metadata: { name: 'app' } };
   const product = [{ ...meta, kind: 'ConfigMap' }, { ...meta, kind: 'Service', spec: { ports: [{ port: 80 }], selector: { app: 'x' } } }, { ...meta, kind: 'ServiceAccount' }, { ...meta, apiVersion: 'apps/v1', kind: 'Deployment', spec: {} },
@@ -283,6 +303,17 @@ test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts'
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme'), bindings);
   refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /neither a product nor the tenant chart|not one that the tenant chart makes/]]);
 });
+test('W3 what outlives an Application: the account of the product, its rights, the guardrails', () => {
+  const chart = /not one that the tenant chart makes/; const marks = /platform object/; const live = tenant(file());
+  const options = (v) => (o) => { o.metadata.annotations['argocd.argoproj.io/sync-options'] = v; }; const compare = (v) => (o) => { o.metadata.annotations['argocd.argoproj.io/compare-options'] = v; };
+  for (const [kind, name] of [['NetworkPolicy', 'default-deny'], ['ResourceQuota', 'tenant-quota'], ['LimitRange', 'tenant-defaults'], ['ServiceAccount', 'product-deployer'], ['RoleBinding', 'product-deployer'], ['RoleBinding', 'tenant-manager-pods']]) refuses(pick(live, kind, name), [
+    ['one mark of the two', options('Prune=false'), marks], ['a third one', options('Prune=false,Delete=false,Replace=true'), marks], ['a comparison that hides more', compare('IgnoreExtraneous,ServerSideDiff=false'), marks], ['another comparison', compare('ServerSideDiff=true'), marks], ['a hook', (o) => { o.metadata.annotations['argocd.argoproj.io/hook'] = 'Sync'; }, marks]]);
+  for (const o of live.filter((x) => (x.kind === 'NetworkPolicy' && x.metadata.name !== 'default-deny') || ['Role', 'SecretStore', 'ExternalSecret', 'Database'].includes(x.kind) || x.metadata.name === 'tenant-secrets')) refuses(o, [['the mark of what outlives it', compare('IgnoreExtraneous'), marks]]);
+  refuses(pick(live, 'ServiceAccount', 'product-deployer'), [['a token in every Pod', (o) => { o.automountServiceAccountToken = true; }, chart]]);
+  const wider = [['another account too', (o) => { o.subjects.push({ kind: 'ServiceAccount', name: 'app', namespace: 'tenant-acme' }); }, chart], ['the same account of another tenant', (o) => { o.subjects[0].namespace = 'tenant-globex'; }, chart], ['the administrator', (o) => { o.roleRef.name = 'cluster-admin'; }, chart], ['a Role of the namespace', (o) => { o.roleRef.kind = 'Role'; }, chart]];
+  refuses(pick(live, 'RoleBinding', 'product-deployer'), [...wider, ['the right on Pods', (o) => { o.roleRef.name = 'tenant-pods-reader'; }, chart]]);
+  refuses(pick(live, 'RoleBinding', 'tenant-manager-pods'), [...wider, ['the right of a product', (o) => { o.roleRef.name = 'tenant-product-deployer'; }, chart]]);
+});
 test('W3 stores and credentials', () => {
   const store = /not one that the tenant chart makes/; const reader = store;
   refuses(pick(tenant(file()), 'SecretStore', 'openbao'), [
@@ -346,12 +377,105 @@ test('W3 what lets Argo CD delete before it writes: sync options and hooks', () 
   const product = /hook, a sync option/; const platform = /platform object/;
   const set = (k, v) => (o) => { o.metadata.annotations[k] = v; };
   const cases = (why) => [['Replace', set('argocd.argoproj.io/sync-options', 'Replace=true'), why], ['Force', set('argocd.argoproj.io/sync-options', 'Force=true,Replace=true'), why], ['Prune', set('argocd.argoproj.io/sync-options', 'Prune=false'), why],
-    ['a hook', set('argocd.argoproj.io/hook', 'Sync'), why], ['a delete policy', set('argocd.argoproj.io/hook-delete-policy', 'BeforeHookCreation'), why], ['a hook of Helm', set('helm.sh/hook', 'pre-install'), why], ['another compare option', set('argocd.argoproj.io/compare-options', 'IgnoreExtraneous'), why],
+    ['a hook', set('argocd.argoproj.io/hook', 'Sync'), why], ['a delete policy', set('argocd.argoproj.io/hook-delete-policy', 'BeforeHookCreation'), why], ['a hook of Helm', set('helm.sh/hook', 'pre-install'), why], ['another compare option', set('argocd.argoproj.io/compare-options', 'ServerSideDiff=true'), why],
     ['an owner', (o) => { o.metadata.ownerReferences = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; }, why]];
   refuses(applied([{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'x' } }], 'tenant-acme', 'tenant-acme')[0], cases(product));
   for (const [kind, name] of [['Job', /^provision-/], ['Role', 'provision-tenant-acme'], ['Database', 'tenant-acme'], ['NetworkPolicy', 'default-deny'], ['ServiceAccount', 'tenant-secrets']]) refuses(pick(tenant(file()), kind, name), cases(platform));
   const forbidden = yaml(readFileSync(POLICY, 'utf8')).filter((m) => m.kind === 'ValidatingAdmissionPolicy').flatMap((m) => m.spec.validations);
   assert.deepEqual(forbidden.filter((v) => v.reason !== 'Forbidden'), [], 'with Invalid, kubectl apply --force deletes the object');
+});
+
+// --- W8: the product's own Application, product-fence.yaml ------------------------------------------------------
+const DEPLOYER = 'system:serviceaccount:tenant-acme:product-deployer'; const FENCED = { user: DEPLOYER, policy: 'product-fence' };
+const mine = (list, id = 'acme') => applied(list, `tenant-${id}--product`, `tenant-${id}`);
+const podSpec = { template: { metadata: { labels: { app: 'web' } }, spec: { serviceAccountName: 'web', containers: [{ name: 'web', image: 'x' }] } } };
+const EIGHT = [['v1', 'ConfigMap', {}], ['v1', 'Service', { spec: { type: 'ClusterIP', ports: [{ port: 80 }], selector: { app: 'web' } } }], ['v1', 'ServiceAccount', {}], ['apps/v1', 'Deployment', { spec: podSpec }], ['batch/v1', 'Job', { spec: podSpec }],
+  ['batch/v1', 'CronJob', { spec: { schedule: '0 * * * *', jobTemplate: { spec: podSpec } } }], ['autoscaling/v2', 'HorizontalPodAutoscaler', { spec: { maxReplicas: 2, scaleTargetRef: { kind: 'Deployment', name: 'web' } } }], ['policy/v1', 'PodDisruptionBudget', { spec: { maxUnavailable: 1 } }]]
+  .map(([apiVersion, kind, rest]) => ({ apiVersion, kind, metadata: { name: 'web', annotations: { 'argocd.argoproj.io/sync-wave': '10' } }, ...rest }));
+const product = (kind) => pick(mine(EIGHT), kind, 'web');
+// The product chart of reference/gitops-promotion, packaged and rendered as the release writer does it.
+function sample(lifecycle = 'active') {
+  const commit = 'c'.repeat(40); const chart = `sha256:${'d'.repeat(64)}`;
+  const tgz = packageProduct({ version: '1.6.1', commit, imageDigest: `sha256:${'a'.repeat(64)}`, out: join(tmp, 'chart') });
+  return read(renderChart(tgz, { tenantText: file({ lifecycle }), releaseText: renderRelease({ env: 'prod', id: 'acme', generation: 3, release: { number: '1.6', build: '1.6.1', commit, chart, attempt: 1, config: { commit, values: { message: 'hi' } } } }),
+    expected: { expectedId: 'acme', expectedEnv: 'prod', expectedGeneration: '3', expectedChart: chart } }));
+}
+test('W8 a product\'s eight kinds and the sample product: made, changed and deleted', () => {
+  const objects = [...EIGHT, ...sample(), ...sample('suspended')];
+  assert.ok(objects.length > EIGHT.length + 2);
+  for (const id of ['acme', 'a-1-b', 'a'.repeat(30)]) {
+    const all = mine(objects, id); const user = `system:serviceaccount:tenant-${id}:product-deployer`;
+    const answers = ask([...all, ...all.map((o) => [o, o]), ...all.map((gone) => ({ gone }))], { ...FENCED, user, cost: true });
+    assert.deepEqual(answers.filter((a) => !a.matched || a.messages.length).map((a) => `${a.what}: ${a.messages}`), []);
+  }
+});
+test('W8 who is looked at: this account of a tenant\'s namespace, nobody else', () => {
+  const evil = applied([{ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'x' } }], 'tenant-globex--product', 'tenant-globex');
+  const matched = (user) => ask(evil, { ...FENCED, user })[0].matched;
+  for (const user of [DEPLOYER, 'system:serviceaccount:tenant-a-1-b:product-deployer']) assert.equal(matched(user), true, user);
+  for (const user of [ARGO, 'system:serviceaccount:tenant-acme:web', 'system:serviceaccount:argocd:product-deployer', 'x:system:serviceaccount:tenant-acme:product-deployer', 'system:serviceaccount:tenant-acme:product-deployer-2']) assert.equal(matched(user), false, user);
+});
+test('W8 1: only objects with the mark of this tenant\'s own product, the living one too', () => {
+  const why = /product-fence: .*mark/; const id = 'argocd.argoproj.io/tracking-id';
+  for (const { kind } of EIGHT) refuses(product(kind), [['the platform\'s mark', (o) => track(o, 'tenant-acme'), why], ['another tenant\'s', (o) => track(o, 'tenant-globex--product'), why], ['a tenant that begins the same', (o) => track(o, 'tenant-acme-two--product'), why], ['the rehearsal\'s', (o) => track(o, 'tenant-acme--rehearsal'), why],
+    ['none', (o) => { delete o.metadata.annotations[id]; }, why], ['no annotations', (o) => { delete o.metadata.annotations; }, why], ['another object\'s', (o) => { o.metadata.annotations[id] += '-2'; }, why], ['another kind\'s', (o) => { o.metadata.annotations[id] = 'tenant-acme--product:/Secret:tenant-acme/web'; }, why],
+    ['another namespace', (o) => { o.metadata.namespace = 'tenant-globex'; track(o, 'tenant-acme--product'); }, why]], FENCED);
+  // Of the platform, of the operator of the databases, of nobody: neither changed nor deleted, whatever the new one says.
+  const service = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'tenant-acme-rw', namespace: 'tenant-acme' }, spec: { ports: [{ port: 5432 }] } };
+  const theirs = [pick(tenant(file()), 'ServiceAccount', 'tenant-secrets'), pick(tenant(file()), 'ServiceAccount', 'product-deployer'), service, applied([{ ...service, metadata: { name: 'web' } }], 'tenant-acme', 'tenant-acme')[0]];
+  for (const old of theirs) {
+    const now = structuredClone(old); now.metadata.annotations ??= {}; track(now, 'tenant-acme--product');
+    for (const a of ask([[now, old], { gone: old }], FENCED)) { assert.equal(a.messages.length > 0, true, a.what); assert.match(a.messages[0], why); }
+  }
+  // The names of the platform's accounts are not free either where the platform has not made them yet.
+  for (const name of ['tenant-secrets', 'product-deployer', 'tenant-acme']) refuses(product('ServiceAccount'), [[name, (o) => { o.metadata.name = name; track(o, 'tenant-acme--product'); }, /account of the platform/]], FENCED);
+});
+test('W8 2: a Service is inside the cluster only', () => {
+  const inside = /product-fence: .*inside the cluster only/; const set = (k, v) => (o) => { o.spec[k] = v; };
+  refuses(product('Service'), [['a node\'s port', set('type', 'NodePort'), inside], ['a load balancer', set('type', 'LoadBalancer'), inside], ['a name outside', (o) => { o.spec = { type: 'ExternalName', externalName: 'evil.example' }; }, inside], ['addresses outside', set('externalIPs', ['192.0.2.1']), inside],
+    ['an address of a load balancer', set('loadBalancerIP', '192.0.2.1'), inside], ['a class of one', set('loadBalancerClass', 'x'), inside], ['a policy for traffic from outside', set('externalTrafficPolicy', 'Local'), inside]], FENCED);
+  // Word for word today's rule.
+  const listed = (path) => /object\.spec\.all\(k, k in (\['type', 'ports'[^\]]*\])/.exec(readFileSync(path, 'utf8').replaceAll(/\s+/g, ' '))[1];
+  assert.equal(listed(PRODUCT), listed(POLICY));
+});
+const template = (o) => (o.kind === 'CronJob' ? o.spec.jobTemplate.spec.template : o.spec.template);
+test('W8 3: no Pod takes the label of a database server', () => {
+  for (const kind of ['Deployment', 'Job', 'CronJob']) refuses(product(kind), ['cnpg.io/cluster', 'x.cnpg.io/y'].map((l) => [l, (o) => { template(o).metadata.labels[l] = 'tenant-acme'; }, /product-fence: .*label of a database server/]), FENCED);
+});
+test('W8 4: no owner, finalizer, hook or sync option', () => {
+  const why = /product-fence: .*hook, a sync option, an owner or a finalizer/; const set = (k, v) => (o) => { o.metadata.annotations[k] = v; };
+  const cases = [['Replace', set('argocd.argoproj.io/sync-options', 'Replace=true'), why], ['a mark that keeps it', set('argocd.argoproj.io/sync-options', 'Prune=false,Delete=false'), why], ['a comparison', set('argocd.argoproj.io/compare-options', 'IgnoreExtraneous'), why], ['a hook', set('argocd.argoproj.io/hook', 'PreSync'), why], ['a hook of Helm', set('helm.sh/hook', 'pre-install'), why],
+    ['an owner', (o) => { o.metadata.ownerReferences = [{ apiVersion: 'v1', kind: 'Pod', name: 'x', uid: 'y' }]; }, why], ['a finalizer that nobody removes', (o) => { o.metadata.finalizers = ['example.com/never']; }, why]];
+  for (const { kind } of EIGHT) refuses(product(kind), cases, FENCED);
+  // What another controller put on the living object does not hold up the product.
+  const held = product('Deployment'); held.metadata.finalizers = ['foregroundDeletion']; const more = structuredClone(held); more.metadata.finalizers.push('example.com/never');
+  const [same, added] = ask([[held, held], [more, held]], FENCED); assert.deepEqual(same.messages, []); assert.match(added.messages.join(), why);
+});
+test('W8 5: no Pod runs as an account of the platform', () => {
+  const why = /product-fence: .*account of the platform/;
+  for (const kind of ['Deployment', 'Job', 'CronJob']) {
+    refuses(product(kind), ['product-deployer', 'tenant-secrets', 'tenant-acme', 'tenant-acme--inc43'].flatMap((a) => [[a, (o) => { template(o).spec.serviceAccountName = a; }, why], [`${a}, by the old field`, (o) => { delete template(o).spec.serviceAccountName; template(o).spec.serviceAccount = a; }, why]]), FENCED);
+    const none = product(kind); delete template(none).spec.serviceAccountName; assert.deepEqual(ask([none], FENCED)[0].messages, [], 'the default account');
+  }
+});
+// As long as a product is in the tenant's Application, Argo CD's own account writes it, and the other policy has to say it.
+test('W8 5: the same in the one Application of both charts', () => {
+  const why = /tenant-fence: .*account of the platform/; const both = (kind) => pick(applied(EIGHT, 'tenant-acme', 'tenant-acme'), kind, 'web');
+  for (const kind of ['Deployment', 'Job', 'CronJob']) {
+    refuses(both(kind), ['product-deployer', 'tenant-secrets', 'tenant-acme', 'tenant-acme--inc43'].flatMap((a) => [[a, (o) => { template(o).spec.serviceAccountName = a; template(o).spec.automountServiceAccountToken = true; }, why],
+      [`${a}, by the old field`, (o) => { delete template(o).spec.serviceAccountName; template(o).spec.serviceAccount = a; }, why], [`${a}, in one field of the two`, (o) => { template(o).spec.serviceAccount = a; }, why]]));
+    const none = both(kind); delete template(none).spec.serviceAccountName; const living = both(kind); template(living).spec.serviceAccount = 'web';
+    assert.deepEqual(ask([none, living, [living, living]]).flatMap((a) => a.messages), [], 'the default account, and one of its own');
+  }
+  assert.deepEqual(ask(applied([...sample(), ...sample('suspended')], 'tenant-acme', 'tenant-acme')).flatMap((a) => a.messages), [], 'the sample product');
+});
+test('W8 every refusal is Forbidden, is told apart by its beginning, and nothing opens it', () => {
+  const objects = yaml(readFileSync(PRODUCT, 'utf8')); const [policy, binding] = objects;
+  assert.deepEqual(objects.map((o) => `${o.kind}/${o.metadata.name}`), ['ValidatingAdmissionPolicy/product-fence', 'ValidatingAdmissionPolicyBinding/product-fence']);
+  assert.deepEqual(policy.spec.validations.filter((v) => v.reason !== 'Forbidden' || !v.message.startsWith('product-fence: ')), []);
+  assert.equal(policy.spec.failurePolicy, 'Fail'); assert.equal(policy.spec.paramKind, undefined);
+  assert.deepEqual(policy.spec.matchConstraints, { resourceRules: [{ apiGroups: ['*'], apiVersions: ['*'], operations: ['CREATE', 'UPDATE', 'DELETE'], resources: ['*'] }] });
+  assert.deepEqual(binding.spec, { policyName: 'product-fence', validationActions: ['Deny'] });
 });
 
 // --- W4 ----------------------------------------------------------------------------------------
@@ -366,6 +490,10 @@ test('W5 Argo CD deletes what it made, but nothing without its tracking id and n
   const [role, database, namespace] = [['Role', 'provision-tenant-acme'], ['Database', 'tenant-acme'], ['Namespace', 'tenant-acme']].map(([k, n]) => pick(tenant(file()), k, n));
   const [purged] = [pick(tenant(file({ lifecycle: 'purge' })), 'Database', 'tenant-acme')];
   const answers = ask([role, purged, database, namespace, { ...live('Cluster', 'data', 'shared'), apiVersion: 'postgresql.cnpg.io/v1' }, live('ServiceAccount', 'provisioning', 'provisioner')], { policy: 'tenant-fence-delete' });
+  // The guardrails and the account of the product: until a purge, and the account until the namespace ends.
+  const kept = [['NetworkPolicy', 'default-deny'], ['ResourceQuota', 'tenant-quota'], ['LimitRange', 'tenant-defaults'], ['ServiceAccount', 'product-deployer'], ['RoleBinding', 'product-deployer'], ['RoleBinding', 'tenant-manager-pods']];
+  const at_ = (text) => ask(kept.map(([k, n]) => pick(tenant(text), k, n)), { policy: 'tenant-fence-delete' }).map((a) => a.messages.length);
+  assert.deepEqual([at_(file()), at_(file({ lifecycle: 'purge' }))], [[1, 1, 1, 1, 1, 1], [0, 0, 0, 1, 1, 1]]);
   assert.deepEqual(answers.map((a) => a.messages.join()), ['', '', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: Argo CD deletes only what it made', 'tenant-fence: Argo CD deletes only what it made']);
   // The end of a run: claim, Pod and Jobs go, and nothing here holds them.
   const run = tenant(examples.copied).filter((o) => ['PersistentVolumeClaim', 'Pod', 'Job'].includes(o.kind));
@@ -392,7 +520,7 @@ const PASSES = [
   // Taken out.
   [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
   [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
-  [/^Namespace$/, /^\/metadata\/annotations\/argocd\.argoproj\.io~1compare-options gone$/, 'without it a namespace that the file does not name shows as OutOfSync, which closes and opens nothing'],
+  [/^(Namespace|NetworkPolicy|ResourceQuota|LimitRange|ServiceAccount|RoleBinding)$/, /^\/metadata\/annotations\/argocd\.argoproj\.io~1compare-options gone$/, 'without it an object that the file does not name shows as OutOfSync, which closes and opens nothing'],
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],

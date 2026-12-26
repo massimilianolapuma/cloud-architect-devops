@@ -16,7 +16,7 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | 4 | `4`: a new cluster and its images | A node ready, no tenant on it |
 | 5 | **Not here.** The cluster's identity at the provider | |
 | 6 | `6`: the repositories, from the bundles | The last commit and its hour; a test push refused |
-| 7 | `7`: operators and Argo CD, sync off, the ApplicationSet controller at zero | 0 tenants, 0 automatic syncs |
+| 7 | `7`: operators and Argo CD, sync off in both projects (`tenants` and `products`), the ApplicationSet controller at zero | 0 tenants, 0 automatic syncs |
 | 8 | `moment <time>`, then `8`: registry and OpenBao to that one moment. Without a moment it says how far each log reaches. A larger gap: `accept <minutes>`, by name | Minutes before the loss; the last row of each |
 | 9 | `9`: OpenBao opened, its copy read whole, old tokens and the root token gone, the second listener closed; then `tenant-manager` in recovery mode | Keys listed and read, 0 wrong, how many tenants were purged since the archive; a test change: 503. Every other end stops the OpenBao that this try has taken, also without the store, and leaves another try's alone; if it cannot, it prints the command. **A try that was killed stops nothing**: OpenBao may then be open, with a root token, until the next `9` ends. If keys of a deleted tenant are found, OpenBao is older than the registry, or an earlier recovery left them: only then `leftover <tenant> <generation> <reason>` |
 | 10 | `10`: the registry of charts, the ApplicationSets | A chart taken by its digest is that chart |
@@ -24,7 +24,8 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | | Two people read the list and sign it, each with a key of their own: `gpg --armor --detach-sign <list>` | |
 | 12 | `12 <list> <signature> <signature>` | Rows and files written, 0 differences. **A line `FOR THE OTHER HUB: <file>` before it is work for a person: see below.** **Refused because something moved: back to 11** |
 | 13 | **Not here.** Keycloak cleaned, then opened | |
-| 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant should have there (a purged one, or a premium one after its move), and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login | Every tenant Synced, and closed |
+| 14 | `14`: the lost stamp's shared server, then recovery mode off and sync on, once. It names each database `tenant_*` that no living tenant should have there (a purged one, or a premium one after its move), and stops before the sync: look at it, then `extra <name> remove <reason>`, or `extra <name> stay <reason>`, which keeps it without a login. The project `tenants` opens first, and the project `products` behind it, tenant by tenant. **A tenant whose Application does not become Synced holds up nobody else**: its product keeps a window by name, and the step ends without `OK` and names it. Repair it, then `14` again. It is closed meanwhile, as all are | Every tenant and every product Synced, and closed |
+| | **Was the archive made before the products had Applications of their own?** Then it brought the old placeholder back, which never fails. After `14` publish the new one, and put its digest into the ApplicationSets and into `observer.placeholderChart`, all three together (`task controlplane:up` does it on the test bed). **Before the first tier change**: with the old one a release that is waiting shows no error | The registry has the version of `reference/gitops-promotion/charts/placeholder`; both settings name its digest |
 | | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
 | 15 | `15`: backups into new folders, a new archive. Suspend and resume one tenant. Stop the clock | The new archive |
 
@@ -54,14 +55,14 @@ Nothing is lost here but the last hours of the two: a snapshot of the volumes wa
 
 | | Before or after the restore | Do | Look for |
 |---|---|---|---|
-| 1 | **Before. The first act of all** | Sync off: `kubectl --context <hub> -n argocd patch appproject tenants --type merge -p '{"spec":{"syncWindows":[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]}}'` | No Application has an operation in phase `Running`: a sync that has begun goes on |
+| 1 | **Before. The first act of all** | Sync off, in **both** projects: `for p in products tenants; do kubectl --context <hub> -n argocd patch appproject $p --type merge -p '{"spec":{"syncWindows":[{"kind":"deny","schedule":"0 0 * * *","duration":"24h","applications":["*"],"manualSync":false,"timeZone":"UTC"}]}}'; done` | No Application, `tenant-<id>` or `tenant-<id>--product`, has an operation in phase `Running`: a sync that has begun goes on |
 | 2 | Before | The ApplicationSet controller at zero: `kubectl --context <hub> -n argocd scale deployment/argocd-applicationset-controller --replicas=0`. A window stops syncs, not the deletion of a tenant whose file is missing | No Pod of it left |
 | 3 | Before | `tenant-manager` in recovery mode (`recovery.enabled`, with a contact) | A change through the API: 503 |
 | 4 | | Registry and Git come back, both to one moment. If the Git server could not be kept away until now, do 1 and 2 at once, and then look at every tenant that the records call departed: is it running? | |
 | 5 | After | The comparison with the record store: `recovery compare` with `--move-records store`, or `'store:<name> and <name>'` if records are missing there too, by two people; each cluster as a new file of `read-cluster.sh`; `--registry-at unknown --openbao-at living`, because OpenBao did not go back with them: two different moments are refused, and `unknown` puts onto the list which keys somebody has to look at. The orders since then come from the people who gave them | The list, then two signatures, then `recovery apply` |
-| 6 | After | Recovery mode off, the controller at one, `syncWindows` to `null`, in this order | Every tenant `Synced`; one that left stays `departed` |
+| 6 | After | Recovery mode off, the controller at one, `syncWindows` of `tenants` to `null`; look; then that of `products`, in this order. A tenant that does not become `Synced` keeps a window for `tenant-<id>--product` by name; it does not hold up the others | Every tenant and every product `Synced`; one that left stays `departed` |
 
-Do not run `task controlplane:up`, or whatever installs Argo CD here, between 1 and 6: it starts the controller again and takes the window away. If the snapshot is already in place when you are called, 1 and 2 are still first.
+Do not run `task controlplane:up`, or whatever installs Argo CD here, between 1 and 6: it starts the controller again and takes the windows away. If the snapshot is already in place when you are called, 1 and 2 are still first.
 
 **A clean registry is restored whole.** After any repair of it by hand, before the service starts: `DELETE FROM repository_head;`. Two offboarders then have to confirm the head.
 

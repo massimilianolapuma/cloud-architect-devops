@@ -241,6 +241,25 @@ argocd.argoproj.io/sync-options: Prune=false,Delete=false
 {{- end }}
 {{- end -}}
 
+{{/*
+The same for default-deny, the quota and the limits: they outlive the tenant's Application, because the
+product's (`tenant-<id>--product`) can end later than this one, after a tenant file was lost for example. A state
+that does not name them keeps them, and is not OutOfSync by that. At a purge the namespace takes them along.
+*/}}
+{{- define "tenant.guardrail" -}}
+{{ include "tenant.protected" (dict "root" . "wave" 0) }}
+{{- if not (include "tenant.removes" .) }}
+argocd.argoproj.io/compare-options: IgnoreExtraneous
+{{- end }}
+{{- end -}}
+
+{{/* The account and the rights of templates/product-access.yaml: always marked, also at a purge. */}}
+{{- define "tenant.outlives" -}}
+argocd.argoproj.io/sync-wave: "-1"
+argocd.argoproj.io/sync-options: Prune=false,Delete=false
+argocd.argoproj.io/compare-options: IgnoreExtraneous
+{{- end -}}
+
 {{- define "tenant.dbHost" -}}
 {{- if eq .Values.tier "premium" -}}
 {{ include "tenant.server" . }}-rw.tenant-{{ .Values.id }}.svc.cluster.local.
