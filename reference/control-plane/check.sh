@@ -564,6 +564,7 @@ expect_eq "$(probe tenant-acme probe exec --db tenant_acme --sql "CREATE TABLE I
 for t in acme initech; do
   copy_secret "tenant-$t" db-credentials a8-credential
   probe_pod "tenant-$t" a8-probe a8-credential
+  expect_eq "$(probe "tenant-$t" a8-probe connect --db "tenant_$t")" ok "control: what the Pod of ${t} reaches with the file"
 done
 # umbrella has a product, and loses its file at a bad moment: a migration runs, and its Pod takes its time to end. The
 # migration loses its network, fails, and the deletion waits for ten retries of that sync, a quarter of an hour. Both of
@@ -628,7 +629,8 @@ expect_eq "$(kc -n tenant-acme get pvc -o json | jq '[.items[] | select(.status.
 expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's row"
 expect_eq "$(psql_in tenant-acme tenant-acme-1 tenant_acme "SELECT count(*) FROM marks")" 1 "acme's row, in its own server, which runs on"
 for t in initech acme; do
-  if probe "tenant-$t" a8-probe connect --db "tenant_$t" >/dev/null 2>&1; then fail "A8: a Pod of ${t} reaches a database without the tenant's file"; fi
+  # "ok" or an SQLSTATE would be an answer of the server; this is none.
+  expect_eq "$(probe "tenant-$t" a8-probe connect --db "tenant_$t")" "error NpgsqlException" "what a Pod of ${t} reaches without the tenant's file"
 done
 # The service writes only on a head that its registry recorded, so it waits for two people. A9 shows the same
 # for a head that is not signed, which nobody can confirm.
