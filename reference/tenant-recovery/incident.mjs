@@ -163,6 +163,8 @@ export function whyNotNow(file) {
   if (file.move === 'departed') return 'the tenant has departed to another hub: its data of today are there, and so is the restore';
   if (file.move) return `the tenant moves to another hub (${file.move}): the move ends first, or is called off`;
   if (file.accepting) return 'the acceptance of the tenant is not finished (accepting): its provisioning Job has to succeed first; a tenant accepted while closed needs its first resume';
+  // Also the first phase of a tier change: only this field shows it in the file.
+  if (file.productWaits) return 'the product of the tenant is not open yet (productWaits): the tenant is being opened, or begins to change its tier; let that end first';
   return null;
 }
 /** The file with one field changed, and every other byte as it was. */

@@ -195,7 +195,7 @@ test('no restore while the tenant moves, changes its tier or is being accepted, 
   const now = Object.keys(files).filter((n) => whyNotNow(tenantFile(files[n])));
   assert.deepEqual(Object.keys(files).filter((n) => !now.includes(n)).sort(), ['accepted', 'accepted-suspended', 'called-off', 'called-off-suspended', 'rehearsal-source']);
   const then = tenantFile(files['called-off']);
-  for (const [name, why] of [['departing', /departing.*called off/], ['departed', /departed to another hub/], ['arriving', /arriving/], ['prepared', /prepared/], ['accepting', /accepting.*provisioning Job/], ['accepting-suspended', /first resume/]]) {
+  for (const [name, why] of [['departing', /departing.*called off/], ['departed', /departed to another hub/], ['arriving', /arriving/], ['prepared', /prepared/], ['accepting', /accepting.*provisioning Job/], ['accepting-suspended', /first resume/], ['opening', /productWaits.*not open yet/]]) {
     refused(() => decideAct({ ...then, generation: tenantFile(files[name]).generation }, tenantFile(files[name])), why);
     // Also between two steps of a restore that has begun.
     refused(() => setField(files[name], 'lifecycle', 'suspended'), why);
