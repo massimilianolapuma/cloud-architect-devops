@@ -419,14 +419,14 @@ Two people: one acts, one reads aloud. Each step is one command whose last line 
 | 4 | **Build the place**: network and cluster, from code | Nodes ready, no tenant on it |
 | 5 | **Give it its identities**: the cluster's with the cloud, and CI's | A test reads one backup file |
 | 6 | **Git**: the host answers, or a server of ours is filled from the newest bundles. **Nobody may write** | The last commit, its hour, and a test push refused |
-| 7 | **Install Argo CD with sync off for everything**, and the ApplicationSet controller at zero | Images with the digests of the archive; **0 tenants, 0 automatic syncs** |
+| 7 | **Install Argo CD with sync off for everything**, in both projects of the tenants, `tenants` and `products`, and the ApplicationSet controller at zero | Images with the digests of the archive; **0 tenants, 0 automatic syncs** |
 | 8 | **Name the moment, then recover registry and OpenBao to that one moment** | The last row of each, and how long before the loss. **Over the accepted gap: refused, until somebody accepts it by name** |
 | 9 | **Open OpenBao, for the hub only.** The four checks; Transit versions; every old token revoked; the root token too. *Then* `tenant-manager`, **in recovery mode**: it writes nothing and refuses changes. After a theft: a new, empty OpenBao, **not built** | "N keys listed, N read, 0 wrong"; "0 old tokens, root token revoked, second listener gone"; a test change: 503 |
 | 10 | **DNS and certificates** of the platform; the registry; on premises the object store before it | A chart or image pulled by digest is that one |
 | 11 | **Ask those who gave orders since the moment. Read the living clusters, compare, sign.** Say whether a tenant ever moved to or from another hub (`--move-records`) | A list with each verdict and its reason, each held purge with its date, the old keys; two signatures |
 | 12 | **Write only that list**, rows first, then files | "N files written, 0 differences". **Something moved: back to 11** |
 | 13 | **Clean Keycloak, then open it** | Accounts closed and persons erased; a second run says 0 and 0 |
-| 14 | **Connect the tenants**, one cluster at a time, one without production first. *A lost stamp*: its servers first. *A living one*: its External Secrets stopped, its Secrets compared, only then OpenBao. Recovery mode off, once; sync on | Every tenant `Synced`, no failed operation, no `ComparisonError`. Tenants of a lost stamp are **closed** |
+| 14 | **Connect the tenants**, one cluster at a time, one without production first. *A lost stamp*: its servers first. *A living one*: its External Secrets stopped, its Secrets compared, only then OpenBao. Recovery mode off, once; sync on, for `tenants` first, then for each product behind its tenant | Every tenant and every product `Synced`, no failed operation, no `ComparisonError`. Tenants of a lost stamp are **closed** |
 | | An offboarder looks at each restored database and records it. **Somebody else** resumes each tenant, one by one | `ready` |
 | 15 | **CI, alerts, Rancher; backups again; a new archive.** Suspend and resume one tenant. Stop the clock | A test alert by a path outside the provider; the time of each step |
 
@@ -450,6 +450,8 @@ A review on 2026-12-25 found that the first version of the piece lost orders and
 - **Step 6, nobody writes.** An older copy of Git is still validly signed: a signature [does not show that a commit is the latest](https://ssl.engineering.nyu.edu/papers/torres_toto_usenixsec-2016.pdf).
 - **Step 7, the controller at zero.** Argo CD's `deny` window [stops syncs](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/sync_windows.md). It does not stop an ApplicationSet from deleting a tenant whose file is missing (inference).
 - **Step 8, one moment.** Registry and OpenBao describe the same tenants. The hour of a file in the store is not proof, so the last row that came back is read, and has to be within the gap.
+- **Step 14, two projects.** Each tenant has [two Applications](/02-delivery/packaging-gitops.mdx#two-applications-for-each-tenant), one for the platform's part and one for the product, and waves do not order one after the other. So the project `tenants` opens first, and the product of a tenant keeps a closed window of its own until that tenant is `Synced`. **A tenant that does not become `Synced` holds up nobody else.** The step then ends without `OK` and names it: repair it, and run the step again. It is closed meanwhile, as all are. The order saves the products from using up their retries before their namespace is there; it does not protect data, because every tenant of a lost stamp is closed.
+- **An archive from before the products had Applications of their own** brings the old placeholder back, the empty chart of a tenant without a release. The new one fails when a release is waiting; the old one says nothing, and a change of tier then misses one of its two checks. So publish the new one after step 14 and before the first change of tier, and put its digest into the ApplicationSets and into the setting `observer.placeholderChart`, all together.
 - **Step 9, the root token.** OpenBao 2.7.3 refused to make one, with 405, whatever the shares (trial); this is [its default](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/configuration/listener/tcp.mdx). So one server starts with a second listener that only it can reach, where two people give their shares. Afterwards the token is revoked, the listener taken out and the server restarted (seen, P2d, with the static key). A second listener outside an incident raises an alert.
 - **Step 9, the old tokens.** Every token valid at the moment of the backup is valid again (trial).
 - **Step 9, sign-in by name.** Set as `https://kubernetes.default.svc`, OpenBao's Kubernetes sign-in worked at once in a new cluster. Set by address it answered 403 until somebody set it again (trial).
@@ -540,7 +542,7 @@ An offboarder brings the data back with [ADR 0016's order for a lost server](/04
 
 ### When only the Git host is gone
 
-**At once, whatever the reason**: sync off, the ApplicationSet controller at zero, the service in recovery mode. Then ask the host. Then steps 6, 11 and 12 against the living registry. Sync never comes back without a comparison, not even if the old host returns: it may return older.
+**At once, whatever the reason**: sync off in both projects, the ApplicationSet controller at zero, the service in recovery mode. Then ask the host. Then steps 6, 11 and 12 against the living registry. Sync never comes back without a comparison, not even if the old host returns: it may return older.
 
 ### What no rule can repair
 
@@ -605,7 +607,7 @@ After a plain loss the signing keys come back with OpenBao and are replaced with
 
 **The service's key in the wrong hands:**
 
-1. **At once, take the old key's id out of the Argo CD project.** That list is the lock, not the ring of public keys (trial). Until the id is out the key is trusted: a commit that the thief signs is valid, and can open a tenant (inference).
+1. **At once, take the old key's id out of both Argo CD projects, `tenants` and `products`.** Both read the tenant files. That list is the lock, not the ring of public keys (trial). Until the id is out the key is trusted: a commit that the thief signs is valid, and can open a tenant (inference).
 2. With it, take away the push credential. Once the id is out Argo CD refuses the thief's commits, but each one blocks the repository.
 3. Two people read the history and **take the thief's changes back before the seal, which approves everything below it**.
 4. A seal commit by the new key, a use that [Argo CD documents](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/docs/user-guide/source-integrity-git-gpg.md).
@@ -639,7 +641,7 @@ Microsoft's benchmark suggests recovery tests [every quarter for critical system
 | **A living hub whose Git and registry come back from a snapshot** | The last hours of both | **If Git and the registry of a living hub come back from a snapshot, stop the sync before Git is restored: Argo CD applies a restored file that says `active` whatever the service says, and the tenant may be at work at another hub.** Then the entry in `RUNBOOK.md`, "A hub that lives". Not tried as a whole |
 | **OpenBao is gone, key or shares there** | Minutes; tenants run on the Secrets they have | Steps 8 and 9; then [the passwords](#passwords-on-a-stamp-that-lives) |
 | **Every copy of the key, or two of three shares, is gone** | Once OpenBao stops, **all of it**: it [cannot be recovered, even from backups](https://openbao.org/docs/concepts/seal/). For shares this is an inference | Do not restart it. Move its content to a new one while the old one answers (UNVERIFIED) |
-| **A signing key is stolen** | Trust since the theft; **no suspension until the seal** | At once its id out of the Argo CD project and its push credential away, then [the order above](#keys-after-a-theft) |
+| **A signing key is stolen** | Trust since the theft; **no suspension until the seal** | At once its id out of both Argo CD projects and its push credential away, then [the order above](#keys-after-a-theft) |
 | **The sign-in provider is down and an operator is needed** | Nobody new signs in: Entra's backup system [serves no new session](https://learn.microsoft.com/entra/identity/conditional-access/resilience-defaults) | If it cannot wait, the envelopes. *Google Cloud*: a super administrator signs in [without the external provider](https://docs.cloud.google.com/architecture/identity/single-sign-on). *RKE2*: the cluster's certificate. *AKS, if only its own sign-in fails*: [local accounts](https://learn.microsoft.com/azure/aks/entra-id-control-plane-authentication), switched on through Azure Resource Manager. **In a full outage of Entra no way in is shown**, because the archive holds no certificate for AKS (Q5) |
 | **All administrators' accounts are compromised** | Trust since the first day | [Other channels to talk](https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-contain-recover); locks lengthened; emergency accounts reset, then all others shut |
 
@@ -772,9 +774,12 @@ export REBUILD_BY=ada
 
 Statements about products were read from their documentation on 2026-12-24. The totals of the three matrices and their changes of weight were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform.
+**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform. **All these runs had one Application for each tenant.** Since 2026-12-26 there are two, and the scripts close and open two projects.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
+  - TODO-RUN: task ref:platform-recovery
+  - TODO-RUN: task ref:platform-recovery-failures
+  - TODO-RUN: reference/platform-recovery/t2.sh
   - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 tests passed**, and 105 at `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 tests passed**. Offline. The larger searches of 2026-12-24, with a name used up to three times, went through 14,959,400 states and all ended. Of 37 faults put into the rules on purpose 27 were found. **The other ten were not noticed**: by the notes of those runs they need a person who errs or an event that the model does not have, end in a limit that is already listed, or make no difference. So the model says nothing for or against those ten rules.
   - `tsort` on the list of needs above, with the incident file first, 2026-12-25: exit 0, no circle.

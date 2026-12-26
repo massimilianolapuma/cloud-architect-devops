@@ -73,7 +73,7 @@ Effort and duration are to be defined and estimated with the developers.
 | **Key pair of a move** | Made at the target for one arrival. Whatever is closed with its public half only the target can open |
 | **Rehearsal** | The copy, tried and timed while the tenant works, then deleted |
 | **Acceptance** | The step after which the tenant belongs to the target: **the point of no return** |
-| **Fence** | A rule in the cluster that refuses objects of the platform's kinds that the platform's own chart would not make |
+| **Fence** | Rules in the cluster that refuse what Argo CD should never write: with its own account, anything that the platform's chart would not make; for a product, anything that is not its own |
 | **Argo CD, chart** | The program that builds what the files in Git describe, and the package that says which objects to build |
 
 ## Decide
@@ -236,11 +236,11 @@ The build order of ADR 0017 is used as it is: accounts, state, cluster, Git, Arg
 | 3 | **Rehearse**, while the tenant works: files from one snapshot, loaded at the target, compared, timed, deleted | Equal lists, and three measured times, the best estimate of the stop |
 | 4 | **Agree on the moment**, and on [what the move does not give](#what-a-move-does-not-give). Somebody has the releases of this tenant held until step 5: **no service and no script does that**. Whether a release came in between, step 5 finds out | The approver's name and the moment |
 | 5 | **Stop every writer**, [not only the database's](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute). The outbox, the queue of unsent events, is empty before. **The script compares the build that the tenant runs with the one that `arrival` names, and does not stop the tenant if they differ** | No event unsent, and the same build |
-| 6 | **Copy.** A Job closes the login, sees no Pod and no session, and makes the files. The source signs `copied`, which names them | `copied` is stored |
+| 6 | **Copy.** A Job waits until the tenant has no Pod, 45 minutes at most, then closes the login, sees no session, and makes the files. The source signs `copied`, which names them | `copied` is stored |
 | 7 | **Load and compare.** A Job loads what `copied` names and nothing else, encrypts the fields again and makes the same lists. The source's erasures go into the target's list. Then somebody makes a backup there | Equal lists, every erasure there |
 | 8 | **Decide**: go, or back. For a go the script asks the target for **a completed backup, begun after the load ended**, and for **the signed evidence record of the tenant's build**. Without them it says `NOT YET` | A name and a time, the backup by its name, the build |
 | 9 | **Depart**, by another operator, which only the script checks. The source signs `departure` | "departed" |
-| 10 | **Accept. No way back from here.** The target signs `taken`, deletes the key pair and starts the product | `ready`, with the same build |
+| 10 | **Accept. No way back from here.** The target signs `taken`, deletes the key pair and opens the tenant: the platform's part first, the product by a second commit | `ready`, with the same build |
 | 11 | **Open.** Whoever holds the zone changes the DNS name. The old address refuses | The first request served, with its time |
 | 12 | **Close.** `taken` goes to the source. Two offboarders fix the day on which the copy there goes | The last day of the fallback period |
 
@@ -268,6 +268,9 @@ The purge of the old copy and the return of a tenant are different: there the se
 - **The list of erasures travels.** Otherwise a later restore would bring back a person who was erased at the other hub.
 - **The tenant starts with the build it had.** A release file with another digest is refused. If the target has no signed record of that build, the release writer skips this tenant with an alert and goes on with the others.
 - **The old address must refuse clearly**, because a resolver [may go on using an expired record](https://www.rfc-editor.org/rfc/rfc8767.html). Public addresses change: customers with address lists are told at step 1.
+
+- **The Job waits for the last Pod before it touches the login.** A migration of the product that still runs may finish. The wait is a setting, 45 minutes and never more. If it runs out, the Job ends with an exit code of its own, no second try begins, and nothing was changed: the stop is called off, somebody looks at the Pod, and step 5 begins again. A rehearsal without Pods left does not show this wait, so plan the stop with it.
+- **The product starts by a second commit.** The first file after the acceptance opens the platform's part and holds the product back. When that part is seen applied, the account, the Job and the Pod of the move are gone, and the service lets the product go. The folder of the files goes after `ready`.
 
 ### What is compared
 
@@ -330,9 +333,9 @@ One form, five kinds, signed by each hub's `tenant-manager`. All name both hubs,
 ### Who may do what in the cluster
 
 - **The Job of a move reaches one tenant's key and one password entry.** It signs in to OpenBao with an account `tenant-<id>`, which exists only while the signed file says that the tenant moves. One role and one policy serve all moves: OpenBao [fills what it knows of the sign-in into the path](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/concepts/policies.mdx), and a Kubernetes sign-in [carries the account's name](https://raw.githubusercontent.com/openbao/openbao/v2.7.3/website/content/docs/auth/kubernetes.mdx). Fifteen other requests got `403` (seen).
-- **The fence, for now.** The product's chart and the platform's are applied together, so a product's chart could make such an account. An admission policy therefore refuses every object of a platform kind that is not, field by field, what the tenant chart makes.
-- **The split, as the next step.** The product becomes an Application of its own, applied with an account of its own namespace. Decided, not built.
-- **What the fence does not stop**: a product that harms its own tenant; the operators and administrators; whoever may change the platform's repository. It is also tied to the fields that one version of CloudNativePG fills in: a new version can make changes of premium servers fail until a file is made again.
+- **A product cannot make such an account.** The product is an Application of its own, which Argo CD writes with an account of the tenant's namespace. That account has no right in the namespace where the accounts of a move are made ([how it works](/02-delivery/packaging-gitops.mdx#two-applications-for-each-tenant)). Until 2026-12-26 both charts were applied together, and only the fence stood in between.
+- **The fence is the second lock.** One policy looks at what Argo CD writes with its own account: every object has to be, field by field, what the tenant chart makes. Another looks at what it writes with a product's account, which may touch its own objects only.
+- **What neither stops**: a product that harms its own tenant, or mounts any Secret of its namespace; the operators and administrators; whoever may change the platform's repository. It is also tied to the fields that one version of CloudNativePG fills in: a new version can make changes of premium servers fail until a file is made again.
 
 ### What the records cannot stop
 
@@ -613,7 +616,7 @@ They go into one file, `target.json`. After it nobody should have to ask which p
 - **Tenants on SQL Server and MongoDB cannot move**: they have no Job that copies, loads or compares. Who may load there is open too, because a restore is a right of the server.
 - **A second person at the departure, held releases, images, evidence and backup**: [no service checks them](#what-no-service-checks). The script asks for all but the held releases.
 - **Effort**: which steps a script did, which need a person, how many lines differ between two targets. These numbers come with the full proof, and none is known today. Whether five people can run it is not known either.
-- **The other records say since 2026-12-25 what this one asks of them**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 and 0017. Two things in them are decided and not built: the product as an Application of its own (ADR 0012), and a second person at the departure (ADR 0008).
+- **The other records say since 2026-12-25 what this one asks of them**: ADR 0003, 0005, 0006, 0007, 0008, 0012, 0016 and 0017. One thing in them is decided and not built: a second person at the departure (ADR 0008). The product as an Application of its own (ADR 0012) is built since 2026-12-26.
 
 **Open for the owner.** Q2 (OpenTofu, and a second local cluster for the proof) was answered by the owner, and Q7 (may the service, the charts and the release writer be changed) by the coordinator on the owner's behalf, both with yes on 2026-12-24. So the numbers have gaps.
 
@@ -746,7 +749,7 @@ cd reference/provider-migration
 
 Statements about products were read from their documentation on 2026-12-24 and 25. The totals of the two matrices and of the changed weights were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: a tenant has left a real hub, another has entered it, and one came back, but no tenant has moved between two clusters, and none on a cloud.** One local cluster played one side at a time. In those runs the real service read the results of real Jobs, with Argo CD and the fence in between.
+**State on 2026-12-25: a tenant has left a real hub, another has entered it, and one came back, but no tenant has moved between two clusters, and none on a cloud.** One local cluster played one side at a time. In those runs the real service read the results of real Jobs, with Argo CD and the fence in between. **These runs had one Application for each tenant**, and the Job of the stop did not wait for the Pods yet.
 
 - **Exercised live locally** (one Mac). For the `ref:` tasks named here that passed, `services:test`, `services:test:db` and the full model the records are in `reference/provider-migration/RESULTS.md` and `model/RESULTS.md` beside it. For the first line below, which is offline, this chapter is the only record:
   - `task provider-migration:check`, `task provider-migration:model` and `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, with 30, 8 and 15 tests passed. The first and the third again on 2026-12-26 at `ae74ad2`: exit 0, 31 and 15 tests. Offline; the cluster under the infrastructure module was a stand-in.
@@ -762,6 +765,8 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
+  - TODO-RUN: task ref:provider-migration-source
+  - TODO-RUN: task ref:provider-migration-target
   - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 cases**, 1,846 s with the new profile. The hub `cad` is real: service, chart, Argo CD, fence, database operator, OpenBao, Jobs. *Stand-in*: the other hub is a real service without a cluster, and what its Jobs did is only said. So nobody saw the tenant at work there.
   - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 cases**, 2,022 s with the new profile. The hub `cad` is real again. *Stand-in*: the other side is a real service, a record store, a PostgreSQL and an OpenBao in containers on the same machine, **not a cluster**: no chart, no Argo CD and no fence there.
 

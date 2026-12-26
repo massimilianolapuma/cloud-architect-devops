@@ -255,7 +255,7 @@ Two people do it: one acts, one reads aloud and checks. Each step is one command
 | 13 | **Let the tenant try it.** Stop the clock. Send the list of what was lost | The tenant's approver says yes; an end time |
 | 14 | **Clean up** the recovered server not in use and the dump. **Look into the store** | "Nothing left"; a base backup and a log file of today, by name |
 
-**What the script does not do yet.** The hold of step 1, the comparison of step 10, the list of step 11 and the release of step 12 are not built. For 6, 10, 11 and 13 the script writes down a name and a decision and checks nothing behind them.
+**What the script does not do yet.** It does not open a tenant of `tenant-manager` in the right order: [step 12 is the service's](#why-the-steps-do-what-they-do). The hold of step 1, the comparison of step 10, the list of step 11 and the release of step 12 are not built. For 6, 10, 11 and 13 the script writes down a name and a decision and checks nothing behind them.
 
 **The way back, for a copy, is open only until step 10 is started.** Until then step 9 with `--back` names the damaged database again, and nothing is lost (seen, R5). **So be sure of the data before step 10.** From step 10 on the script refuses it. The damaged database is still there, but opening it again is work by hand that is not written down; after step 12 it also loses what the tenant wrote since. For a switch the way back is a commit that names the old server; it is not built.
 
@@ -294,7 +294,8 @@ Seen in R5: step 8 was killed in the middle of the load, and a second person's r
   - *Copy*: two renames in one transaction. CloudNativePG [does not overwrite manual changes to a database](https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/docs/src/declarative_database_management.md) until its object changes, and it left the rename alone (trial).
   - *Switch*: the field `databaseServer` in the tenant file, set only when the server exists, is healthy and holds this tenant alone (seen, R7). On Azure the network, the high availability and the alerts [are set again](https://learn.microsoft.com/azure/postgresql/backup-restore/concepts-backup-restore).
   - The damaged database, `tenant_acme__damaged_inc42`, stays 30 days (proposed). A second restore keeps the earlier ones longer (seen, F2): the lost time may be in any of them.
-- **Step 12.** After a switch the tenant's credential named the old server for up to a minute (seen). The step waits until it names the new one.
+- **Step 12, one commit where a real tenant needs two.** A tenant of `tenant-manager` has [two Applications](/02-delivery/packaging-gitops.mdx#two-applications-for-each-tenant). It is opened by two commits: the platform's part first, and the product when that part has been seen applied. **`restore.sh` resumes with one commit, so it would open both at once**, and the product could start its migration before the provisioning Job has finished (by reading the code). The Secret with the credential, made after that Job, is then the only thing in between. In an installation `tenant-manager` has to do this step. The tenants of the piece have one Application and no product; the wait of steps 7, 9 and 12 for both Applications is tested offline, and no restore of such a tenant has run.
+- **Step 12, the credential.** After a switch the tenant's credential named the old server for up to a minute (seen). The step waits until it names the new one.
 - **Step 14.** A server *without* an archive also reports that archiving works (trial). So the last step looks for today's files in the store itself.
 
 ### Two traps of a switch
@@ -621,7 +622,7 @@ databaseServer: "tenant-globex--inc43"
 
 - **The scripts are wired to the proof.** They name its namespaces (`rec-data`, `rec-store`, `rec-copy`), its Git server and the kube context `cad`. One Pod holds every credential and every key of the store, which nobody may do in an installation.
 - **The tenant file is written by the control plane**, after its approvals. `tenant-manager` does not know `databaseServer` and would write the file back without it.
-- **Every product chart in use has to accept `databaseServer`** before a tenant file carries it, or the whole Application of that tenant stops. The sample product chart, `reference/gitops-promotion/charts/product`, accepts it in its schema since 2026-12-24 and does nothing with it.
+- **Every product chart in use has to accept `databaseServer`** before a tenant file carries it, or the product's Application of that tenant stops: it changes nothing any more, and the tenant does not become `ready`. The sample product chart, `reference/gitops-promotion/charts/product`, accepts it in its schema since 2026-12-24 and does nothing with it.
 - **The network rule of the chart** opens the way to a store in a namespace of the same cluster. A store in another account, as this chapter asks, needs a rule by address.
 - **No chart makes the `ObjectStore` and its Secrets** in a premium tenant's namespace. The server's credential to the store lies there too, because its server does.
 - **The lock is one day** in the proof. In an installation 32, tried first on a throwaway bucket: nobody can correct a wrong period.
@@ -666,7 +667,9 @@ Statements about products were read from their documentation on 2026-12-24. The 
 - **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, CloudNativePG 1.30.2, Barman Cloud plugin 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 in place of Ceph). The live results are in `reference/tenant-recovery/RESULTS.md`:
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,061 s.
-  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,077 s.
+  - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,077 s. These runs came before the tenant chart had the account, the marks and the second lock of 2026-12-26.
+  - TODO-RUN: task ref:tenant-recovery
+  - TODO-RUN: task ref:tenant-recovery-failures
 
     | Id | What passed |
     |---|---|
@@ -697,6 +700,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - **Ceph RGW. Every cloud service, its lock and its keys.** Statements about them come from documentation.
   - A lock of 32 days and its end; the store's lifecycle; the hold.
   - A recovery cluster; the automatic test; an exercise by two people.
+  - A tenant with two Applications, the platform's part and the product, in any step; step 12 done by `tenant-manager`.
   - `tenant-manager` with `databaseServer`; the approvals; the migrator; the release of step 12; the comparison of objects; the list for each receiver.
   - The daily schedule of base backups; a row a minute in `recovery_check`; the alerts; the Jobs that delete copies and damaged databases; the weekly rewrite, its erasures in the damaged databases that are kept, and its lock on a table in use.
   - The way back of a switch; a refused restore from step 6 to step 14 on the cluster (the rule is tested offline); a tenant that changed tier since the moment; a tenant suspended before step 7.
