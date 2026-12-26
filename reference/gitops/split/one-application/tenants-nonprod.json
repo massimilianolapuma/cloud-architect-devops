@@ -1,0 +1,192 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "ApplicationSet",
+  "metadata": {
+    "name": "tenants-nonprod",
+    "namespace": "argocd"
+  },
+  "spec": {
+    "goTemplate": true,
+    "goTemplateOptions": [
+      "missingkey=error"
+    ],
+    "generators": [
+      {
+        "merge": {
+          "mergeKeys": [
+            "env",
+            "id",
+            "generation"
+          ],
+          "generators": [
+            {
+              "git": {
+                "repoURL": "http://git.gitops.svc.cluster.local.:8080/git/tenants.git",
+                "revision": "main",
+                "requeueAfterSeconds": 30,
+                "files": [
+                  {
+                    "path": "tenants/*.yaml"
+                  }
+                ]
+              }
+            },
+            {
+              "git": {
+                "repoURL": "http://git.gitops.svc.cluster.local.:8080/git/releases.git",
+                "revision": "main",
+                "requeueAfterSeconds": 30,
+                "files": [
+                  {
+                    "path": "*/releases/local/*.yaml"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "selector": {
+          "matchExpressions": [
+            {
+              "key": "env",
+              "operator": "In",
+              "values": [
+                "dev",
+                "test",
+                "preprod"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "template": {
+      "metadata": {
+        "name": "tenant-{{ .id }}",
+        "labels": {
+          "tenant.cad/id": "{{ .id }}"
+        },
+        "finalizers": [
+          "resources-finalizer.argocd.argoproj.io"
+        ]
+      },
+      "spec": {
+        "project": "tenants",
+        "sources": [
+          {
+            "repoURL": "http://git.gitops.svc.cluster.local.:8080/git/platform.git",
+            "targetRevision": "main",
+            "path": "charts/tenant",
+            "helm": {
+              "releaseName": "tenant",
+              "valueFiles": [
+                "$tenants/tenants/{{ .id }}.yaml",
+                "values.yaml",
+                "values-cluster.yaml"
+              ],
+              "parameters": [
+                {
+                  "name": "expectedId",
+                  "value": "{{ .id }}",
+                  "forceString": true
+                },
+                {
+                  "name": "expectedCluster",
+                  "value": "{{ .cluster }}",
+                  "forceString": true
+                }
+              ]
+            }
+          },
+          {
+            "repoURL": "oci://registry.gitops.svc.cluster.local.:5000/charts/product",
+            "targetRevision": "{{ dig \"release\" \"chart\" \"__PLACEHOLDER__\" . }}",
+            "path": ".",
+            "helm": {
+              "releaseName": "product",
+              "ignoreMissingValueFiles": true,
+              "valueFiles": [
+                "$tenants/tenants/{{ .id }}.yaml",
+                "$releases/{{ .env }}/releases/local/{{ .id }}.yaml",
+                "values.yaml"
+              ],
+              "parameters": [
+                {
+                  "name": "expectedId",
+                  "value": "{{ .id }}",
+                  "forceString": true
+                },
+                {
+                  "name": "expectedEnv",
+                  "value": "{{ .env }}",
+                  "forceString": true
+                },
+                {
+                  "name": "expectedGeneration",
+                  "value": "{{ .generation }}",
+                  "forceString": true
+                },
+                {
+                  "name": "expectedChart",
+                  "value": "{{ dig \"release\" \"chart\" \"__PLACEHOLDER__\" . }}",
+                  "forceString": true
+                }
+              ]
+            }
+          },
+          {
+            "repoURL": "http://git.gitops.svc.cluster.local.:8080/git/tenants.git",
+            "targetRevision": "main",
+            "ref": "tenants",
+            "path": ".",
+            "directory": {
+              "include": "verify-only.none"
+            }
+          },
+          {
+            "repoURL": "http://git.gitops.svc.cluster.local.:8080/git/releases.git",
+            "targetRevision": "main",
+            "ref": "releases",
+            "path": ".",
+            "directory": {
+              "include": "verify-only.none"
+            }
+          }
+        ],
+        "destination": {
+          "name": "{{ .cluster }}",
+          "namespace": "tenant-{{ .id }}"
+        },
+        "ignoreDifferences": [
+          {
+            "group": "postgresql.cnpg.io",
+            "kind": "Cluster",
+            "jsonPointers": [
+              "/spec/bootstrap",
+              "/spec/externalClusters"
+            ]
+          }
+        ],
+        "syncPolicy": {
+          "syncOptions": [
+            "RespectIgnoreDifferences=true",
+            "FailOnSharedResource=true"
+          ],
+          "automated": {
+            "prune": true,
+            "selfHeal": true
+          },
+          "retry": {
+            "limit": 10,
+            "refresh": true,
+            "backoff": {
+              "duration": "10s",
+              "factor": 2,
+              "maxDuration": "2m"
+            }
+          }
+        }
+      }
+    }
+  }
+}

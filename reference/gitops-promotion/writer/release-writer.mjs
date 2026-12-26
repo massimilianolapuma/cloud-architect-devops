@@ -10,8 +10,8 @@
 //   adopt     after the emergency key was used: the writer takes over again
 //
 // Every command starts from the remote head, checks everything, writes one signed commit and pushes
-// it; if somebody else pushed first, it starts again. Not checked here: the slot, the waits, the gate
-// on the hub's state, holds, the train. The output of `promote` says so.
+// it; if somebody else pushed first, or a tenants repository moved on meanwhile, it starts again. Not
+// checked here: the slot, the waits, the gate on the hub's state, holds, the train. The output of `promote` says so.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,25 +46,43 @@ function requireOwnHead({ o, releases }) {
   if (t.head.signer !== o.key) stop(`the head ${t.head.sha} is signed with the emergency key: only adopt is accepted`);
 }
 
-// The live tenants of the environment, from the signed tenants repository of each hub.
+// The live tenants of the environment, from the signed tenants repository of each hub, and the head that was read.
 function liveTenants({ o }) {
-  const all = [];
+  const live = []; const heads = {};
   for (const [target, { dir, key }] of Object.entries(o.tenants)) {
     const repo = new Repo(dir).fetch();
     if (!repo.trust(key).trusted) stop(`the tenants repository of ${target} has a commit not signed by tenant-manager: nothing is written`);
+    heads[target] = repo.head;
     for (const path of repo.list('tenants')) {
       const text = repo.read(path);
       const t = parseYaml(text);
       if (path !== `tenants/${t.id}.yaml`) stop(`${path}: the path differs from the id ${t.id}`);
-      if (t.env === o.env) all.push({ ...t, target, text });
+      if (t.env === o.env) live.push({ ...t, target, text });
     }
   }
-  return all;
+  return { live, heads };
 }
-// A tenant that moves to another hub (departing, departed, prepared, arriving, refused) keeps the build that it has:
-// nothing is written for it. A word that is not known here counts as such a state.
-const TIER_CHANGE = new Set(['standard-to-premium', 'standard-to-premium-retire']);
-const moving = (t) => (t.move && !TIER_CHANGE.has(t.move) ? t.move : null);
+// The second look, right before the push: the tenants repositories are where they were when this run decided, or the
+// round starts again. From this look on the writer has 20 s to publish, then it gives up: tenant-manager, which has
+// shut a tenant with productWaits, waits longer than that before it believes that no release is on its way.
+const PUBLISH_WITHIN_MS = 20_000;
+const secondLook = ({ o, log }, heads) => () => {
+  if (o.beforePush?.() === false) return false;
+  const until = Date.now() + (o.publishWithinMs ?? PUBLISH_WITHIN_MS);
+  for (const [target, { dir }] of Object.entries(o.tenants)) {
+    const left = until - Date.now();
+    if (left <= 0) stop('no time left to publish: the writer gives up');
+    if (new Repo(dir).remoteHead(left) === heads[target]) continue;
+    log(`  the tenants repository of ${target} has moved on since it was read`);
+    return false;
+  }
+  return { until };
+};
+// Why nothing is written for a tenant: it moves to another hub (departing, departed, prepared, arriving, refused), its
+// tier changes, also when it is suspended in the middle of that, or its product waits until the platform's part is seen
+// applied. It keeps the build that it has. A word that is not known here counts too.
+const moving = (t) => t.move || (Object.hasOwn(t, 'productWaits') ? 'waiting' : null);
+const HELD = 'nothing is written during a move or a tier change, or while the product waits';
 const fileOf = (t) => `${t.env}/releases/${t.target}/${t.id}.yaml`;
 
 export function assertLive(live, f, target) {
@@ -119,7 +137,7 @@ function checkArrival(ctx, t, chart) {
 }
 
 function releaseText({ rules }, live, t, { record, tgz }, config, attempt) {
-  if (moving(t)) stop(`${t.id} is ${moving(t)}: nothing is written during a move to another hub`);
+  if (moving(t)) stop(`${t.id} is ${moving(t)}: ${HELD}`);
   const f = {
     env: t.env, id: t.id, generation: t.generation,
     release: { number: numberOf(record.build), build: record.build, commit: record.commit, chart: record.chart, attempt, config: { commit: config.commit, values: config.values(t.id) } },
@@ -186,8 +204,8 @@ function checkOrder(ctx, waves) {
 }
 
 async function again(o, attempt) {
-  for (let i = 0; i < 5; i += 1) { const done = await attempt(); if (done) return done; (o.log ?? console.log)('somebody else pushed first: starting again'); }
-  return stop('five pushes were refused: giving up');
+  for (let i = 0; i < 5; i += 1) { const done = await attempt(); if (done) return done; (o.log ?? console.log)('somebody else pushed first, here or to a tenants repository: starting again'); }
+  return stop('five rounds came too late: giving up');
 }
 const readWaves = ({ o, releases }) => parseWaves(o.env, releases.read(`${o.env}/waves.yaml`) ?? stop(`${o.env}/waves.yaml is missing`));
 
@@ -236,11 +254,11 @@ export const promote = (o) => again(o, async () => {
 
   // A change of configuration during a rollout is not designed: every step uses that of the first.
   const config = configuration(ctx, order.first?.config);
-  const live = liveTenants(ctx);
+  const { live, heads } = liveTenants(ctx);
   const atStep = live.filter((t) => t.lifecycle !== 'purge' && stepOf(ctx, t, config.clusters) === o.step && (!o.again || t.id === o.again));
   const wave = atStep.filter((t) => !moving(t));
-  if (o.again && atStep.length && !wave.length) stop(`${o.again} is ${moving(atStep[0])}: nothing is written during a move to another hub`);
-  for (const t of atStep.filter(moving)) log(`  ${t.id}: ${moving(t)}, it moves to another hub: passed over`);
+  if (o.again && atStep.length && !wave.length) stop(`${o.again} is ${moving(atStep[0])}: ${HELD}`);
+  for (const t of atStep.filter(moving)) log(`  ${t.id}: ${moving(t)}, passed over: ${HELD}`);
   if (o.again && !wave.length) stop(`${o.again}: no such tenant at step ${o.step}`);
   const changes = {};
   for (const t of wave) {
@@ -256,14 +274,14 @@ export const promote = (o) => again(o, async () => {
   changes[`${o.env}/waves.yaml`] = renderWaves(waves);
   log('  not checked by this writer: slot, wait, gate on the state of the hub, holds');
   const message = `release(${o.env}): ${o.build} to ${o.step}${o.again ? `, ${o.again} again` : ''}\n\nStep: ${o.step}\nStarted-by: ${o.actor}\nApproval: ${approval.state}\n${approval.approvedBy ? `Approved-by: ${approval.approvedBy}\nEvidence: ${approval.url}\n` : ''}${o.emergency ? `Reason: ${o.reason}\n` : ''}`;
-  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, o.beforePush) && { files: Object.keys(changes), commit: releases.git('rev-parse', 'HEAD').trim() };
+  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads)) && { files: Object.keys(changes), commit: releases.git('rev-parse', 'HEAD').trim() };
 });
 
 export const follow = (o) => again(o, async () => {
   const ctx = context(o); const { releases, steps, rules, log } = ctx;
   requireOwnHead(ctx);
   const waves = readWaves(ctx);
-  const live = liveTenants(ctx);
+  const { live, heads } = liveTenants(ctx);
   const { clusters, commit: headConfig } = configuration(ctx);
   // What `follow` may bring by itself: no step of a build that was refused, or whose approval is overdue;
   // to a premium tenant, which waits for a complete release, also nothing that still waits for one.
@@ -319,7 +337,7 @@ export const follow = (o) => again(o, async () => {
 
   if (!Object.keys(changes).length) { log('  nothing to do'); return { files: [] }; }
   for (const [p, t] of Object.entries(changes)) log(`  ${p}: ${t === null ? 'removed' : parseRelease(p, t).release.build}`);
-  return releases.commit(changes, `release(${o.env}): follow\n\nAllowed-by-step: ${[...allowed].join(', ')}\n`, o.key, o.beforePush) && { files: Object.keys(changes) };
+  return releases.commit(changes, `release(${o.env}): follow\n\nAllowed-by-step: ${[...allowed].join(', ')}\n`, o.key, secondLook(ctx, heads)) && { files: Object.keys(changes) };
 });
 
 export const snapshot = (o) => again(o, async () => {
@@ -331,7 +349,7 @@ export const snapshot = (o) => again(o, async () => {
   if (built.record.checks !== 'passed') stop(`build ${o.build}: its checks have not passed`);
   const product = new Repo(o.product).fetch();
   try { product.git('merge-base', '--is-ancestor', built.record.commit, 'HEAD'); } catch { stop(`build ${o.build}: commit ${built.record.commit} is not on main`); }
-  const live = liveTenants(ctx); const config = configuration(ctx);
+  const { live, heads } = liveTenants(ctx); const config = configuration(ctx);
   const changes = {};
   for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle !== 'purge' && !moving(x))) {
     checkArrival(ctx, t, built.record.chart);
@@ -339,7 +357,7 @@ export const snapshot = (o) => again(o, async () => {
   }
   if (!Object.keys(changes).length) stop('dev has no tenant kept for snapshots');
   log(`  ${Object.keys(changes).join(', ')}: ${o.build}`);
-  return releases.commit(changes, `release(dev): snapshot ${o.build}\n`, o.key, o.beforePush) && { files: Object.keys(changes) };
+  return releases.commit(changes, `release(dev): snapshot ${o.build}\n`, o.key, secondLook(ctx, heads)) && { files: Object.keys(changes) };
 });
 
 export const approve = (o) => again(o, async () => {
@@ -378,7 +396,7 @@ export const adopt = (o) => again(o, async () => {
   if (changed.length) {
     // An emergency release: its files are checked as if the writer were about to write them.
     checkTree(Object.fromEntries(releases.list('.').map((p) => [p, releases.read(p)])));
-    const waves = readWaves(ctx); const live = liveTenants(ctx);
+    const waves = readWaves(ctx); const { live } = liveTenants(ctx);
     for (const path of changed.filter((p) => RELEASE_PATH.test(p))) {
       const text = releases.read(path) ?? stop(`${path}: removed with the emergency key`);
       const f = parseRelease(path, text);

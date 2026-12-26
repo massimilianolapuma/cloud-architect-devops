@@ -1,0 +1,12 @@
+{{- /*
+Renders nothing. Fails while a release file for this very tenant file is there: Argo CD then shows an error and not
+Synced, so nobody takes the tenant for one without a release (the ApplicationSet has not taken the release up yet, or
+tenant-manager asks at the start of a tier change). A release file of an earlier generation, or of another environment,
+is not this tenant's: it passes. The release file is read after the tenant file, so env and generation are the
+release file's where there is one.
+*/ -}}
+{{- with .Values.release }}
+{{- if and (eq (toString $.Values.env) (toString $.Values.expectedEnv)) (eq (printf "%d" (int64 $.Values.generation)) (toString $.Values.expectedGeneration)) }}
+{{- fail (printf "placeholder: a release file gives build %v to %v, generation %v in %v" .build $.Values.expectedId $.Values.expectedGeneration $.Values.expectedEnv) }}
+{{- end }}
+{{- end }}

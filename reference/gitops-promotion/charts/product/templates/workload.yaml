@@ -4,7 +4,7 @@
 {{- $drain := int ($config.drainSeconds | default 0) -}}
 # The product's workload: like a connection pool, it holds sessions on the tenant's database, idle
 # between short statements, and opens them again when they end.
-# Suspended, at purge or leaving for another hub it goes to zero in the first wave, before the platform's database steps.
+# Suspended, at purge, waiting for the platform's part or leaving for another hub it goes to zero in the first wave, before the platform's database steps.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

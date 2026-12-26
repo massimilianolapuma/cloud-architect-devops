@@ -1,5 +1,6 @@
 apiVersion: v2
 name: product
-description: Placeholder that renders nothing
-version: 0.0.0
-appVersion: 0.0.0
+description: Placeholder that renders nothing, and fails while a release waits
+# Raised with every change: a hub keeps the chart of a version that its registry holds already.
+version: 0.0.1
+appVersion: 0.0.1

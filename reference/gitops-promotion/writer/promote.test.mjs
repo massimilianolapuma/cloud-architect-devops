@@ -2,9 +2,14 @@
 // Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, world, writesNothing } from './testkit.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, root, step, text, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
-import { checkObjects } from './chart.mjs';
+import { checkObjects, checkTemplates } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
 
 after(cleanup);
@@ -22,6 +27,23 @@ before(() => {
   build('1.6.12', { as: 'asks', extra: { 'later.yaml': `{{- if (lookup "v1" "Namespace" "" "x") }}\n${job}{{- end }}\n` } });
   build('1.6.13', { as: 'random', extra: { '_x.tpl': '{{ define "x" }}{{ randInt 0 9 }}{{ end }}' } });
   build('1.6.14', { as: 'words', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: words\ndata:\n  now: "{{ .Values.id }} lookup now"\n  a: {{ "now" | quote }}{{/* lookup */}}\n' } });
+  // Only while the product waits, each in one of the files that tenant-manager can write then.
+  const here = job.replace('  namespace: provisioning\n', ''); const waiting = (as, v, when, then = here) => build(v, { as, extra: { 'later.yaml': `{{- if and .Values.productWaits ${when} }}\n${then}{{- end }}\n` } });
+  waiting('while-it-waits', '1.6.15', 'true');
+  waiting('says-the-word', '1.6.17', 'true', '{{ fail "productWaits is not for this chart" }}\n');
+  waiting('in-a-tier-change', '1.6.18', '(eq (.Values.move | default "") "standard-to-premium-retire")', job);
+  waiting('at-an-acceptance', '1.6.19', '.Values.accepting .Values.stop');
+  waiting('after-a-call-off', '1.6.20', '.Values.stop (not .Values.arrivalChart)');
+  waiting('premium-is-opened', '1.6.21', '(eq .Values.tier "premium") (not .Values.move)');
+  const schema = JSON.parse(text(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url))));
+  delete schema.properties.productWaits;
+  const before_ = (as, v, more, extra = {}) => build(v, { as, extra: { '../values.schema.json': JSON.stringify({ ...schema, ...more }), ...extra } });
+  before_('before-the-field', '1.6.16', {});
+  // The property is not in these schemas either, and the field passes them all the same.
+  const runs = { 'later.yaml': `{{- if .Values.productWaits }}\n${here}{{- end }}\n` };
+  before_('open-schema', '1.6.22', { additionalProperties: true }, runs);
+  before_('by-a-pattern', '1.6.23', { patternProperties: { '^product': {} } }, runs);
+  before_('by-a-reference', '1.6.24', { $ref: '#/definitions/any', definitions: { any: { type: 'object' } } }, runs);
   build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
 });
 
@@ -46,7 +68,7 @@ test('F2 refuses a chart of another version, commit or image digest', async () =
 // The same objects, written so that a check on the text would not see them. Argo CD reads them all.
 test('F2 the checks read the objects, not their text', () => {
   const ok = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n';
-  const check = (text, more = {}) => checkObjects(text, { suspended: false, allowHooks: false, ...more });
+  const check = (t, more = {}) => checkObjects(t, { suspended: false, allowHooks: false, ...more });
   check(ok); check(`# only a comment\n---\n${ok}---\n`);
   const cm = 'apiVersion: v1\nkind: ConfigMap\n';
   for (const [text, why] of [
@@ -75,6 +97,25 @@ test('F2 the checks read the objects, not their text', () => {
   check(deploy('  replicas: 0\n'), { suspended: true }); check(deploy('    replicas: 0\n'), { suspended: true });
   for (const r of ['  replicas: 1\n', '  template: {}\n', '  template:\n    x: |\n  replicas: 0\n  replicas: 2\n', '  minReadySeconds: 1\n  note: |\n    a\n    replicas: 0\n']) assert.throws(() => check(deploy(r), { suspended: true }), /suspended|twice|duplicate|read/, r);
 });
+// What the policy at the cluster refuses too (reference/gitops/fence/product-fence.yaml), said before it is published.
+test('F2 refuses an account of the platform, an owner and a finalizer', () => {
+  const check = (o) => checkObjects(JSON.stringify(o), { suspended: false, allowHooks: false });
+  const pods = (spec, metadata = {}) => {
+    const template = { metadata, spec: { containers: [], ...spec } };
+    return [{ kind: 'Deployment', metadata: { name: 'x' }, spec: { template } }, { kind: 'Job', metadata: { name: 'x' }, spec: { template } }, { kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { spec: { template } } } }];
+  };
+  for (const name of ['app', 'my-tenant-reader', 'tenant', undefined]) for (const o of pods(name ? { serviceAccountName: name } : {})) check(o); // control
+  for (const name of ['product-deployer', 'tenant-secrets', 'tenant-acme']) {
+    for (const field of ['serviceAccountName', 'serviceAccount']) for (const o of pods({ [field]: name })) assert.throws(() => check(o), new RegExp(`account ${name}`), `${o.kind} ${field}`);
+    assert.throws(() => check({ kind: 'ServiceAccount', metadata: { name } }), new RegExp(`account ${name}`));
+  }
+  check({ kind: 'ServiceAccount', metadata: { name: 'app' } });
+  for (const [field, value] of [['ownerReferences', [{ kind: 'Node', name: 'n' }]], ['finalizers', ['example.invalid/hold']]]) {
+    assert.throws(() => check({ kind: 'ConfigMap', metadata: { name: 'x', [field]: value } }), new RegExp(field));
+    for (const o of pods({}, { [field]: value })) assert.throws(() => check(o), new RegExp(field), `the Pods of a ${o.kind}`);
+    assert.throws(() => check({ kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { metadata: { [field]: value }, spec: {} } } }), new RegExp(field), 'the Jobs of a CronJob');
+  }
+});
 test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
   const w = world();
   for (const [as, v, why] of [['claim', '1.6.5', /PersistentVolumeClaim/], ['elsewhere', '1.6.6', /namespace/], ['hook', '1.6.7', /hook/], ['keeps-running', '1.6.8', /suspen/]]) {
@@ -91,6 +132,51 @@ test('F2 refuses a chart that renders something else later: in another state of 
   }
   w.record('words');
   await step(w, 'test', '1.6.14', 'all'); // control: the same words as text
+});
+
+test('F2 refuses a chart that misbehaves only while the product waits, in each file that can say so', async () => {
+  const w = world();
+  for (const [as, v, why] of [['while-it-waits', '1.6.15', /productWaits.*Job on/], ['says-the-word', '1.6.17', /productWaits.*not for this chart/], ['in-a-tier-change', '1.6.18', /premium, move standard-to-premium-retire.*namespace/],
+    ['at-an-acceptance', '1.6.19', /accepting.*Job on/], ['after-a-call-off', '1.6.20', /stop.*Job on/], ['premium-is-opened', '1.6.21', /tier premium.*Job on/]]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
+  }
+});
+test('F2 a chart from before productWaits passes if its schema is closed, and only then', async () => {
+  const w = world();
+  for (const [as, v] of [['open-schema', '1.6.22'], ['by-a-pattern', '1.6.23'], ['by-a-reference', '1.6.24']]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /productWaits.*Job on/);
+  }
+  w.record('before-the-field');
+  await step(w, 'test', '1.6.16', 'all');
+});
+
+// Argo CD unpacks the archive and renders the folder. There Helm follows a .helmignore, which it does not in an archive,
+// and the last of two members with one name is the one that is left.
+test('F2 refuses an archive that is read in two ways: a schema hidden by .helmignore, a second schema, a member outside, a link, a name that is not plain', () => {
+  const changed = (name, change) => {
+    const dir = join(root, name); mkdirSync(dir); const tar = (...a) => execFileSync('tar', [...a.slice(0, 1), join(dir, 'a.tar'), '-C', dir, ...a.slice(1)]);
+    writeFileSync(join(dir, 'a.tar'), gunzipSync(readFileSync(builds['before-the-field'].tgz))); tar('-xf'); change(dir, (member) => tar('-rf', member));
+    return gzipSync(readFileSync(join(dir, 'a.tar')));
+  };
+  checkTemplates(changed('as-it-was', () => {})); // control
+  for (const [name, member, content, why] of [['hidden', 'product/.helmignore', 'values.schema.json\n', /\.helmignore/], ['second', 'product/values.schema.json', '{}', /values\.schema\.json.*twice/], ['outside', 'other.yaml', 'a: 1\n', /other\.yaml.*outside/]])
+    assert.throws(() => checkTemplates(changed(name, (dir, add) => { writeFileSync(join(dir, member), content); add(member); })), why, name);
+  assert.throws(() => checkTemplates(changed('a-link', (dir, add) => { symlinkSync('../values.yaml', join(dir, 'product/templates/link.yaml')); add('product/templates/link.yaml'); })), /neither a file nor a folder/);
+  assert.throws(() => checkTemplates(changed('a-name', (dir, add) => { writeFileSync(join(dir, 'product/templates\\x.yaml'), 'a: 1\n'); add('product/templates\\x.yaml'); })), /name.*not plain/);
+});
+
+test('F2 refuses a packed subchart, whose templates nobody here reads', () => {
+  const sub = join(root, 'sub'); mkdirSync(join(sub, 'templates'), { recursive: true });
+  writeFileSync(join(sub, 'Chart.yaml'), 'apiVersion: v2\nname: sub\nversion: 0.1.0\n');
+  writeFileSync(join(sub, 'templates', 'x.yaml'), '{{- if (lookup "v1" "Namespace" "" "x") }}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n{{- end }}\n');
+  execFileSync('helm', ['package', sub, '-d', root], { stdio: 'ignore' }); const packed = readFileSync(join(root, 'sub-0.1.0.tgz'));
+  for (const member of ['product/charts/sub-0.1.0.tgz', 'product/files/sub.tgz', 'product/files/sub.tar', 'product/files/sub.gz']) {
+    const dir = join(root, member.replaceAll('/', '_')); const file = join(dir, member); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, packed);
+    const tar = join(dir, 'a.tar'); writeFileSync(tar, gunzipSync(readFileSync(builds['1.6.1'].tgz))); execFileSync('tar', ['-rf', tar, '-C', dir, member]);
+    assert.throws(() => checkTemplates(gzipSync(readFileSync(tar))), /subchart or another archive/, member);
+  }
 });
 
 // --- F3 ----------------------------------------------------------------------------------------

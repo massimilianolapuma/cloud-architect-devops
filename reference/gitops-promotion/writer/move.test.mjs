@@ -1,8 +1,11 @@
-// Check F10 of `task release-files:check`: a tenant that moves to another hub. The writer writes nothing for
-// one that leaves or arrives, and the first file of an accepted one has the digest that arrived.
+// Check F10 of `task release-files:check`: a tenant for which nothing may be written. It leaves this hub or arrives,
+// changes its tier, or its product waits for the platform's part. The first file of an accepted one has the digest
+// that arrived.
 // Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
 import { parseRelease } from './format.mjs';
 import { adopt, approve, follow, snapshot } from './release-writer.mjs';
@@ -16,12 +19,14 @@ const rollout = async (w, version, steps = STEPS) => { for (const s of steps) aw
 const put = (w, t) => commit(w.tenants, keys['tenant-manager'], `tenant(${t.id})`, { [`tenants/${t.id}.yaml`]: tenantFile({ env: 'prod', ...t }) });
 const chart = (v) => builds[v].chart;
 const ready = async (...versions) => { const w = world(); for (const v of ['1.6.1', '1.6.2', '1.7.0']) w.record(v); for (const v of versions) await rollout(w, v); return w; };
-const STATES = { departing: { move: 'departing', stop: 1 }, departed: { move: 'departed' }, prepared: { move: 'prepared' }, arriving: { move: 'arriving' }, refused: { move: 'refused' } };
+const STATES = { departing: { move: 'departing', stop: 1 }, departed: { move: 'departed' }, prepared: { move: 'prepared' }, arriving: { move: 'arriving' }, refused: { move: 'refused' },
+  'standard-to-premium': { move: 'standard-to-premium' }, 'standard-to-premium-retire': { move: 'standard-to-premium-retire' }, 'cut-short': { move: 'standard-to-premium', lifecycle: 'suspended' }, waiting: { productWaits: true } };
+const says = (state) => STATES[state].move ?? 'waiting';
 
 const states = Object.entries(STATES);
 const ringOf = { ring: 'internal' };
 
-test('F10 follow writes no first file and restores no lost one in the five states, and goes on with the others', async () => {
+test('F10 follow writes no first file and restores no lost one in these states, and goes on with the others', async () => {
   const w = await ready();
   for (const [state] of states) put(w, { id: state, ...ringOf });
   await rollout(w, '1.6.1', ['internal']);
@@ -31,7 +36,7 @@ test('F10 follow writes no first file and restores no lost one in the five state
   await follow(w.opts('prod'));
   assert.deepEqual(w.changed('prod', from), [pathOf('hq')], 'control: the lost file of another tenant is back');
 });
-test('F10 a promotion passes over a tenant in one of the five states, and says so', async () => {
+test('F10 a promotion passes over a tenant in one of these states, and says so', async () => {
   const w = await ready();
   for (const [state] of states) put(w, { id: state });
   await rollout(w, '1.6.1');
@@ -42,11 +47,20 @@ test('F10 a promotion passes over a tenant in one of the five states, and says s
   assert.equal(releaseOf(w, 'beta').build, '1.6.2', 'control: their neighbour at the same step');
   for (const [state] of states) {
     assert.equal(releaseOf(w, state).build, '1.6.1');
-    assert.match(said.join('\n'), new RegExp(`${state}: ${state}`));
-    await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.2', 'standard-1', { again: state }), new RegExp(`is ${state}`));
+    assert.match(said.join('\n'), new RegExp(`${state}: ${says(state)}`));
+    await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.2', 'standard-1', { again: state }), new RegExp(`${state} is ${says(state)}`));
   }
 });
-test('F10 a premium tenant in one of the five states is not moved, although its window is open', async () => {
+test('F10 an emergency passes over them too', async () => {
+  const w = await ready('1.6.1');
+  const urgent = { approval: undefined, emergency: true, reason: 'critical fix' };
+  for (const [state, fields] of states) put(w, { id: state, ...ringOf, ...fields });
+  const from = w.head('prod');
+  await step(w, 'prod', '1.6.2', 'internal', urgent);
+  assert.deepEqual(w.changed('prod', from), [pathOf('hq'), 'prod/waves.yaml']);
+  for (const [state] of states) await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.2', 'internal', { ...urgent, again: state }), new RegExp(`${state} is ${says(state)}`));
+});
+test('F10 a premium tenant in one of these states is not moved, although its window is open', async () => {
   const w = await ready('1.6.1');
   const premium = (id) => ({ id, tier: 'premium', ring: 'premium', cluster: 'prem-1' });
   for (const [state] of states) put(w, premium(state));
@@ -57,14 +71,13 @@ test('F10 a premium tenant in one of the five states is not moved, although its 
   assert.equal(releaseOf(w, 'prime').build, '1.7.0', 'control');
   for (const [state] of states) assert.equal(releaseOf(w, state).build, '1.6.1');
 });
-test('F10 a state that the writer does not know counts as a move; a tier change and a rehearsal do not', async () => {
+test('F10 a state that the writer does not know counts as a move; a rehearsal does not', async () => {
   const w = await ready();
   await step(w, 'prod', '1.6.1', 'internal');
   put(w, { id: 'one', ...ringOf, move: 'leaving' });
-  put(w, { id: 'two', ...ringOf, move: 'standard-to-premium' });
   put(w, { id: 'three', ...ringOf, rehearsal: { stop: 1 } });
   await follow(w.opts('prod'));
-  assert.deepEqual(['one', 'two', 'three'].map((id) => releaseOf(w, id)?.build), [undefined, '1.6.1', '1.6.1']);
+  assert.deepEqual(['one', 'three'].map((id) => releaseOf(w, id)?.build), [undefined, '1.6.1']);
 });
 test('F10 the first file of an accepted tenant has the digest that arrived, not the build of its step', async () => {
   const w = await ready('1.6.1', '1.7.0');
@@ -146,6 +159,8 @@ test('F10 snapshot passes a moving tenant over', async () => {
   build(v, { as: 'moved', commit: commit(w.product, null, 'merged') }); w.record('moved', { passed: {} });
   commit(w.tenants, keys['tenant-manager'], 'leaving', { 'tenants/snap.yaml': tenantFile({ id: 'snap', env: 'dev', ring: 'snapshot', move: 'departing', stop: 1 }) });
   await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v })), /no tenant kept/);
+  commit(w.tenants, keys['tenant-manager'], 'waiting', { 'tenants/snap.yaml': tenantFile({ id: 'snap', env: 'dev', ring: 'snapshot', productWaits: true }) });
+  await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v })), /no tenant kept/);
   commit(w.tenants, keys['tenant-manager'], 'back', { 'tenants/snap.yaml': tenantFile({ id: 'snap', env: 'dev', ring: 'snapshot' }) });
   await snapshot(w.opts('dev', { build: v })); // control
 });
@@ -160,9 +175,48 @@ test('F10 adopt refuses a first file with another digest, and is not held up by 
   const w = await emergency({});
   put(w, { id: 'late', ring: 'internal', arrivalChart: chart('1.6.1') });
   await writesNothing(w, 'prod', adoption(w), /late.*arrived/);
-  put(w, { id: 'late', ring: 'internal', ...STATES.departing });
-  const file = w.read('prod', pathOf('late'));
-  await adoption(w)();
-  assert.equal(w.read('prod', pathOf('late')), file);
-  assert.equal(git(w.prod, 'log', '-1', '--format=%GP', 'origin/main'), keys['writer-prod']);
+  for (const fields of [STATES.departing, STATES.waiting]) {
+    const v = await emergency({});
+    put(v, { id: 'late', ring: 'internal', ...fields });
+    const file = v.read('prod', pathOf('late'));
+    await adoption(v)();
+    assert.equal(v.read('prod', pathOf('late')), file);
+    assert.equal(git(v.prod, 'log', '-1', '--format=%GP', 'origin/main'), keys['writer-prod']);
+  }
+});
+
+// The tenants repository moves on between the decision and the push. A release published then would be for a file that
+// is no longer there: tenant-manager may have shut the door in it (productWaits), and asks only once.
+const shut = (w, t) => { let times = 0; return { count: () => times, beforePush: () => { times += 1; if (times === 1) put(w, { ...t, productWaits: true }); } }; };
+test('F10 promote: a tenants repository that moved since the decision starts the round again', async () => {
+  const w = await ready();
+  put(w, { id: 'late', ...ringOf });
+  const race = shut(w, { id: 'late', ...ringOf });
+  await step(w, 'prod', '1.6.1', 'internal', race);
+  assert.deepEqual([race.count(), releaseOf(w, 'late'), releaseOf(w, 'hq').build], [2, null, '1.6.1']);
+  let once = 0; // control: nothing moved, one round
+  await step(w, 'prod', '1.6.1', 'early', { beforePush: () => { once += 1; } });
+  assert.equal(once, 1);
+});
+test('F10 follow and snapshot look again too', async () => {
+  const w = await ready();
+  await step(w, 'prod', '1.6.1', 'internal');
+  put(w, { id: 'late', ...ringOf }); put(w, { id: 'other', ...ringOf });
+  const race = shut(w, { id: 'late', ...ringOf });
+  await follow(w.opts('prod', race));
+  assert.deepEqual([race.count(), releaseOf(w, 'late'), releaseOf(w, 'other').build], [2, null, '1.6.1']);
+  const v = '1.6.0-snapshot.5';
+  build(v, { as: 'raced', commit: commit(w.product, null, 'merged') }); w.record('raced', { passed: {} });
+  const door = shut(w, { id: 'snap', env: 'dev', ring: 'snapshot' });
+  await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v, ...door })), /no tenant kept/);
+  assert.equal(door.count(), 1);
+});
+test('F10 what is not published within the limit after the second look is given up', async () => {
+  const w = await ready();
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal', { publishWithinMs: 0 }), /gives up/);
+  const hook = join(w.dir, 'releases-prod.git', 'hooks', 'pre-receive');
+  writeFileSync(hook, '#!/bin/sh\nsleep 6\nexit 1\n', { mode: 0o755 });
+  await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'internal', { publishWithinMs: 3000 }), /gives up/);
+  rmSync(hook);
+  await step(w, 'prod', '1.6.1', 'internal'); // control
 });

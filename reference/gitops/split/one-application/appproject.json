@@ -1,0 +1,178 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AppProject",
+  "metadata": {
+    "name": "tenants",
+    "namespace": "argocd"
+  },
+  "spec": {
+    "description": "Tenants created by tenant-manager (ADR 0006)",
+    "sourceRepos": [
+      "http://git.gitops.svc.cluster.local.:8080/git/platform.git",
+      "http://git.gitops.svc.cluster.local.:8080/git/tenants.git",
+      "http://git.gitops.svc.cluster.local.:8080/git/releases.git",
+      "http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git",
+      "oci://registry.gitops.svc.cluster.local.:5000/charts/product"
+    ],
+    "destinations": [
+      {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "tenant-*"
+      },
+      {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "data"
+      },
+      {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "provisioning"
+      }
+    ],
+    "clusterResourceWhitelist": [
+      {
+        "group": "",
+        "kind": "Namespace"
+      }
+    ],
+    "namespaceResourceWhitelist": [
+      {
+        "group": "",
+        "kind": "ResourceQuota"
+      },
+      {
+        "group": "",
+        "kind": "LimitRange"
+      },
+      {
+        "group": "",
+        "kind": "ServiceAccount"
+      },
+      {
+        "group": "networking.k8s.io",
+        "kind": "NetworkPolicy"
+      },
+      {
+        "group": "rbac.authorization.k8s.io",
+        "kind": "Role"
+      },
+      {
+        "group": "rbac.authorization.k8s.io",
+        "kind": "RoleBinding"
+      },
+      {
+        "group": "batch",
+        "kind": "Job"
+      },
+      {
+        "group": "",
+        "kind": "PersistentVolumeClaim"
+      },
+      {
+        "group": "",
+        "kind": "Pod"
+      },
+      {
+        "group": "postgresql.cnpg.io",
+        "kind": "Cluster"
+      },
+      {
+        "group": "postgresql.cnpg.io",
+        "kind": "Database"
+      },
+      {
+        "group": "postgresql.cnpg.io",
+        "kind": "DatabaseRole"
+      },
+      {
+        "group": "external-secrets.io",
+        "kind": "ExternalSecret"
+      },
+      {
+        "group": "external-secrets.io",
+        "kind": "SecretStore"
+      },
+      {
+        "group": "generators.external-secrets.io",
+        "kind": "Password"
+      },
+      {
+        "group": "",
+        "kind": "ConfigMap"
+      },
+      {
+        "group": "",
+        "kind": "Service"
+      },
+      {
+        "group": "apps",
+        "kind": "Deployment"
+      },
+      {
+        "group": "autoscaling",
+        "kind": "HorizontalPodAutoscaler"
+      },
+      {
+        "group": "batch",
+        "kind": "CronJob"
+      },
+      {
+        "group": "policy",
+        "kind": "PodDisruptionBudget"
+      }
+    ],
+    "sourceIntegrity": {
+      "git": {
+        "policies": [
+          {
+            "repos": [
+              {
+                "url": "http://git.gitops.svc.cluster.local.:8080/git/tenants.git"
+              }
+            ],
+            "gpg": {
+              "mode": "strict",
+              "keys": [
+                "__SERVICE_KEY_ID__"
+              ]
+            }
+          },
+          {
+            "repos": [
+              {
+                "url": "http://git.gitops.svc.cluster.local.:8080/git/releases.git"
+              }
+            ],
+            "gpg": {
+              "mode": "strict",
+              "keys": [
+                "__WRITER_KEY_ID__",
+                "__EMERGENCY_KEY_ID__"
+              ]
+            }
+          },
+          {
+            "repos": [
+              {
+                "url": "http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git"
+              }
+            ],
+            "gpg": {
+              "mode": "strict",
+              "keys": [
+                "__WRITER_PROD_KEY_ID__",
+                "__EMERGENCY_KEY_ID__"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "destinationServiceAccounts": [
+      {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "*",
+        "defaultServiceAccount": "argocd:argocd-application-controller"
+      }
+    ]
+  }
+}

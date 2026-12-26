@@ -66,7 +66,7 @@ const { packageProduct } = await import(`${gp}/charts/build.mjs`);
 const { packChart, pushChart } = await import(`${gp}/writer/oci.mjs`);
 execFileSync('helm', ['package', `${gp}/charts/placeholder`, '-d', `${state}/tgz`], { stdio: 'ignore' });
 const publish = async (name, tgz) => { const d = await pushChart(url, packChart(tgz)); writeFileSync(`${state}/digests/${name}`, d); console.log(`  ${name}: ${d}`); return d; };
-await publish('placeholder', `${state}/tgz/product-0.0.0.tgz`);
+await publish('placeholder', `${state}/tgz/product-0.0.1.tgz`);
 for (const [i, version] of ['1.6.1', '1.6.2', '1.6.3', '1.7.0'].entries()) {
   const commit = String(i + 1).repeat(40); // invented: there is no product repository here
   const chart = await publish(version, packageProduct({ version, commit, imageDigest, out: `${state}/tgz`, asHook: version === '1.7.0' }));
