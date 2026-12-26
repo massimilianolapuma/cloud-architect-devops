@@ -139,8 +139,9 @@ test('the Pods of a workload count with uid and restarts, the Jobs with their ui
 
 // --- when it may begin --------------------------------------------------------------------------------------------------
 const PLACEHOLDER = `sha256:${'5'.repeat(64)}`;
+const policy = (name, variables) => ({ metadata: { name }, spec: { variables: variables.map((v) => ({ name: v })) } });
 const world = () => ({
-  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false }],
+  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false }],
   files: [{ path: 'tenants/acme.yaml', text: tenantFile({ id: 'acme', env: 'prod' }) }],
   applications: [{ ...application('tenant-acme', [res(SECRETS)]), spec: { ...application('tenant-acme', []).spec, sources: [source('tenant'), { repoURL: 'oci://charts', helm: { releaseName: 'product' } }] } }],
   projects: ['tenants', 'products', 'default'].map((name) => ({ metadata: { name }, spec: {
@@ -151,6 +152,7 @@ const world = () => ({
   accounts: [{ kind: 'ServiceAccount', metadata: { name: 'product-deployer', namespace: 'tenant-acme', annotations: { 'argocd.argoproj.io/sync-options': 'Prune=false,Delete=false' } } },
     { kind: 'RoleBinding', metadata: { name: 'product-deployer', namespace: 'tenant-acme', annotations: { 'argocd.argoproj.io/sync-options': 'Prune=false,Delete=false' } } }],
   service: { placeholder: PLACEHOLDER, productsProject: '' }, registry: PLACEHOLDER,
+  policies: [policy('tenant-fence', ['kind', 'product', 'outlives']), policy('product-fence', ['tenant'])],
 });
 const refuses = (change, why, direction = 'apply') => { const w = world(); change(w); assert.match(preconditions(w, direction).join('\n'), why); };
 test('apply begins when every tenant is at rest and what comes beforehand is there', () => {
@@ -186,6 +188,36 @@ test('the new placeholder is in the registry, in the ApplicationSets and in tena
   refuses((w) => { w.registry = null; }, /placeholder.*registry/);
   refuses((w) => { w.service.placeholder = `sha256:${'0'.repeat(64)}`; }, /placeholder.*tenant-manager/);
   refuses((w) => { w.sets[0].spec.template.spec.sources[1].targetRevision = `{{ dig "release" "chart" "sha256:${'0'.repeat(64)}" . }}`; }, /placeholder.*tenants-prod/);
+});
+test('the fence of the change-over is on the hub: the older one would refuse the new tenant chart, that of the end the product', () => {
+  const fence = (w, variables) => { w.policies = [...(variables ? [policy('tenant-fence', variables)] : []), w.policies[1]]; };
+  for (const variables of [null, ['kind', 'product'], ['kind', 'outlives']]) refuses((w) => fence(w, variables), /tenant-fence.*one-application\/tenant-fence\.yaml/);
+  refuses((w) => { w.policies.pop(); }, /no policy product-fence/);
+  // On the way back the product comes into the tenant's Application again.
+  for (const direction of ['back', 'back-halfway']) refuses((w) => fence(w, ['kind', 'outlives']), /tenant-fence.*one-application/, direction);
+});
+const window_ = (applications, more = {}) => ({ kind: 'allow', schedule: '0 8 * * 1-5', duration: '8h', applications, manualSync: true, ...more });
+test('a window that holds a tenant holds both of its Applications, or apply is refused and names it', () => {
+  const windows = (w, tenants, products) => { w.projects[0].spec.syncWindows = tenants; w.projects[1].spec.syncWindows = products; };
+  const passes = (tenants, products) => { const w = world(); windows(w, tenants, products); assert.deepEqual(preconditions(w, 'apply'), []); };
+  passes([window_(['tenant-acme'])], [window_(['tenant-acme--product'])]);
+  passes([window_(['*'])], [window_(['*'])]); passes([window_(['tenant-acme*'])], [window_(['tenant-acme*'])]);
+  passes([window_([], { namespaces: ['tenant-acme'] })], [window_([], { namespaces: ['tenant-acme'] })]);
+  passes([window_(['tenant-globex'])], undefined); // of no tenant that is there
+  passes([window_(['tenant-acme'], { timeZone: 'UTC' })], [window_(['tenant-acme--product'])]);
+  const missing = /acme: the window "allow 0 8 \* \* 1-5 for 8h, UTC, manual sync".*tenant-acme.*project products.*tenant-acme--product/;
+  refuses((w) => windows(w, [window_(['tenant-acme'])], [window_(['tenant-acme'])]), missing); // the old name does not hold the new Application
+  refuses((w) => windows(w, [window_(['tenant-acme'])], undefined), missing);
+  refuses((w) => windows(w, [window_(['tenant-acme'])], [window_(['tenant-acme--product'], { manualSync: false })]), missing);
+  refuses((w) => windows(w, [window_(['tenant-acme'])], [window_(['tenant-acme--product'], { duration: '1h' })]), missing);
+  refuses((w) => windows(w, [window_(['tenant-*'], { andOperator: true, namespaces: ['tenant-acme'] })], [window_(['tenant-*'], { andOperator: true, namespaces: ['tenant-globex'] })]), missing);
+  refuses((w) => windows(w, undefined, [window_(['tenant-acme--product'])]), /acme: the window .*tenant-acme--product.*project tenants.*tenant-acme/);
+  refuses((w) => windows(w, [window_(['tenant-[ab]*'])], undefined), /tenant-\[ab\]\*.*only \* and \?/);
+});
+test('a row that waits, or a commit that is still to be written, is no rest: no file shows it', () => {
+  for (const direction of ['apply', 'back', 'back-halfway']) refuses((w) => { w.rows[0].waits = true; }, /acme.*product_waits/, direction);
+  for (const direction of ['apply', 'back']) refuses((w) => { w.rows[0].pending = true; }, /acme.*outbox/, direction);
+  const w = world(); w.rows[1].pending = true; assert.match(preconditions(w, 'apply').join(), /old.*outbox/, 'also of a tenant that is deleted: its file goes');
 });
 test('back is refused while a tenant file has productWaits, and names it; also halfway', () => {
   const waits = (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', productWaits: true }); };
@@ -241,7 +273,7 @@ test('a repository that has moved on since Argo CD compared it stops the list', 
 
 // --- the old layout, as test data ----------------------------------------------------------------------------------------
 test('the old layout: one Application with both charts, in a project that has the kinds of a product and an entry', () => {
-  const data = Object.fromEntries(readdirSync(new URL('./one-application/', import.meta.url)).map((f) => [f, JSON.parse(readFileSync(new URL(`./one-application/${f}`, import.meta.url), 'utf8'))]));
+  const data = Object.fromEntries(readdirSync(new URL('./one-application/', import.meta.url)).filter((f) => f.endsWith('.json')).map((f) => [f, JSON.parse(readFileSync(new URL(`./one-application/${f}`, import.meta.url), 'utf8'))]));
   assert.deepEqual(Object.keys(data).sort(), ['appproject.json', 'tenants-nonprod.json', 'tenants-prod.json']);
   const { spec } = data['appproject.json'];
   assert.deepEqual(spec.destinationServiceAccounts, [{ server: 'https://kubernetes.default.svc', namespace: '*', defaultServiceAccount: 'argocd:argocd-application-controller' }]);

@@ -57,9 +57,10 @@ function cluster() {
   const project = (name) => ({ metadata: { name }, spec: { ...JSON.parse(readFileSync(at('./one-application/appproject.json'), 'utf8')).spec, ...(name === 'tenants' && { syncWindows: undefined }) } });
   const state = {
     clock: 1, port, heads, placeholder: NEW, tenants: [{ id: 'acme', env: 'prod', chart: builds['1.6.1'].chart }, { id: 'beta', env: 'test' }],
-    rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false }))),
+    rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }))),
     sets: Object.fromEntries(['tenants-nonprod', 'tenants-prod'].map((x) => [x, { ...set(x, NEW), status: {} }])), applications: {}, projects: { tenants: project('tenants'), products: project('products') },
     replicas: { 'argocd/argocd-applicationset-controller': 1, 'control-plane/tenant-manager': 1 }, release: { argocd: { project: 'tenants', productsProject: '' } },
+    policies: [{ metadata: { name: 'tenant-fence' }, spec: { variables: ['product', 'outlives'].map((name) => ({ name })) } }, { metadata: { name: 'product-fence' }, spec: {} }],
     settings: { 'application.sync.impersonation.enabled': 'true', 'application.sync.impersonation.enforced': 'true' },
     objects: [...mine.map(([g, k, x]) => object(g, k, 'tenant-acme', x)), account('tenant-acme'), account('tenant-beta')],
     accounts: ['tenant-acme', 'tenant-beta'].flatMap((ns) => [account(ns), object('rbac.authorization.k8s.io', 'RoleBinding', ns, 'product-deployer')]),
@@ -135,10 +136,14 @@ test('apply refuses a list that is no longer the one that was read, before anyth
   await refused(cluster(), /run plan first/, 'apply', join(root, 'nothing'), '--writer-stopped');
 });
 test('windows that were there come back as they were', async () => {
-  const mine = [{ kind: 'allow', schedule: '0 8 * * 1-5', duration: '8h', applications: ['tenant-acme'], manualSync: true }];
-  const c = cluster(); c.write((x) => { x.projects.tenants.spec.syncWindows = mine; x.projects.products.spec.syncWindows = mine; });
+  const of = (name) => [{ kind: 'allow', schedule: '0 8 * * 1-5', duration: '8h', applications: [name], manualSync: true }];
+  const [first, second] = [of('tenant-acme'), of('tenant-acme--product')];
+  const c = cluster(); c.write((x) => { x.projects.tenants.spec.syncWindows = first; x.projects.products.spec.syncWindows = first; });
+  await refused(c, /acme: the window .*tenant-acme--product/, 'plan', c.folder);
+  c.write((x) => { x.projects.products.spec.syncWindows = second; });
   await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped');
-  assert.deepEqual(open(c)[0], [mine, mine]);
+  assert.deepEqual(open(c)[0], [first, second]);
+  await ok(c, 'back', c.folder); assert.deepEqual(open(c)[0], [first, second]);
 });
 test('an apply that stops halfway leaves everything shut and says what to run; back puts it right', async () => {
   for (const failOn of ['apply -f -', 'annotate applications.argoproj.io', 'scale deployment/argocd-applicationset-controller --replicas=1']) {
@@ -157,6 +162,28 @@ test('back is refused while a tenant is being opened, and opens what it had shut
   c.tenant({ id: 'beta', env: 'test', productWaits: true });
   await refused(c, /beta: its file has productWaits/, 'back', c.folder);
   assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was);
+});
+// What the service did last, between the look and its stop: no file shows it.
+const LATE = [['a row that waits', { waits: true }, /beta.*product_waits/], ['a commit that is still to be written', { pending: true }, /beta.*outbox/], ['a tenant that is being opened', { state: 'provisioning' }, /beta: is provisioning/]];
+test('what a tenant began before the service stopped: apply and back open the hub again, with the service as it was', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder); const calm = c.read().rows; const begin = (more) => c.write((x) => { x.late = JSON.stringify(JSON.parse(calm).map((r) => (r.id === 'beta' ? { ...r, ...more } : r))); });
+  const settle = () => c.write((x) => { x.rows = calm; });
+  const refusedAndOpen = async (what, why, ...args) => {
+    const was = c.read(); const before_ = open(c); c.forget();
+    const said = await refused(c, why, ...args); assert.match(said, /the hub is as it was/, what); assert.doesNotMatch(said, /THE HUB IS SHUT/, what);
+    assert.deepEqual(open(c), before_, what); assert.equal(c.read().release.argocd.productsProject, was.release.argocd.productsProject, what);
+    assert.deepEqual(c.marks(), Object.fromEntries(was.objects.map((o) => [`${o.metadata.namespace}/${o.metadata.name}`, o.metadata.annotations[MARK].split(':')[0]])), what);
+    assert.ok(!c.did().some((l) => /mark|delete|apply|helm/.test(l)), c.did().join('\n')); settle();
+  };
+  for (const [what, more, why] of LATE) { begin(more); await refusedAndOpen(`apply, ${what}`, why, 'apply', c.folder, '--writer-stopped'); }
+  await ok(c, 'apply', c.folder, '--writer-stopped');
+  for (const [what, more, why] of LATE) { begin(more); await refusedAndOpen(`back, ${what}`, why, 'back', c.folder); }
+  await ok(c, 'back', c.folder);
+});
+test('a service that does not start with the new setting: the layout is there, and back takes it away', async () => {
+  const c = cluster(); const was = open(c); await ok(c, 'plan', c.folder); c.write((x) => { x.failOn = 'scale deployment/tenant-manager --replicas=1'; });
+  const said = await refused(c, /tenant-manager did not start/, 'apply', c.folder, '--writer-stopped'); assert.doesNotMatch(said, /THE HUB IS SHUT/);
+  await ok(c, 'back', c.folder); assert.deepEqual(open(c), was);
 });
 test('when the limit is over nothing is opened', async () => {
   const c = cluster(); await ok(c, 'plan', c.folder);
