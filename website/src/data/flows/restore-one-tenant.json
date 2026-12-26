@@ -417,8 +417,8 @@
         "it": "12. Rimetti la release e riapri"
       },
       "body": {
-        "en": "The release that the restored database names is put back, or its previous one if that was withdrawn, and the tenant is resumed. From this moment, going back loses what the tenant writes. The script resumes the tenant; the release belongs to the control plane and was not part of the local run.",
-        "it": "Si rimette la release indicata dal database ripristinato, o la precedente se quella è stata ritirata, e il tenant viene riattivato. Da questo momento tornare indietro fa perdere ciò che il tenant scrive. Lo script riattiva il tenant; la release spetta al control plane e non faceva parte della prova locale."
+        "en": "The release that the restored database names is put back, or its previous one if that was withdrawn, and the tenant is resumed. From this moment, going back loses what the tenant writes. The script resumes the tenant with one commit, which opens the platform's part and the product at once. A real tenant needs two, the platform first, so in an installation the control plane has to do this step; that has not been run. The release belongs to the control plane too and was not part of the local run.",
+        "it": "Si rimette la release indicata dal database ripristinato, o la precedente se quella è stata ritirata, e il tenant viene riattivato. Da questo momento tornare indietro fa perdere ciò che il tenant scrive. Lo script riattiva il tenant con un solo commit, che apre insieme la parte della piattaforma e il prodotto. Un tenant reale ne richiede due, prima la piattaforma, quindi in un'installazione questo passo spetta al control plane; non è mai stato eseguito. Anche la release spetta al control plane e non faceva parte della prova locale."
       },
       "highlight": [
         "resume"

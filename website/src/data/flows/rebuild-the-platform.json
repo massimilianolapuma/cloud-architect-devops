@@ -389,8 +389,8 @@
         "it": "7. Installa Argo CD con il sync spento"
       },
       "body": {
-        "en": "Needs: the cluster, Git, the images and the public keys from the archive. A person syncs only the platform's own parts, by hand. The controller that creates the tenants' Applications stays at zero. You see 0 tenants and 0 automatic syncs: nothing may act on tenants before the comparison is signed.",
-        "it": "Serve: il cluster, Git, le immagini e le chiavi pubbliche dell'archivio. Una persona sincronizza a mano solo le parti della piattaforma. Il controller che crea le Application dei tenant resta a zero. Vedi 0 tenant e 0 sync automatici: nulla può agire sui tenant prima che il confronto sia firmato."
+        "en": "Needs: the cluster, Git, the images and the public keys from the archive. A person syncs only the platform's own parts, by hand. Sync is off in both projects, the one of the tenants and the one of their products. The controller that creates the Applications stays at zero. You see 0 tenants and 0 automatic syncs: nothing may act on tenants before the comparison is signed.",
+        "it": "Serve: il cluster, Git, le immagini e le chiavi pubbliche dell'archivio. Una persona sincronizza a mano solo le parti della piattaforma. Il sync è spento in entrambi i progetti, quello dei tenant e quello dei loro prodotti. Il controller che crea le Application resta a zero. Vedi 0 tenant e 0 sync automatici: nulla può agire sui tenant prima che il confronto sia firmato."
       },
       "highlight": [
         "argo"
@@ -480,8 +480,8 @@
         "it": "14. Collega i tenant"
       },
       "body": {
-        "en": "Needs: everything above, one cluster at a time. On a lost cluster the tenants' server is restored before the sync. Its databases are compared with the registry: one that no living tenant has stops the step until a named person decides. Every tenant there stays closed until one person records its restore and somebody else resumes it. On a living cluster External Secrets stops first and newer passwords are written back to OpenBao; otherwise an old password replaces the good one without an error.",
-        "it": "Serve: tutto ciò che precede, un cluster alla volta. Su un cluster perso il server dei tenant si ripristina prima del sync. I suoi database si confrontano con il registro: se uno non appartiene a nessun tenant attivo, il passo si ferma finché una persona non decide e lo scrive a suo nome. Ogni tenant di quel cluster resta chiuso finché una persona non registra il suo ripristino e un'altra non lo riattiva. Su un cluster vivo si ferma prima External Secrets e si riscrivono in OpenBao le password più recenti; altrimenti una vecchia password sostituisce quella buona senza un errore."
+        "en": "Needs: everything above, one cluster at a time. On a lost cluster the tenants' server is restored before the sync. Its databases are compared with the registry: one that no living tenant has stops the step until a named person decides. Then sync comes back: the platform's part of all tenants first, and each product when its own tenant is synced. A tenant that does not sync holds up no other. Every tenant there stays closed until one person records its restore and somebody else resumes it. On a living cluster External Secrets stops first and newer passwords are written back to OpenBao; otherwise an old password replaces the good one without an error.",
+        "it": "Serve: tutto ciò che precede, un cluster alla volta. Su un cluster perso il server dei tenant si ripristina prima del sync. I suoi database si confrontano con il registro: se uno non appartiene a nessun tenant attivo, il passo si ferma finché una persona non decide e lo scrive a suo nome. Poi il sync riparte: prima la parte della piattaforma di tutti i tenant, e ogni prodotto quando il suo tenant è sincronizzato. Un tenant che non si sincronizza non trattiene gli altri. Ogni tenant di quel cluster resta chiuso finché una persona non registra il suo ripristino e un'altra non lo riattiva. Su un cluster vivo si ferma prima External Secrets e si riscrivono in OpenBao le password più recenti; altrimenti una vecchia password sostituisce quella buona senza un errore."
       },
       "highlight": [
         "ten"
@@ -523,8 +523,8 @@
         "it": "Deviazione: Git è perso, la piattaforma è viva"
       },
       "body": {
-        "en": "At once, whatever the reason: sync off, the controller of the Applications at zero, tenant-manager in recovery mode. An older Git could open a closed tenant. Then only steps 6, 11 and 12, against the living registry. Sync never comes back without a comparison. In a local trial with an older copy of Git nobody was opened.",
-        "it": "Subito, qualunque sia il motivo: sync spento, controller delle Application a zero, tenant-manager in modalità di recupero. Un Git più vecchio potrebbe aprire un tenant chiuso. Poi solo i passi 6, 11 e 12, rispetto al registro vivo. Il sync non torna mai senza un confronto. In una prova locale con una copia di Git più vecchia non si è aperto nessun tenant."
+        "en": "At once, whatever the reason: sync off in both projects, the controller of the Applications at zero, tenant-manager in recovery mode. An older Git could open a closed tenant. Then only steps 6, 11 and 12, against the living registry. Sync never comes back without a comparison. In a local trial with an older copy of Git nobody was opened.",
+        "it": "Subito, qualunque sia il motivo: sync spento in entrambi i progetti, controller delle Application a zero, tenant-manager in modalità di recupero. Un Git più vecchio potrebbe aprire un tenant chiuso. Poi solo i passi 6, 11 e 12, rispetto al registro vivo. Il sync non torna mai senza un confronto. In una prova locale con una copia di Git più vecchia non si è aperto nessun tenant."
       },
       "highlight": [
         "gone",

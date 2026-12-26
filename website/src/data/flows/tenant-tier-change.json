@@ -8,6 +8,7 @@
     { "id": "request", "label": { "en": "PUT tier premium", "it": "PUT tier premium" }, "x": 0, "y": 0 },
     { "id": "migrating", "label": { "en": "State: migrating", "it": "Stato: migrating" }, "x": 154, "y": 0 },
     { "id": "commit-copy", "label": { "en": "Commit: copy", "it": "Commit: copia" }, "x": 308, "y": 0 },
+    { "id": "close", "label": { "en": "Product shut out", "it": "Prodotto escluso" }, "x": 154, "y": 70 },
     { "id": "source", "label": { "en": "Shared DB (source)", "it": "DB condiviso (origine)" }, "x": 0, "y": 200 },
     { "id": "freeze", "label": { "en": "Writes stopped", "it": "Scritture ferme" }, "x": 0, "y": 270 },
     { "id": "placement", "label": { "en": "Tenant's own DB cluster", "it": "Cluster DB del tenant" }, "x": 154, "y": 200 },
@@ -21,7 +22,8 @@
   ],
   "edges": [
     { "from": "request", "to": "migrating" },
-    { "from": "migrating", "to": "commit-copy" },
+    { "from": "migrating", "to": "close" },
+    { "from": "close", "to": "commit-copy" },
     { "from": "commit-copy", "to": "placement" },
     { "from": "source", "to": "freeze" },
     { "from": "freeze", "to": "import" },
@@ -37,10 +39,18 @@
     {
       "title": { "en": "Ask for the move", "it": "Chiedere lo spostamento" },
       "body": {
-        "en": "An operator calls PUT /tenants/{id}/tier with premium. It is accepted only from the state ready; the move from premium back to standard answers 409, because it is not built. The registry sets the state migrating and the service writes a signed commit, change tier to premium, with the move value standard-to-premium in the tenant file. Writable: yes. Data: on the shared server only. Rollback: revert the commit; nothing is lost.",
-        "it": "Un operatore chiama PUT /tenants/{id}/tier con premium. La richiesta è accettata solo dallo stato ready; lo spostamento inverso, da premium a standard, risponde 409 perché non è realizzato. Il registro imposta lo stato migrating e il servizio scrive un commit firmato, change tier to premium, con il valore di spostamento standard-to-premium nel file del tenant. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: si annulla il commit; non si perde nulla."
+        "en": "An operator calls PUT /tenants/{id}/tier with premium. It is accepted only from the state ready; the move from premium back to standard answers 409, because it is not built. A tenant with a product gets 409 too: that change is a later piece. The registry sets the state migrating; tier and ring stay as they are for now. Writable: yes. Data: on the shared server only. Rollback: nothing was done yet.",
+        "it": "Un operatore chiama PUT /tenants/{id}/tier con premium. La richiesta è accettata solo dallo stato ready; lo spostamento inverso, da premium a standard, risponde 409 perché non è realizzato. Anche un tenant con un prodotto riceve 409: quel cambio è una parte successiva. Il registro imposta lo stato migrating; livello e ring per ora restano com'erano. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: non è ancora stato fatto nulla."
       },
-      "highlight": ["request", "migrating", "commit-copy"]
+      "highlight": ["request", "migrating"]
+    },
+    {
+      "title": { "en": "Shut the product out, then look", "it": "Escludere il prodotto, poi guardare" },
+      "body": {
+        "en": "The first commit, close-product, only adds productWaits to the tenant file: the release writer then passes over the tenant. Now the service looks whether a product is there, because a first release may have been in Git already. It goes on when both Applications of the tenant are applied with the empty chart, compared late enough that no older release can be unseen. If it finds a product or a failed sync, or after 30 minutes, it calls the change off and the tenant is ready again. Then it writes change tier to premium, with the move value standard-to-premium. Writable: yes. Data: on the shared server only. Rollback: the call-off; nothing was frozen, nothing is lost.",
+        "it": "Il primo commit, close-product, aggiunge solo productWaits al file del tenant: da quel momento chi scrive le release salta il tenant. Ora il servizio guarda se c'è un prodotto, perché una prima release poteva essere già in Git. Prosegue quando entrambe le Application del tenant sono applicate con il chart vuoto, e il confronto è abbastanza recente da non poter ignorare una release precedente. Se trova un prodotto o un sync fallito, o dopo 30 minuti, annulla il cambio e il tenant torna ready. Poi scrive change tier to premium, con il valore di spostamento standard-to-premium. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: l'annullamento; nulla è stato congelato, non si perde nulla."
+      },
+      "highlight": ["close", "commit-copy"]
     },
     {
       "title": { "en": "Stop writes on the source", "it": "Fermare le scritture sull'origine" },
@@ -77,16 +87,16 @@
     {
       "title": { "en": "Retire the source", "it": "Dismettere l'origine" },
       "body": {
-        "en": "When the copy commit is applied, the service writes a second commit, change tier to premium with the move value standard-to-premium-retire: the source database and role are dropped from the shared server and their absence is verified. A third commit removes the move value, and the source's objects are pruned. The design leaves a rollback window before this step; the proof retires at once. Writable: yes. Data: on the destination only, plus the shared cluster's backups until they expire. Rollback: a move back, which is not built, or a recovery of the shared cluster followed by a copy.",
-        "it": "Quando il commit di copia è applicato, il servizio scrive un secondo commit, change tier to premium con il valore di spostamento standard-to-premium-retire: database e ruolo di origine sono eliminati dal server condiviso e la loro assenza è verificata. Un terzo commit toglie il valore di spostamento e gli oggetti dell'origine vengono rimossi. Il design lascia una finestra di rollback prima di questo passo; la prova dismette subito. Scrivibile: sì. Dati: solo sulla destinazione, più i backup del cluster condiviso fino alla loro scadenza. Rollback: uno spostamento all'indietro, che non è realizzato, oppure un recupero del cluster condiviso seguito da una copia."
+        "en": "When the copy commit is applied, the service writes the next commit, change tier to premium with the move value standard-to-premium-retire: the source database and role are dropped from the shared server and their absence is verified. A last commit removes the move value and lets a product in again, and the source's objects are pruned. The design leaves a rollback window before this step; the proof retires at once. Writable: yes. Data: on the destination only, plus the shared cluster's backups until they expire. Rollback: a move back, which is not built, or a recovery of the shared cluster followed by a copy.",
+        "it": "Quando il commit di copia è applicato, il servizio scrive il commit successivo, change tier to premium con il valore di spostamento standard-to-premium-retire: database e ruolo di origine sono eliminati dal server condiviso e la loro assenza è verificata. Un ultimo commit toglie il valore di spostamento e riammette un prodotto, e gli oggetti dell'origine vengono rimossi. Il design lascia una finestra di rollback prima di questo passo; la prova dismette subito. Scrivibile: sì. Dati: solo sulla destinazione, più i backup del cluster condiviso fino alla loro scadenza. Rollback: uno spostamento all'indietro, che non è realizzato, oppure un recupero del cluster condiviso seguito da una copia."
       },
       "highlight": ["commit-retire", "dropped"]
     },
     {
       "title": { "en": "Back to ready, and what was measured", "it": "Di nuovo ready, e cosa è stato misurato" },
       "body": {
-        "en": "When the last commit is applied the tenant is ready again, now premium. On the local proof the downtime, from the first refused write on the source to the first accepted write on the destination, was 87.8 to 164.9 seconds for 26 MB in three runs (92.4, 87.8 and 164.9 s; the parts were not timed separately), with PostgreSQL and the offline method, inside one Kubernetes cluster. Not measured: moving workloads and routing between clusters, SQL Server, MongoDB and the online method with logical replication.",
-        "it": "Quando l'ultimo commit è applicato il tenant torna ready, ora premium. Nella prova locale il fermo, dalla prima scrittura rifiutata sull'origine alla prima scrittura accettata sulla destinazione, è stato di 87,8-164,9 secondi per 26 MB in tre esecuzioni (92,4, 87,8 e 164,9 s; le parti non sono state cronometrate separatamente), con PostgreSQL e il metodo offline, dentro un solo cluster Kubernetes. Non misurati: lo spostamento di workload e instradamento tra cluster, SQL Server, MongoDB e il metodo online con replica logica."
+        "en": "When the last commit is applied the tenant is ready again, now premium. On the local proof the downtime, from the first refused write on the source to the first accepted write on the destination, was 87.8 to 164.9 seconds for 26 MB in three runs of 2026-12-08, before the change began by shutting the product out (92.4, 87.8 and 164.9 s; the parts were not timed separately), with PostgreSQL and the offline method, inside one Kubernetes cluster. Not measured: moving workloads and routing between clusters, SQL Server, MongoDB and the online method with logical replication.",
+        "it": "Quando l'ultimo commit è applicato il tenant torna ready, ora premium. Nella prova locale il fermo, dalla prima scrittura rifiutata sull'origine alla prima scrittura accettata sulla destinazione, è stato di 87,8-164,9 secondi per 26 MB in tre esecuzioni dell'8 dicembre 2026, prima che il cambio iniziasse escludendo il prodotto (92,4, 87,8 e 164,9 s; le parti non sono state cronometrate separatamente), con PostgreSQL e il metodo offline, dentro un solo cluster Kubernetes. Non misurati: lo spostamento di workload e instradamento tra cluster, SQL Server, MongoDB e il metodo online con replica logica."
       },
       "highlight": ["ready"]
     }

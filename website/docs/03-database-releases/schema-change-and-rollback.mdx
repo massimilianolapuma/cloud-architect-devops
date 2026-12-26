@@ -70,7 +70,7 @@ The branches show a rollback, a second rollback that is refused, and a tenant wh
 | **Barrier** | A short lock on all the tables of a tenant. It waits until every open write has ended |
 | **Refused, failed** | A refused tenant stays on its build, its data is unchanged and nothing is broken. A failed one needs a repair. A *held* tenant is something else: it waits for [a closed window](/01-multi-tenant/control-plane.mdx#what-adr-0012-changes-and-what-is-not-built) |
 | **Release writer, release file** | The only program that decides what a tenant runs, and [the signed file](/02-delivery/packaging-gitops.mdx#the-release-file) in which it says so |
-| **Job, CronJob, wave, sync** | A Job is a program that Kubernetes runs once; a CronJob, on a schedule. Argo CD applies a tenant's files in ordered *waves*; one pass is a *sync* |
+| **Job, CronJob, wave, sync** | A Job is a program that Kubernetes runs once; a CronJob, on a schedule. Argo CD applies a tenant's files in ordered *waves*; one pass is a *sync*. The product has an Application of its own, with waves of its own |
 
 ## Decide
 
@@ -262,6 +262,7 @@ The manifest of a build names its release and its `previous`. When a newer relea
 
 ### Tenants that are behind
 
+- **A tenant that is being opened, or changes its tier, gets no release.** The platform's release writer passes over it while its tenant file has `productWaits` or the word of a tier change.
 - **A suspended tenant is not advanced.** At resume it takes the build in its file, or the `previous` of that release if it was withdrawn meanwhile. Then it goes forward one release at a time, each step after the one before is healthy. The cost: those builds have to be kept.
 - **A catch-up** starts with [a backup of the whole database](/01-multi-tenant/tenant-releases.mdx#the-bound). From its second step on, the release where it started is out of reach.
 - **A report that reads several tenants' databases** follows the slowest tenant and has no login here. It should read through the product's interface.
@@ -299,6 +300,8 @@ Ending sessions needs a right over the whole server: [`ALTER ANY CONNECTION`](ht
 All of this was seen in E1. One case is open: a MongoDB write that keeps trying again after a conflict came *before* the barrier in all 20 rounds, so the other order was not seen. With the barrier, an application on SQL Server also sets `XACT_ABORT ON`: without it, a refused second write leaves the first one committed (trial).
 
 ### Where the logins come from
+
+**Open since 2026-12-26.** The platform's Application no longer reads the release file, so that an unsigned release commit cannot hold it up. How the list below reaches the tenant chart is not designed ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). The sample here has one Application and does not meet the question.
 
 The release file names the release before and the logins to keep, four at most. The tenant chart makes one login for each, with [CloudNativePG's `DatabaseRole`](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) on PostgreSQL. Its name, `tenant_<id>__r_1_6`, is one that no tenant can have: `tenant_<id>_1_6` would be the owner of a tenant called `<id>-1-6`, who then gets in. SQL Server and MongoDB have no operator here: the platform's provisioning Job has to be extended for them. *That is planned, not built.*
 
@@ -367,7 +370,7 @@ A second mark, **long**, applies to any class: work whose duration depends on th
 
 ## The migration Job
 
-![One sync of one tenant: logins first, then the migration Job that locks, checks, shuts the older release out, migrates and gives the rights, then the application and the CronJob for long work, with what exits 0, 10, 11 and 12 lead to](pathname:///diagrams/03-database-releases/migration-job.svg)
+![One release of one tenant: logins first, then the migration Job that locks, checks, shuts the older release out, migrates and gives the rights, then the application and the CronJob for long work, with what exits 0, 10, 11 and 12 lead to](pathname:///diagrams/03-database-releases/migration-job.svg)
 
 **The migrator** is a small program in an image of its own, with [a database identity that may change the schema, while the application's may not](https://learn.microsoft.com/ef/core/managing-schemas/migrations/applying). It calls the tool's library and not the EF Core bundle that Microsoft recommends, because the limits have to share its session. In order, it:
 
@@ -430,7 +433,7 @@ All proposed. Lock, statement and Job are each shorter than the next, so that th
 - **SQL Server needs three together**: `LOCK_TIMEOUT`; `XACT_ABORT ON`, because [a timeout does not roll back the open transaction](https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-3617-database-engine-error?view=sql-server-ver17); and a command timeout, because the .NET default is [30 s](https://learn.microsoft.com/sql/connect/ado-net/execute-command?view=sql-server-ver17).
 - **On Firestore with MongoDB compatibility the first two limits do not hold.** `maxTimeMS`, the only one that the migrator can set on MongoDB, ["is accepted by most commands but may be ignored"](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/behavior-differences). Only the deadline of the Job is left. It ends the migrator, not what the service is still doing, and [`killOp` does not exist there](https://docs.cloud.google.com/firestore/mongodb-compatibility/docs/supported-features-80) (inference).
 
-**What follows for a suspension.** ADR 0012 left it [without a bound](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait). With these limits it waits for the Job's deadline, one pause of up to 2 minutes, and the sync: **about 13 minutes, about 33 with a gate** (arithmetic, not measured). During a backfill it took 88 to 119 s in three runs (K3).
+**What follows for a suspension.** ADR 0012 left it [without a bound](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait). With these limits the workload goes to zero after the Job's deadline, one pause of up to 2 minutes, and the sync: **about 13 minutes, about 33 with a gate** (arithmetic, not measured). During a backfill it took 88 to 119 s in three runs (K3). **The login closes without this wait**, because the platform's part is an Application of its own since 2026-12-26 ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)). Sessions that are open go on until the Pod ends, the migration's own included, and the suspension counts as applied only when both parts are. K1 to K3 run the sample of ADR 0012, which keeps one Application.
 
 **After a refusal that figure does not hold.** Once the returned file is committed, every retry of the refused sync fails, and a suspension waits behind the same retries: up to about **16 minutes** from the return of the file, the time seen for that file in K2 (inference; no suspension was tried there). It is not an upper limit. So before suspending a tenant that was just refused, end the sync of the refused build. **If access has to be cut now, do not wait for a sync at all**: [a person does it by hand](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
 

@@ -93,8 +93,8 @@
     {
       "title": { "en": "Premium tenants, each in its window", "it": "I tenant premium, ciascuno nella sua finestra" },
       "body": {
-        "en": "No new approval: the release is already approved. The scheduled mode, follow, writes the file of each premium tenant when its window is open. Argo CD's sync window is the second guard. It stops the whole Application, a suspension included, unless a recorded manual sync passes it.",
-        "it": "Nessuna nuova approvazione: la release è già approvata. La modalità pianificata, follow, scrive il file di ogni tenant premium quando la sua finestra è aperta. La finestra di sync di Argo CD è la seconda protezione. Ferma l'intera Application, sospensione compresa, a meno che non la superi un sync manuale registrato."
+        "en": "No new approval: the release is already approved. The scheduled mode, follow, writes the file of each premium tenant when its window is open. Argo CD's sync window is the second guard. A tenant has two Applications, one for the platform's part and one for the product, and the window has to name both: with the first alone, a release still gets through. It holds a suspension too, unless a recorded manual sync passes it.",
+        "it": "Nessuna nuova approvazione: la release è già approvata. La modalità pianificata, follow, scrive il file di ogni tenant premium quando la sua finestra è aperta. La finestra di sync di Argo CD è la seconda protezione. Un tenant ha due Application, una per la parte della piattaforma e una per il prodotto, e la finestra deve nominarle entrambe: con la sola prima una release passa lo stesso. Trattiene anche una sospensione, a meno che non la superi un sync manuale registrato."
       },
       "highlight": ["premium", "writer"]
     },
@@ -109,16 +109,16 @@
     {
       "title": { "en": "If a migration fails", "it": "Se una migrazione fallisce" },
       "body": {
-        "en": "Only that tenant stops, and its old build keeps running. By the decision no further commit of the wave follows; today the whole wave is already in one commit. After the data is repaired, a person approves a raised attempt in its release file, and the migration runs again. The writer refuses this for a premium tenant, and for any tenant once a later build has started: that tenant keeps its old build until a newer one reaches it. A commit that arrives while Argo CD is still retrying waits for the retries to end: in the proof a suspension waited 1089 seconds, and 100 seconds with retry.refresh on.",
-        "it": "Si ferma solo quel tenant, e la sua vecchia build continua a funzionare. Secondo la decisione non segue nessun altro commit dell'ondata; oggi l'intera ondata è già in un solo commit. Dopo la riparazione dei dati, una persona approva un nuovo tentativo nel suo file di release, e la migrazione gira di nuovo. Il writer lo rifiuta per un tenant premium, e per qualunque tenant quando è già partita una build successiva: quel tenant mantiene la vecchia build finché non gliene arriva una più recente. Un commit che arriva mentre Argo CD sta ancora riprovando attende la fine dei tentativi: nella prova una sospensione ha atteso 1089 secondi, e 100 secondi con retry.refresh attivo."
+        "en": "Only that tenant stops, and its old build keeps running. By the decision no further commit of the wave follows; today the whole wave is already in one commit. After the data is repaired, a person approves a raised attempt in its release file, and the migration runs again. The writer refuses this for a premium tenant, and for any tenant once a later build has started: that tenant keeps its old build until a newer one reaches it. A commit that arrives while Argo CD is still retrying waits for the retries to end: in the proof, with one Application for each tenant, a suspension waited 1089 seconds, and 100 seconds with retry.refresh on. With two, only the workload waits like that; the login closes without it.",
+        "it": "Si ferma solo quel tenant, e la sua vecchia build continua a funzionare. Secondo la decisione non segue nessun altro commit dell'ondata; oggi l'intera ondata è già in un solo commit. Dopo la riparazione dei dati, una persona approva un nuovo tentativo nel suo file di release, e la migrazione gira di nuovo. Il writer lo rifiuta per un tenant premium, e per qualunque tenant quando è già partita una build successiva: quel tenant mantiene la vecchia build finché non gliene arriva una più recente. Un commit che arriva mentre Argo CD sta ancora riprovando attende la fine dei tentativi: nella prova, con una sola Application per tenant, una sospensione ha atteso 1089 secondi, e 100 secondi con retry.refresh attivo. Con due attende così solo il workload; il login si chiude senza aspettare."
       },
       "highlight": ["migration", "onetenant", "attempt"]
     },
     {
       "title": { "en": "If a commit is not signed", "it": "Se un commit non è firmato" },
       "body": {
-        "en": "Argo CD refuses the repository. In the production one, releases, suspensions, purges and onboarding stop for every tenant of the product, on every hub that reads it. Running workloads go on, and nobody falls back to the placeholder.",
-        "it": "Argo CD rifiuta il repository. In quello di produzione si fermano release, sospensioni, purge e onboarding per ogni tenant del prodotto, su ogni hub che lo legge. I workload attivi continuano a funzionare, e nessuno ricade sul placeholder."
+        "en": "Argo CD refuses the repository. In the production one the product's part stops for every tenant, on every hub that reads it: no release, no purge, and no new tenant becomes ready. A suspension closes the login, but the Pods stay and it does not count as applied: in an incident a person ends them. Running workloads go on, and nobody falls back to the placeholder.",
+        "it": "Argo CD rifiuta il repository. In quello di produzione si ferma la parte del prodotto di ogni tenant, su ogni hub che lo legge: nessuna release, nessun purge, e nessun tenant nuovo diventa ready. Una sospensione chiude il login, ma i Pod restano e non conta come applicata: in un incidente li termina una persona. I workload attivi continuano a funzionare, e nessuno ricade sul placeholder."
       },
       "highlight": ["unsigned", "blocked", "hub"]
     },
