@@ -58,7 +58,7 @@ function kubectl() {
   if (verb === 'port-forward') { out(`Forwarding from 127.0.0.1:${s.port} -> 80\n`); return undefined; }
   if (verb === 'exec') return out(s.rows);
   if (verb === 'rollout') return undefined;
-  if (verb === 'scale') { const d = what.split('/')[1]; const n = Number(/--replicas=(\d+)/.exec(rest.join(' '))[1]); s.replicas[`${ns}/${d}`] = n; return did(`scale ${d} ${n}${d === 'tenant-manager' ? ` productsProject=${s.release.argocd.productsProject}` : ''}`); }
+  if (verb === 'scale') { const d = what.split('/')[1]; const n = Number(/--replicas=(\d+)/.exec(rest.join(' '))[1]); s.replicas[`${ns}/${d}`] = n; if (d === 'tenant-manager' && n === 0 && s.late) { s.rows = s.late; delete s.late; } return did(`scale ${d} ${n}${d === 'tenant-manager' ? ` productsProject=${s.release.argocd.productsProject}` : ''}`); }
   if (verb === 'apply') {
     const docs = execFileSync('yq', ['-p=yaml', '-o=json', '-I=0', '.'], { input: readFileSync(0, 'utf8'), encoding: 'utf8' }).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean).flatMap((d) => d.items ?? [d]);
     for (const d of docs) { if (d.kind !== 'ApplicationSet' || d.status || d.metadata.uid) return bad(`not to be applied: ${d.kind} ${Object.keys(d.metadata)}`); s.sets[d.metadata.name] = { ...d, metadata: { ...d.metadata, uid: `set-${s.clock += 1}`, resourceVersion: '1' }, status: {} }; }
@@ -69,6 +69,7 @@ function kubectl() {
     if (what.startsWith('applications.')) return out(list(Object.values(s.applications)));
     if (what.startsWith('applicationsets.')) return out(list(Object.values(s.sets)));
     if (what.startsWith('appprojects.')) return out(list(Object.values(s.projects)));
+    if (what.startsWith('validatingadmissionpolicies.')) return out(list(s.policies));
     if (what === 'configmap') return out({ data: s.settings });
     if (what.startsWith('serviceaccounts,rolebindings')) return out(list(s.accounts));
     if (what === 'pods,jobs') return out(list([...s.pods, ...s.objects.filter((o) => o.kind === 'Job')]));

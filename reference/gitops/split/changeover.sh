@@ -63,10 +63,17 @@ collect() {
   kc -n argocd get applicationsets.argoproj.io -o json | jq '[.items[] | select(.spec.template.spec.project == "tenants" and .metadata.name != "rehearsals")]' > "${NOW}/sets.json"
   kc -n argocd get configmap argocd-cm -o json > "${NOW}/settings.json"
   kc get serviceaccounts,rolebindings.rbac.authorization.k8s.io -A -o json > "${NOW}/accounts.json"
+  kc get validatingadmissionpolicies.admissionregistration.k8s.io -o json > "${NOW}/policies.json"
+  # Read through to_jsonb, product_waits may be missing: a registry from before the new service.
   kc -n control-plane exec registry-1 -c postgres -- psql -X -v ON_ERROR_STOP=1 -tA -d registry -c "SELECT coalesce(json_agg(json_build_object(
-    'id', id, 'state', state, 'movePhase', move_phase, 'applied', suspension_applied_at IS NOT NULL, 'purge', purge_after IS NOT NULL OR purge_held_generation IS NOT NULL) ORDER BY id), '[]') FROM tenants" > "${NOW}/rows.json"
+    'id', id, 'state', state, 'movePhase', move_phase, 'applied', suspension_applied_at IS NOT NULL, 'purge', purge_after IS NOT NULL OR purge_held_generation IS NOT NULL,
+    'waits', coalesce((to_jsonb(t) ->> 'product_waits')::boolean, false),
+    'pending', EXISTS (SELECT 1 FROM outbox o WHERE o.tenant_id = t.id AND o.processed_at IS NULL)) ORDER BY id), '[]') FROM tenants t" > "${NOW}/rows.json"
   service_says > "${NOW}/service.json"
   clone tenants
+}
+collect_back() { # the old ApplicationSets decide what the project has to allow
+  collect; jq .items "${KEPT}/old-sets.json" > "${NOW}/sets.json"
 }
 service_says() { # what tenant-manager was given, and what the registry holds
   local values
@@ -121,12 +128,14 @@ same_pods() {
 windows() { kc -n argocd patch appproject "$1" --type merge -p "{\"spec\":{\"syncWindows\":$2}}" >/dev/null; }
 no_pods() { local all; all="$(kc -n "$1" get pods -l "app.kubernetes.io/name=$2" -o name)" && [ -z "$all" ]; }
 scale() { # scale <namespace> <deployment> <replicas>
-  kc -n "$1" scale "deployment/$2" "--replicas=$3" >/dev/null
+  kc -n "$1" scale "deployment/$2" "--replicas=$3" >/dev/null || return 1 # also where `set -e` does not count
   if [ "$3" = 0 ]; then until_yes "$2 has stopped" no_pods "$1" "$2"; else kc -n "$1" rollout status "deployment/$2" --timeout=300s >/dev/null; fi
 }
 keep_before() { # what shut changes, and the Pods; only while the hub is open
+  local n
   jq '[.items[] | select(.metadata.name == "tenants" or .metadata.name == "products") | {key: .metadata.name, value: (.spec.syncWindows // null)}] | from_entries' "${NOW}/projects.json" > "${KEPT}/windows.json"
-  kc -n control-plane get deployment tenant-manager -o json | jq .spec.replicas > "${KEPT}/service-replicas"
+  # None: it did not start after an apply. Then the number from before that one stays.
+  n="$(kc -n control-plane get deployment tenant-manager -o json | jq .spec.replicas)"; [ "$n" = 0 ] || echo "$n" > "${KEPT}/service-replicas"
   kc -n argocd get deployment argocd-applicationset-controller -o json | jq .spec.replicas > "${KEPT}/generator-replicas"
   pods > "${KEPT}/pods"
 }
@@ -136,6 +145,12 @@ shut() {
   scale control-plane tenant-manager 0
   windows tenants "$DENY"; windows products "$DENY"
   scale argocd argocd-applicationset-controller 0
+}
+# Nothing was changed yet: the windows, the controller and the service, with the setting it has, as they were.
+reopen() { # reopen <phase>
+  local p
+  for p in tenants products; do windows "$p" "$(jq -c --arg p "$p" '.[$p]' "${KEPT}/windows.json")"; done
+  generator; scale control-plane tenant-manager "$(kept service-replicas)"; set_phase "$1"
 }
 generator() { scale argocd argocd-applicationset-controller "$(kept generator-replicas)"; }
 open_project() {
@@ -147,7 +162,7 @@ service() { # service <value of argocd.productsProject>: its setting first, then
   # Helm 4 applies on the server, where the replicas are kubectl's since `scale`.
   local force=""
   case "$(hc upgrade --help 2>/dev/null)" in *--force-conflicts*) force=--force-conflicts ;; esac
-  hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set "argocd.productsProject=$1" >/dev/null
+  hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set "argocd.productsProject=$1" >/dev/null || return 1
   scale control-plane tenant-manager "$(kept service-replicas)"
 }
 
@@ -207,7 +222,9 @@ apply)
   keep_before
 
   shut
-  collect; rule preconditions apply "$NOW" || fail "a tenant began something before the hub was shut"
+  # The service has stopped: no row and no file can change any more.
+  collect
+  if ! rule preconditions apply "$NOW"; then reopen planned; fail "a tenant began something before the service stopped: the hub is as it was. Wait, then again"; fi
   step "the new ApplicationSets"
   kc apply -f - < "${KEPT}/new-sets.yaml" >/dev/null
   generator
@@ -222,8 +239,8 @@ apply)
   step "open: tenants, then products"
   open_project tenants; open_project products
   step "tenant-manager, with two Applications for each tenant"
-  service products
-  set_phase "done"
+  set_phase "done" # the layout is there: from here on back finds it whole
+  service products || fail "tenant-manager did not start with argocd.productsProject=products. Put that right, or run changeover.sh back ${KEPT}"
   echo; echo "changed over; the hub was shut for $((SECONDS - SHUT)) s. Keep ${KEPT}: back needs it. The kinds of a product leave the project tenants days later, never now."
   ;;
 
@@ -231,21 +248,15 @@ back)
   case "$(phase)" in "done") from=back ;; shut) from=back-halfway ;; *) setup_fail "nothing to take back: no apply was made with this folder" ;; esac
   connect
   step "what has to be there and at rest"
-  collect
-  # The old ApplicationSets decide what the project has to allow.
-  jq .items "${KEPT}/old-sets.json" > "${NOW}/sets.json"
+  collect_back
   rule preconditions "$from" "$NOW" || fail "not yet: see above. Nothing was changed"
   if [ "$from" = back ]; then keep_before; fi
 
   shut
-  # The service has stopped: no file can change any more.
-  clone tenants
-  if ! rule preconditions back-halfway "$NOW"; then
-    if [ "$from" = back ]; then
-      for p in tenants products; do windows "$p" "$(jq -c --arg p "$p" '.[$p]' "${KEPT}/windows.json")"; done
-      generator; scale control-plane tenant-manager "$(kept service-replicas)"; set_phase "done"
-      fail "a tenant is being opened: the hub is as it was. Wait, then again"
-    fi
+  # The service has stopped: no row and no file can change any more. With the old setting it would not start on a row that waits.
+  collect_back
+  if ! rule preconditions "$from" "$NOW"; then
+    if [ "$from" = back ]; then reopen "done"; fail "a tenant began something before the service stopped: the hub is as it was. Wait, then again"; fi
     fail "a tenant is being opened"
   fi
   step "the second Applications go, their objects stay"

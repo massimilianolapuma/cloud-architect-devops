@@ -30,6 +30,7 @@ The tenant chart (`reference/charts/tenant`) has two optional parts for this, bo
 | The Pod `s3`, which holds every credential and key | Each role its own; the keys with the servers and the custodian |
 | The namespace `rec-copy`, closed by a network policy | The recovery cluster |
 | The piece's own Git server and key, and commits by `restore.sh` | `tenant-manager`, after its approvals. **It does not know the field `databaseServer`**, and would write its file back without it |
+| Tenants of this piece have one Application and no product | A tenant of `tenant-manager` has two. Steps 7, 9 and 12 wait for both (`whyNotApplied`, tested without a cluster; **no restore of such a tenant has run**). In step 12 `tenant-manager` opens it, the platform's part first and the product by a second commit; `restore.sh` would open both at once |
 | Names given with `--signed`, `--owner`, `--accepted-by` | A system that knows who approved. The script writes the names down and does not verify them |
 | A release's login and rights, given by hand | The migrator (ADR 0014) |
 | `recovery_check` filled by the proof | One row a minute |

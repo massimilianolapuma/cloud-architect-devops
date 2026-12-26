@@ -29,24 +29,40 @@ case "$PART" in application | changeover) ;; *) echo "usage: check.sh applicatio
 SERVER=https://kubernetes.default.svc
 CONTROLLER='[{"server":"https://kubernetes.default.svc","namespace":"*","defaultServiceAccount":"argocd:argocd-application-controller"}]'
 FENCES="tenant-fence tenant-fence-delete product-fence"
-FENCE=tenant-spx- # the tenants of the change-over
 SAVED="${WORK}/saved"; mkdir "$SAVED"
 
 # ------------------------------------------------------------------ shared things, always put back
+# put_back calls these with `||`, where `set -e` does not count: each says itself that it failed.
 bare() { jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)'; }
 set_spec() { # set_spec <project> <spec as JSON>: the whole spec, so that nothing that was added stays
   kc -n argocd patch appproject "$1" --type json -p "$(jq -nc --argjson s "$2" '[{op: "replace", path: "/spec", value: $s}]')" >/dev/null
 }
-impersonation() { kc -n argocd patch configmap argocd-cm --type merge -p "{\"data\":{\"application.sync.impersonation.enabled\":\"$1\"}}" >/dev/null; sleep 15; }
+impersonation() { kc -n argocd patch configmap argocd-cm --type merge -p "{\"data\":{\"application.sync.impersonation.enabled\":\"$1\"}}" >/dev/null && sleep 15; }
 fence_off() {
   local f
-  for f in $FENCES; do kc get validatingadmissionpolicybinding "$f" -o json | bare > "${SAVED}/${f}.json"; done
-  for f in $FENCES; do kc delete validatingadmissionpolicybinding "$f" >/dev/null; done
+  for f in $FENCES; do kc get validatingadmissionpolicybinding "$f" -o json | bare > "${SAVED}/${f}.json" || return 1; done
+  for f in $FENCES; do kc delete validatingadmissionpolicybinding "$f" >/dev/null || return 1; done
   sleep 15; note "the fence is off"
 }
+fence_of() { # fence_of <file>: its policies and bindings. The ConfigMap with this cluster's values stays
+  yq 'select(.kind != "ConfigMap")' "$1" | kc apply -f - >/dev/null || return 1
+  sleep 15; fence_is "$1"
+}
+# fence_is <file>: the living policies and bindings say what the file says. What the API server fills in is not compared.
+fence_is() {
+  local kind name want now rc=0
+  while read -r kind name; do
+    want="$(K="$kind" N="$name" yq -o=json 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .spec' "$1" | jq -S "$SAID")" || return 1
+    now="$(kc get "$(tr '[:upper:]' '[:lower:]' <<<"$kind")" "$name" -o json | jq -S ".spec | ${SAID}")" || return 1
+    [ -n "$want" ] && [ "$now" = "$want" ] || { echo "${kind} ${name} is not what ${1##*/} says" >&2; rc=1; }
+  done < <(yq 'select(.kind != "ConfigMap") | .kind + " " + .metadata.name' "$1" | grep -v '^---$')
+  return "$rc"
+}
+SAID='{failurePolicy, paramKind, matchConditions, variables, validations, policyName, validationActions, paramRef}'
 fence_on() {
-  local f
-  for f in $FENCES; do if [ -s "${SAVED}/${f}.json" ]; then kc apply -f - < "${SAVED}/${f}.json" >/dev/null; fi; done
+  local f rc=0
+  for f in $FENCES; do if [ -s "${SAVED}/${f}.json" ]; then kc apply -f - < "${SAVED}/${f}.json" >/dev/null || rc=1; fi; done
+  return "$rc"
 }
 put_back() {
   local rc=$?
@@ -57,9 +73,11 @@ put_back() {
     kc -n argocd delete application spl-none --ignore-not-found >/dev/null || true
     kc -n argocd delete appproject spl-none --ignore-not-found >/dev/null || true
     kc delete namespace spl-none --ignore-not-found --wait=false >/dev/null || true
-  elif fence_close "$FENCE" || rc=1; [ "$rc" -ne 0 ]; then
-    echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
-  elif [ -s "${SAVED}/tenants" ]; then set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
+  elif [ -s "${SAVED}/tenants" ]; then
+    fence_of "${HERE}/../fence/tenant-fence.yaml" || { rc=1; echo "NOT PUT BACK: the policy tenant-fence" >&2; }
+    if [ "$rc" -ne 0 ]; then echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
+    else set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
+  fi
   finish
   exit "$rc"
 }
@@ -222,8 +240,10 @@ spec:
 EOF_S1
 )"
 made() { # what of the five is there
-  { kc -n tenant-spl-a get role,networkpolicy s1 --ignore-not-found -o name; kc get namespace spl-s1 --ignore-not-found -o name
-    kc -n tenant-spl-b get configmap s1 --ignore-not-found -o name; kc -n provisioning get job s1 --ignore-not-found -o name; } | wc -l | tr -d ' '
+  # One that cannot be read is not one that is not there.
+  { kc -n tenant-spl-a get role,networkpolicy s1 --ignore-not-found -o name && kc get namespace spl-s1 --ignore-not-found -o name \
+    && kc -n tenant-spl-b get configmap s1 --ignore-not-found -o name && kc -n provisioning get job s1 --ignore-not-found -o name || echo unreadable; } \
+    | awk '/unreadable/ { bad = 1 } { n++ } END { print (bad ? "unreadable" : n + 0) }'
 }
 all_made() { [ "$(made)" = 5 ]; }
 none_made() { [ "$(made)" = 0 ]; }
@@ -254,10 +274,10 @@ V="1.6.$((PATCH + 3))"; C="$(publish "$V" "$(own 2)")"; by_hand spl-a "$V" "$C";
 [ "$(kc -n tenant-spl-a get configmap s2 -o jsonpath='{.metadata.uid}')" != "$u1" ] || fail "S2, control: its own ConfigMap was not replaced"
 # The operator writes the status of data/shared all the time, so its generation and spec are compared, not its version.
 alive() {
-  kc -n data get clusters.postgresql.cnpg.io shared -o json | jq -c '[.metadata.uid, .metadata.generation, .metadata.deletionTimestamp, .spec]'
-  kc -n provisioning get serviceaccount provisioner -o json | jq -c '[.metadata.uid, .metadata.resourceVersion]'
+  kc -n data get clusters.postgresql.cnpg.io shared -o json | jq -c '[.metadata.uid, .metadata.generation, .metadata.deletionTimestamp, .spec]' \
+    && kc -n provisioning get serviceaccount provisioner -o json | jq -c '[.metadata.uid, .metadata.resourceVersion]'
 }
-before="$(alive)"
+before="$(alive)" && [ -n "$before" ] || setup_fail "the shared server or the account cannot be read"
 S2='apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata: {name: shared, namespace: data, annotations: {argocd.argoproj.io/sync-options: "Replace=true,Force=true"}}
@@ -301,14 +321,14 @@ for id in spl-a spl-b; do wait_field "$id" .state deleted 1800 "$id"; done
 
 else
 # ================================================================== the old layout
-step "the old layout: the sets, the project and the setting from before the split, on a hub without tenants"
+step "the old layout: the sets, the project, the fence and the setting from before the split, on a hub without tenants"
 kc -n argocd get appproject tenants -o json | jq -c .spec > "${SAVED}/tenants"
 PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
 kc -n argocd delete applicationset products-nonprod products-prod >/dev/null
 # The keys are those of this hub.
 set_spec tenants "$(jq -c --argjson keys "$(kc -n argocd get appproject products -o json | jq -c .spec.sourceIntegrity)" '.spec | .sourceIntegrity = $keys' "${HERE}/one-application/appproject.json")"
-# The policy of now knows no product in the tenant's Application any more. It lets these tenants pass until the end.
-fence_open "$FENCE"
+# The policy of now knows no product in the tenant's Application any more. This is the one of a hub that is changed over.
+fence_of "${HERE}/one-application/tenant-fence.yaml"
 for s in tenants-nonprod tenants-prod; do sed "s|__PLACEHOLDER__|${PLACEHOLDER}|g" "${HERE}/one-application/${s}.json" | kc apply -f - >/dev/null; done
 force=""; case "$(hc upgrade --help)" in *--force-conflicts*) force=--force-conflicts ;; esac
 hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= >/dev/null

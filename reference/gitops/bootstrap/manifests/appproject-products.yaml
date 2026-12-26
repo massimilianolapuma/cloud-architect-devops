@@ -6,8 +6,9 @@
 #   tenant-access.yaml, and what it may do with it in reference/gitops/fence/product-fence.yaml.
 # - sourceIntegrity: the tenants repository with the service's key, as in `tenants`; a release repository with its
 #   writer's key or the emergency key. The registry is not verified: a chart is named by its digest, in a signed file.
-# - The sync windows have to be those of `tenants`: a window goes into both projects, or tenant-manager reports the
-#   difference.
+# - The sync windows have to match the same tenants as those of `tenants`. One that names Applications names **both** of the
+#   tenant's, `tenant-<id>` and `tenant-<id>--product`, in both projects: `tenant-<id>` alone matches nothing here.
+#   tenant-manager reports each tenant whose two Applications do not have the same windows.
 # reference/gitops/projects.test.mjs compares all of it.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject

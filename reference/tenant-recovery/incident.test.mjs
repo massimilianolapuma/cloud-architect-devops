@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMoment, decideAct, open, start, done, sign, names, checkQuestion, eraseSql, purgedSince, tenantFile, setField, whyNotNow } from './incident.mjs';
+import { parseMoment, decideAct, open, start, done, sign, names, checkQuestion, eraseSql, purgedSince, tenantFile, setField, whyNotNow, whyNotApplied } from './incident.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const NOW = new Date('2026-12-24T23:00:00Z');
@@ -208,4 +208,22 @@ test('another spelling of a line is refused, and not lost', () => {
   for (const line of ['copied: {"stop":1}', 'copied: {"stop": 1, "stop": 2}', 'copied: {"stop": 1.0}', 'copied: {"a": {"b": 1}}', 'copied: {"a": [1]}', 'copied: {"a": null}', 'copied: {', 'copied: {"a": "x\\"y"}', 'accepting: false', 'accepting: yes', 'accepting: "true" # x', 'stop: 01', 'stop: -1', 'stop: 1e3', 'x: |', 'id: "again"', ' stop: 1', 'stop:1'])
     for (const read of [tenantFile, (t) => setField(t, 'lifecycle', 'suspended')]) refused(() => read(`${FILE}${line}\n`), /not a line/);
   refused(() => setField(FILE.trimEnd(), 'lifecycle', 'suspended'), /line feed/); refused(() => setField(FILE.replace(/^lifecycle.*\n/m, ''), 'lifecycle', 'suspended'), /no lifecycle/); refused(() => setField(FILE, 'lifecycle', ''), /value/);
+});
+
+test('applied means both Applications of a tenant that has two, each at the tip of the tenants repository', () => {
+  const app = (project, name, more = {}) => ({ metadata: { name }, spec: { project, sources: [{ helm: { releaseName: name.endsWith('--product') ? 'product' : 'tenant' } }, { ref: 'tenants' }] },
+    status: { sync: { status: 'Synced', revisions: ['x', 'tip'] }, health: { status: 'Healthy' }, operationState: { phase: 'Succeeded' } }, ...more });
+  const first = app('tenants', 'tenant-acme'), second = app('products', 'tenant-acme--product'), alone = app('tenant-recovery', 'tenant-rec-acme');
+  assert.equal(whyNotApplied(first, second, 'tip'), null);
+  assert.equal(whyNotApplied(alone, null, 'tip'), null); // of this piece: no product
+  assert.match(whyNotApplied(null, null, 'tip'), /no Application/);
+  assert.match(whyNotApplied(first, null, 'tip'), /tenant-acme--product.*not there/);
+  const whole = structuredClone(first); whole.spec.sources.push({ helm: { releaseName: 'product' } }); // a hub that is not changed over
+  assert.equal(whyNotApplied(whole, null, 'tip'), null);
+  const never = structuredClone(second); delete never.status.operationState; // the placeholder never has a sync
+  assert.equal(whyNotApplied(first, never, 'tip'), null);
+  for (const [which, change, why] of [['sync', (s) => { s.sync.status = 'OutOfSync'; }, /OutOfSync/], ['health', (s) => { s.health.status = 'Progressing'; }, /Progressing/], ['an earlier file', (s) => { s.sync.revisions[1] = 'before'; }, /tip/],
+    ['a running sync', (s) => { s.operationState.phase = 'Running'; }, /Running/], ['an error beside Synced', (s) => { s.conditions = [{ type: 'ComparisonError', message: 'unsigned' }]; }, /ComparisonError.*unsigned/]]) {
+    for (const one of [first, second]) { const bad = structuredClone(one); change(bad.status); assert.match(whyNotApplied(one === first ? bad : first, one === second ? bad : second, 'tip'), why, `${which} of ${one.metadata.name}`); }
+  }
 });
