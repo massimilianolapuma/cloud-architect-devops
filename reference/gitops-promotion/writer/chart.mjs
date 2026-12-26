@@ -92,35 +92,67 @@ export function checkTemplates(tgz) {
   }
 }
 
-// The words that a tenant file can have, and which of them close the tenant; productWaits closes it too. Argo CD
-// renders the chart again at each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
+// The words that a tenant file can have, and which of them close the tenant. Argo CD renders the chart again at
+// each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
 // policy at the cluster (reference/gitops/fence) is the first.
 const LIFECYCLES = { active: false, suspended: true, purge: true };
 const MOVES = { '': false, 'standard-to-premium': false, 'standard-to-premium-retire': false, departing: true, departed: true, prepared: true, arriving: true, refused: true };
+// The files with productWaits that tenant-manager can write (reference/control-plane/tenant-manager, SpecOf and Render).
+// All are active: a file that closes the tenant (suspended, purge) never has the field. `move` is empty or one of the two
+// words of a tier change: the words of a move to another hub close the tenant, and its acceptance is a file without one.
+//  - Tier standard: no word. The first step of a tier change (phase `close`) is this file too.
+//  - Tier premium: no word, or one of the two; row and file get the tier together with the first word.
+//  - What a move leaves in the file for good: `stop`, `arrivalChart`, and `copied`, which needs `arrivalChart`.
+//  - `accepting` needs `copied` and has no word; until its Job has succeeded the tenant changes no tier: standard only.
+//  - Never here: `arrival`, `encryptedColumns` (a stop or a rehearsal), `rehearsal` (a tenant that is ready), `oldCopy`
+//    (prepared, refused).
+// 26 files. Only the values of these fields, and id, class and the like, are free; a chart can depend on them, see above.
+const LEFT = { stop: 'stop: 1\n', arrivalChart: `arrivalChart: "sha256:${'a'.repeat(64)}"\n`, copied: `copied: {"result": "${'b'.repeat(64)}", "generation": 1, "stop": 1}\n`, accepting: 'accepting: true\n' };
+const REMAINS = [[], ['stop'], ['arrivalChart'], ['stop', 'arrivalChart'], ['arrivalChart', 'copied'], ['stop', 'arrivalChart', 'copied']];
+const WAITING = [
+  ...[...REMAINS, ...REMAINS.slice(4).map((r) => [...r, 'accepting'])].map((left) => ({ tier: 'standard', move: '', left })),
+  ...['', 'standard-to-premium', 'standard-to-premium-retire'].flatMap((move) => REMAINS.map((left) => ({ tier: 'premium', move, left }))),
+];
+// A chart from before the field refuses such a file whole: nothing is rendered, so nothing starts, and it can still be
+// promoted or come back. That is read from its schema, never from what a render says: a chart can say anything.
+function refusesTheField(tgz) {
+  let schema;
+  try { schema = JSON.parse(chartFile(tgz, 'product/values.schema.json')); } catch { return false; }
+  // `$ref` makes the rest of a schema void (draft 7), and a pattern lets a name through that is not listed.
+  return schema?.additionalProperties === false && !Object.hasOwn(schema.properties ?? {}, 'productWaits') && !Object.hasOwn(schema, 'patternProperties') && !Object.hasOwn(schema, '$ref');
+}
 const swept = new Set();
 export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks = false }) {
-  const check = (lifecycle, move, waits) => {
-    const text = `${tenantText.replace(/^(lifecycle|move|productWaits):.*\n/gm, '')}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}${waits ? 'productWaits: true\n' : ''}`;
-    // A word that is not known here has to close the tenant.
-    const suspended = waits || (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true);
-    const fails = (e) => { throw new Error(`with lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}${waits ? ' and productWaits' : ''}: ${e.message}`); };
-    let rendered;
-    try { rendered = renderChart(tgz, { tenantText: text, releaseText, expected }); } catch (e) {
-      // A chart from before the field refuses the file (closed schema): nothing is rendered, so nothing starts. It can
-      // still be promoted, and a lost file of it can come back.
-      if (waits && /productWaits/.test(e.message)) return;
-      fails(e);
-    }
-    try { checkObjects(rendered, { suspended, allowHooks }); } catch (e) { fails(e); }
-  };
+  const without = (fields) => tenantText.replace(new RegExp(`^(${fields.join('|')}):.*\n`, 'gm'), '');
   const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
-  check(now('lifecycle', 'active'), now('move', ''), /^productWaits:/m.test(tenantText));
+  const checked = new Set(); // most states render the same
+  const look = (what, text, suspended) => {
+    try {
+      const rendered = renderChart(tgz, { tenantText: text, releaseText, expected });
+      if (checked.has(`${suspended} ${rendered}`)) return;
+      checkObjects(rendered, { suspended, allowHooks });
+      checked.add(`${suspended} ${rendered}`);
+    } catch (e) { throw new Error(`with ${what}: ${e.message}`); }
+  };
+  const check = (lifecycle, move) => look(`lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}`,
+    `${without(['lifecycle', 'move', 'productWaits'])}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`,
+    // A word that is not known here has to close the tenant.
+    (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true));
+  const closed = refusesTheField(tgz);
+  // The file as it is. The writer writes nothing for a tenant that waits, but `adopt` checks what is there already.
+  if (!/^productWaits:/m.test(tenantText)) check(now('lifecycle', 'active'), now('move', ''));
+  else if (!closed) look('productWaits', tenantText, true);
   check('suspended', '');
-  // The other words once for each chart in a run, with the first tenant: ten renders for each would be minutes.
+  // The other words once for each chart in a run, with the first tenant: so many renders for each would be minutes.
   const chart = createHash('sha256').update(tgz).digest('hex');
   if (swept.has(chart)) return;
   for (const move of Object.keys(MOVES)) check('active', move);
   check('purge', '');
-  check('active', '', true);
+  if (!closed) {
+    const rest = without(['lifecycle', 'move', 'productWaits', 'tier', 'ring', 'oldCopy', 'arrival', 'rehearsal', 'encryptedColumns', ...Object.keys(LEFT)]);
+    const ring = now('tier') === 'standard' ? now('ring', 'standard') : 'standard';
+    for (const { tier, move, left } of WAITING) look(`productWaits, tier ${tier}${move && `, move ${move}`}${left.length ? `, ${left.join(', ')}` : ''}`,
+      `${rest}tier: "${tier}"\nring: "${tier === 'premium' ? 'premium' : ring}"\nlifecycle: "active"\n${move && `move: "${move}"\n`}productWaits: true\n${left.map((f) => LEFT[f]).join('')}`, true);
+  }
   swept.add(chart);
 }

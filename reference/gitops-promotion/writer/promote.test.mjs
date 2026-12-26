@@ -23,10 +23,23 @@ before(() => {
   build('1.6.12', { as: 'asks', extra: { 'later.yaml': `{{- if (lookup "v1" "Namespace" "" "x") }}\n${job}{{- end }}\n` } });
   build('1.6.13', { as: 'random', extra: { '_x.tpl': '{{ define "x" }}{{ randInt 0 9 }}{{ end }}' } });
   build('1.6.14', { as: 'words', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: words\ndata:\n  now: "{{ .Values.id }} lookup now"\n  a: {{ "now" | quote }}{{/* lookup */}}\n' } });
-  build('1.6.15', { as: 'while-it-waits', extra: { 'later.yaml': `{{- if .Values.productWaits }}\n${job.replace('  namespace: provisioning\n', '')}{{- end }}\n` } });
+  // Only while the product waits, each in one of the files that tenant-manager can write then.
+  const here = job.replace('  namespace: provisioning\n', ''); const waiting = (as, v, when, then = here) => build(v, { as, extra: { 'later.yaml': `{{- if and .Values.productWaits ${when} }}\n${then}{{- end }}\n` } });
+  waiting('while-it-waits', '1.6.15', 'true');
+  waiting('says-the-word', '1.6.17', 'true', '{{ fail "productWaits is not for this chart" }}\n');
+  waiting('in-a-tier-change', '1.6.18', '(eq (.Values.move | default "") "standard-to-premium-retire")', job);
+  waiting('at-an-acceptance', '1.6.19', '.Values.accepting .Values.stop');
+  waiting('after-a-call-off', '1.6.20', '.Values.stop (not .Values.arrivalChart)');
+  waiting('premium-is-opened', '1.6.21', '(eq .Values.tier "premium") (not .Values.move)');
   const schema = JSON.parse(text(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url))));
   delete schema.properties.productWaits;
-  build('1.6.16', { as: 'before-the-field', extra: { '../values.schema.json': JSON.stringify(schema) } });
+  const before_ = (as, v, more, extra = {}) => build(v, { as, extra: { '../values.schema.json': JSON.stringify({ ...schema, ...more }), ...extra } });
+  before_('before-the-field', '1.6.16', {});
+  // The property is not in these schemas either, and the field passes them all the same.
+  const runs = { 'later.yaml': `{{- if .Values.productWaits }}\n${here}{{- end }}\n` };
+  before_('open-schema', '1.6.22', { additionalProperties: true }, runs);
+  before_('by-a-pattern', '1.6.23', { patternProperties: { '^product': {} } }, runs);
+  before_('by-a-reference', '1.6.24', { $ref: '#/definitions/any', definitions: { any: { type: 'object' } } }, runs);
   build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
 });
 
@@ -117,10 +130,20 @@ test('F2 refuses a chart that renders something else later: in another state of 
   await step(w, 'test', '1.6.14', 'all'); // control: the same words as text
 });
 
-test('F2 refuses a chart that runs something while the product waits; a chart that does not know the field stays off, and passes', async () => {
+test('F2 refuses a chart that misbehaves only while the product waits, in each file that can say so', async () => {
   const w = world();
-  w.record('while-it-waits');
-  await writesNothing(w, 'test', () => step(w, 'test', '1.6.15', 'all'), /productWaits.*Job/);
+  for (const [as, v, why] of [['while-it-waits', '1.6.15', /productWaits.*Job on/], ['says-the-word', '1.6.17', /productWaits.*not for this chart/], ['in-a-tier-change', '1.6.18', /premium, move standard-to-premium-retire.*namespace/],
+    ['at-an-acceptance', '1.6.19', /accepting.*Job on/], ['after-a-call-off', '1.6.20', /stop.*Job on/], ['premium-is-opened', '1.6.21', /tier premium.*Job on/]]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), why);
+  }
+});
+test('F2 a chart from before productWaits passes if its schema is closed, and only then', async () => {
+  const w = world();
+  for (const [as, v] of [['open-schema', '1.6.22'], ['by-a-pattern', '1.6.23'], ['by-a-reference', '1.6.24']]) {
+    w.record(as);
+    await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /productWaits.*Job on/);
+  }
   w.record('before-the-field');
   await step(w, 'test', '1.6.16', 'all');
 });
