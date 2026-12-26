@@ -107,7 +107,7 @@ test('the projects: the rights of the tenants\' namespaces first, then both proj
   assert.doesNotMatch(r.read('applied').replace(/^\s*#.*$/gm, ''), /__/);
   const objects = yaml(r.read('applied'));
   assert.deepEqual(objects.map((o) => `${o.kind}/${o.metadata.name}`), ['ClusterRole/tenant-product-deployer', 'ClusterRole/tenant-pods-reader', 'AppProject/tenants', 'AppProject/products']);
-  for (const p of objects.slice(2)) assert.deepEqual(p.spec.sourceIntegrity.git.policies.map((x) => x.gpg.keys), [['K1'], ['K2', 'K4'], ['K3', 'K4']], p.metadata.name);
+  assert.deepEqual(objects.slice(2).map((p) => p.spec.sourceIntegrity.git.policies.map((x) => x.gpg.keys)), [[['K1']], [['K1'], ['K2', 'K4'], ['K3', 'K4']]]);
   // Without them nobody goes on: a project without its rights would hold every purge.
   const none = bash(`kc() { case "$*" in *tenant-access*) return 1 ;; *) touch "$OUT/project" ;; esac; }\nKEY_ID=1 WRITER_KEY_ID=2 WRITER_PROD_KEY_ID=3 EMERGENCY_KEY_ID=4\npart_project`);
   assert.notEqual(none.status, 0); assert.equal(existsSync(join(none.dir, 'project')), false);

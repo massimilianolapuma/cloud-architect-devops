@@ -133,8 +133,13 @@ for p in "tenants * argocd:argocd-application-controller tenant-*,data,provision
   read -r name where account destinations <<<"$p"
   proj="$(kc -n argocd get appproject "$name" -o json)"
   expect_eq "$(policy tenants)" "strict ${SERVICE_FPR: -16}" "${name}: policy of tenants.git"
-  expect_eq "$(policy releases)" "strict ${WRITER_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases.git"
-  expect_eq "$(policy releases-prod)" "strict ${WRITER_PROD_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases-prod.git"
+  if [ "$name" = products ]; then
+    expect_eq "$(policy releases)" "strict ${WRITER_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases.git"
+    expect_eq "$(policy releases-prod)" "strict ${WRITER_PROD_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases-prod.git"
+  else
+    expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.sourceRepos[] | sub(".*/"; "")] | sort | join(",")')" "platform.git,tenants.git" "${name}: repositories, none of a product"
+    expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.namespaceResourceWhitelist[].kind | select(. == "ConfigMap" or . == "Deployment" or . == "Service" or . == "CronJob")] | length')" "0" "${name}: kinds that only a product has"
+  fi
   expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinations[].namespace] | join(",")')" "$destinations" "${name}: destinations"
   expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinationServiceAccounts[] | "\(.server) \(.namespace) \(.defaultServiceAccount)"] | join(",")')" "https://kubernetes.default.svc ${where} ${account}" "${name}: whom Argo CD writes as"
 done

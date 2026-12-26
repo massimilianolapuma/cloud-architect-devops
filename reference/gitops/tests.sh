@@ -69,26 +69,21 @@ for set in tenants products; do
     expect "project ${set}: ${url##*/} is verified in mode strict" "$(url="$url" p '.spec.sourceIntegrity.git.policies[] | select(.repos[].url == strenv(url)) | .gpg.mode')" "strict"
   done < <(yq -r "select(.spec.template.spec.project == \"${set}\") | .spec.template.spec.sources[] | select(has(\"ref\")) | .repoURL" "$SETS" | grep -v '^---$' | sort -u)
 done
-PROJECT="${HERE}/bootstrap/manifests/appproject.yaml"
 expect "keys: the tenants repository trusts the service, a release repository its writer and the emergency key" \
   "$(p '.spec.sourceIntegrity.git.policies[] | (.repos[0].url | sub(".*/", "")) + ":" + (.gpg.keys | join(","))')" \
   "tenants.git:__SERVICE_KEY_ID__ releases.git:__WRITER_KEY_ID__,__EMERGENCY_KEY_ID__ releases-prod.git:__WRITER_PROD_KEY_ID__,__EMERGENCY_KEY_ID__"
 # The products are written as the account of their namespace: only with both of these, written out as text.
 expect "impersonation is on, and a project without an entry does not sync" \
   "$(yq -r '.configs.cm | [.["application.sync.impersonation.enabled"], .["application.sync.impersonation.enforced"]] | map(tag + " " + .) | join(",")' "${HERE}/bootstrap/values/argocd.yaml")" "!!str true,!!str true"
+PROJECT="${HERE}/bootstrap/manifests/appproject.yaml"
+expect "keys of the platform's project" "$(p '.spec.sourceIntegrity.git.policies[] | (.repos[0].url | sub(".*/", "")) + ":" + (.gpg.keys | join(","))')" "tenants.git:__SERVICE_KEY_ID__"
 expect "argocd is not a destination" "$(p '.spec.destinations[].namespace')" "tenant-* data provisioning"
 expect "one cluster-scoped kind" "$(p '.spec.clusterResourceWhitelist[].kind')" "Namespace"
 
-# Every kind that the release writer lets into a product chart, and every kind of the tenant chart.
-allowed=" $(p '.spec.namespaceResourceWhitelist[].kind') Namespace "
-for kind in $(node --input-type=module -e "import { KINDS } from '${ROOT}/reference/gitops-promotion/writer/chart.mjs'; console.log([...KINDS].join(' '))") \
-  $(for e in "${ROOT}"/reference/charts/tenant/examples/*.yaml "${HERE}"/tenants/examples/*.yaml; do helm template t "${ROOT}/reference/charts/tenant" -n t -f "$e" \
-      -f "${ROOT}/reference/charts/tenant/testdata/cluster.yaml" --set-string "expectedId=$(yq -r .id "$e"),expectedCluster=in-cluster" | yq -r .kind | grep -v '^---$'; done | sort -u); do
-  case "$allowed" in *" ${kind} "*) ;; *) expect "project allows ${kind}" "refused" "allowed" ;; esac
-done
-for kind in StatefulSet Secret ClusterRole; do
-  case "$allowed" in *" ${kind} "*) expect "project refuses ${kind}" "allowed" "refused" ;; *) echo "  ok   project refuses ${kind}" ;; esac
-done
+# Exactly the kinds of the tenant chart, in every state that has an example. What a product may have is the other project's.
+expect "the project tenants has the kinds that the tenant chart renders, and no other" "$(p '.spec.namespaceResourceWhitelist[].kind' | tr ' ' '\n' | sort | tr '\n' ' ')" \
+  "$(for e in "${ROOT}"/reference/charts/tenant/examples/*.yaml "${HERE}"/tenants/examples/*.yaml; do for part in tenant rehearsal; do helm template t "${ROOT}/reference/charts/tenant" -n t -f "$e" \
+      -f "${ROOT}/reference/charts/tenant/testdata/cluster.yaml" --set-string "expectedId=$(yq -r .id "$e"),expectedCluster=in-cluster,platform.part=${part}" | yq -r .kind | grep -v '^---$' || true; done; done | grep -vx -e Namespace -e null | sort -u | tr '\n' ' ')"
 
 # Two kinds that only the tenant chart may have, for the folder of a move.
 expect "the release writer lets no claim and no Pod into a product chart" "$(node --input-type=module -e "import { KINDS } from '${ROOT}/reference/gitops-promotion/writer/chart.mjs'; console.log(['PersistentVolumeClaim', 'Pod'].filter((k) => KINDS.has(k)).join(' '))")" ""

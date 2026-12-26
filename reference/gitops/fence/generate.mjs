@@ -61,9 +61,7 @@ export function generated(operator = version('CNPG_VERSION')) {
     if (kind === '/Namespace') continue; // labels only: written by hand
     const top = [...new Set([...names.values()].flatMap((m) => [...m.values()].flatMap(Object.keys)))].sort();
     const one = ([name, bodies]) => `(variables.name == ${name} && (${[...bodies.values()].map((b) => top.map((k) => (k in b ? `object[?${quote(k)}] == optional.of(dyn(${literal(b[k])}))` : `!has(object.${k})`)).join(' && ')).sort().map((b) => `(${b})`).join('\n  || ')}))`;
-    // A name of the product's own is for the rule on kinds to refuse, or to let pass.
-    const free = kind === '/ServiceAccount' && place === 'here' ? `\n  || !(variables.name in [${[...names.keys()].sort().join(', ')}])` : '';
-    out.push(rule(`${on} || (object.all(k, k in ${literal(['apiVersion', 'kind', 'metadata', 'status', ...top]).replaceAll(/dyn\(('[^']*')\)/g, '$1')})\n  && (${[...names].sort(([a], [b]) => (a < b ? -1 : 1)).map(one).join('\n  || ')}))${free}`,
+    out.push(rule(`${on} || (object.all(k, k in ${literal(['apiVersion', 'kind', 'metadata', 'status', ...top]).replaceAll(/dyn\(('[^']*')\)/g, '$1')})\n  && (${[...names].sort(([a], [b]) => (a < b ? -1 : 1)).map(one).join('\n  || ')}))`,
       `a ${kind.split('/')[1]} ${{ here: "in the tenant's namespace", data: 'in data', provisioning: 'in provisioning' }[place]} is not one that the tenant chart makes`));
   }
   return out.join('');

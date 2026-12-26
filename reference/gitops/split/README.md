@@ -49,7 +49,9 @@ Non-production first, one hub at a time.
 
 ## Days later
 
-In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`. Not earlier. After that, `back` refuses until they are in it again.
+In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`, and the rules for a product leave the policy `tenant-fence`. **The files of this repository are at that state already.** So a hub that is still to be changed over keeps its own project `tenants` and its own `tenant-fence` until then: with the new ones Argo CD would refuse every object of a product, or not see it. After that, `back` refuses until the kinds are in the project again; the old policy has to come back with them, which the script does not check.
+
+`check.sh changeover` makes the old layout on a hub of today: the project from `one-application/`, and the fence told to let its own tenants (`tenant-spx-*`) pass. **So that proof does not show the fence beside the old layout.**
 
 ## An installation of its own
 
