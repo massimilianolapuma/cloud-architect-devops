@@ -2,7 +2,7 @@
 # Assertions on the bootstrap that up.sh brought up (plan Task 10, Step 4), and the
 # memory of node and machine after it (PC18). Exits 1 on the first failed assertion.
 # Read-only, apart from short-lived port-forwards and the probes of B9 (a branch of tenants.git and an
-# Application) and B12 (an Application that Argo CD does not reconcile), removed before each ends.
+# Application) and B12 (two Applications that Argo CD does not reconcile), removed before each ends.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -121,8 +121,7 @@ expect_eq "$(cap secret/data/platform/x)" "deny" "provisioner outside tenants/"
 unset token
 pass "kubernetes auth works; the provisioner writes credentials and keys of tenants, no policy and no role"
 
-step "B6 Argo CD: AppProject tenants verifies each repository of files in mode strict, with its own keys"
-proj="$(kc -n argocd get appproject tenants -o json)"
+step "B6 Argo CD: both AppProjects verify each repository of files in mode strict, with its own keys, and name the account that writes"
 fpr_of() { secret_field "$1" "$2" fingerprint; }
 SERVICE_FPR="$(fpr_of control-plane tenant-manager-gpg)"; WRITER_FPR="$(fpr_of gitops release-writer-gpg)"
 WRITER_PROD_FPR="$(fpr_of gitops release-writer-prod-gpg)"; EMERGENCY_FPR="$(fpr_of gitops release-emergency-gpg)"
@@ -130,35 +129,57 @@ policy() { # policy <repository>: mode and keys
   printf '%s' "$proj" | jq -r --arg u "http://git.gitops.svc.cluster.local.:8080/git/$1.git" \
     '[.spec.sourceIntegrity.git.policies[] | select(.repos | map(.url) | index($u))] | map("\(.gpg.mode) \(.gpg.keys | join(","))") | join(";")'
 }
-expect_eq "$(policy tenants)" "strict ${SERVICE_FPR: -16}" "policy of tenants.git"
-expect_eq "$(policy releases)" "strict ${WRITER_FPR: -16},${EMERGENCY_FPR: -16}" "policy of releases.git"
-expect_eq "$(policy releases-prod)" "strict ${WRITER_PROD_FPR: -16},${EMERGENCY_FPR: -16}" "policy of releases-prod.git"
-expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinations[].namespace] | map(select(. == "argocd")) | length')" "0" "argocd as a destination"
+for p in "tenants * argocd:argocd-application-controller tenant-*,data,provisioning" "products tenant-* product-deployer tenant-*"; do
+  read -r name where account destinations <<<"$p"
+  proj="$(kc -n argocd get appproject "$name" -o json)"
+  expect_eq "$(policy tenants)" "strict ${SERVICE_FPR: -16}" "${name}: policy of tenants.git"
+  expect_eq "$(policy releases)" "strict ${WRITER_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases.git"
+  expect_eq "$(policy releases-prod)" "strict ${WRITER_PROD_FPR: -16},${EMERGENCY_FPR: -16}" "${name}: policy of releases-prod.git"
+  expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinations[].namespace] | join(",")')" "$destinations" "${name}: destinations"
+  expect_eq "$(printf '%s' "$proj" | jq -r '[.spec.destinationServiceAccounts[] | "\(.server) \(.namespace) \(.defaultServiceAccount)"] | join(",")')" "https://kubernetes.default.svc ${where} ${account}" "${name}: whom Argo CD writes as"
+done
+# A project without an entry does not sync, and its deletions run with the controller's rights: none may be without.
+expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data | "\(.["application.sync.impersonation.enabled"]) \(.["application.sync.impersonation.enforced"])"')" "true true" "impersonation: enabled, enforced"
+expect_eq "$(kc -n argocd get appprojects -o json | jq -r '[.items[] | select((.spec.destinations // []) != [] and (.spec.destinationServiceAccounts // []) == []) | .metadata.name | select(. != "default")] | join(" ")')" "" "projects that name no account"
 keyring="$(kc -n argocd exec deploy/argocd-repo-server -c repo-server -- sh -c 'GNUPGHOME=/app/config/gpg/keys gpg --batch --with-colons --list-keys' 2>/dev/null | awk -F: '/^fpr:/ { print $10 }')"
 for fpr in "$SERVICE_FPR" "$WRITER_FPR" "$WRITER_PROD_FPR" "$EMERGENCY_FPR"; do
   kc -n argocd get configmap argocd-gpg-keys-cm -o json | jq -e --arg k "${fpr: -16}" '.data | has($k)' >/dev/null || fail "argocd-gpg-keys-cm has no key ${fpr: -16}"
   expect_eq "$(grep -ci "$fpr" <<<"$keyring" || true)" "1" "key ${fpr: -16} in the repo-server keyring"
 done
-pass "AppProject tenants: strict on tenants.git with the service's key, on each release repository with its writer's key and the emergency key; the four keys in argocd-gpg-keys-cm and in the repo-server keyring; argocd not a destination"
+pass "AppProjects tenants and products: strict on tenants.git with the service's key, on each release repository with its writer's key and the emergency key; the four keys in argocd-gpg-keys-cm and in the repo-server keyring; argocd not a destination; impersonation enforced, products written as product-deployer of the tenant's namespace"
 
-step "B7 ApplicationSets tenants-nonprod and tenants-prod: fixed project, the Merge, the placeholder, retries with the newest commit"
-PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
-for set in "tenants-nonprod releases dev,test,preprod" "tenants-prod releases-prod prod"; do
-  read -r name repo envs <<<"$set"
-  appset="$(kc -n argocd get applicationset "$name" -o json)"
-  q() { printf '%s' "$appset" | jq -r "$1"; }
-  expect_eq "$(q '.spec.template.spec.project')" "tenants" "${name}: project"
-  expect_eq "$(q '.spec.generators[0].merge.mergeKeys | join(",")')" "env,id,generation" "${name}: merge keys"
-  expect_eq "$(q '[.spec.generators[0].merge.generators[].git | "\(.repoURL | sub(".*/"; "")) \(.requeueAfterSeconds)"] | join(",")')" "tenants.git 30,${repo}.git 30" "${name}: generators"
-  expect_eq "$(q '.spec.generators[0].selector.matchExpressions[0].values | join(",")')" "$envs" "${name}: environments"
-  expect_eq "$(q '.spec.template.spec.syncPolicy.retry.refresh')" "true" "${name}: retry.refresh"
-  expect_eq "$(q '.spec.template.spec.sources[1].targetRevision')" "{{ dig \"release\" \"chart\" \"${PLACEHOLDER}\" . }}" "${name}: product chart"
-  echo "  ${name}: condition ErrorOccurred: $(q '[.status.conditions[]? | select(.type == "ErrorOccurred") | "\(.status): \(.message)"] | join("; ")' | cut -c1-300)"
+step "B7 ApplicationSets: two for the platform's part, two for the products: fixed projects, the Merge, the placeholder, retries with the newest commit"
+service_env() { kc -n control-plane get deployment tenant-manager -o json | jq -r --arg n "$1" '.spec.template.spec.containers[0].env[] | select(.name == $n) | .value'; }
+PLACEHOLDER="$(service_env Observer__PlaceholderChart)"
+[ -n "$PLACEHOLDER" ] || fail "tenant-manager does not know the placeholder: it would refuse every tier change"
+expect_eq "$(service_env Observer__ProductsProject)" "products" "tenant-manager: the project of the products"
+expect_eq "$(service_env Observer__CloseSettleSeconds)" "60" "tenant-manager: how late a comparison has to be"
+for set in "nonprod releases dev,test,preprod" "prod releases-prod prod"; do
+  read -r part repo envs <<<"$set"
+  for name in "tenants-${part}" "products-${part}"; do
+    appset="$(kc -n argocd get applicationset "$name" -o json)"
+    q() { printf '%s' "$appset" | jq -r "$1"; }
+    expect_eq "$(q '.spec.template.spec.project')" "${name%%-*}" "${name}: project"
+    expect_eq "$(q '.spec.generators[0].selector.matchExpressions[0].values | join(",")')" "$envs" "${name}: environments"
+    expect_eq "$(q '.spec.template.spec.syncPolicy.retry.refresh')" "true" "${name}: retry.refresh"
+    expect_eq "$(q '.spec.template.metadata.finalizers | join(",")')" "resources-finalizer.argocd.argoproj.io" "${name}: finalizer"
+    echo "  ${name}: condition ErrorOccurred: $(q '[.status.conditions[]? | select(.type == "ErrorOccurred") | "\(.status): \(.message)"] | join("; ")' | cut -c1-300)"
+    case "$name" in
+      tenants-*)
+        expect_eq "$(q '[.spec.generators[] | "\(.git.repoURL | sub(".*/"; "")) \(.git.requeueAfterSeconds)"] | join(",")')" "tenants.git 30" "${name}: generator"
+        expect_eq "$(q '[.spec.template.spec.sources[].repoURL | sub(".*/"; "")] | join(",")')" "platform.git,tenants.git" "${name}: sources" ;;
+      *)
+        expect_eq "$(q '.spec.generators[0].merge.mergeKeys | join(",")')" "env,id,generation" "${name}: merge keys"
+        expect_eq "$(q '[.spec.generators[0].merge.generators[].git | "\(.repoURL | sub(".*/"; "")) \(.requeueAfterSeconds)"] | join(",")')" "tenants.git 30,${repo}.git 30" "${name}: generators"
+        expect_eq "$(q '.spec.template.spec.syncPolicy.automated.allowEmpty')" "true" "${name}: allowEmpty"
+        expect_eq "$(q '.spec.template.spec.sources[0].targetRevision')" "{{ dig \"release\" \"chart\" \"${PLACEHOLDER}\" . }}" "${name}: product chart" ;;
+    esac
+  done
 done
 pf_start gitops svc/registry 5000
 expect_eq "$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${PF_PORT}/v2/charts/product/manifests/${PLACEHOLDER}")" "200" "placeholder chart in the registry"
 echo "  Applications: $(kc -n argocd get applications -o name | wc -l | tr -d ' ')"
-pass "two ApplicationSets in project tenants, the placeholder that tenant-manager knows and the registry holds (their condition is recorded, not asserted: the tenants repository starts empty)"
+pass "two ApplicationSets in project tenants, two in project products, the placeholder that tenant-manager knows and the registry holds (their condition is recorded, not asserted: the tenants repository starts empty)"
 
 step "B8 git server: anonymous read, one writer per repository"
 pf_start gitops svc/git 8080
@@ -245,12 +266,13 @@ sa="system:serviceaccount:control-plane:tenant-manager"
 may() { kc auth can-i "$@" -n argocd --as "$sa" 2>/dev/null || true; }
 for verb in get list watch patch; do expect_eq "$(may "$verb" applications.argoproj.io)" "yes" "${verb} applications"; done
 for verb in create update delete; do expect_eq "$(may "$verb" applications.argoproj.io)" "no" "${verb} applications"; done
-expect_eq "$(may get appprojects.argoproj.io/tenants)" "yes" "get AppProject tenants"
+for p in tenants products; do expect_eq "$(may get "appprojects.argoproj.io/${p}")" "yes" "get AppProject ${p}"; done
+expect_eq "$(may get appprojects.argoproj.io/default)" "no" "get another AppProject"
 for verb in list update patch; do expect_eq "$(may "$verb" appprojects.argoproj.io)" "no" "${verb} appprojects"; done
 expect_eq "$(may get secrets)" "no" "get secrets in argocd"
 # RBAC cannot narrow `patch`; the admission policy does. Tried on an Application that Argo CD leaves alone
 # (skip-reconcile), as the service, without writing anything (--dry-run=server runs admission).
-remove_policy_probe() { kc -n argocd delete application policy-probe --ignore-not-found >/dev/null 2>&1 || true; }
+remove_policy_probe() { kc -n argocd delete application policy-probe policy-probe-product --ignore-not-found >/dev/null 2>&1 || true; }
 trap 'remove_policy_probe; cleanup' EXIT
 kc apply -f - >/dev/null <<'EOF_PROBE'
 apiVersion: argoproj.io/v1alpha1
@@ -265,12 +287,20 @@ spec:
   syncPolicy: {syncOptions: [RespectIgnoreDifferences=true]}
 status: {sync: {status: OutOfSync, revisions: [aaaa, bbbb]}}
 EOF_PROBE
-as_service() { kc -n argocd patch application policy-probe --type merge --as "$sa" --dry-run=server -p "$1" 2>&1; }
+# The same in the project of the products, and as a control in one that is not the service's.
+kc -n argocd get application policy-probe -o json | jq '{apiVersion, kind, metadata: {name: "policy-probe-product", namespace: "argocd", annotations: {"argocd.argoproj.io/skip-reconcile": "true"}}, spec: (.spec | .project = "products"), status: {sync: {status: "OutOfSync", revisions: ["aaaa", "bbbb"]}}}' | kc apply -f - >/dev/null
+PROBE=policy-probe
+as_service() { kc -n argocd patch application "$PROBE" --type merge --as "$sa" --dry-run=server -p "$1" 2>&1; }
 good='{"operation":{"initiatedBy":{"username":"tenant-manager"},"info":[{"name":"Reason","value":"probe"}],"sync":{"prune":true,"revisions":["aaaa","bbbb"],"syncOptions":["RespectIgnoreDifferences=true"]}}}'
 # A policy takes a moment to be in force after its installation.
 label_refused() { ! as_service '{"metadata":{"labels":{"probe":"x"}}}'; }
 wait_for 60 "the admission policy" label_refused || fail "the admission policy does not refuse a label"
 out="$(as_service "$good")" || fail "the service may not start a sync: ${out}"
+PROBE=policy-probe-product; out="$(as_service "$good")" || fail "the service may not start a sync of a product: ${out}"
+kc -n argocd patch application policy-probe-product --type merge -p '{"spec":{"project":"default"}}' >/dev/null
+if out="$(as_service "$good")"; then fail "the service may start a sync in another project"; fi
+case "$out" in *"in projects tenants and products only"*) echo "  refused: a sync in another project" ;; *) fail "a sync in another project was refused for another reason: ${out}" ;; esac
+PROBE=policy-probe
 refused_patch() { # refused_patch <what> <jq change of the good patch>
   if out="$(as_service "$(jq -c "$2" <<<"$good")")"; then fail "the service may ${1}"; fi
   case "$out" in *tenant-manager*) echo "  refused: ${1}" ;; *) fail "${1} was refused for another reason: ${out}" ;; esac
@@ -287,7 +317,7 @@ refused_patch "start a sync as if Argo CD had" '.operation.initiatedBy.automated
 expect_eq "$(kc -n argocd get application policy-probe -o json | jq -r '.operation // "none"')" "none" "operation on the probe Application"
 remove_policy_probe
 trap cleanup EXIT
-pass "tenant-manager: 401 without a token; on Applications read and the start of a sync of the compared revisions, nine other patches refused by the admission policy; one AppProject to read; nothing else in argocd"
+pass "tenant-manager: 401 without a token; on Applications read and the start of a sync of the compared revisions, in the projects tenants and products only; nine other patches refused by the admission policy; two AppProjects to read; nothing else in argocd"
 
 step "B13 memory after the bootstrap (recorded, not asserted)"
 kc get node "$PROFILE" -o json | jq -r '"  node capacity memory: \(.status.capacity.memory), allocatable: \(.status.allocatable.memory)"'
@@ -553,7 +583,7 @@ answer="$(try_tls disable)"
 case "$answer" in *"pg_hba.conf rejects connection"*"no encryption"*) ;; *) fail "a login without TLS: expected a refusal by pg_hba, got '$(cut -c1-200 <<<"$answer")'" ;; esac
 pass "${all} sessions of OpenBao, all with TLS and a checked certificate; a login without TLS is refused by the server, the same one with TLS is not"
 
-# B20 to B23: the fence, the network of a move's files, the CA, the right of a move.
+# B20 to B24: the fence, the network of a move's files, the CA, the right of a move, the account of a product.
 # shellcheck source=../fence/check-live.sh
 . "${ROOT}/reference/gitops/fence/check-live.sh"
 

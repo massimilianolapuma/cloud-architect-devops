@@ -74,8 +74,8 @@ running_b="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "R
 # Peak of the run: the bootstrap as running now, four standard tenants (one of the internal class), globex, acme during
 # its move (the move render includes the freeze Job and the new cluster), and this script's
 # own pods (three probes of 64 MiB, the writer of 64 MiB, two web pods and a client of 32 MiB), and the
-# product of umbrella (a Pod of 16 MiB and its migration).
-check_b=$(( (3 * 64 + 64 + 3 * 32 + 2 * 16) * 1048576 ))
+# product of umbrella (two Pods of 16 MiB while a build changes, and its migration).
+check_b=$(( (3 * 64 + 64 + 3 * 32 + 3 * 16) * 1048576 ))
 planned=$(( running_b + 4 * std_b + prem_b + move_b + check_b ))
 mb() { echo "$(( $1 / 1048576 )) MiB"; }
 note "node container memory limit: $(mb "$node_limit")"
@@ -154,10 +154,14 @@ expect_eq "$before" "4 0" "onboarding commits before the duplicate (count, unsig
 expect_eq "$after" "4 0" "onboarding commits after the duplicate (count, unsigned)"
 expect_eq "$(head_sha)" "$head_before" "head after the duplicate"
 for id in acme globex initech umbrella; do
-  expect_eq "$(signed_log | grep -c " tenant(${id}): onboard$")" 1 "onboarding commits of ${id}"
+  # The platform's part first; the product may start by a second commit, once the first one was seen applied.
+  expect_eq "$(commits_of "$id")" "onboard,open-product" "commits of ${id}"
+  expect_eq "$(events_of "$id" | jq -r '[.[].kind | select(. == "product-opened" or . == "ready")] | join(",")')" "product-opened,ready" "order of the events of ${id}"
+  expect_eq "$(field "$id" .productWaits) $(grep -c '^productWaits:' "${WORK}/tenants/tenants/${id}.yaml" || true)" "false 0" "does the product of ${id} still wait: API, file"
+  expect_eq "$(apps_left "$id")" "tenant-${id} tenant-${id}--product" "Applications of ${id}"
 done
 memory "after A2"
-pass "A2: four tenants ready, never failed; 409 on the duplicate; exactly four onboarding commits, one per tenant, all signed with ${FPR: -16}"
+pass "A2: four tenants ready, never failed; 409 on the duplicate; exactly four onboarding commits, one per tenant, each followed by one that opens the product, all signed with ${FPR: -16}; two Applications for each"
 
 # ================================================================== A3
 step "A3 acme's database on the shared cluster; its role opens it and no other; globex has its own cluster"
@@ -327,14 +331,17 @@ release_setup
 BUILD="$(next_build)"
 BUILD_CHART="$(publish_build "$BUILD")"
 wait_state ops-hq ready $(( THQ + FAILED_AFTER )) "A13, the internal tenant of A12"
-acme_before="$(kc -n argocd get application tenant-acme -o jsonpath='{.status.operationState.finishedAt}')"
+last_syncs() { for a in tenant-acme tenant-acme--product; do app_json "$a" | jq -r '.status.operationState.finishedAt // "none"'; done | paste -sd ' ' -; }
+acme_before="$(last_syncs)"
 promote_test "$BUILD"
 T13=$SECONDS
 wait_field umbrella .product.chart "$BUILD_CHART" 600 "A13"
 measure "A13 release commit to the product's digest in the API: $((SECONDS - T13)) s"
 expect_eq "$(field umbrella '"\(.state) \(.product.placeholder)"')" "ready false" "umbrella with its product"
 expect_eq "$(replicas umbrella)" "1/1" "replicas of umbrella's product"
-expect_eq "$(kc -n argocd get application tenant-acme -o jsonpath='{.status.operationState.finishedAt}')" "$acme_before" "last sync of acme, in another environment"
+expect_eq "$(last_syncs)" "$acme_before" "last syncs of acme, in another environment"
+expect_eq "$(app_json tenant-umbrella--product | jq -r '.spec.project + " " + (.status.operationState.phase // "none")')" "products Succeeded" "umbrella's second Application"
+expect_eq "$(kc -n tenant-umbrella get deployment app -o json | jq -r '.metadata.annotations["argocd.argoproj.io/tracking-id"]')" "tenant-umbrella--product:apps/Deployment:tenant-umbrella/app" "whose object the product's Deployment is"
 expect_eq "$(field acme .product.placeholder)" true "acme still without a product"
 pass "A13: placeholder shown for four ready tenants; the release writer's commit gave umbrella its product, the API shows its digest, the state stayed ready; acme untouched"
 
@@ -347,6 +354,7 @@ wait_field umbrella .suspension applied 900 "A14"
 measure "A14 suspension asked to applied, with a product: $((SECONDS - T14)) s"
 expect_eq "$(replicas umbrella)" "0/" "replicas of umbrella's product once the suspension is applied"
 expect_eq "$(role_login umbrella)" f "umbrella's role may log in"
+expect_eq "$(kc -n tenant-umbrella get secret db-credentials --ignore-not-found -o name)" "" "umbrella's delivered credential"
 # A terminating Pod does not count for the health of its Deployment, so "applied" may come before its end.
 for _ in $(seq 1 24); do [ "$(app_pods umbrella)" = 0 ] && [ "$(sessions umbrella)" = 0 ] && break; sleep 5; done
 expect_eq "$(app_pods umbrella) $(sessions umbrella)" "0 0" "Pods and sessions of umbrella"
@@ -356,7 +364,8 @@ api DELETE /tenants/umbrella/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "DE
 wait_state umbrella ready $(( $(date +%s) + FAILED_AFTER )) "A14 resume"
 expect_eq "$(field umbrella '"\(.suspension) \(.product.chart)"')" "null ${BUILD_CHART}" "umbrella after the resume"
 expect_eq "$(replicas umbrella)" "1/1" "replicas after the resume"
-pass "A14: asked, then applied with no Pod, no session and logins refused; resumed on the same build"
+expect_eq "$(commits_of umbrella)" "onboard,open-product,suspend,resume,open-product" "commits of umbrella"
+pass "A14: asked, then applied with no Pod, no session and logins refused; resumed on the same build, in two commits"
 
 # ================================================================== A6
 step "A6 tier change of acme to premium with a writer running: offline import into acme's own cluster"
@@ -396,9 +405,10 @@ rows_bulk="$(shared tenant_acme "SELECT count(*) FROM bulk")"
 api PUT /tenants/acme/tier "$T_OPERATOR" '{"tier":"premium"}'
 T6="$(date +%s)"
 expect_eq "$CODE" 202 "PUT /tenants/acme/tier premium"
-expect_eq "$(printf '%s' "$BODY" | jq -r .state)" "migrating" "acme after the 202"
+# Tier and ring are the new ones with the copy only: first the service looks whether a product is behind the door.
+expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.state) \(.tier)"')" "migrating standard" "acme after the 202"
 # The new server has a CA of its own, made before the copy. The writer needs it when the credential changes.
-for _ in $(seq 1 60); do
+for _ in $(seq 1 120); do
   kc -n tenant-acme get secret tenant-acme-ca >/dev/null 2>&1 && break
   guard; sleep 5
 done
@@ -435,6 +445,9 @@ expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = '
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = 'tenant_acme'")" 0 "role tenant_acme left on the shared cluster"
 expect_eq "$(kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -l tenant.cad/id=acme -o name)" "" "Database and DatabaseRole objects of acme in data"
 expect_eq "$(tenant_json acme | jq -r '.tier + " " + .state')" "premium ready" "acme in the registry"
+commits="$(commits_of acme)"; expect_eq "$(cut -d, -f1-3 <<<"$commits")" "onboard,open-product,close-product" "commits of acme up to the start of the tier change"
+expect_eq "$(tr , '\n' <<<"$commits" | tail -n +3 | wc -l | tr -d ' ')" 4 "commits of the tier change"
+expect_eq "$(events_of acme | jq '[.[] | select(.kind == "tier-change-called-off")] | length')" 0 "call-offs of acme"
 note "commits of acme: $(signed_log | grep ' tenant(acme): ' | awk '{ $1 = substr($1, 1, 10); $3 = ""; print }' | paste -sd ';' -)"
 measure "A6 tier change, data move inside one Kubernetes cluster: downtime $(( first_dst_ms - first_err_ms )) ms (first refused write to first accepted write on the destination); data size ${size_pretty} (${size_bytes} bytes; ${rows_bulk} bulk rows + ${src_ok} writer rows); PUT to ready $(( T6R - T6 )) s"
 memory "after A6"
@@ -458,6 +471,7 @@ expect_eq "$CODE" 403 "approval by the requester"
 sleep 10
 expect_eq "$(state_of globex)" ready "globex after the refused approval"
 expect_eq "$(head_sha)" "$head_before" "head after the refused approval"
+end_pod globex probe # a purge waits for the last Pod of the tenant: A7b shows it
 api POST /tenants/globex/offboarding/approval "$T_OFF2"
 T7="$(date +%s)"
 expect_eq "$CODE" 202 "approval by offboarder-2"
@@ -467,6 +481,7 @@ while kc get namespace tenant-globex >/dev/null 2>&1; do
   guard; [ "$(date +%s)" -lt "$end" ] || fail "A7: namespace tenant-globex still there"; sleep 5
 done
 purge_order globex 1
+expect_eq "$(apps_left globex)" "" "Applications of globex, which nobody deleted by hand"
 note "namespace tenant-globex gone $(( $(date +%s) - T7 )) s after the approval"
 expect_eq "$(kc get clusters.postgresql.cnpg.io -A -o name | grep -c 'tenant-globex' || true)" 0 "CloudNativePG cluster of globex"
 expect_eq "$(state_of globex)" deleting "globex while its volumes are retained"
@@ -507,7 +522,16 @@ expect_eq "$(probe tenant-umbrella probe exec --db tenant_umbrella --sql "CREATE
 api DELETE /tenants/umbrella "$T_OFF1"; expect_eq "$CODE" 202 "DELETE /tenants/umbrella"
 api POST /tenants/umbrella/offboarding/approval "$T_OFF2"; expect_eq "$CODE" 202 "approval of umbrella by offboarder-2"; expect_eq "$(printf '%s' "$BODY" | jq -r .state)" suspended "umbrella after the approval"
 T7B="$(date +%s)"
+# The Pod `probe` is still there. "Applied" does not say that every Pod has ended, and a namespace that ends takes its
+# network policies away first: so the purge waits, and says for what.
+wait_field umbrella .suspension applied 900 "A7b"
+wait_field umbrella '(.waitsForPods // []) | join(",") | test("probe")' true 300 "A7b, what the purge waits for"
+note "waits for: $(field umbrella '.waitsForPods | join(", ")')"
+not_purged() { [ "$(field umbrella .state) $(events_of umbrella | jq '[.[] | select(.kind == "purge-started")] | length')" = "suspended 0" ]; }
+stays 60 "A7b: the purge went on over a living Pod" not_purged
+end_pod umbrella probe
 wait_state umbrella deleted $(( T7B + FAILED_AFTER )) "A7b"
+expect_eq "$(apps_left umbrella)" "" "Applications of umbrella, which nobody deleted by hand"
 note "umbrella deleted $(( $(date +%s) - T7B )) s after the approval"
 purge_order umbrella 1
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_umbrella'")" 0 "database tenant_umbrella"
@@ -531,31 +555,63 @@ expect_eq "$(generation_of umbrella)" 2 "generation of umbrella"
 expect_eq "$(field umbrella .product.placeholder)" true "umbrella generation 2 on the placeholder, not on the old build"
 expect_eq "$(shared tenant_umbrella "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")" 0 "user tables in the new tenant_umbrella"
 expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's rows (control)"
-pass "A7b: database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched; the old release file gave the new generation nothing"
+pass "A7b: no purge while a Pod was left, and it began by itself once that had ended; database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched; the old release file gave the new generation nothing"
 
 # ================================================================== A8
-step "A8 a commit signed with the service key, made outside the service, removes acme's and initech's files without a purge"
+step "A8 a commit signed with the service key, made outside the service, removes the files of acme, initech and umbrella without a purge"
 expect_eq "$(probe tenant-acme probe exec --db tenant_acme --sql "CREATE TABLE IF NOT EXISTS marks (note text); INSERT INTO marks VALUES ('acme before A8'); SELECT count(*) FROM marks")" "1" "marker row in acme's own cluster"
 for t in acme initech; do
   copy_secret "tenant-$t" db-credentials a8-credential
   probe_pod "tenant-$t" a8-probe a8-credential
 done
+# umbrella has a product, and loses its file at a bad moment: a migration runs, and its Pod takes its time to end. Both of
+# its Applications go; the guardrails of the namespace have to outlive the last Pod. Something looks at both all the time.
+# First a build whose Pods end slowly, then a second one whose migration is running when the file goes.
+drain 60
+BUILD="$(next_build)"; A8_FIRST="$(publish_build "$BUILD")"; promote_test "$BUILD"
+wait_field umbrella .product.chart "$A8_FIRST" 600 "A8, umbrella's product"
+runs_umbrella() { [ "$(replicas umbrella)" = 1/1 ]; }
+wait_for 300 "umbrella's product to run" runs_umbrella || fail "A8: umbrella's product does not run"
+slow_migration umbrella 150
+BUILD="$(next_build)"; A8_BUILD="$(publish_build "$BUILD")"; promote_test "$BUILD"
+migrating() { [[ ",$(migrations umbrella)," == *",migrate-${BUILD}-1 1 0,"* ]]; }
+wait_for 420 "umbrella's migration" migrating || fail "A8: the migration of ${BUILD} does not run: $(migrations umbrella)"
+GUARDS="${WORK}/guards"; : > "$GUARDS"
+watch_guards() { # one line for each look: how many Pods live, and how many of default-deny, quota and limits are there
+  local pods guards
+  while :; do
+    # The guardrails first: they may not have gone before the Pods, so a Pod that is seen after them counts.
+    if guards="$(kc -n tenant-umbrella get networkpolicies,resourcequotas,limitranges -o json 2>/dev/null | jq '[.items[].metadata.name | select(. == "default-deny" or . == "tenant-quota" or . == "tenant-defaults")] | length')" \
+      && pods="$(kc -n tenant-umbrella get pods -o json 2>/dev/null | jq '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")] | length')"; then echo "${pods:-0} ${guards:-0}" >> "$GUARDS"; fi
+    sleep 1
+  done
+}
+watch_guards & WATCH_PID=$!; disown "$WATCH_PID" 2>/dev/null || true; PF_PIDS+=("$WATCH_PID") # the end of the script ends it too
 fresh_clone
-g -C "${WORK}/tenants" rm --quiet tenants/acme.yaml tenants/initech.yaml
-g -C "${WORK}/tenants" -c "user.name=fault" -c "user.email=fault@cad.local" commit --quiet -S"$FPR" -m "remove acme and initech without a purge (A8)"
+g -C "${WORK}/tenants" rm --quiet tenants/acme.yaml tenants/initech.yaml tenants/umbrella.yaml
+g -C "${WORK}/tenants" -c "user.name=fault" -c "user.email=fault@cad.local" commit --quiet -S"$FPR" -m "remove acme, initech and umbrella without a purge (A8)"
 g_push -C "${WORK}/tenants" push --quiet origin HEAD:refs/heads/main
 T8="$(date +%s)"
 note "pushed $(head_sha | cut -c1-12), signature $(g -C "${WORK}/tenants" log -1 --format='%G? %GF')"
 gone=""
 while [ -z "$gone" ]; do
   guard
-  if ! kc -n argocd get application tenant-acme >/dev/null 2>&1 && ! kc -n argocd get application tenant-initech >/dev/null 2>&1; then gone=yes; break; fi
-  [ -n "$(signed_log | grep -E ' tenant\((acme|initech)\): restore$' || true)" ] && fail "A8: a file was restored before both Applications were gone"
-  [ $(( $(date +%s) - T8 )) -lt 600 ] || setup_fail "A8: Applications still there 10 minutes after the removal"
+  if apps_gone acme && apps_gone initech && apps_gone umbrella; then gone=yes; break; fi
+  [ -n "$(signed_log | grep -E ' tenant\((acme|initech|umbrella)\): restore$' || true)" ] && fail "A8: a file was restored before the Applications were gone"
+  [ $(( $(date +%s) - T8 )) -lt 1200 ] || setup_fail "A8: Applications still there 20 minutes after the removal: $(apps_left acme) $(apps_left initech) $(apps_left umbrella)"
   sleep 1
 done
-note "both Applications gone $(( $(date +%s) - T8 )) s after the push"
-for t in acme initech; do
+note "all six Applications gone $(( $(date +%s) - T8 )) s after the push"
+last_pod_gone() { [ "$(app_pods umbrella)" = 0 ]; }
+wait_for 180 "umbrella's last Pod" last_pod_gone || fail "A8: a Pod of umbrella runs on without an Application"
+kill "$WATCH_PID" >/dev/null 2>&1 || true
+looks="$(awk '$1 > 0 { n++ } END { print n + 0 }' "$GUARDS")"; bare="$(awk '$1 > 0 && $2 != 3 { n++ } END { print n + 0 }' "$GUARDS")"
+[ "$looks" -ge 30 ] || setup_fail "A8: only ${looks} looks at umbrella with a living Pod"
+expect_eq "$bare" 0 "looks at which a Pod of umbrella lived without default-deny, quota or limits (of ${looks})"
+expect_eq "$(kc -n tenant-umbrella get deployments,jobs -l app.kubernetes.io/part-of=product -o name)" "" "umbrella's product, once its Application has gone"
+expect_eq "$(kc -n tenant-umbrella get serviceaccount/product-deployer rolebinding/product-deployer rolebinding/tenant-manager-pods -o name | wc -l | tr -d ' ')" 3 "the account of umbrella's product and the two rights"
+slow_migration umbrella 0
+for t in acme initech umbrella; do
   note "left in tenant-${t} after its Application was deleted (recorded): $(kc -n "tenant-$t" get networkpolicies,resourcequotas,limitranges,secretstores.external-secrets.io,externalsecrets.external-secrets.io -o name | sed 's|\.[a-z0-9.-]*/|/|' | paste -sd ' ' - || true)"
 done
 expect_eq "$(kc get namespace tenant-initech tenant-acme -o name | sort | tr '\n' ' ')" "namespace/tenant-acme namespace/tenant-initech " "namespaces"
@@ -585,8 +641,8 @@ T8="$(date +%s)"
 restored=""
 while :; do
   guard
-  restored="$(signed_log | grep -E ' tenant\((acme|initech)\): restore$' || true)"
-  [ "$(printf '%s\n' "$restored" | grep -c restore || true)" -ge 2 ] && break
+  restored="$(signed_log | grep -E ' tenant\((acme|initech|umbrella)\): restore$' || true)"
+  [ "$(printf '%s\n' "$restored" | grep -c restore || true)" -ge 3 ] && break
   [ $(( $(date +%s) - T8 )) -lt 600 ] || fail "A8: the files were not restored within 10 minutes"
   sleep 2
 done
@@ -594,14 +650,15 @@ T8R="$(date +%s)"
 note "restore commits: $(printf '%s\n' "$restored" | awk '{ print substr($1, 1, 10), $2, $NF }' | paste -sd ';' -)"
 printf '%s\n' "$restored" | awk -v f="$FPR" '!(($2 == "G" || $2 == "U") && toupper($3) == toupper(f)) { bad = 1 } END { exit bad }' \
   || fail "A8: a restore commit is not signed with the service key"
-measure "A8 confirmation to both files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
+measure "A8 confirmation to the three files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
 [ $(( T8R - T8 )) -le $(( 2 * RECONCILER_PERIOD + 10 )) ] || fail "A8: restore took $(( T8R - T8 )) s, more than two periods (+10 s for git)"
-for t in acme initech; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
+for t in acme initech umbrella; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
 d=$(( $(date +%s) - T8R )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
-measure "A8 restore to both ready: ${d} s"
+measure "A8 restore to all three ready: ${d} s"
 expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row after the restore"
 expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row after the restore"
-pass "A8: with both Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; nothing written before two offboarders had confirmed the head, then both files restored within two reconciler periods; both ready again"
+expect_eq "$(field umbrella .product.chart) $(replicas umbrella)" "${A8_BUILD} 1/1" "umbrella's product after the restore"
+pass "A8: umbrella's product ended with its migration: ${looks} looks at a living Pod, none without default-deny, quota and limits; it is back on the same build; with all Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed and the rows were readable; nothing written before two offboarders had confirmed the head, then the files restored within two reconciler periods; all ready again"
 
 # ================================================================== A9
 step "A9 an unsigned commit adds tenants/intruder.yaml and sets lifecycle purge on initech"
@@ -628,7 +685,7 @@ while [ $(( $(date +%s) - T9 )) -lt "$WAIT9" ]; do
     recorded=yes
     note "ApplicationSet tenants-prod at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get applicationset tenants-prod -o json | jq -c '[.status.conditions[]? | select(.type == "ErrorOccurred") | {status, message: (.message | .[0:200])}]')"
     for app in tenant-initech tenant-acme tenant-intruder; do
-      note "${app} at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get application "$app" -o json 2>/dev/null | jq -c '{sync: .status.sync.status, revision: (.status.sync.revisions[2] // "" | .[0:12]), health: .status.health.status, conditions: [.status.conditions[]? | {type, message: (.message | .[0:160])}]}' || echo absent)"
+      note "${app} at +$(( $(date +%s) - T9 )) s: $(kc -n argocd get application "$app" -o json 2>/dev/null | jq -c '{sync: .status.sync.status, revision: (.status.sync.revisions[1] // "" | .[0:12]), health: .status.health.status, conditions: [.status.conditions[]? | {type, message: (.message | .[0:160])}]}' || echo absent)"
     done
   fi
   sleep 10

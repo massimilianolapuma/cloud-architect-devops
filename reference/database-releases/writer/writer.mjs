@@ -7,7 +7,7 @@ const num = (b) => b.split('.').map(Number);
 export const compare = (a, b) => { const [x, y] = [num(a), num(b)]; return x[0] - y[0] || x[1] - y[1] || (x[2] ?? 0) - (y[2] ?? 0); };
 const uniq = (l) => [...new Set(l.filter(Boolean))];
 const newestOf = (builds, release, ok = () => true) => Object.keys(builds).filter((b) => builds[b].release === release && ok(b)).sort(compare).at(-1);
-const closed = (t) => (t.lifecycle !== 'active' ? `the tenant is ${t.lifecycle}` : t.moving ? 'a change of tier is open' : null);
+const closed = (t) => (t.lifecycle !== 'active' ? `the tenant is ${t.lifecycle}` : t.moving ? 'a change of tier is open' : t.productWaits ? 'the product waits until the platform has opened the tenant' : null);
 const last = (t) => t.runs.at(-1);
 
 function fileFor(t, build, builds) {

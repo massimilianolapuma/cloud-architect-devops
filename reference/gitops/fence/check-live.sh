@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# B20 to B23 of reference/gitops/bootstrap/check.sh, which sources this file after B19: the fence at the cluster, and
-# what a move to another hub asks of the bootstrap. It uses kc, pf_start, fail, pass, step, expect_eq, wait_for,
+# B20 to B24 of reference/gitops/bootstrap/check.sh, which sources this file after B19: the fence at the cluster, and
+# what a move to another hub asks of the bootstrap, and (B24) the account of a product. It uses kc, pf_start, fail, pass, step, expect_eq, wait_for,
 # setup_fail, secret_field, login, cap_of, refused_login, GIT_SERVER_IMAGE and ROOT of that script. Results: reference/gitops/bootstrap/RESULTS.md.
 #
 # It asks as Argo CD's controller, with --dry-run=server, which runs admission and writes nothing. What only
@@ -10,10 +10,12 @@ step "B20 the fence: a tenant's Application writes the tenant chart's objects of
 argo="system:serviceaccount:argocd:argocd-application-controller"
 expect_eq "$(kc -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.template.spec.serviceAccountName}')" "${argo##*:}" "account of the application controller"
 expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data["application.resourceTrackingMethod"] // "none"')" "annotation" "tracking method, pinned"
-expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data["application.sync.impersonation.enabled"] // "false"')" "false" "impersonation, under which the controller has other names"
+expect_eq "$(kc -n argocd get configmap argocd-cm -o json | jq -r '.data["application.sync.impersonation.enabled"] // "false"')" "true" "impersonation: the platform's Applications name the controller's own account, the products another one"
 expect_eq "$(kc get validatingadmissionpolicy tenant-fence -o json | jq -c '.status.typeChecking.expressionWarnings // []')" "[]" "warnings of the policy"
 expect_eq "$(kc get validatingadmissionpolicy tenant-fence-delete -o json | jq -c '.status.typeChecking.expressionWarnings // []')" "[]" "warnings of the policy on deletions"
-for set in tenants-nonprod tenants-prod rehearsals; do
+expect_eq "$(kc -n argocd get appproject tenants -o json | jq -r '[.spec.destinationServiceAccounts[].defaultServiceAccount] | join(",")')" "argocd:${argo##*:}" "whom Argo CD writes the platform's part as: the account that this fence looks at"
+expect_eq "$(kc get validatingadmissionpolicy product-fence -o json | jq -c '.status.typeChecking.expressionWarnings // []')" "[]" "warnings of the policy on products"
+for set in tenants-nonprod tenants-prod products-nonprod products-prod rehearsals; do
   expect_eq "$(kc -n argocd get applicationset "$set" -o json | jq '.spec.template.spec.syncPolicy.syncOptions | index("FailOnSharedResource=true") != null')" "true" "FailOnSharedResource in ${set}"
 done
 class="$(kc -n argocd get configmap tenant-fence -o jsonpath='{.data.moveStorageClass}')"
@@ -79,6 +81,8 @@ living=0
 for kind in jobs.batch pods persistentvolumeclaims serviceaccounts roles.rbac.authorization.k8s.io rolebindings.rbac.authorization.k8s.io databases.postgresql.cnpg.io databaseroles.postgresql.cnpg.io \
   clusters.postgresql.cnpg.io externalsecrets.external-secrets.io secretstores.external-secrets.io passwords.generators.external-secrets.io networkpolicies.networking.k8s.io namespaces; do
   while read -r object; do
+    # A product's objects are written by another account: B24 is about those.
+    case "$(jq -r '.metadata.annotations["argocd.argoproj.io/tracking-id"] | split(":")[0]' <<<"$object")" in *--product) continue ;; esac
     out="$(kc replace --as "$argo" --dry-run=server -f - <<<"$object" 2>&1)" || case "$out" in *tenant-fence:*) fail "the fence refuses a living object: ${out}" ;; *) echo "  not asked ($(head -c 160 <<<"$out"))" ;; esac
     living=$((living + 1))
   done < <(kc get "$kind" -A -o json | jq -c '.items[] | select((.metadata.annotations["argocd.argoproj.io/tracking-id"] // "") | startswith("tenant-"))')
@@ -144,3 +148,79 @@ expect_eq "$(refused_login tenant-bprobe tenant-bprobe tenant-move)" "403" "an a
 expect_eq "$(refused_login provisioning provisioner tenant-move) $(refused_login provisioning shared-ca-reader tenant-move)" "403 403" "the platform's own accounts"
 b23_down; trap cleanup EXIT
 pass "each of two tenants whose names begin alike has its own key, pair and entry, and nothing of the other's; no other account gets the role"
+
+step "B24 the account of a product: its eight kinds in its tenant's namespace, and there not everything"
+# A namespace as the tenant chart makes it, without a tenant. Everything is asked with --dry-run=server, which runs the
+# rights and the admission policies and writes nothing.
+b24_down() { kc delete namespace tenant-bprobe tenant-bprobe-two --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+trap 'b24_down; cleanup' EXIT
+b24_free() { [ -z "$(kc get namespace tenant-bprobe tenant-bprobe-two --ignore-not-found -o name)" ]; }
+wait_for 180 "the namespace of B23 to go" b24_free || setup_fail "the namespace tenant-bprobe is still there"
+for ns in tenant-bprobe tenant-bprobe-two; do
+  kc create namespace "$ns" >/dev/null; kc -n "$ns" create serviceaccount product-deployer >/dev/null
+  kc -n "$ns" create rolebinding product-deployer --clusterrole=tenant-product-deployer "--serviceaccount=${ns}:product-deployer" >/dev/null
+done
+kc -n tenant-bprobe create serviceaccount tenant-secrets >/dev/null
+kc -n tenant-bprobe annotate serviceaccount tenant-secrets "argocd.argoproj.io/tracking-id=tenant-bprobe:/ServiceAccount:tenant-bprobe/tenant-secrets" >/dev/null
+kc -n tenant-bprobe create rolebinding tenant-manager-pods --clusterrole=tenant-pods-reader --serviceaccount=control-plane:tenant-manager >/dev/null
+deployer="system:serviceaccount:tenant-bprobe:product-deployer"
+b24_may() { kc auth can-i "$1" "$2" -n "$3" --as "$deployer" 2>/dev/null || true; }
+for kind in configmaps services serviceaccounts deployments.apps jobs.batch cronjobs.batch horizontalpodautoscalers.autoscaling poddisruptionbudgets.policy; do
+  for verb in get create update patch delete; do expect_eq "$(b24_may "$verb" "$kind" tenant-bprobe)" "yes" "product-deployer: ${verb} ${kind}"; done
+  for ns in tenant-bprobe-two data provisioning argocd; do expect_eq "$(b24_may create "$kind" "$ns")" "no" "product-deployer: create ${kind} in ${ns}"; done
+done
+for kind in secrets pods networkpolicies.networking.k8s.io roles.rbac.authorization.k8s.io rolebindings.rbac.authorization.k8s.io resourcequotas limitranges persistentvolumeclaims externalsecrets.external-secrets.io clusters.postgresql.cnpg.io; do
+  expect_eq "$(b24_may create "$kind" tenant-bprobe) $(b24_may delete "$kind" tenant-bprobe) $(b24_may get "$kind" tenant-bprobe)" "no no no" "product-deployer: create, delete, get ${kind}"
+done
+service_may() { kc auth can-i "$1" pods -n "$2" --as system:serviceaccount:control-plane:tenant-manager 2>/dev/null || true; }
+expect_eq "$(service_may list tenant-bprobe) $(service_may list tenant-bprobe-two) $(service_may delete tenant-bprobe)" "yes no no" "tenant-manager: list Pods where the tenant chart binds it, elsewhere, delete them"
+
+# The sample product, packaged and rendered as the release writer does it, with the mark that Argo CD writes.
+product="${WORK}/product"; mkdir -p "$product"
+node --input-type=module -e '
+const [piece, out] = process.argv.slice(1);
+const { packageProduct } = await import(`${piece}/charts/build.mjs`);
+const { renderChart, objects } = await import(`${piece}/writer/chart.mjs`);
+const { renderRelease } = await import(`${piece}/writer/format.mjs`);
+const commit = "c".repeat(40), chart = `sha256:${"d".repeat(64)}`, id = "bprobe", env = "test", generation = 1;
+const tgz = packageProduct({ version: "1.6.1", commit, imageDigest: `sha256:${"a".repeat(64)}`, out });
+const rendered = renderChart(tgz, { tenantText: `id: "bprobe"\nenv: "test"\ngeneration: 1\ntier: "standard"\nclass: "customer"\ncluster: "in-cluster"\nring: "standard"\nlifecycle: "active"\n`,
+  releaseText: renderRelease({ env, id, generation, release: { number: "1.6", build: "1.6.1", commit, chart, attempt: 1, config: { commit, values: {} } } }), expected: { expectedId: id, expectedEnv: env, expectedGeneration: "1", expectedChart: chart } });
+for (const o of objects(rendered)) {
+  const group = o.apiVersion.includes("/") ? o.apiVersion.split("/")[0] : "";
+  o.metadata.namespace = "tenant-bprobe"; o.metadata.annotations = { ...o.metadata.annotations, "argocd.argoproj.io/tracking-id": `tenant-bprobe--product:${group}/${o.kind}:tenant-bprobe/${o.metadata.name}` };
+  console.log(JSON.stringify(o));
+}' "$PROMOTION" "$product" > "${product}/objects"
+as_product() { kc create --as "$deployer" --dry-run=server -f - 2>&1; }
+b24_on() { ! jq -c 'select(.kind == "ConfigMap") | del(.metadata.annotations)' "${product}/objects" | as_product >/dev/null; }
+wait_for 60 "the fence around products" b24_on || fail "the fence around products is not in force"
+kinds=""
+while read -r object; do
+  out="$(as_product <<<"$object")" || fail "the sample product is refused: ${out}"; kinds="${kinds}$(jq -r .kind <<<"$object") "
+done < "${product}/objects"
+case " $kinds" in *" Deployment "*) ;; *) setup_fail "the sample product has no Deployment: ${kinds}" ;; esac
+b24_object() { # b24_object <apiVersion> <kind> [more, as JSON]: one with the product's mark
+  local more="${3:-}"; [ -n "$more" ] || more='{}'
+  jq -nc --arg v "$1" --arg k "$2" --argjson more "$more" '{apiVersion: $v, kind: $k, metadata: {name: "probe", namespace: "tenant-bprobe", annotations: {"argocd.argoproj.io/tracking-id": "tenant-bprobe--product:\($v | if contains("/") then split("/")[0] else "" end)/\($k):tenant-bprobe/probe"}}} * $more'
+}
+service="$(b24_object v1 Service '{"spec": {"ports": [{"port": 80}], "selector": {"app": "x"}}}')"; map="$(b24_object v1 ConfigMap)"; workload="$(jq -c 'select(.kind == "Deployment")' "${product}/objects")"
+for object in "$service" "$map"; do out="$(as_product <<<"$object")" || fail "control: a product's $(jq -r .kind <<<"$object") is refused: ${out}"; done
+b24_refused() { # b24_refused <what> <answer>
+  case "$2" in *product-fence:*) echo "  refused: $1" ;; *) fail "$1 was refused for another reason: $2" ;; esac
+}
+b24_no() { # b24_no <what> <object> <jq change>
+  local out; if out="$(jq -c "$3" <<<"$2" | as_product)"; then fail "a product may make $1"; fi; b24_refused "$1" "$out"
+}
+for account in tenant-secrets product-deployer tenant-bprobe; do b24_no "a Pod that runs as ${account}" "$workload" ".spec.template.spec.serviceAccountName = \"${account}\""; done
+b24_no "a Service on a node's port" "$service" '.spec.type = "NodePort"'
+b24_no "a Service with addresses outside" "$service" '.spec.externalIPs = ["192.0.2.1"]'
+b24_no "an object with a finalizer" "$map" '.metadata.finalizers = ["example.com/never"]'
+b24_no "an object with an owner" "$map" '.metadata.ownerReferences = [{apiVersion: "v1", kind: "ConfigMap", name: "x", uid: "x"}]'
+b24_no "an object with the platform's mark" "$map" '.metadata.annotations["argocd.argoproj.io/tracking-id"] |= sub("--product"; "")'
+b24_no "an object that Argo CD may replace" "$map" '.metadata.annotations["argocd.argoproj.io/sync-options"] = "Replace=true,Force=true"'
+if out="$(kc -n tenant-bprobe get serviceaccount tenant-secrets -o json | jq -c '.automountServiceAccountToken = true' | kc replace --as "$deployer" --dry-run=server -f - 2>&1)"; then fail "a product may change tenant-secrets"; fi
+b24_refused "a change of tenant-secrets" "$out"
+if out="$(kc -n tenant-bprobe delete serviceaccount tenant-secrets --as "$deployer" --dry-run=server 2>&1)"; then fail "a product may delete tenant-secrets"; fi
+b24_refused "the deletion of tenant-secrets" "$out"
+b24_down; trap cleanup EXIT
+pass "product-deployer has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product (${kinds% }) passes the fence, eleven other requests do not; tenant-manager lists Pods only where the tenant chart lets it"

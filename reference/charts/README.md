@@ -4,8 +4,8 @@ Two Helm charts of the tenant control plane (ADR 0006, plan Task 10).
 
 | Chart | What it installs | Example values |
 |---|---|---|
-| `tenant/` | One tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`, next to the product chart of the tenant's release file (ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/internal.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
-| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, one AppProject, the provisioning Jobs and their Pods, namespaces and PersistentVolumes, and the right to start a sync | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
+| `tenant/` | The platform's part of one tenant. Argo CD renders it once per tenant file, through `reference/gitops/applicationset.yaml`; the product is an Application of its own beside it (`reference/gitops/products-applicationset.yaml`, ADR 0012) | `examples/standard.yaml`, `examples/premium.yaml`, `examples/internal.yaml`, `examples/premium-move.yaml` (copy phase of a tier change): tenant files in the format of `reference/gitops/tenants/README.md` |
+| `tenant-manager/` | The service in namespace `control-plane`, with read access to Argo CD `Application` resources, the two AppProjects of tenants and products, the provisioning Jobs and their Pods, namespaces and PersistentVolumes, and the right to start a sync in those two projects. The right to list the Pods of a tenant is in the tenant chart | `examples/proof.yaml`: grace period 0, everything placed on the cluster that Argo CD calls `in-cluster` |
 
 ## `tenant/`
 
@@ -23,8 +23,10 @@ The chart also fails when the id or the cluster is not the one that the Applicat
 
 | Object | Where | Tier | Sync wave | Protection marks (`Prune=false,Delete=false`) |
 |---|---|---|---|---|
-| `Namespace` `tenant-<id>` (labels `tenant.cad/id`, `tenant.cad/env`, `tenant.cad/tier`, Pod Security `restricted`) | cluster | both | -2: before the product's workload, which goes to zero in wave -1 when the tenant is not active | yes |
-| `ResourceQuota` (requests only), `LimitRange` (`defaultRequest` only), NetworkPolicies of `reference/isolation/` | `tenant-<id>` | both | 0 | no |
+| `Namespace` `tenant-<id>` (labels `tenant.cad/id`, `tenant.cad/env`, `tenant.cad/tier`, Pod Security `restricted`) | cluster | both | -2: before everything else | yes |
+| `ServiceAccount` `product-deployer`, without a token in any Pod: whom Argo CD writes the product's Application as. `RoleBinding` `product-deployer` to the ClusterRole `tenant-product-deployer`, and `tenant-manager-pods` to `tenant-pods-reader`, so that the service sees the last Pod before a purge (`reference/gitops/bootstrap/manifests/tenant-access.yaml`) | `tenant-<id>` | both | -1 | yes, also at a purge |
+| `ResourceQuota` (requests only), `LimitRange` (`defaultRequest` only), NetworkPolicy `default-deny` | `tenant-<id>` | both | 0 | yes: they outlive the Application, because the product's can end later |
+| The other NetworkPolicies of `reference/isolation/` | `tenant-<id>` | both | 0 | no |
 | Egress to the shared cluster on 5432 | `tenant-<id>` | standard | 0 | no |
 | Ingress from the CloudNativePG operator (8000, 5432) and from the provisioning Job (5432); egress of the instance to the API server | `tenant-<id>` | premium | 0 | no |
 | `Role`/`RoleBinding`: the provisioner may `get` the one Secret holding the tenant role's credential | `data` or `tenant-<id>` | both | 0 | no |
@@ -36,7 +38,7 @@ The chart also fails when the id or the cluster is not the one that the Applicat
 | `Job` `provision-<id>-<digest>` (`reference/control-plane/provisioning/`), labelled with the tenant file's `generation`, `tier`, `lifecycle` and `move`, named after a digest of them: one Job per state, the old one pruned. A plain resource, not an Argo CD hook (see `reference/control-plane/RESULTS.md`). Not rendered while suspended | `provisioning` | both | 4 (6 in the copy phase, 5 when a database is dropped) | no |
 | `ServiceAccount` `tenant-secrets`, `SecretStore` `openbao` (the tenant's own OpenBao role), `ExternalSecret` `db-credentials`. The last two only for an active tenant, and in the copy phase of a tier change, which imports with the credential; none at purge | `tenant-<id>` | both | 0, 5, 6 | no |
 
-With `lifecycle: purge` every mark goes, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
+With `lifecycle: purge` every mark goes but those of `product-deployer` and the two RoleBindings, which the namespace takes along, the `Database` is declared absent and the role's reclaim policy becomes `delete`. The Job removes the tenant's OpenBao objects and verifies each absence (design D9). Removing the file then deletes the Application, and its finalizer deletes the rest. A file removed without a purge deletes the Application and none of the marked objects (A8 of the design, Task 11).
 
 **Tier change from standard to premium** (design D10; `move` in the tenant file, `reference/control-plane/README.md`):
 
@@ -60,7 +62,7 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 | `prepared` or `refused`, with `oldCopy` | no namespace, no Secret in one | open, to end its own sessions, as at a purge | no | `end-sessions` and `provision` in mode `deprovision` with `--keep-key true`; the database of the old copy is dropped, its credential and the entry of its last stop go |
 | `arriving` | off | open, for the Job | yes | `provision`; with `copied`, `move-<id>--in-<generation>-<digest>` and `move-<id>--erasures-<number>`; with `rehearsal` alone, the same as `move-<id>--rehearsal-in-...` |
 | `refused`, once that is gone | no namespace, database, login or Secret at all | none | no | `provision` in mode `end-move`, without a login: it deletes the pair |
-| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`, which ends the load before the product's waves; if the tenant is suspended, at its first resume |
+| accepted (`arrivalChart`, no `move`) | as `lifecycle` says | as `lifecycle` says | no | `provision`, which ends the load before the product may start; if the tenant is suspended, at its first resume |
 | `rehearsal`, source | unchanged | unchanged | yes | `move-<id>--rehearsal-<number>`, in a second Application |
 
 - *Where it loads*: into the empty `tenant_<id>` that the arriving tenant has, a rehearsal too. There is no second database, no key of a copy and no closed namespace, and the product does not run on a copy.
@@ -72,7 +74,8 @@ A tenant file with a `move` and tier `standard`, or with `move: premium-to-stand
 - *The rehearsal at the source* is the Application `tenant-<id>--rehearsal` (`reference/gitops/rehearsals.yaml`), from this chart with `platform.part=rehearsal`: a sync waits for its Jobs, and would hold back a suspension.
 - *A file that closes a tenant always renders*: `rehearsal` is ignored where it does not belong, and a suspended tenant misses no field of a move.
 - *The account* may list the Pods of its tenant's namespace (Role `move-tenant-<id>`) and is bound, beside the provisioner, to the Role that opens the one Secret with the tenant's login. In OpenBao it takes the role `tenant-move` of the bootstrap (`reference/gitops/bootstrap/openbao/tenant-move.hcl`).
-- *The Jobs of a move* are in wave 8, `erasures` in 9: before the product's first wave (10), so that at the acceptance account, Pod and Jobs are pruned before the product starts. They have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
+- *The run `out`* first waits until no Pod of the tenant is left, at most `platform.provisioning.podsWaitSeconds` (2700, and never more). If one is, it ends with exit code 12, nothing was changed, and no further try begins. Its deadline is 17,100 s: that wait and the four hours of its work.
+- *The Jobs of a move* are in wave 8, `erasures` in 9. At the acceptance account, Pod and Jobs are pruned before this Application counts as applied, and the product waits for that (`productWaits`). They have the label `tenant.cad/mode`; those of a stop also `tenant.cad/stop`, those of a rehearsal `tenant.cad/rehearsal` instead. A Job that has to run again is deleted, and Argo CD makes it again. The digest in a name is of what came from the source, because a Job cannot be changed.
 - *What Argo CD may apply for a tenant* is fixed at the API server too: `reference/gitops/fence`. A change of this chart changes that policy.
 
 **The CA of the database servers.** Every Job that connects checks who its server is; otherwise an impostor could answer "this database does not exist" before the sign-in. `platform.sharedDatabase.caSecret` names a Secret in `provisioning` that holds `ca.crt` of the shared server and nothing else. It is required. The bootstrap makes the Secret (`manifests/shared-ca.yaml`) and writes its name into the values of the cluster.

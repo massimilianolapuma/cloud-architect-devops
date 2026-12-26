@@ -1,8 +1,8 @@
 # The fence around a tenant's Applications
 
 Two policies. `tenant-fence.yaml` looks at what Argo CD's own account writes, `product-fence.yaml` at what it writes as the
-account `product-deployer` of a tenant's namespace, for the product's own Application `tenant-<id>--product`. **Until the
-ApplicationSets of the products are there, nothing is written by that account, and the first policy covers both charts.**
+account `product-deployer` of a tenant's namespace, for the product's own Application `tenant-<id>--product`. Which account
+it is comes from the AppProject (`destinationServiceAccounts`), with Argo CD's impersonation, on and enforced since the split.
 
 `tenant-fence.yaml` is a ValidatingAdmissionPolicy for everything that Argo CD's application controller creates or
 changes. A tenant's Application holds two charts, the platform's tenant chart and the product's. The release
@@ -23,7 +23,7 @@ in the tenant's namespace.
 | `lib.mjs`, `cnpg-filled.json` | The schemas of the pinned versions, and the defaults that the API server and CloudNativePG add |
 | `fence.check.mjs`, `eval/` | W0 to W8, part of `task charts:check`. The expressions run in the API server's own code (`k8s.io/apiserver` 0.37.0) |
 | `fill-cnpg.sh`, `fill-cnpg.mjs` | Make `cnpg-filled.json` again, with the operator's own code at the version of `versions.sh`; `--check` only compares |
-| `check-live.sh` | B20 to B23 of `reference/gitops/bootstrap/check.sh`; results in its `RESULTS.md` |
+| `check-live.sh` | B20 to B24 of `reference/gitops/bootstrap/check.sh`; results in its `RESULTS.md` |
 
 **After a change of the tenant chart**: `node reference/gitops/fence/generate.mjs`. Without it `task charts:check` fails
 (W0, W1). The Job in `provisioning` is written by hand, because its arguments are partly free.
@@ -49,7 +49,7 @@ What the account may touch is a right: eight kinds in its own namespace, five ve
 4. No owner, finalizer, hook or sync option.
 5. No Pod runs as `product-deployer`, `tenant-secrets` or `tenant-*`, and no account of the product has such a name.
 
-It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. No cluster has run it yet.
+It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. B24 asks a cluster for it, `task ref:product-application` with a real sync; neither has run yet.
 
 ## When the fence refuses a sync in the night
 
@@ -81,7 +81,7 @@ Read in the source of Argo CD v3.6.7, the version of `versions.sh`. Of what foll
 - Apply, server-side apply, replace and create send that same object (`gitops-engine/pkg/sync/sync_context.go`, `applyObject`). For Roles and RoleBindings `kubectl auth reconcile` runs first and keeps the annotations of the living object: then the id is the older one, and a wrong one is refused.
 - A hook with `generateName` gets its name after the tracking id, so the policy compares kind and namespace with the id, not the name.
 - **It holds for the method `annotation`**, the default. With `label` there is no annotation and everything is refused. CRDs get none; the AppProject allows none.
-- Not covered: `argocd-server`, which acts for a signed-in person with another account; a destination in another cluster, where Argo CD has another name; impersonation, which is off.
+- Not covered: `argocd-server`, which acts for a signed-in person with another account; a destination in another cluster, where Argo CD has another name; an AppProject that names another account than the controller's for a tenant's Application (B20 compares it).
 
 ## Deletions
 

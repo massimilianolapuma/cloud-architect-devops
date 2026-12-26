@@ -6,9 +6,10 @@ This brings up, on the minikube profile `cad` of the dedicated Podman machine `c
 |---|---|---|---|
 | Argo CD with the ApplicationSet and notifications controllers | `argocd` | v3.6.7, chart `argo-cd` 10.20.13 | Helm, `values/argocd.yaml`: one replica each; no Dex, no commit server; the notifications controller (on since 2026-12-10, for the tenant-releases proof, which shares this Argo CD) has no service, template or subscription of its own; health check for `DatabaseRole`; health check for a CloudNativePG `Cluster` that counts a hibernated one as healthy (Argo CD's own calls it `Suspended`, and the sync that suspends a premium tenant would wait for ever in its wave); the public keys of the service, of the release writer (two) and of the emergency in `argocd-gpg-keys-cm`; repositories of existing Applications looked at every 30 s (`timeout.reconciliation`, a setting of the proof added for Task 11) |
 | AppProject `tenants` | `argocd` | | `manifests/appproject.yaml`: `sourceIntegrity` in mode `strict` on the tenants repository, trusting the service's key, and on each release repository, trusting its writer's key and the emergency key; destinations `tenant-*`, `data`, `provisioning`; only the kinds of the tenant chart and those that the release writer lets into a product chart |
-| AppProject `products` | `argocd` | | `manifests/appproject-products.yaml`: for the products' own Applications, which no ApplicationSet makes yet. Destination `tenant-*` only, the eight kinds of a product, the same keys as `tenants`, and Argo CD writes as `product-deployer` of the tenant's namespace once impersonation is on. **It is off, so the entries `destinationServiceAccounts` of all projects have no effect yet.** A sync window goes into both projects |
+| AppProject `products` | `argocd` | | `manifests/appproject-products.yaml`: for the products' own Applications. Destination `tenant-*` only, the eight kinds of a product, the same keys as `tenants`, and Argo CD writes as `product-deployer` of the tenant's namespace. **Impersonation is on and enforced** (`values/argocd.yaml`), so every AppProject names an account in `destinationServiceAccounts`, also those of the proofs: without one a sync fails, and a deletion runs with the controller's rights. A sync window goes into both projects |
 | ClusterRoles `tenant-product-deployer`, `tenant-pods-reader` | cluster | | `manifests/tenant-access.yaml`, applied before the projects. The tenant chart binds them in each tenant's namespace: the first to `product-deployer`, the second, `list` on Pods, to `tenant-manager` |
-| ApplicationSets `tenants-nonprod`, `tenants-prod` | `argocd` | | `../applicationset.yaml`, printed twice by `../applicationsets.sh`: tenant files merged with the release files of one repository, the product chart by digest, the destination from `cluster` (ADR 0012). A hub that serves production only needs one of the two |
+| ApplicationSets `tenants-nonprod`, `tenants-prod` | `argocd` | | `../applicationset.yaml`, printed twice by `../applicationsets.sh`: the platform's part of each tenant, `tenant-<id>`, from its tenant file alone; the destination from `cluster` (ADR 0012) |
+| ApplicationSets `products-nonprod`, `products-prod` | `argocd` | | `../products-applicationset.yaml`, printed twice too: the product of each tenant, `tenant-<id>--product`, tenant files merged with the release files of one repository, the chart by digest, or the placeholder. A hub that serves production only needs one of the two |
 | ApplicationSet `rehearsals` | `argocd` | | `../rehearsals.yaml`: the rehearsal of a move to another hub, as an Application of its own |
 | Fence: policies `tenant-fence`, `tenant-fence-delete`, `product-fence`, ConfigMap `argocd/tenant-fence` | cluster | | `../fence/tenant-fence.yaml` with this cluster's API server, and `../fence/product-fence.yaml`, applied before the platform repository is written. It knows an object's Application by the tracking annotation, so `application.resourceTrackingMethod` is pinned in `values/argocd.yaml` |
 | CloudNativePG operator | `cnpg-system` | 1.30.2, chart `cloudnative-pg` 0.29.2 | Helm, `values/cnpg.yaml` |
@@ -118,10 +119,12 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B23), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B24), then the provisioning Job tests
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
+
+`CAD_PODS_WAIT_SECONDS`, 0 to 2700, is how long a stop for a move waits for the tenant's last Pod on this hub; without it the chart's 45 minutes hold. `up.sh` writes it into the values of the cluster. The two proofs of a move set 120.
 
 `CAD_PROFILE` names the profile: `cad`, the default, or `cad-b` together with `CAD_MIGRATION_PROOF=yes`, for the proof of the provider migration. Every script here refuses any other name before its first command (`reference/testbed/which-profile.sh`).
 
@@ -134,13 +137,13 @@ The profile is created by `reference/testbed/profile.sh`, the one helper that `r
 - **B3:** the running versions are the pinned ones;
 - **B4:** OpenBao is initialised, unsealed and not in dev mode, on PostgreSQL; its key and its shares are in no Secret, and the listener for a new root token is not there;
 - **B5:** the provisioner writes credentials and keys of tenants, and no policy and no role;
-- **B6:** the AppProject is `strict` on each of the three repositories of files, with its own keys, and the four keys are in the repo-server keyring;
-- **B7:** the two ApplicationSets have the fixed project, the Merge, the 30-second requeue and `retry.refresh`, and the placeholder that tenant-manager knows and the registry holds;
+- **B6:** both AppProjects are `strict` on each of the three repositories of files, with its own keys, and the four keys are in the repo-server keyring; impersonation is enforced, and every project names the account that Argo CD writes as;
+- **B7:** the four ApplicationSets have their fixed project, the generators, the 30-second requeue and `retry.refresh`, those of the products `allowEmpty`, and the placeholder that tenant-manager knows and the registry holds;
 - **B8:** reads of the Git server are anonymous, and each repository takes a push from its own writer and nobody else;
 - **B9:** an unsigned commit of `tenants.git`, on a throwaway branch, is refused by source integrity (probe removed afterwards);
 - **B10:** no database of the two clusters grants CONNECT to PUBLIC;
 - **B11:** the two StorageClasses are right;
-- **B12:** `tenant-manager` answers `401` without a token; on Applications it may read and patch, and of nine patches that would do more than start a sync of the compared revisions the admission policy refuses each (`--dry-run=server`, as the service account).
+- **B12:** `tenant-manager` answers `401` without a token; on Applications of the two projects it may read and patch, and of nine patches that would do more than start a sync of the compared revisions the admission policy refuses each (`--dry-run=server`, as the service account).
 
 It also records the memory of node and machine (**B13**), and asserts:
 
@@ -151,20 +154,21 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value.
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 - **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
-- **B20:** the fence (`../fence/check-live.sh`): the tenant chart's objects pass, new and living; others are refused by the policy itself; `proofs` is empty, impersonation is off.
+- **B20:** the fence (`../fence/check-live.sh`): the tenant chart's objects pass, new and living; others are refused by the policy itself; `proofs` is empty, and the project `tenants` names the account that this policy looks at.
 - **B21:** a Pod with the label `tenant.cad/network: none` in `provisioning` reaches neither OpenBao, the shared server, DNS nor the API server; the same Pod without it reaches them all. It names, and fails on, every Role and RoleBinding with `cad.piece=provider-migration` that a killed step of a move has left there.
 - **B22:** `provisioning` has the CA certificate of the shared server, and nobody there reads its key.
 - **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
+- **B24:** the account of a product has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product passes the fence; a Pod with an account of the platform, a Service that is reached from outside, a finalizer, an owner, and a change or deletion of `tenant-secrets` are refused by the policy itself; `tenant-manager` lists Pods only where the tenant chart lets it.
 
-All twenty-three passed on 2026-12-25: `RESULTS.md`.
+B1 to B23 passed on 2026-12-25 (`RESULTS.md`), before the products had Applications of their own. **B6, B7, B12, B20 and B24 as they are now have not run yet.**
 
-**A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried.
+**A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried. **A hub with `tenants-*` but no `products-*`** has the product inside the tenant's Application. If it has tenants, `up.sh` stops too: new ApplicationSets alone would make every product anew. The way over is `../split/README.md`.
 
 **A living platform of an earlier bootstrap has no way over to this one.** `up.sh` stops when OpenBao names no folder of keys, or when nothing says that its configuration came to its end. The tenant chart has none either: its Jobs are named after the state of the tenant, not after the chart, and a Job's Pod template cannot change, so a new chart over living tenants makes their syncs fail. For the proof, a new profile; an installation needs a migration, which is not written.
 
-**What a release writer's key reaches.** Tenant and product share one project, so a product chart can name any object of the kinds above in any of its destinations, `provisioning` and `data` included, where a Job could run as the provisioner. What refuses such a chart is the release writer (`checkObjects` in `reference/gitops-promotion/writer/chart.mjs`: no namespace, no other kind), not Argo CD; since 2026-12-25 the fence at the API server (`../fence/README.md`) also checks what Argo CD makes, changes and deletes for a tenant. Whoever holds a writer's key, its credential and a place in the registry is therefore inside the trust boundary of the hub, as ADR 0012 says.
+**What a release writer's key reaches.** The product's Application is of a project with one destination, the tenant's namespace, and Argo CD writes it as an account that has eight kinds there and nothing elsewhere. So a chart that names an object in `provisioning`, in `data` or in another tenant's namespace is refused by the project, by the API server's rights, and by the fence (`../fence/README.md`), whatever the release writer let through. What is left to whoever holds a writer's key, its credential and a place in the registry: everything that a product may do in the namespaces of its environment's tenants, their data included, as ADR 0012 says.
 
-**The writer's check sees a chart at one moment** (found by review on 2026-12-25). Argo CD renders the chart again whenever the tenant file changes, so a template that depends on such a value can pass the check and render something else later. A product chart is therefore trusted code too, whoever holds the key: its templates are read in review. The fence checks at the API server what Argo CD really sends; `../fence/README.md` says what it does not catch.
+**The writer's check sees a chart at one moment** (found by review on 2026-12-25). Argo CD renders the chart again whenever the tenant file changes, so a template that depends on such a value can pass the check and render something else later. A product chart is therefore trusted code too, whoever holds the key: its templates are read in review. Rights and fence check at the API server what Argo CD really sends; `../fence/README.md` says what it does not catch.
 
 Facts observed: `RESULTS.md`.
 

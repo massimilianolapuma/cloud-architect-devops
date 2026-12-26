@@ -123,9 +123,34 @@ test('the placeholder is the one of this version: kept if the registry has it, p
   // No number of its own in the script: it follows the chart.
   assert.doesNotMatch(readFileSync(join(here, 'parts.sh'), 'utf8'), /manifests\/0\.0\.|product-0\.0\./);
 });
-test('the ApplicationSet of the rehearsals comes with the other two', () => {
+test('the ApplicationSet of the rehearsals comes with the other four', () => {
   const r = bash(`${APPLY} esac; }\nPLACEHOLDER=sha256:0\npart_applicationsets`); assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(yaml(r.read('applied')).map((o) => o.metadata.name).sort(), ['rehearsals', 'tenants-nonprod', 'tenants-prod']);
+  assert.deepEqual(yaml(r.read('applied')).map((o) => o.metadata.name).sort(), ['products-nonprod', 'products-prod', 'rehearsals', 'tenants-nonprod', 'tenants-prod']);
+});
+test('tenant-manager knows the project of the products, the placeholder, and how late a comparison has to be', () => {
+  const r = bash(`hc() { printf '%s\\n' "$@" > "$OUT/helm"; }\nkc() { :; }\nPLACEHOLDER=sha256:7\npart_tenant_manager --set recovery.enabled=true`); assert.equal(r.status, 0, r.stderr);
+  const args = r.read('helm').split('\n');
+  for (const set of ['observer.placeholderChart=sha256:7', 'argocd.productsProject=products', 'observer.closeSettleSeconds=60', 'recovery.enabled=true']) assert.equal(args[args.indexOf(set) - 1], '--set', set);
+  // More than what Argo CD may keep, and the 20 s of a release writer that has looked.
+  const cm = JSON.parse(execFileSync('yq', ['-o=json', '.configs.cm', join(here, 'values/argocd.yaml')], { encoding: 'utf8' }));
+  assert.ok(60 > parseInt(cm['timeout.reconciliation'], 10) + parseInt(cm['timeout.reconciliation.jitter'], 10) + 20);
+  // The project and the ApplicationSets have to be there before the service that looks for them.
+  for (const f of ['up.sh']) { const text = readFileSync(join(here, f), 'utf8'); const at = (w) => text.search(new RegExp(`^ *${w}$`, 'm')); assert.ok(at('part_project') > 0 && at('part_project') < at('part_applicationsets') && at('part_applicationsets') < at('part_tenant_manager')); }
+});
+test('a hub whose tenants still have one Application each is not switched by the bootstrap: their products would be made anew', () => {
+  const hub = (sets, apps, fails = '') => bash(`kc() { case "$*" in ${fails} *applicationsets*) echo '${JSON.stringify({ items: sets.map((project) => ({ spec: { template: { spec: { project } } } })) })}' ;; *"get applications"*) echo '${JSON.stringify({ items: apps.map((project) => ({ spec: { project } })) })}' ;; *crd*) echo crd ;; esac; }\npart_layout`);
+  const r = hub(['tenants', 'tenants', 'tenants'], ['tenants']); assert.notEqual(r.status, 0); assert.match(r.stderr, /reference\/gitops\/split\/README\.md/);
+  for (const [sets, apps] of [[[], []], [['tenants', 'tenants', 'products', 'products'], ['tenants', 'products']], [['tenants'], []], [['gitops-promotion'], ['gitops-promotion']]]) { const ok = hub(sets, apps); assert.equal(ok.status, 0, ok.stderr); }
+  assert.notEqual(hub([], [], '*applications.*|*"get applications"*) return 1 ;;').status, 0, 'a cluster that does not answer');
+  assert.equal(bash('kc() { case "$*" in *crd*) ;; *) return 1 ;; esac; }\npart_layout').status, 0, 'a new cluster has no Argo CD yet');
+  const up = readFileSync(join(here, 'up.sh'), 'utf8'); assert.ok(up.indexOf('\npart_layout\n') > 0 && up.indexOf('\npart_layout\n') < up.indexOf('\npart_images\n'));
+});
+test('how long a stop waits for the last Pod: the chart says it, or this cluster by CAD_PODS_WAIT_SECONDS', () => {
+  const values = (set) => bash(`${set}\ncluster_values 192.0.2.77 6443 > "$OUT/values"`);
+  const read = (r) => JSON.parse(execFileSync('yq', ['-o=json', '.platform', join(r.dir, 'values')], { encoding: 'utf8' }));
+  assert.equal(read(values('unset CAD_PODS_WAIT_SECONDS')).provisioning, undefined);
+  for (const n of ['0', '120', '2700']) assert.deepEqual(read(values(`export CAD_PODS_WAIT_SECONDS=${n}`)).provisioning, { podsWaitSeconds: Number(n) });
+  for (const bad of ['2701', '-1', 'two', '1e3', '"1 2"', '00120']) { const r = values(`export CAD_PODS_WAIT_SECONDS=${bad}`); assert.notEqual(r.status, 0, bad); assert.match(r.stderr, /CAD_PODS_WAIT_SECONDS/); }
 });
 
 // --- the CA of the shared server -----------------------------------------------------------------------------------

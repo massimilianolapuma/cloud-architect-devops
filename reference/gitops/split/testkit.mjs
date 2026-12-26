@@ -99,6 +99,7 @@ function helm() {
   if (args[1] !== 'cad') return bad('a call without the context');
   const rest = args.slice(2);
   if (rest[0] === 'get') return out(s.release);
+  if (rest.includes('--help')) return out('--force-conflicts');
   if (rest[0] === 'upgrade') { s.release.argocd.productsProject = /argocd\.productsProject=(\S*)/.exec(rest.join(' '))[1]; return did(`helm productsProject=${s.release.argocd.productsProject}`); }
   return bad(`not known here: helm ${rest.join(' ')}`);
 }

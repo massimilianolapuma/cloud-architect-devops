@@ -14,7 +14,7 @@ test('L5 control: an active, healthy tenant goes one release forward; the logins
   assert.deepEqual(r.file, { build: '1.7.0', attempt: 1, previous: '1.6', logins: ['1.7', '1.6', '1.5'] });
 });
 test('L5 a tenant that is not active is skipped; so is one with an open change of tier', () => {
-  for (const more of [{ lifecycle: 'suspended' }, { lifecycle: 'purge' }, { moving: true }]) {
+  for (const more of [{ lifecycle: 'suspended' }, { lifecycle: 'purge' }, { moving: true }, { productWaits: true }]) {
     const r = advance(tenant([f('1.6.1')], more), '1.7.0', ctx()); assert.equal(r.file, undefined); assert.ok(r.skip);
     assert.equal(cleanUp(tenant([f('1.6.1', 0, { logins: ['1.6', '1.5', '1.4'] })], more)).file, undefined);
   }

@@ -17,7 +17,7 @@ public class MoveOptionsTests
     [Fact]
     public void EveryJobOfTheChart_IsUnderstood()
     {
-        Assert.Equal(28, Jobs.Length);
+        Assert.Equal(35, Jobs.Length);
         Assert.Equal(["deprovision", "end-move", "end-sessions", "erasures", "freeze", "in", "out", "pair", "provision", "rehearsal"], Jobs.Select(j => j[3]).Distinct().Order(StringComparer.Ordinal));
         Assert.All(Jobs, j => Assert.NotNull(Parse(j[2..])));
     }
@@ -49,7 +49,7 @@ public class MoveOptionsTests
         {
             Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. without, Flag, bad]));
         }
-        string[][] others = [Args("copied", "move-acme--in-"), Args("copied", "move-acme--erasures-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-"), Args("refused", "provision-")];
+        string[][] others = [Args("copied", "move-acme--in-"), Args("copied", "move-acme--erasures-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-"), Args("refused-prepared", "provision-")];
         Assert.All(others, args => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, Flag, "60"])));
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("departing", "provision-"), Flag, "60"]));
     }
@@ -77,7 +77,9 @@ public class MoveOptionsTests
         Assert.Equal((MoveState.Accepted, 5L, null), (Job("accepted").MoveState, Job("accepted").Generation, Job("accepted").Stop));
         Assert.Equal((null, null, 123456789L), (Job("called-off").MoveState, Job("called-off").Generation, Job("called-off").Stop));
         Assert.Equal((JobMode.Deprovision, null, 123456789L), (Job("departed-purge").Mode, Job("departed-purge").MoveState, Job("departed-purge").Stop));
-        Assert.Equal((MoveMode.EndMove, "tenant-acme--move-5"), (MoveOptions.Parse(Args("refused", "provision-")).Mode, MoveOptions.Parse(Args("refused", "provision-")).Pair));
+        // A refused arrival that had a database: the Job of a purge first, and only then the end of the move.
+        Assert.Equal((JobMode.Deprovision, null), (Job("refused").Mode, Job("refused").MoveState));
+        Assert.Equal((MoveMode.EndMove, "tenant-acme--move-5"), (MoveOptions.Parse(Args("refused-prepared", "provision-")).Mode, MoveOptions.Parse(Args("refused-prepared", "provision-")).Pair));
     }
 
     [Theory]

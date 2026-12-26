@@ -65,7 +65,7 @@ test('every ApplicationSet of the pieces is of the fence, of a proof that opens 
   const files = execFileSync('git', ['grep', '-l', '-E', '^kind: ApplicationSet', '--', 'reference'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').sort();
   const names = Object.fromEntries(files.map((f) => [f, execFileSync('yq', ['-r', 'select(.kind == "ApplicationSet") | .spec.template.metadata.name', join(ROOT, f)], { encoding: 'utf8' }).trim()]));
   assert.deepEqual(names, {
-    'reference/gitops-promotion/manifests/applicationset.yaml': 'tenant-{{ .id }}', 'reference/gitops/applicationset.yaml': 'tenant-{{ .id }}', 'reference/gitops/rehearsals.yaml': 'tenant-{{ .id }}--rehearsal',
+    'reference/gitops-promotion/manifests/applicationset.yaml': 'tenant-{{ .id }}', 'reference/gitops/applicationset.yaml': 'tenant-{{ .id }}', 'reference/gitops/products-applicationset.yaml': 'tenant-{{ .id }}--product', 'reference/gitops/rehearsals.yaml': 'tenant-{{ .id }}--rehearsal',
     'reference/tenant-recovery/manifests/argocd.yaml': 'tenant-{{ .id }}', 'reference/tenant-releases/manifests/applicationset.yaml': names['reference/tenant-releases/manifests/applicationset.yaml'],
   });
   assert.doesNotMatch(names['reference/tenant-releases/manifests/applicationset.yaml'], /^tenant-/);
