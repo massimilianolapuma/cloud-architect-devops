@@ -307,7 +307,7 @@ kc -n argocd delete applicationset products-nonprod products-prod >/dev/null
 # The keys are those of this hub.
 set_spec tenants "$(jq -c --slurpfile now "${SAVED}/tenants" '.spec | .sourceIntegrity = $now[0].sourceIntegrity' "${HERE}/one-application/appproject.json")"
 for s in tenants-nonprod tenants-prod; do sed "s|__PLACEHOLDER__|${PLACEHOLDER}|g" "${HERE}/one-application/${s}.json" | kc apply -f - >/dev/null; done
-force=""; case "$(helm upgrade --help)" in *--force-conflicts*) force=--force-conflicts ;; esac
+force=""; case "$(helm help upgrade)" in *--force-conflicts*) force=--force-conflicts ;; esac
 hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= >/dev/null
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null; tm_forward
 

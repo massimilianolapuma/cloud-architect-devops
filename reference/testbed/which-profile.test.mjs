@@ -68,7 +68,7 @@ const lines = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/^\s*(#|desc:|e
 const NAMED = String.raw`"?\$\{?(?:CTX|PROFILE)\}?"?`;
 const OK = {
   kubectl: new RegExp(String.raw`^kubectl (--context ${NAMED} |config (current-context|view --context ${NAMED} |use-context "\$(ORIG_CTX|orig)"))`),
-  helm: new RegExp(String.raw`^helm ((template|lint|package|pull|registry) |.*--kube-context ${NAMED}( |$))`),
+  helm: new RegExp(String.raw`^helm ((help|template|lint|package|pull|registry) |.*--kube-context ${NAMED}( |$))`),
   minikube: new RegExp(String.raw`^minikube -p ${NAMED} `),
 };
 const bad = (line) => [...line.matchAll(/(?<=(?:^|[;|&({!`]|\$\(|\b(?:then|do|else|exec|if|until|while)|\b[A-Z_]+=\S*)\s*)(kubectl|helm|minikube) .*/g)].filter(([c, t]) => !OK[t].test(c.split(/[|;)]/)[0].trimEnd() + ' ')).map(([c]) => c);
