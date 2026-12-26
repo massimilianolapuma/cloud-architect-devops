@@ -1,0 +1,173 @@
+// changeover.sh against a cluster that is a file (testkit.mjs): the order of what it does, what it refuses, that no Pod is
+// made anew, and that the way back ends where it began. Git, Helm and the script are real. Part of
+// `task release-files:check`. The same on minikube, with Argo CD: check.sh changeover.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { COMMIT, build, builds, cleanup, layout, root, tenantFile } from '../../gitops-promotion/writer/testkit.mjs';
+import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
+import { packChart, writeLayout } from '../../gitops-promotion/writer/oci.mjs';
+import { MARK } from './plan.mjs';
+
+const at = (p) => fileURLToPath(new URL(p, import.meta.url));
+let NEW; const REAL_HELM = execFileSync('which', ['helm'], { encoding: 'utf8' }).trim();
+let server; let port; const bin = join(root, 'bin');
+const tool = (name, body) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+before(async () => {
+  build('1.6.1'); mkdirSync(bin);
+  execFileSync(REAL_HELM, ['package', at('../../gitops-promotion/charts/placeholder'), '-d', root], { stdio: 'ignore' });
+  const placeholder = packChart(join(root, 'product-0.0.1.tgz')); writeLayout(layout, placeholder); NEW = placeholder.digest;
+  // The registry: the charts of the layout, and the placeholder by its version.
+  server = createServer((q, r) => {
+    const name = q.url.split('/').at(-1);
+    if (name === '0.0.1') { r.writeHead(200, { 'docker-content-digest': NEW }); r.end(); return; }
+    const f = join(layout, name.replace(':', '-')); if (existsSync(f)) r.end(readFileSync(f)); else { r.writeHead(name === '' ? 200 : 404); r.end(); }
+  });
+  await new Promise((done) => { server.listen(0, '127.0.0.1', done); }); port = server.address().port;
+  tool('podman', 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; *) exit 1 ;; esac');
+  tool('minikube', 'exit 1'); tool('sleep', 'exec /bin/sleep 0.02');
+  tool('kubectl', `exec node "${at('./testkit.mjs')}" kubectl "$FAKE" "$@"`);
+  tool('helm', `[ "$1" = --kube-context ] || exec "${REAL_HELM}" "$@"\nexec node "${at('./testkit.mjs')}" helm "$FAKE" "$@"`);
+});
+after(() => { server.close(); cleanup(); });
+
+const git = (dir, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }).trim();
+const set = (name, digest) => JSON.parse(readFileSync(at(`./one-application/${name}.json`), 'utf8').replaceAll('__PLACEHOLDER__', digest));
+let n = 0;
+/** Two tenants with one Application each: acme runs a build, beta is on the placeholder. */
+function cluster() {
+  const dir = join(root, `cluster-${n += 1}`); mkdirSync(join(dir, 'git'), { recursive: true });
+  const heads = {};
+  const repository = (name, files) => {
+    const work = join(dir, 'work', name); for (const [p, text] of Object.entries(files)) { mkdirSync(join(work, p, '..'), { recursive: true }); writeFileSync(join(work, p), text); }
+    git(work, 'init', '-q', '-b', 'main'); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'x'); git(dir, 'clone', '-q', '--bare', work, join(dir, 'git', `${name}.git`));
+    heads[`http://git.gitops.svc.cluster.local.:8080/git/${name}.git`] = git(work, 'rev-parse', 'HEAD');
+  };
+  repository('platform', { 'charts/tenant/Chart.yaml': 'apiVersion: v2\nname: tenant\nversion: 0.1.0\n', 'charts/tenant/values.yaml': 'platform: {}\n', 'charts/tenant/values-cluster.yaml': 'platform: {}\n', 'charts/tenant/templates/sa.yaml': 'apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: product-deployer, namespace: "tenant-{{ .Values.id }}"}\n' });
+  repository('tenants', { 'tenants/acme.yaml': tenantFile({ id: 'acme', env: 'prod' }), 'tenants/beta.yaml': tenantFile({ id: 'beta', env: 'test' }) });
+  repository('releases', { 'test/waves.yaml': 'env: "test"\nsteps:\n' });
+  repository('releases-prod', { 'prod/releases/local/acme.yaml': renderRelease({ env: 'prod', id: 'acme', generation: 1, release: { number: '1.6', build: '1.6.1', commit: COMMIT, chart: builds['1.6.1'].chart, attempt: 1, config: { commit: COMMIT, values: {} } } }) });
+  const object = (group, kind, ns, name) => ({ apiVersion: group ? `${group}/v1` : 'v1', kind, metadata: { name, namespace: ns, uid: `uid-${ns}-${name}`, resourceVersion: '1', annotations: { [MARK]: `${ns}:${group}/${kind}:${ns}/${name}`, 'argocd.argoproj.io/sync-options': 'Prune=false,Delete=false' } } });
+  const mine = [['', 'ConfigMap', 'only-in-1.6.1'], ['apps', 'Deployment', 'app'], ['batch', 'Job', 'migrate-1.6.1-1']];
+  const account = (ns) => object('', 'ServiceAccount', ns, 'product-deployer');
+  const project = (name) => ({ metadata: { name }, spec: { ...JSON.parse(readFileSync(at('./one-application/appproject.json'), 'utf8')).spec, ...(name === 'tenants' && { syncWindows: undefined }) } });
+  const state = {
+    clock: 1, port, heads, placeholder: NEW, tenants: [{ id: 'acme', env: 'prod', chart: builds['1.6.1'].chart }, { id: 'beta', env: 'test' }],
+    rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false }))),
+    sets: Object.fromEntries(['tenants-nonprod', 'tenants-prod'].map((x) => [x, { ...set(x, NEW), status: {} }])), applications: {}, projects: { tenants: project('tenants'), products: project('products') },
+    replicas: { 'argocd/argocd-applicationset-controller': 1, 'control-plane/tenant-manager': 1 }, release: { argocd: { project: 'tenants', productsProject: '' } },
+    settings: { 'application.sync.impersonation.enabled': 'true', 'application.sync.impersonation.enforced': 'true' },
+    objects: [...mine.map(([g, k, x]) => object(g, k, 'tenant-acme', x)), account('tenant-acme'), account('tenant-beta')],
+    accounts: ['tenant-acme', 'tenant-beta'].flatMap((ns) => [account(ns), object('rbac.authorization.k8s.io', 'RoleBinding', ns, 'product-deployer')]),
+    rendered: [...mine.map(([g, k, x]) => ({ part: 'product', namespace: 'tenant-acme', key: `${g}/${k}:tenant-acme/${x}` })), ...['tenant-acme', 'tenant-beta'].map((ns) => ({ part: 'tenant', namespace: ns, key: `/ServiceAccount:${ns}/product-deployer` }))],
+    pods: [{ kind: 'Pod', metadata: { name: 'app-1', namespace: 'tenant-acme', uid: 'pod-1', ownerReferences: [{ kind: 'ReplicaSet' }] }, status: { containerStatuses: [{ restartCount: 0 }] } }],
+  };
+  const c = {
+    dir, folder: join(dir, 'kept'), read: () => JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')),
+    write: (change) => { const x = c.read(); change(x); writeFileSync(join(dir, 'state.json'), JSON.stringify(x)); },
+    did: () => (existsSync(join(dir, 'did')) ? readFileSync(join(dir, 'did'), 'utf8').split('\n').filter(Boolean) : []), forget: () => writeFileSync(join(dir, 'did'), ''),
+    tenant: (t) => { const work = join(dir, 'work', 'tenants'); writeFileSync(join(work, `tenants/${t.id}.yaml`), tenantFile(t)); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'y'); git(work, 'push', '-q', join(dir, 'git', 'tenants.git'), 'main'); c.write((x) => { x.heads['http://git.gitops.svc.cluster.local.:8080/git/tenants.git'] = git(work, 'rev-parse', 'HEAD'); }); },
+    marks: () => Object.fromEntries(c.read().objects.map((o) => [`${o.metadata.namespace}/${o.metadata.name}`, o.metadata.annotations[MARK].split(':')[0]])),
+  };
+  writeFileSync(join(dir, 'state.json'), JSON.stringify(state)); execFileSync(join(bin, 'kubectl'), ['--context', 'cad', 'annotate'], { env: { ...process.env, FAKE: dir } }); // the first comparison
+  return c;
+}
+// The new layout, as reference/gitops/applicationsets.sh prints it once the ApplicationSets are split.
+const NEW_SETS = () => { const f = join(root, 'new-sets.mjs'); writeFileSync(f, `import { readFileSync } from 'node:fs';
+for (const n of ['nonprod', 'prod']) {
+  const s = JSON.parse(readFileSync(${JSON.stringify(at('./one-application/'))} + 'tenants-' + n + '.json', 'utf8').replaceAll('__PLACEHOLDER__', process.argv[2]));
+  const p = structuredClone(s); const [t, r, f, g] = s.spec.template.spec.sources; s.spec.template.spec.sources = [t, f];
+  p.metadata.name = 'products-' + n; p.spec.template.metadata = { ...p.spec.template.metadata, name: 'tenant-{{ .id }}--product', labels: { 'tenant.cad/product-of': '{{ .id }}' } }; Object.assign(p.spec.template.spec, { project: 'products', sources: [r, f, g] });
+  for (const x of [s, p]) console.log('---\\n' + JSON.stringify(x));
+}`); return `node ${f}`; };
+function changeover(c, ...args) {
+  const { CAD_PROFILE, ...env } = process.env;
+  const child = spawn('bash', [at('./changeover.sh'), ...args], { env: { ...env, PATH: `${bin}:${env.PATH}`, FAKE: c.dir, SPLIT_SETS: NEW_SETS(), SPLIT_LIMIT_MINUTES: '1', SPLIT_LOOK_SECONDS: '1', ...c.env,
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${c.dir}/git/.insteadOf`, GIT_CONFIG_VALUE_0: `http://127.0.0.1:${port}/git/` } });
+  let said = ''; for (const o of [child.stdout, child.stderr]) o.on('data', (d) => { said += d; });
+  return new Promise((done) => { child.on('close', (status) => done({ status, said })); });
+}
+const ok = async (c, ...args) => { const r = await changeover(c, ...args); assert.equal(r.status, 0, r.said); return r.said; };
+const refused = async (c, why, ...args) => { const r = await changeover(c, ...args); assert.notEqual(r.status, 0, r.said); assert.match(r.said, why); return r.said; };
+const open = (c) => { const x = c.read(); return [Object.values(x.projects).map((p) => p.spec.syncWindows ?? null), x.replicas]; };
+
+test('plan writes the list for a person and changes nothing', async () => {
+  const c = cluster(); const was = c.read().objects;
+  const said = await ok(c, 'plan', c.folder);
+  assert.match(said, /acme: Deployment tenant-acme\/app, uid uid-tenant-acme-app: tenant-acme -> tenant-acme--product/);
+  assert.equal(JSON.parse(readFileSync(join(c.folder, 'plan.json'), 'utf8')).length, 3);
+  assert.deepEqual(c.did(), []); assert.deepEqual(c.read().objects, was);
+});
+test('plan stops at an object that does not fit', async () => {
+  const c = cluster(); c.write((x) => { const o = structuredClone(x.objects[0]); o.metadata.name = 'foreign'; o.metadata.annotations[MARK] = 'tenant-acme:/ConfigMap:tenant-acme/foreign'; x.objects.push(o); x.rendered.push({ part: 'product', namespace: 'tenant-acme', key: '/ConfigMap:tenant-acme/foreign' }); });
+  await refused(c, /acme: \/ConfigMap:tenant-acme\/foreign has the mark/, 'plan', c.folder);
+  assert.ok(!existsSync(join(c.folder, 'plan.json')));
+});
+test('apply, then back, then apply again: in this order, with the same Pods, and back to where it began', async () => {
+  const c = cluster(); const pods = c.read().pods; const [windows, replicas] = open(c);
+  await ok(c, 'plan', c.folder);
+  await refused(c, /release writer/, 'apply', c.folder);
+  assert.deepEqual(c.did(), []);
+  c.write((x) => { x.touched = ['app']; }); // somebody writes the status between the list and the change
+  await ok(c, 'apply', c.folder, '--writer-stopped');
+  const shut = ['scale tenant-manager 0 productsProject=', 'windows tenants deny', 'windows products deny', 'scale argocd-applicationset-controller 0'];
+  assert.deepEqual(c.did(), [...shut, 'apply sets products-nonprod products-prod tenants-nonprod tenants-prod', 'scale argocd-applicationset-controller 1',
+    'mark /ConfigMap:tenant-acme/only-in-1.6.1 tenant-acme--product', 'mark apps/Deployment:tenant-acme/app tenant-acme--product', 'mark batch/Job:tenant-acme/migrate-1.6.1-1 tenant-acme--product',
+    'windows tenants open', 'windows products open', 'helm productsProject=products', 'scale tenant-manager 1 productsProject=products']);
+  assert.deepEqual(c.read().pods, pods); assert.deepEqual(open(c), [windows, replicas]);
+  assert.deepEqual(c.marks(), { 'tenant-acme/only-in-1.6.1': 'tenant-acme--product', 'tenant-acme/app': 'tenant-acme--product', 'tenant-acme/migrate-1.6.1-1': 'tenant-acme--product', 'tenant-acme/product-deployer': 'tenant-acme', 'tenant-beta/product-deployer': 'tenant-beta' });
+  assert.deepEqual(Object.keys(c.read().applications).sort(), ['tenant-acme', 'tenant-acme--product', 'tenant-beta', 'tenant-beta--product']);
+
+  c.forget(); await ok(c, 'back', c.folder);
+  assert.deepEqual(c.did(), ['scale tenant-manager 0 productsProject=products', ...shut.slice(1), 'delete set products-nonprod orphan', 'delete set products-prod orphan',
+    'finalizers tenant-acme--product none', 'delete application tenant-acme--product', 'finalizers tenant-beta--product none', 'delete application tenant-beta--product',
+    'mark /ConfigMap:tenant-acme/only-in-1.6.1 tenant-acme', 'mark apps/Deployment:tenant-acme/app tenant-acme', 'mark batch/Job:tenant-acme/migrate-1.6.1-1 tenant-acme',
+    'apply sets tenants-nonprod tenants-prod', 'scale argocd-applicationset-controller 1', 'windows tenants open', 'windows products open', 'helm productsProject=', 'scale tenant-manager 1 productsProject=']);
+  assert.deepEqual(c.read().pods, pods); assert.deepEqual(open(c), [windows, replicas]);
+  assert.deepEqual([...new Set(Object.values(c.marks()))], ['tenant-acme', 'tenant-beta']);
+  assert.equal(c.read().applications['tenant-acme'].spec.sources.length, 4);
+
+  c.forget(); await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped');
+  assert.deepEqual(c.read().pods, pods);
+});
+test('apply refuses a list that is no longer the one that was read, before anything is shut', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder);
+  c.write((x) => { x.objects.find((o) => o.metadata.name === 'app').metadata.uid = 'another'; });
+  await refused(c, /made anew since the list/, 'apply', c.folder, '--writer-stopped');
+  assert.deepEqual(c.did(), []);
+  await refused(cluster(), /run plan first/, 'apply', join(root, 'nothing'), '--writer-stopped');
+});
+test('windows that were there come back as they were', async () => {
+  const mine = [{ kind: 'allow', schedule: '0 8 * * 1-5', duration: '8h', applications: ['tenant-acme'], manualSync: true }];
+  const c = cluster(); c.write((x) => { x.projects.tenants.spec.syncWindows = mine; x.projects.products.spec.syncWindows = mine; });
+  await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped');
+  assert.deepEqual(open(c)[0], [mine, mine]);
+});
+test('an apply that stops halfway leaves everything shut and says what to run; back puts it right', async () => {
+  for (const failOn of ['apply -f -', 'annotate applications.argoproj.io', 'scale deployment/argocd-applicationset-controller --replicas=1']) {
+    const c = cluster(); const pods = c.read().pods; const was = open(c);
+    await ok(c, 'plan', c.folder); c.write((x) => { x.failOn = failOn; });
+    await refused(c, /changeover\.sh back/, 'apply', c.folder, '--writer-stopped');
+    for (const w of open(c)[0]) assert.equal(w[0].kind, 'deny', failOn);
+    assert.equal(c.read().replicas['control-plane/tenant-manager'], 0);
+    await refused(c, /stopped halfway/, 'apply', c.folder, '--writer-stopped');
+    await ok(c, 'back', c.folder);
+    assert.deepEqual(c.read().pods, pods); assert.deepEqual(open(c), was); assert.deepEqual([...new Set(Object.values(c.marks()))], ['tenant-acme', 'tenant-beta']);
+  }
+});
+test('back is refused while a tenant is being opened, and opens what it had shut', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped'); const was = open(c); c.forget();
+  c.tenant({ id: 'beta', env: 'test', productWaits: true });
+  await refused(c, /beta: its file has productWaits/, 'back', c.folder);
+  assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was);
+});
+test('when the limit is over nothing is opened', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder);
+  c.env = { SPLIT_LIMIT_MINUTES: '0' };
+  await refused(c, /limit/, 'apply', c.folder, '--writer-stopped');
+  assert.ok(!c.did().some((l) => /open|PRUNED|CASCADE/.test(l)), c.did().join('\n'));
+});
