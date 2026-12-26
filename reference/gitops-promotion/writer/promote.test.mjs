@@ -2,10 +2,14 @@
 // Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, text, world, writesNothing } from './testkit.mjs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, root, step, text, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
-import { checkObjects } from './chart.mjs';
+import { checkObjects, checkTemplates } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
 
 after(cleanup);
@@ -146,6 +150,19 @@ test('F2 a chart from before productWaits passes if its schema is closed, and on
   }
   w.record('before-the-field');
   await step(w, 'test', '1.6.16', 'all');
+});
+
+// Argo CD unpacks the archive and renders the folder. There Helm follows a .helmignore, which it does not in an archive,
+// and the last of two members with one name is the one that is left.
+test('F2 refuses an archive that is read in two ways: a schema hidden by .helmignore, a second schema, a member outside', () => {
+  const changed = (name, change) => {
+    const dir = join(root, name); mkdirSync(dir); const tar = (...a) => execFileSync('tar', [...a.slice(0, 1), join(dir, 'a.tar'), '-C', dir, ...a.slice(1)]);
+    writeFileSync(join(dir, 'a.tar'), gunzipSync(readFileSync(builds['before-the-field'].tgz))); tar('-xf'); change(dir, (member) => tar('-rf', member));
+    return gzipSync(readFileSync(join(dir, 'a.tar')));
+  };
+  checkTemplates(changed('as-it-was', () => {})); // control
+  for (const [name, member, content, why] of [['hidden', 'product/.helmignore', 'values.schema.json\n', /\.helmignore/], ['second', 'product/values.schema.json', '{}', /values\.schema\.json.*twice/], ['outside', 'other.yaml', 'a: 1\n', /other\.yaml.*outside/]])
+    assert.throws(() => checkTemplates(changed(name, (dir, add) => { writeFileSync(join(dir, member), content); add(member); })), why, name);
 });
 
 // --- F3 ----------------------------------------------------------------------------------------

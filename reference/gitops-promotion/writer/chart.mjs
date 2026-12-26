@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { parseYaml } from './format.mjs';
 import { chartFile } from './oci.mjs';
 
@@ -83,8 +83,14 @@ export function checkIdentity(tgz, record) {
 const UNSTABLE = new Set(['now', 'ago', 'date', 'dateInZone', 'dateModify', 'mustDateModify', 'date_in_zone', 'date_modify', 'must_date_modify', 'htmlDate', 'htmlDateInZone', 'lookup', 'tpl', 'env', 'expandenv', 'getHostByName',
   'randAlpha', 'randAlphaNum', 'randAscii', 'randBytes', 'randInt', 'randNumeric', 'shuffle', 'uuidv4', 'bcrypt', 'htpasswd', 'genCA', 'genCAWithKey', 'genPrivateKey', 'genSelfSignedCert', 'genSelfSignedCertWithKey', 'genSignedCert', 'genSignedCertWithKey', 'encryptAES']);
 export function checkTemplates(tgz) {
-  const names = execFileSync('tar', ['-tzf', '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter((n) => n.includes('/templates/') && !n.endsWith('/'));
-  for (const name of names) for (const [action] of chartFile(tgz, name).matchAll(/\{\{[\s\S]*?\}\}/g)) {
+  const members = execFileSync('tar', ['-tzf', '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter(Boolean);
+  // Argo CD renders the unpacked folder, the writer the archive. These are what Helm would read otherwise there.
+  for (const n of members) {
+    if (!n.startsWith('product/') || posix.normalize(n) !== n) throw new Error(`the chart's archive has ${n}, outside product/`);
+    if (n.endsWith('/.helmignore')) throw new Error(`the chart's archive has ${n}: it hides files from Argo CD that are checked here`);
+    if (members.indexOf(n) !== members.lastIndexOf(n)) throw new Error(`the chart's archive has ${n} twice`);
+  }
+  for (const name of members.filter((n) => n.includes('/templates/') && !n.endsWith('/'))) for (const [action] of chartFile(tgz, name).matchAll(/\{\{[\s\S]*?\}\}/g)) {
     if (/^\{\{-?\s*\/\*/.test(action)) continue;
     const code = action.replace(/"(?:[^"\\]|\\.)*"|`[^`]*`/g, '""');
     const bad = [...code.matchAll(/(?<![.$\w])[A-Za-z_]\w*/g)].map(([w]) => w).find((w) => UNSTABLE.has(w)) ?? (/\.Capabilities\b/.test(code) ? '.Capabilities' : null);
@@ -114,7 +120,8 @@ const WAITING = [
   ...['', 'standard-to-premium', 'standard-to-premium-retire'].flatMap((move) => REMAINS.map((left) => ({ tier: 'premium', move, left }))),
 ];
 // A chart from before the field refuses such a file whole: nothing is rendered, so nothing starts, and it can still be
-// promoted or come back. That is read from its schema, never from what a render says: a chart can say anything.
+// promoted or come back. So a render with the field may fail if the schema says so; what a failure says does not count,
+// because a chart can say anything. The render is made in any case, and what comes out is checked like any other.
 function refusesTheField(tgz) {
   let schema;
   try { schema = JSON.parse(chartFile(tgz, 'product/values.schema.json')); } catch { return false; }
@@ -126,9 +133,10 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const without = (fields) => tenantText.replace(new RegExp(`^(${fields.join('|')}):.*\n`, 'gm'), '');
   const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
   const checked = new Set(); // most states render the same
-  const look = (what, text, suspended) => {
+  const look = (what, text, suspended, mayFail = false) => {
     try {
-      const rendered = renderChart(tgz, { tenantText: text, releaseText, expected });
+      let rendered;
+      try { rendered = renderChart(tgz, { tenantText: text, releaseText, expected }); } catch (e) { if (mayFail) return; throw e; }
       if (checked.has(`${suspended} ${rendered}`)) return;
       checkObjects(rendered, { suspended, allowHooks });
       checked.add(`${suspended} ${rendered}`);
@@ -141,18 +149,16 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const closed = refusesTheField(tgz);
   // The file as it is. The writer writes nothing for a tenant that waits, but `adopt` checks what is there already.
   if (!/^productWaits:/m.test(tenantText)) check(now('lifecycle', 'active'), now('move', ''));
-  else if (!closed) look('productWaits', tenantText, true);
+  else look('productWaits', tenantText, true, closed);
   check('suspended', '');
   // The other words once for each chart in a run, with the first tenant: so many renders for each would be minutes.
   const chart = createHash('sha256').update(tgz).digest('hex');
   if (swept.has(chart)) return;
   for (const move of Object.keys(MOVES)) check('active', move);
   check('purge', '');
-  if (!closed) {
-    const rest = without(['lifecycle', 'move', 'productWaits', 'tier', 'ring', 'oldCopy', 'arrival', 'rehearsal', 'encryptedColumns', ...Object.keys(LEFT)]);
-    const ring = now('tier') === 'standard' ? now('ring', 'standard') : 'standard';
-    for (const { tier, move, left } of WAITING) look(`productWaits, tier ${tier}${move && `, move ${move}`}${left.length ? `, ${left.join(', ')}` : ''}`,
-      `${rest}tier: "${tier}"\nring: "${tier === 'premium' ? 'premium' : ring}"\nlifecycle: "active"\n${move && `move: "${move}"\n`}productWaits: true\n${left.map((f) => LEFT[f]).join('')}`, true);
-  }
+  const rest = without(['lifecycle', 'move', 'productWaits', 'tier', 'ring', 'oldCopy', 'arrival', 'rehearsal', 'encryptedColumns', ...Object.keys(LEFT)]);
+  const ring = now('tier') === 'standard' ? now('ring', 'standard') : 'standard';
+  for (const { tier, move, left } of WAITING) look(`productWaits, tier ${tier}${move && `, move ${move}`}${left.length ? `, ${left.join(', ')}` : ''}`,
+    `${rest}tier: "${tier}"\nring: "${tier === 'premium' ? 'premium' : ring}"\nlifecycle: "active"\n${move && `move: "${move}"\n`}productWaits: true\n${left.map((f) => LEFT[f]).join('')}`, true, closed);
   swept.add(chart);
 }
