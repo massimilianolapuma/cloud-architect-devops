@@ -9,8 +9,10 @@
 #   service's key (mode strict). up.sh replaces __SERVICE_KEY_ID__ with the id of the key generated for the
 #   run and adds the public key to argocd-gpg-keys-cm. The platform repository
 #   matches no policy and is not verified in the proof (it is pushed by the bootstrap, unsigned).
-# - A sync window for a tenant goes here and into `products`, the same in both, with `manualSync: true`: without that a
-#   suspension waits for the window too, because tenant-manager could not start its sync (PG-D11).
+# - A sync window for a tenant goes here and into `products`. One that names Applications names **both** of the tenant's,
+#   `tenant-<id>` and `tenant-<id>--product`, in both projects: with `tenant-<id>` alone it matches nothing in `products`,
+#   and a release runs in the closed window. With `manualSync: true`: without that a suspension waits for
+#   the window too, because tenant-manager could not start its sync (PG-D11).
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:

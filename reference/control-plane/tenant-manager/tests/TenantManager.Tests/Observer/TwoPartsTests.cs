@@ -650,6 +650,29 @@ public sealed class TwoPartsTests
         Assert.Single(_log.All, l => l.Contains("windows of the projects tenants and products differ"));
     }
 
+    /// <summary>
+    /// One name in both projects: in that of the products it matches nothing, so a release runs at once. A ready tenant
+    /// waits for nothing and is not held, so the report is all that tells it, and it names the tenant.
+    /// </summary>
+    [Fact]
+    public async Task AWindowThatMissesTheProduct_IsReported_WithTheTenant_AndAgainWhenItComesBack()
+    {
+        Seed(TenantStates.Ready);
+        (_cluster.Windows, _cluster.ProductWindows) = (Closed("tenant-acme"), Closed("tenant-acme"));
+        int Reports() => _log.All.Count(l => l.Contains("windows of the projects tenants and products differ") && l.Contains("acme"));
+
+        await Round();
+        await Round();
+        Assert.Equal(1, Reports());
+        Assert.Null(Row().HeldSince);
+
+        _cluster.ProductWindows = Closed("tenant-acme--product");
+        await Round();
+        _cluster.ProductWindows = Closed("tenant-acme");
+        await Round();
+        Assert.Equal(2, Reports());
+    }
+
     // ---------------------------------------------------------------- a purge waits for the last Pod
 
     public static IEnumerable<object[]> BothPurges => [["offboarding", true], ["offboarding", false], ["copy", true]];

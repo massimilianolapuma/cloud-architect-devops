@@ -113,19 +113,46 @@ public sealed class SyncWindowsTests
         Assert.Throws<FormatException>(() => Windows(new { kind = "deny", schedule = "* * * * *", duration = "1h", applications = new[] { "tenant-{acme,beta}" } })
             .CanSync(Acme, manual: false, Now));
 
-    /// <summary>Two projects have the same windows also when one names a tenant's Application and the other the one of its product.</summary>
-    [Fact]
-    public void TheWindowsOfTwoProjects_AreCompared_WhateverTheirOrder()
+    /// <summary>
+    /// What counts is which windows match each of the two Applications of a tenant, each in its own project. The name of the
+    /// platform's Application in the project of the products matches nothing: a release would run in a closed window.
+    /// </summary>
+    [Theory]
+    [InlineData("tenant-acme", "tenant-acme", false)]
+    [InlineData("tenant-acme", "tenant-acme--product", true)]
+    [InlineData("tenant-acme,tenant-acme--product", "tenant-acme,tenant-acme--product", true)]
+    [InlineData("tenant-acme,tenant-acme--product", "tenant-acme", false)]
+    [InlineData("tenant-acme--product", "tenant-acme--product", false)]
+    [InlineData("tenant-acme*", "tenant-acme*", true)]
+    [InlineData("tenant-*", "*", true)]
+    [InlineData("*", "", false)]
+    [InlineData("tenant-globex", "tenant-globex", true)] // not this tenant's
+    public void TheWindowsOfTwoProjects_AreTheSameForATenant_IfTheyMatchBothItsApplications(string inTenants, string inProducts, bool same)
     {
-        static SyncWindows Of(params (string Name, string Duration)[] windows) => SyncWindows.Parse(System.Text.Json.JsonSerializer.SerializeToElement(new
-        {
-            spec = new { syncWindows = windows.Select(w => new { kind = "deny", schedule = "0 2 * * *", duration = w.Duration, applications = new[] { w.Name } }) },
-        }));
+        var (platform, product) = (App("tenant-acme"), App("tenant-acme--product"));
 
-        Assert.True(SyncWindows.None.SameAs(SyncWindows.None));
-        Assert.True(Of(("tenant-acme", "1h"), ("*", "2h")).SameAs(Of(("*", "2h"), ("tenant-acme--product", "1h"))));
-        Assert.False(Of(("*", "1h")).SameAs(SyncWindows.None));
-        Assert.False(Of(("*", "1h")).SameAs(Of(("*", "2h"))));
-        Assert.False(Of(("tenant-acme", "1h")).SameAs(Of(("tenant-globex--product", "1h"))));
+        Assert.Equal(same, Of("1h", inTenants).SameFor(platform, Of("1h", inProducts), product));
+        Assert.Equal(same, Of("1h", inProducts).SameFor(product, Of("1h", inTenants), platform));
     }
+
+    [Fact]
+    public void AWindowThatDiffersInAnythingElse_IsAnotherWindow_WhateverTheOrder()
+    {
+        var (platform, product) = (App("tenant-acme"), App("tenant-acme--product"));
+        Assert.True(SyncWindows.None.SameFor(platform, SyncWindows.None, product));
+        Assert.False(Of("1h", "*").SameFor(platform, Of("2h", "*"), product));
+        Assert.False(Of("1h", "*", manualSync: true).SameFor(platform, Of("1h", "*"), product));
+        Assert.True(Of("1h", "tenant-acme", "*").SameFor(platform, Of("1h", "*"), product)); // twice the same window is one
+    }
+
+    private static ApplicationState App(string name) => new(DateTimeOffset.UtcNow, false, "Synced", [], "Healthy", null, null, [], null) { Name = name, DestinationNamespace = "tenant-acme" };
+
+    private static SyncWindows Of(string duration, string applications, string? more = null, bool manualSync = false) => SyncWindows.Parse(System.Text.Json.JsonSerializer.SerializeToElement(new
+    {
+        spec = new
+        {
+            syncWindows = new[] { applications, more }.Where(a => !string.IsNullOrEmpty(a))
+                .Select(a => new { kind = "deny", schedule = "0 2 * * *", duration, manualSync, applications = a!.Split(',') }),
+        },
+    }));
 }

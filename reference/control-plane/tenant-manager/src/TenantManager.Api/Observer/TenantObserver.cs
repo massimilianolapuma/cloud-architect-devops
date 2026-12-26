@@ -165,7 +165,7 @@ public sealed class TenantObserver(
     private sealed record ClosedWindow(string Reason, bool Manual);
 
     private readonly HashSet<(string, int)> _withoutProduct = [];
-    private bool _windowsDiffer;
+    private IReadOnlyList<string> _windowsDiffer = [];
 
     private TimeSpan Deadline => TimeSpan.FromMinutes(options.FailedAfterMinutes);
 
@@ -392,17 +392,27 @@ public sealed class TenantObserver(
             : new ClosedWindow($"a sync window of project {app.Project} is closed for {app.Name}", windows.CanSync(app, manual: true, now));
     }
 
-    /// <summary>The two projects are to have the same windows. If they differ the closed one holds a tenant all the same, and that they differ is said once.</summary>
+    /// <summary>
+    /// Both Applications of a tenant are to have the same windows. Where they do not, the closed one still holds a tenant
+    /// that is being opened, but a release goes into the product's Application whenever that one is open, and a ready
+    /// tenant is never held. So this is the only thing that tells it: once for each tenant, and again if it comes back.
+    /// </summary>
     private async Task CompareWindowsAsync(CancellationToken ct)
     {
         if (!options.ProductApart)
         {
             return;
         }
-        var differ = !(await cluster.SyncWindowsAsync(options.Project, ct)).SameAs(await cluster.SyncWindowsAsync(options.ProductsProject, ct));
-        if (differ && !_windowsDiffer)
+        var (ofTenants, ofProducts) = (await cluster.SyncWindowsAsync(options.Project, ct), await cluster.SyncWindowsAsync(options.ProductsProject, ct));
+        var apart = (await cluster.ProductApplicationsAsync(ct)).ToDictionary(a => a.Name, StringComparer.Ordinal);
+        var differ = (await cluster.TenantApplicationsAsync(ct))
+            .Where(platform => apart.TryGetValue($"{platform.Name}--product", out var product) && !ofTenants.SameFor(platform, ofProducts, product))
+            .Select(platform => platform.Name).Order(StringComparer.Ordinal).ToList();
+        if (differ.Except(_windowsDiffer).ToList() is { Count: > 0 } now)
         {
-            logger.LogWarning("observer: the sync windows of the projects {Tenants} and {Products} differ: a tenant waits for both", options.Project, options.ProductsProject);
+            logger.LogWarning("observer: the sync windows of the projects {Tenants} and {Products} differ for {Applications}: a release may run while the other project's window is closed. "
+                + "A window names both Applications of a tenant, tenant-<id> and tenant-<id>--product, in both projects",
+                options.Project, options.ProductsProject, string.Join(", ", now.Take(20)) + (now.Count > 20 ? $" and {now.Count - 20} more" : ""));
         }
         _windowsDiffer = differ;
     }
