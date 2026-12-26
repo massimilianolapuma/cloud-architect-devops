@@ -2,7 +2,8 @@
 // Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, world, writesNothing } from './testkit.mjs';
+import { fileURLToPath } from 'node:url';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, text, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
 import { checkObjects } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
@@ -22,6 +23,10 @@ before(() => {
   build('1.6.12', { as: 'asks', extra: { 'later.yaml': `{{- if (lookup "v1" "Namespace" "" "x") }}\n${job}{{- end }}\n` } });
   build('1.6.13', { as: 'random', extra: { '_x.tpl': '{{ define "x" }}{{ randInt 0 9 }}{{ end }}' } });
   build('1.6.14', { as: 'words', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: words\ndata:\n  now: "{{ .Values.id }} lookup now"\n  a: {{ "now" | quote }}{{/* lookup */}}\n' } });
+  build('1.6.15', { as: 'while-it-waits', extra: { 'later.yaml': `{{- if .Values.productWaits }}\n${job.replace('  namespace: provisioning\n', '')}{{- end }}\n` } });
+  const schema = JSON.parse(text(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url))));
+  delete schema.properties.productWaits;
+  build('1.6.16', { as: 'before-the-field', extra: { '../values.schema.json': JSON.stringify(schema) } });
   build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
 });
 
@@ -46,7 +51,7 @@ test('F2 refuses a chart of another version, commit or image digest', async () =
 // The same objects, written so that a check on the text would not see them. Argo CD reads them all.
 test('F2 the checks read the objects, not their text', () => {
   const ok = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n';
-  const check = (text, more = {}) => checkObjects(text, { suspended: false, allowHooks: false, ...more });
+  const check = (t, more = {}) => checkObjects(t, { suspended: false, allowHooks: false, ...more });
   check(ok); check(`# only a comment\n---\n${ok}---\n`);
   const cm = 'apiVersion: v1\nkind: ConfigMap\n';
   for (const [text, why] of [
@@ -75,6 +80,25 @@ test('F2 the checks read the objects, not their text', () => {
   check(deploy('  replicas: 0\n'), { suspended: true }); check(deploy('    replicas: 0\n'), { suspended: true });
   for (const r of ['  replicas: 1\n', '  template: {}\n', '  template:\n    x: |\n  replicas: 0\n  replicas: 2\n', '  minReadySeconds: 1\n  note: |\n    a\n    replicas: 0\n']) assert.throws(() => check(deploy(r), { suspended: true }), /suspended|twice|duplicate|read/, r);
 });
+// What the policy at the cluster refuses too (reference/gitops/fence/product-fence.yaml), said before it is published.
+test('F2 refuses an account of the platform, an owner and a finalizer', () => {
+  const check = (o) => checkObjects(JSON.stringify(o), { suspended: false, allowHooks: false });
+  const pods = (spec, metadata = {}) => {
+    const template = { metadata, spec: { containers: [], ...spec } };
+    return [{ kind: 'Deployment', metadata: { name: 'x' }, spec: { template } }, { kind: 'Job', metadata: { name: 'x' }, spec: { template } }, { kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { spec: { template } } } }];
+  };
+  for (const name of ['app', 'my-tenant-reader', 'tenant', undefined]) for (const o of pods(name ? { serviceAccountName: name } : {})) check(o); // control
+  for (const name of ['product-deployer', 'tenant-secrets', 'tenant-acme']) {
+    for (const field of ['serviceAccountName', 'serviceAccount']) for (const o of pods({ [field]: name })) assert.throws(() => check(o), new RegExp(`account ${name}`), `${o.kind} ${field}`);
+    assert.throws(() => check({ kind: 'ServiceAccount', metadata: { name } }), new RegExp(`account ${name}`));
+  }
+  check({ kind: 'ServiceAccount', metadata: { name: 'app' } });
+  for (const [field, value] of [['ownerReferences', [{ kind: 'Node', name: 'n' }]], ['finalizers', ['example.invalid/hold']]]) {
+    assert.throws(() => check({ kind: 'ConfigMap', metadata: { name: 'x', [field]: value } }), new RegExp(field));
+    for (const o of pods({}, { [field]: value })) assert.throws(() => check(o), new RegExp(field), `the Pods of a ${o.kind}`);
+    assert.throws(() => check({ kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { metadata: { [field]: value }, spec: {} } } }), new RegExp(field), 'the Jobs of a CronJob');
+  }
+});
 test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
   const w = world();
   for (const [as, v, why] of [['claim', '1.6.5', /PersistentVolumeClaim/], ['elsewhere', '1.6.6', /namespace/], ['hook', '1.6.7', /hook/], ['keeps-running', '1.6.8', /suspen/]]) {
@@ -91,6 +115,14 @@ test('F2 refuses a chart that renders something else later: in another state of 
   }
   w.record('words');
   await step(w, 'test', '1.6.14', 'all'); // control: the same words as text
+});
+
+test('F2 refuses a chart that runs something while the product waits; a chart that does not know the field stays off, and passes', async () => {
+  const w = world();
+  w.record('while-it-waits');
+  await writesNothing(w, 'test', () => step(w, 'test', '1.6.15', 'all'), /productWaits.*Job/);
+  w.record('before-the-field');
+  await step(w, 'test', '1.6.16', 'all');
 });
 
 // --- F3 ----------------------------------------------------------------------------------------

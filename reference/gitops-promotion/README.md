@@ -8,7 +8,7 @@ file and gives each tenant its own chart. Names are invented.
 |---|---|
 | `writer/` | The release writer (Node, no packages): `release-writer.mjs` is the command, `format.mjs` the file formats, `chart.mjs` the checks on a chart, `repo.mjs` Git and the chain of trust, `oci.mjs` charts by digest, `rules.json` the environments and their steps |
 | `charts/product/`, `charts/build.mjs` | A small product chart, and the packaging that writes version, commit and image digest into it |
-| `charts/placeholder/` | The chart of a tenant without a release file. It renders nothing |
+| `charts/placeholder/` | The chart of a tenant without a release file. It renders nothing, and **fails while a release file of this environment and generation is there**, so a release that waits shows as an error and not as `Synced`. Since version `0.0.1`: `0.0.0` never fails, and a hub that holds it needs the new one |
 | `charts/tenant/` | **Stand-in** for the platform's tenant chart `reference/charts/tenant`, which has the field `env` and the check on `cluster` since 2026-12-23 but needs OpenBao and the provisioning Job |
 | `git-server/releases-pre-receive` | The server-side rule: only release files and `waves.yaml`, only on `main` |
 | `manifests/`, `appset.sh` | ApplicationSet, AppProject, notification entries, and the services of the proof |
@@ -38,9 +38,11 @@ file and gives each tenant its own chart. Names are invented.
 
 **What it does not check**: the weekly slot, the waits, the gate on the state of the hub, holds, the train, a tenant's own approval, public holidays in the deadline of an emergency. `promote` prints the first four at each run. Nor images other than `images.app`: with several images in a build the others are neither compared nor reported. Extend `checkIdentity` in `writer/chart.mjs` and `charts/build.mjs` first.
 
-**A tenant that moves to another hub** (`move` is `departing`, `departed`, `prepared`, `arriving` or `refused`, or a word that the writer does not know): nothing is written for it, by no command. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion.
+**A tenant for which nothing is written**, by no command: its file has a `move`, or `productWaits`. It moves to another hub (`departing`, `departed`, `prepared`, `arriving`, `refused`, or a word that the writer does not know), changes its tier (`standard-to-premium`, `standard-to-premium-retire`, also when it is suspended in the middle), or its product waits until the platform's part is seen applied. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion. A tenant without a release file gets its first one from the next `follow` after the field has gone.
 
-**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move`, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`.
+**The second look.** The tenants repositories and the release repository have no commit in common. So `promote`, `follow` and `snapshot` ask each tenants repository for its head again right before the push. If one has moved on, the round starts again, five times at most. From that look on the run has 20 seconds to publish, then it gives up with an error. A push that is cut off can still arrive, because the server may have it all already; the next run starts from what is there. `tenant-manager` waits longer than these 20 seconds before it believes that no release is on its way.
+
+**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move` and with `productWaits`, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`. A chart that does not know `productWaits` refuses the file (its schema is closed), so nothing of it starts while the field is there: such a chart can still be promoted, and a lost file of it still comes back.
 
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
@@ -48,7 +50,7 @@ file and gives each tenant its own chart. Names are invented.
 
 ## Run it
 
-    task release-files:check      # F1 to F10; Git, GnuPG, Helm, yq, Node; no network, no cluster; about two minutes
+    task release-files:check      # F1 to F10; Git, GnuPG, Helm, yq, Node; no network, no cluster; about four minutes
     task ref:gitops-promotion     # G1 to G11 on minikube profile cad; a little over an hour
     task ref:gitops-promotion-failures   # on request: the slow cases of G5, mostly waiting for the retries of Argo CD
 

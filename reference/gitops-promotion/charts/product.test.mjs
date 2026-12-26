@@ -1,7 +1,12 @@
-// F6 of `task release-files:check`: the product chart under a suspension or a purge, and what it refuses.
+// F6 of `task release-files:check`: the product chart under a suspension or a purge and while the product waits, what
+// it refuses, and the placeholder.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMIT, build, builds, cleanup, tenantFile } from '../writer/testkit.mjs';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { COMMIT, build, builds, cleanup, root, tenantFile } from '../writer/testkit.mjs';
 import { renderRelease } from '../writer/format.mjs';
 import { objects, renderChart } from '../writer/chart.mjs';
 
@@ -53,6 +58,36 @@ test('F6 a rehearsal, an acceptance and a tier change leave the product on; a wo
 test('F6 a file with productWaits is accepted, and only with the value true', () => {
   render({ extraTenant: 'productWaits: true\n' });
   assert.throws(() => render({ extraTenant: 'productWaits: false\n' }), /productWaits/);
+});
+// The platform's part of the tenant file is not seen applied yet: the product is as under a suspension, whatever else
+// the file says, and what a state of a move does not render stays away.
+for (const lifecycle of ['active', 'suspended', 'purge']) for (const move of ['', 'standard-to-premium', 'standard-to-premium-retire', 'departing', 'departed', 'prepared', 'arriving', 'refused']) test(`F6 productWaits, ${lifecycle}${move && `, ${move}`}: no Pod and no Job`, () => {
+  const o = objects(render({ tenant: { lifecycle, ...(move && { move, ...MOVE }) }, extraTenant: 'productWaits: true\n' }));
+  const d = o.filter((x) => x.kind === 'Deployment');
+  assert.equal(d.length, ['prepared', 'arriving', 'refused'].includes(move) ? 0 : 1);
+  for (const x of d) { assert.equal(x.spec.replicas, 0); assert.equal(x.metadata.annotations['argocd.argoproj.io/sync-wave'], '-1'); }
+  assert.deepEqual(o.filter((x) => ['Job', 'CronJob', 'HorizontalPodAutoscaler'].includes(x.kind)), []);
+});
+// The chart of a tenant without a release file. It gets the files as Argo CD gives them: a missing one is left out.
+const PLACEHOLDER = fileURLToPath(new URL('./placeholder', import.meta.url));
+const placeholder = (rel, { tenant = {}, expected = {} } = {}) => {
+  const files = [tenantFile({ id: 'acme', env: 'prod', ...tenant }), ...(rel ? [renderRelease(rel)] : [])].flatMap((text, i) => { const f = join(root, `placeholder-${i}.yaml`); writeFileSync(f, text); return ['-f', f]; });
+  const sets = Object.entries({ expectedId: 'acme', expectedEnv: 'prod', expectedGeneration: '1', expectedChart: `sha256:${'0'.repeat(64)}`, ...expected }).flatMap(([k, v]) => ['--set-string', `${k}=${v}`]);
+  return execFileSync('helm', ['template', 'product', PLACEHOLDER, ...files, ...sets], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+};
+test('F6 the placeholder renders nothing without a release file, and beside one of an earlier generation or another environment', () => {
+  assert.equal(placeholder(null), '');
+  assert.equal(placeholder(null, { tenant: { productWaits: true } }), '');
+  assert.equal(placeholder(release(), { tenant: { generation: 2 }, expected: { expectedGeneration: '2' } }), '');
+  assert.equal(placeholder(release({ env: 'test' })), '');
+});
+test('F6 the placeholder fails beside the release file of this very tenant, so that a waiting release is seen', () => {
+  assert.throws(() => placeholder(release()), /placeholder: .*1\.6\.1.*acme/);
+  assert.throws(() => placeholder(release(), { tenant: { productWaits: true } }), /placeholder: /);
+  assert.throws(() => placeholder(release({ generation: 1234567 }), { tenant: { generation: 1234567 }, expected: { expectedGeneration: '1234567' } }), /placeholder: /, 'a long number is not compared as 1.234567e+06');
+});
+test('F6 the placeholder has a version of its own: a hub that holds the older one, which never fails, gets the new one', () => {
+  assert.match(execFileSync('helm', ['show', 'chart', PLACEHOLDER], { encoding: 'utf8' }), /^version: 0\.0\.1$/m);
 });
 test('F6 refuses values that differ from the parameters', () => {
   for (const [k, v, why] of [['expectedId', 'beta', /id/], ['expectedEnv', 'test', /env/], ['expectedGeneration', '2', /generation/], ['expectedChart', `sha256:${'0'.repeat(64)}`, /another chart/]])

@@ -47,8 +47,17 @@ export function objects(rendered) {
   });
 }
 
+// The accounts of the platform in a tenant's namespace: that of the product's Application, that of its secrets, and
+// that of the tenant's own database server. Whoever makes a Pod can use any account of the namespace.
+const PLATFORM_ACCOUNT = /^(product-deployer|tenant-secrets|tenant-.*)$/;
 export function checkObjects(rendered, { suspended, allowHooks }) {
   for (const { kind, metadata, spec } of objects(rendered)) {
+    const job = kind === 'CronJob' ? spec?.jobTemplate : null; // the Jobs that a CronJob makes
+    const pod = (kind === 'CronJob' ? job?.spec : spec)?.template;
+    // An object that waits for a finalizer nobody removes, or that goes with an owner, is not Argo CD's to delete.
+    for (const of of [metadata, job?.metadata, pod?.metadata]) for (const k of ['ownerReferences', 'finalizers']) if (Object.hasOwn(of ?? {}, k)) throw new Error(`the chart gives a ${kind} ${k}`);
+    const account = [kind === 'ServiceAccount' ? metadata.name : null, pod?.spec?.serviceAccountName, pod?.spec?.serviceAccount].find((a) => PLATFORM_ACCOUNT.test(a ?? ''));
+    if (account) throw new Error(`the chart uses the account ${account} in a ${kind}: it is the platform's`);
     if (!KINDS.has(kind)) throw new Error(`the chart renders a ${kind}, which a product chart may not hold`);
     if (Object.hasOwn(metadata, 'namespace')) throw new Error(`the chart names a namespace for a ${kind}: objects go to the tenant's namespace`);
     if (!allowHooks && Object.keys(metadata.annotations ?? {}).some((k) => /^(argocd\.argoproj\.io|helm\.sh)\/hook/.test(k))) throw new Error(`the chart renders a ${kind} as a hook: a migration is a plain Job in a wave`);
@@ -83,28 +92,35 @@ export function checkTemplates(tgz) {
   }
 }
 
-// The words that a tenant file can have, and which of them close the tenant. Argo CD renders the chart again at
-// each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
+// The words that a tenant file can have, and which of them close the tenant; productWaits closes it too. Argo CD
+// renders the chart again at each of them, so each is rendered here, the present one for every tenant. A chart can still depend on another value: this is the second line, the
 // policy at the cluster (reference/gitops/fence) is the first.
 const LIFECYCLES = { active: false, suspended: true, purge: true };
 const MOVES = { '': false, 'standard-to-premium': false, 'standard-to-premium-retire': false, departing: true, departed: true, prepared: true, arriving: true, refused: true };
 const swept = new Set();
 export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks = false }) {
-  const check = (lifecycle, move) => {
-    const text = `${tenantText.replace(/^(lifecycle|move):.*\n/gm, '')}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`;
+  const check = (lifecycle, move, waits) => {
+    const text = `${tenantText.replace(/^(lifecycle|move|productWaits):.*\n/gm, '')}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}${waits ? 'productWaits: true\n' : ''}`;
     // A word that is not known here has to close the tenant.
-    const suspended = (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true);
-    try { checkObjects(renderChart(tgz, { tenantText: text, releaseText, expected }), { suspended, allowHooks }); } catch (e) {
-      throw new Error(`with lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}: ${e.message}`);
+    const suspended = waits || (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true);
+    const fails = (e) => { throw new Error(`with lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}${waits ? ' and productWaits' : ''}: ${e.message}`); };
+    let rendered;
+    try { rendered = renderChart(tgz, { tenantText: text, releaseText, expected }); } catch (e) {
+      // A chart from before the field refuses the file (closed schema): nothing is rendered, so nothing starts. It can
+      // still be promoted, and a lost file of it can come back.
+      if (waits && /productWaits/.test(e.message)) return;
+      fails(e);
     }
+    try { checkObjects(rendered, { suspended, allowHooks }); } catch (e) { fails(e); }
   };
   const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
-  check(now('lifecycle', 'active'), now('move', ''));
+  check(now('lifecycle', 'active'), now('move', ''), /^productWaits:/m.test(tenantText));
   check('suspended', '');
   // The other words once for each chart in a run, with the first tenant: ten renders for each would be minutes.
   const chart = createHash('sha256').update(tgz).digest('hex');
   if (swept.has(chart)) return;
   for (const move of Object.keys(MOVES)) check('active', move);
   check('purge', '');
+  check('active', '', true);
   swept.add(chart);
 }

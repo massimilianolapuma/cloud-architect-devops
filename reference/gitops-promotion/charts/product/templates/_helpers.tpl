@@ -10,10 +10,11 @@
 {{/*
 The product runs for an active tenant that is not in a state of a move to another hub (departing, departed,
 prepared, arriving, refused). Only the two words of a tier change leave it on: a word that this chart does not know
-switches it off.
+switches it off. With productWaits the platform's part of the tenant file is not seen applied yet: no Pod and no Job
+before it is, whatever else the file says.
 */}}
 {{- define "product.active" -}}
-{{- if and (eq .Values.lifecycle "active") (has (.Values.move | default "") (list "" "standard-to-premium" "standard-to-premium-retire")) }}true{{ end }}
+{{- if and (eq .Values.lifecycle "active") (not (hasKey .Values "productWaits")) (has (.Values.move | default "") (list "" "standard-to-premium" "standard-to-premium-retire")) }}true{{ end }}
 {{- end -}}
 
 {{/* At the target of a move nothing is rendered before the tenant is accepted. At the source the workload is at zero. */}}

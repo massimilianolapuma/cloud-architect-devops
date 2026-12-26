@@ -102,6 +102,13 @@ test('L4 a suspension switches off every login; a purge deletes every role', () 
   for (const r of of(objects(renderTenant(release('1.7.1', two), { lifecycle: 'suspended' })), 'DatabaseRole')) assert.equal(r.spec.login, false, r.metadata.name);
   for (const r of of(objects(renderTenant(release('1.7.1', two), { lifecycle: 'purge' })), 'DatabaseRole')) assert.equal(r.spec.databaseRoleReclaimPolicy, 'delete', r.metadata.name);
 });
+test('L4 while the product waits for the platform\'s part: the workload at zero in the first wave, no migration and no backfill', () => {
+  for (const [build, t] of [['1.6.1', {}], ['1.7.1', { tier: 'premium', move: 'standard-to-premium' }], ['1.9.1', {}]]) {
+    const o = renderProduct(build, { previous: '1.5', logins: [build.slice(0, 3)] }, { ...t, productWaits: true });
+    assert.deepEqual(o.filter((x) => ['Job', 'CronJob'].includes(x.kind)), [], build);
+    const [d] = of(o, 'Deployment'); assert.equal(d.spec.replicas, 0); assert.equal(d.metadata.annotations['argocd.argoproj.io/sync-wave'], '-1');
+  }
+});
 test('L4 the owner\'s Secret is in the migration Job and in the backfill only; the workload has the one of its release', () => {
   const o = renderProduct('1.6.1', { previous: '1.5', logins: ['1.6', '1.5'] });
   assert.deepEqual(secretsOf(of(o, 'Job')[0].spec.template.spec), ['db-credentials']); assert.deepEqual(secretsOf(of(o, 'CronJob')[0].spec.jobTemplate.spec.template.spec), ['db-credentials']);
