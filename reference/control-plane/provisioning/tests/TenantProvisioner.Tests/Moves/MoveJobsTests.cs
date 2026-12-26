@@ -236,10 +236,13 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
 
     private TargetKey Key => new(Pair, KeyPairs.Text(_pairs.Right));
 
-    private Task<SourceResult> RunOutAsync(string folder, ListHeader? header = null) =>
+    private readonly List<string> _said = [];
+
+    private Task<SourceResult> RunOutAsync(string folder, ListHeader? header = null, int podsWaitMs = 0, int sayEveryMs = 60_000) =>
         new OutJob(new StopPassword(_stop, _stop, FakeStop.Old) { Pause = TimeSpan.Zero }, _source, _source, new Cipher(_sourceBao.Fields(), _calls), Files(folder))
         {
             Wait = TimeSpan.FromMilliseconds(30), Pause = TimeSpan.FromMilliseconds(1),
+            PodsWait = TimeSpan.FromMilliseconds(podsWaitMs), PodsPause = TimeSpan.FromMilliseconds(1), SayEvery = TimeSpan.FromMilliseconds(sayEveryMs), Say = _said.Add,
         }.RunAsync(new MoveTask(header ?? Stop, Declared), Key, CancellationToken.None);
 
     private Task<SourceResult> RehearseAsync(string folder, ListHeader? header = null) =>
@@ -309,7 +312,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
     {
         var folder = NewFolder();
         _source.Pods = 1;
-        await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(folder));
+        await Assert.ThrowsAsync<PodsLeftException>(() => RunOutAsync(folder));
         _source.Pods = 0;
         _stop.OpenSessions = 1; // of another role: this Job cannot end it
         await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(folder));
@@ -318,12 +321,74 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.False(File.Exists(Path.Combine(folder, "result")));
     }
 
+    /// <summary>The product may finish what it does: its login is open for as long as one of its Pods is there.</summary>
+    [Fact]
+    public async Task Out_WaitsForThePods_BeforeItClosesTheLogin()
+    {
+        var seen = new List<(string, int)>();
+        _source.PodsAtCall = call =>
+        {
+            seen.Add((_stop.Password, _stop.Effects.Count));
+            return call < 3 ? 1 : 0;
+        };
+
+        await RunOutAsync(NewFolder(), podsWaitMs: 60_000);
+
+        Assert.Equal(Enumerable.Repeat((FakeStop.Old, 0), 4), seen.Take(4)); // three times a Pod, then none
+        Assert.Equal(6, seen.Count); // and as before the wait existed: once before the files, once after them
+        Assert.All(seen.Skip(4), s => Assert.NotEqual(FakeStop.Old, s.Item1));
+        Assert.NotEqual(FakeStop.Old, _stop.Password);
+    }
+
+    [Theory]
+    [InlineData(0)] // without the argument it looks once
+    [InlineData(40)]
+    public async Task Out_WithAPodThatDoesNotEnd_NeverTouchesTheLogin(int waitMs)
+    {
+        var folder = NewFolder();
+        var asked = 0;
+        _source.PodsAtCall = _ => { asked++; return 2; };
+
+        var e = await Assert.ThrowsAsync<PodsLeftException>(() => RunOutAsync(folder, podsWaitMs: waitMs));
+
+        Assert.Equal("PodsLeftException: tenant acme still has 2 Pod(s)", JobSays.Refusing(e).Refused); // what the service shows
+        Assert.Equal((FakeStop.Old, 0, 0), (_stop.Password, _stop.Effects.Count, _stop.LocksTaken));
+        Assert.Equal(waitMs == 0, asked == 1);
+        Assert.Empty(_sourceBao.Requests);
+        Assert.False(File.Exists(Path.Combine(folder, "result")));
+    }
+
+    /// <summary>One wait: a Pod that is there again once the login is closed is no reason to wait, and no exit code of its own.</summary>
+    [Fact]
+    public async Task Out_WhenAPodComesBackAfterTheWait_EndsAtOnce_WithTheLoginClosed()
+    {
+        _source.PodsAtCall = call => call == 1 ? 0 : 1; // there, gone, there again
+
+        var e = await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(NewFolder(), podsWaitMs: 60_000));
+
+        Assert.Equal("tenant acme still has 1 Pod(s)", e.Message);
+        Assert.NotEqual(FakeStop.Old, _stop.Password);
+    }
+
+    [Fact]
+    public async Task Out_SaysAtOnce_AndAgainInTurn_ForHowManyPodsItWaits()
+    {
+        _source.PodsAtCall = call => call < 5 ? 3 : 0;
+        await RunOutAsync(NewFolder(), podsWaitMs: 60_000);
+        Assert.Equal(["waits for 3 Pod(s) of tenant acme to end"], _said);
+
+        _said.Clear();
+        _source.PodsAtCall = call => call < 12 ? 3 : 0; // the count goes on from the run before
+        await RunOutAsync(NewFolder(), podsWaitMs: 60_000, sayEveryMs: 0);
+        Assert.InRange(_said.Count, 2, 12);
+    }
+
     /// <summary>A Pod that came while the lists were made may have written; so may somebody with the old password.</summary>
     [Fact]
     public async Task Out_WhenSomethingOpenedMeanwhile_MakesNoResult()
     {
         var folder = NewFolder();
-        _source.PodsAtCall = call => call == 0 ? 0 : 1;
+        _source.PodsAtCall = call => call < 2 ? 0 : 1; // the wait, and the look before the files
         await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(folder));
         _source.PodsAtCall = _ =>
         {
@@ -383,7 +448,7 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
     {
         await RunOutAsync(NewFolder());
         var calls = _calls.Count;
-        Assert.Equal(6, calls); // Pods, database, fields, dump twice, Pods
+        Assert.Equal(7, calls); // the wait for the Pods, Pods, database, fields, dump twice, Pods
 
         for (var at = 0; at < calls; at++)
         {

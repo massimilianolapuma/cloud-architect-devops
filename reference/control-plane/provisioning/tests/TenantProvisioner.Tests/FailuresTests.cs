@@ -64,6 +64,15 @@ public class FailuresTests
         Assert.Equal("HttpRequestException: OpenBao transit/decrypt/tenant-acme: 400", await SayAsync(() => bao.PostAsync("transit/decrypt/tenant-acme", new { }, CancellationToken.None)));
     }
 
+    /// <summary>The Job's podFailurePolicy lets no further try begin on 12. Every other failure is tried again.</summary>
+    [Fact]
+    public void OnlyThePodsThatAreLeft_HaveAnExitCodeOfTheirOwn()
+    {
+        Assert.Equal(12, Failures.ExitCode(new PodsLeftException("acme", 1)));
+        Assert.All(new Exception[] { new PostconditionException("tenant acme still has 1 Pod(s)"), new MoveRefusedException("no"), new OperationCanceledException(), new AggregateException(new PodsLeftException("acme", 1)) },
+            e => Assert.Equal(1, Failures.ExitCode(e)));
+    }
+
     [Fact]
     public void AFailedJob_SaysWhy_AndNoResult() =>
         Assert.Equal("""{"refused":"PostgreSQL refused: SQLSTATE 22P02"}""", JobSays.Refusing(new PostgresException(Value, "", "", "22P02")).ToText());

@@ -30,6 +30,8 @@ left behind would not show by its name; its password, CA, keys and the address o
 1. **A Job that was killed with its Pod held the move up.** Its session stayed at the server, and the lock of the move with it, because PostgreSQL asks a silent client only after two hours. The tenant was stopped all that time, and the next Pod waited without a word. Now each session of a move asks the server to look after 15 s of silence, and the server gives a dead one up after about 30 s (`6841055`). The next Job does not end the holder of the lock itself: it cannot tell a dead Job from one that still works.
 2. **A tenant that came back never got its key pair.** Its file `prepared` does not name the namespace, which `Prune=false` keeps. Argo CD showed the Application OutOfSync for ever, and `tenant-manager` waited for Synced, as it should. Now the chart marks the namespace `IgnoreExtraneous`, and the fence takes that one annotation, on a namespace only (`534b543`).
 
+**Not run since the change for two Applications (2026-12-26):** both scripts changed after the runs above. New in the first half: the wait of `out` for the Pods (S1, S4) and a stop that is called off twice (S2); in the second: the order at the acceptance (A5). The helpers with one and with two Applications have offline tests only (`scripts.test.mjs`).
+
 ## On containers of the machine `cad`
 
 Both tasks passed on commit `2fe9732`, and again on `64b0685` after a change of form only. K2 to K4 passed once more on `7572f9a`, with one more kill in the acceptance. The last runs are on `da3f684`, which differs from `edcf920`, the commit of the cluster runs, only in texts, `CODEOWNERS` and stage A's own test. Lowest free disk 5,532 MiB.
@@ -72,6 +74,8 @@ move, and the comparison of ADR 0017 that calls the tenant `DEPARTED`. One scrip
 2. An empty database with `dblink` counted as not empty, so nothing could be loaded: the composite type of an extension has a row in `pg_class` that does not belong to it.
 
 The other corrections were of the proofs themselves: the stand-in for the token review did not name the audience, and some expected texts were wrong.
+
+**Not run since 2026-12-26:** K2 to K4 now begin the case `password` with a Pod that is left, exit code 12 and the password as it was.
 
 **Not shown there:** accounts and rights of a real cluster, the fence, Argo CD, the operator; TLS to OpenBao (X10); a real product; real sizes.
 

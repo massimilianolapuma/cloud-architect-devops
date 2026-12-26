@@ -30,6 +30,9 @@ public static class Failures
         return text.Length <= MostCharacters ? text : text[..MostCharacters] + " ...";
     }
 
+    /// <summary>12 if only the tenant's Pods stood in the way: the chart's podFailurePolicy lets no further try begin on it.</summary>
+    public static int ExitCode(Exception e) => e is PodsLeftException ? 12 : 1;
+
     private static bool IsCode(string? code) => code?.Length == 5 && code.All(c => char.IsAsciiDigit(c) || char.IsAsciiLetterUpper(c));
 
     /// <summary>The kinds only, from the outside in: "NpgsqlException, because of AuthenticationException".</summary>

@@ -1,12 +1,14 @@
-// fit.sh, down.sh and the lock of the machine, with a stand-in for podman: nothing reaches a machine.
+// fit.sh, down.sh and the lock of the machine, with a stand-in for podman, and the helpers of one-hub.sh, with one for kubectl:
+// nothing reaches a machine or a cluster.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Hub, Refused, Usage, buildOf, withValue } from './hub.mjs';
+import { Side } from './jobs/side.mjs';
 
 const PODMAN = `#!/bin/bash
 echo "$*" >> "$FAKE/calls"
@@ -81,4 +83,134 @@ test('down.sh removes what has the label and our name, by name', (t) => {
   assert.deepEqual(r.calls.filter((c) => / (rm|rmi|prune) /.test(c)), ['--connection cad rm -f -v cad-pm-a-db', '--connection cad secret rm cad-pm-a-pg']);
   assert.deepEqual([r.code, r.lock], [0, null]);
   assert.deepEqual(run(t, 'down.sh', ['--images']).calls.filter((c) => / rmi /.test(c)), ['--connection cad rmi localhost/cad-pm/record-store:proof', '--connection cad rmi 22bb']);
+});
+
+// one-hub/lib.sh on a stand-in for kubectl: the tenants repository is a Git repository here, Argo CD is files.
+const HUB = `set -euo pipefail
+PM="$1"; ID=mv-acme; WORK="$FAKE/work"; mkdir -p "$WORK"
+finish() { :; }; pf_start() { PF_PORT=1; }; setup_fail() { echo "SETUP: $*"; exit 1; }
+kc() {
+  case "$*" in
+    "-n argocd get applicationsets"*) [ ! -e "$FAKE/no-answer" ] && cat "$FAKE/sets" ;;
+    "-n argocd get application "*) cat "$FAKE/$5.json" 2>/dev/null ;;
+    "-n provisioning get job move-mv-acme--out-7 "*) cat "$FAKE/job.json" ;;
+    *) echo "unexpected: $*" >&2; exit 99 ;;
+  esac
+}
+g() { git -c user.name=check -c user.email=check@example.invalid -c commit.gpgsign=false "$@"; }
+head_sha() { git ls-remote "$GIT_URL" refs/heads/main | cut -f1; }
+fresh_clone() { rm -rf "$WORK/tenants"; g clone --quiet "$GIT_URL" "$WORK/tenants"; }
+GIT_URL="$FAKE/git/tenants.git"
+. "$PM/one-hub/lib.sh"
+trap - EXIT
+eval "$2"
+`;
+const PRODUCT = 'tenant-mv-acme--product';
+
+function hub(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cad-pm-hub-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => { const r = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const repository = (name, files) => {
+    const work = join(dir, 'src', name); git('init', '--quiet', work);
+    for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(work, path)), { recursive: true }); writeFileSync(join(work, path), text); }
+    git('-C', work, 'add', '.'); git('-C', work, 'commit', '--quiet', '-m', 'x'); git('clone', '--quiet', '--bare', work, join(dir, 'git', `${name}.git`));
+    return git('-C', work, 'rev-parse', 'HEAD');
+  };
+  const head = repository('tenants', { 'tenants/mv-acme.yaml': 'id: "mv-acme"\nmove: "departed"\n' });
+  const good = () => ({ metadata: {}, status: { sync: { status: 'Synced', revisions: ['a'.repeat(40), head] }, health: { status: 'Healthy' }, operationState: { phase: 'Succeeded', message: 'successfully synced' } } });
+  const app = (name, o) => writeFileSync(join(dir, `${name}.json`), JSON.stringify(o));
+  const layout = (...sets) => writeFileSync(join(dir, 'sets'), sets.map((s) => `applicationset.argoproj.io/${s}\n`).join(''));
+  const run = (command) => { const r = spawnSync('bash', ['-c', HUB, 'bash', fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, ''), command], { encoding: 'utf8', env: { ...process.env, FAKE: dir } }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
+  const applied = (args = 'departed') => { const r = run(`if applied ${args}; then echo yes; else echo no; fi`); assert.equal(r.code, 0, r.err); return r.out; };
+  layout('tenants-nonprod', 'tenants-prod', 'rehearsals');
+  return { dir, good, app, run, applied, two: () => layout('products-nonprod', 'products-prod', 'tenants-nonprod', 'tenants-prod', 'rehearsals') };
+}
+const changed = (o, change) => { change(o); return o; };
+const PENDING = {
+  'an older revision': (o) => { o.status.sync.revisions = ['b'.repeat(40)]; },
+  OutOfSync: (o) => { o.status.sync.status = 'OutOfSync'; },
+  'not healthy': (o) => { o.status.health.status = 'Progressing'; },
+  'a sync that runs': (o) => { o.status.operationState.phase = 'Running'; },
+  'a sync that failed': (o) => { o.status.operationState.phase = 'Failed'; },
+  'a sync that is asked for': (o) => { o.operation = { sync: {} }; },
+  'being deleted': (o) => { o.metadata.deletionTimestamp = '2026-12-26T10:00:00Z'; },
+  'Synced beside an error of the comparison': (o) => { o.status.conditions = [{ type: 'ComparisonError', message: 'x' }]; },
+  'Synced beside an error of the spec': (o) => { o.status.conditions = [{ type: 'InvalidSpecError', message: 'x' }]; },
+  'no status yet': (o) => { delete o.status; },
+};
+
+test('one hub, one Application: `applied` asks for the one, and for the word and the line in the file', (t) => {
+  const h = hub(t);
+  assert.equal(h.applied(), 'no'); // no Application
+  h.app('tenant-mv-acme', h.good());
+  assert.equal(h.applied(), 'yes');
+  assert.equal(h.applied('departing'), 'no');
+  assert.equal(h.applied(`departed 'oldCopy: true'`), 'no');
+  for (const [what, change] of Object.entries(PENDING)) { h.app('tenant-mv-acme', changed(h.good(), change)); assert.equal(h.applied(), 'no', what); }
+});
+
+test('one hub, two Applications: `applied` is false while one of the two is pending or not there', (t) => {
+  const h = hub(t); h.two();
+  h.app('tenant-mv-acme', h.good());
+  assert.equal(h.applied(), 'no', 'the second is not there');
+  h.app(PRODUCT, h.good());
+  assert.equal(h.applied(), 'yes');
+  // At the placeholder there is nothing to sync, so there never was an operation.
+  h.app(PRODUCT, changed(h.good(), (o) => { delete o.status.operationState; }));
+  assert.equal(h.applied(), 'yes');
+  for (const [what, change] of Object.entries(PENDING)) {
+    h.app(PRODUCT, changed(h.good(), change)); assert.equal(h.applied(), 'no', `the product's: ${what}`);
+    h.app(PRODUCT, h.good()); h.app('tenant-mv-acme', changed(h.good(), change)); assert.equal(h.applied(), 'no', `the platform's: ${what}`);
+    h.app('tenant-mv-acme', h.good());
+  }
+  writeFileSync(join(h.dir, 'no-answer'), '');
+  assert.equal(h.applied(), 'no', 'nobody knows how many there are');
+});
+
+test('one hub: `why_not` names each Application of the tenant, also the one that is not there', (t) => {
+  const h = hub(t);
+  h.app('tenant-mv-acme', h.good()); h.app('tenant-mv-acme--rehearsal', h.good());
+  assert.match(h.run('why_not tenant-mv-acme').out, /^tenant-mv-acme: \["Synced","Healthy","Succeeded","successfully synced",\[\]\]$/);
+  h.two();
+  assert.match(h.run('why_not tenant-mv-acme').out, /^tenant-mv-acme: .*\ntenant-mv-acme--product: not there$/);
+  h.app(PRODUCT, changed(h.good(), PENDING['Synced beside an error of the comparison']));
+  assert.match(h.run('why_not tenant-mv-acme').out, /\ntenant-mv-acme--product: .*ComparisonError: x/);
+  assert.doesNotMatch(h.run('why_not tenant-mv-acme--rehearsal').out, /--product/); // a rehearsal has no product
+});
+
+test('one hub: the wait for the Pods is read from the Job, and is 0 for a chart that gives none', (t) => {
+  const h = hub(t);
+  const job = (...args) => writeFileSync(join(h.dir, 'job.json'), JSON.stringify({ spec: { template: { spec: { containers: [{ args }] } } } }));
+  job('--mode', 'out', '--pods-wait-seconds', '2700', '--stop', '7');
+  assert.equal(h.run('OUT=move-mv-acme--out-7; pods_wait').out, '2700');
+  job('--mode', 'out', '--stop', '7');
+  assert.equal(h.run('OUT=move-mv-acme--out-7; pods_wait').out, '0');
+});
+
+test('one hub: the acceptance is watched: no product beside account, Job or carry, and the folder stays until the tenant is ready', (t) => {
+  const h = hub(t);
+  const ALL = 'serviceaccount/tenant-mv-acme job.batch/move-mv-acme--in-2-0 pod/carry-mv-acme--in-7'; const PVC = 'persistentvolumeclaim/move-mv-acme--in-7';
+  /** Each look: Pods of the product, what is left of the runs, state. The next look begins when the state was read. */
+  const watch = (...looks) => {
+    writeFileSync(join(h.dir, 'looks'), looks.map((l) => `${l.join('|')}\n`).join('')); writeFileSync(join(h.dir, 'n'), '1');
+    const r = h.run(`look() { head -n "$(cat "$FAKE/n")" "$FAKE/looks" | tail -n 1 | cut -d'|' -f"$1"; }
+      guard() { :; }; sleep() { :; }; fail() { echo "FAIL: $*"; exit 1; }; expect_eq() { [ "$1" = "$2" ] || fail "$3: '$1'"; }
+      app_pods() { look 1; }; left_of_runs() { look 2 | tr ' ' '\\n'; }
+      field() { look 3; echo $(($(cat "$FAKE/n") + 1)) > "$FAKE/n"; }
+      kc() { look 2 | tr ' ' '\\n' | grep '^persistent' || true; }
+      watch_acceptance; echo fine`);
+    return r.out || r.err;
+  };
+  assert.equal(watch([0, `${ALL} ${PVC}`, 'arriving'], [0, PVC, 'arriving'], [1, PVC, 'arriving'], [1, PVC, 'ready']), 'fine');
+  assert.equal(watch([0, `pod/move-mv-acme--in-2-0-x ${PVC}`, 'ready']), 'fine'); // the Pod of a Job that is gone
+  assert.equal(watch([0, `${ALL} ${PVC}`, 'arriving'], [0, '', 'ready']), 'fine'); // it went between two looks
+  assert.match(watch([1, `serviceaccount/tenant-mv-acme ${PVC}`, 'arriving']), /^FAIL: the product runs beside serviceaccount/);
+  assert.match(watch([0, 'serviceaccount/tenant-mv-acme', 'arriving']), /^FAIL: the folder of the move went before/);
+  assert.match(watch([0, `pod/carry-mv-acme--in-7 ${PVC}`, 'ready']), /^FAIL: account, Jobs and the Pod carry .*carry/);
+});
+
+test('K2 to K4: only the run `out` is told how long it may wait for the Pods', () => {
+  const side = new Side('a', '/none');
+  for (const mode of ['out', 'rehearsal', 'in', 'pair', 'erasures']) assert.equal(side.args(mode, { more: {} }).includes('--pods-wait-seconds'), mode === 'out', mode);
 });

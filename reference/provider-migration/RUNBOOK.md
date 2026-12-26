@@ -43,7 +43,7 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 | 3 | `3` | Rehearsal, while the tenant works. Its three times are the best estimate of the stop. As often as needed |
 | 4 | `4 --approver --at <moment with offset>` | The tenant agreed. **A person has the tenant's releases held until step 5**; no service does it |
 | 5 | `5 --unsent 0 --seen-by` | **The stop begins.** Before it, somebody sees that no event is unsent, and the script compares the build that the tenant runs with the one that `arrival` names. After a release in between it says `NOT YET`: take the release back, or refuse the arrival at the target and open another move |
-| 6 | `6` | Closes the login, makes the files, brings them here |
+| 6 | `6` | Waits until the tenant has no Pod, 45 minutes at most; closes the login, makes the files, brings them here |
 | 7 | `7` | Loads and compares them, and brings the source's erasures into the target's list |
 | 8 | `8 --go --by`, or `8 --back --by` | A person decides. `--go` needs two things at the target, else `NOT YET`: **a completed base backup of the tenant's server, begun after the load ended**, and **the signed evidence record of the tenant's build**; the line names who brings it. An installation that backs up otherwise says `--no-backup "<reason>"`, which is written down with the name |
 | 9 | `9` | Another person: the source signs the departure |
@@ -74,6 +74,8 @@ If a hub does not answer when a step begins, the script says `NOBODY KNOWS WHETH
 - **`carry` does not end by itself** in practice: the cluster starts the container again when its time is over. It goes with its run.
 - **The run `erasures` waits 4 hours** for this hub's list, then fails. Delete that Job, so that Argo CD makes it again, and run step 7 again.
 - A Job that refused says why in the last line of the step. A Job that failed without a word: `kubectl -n provisioning logs`.
+- **Step 6 seems to stand still**: the Job `out` waits for the tenant's Pods, so that a migration can finish; the login is still open. Every minute it says for how many: `kubectl -n provisioning logs job/move-<id>--out-<stop>`.
+- **`still has <n> Pod(s)`** from a Job that ended with 12: the wait ran out, no second try begins, and login and data are as they were. Call the stop off (`back --by`), see to the Pod (`kubectl -n tenant-<id> get pods`), and go on from step 5. The same text with exit code 1: a Pod came back after the wait, and the login is closed. The way is the same: `back` opens it again.
 - Never delete `erasures-of-the-source.json` before step 7 is `OK`. If it is gone, the run `in` has to run again.
 
 ## A target that is lost

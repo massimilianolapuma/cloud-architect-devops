@@ -66,3 +66,6 @@ public sealed class Report
 
 /// <summary>A postcondition did not hold after the run: the Job exits non-zero.</summary>
 public sealed class PostconditionException(string message) : Exception(message);
+
+/// <summary>The wait for the tenant's Pods ran out, and this run has not touched the login. The program ends with an exit code of its own.</summary>
+public sealed class PodsLeftException(string tenant, int pods) : Exception($"tenant {tenant} still has {pods} Pod(s)");

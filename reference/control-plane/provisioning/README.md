@@ -93,7 +93,7 @@ The arguments are those of the tenant chart, and the fence at the API server acc
 | Mode | Side | Does | Says (termination message, one line of JSON) |
 |---|---|---|---|
 | `pair` | Target | Makes the key pair `tenant-<id>--move-<generation>` | `publicKey`: base64 of its SubjectPublicKeyInfo |
-| `out` (`--stop`) | Source | Closes the login; 0 Pods, 0 sessions; lists, sealed fields and sealed dump from one snapshot; looks again | `line` |
+| `out` (`--stop`) | Source | Waits until the tenant has no Pod (below); closes the login; 0 Pods, 0 sessions; lists, sealed fields and sealed dump from one snapshot; looks again | `line` |
 | `rehearsal` (`--rehearsal`) | Source | The same files, while the tenant works. Touches neither password nor sessions | `line`, with `purpose=rehearsal` |
 | `in` (`--stop` or `--rehearsal`) | Target | Below | `source`, `lists`, `fieldsOpen`, and for a stop `erasures` |
 | `erasures` (`--stop`) | Target | After `in`: waits until this hub's own list has every line of the source's. No login, no OpenBao, no lock; it can be made again at any time | `source`, `erasures`, `erasuresAdded` |
@@ -104,6 +104,8 @@ The arguments are those of the tenant chart, and the fence at the API server acc
 | `provision` or `deprovision` with `--stop` | Source | After a call-off: takes the password of that stop back first. At a purge: deletes its entry, after the database was seen gone | |
 
 **`in`, in this order.** 1. The result line is compared with the signed hash, and lists, sealed file and dump with the line. The dump is copied to `/tmp` first, and only the copy is used. 2. The same version of `pg_dump` at both sides. 3. A session takes the lock; it runs none of the tenant's code. 4. The sealed file is opened with the key pair. 5. The mark is looked at (below); if this load may go on, the database gets its mark, is emptied (`DROP OWNED BY`) and seen empty. 6. `pg_restore` as the tenant's role, in one transaction. 7. The fields are encrypted with this hub's key, with the triggers of their tables switched off, and read back. 8. The same lists. 9. The mark is set again. A rehearsal empties the database now. After a stop, and only if the lists are equal, the source's erasures are written out: that is its last act, and it waits for nobody, because it holds the lock.
+
+**`out` waits for the Pods, before it touches the login**, because a migration that runs may finish. `--pods-wait-seconds <n>` says how long; without it the Job looks once. It asks every 5 seconds, and says at once and then every minute for how many Pods it waits. If the wait runs out it ends with **exit code 12**, and that run has touched neither login nor data; every other failure ends with 1. The chart lets no further try begin on 12. The program's limit is 280 minutes for `out`: these 45 and the 235 of the other modes. A Pod that comes back after the wait ends the run at once, with 1 and the login closed. A try after such a failure waits again, with the login closed already.
 
 **The mark** is a comment on the database, and names what is loaded: `loading:stop:<number>:<hash>` or `loading:rehearsal:<number>:<hash>`, with the signed hash of the source's result. A load goes on only over an empty database without a comment, or over a mark that it may replace: **a rehearsal never over a stop's, an older number never over a newer one**, one number with one result only. A comment that is not such a mark is refused, also over an empty database.
 
