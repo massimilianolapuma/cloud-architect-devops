@@ -611,8 +611,8 @@ They go into one file, `target.json`. After it nobody should have to ask which p
 - **A restore to a moment before the move**: not built, no trial (Q4).
 - **The product started on the copy before the point of no return**: decided not to build it. In a trial a small stand-in product started that way.
 - **How a product opens its own encrypted fields**: a question of ADR 0005.
-- **The certificate of OpenBao.** TLS with a checked certificate, the condition for the first tenant, is built since 2026-12-27. What an installation still needs is a renewal on a date and a warning: the certificate ends after 90 days, and nothing here does either. cert-manager as the issuer, a change of the CA and the change-over of an installation without TLS were never tried ([the details](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane)).
-- **What a move leaves behind.** *A move that somebody forgot* keeps its files at the hub. Both hubs report it once when it has been under way for more than a day (a setting): an event, an alert in the log, and two fields in the API. The time counts from the signature of `arrival`, so a restart does not set it back. Nothing is called off by it. *The key of a refused arrival* stays in the target's OpenBao. Only [the comparison after a disaster](/04-business-continuity/platform-recovery.mdx#transit-keys) lists such keys. **So in ordinary work a person still writes the tenant's id down**, and the platform team deletes the key if the tenant does not come.
+- **The certificate of OpenBao.** TLS with a checked certificate, the condition for the first tenant, is built since 2026-12-27. What an installation still needs is a renewal on a date and a warning: the certificate ends after 90 days, and nothing here does either. A certificate that ends by itself, cert-manager as the issuer, a change of the CA and the change-over of an installation without TLS were never tried ([the details](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane)).
+- **What a move leaves behind.** *A move that somebody forgot* keeps its files at the hub. Both hubs report it once when it has been under way for more than a day (a setting): an event, an alert in the log, and two fields in the API. The time counts from the signature of `arrival`, so a restart does not set it back (seen with a limit of one minute, L1). Nothing is called off by it. *The key of a refused arrival* stays in the target's OpenBao. Only [the comparison after a disaster](/04-business-continuity/platform-recovery.mdx#transit-keys) lists such keys. **So in ordinary work a person still writes the tenant's id down**, and the platform team deletes the key if the tenant does not come.
 - **Tenants on SQL Server and MongoDB cannot move**: they have no Job that copies, loads or compares. Who may load there is open too, because a restore is a right of the server.
 - **A second person at the departure, held releases, images, evidence and backup**: [no service checks them](#what-no-service-checks). The script asks for all but the held releases.
 - **Effort**: which steps a script did, which need a person, how many lines differ between two targets. These numbers come with the full proof, and none is known today. Whether five people can run it is not known either.
@@ -641,11 +641,11 @@ task provider-migration:model         # offline: the rules, smaller scenarios; u
 task infra:check                      # offline: the interface, with a mock and a stand-in; seconds
 task ref:provider-migration-jobs      # the Jobs, two PostgreSQL and two OpenBao in containers; 6 to 7 minutes
 task ref:provider-migration-records   # two real services, the twelve steps, every way back; 6 to 8 minutes
-task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 31 minutes
-task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 34 minutes
+task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 40 minutes
+task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 37 minutes
 ```
 
-The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The next two need the Podman machine `cad`, and the second of them also .NET and GnuPG. The last two play one half of a move each on the local cluster, in 31 and 34 minutes. They need `cad`, .NET, Node and GnuPG. **They delete the cluster profile `cad`, make it again and leave it used up.**
+The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The next two need the Podman machine `cad`, and the second of them also .NET and GnuPG. The last two play one half of a move each on the local cluster, in about 40 and 37 minutes. They need `cad`, .NET, Node and GnuPG. **They delete the cluster profile `cad`, make it again and leave it used up.**
 
 | Take | Path |
 |---|---|
@@ -765,9 +765,11 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
-  - TODO-RUN: task ref:provider-migration-jobs
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - With OpenBao over TLS, where every Job of a move checked its certificate and name:
+    - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 cases, in containers.
+    - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,409 s, 15 cases. The stand-in is that of the runs below.
+    - `task ref:provider-migration-target`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,204 s, 13 cases. One case is new. A move under way for longer than the limit, one minute here, gave one event and one alert, counted from the signature of `arrival`, and still one after a restart of the service; the arrival went on (L1). The key that a refused arrival leaves was in the list of names that a comparison reads, and its pair was not (beside D5).
+    - `task ref:provider-migration-records` was not run again: nothing in it asks OpenBao.
   - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`, with two Applications for each tenant: **exit 0, 15 cases**, 2,279 s with the new profile. The stand-in is that of the run below. New: with a Pod of the tenant left the Job waited once, 120 s as set for the proof, named the Pod and ended with 12, with no second try and the login untouched (S1); with a Pod that still worked it waited, and closed the login once the Pod had gone (S4). A suspension during a rehearsal was in force after 61 s.
   - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`, with two Applications: **exit 0, 12 cases**, 2,264 s with the new profile. The product started only after the acceptance; account, Jobs and the Pod of the move were gone before the tenant was `ready`, and the folder went after it.
   - In these two runs one tenant that stayed wrote 8,252 and 7,235 times: none was refused, none was lost.

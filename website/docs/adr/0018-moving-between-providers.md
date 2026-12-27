@@ -104,9 +104,9 @@ Chosen option: "Stop and copy, one tenant at a time, between two living hubs, wi
   - `task ref:provider-migration-records` and `task ref:provider-migration-jobs`, on containers, 2026-12-27, commit `a08799e`: exit 0 in 369 s and 378 s, 15 cases each.
   - The stand-ins are those named above: **no tenant has moved between two real clusters.**
 - With TLS to OpenBao, and with the report of a move that takes too long:
-  - TODO-RUN: task ref:provider-migration-jobs
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 cases, in containers. Every Job checked the certificate and the name of OpenBao, here and in the two halves on `cad`.
+  - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,409 s, 15 cases.
+  - `task ref:provider-migration-target`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,204 s, 13 cases. A move under way for longer than the limit, one minute here, gave one event and one alert, counted from the signature of `arrival`, and still one after a restart of the service; the arrival went on (L1). The key that a refused arrival leaves was in the list of names that a comparison reads, and its pair was not (beside D5).
 - A model of the rules: 29,737,418 states in 19 scenarios, no violation, and no tenant that nobody can open; of 56 rules taken away one at a time, the loss of 53 was noticed. It tests the rules, not code, and never loses a record store.
 - **Not confirmed**: one tenant through all twelve steps between two whole hubs, with the first switched off at the end, and the effort of a change of provider; `move.sh` driving the steps on a cluster; a real first backup at the target. Two hubs did not fit on the project's machine on 2026-12-24. The task `ref:provider-migration` for it is not built.
 - Once a year a tenant is rehearsed for each project, and the column "measured" of its register is filled.
