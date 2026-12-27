@@ -524,8 +524,15 @@ expect_eq "$(cap_of "$arch_token" transit/keys/tenant-acme)" "read" "the archive
 for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/tenant-acme/db; do
   expect_eq "$(cap_of "$arch_token" "$p")" "deny" "the archiver on ${p}"
 done
-unset key_token other arch_token
-pass "the service signs with the key that OpenBao holds; its role reads that entry only, and the two other roles do not; the archiver sees versions and public keys of Transit, no value"
+# The names only: no entry of a key, which the archiver may read.
+names_token="$(login control-plane platform-key-names platform-key-names)"
+expect_eq "$(cap_of "$names_token" transit/keys)" "list" "the role of the names on the list of keys"
+expect_eq "$(curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
+for p in transit/keys/tenant-acme transit/keys/tenant-acme/config transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/tenants/tenant-acme/db secret/data/platform/tenant-manager-gpg sys/mounts; do
+  expect_eq "$(cap_of "$names_token" "$p")" "deny" "the role of the names on ${p}"
+done
+unset key_token other arch_token names_token
+pass "the service signs with the key that OpenBao holds; its role reads that entry only, and the two other roles do not; the archiver sees versions and public keys of Transit, no value, and the role of the names only names"
 
 step "B18 OpenBao: a tenant reads its own credential only, and the provisioner cannot give rights to anybody"
 # Two namespaces as the tenant chart makes them, with real requests. Each refusal has a control of the same login.
