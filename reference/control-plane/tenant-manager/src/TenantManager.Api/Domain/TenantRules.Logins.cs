@@ -12,7 +12,8 @@ public static partial class TenantRules
     /// <summary>
     /// The release writer, or an operator, says which logins the tenant is to have. <paramref name="operator_"/>: the caller has that
     /// role; a <c>releaser</c> reaches only a tenant that is ready and settled. <paramref name="onPlaceholder"/>: somebody saw that
-    /// the tenant has no product, so that nobody works as the owner.
+    /// the tenant has no product, so that nobody works as the owner. That is not enough for a tenant that moved with its product
+    /// (<see cref="MovedWithAProduct"/>).
     /// </summary>
     public static Decision ChangeLogins(Tenant? tenant, IReadOnlyList<string> logins, bool operator_, bool onPlaceholder)
     {
@@ -62,14 +63,29 @@ public static partial class TenantRules
         {
             return Decision.Forbidden("the tenant has a product, or nobody can tell that it has none: only an operator takes `owner` out");
         }
-        var leave = LeavingFor(tenant, wanted);
-        if (leave.Count > LoginList.MostThatLeave)
+        if (hadOwner && !hasOwner && !operator_ && MovedWithAProduct(tenant))
         {
-            return Decision.Conflict($"{leave.Count} logins would leave at once, and the tenant chart takes eight: wait until those that leave now are gone");
+            return Decision.Forbidden("the tenant moved from or to another hub with a product, and may work as the owner although none is seen here: only an operator takes `owner` out");
+        }
+        var leave = LeavingFor(tenant, wanted);
+        if (WhyTooManyLeave(leave) is { } tooMany)
+        {
+            return Decision.Conflict($"{tooMany}: wait until those that leave now are gone");
         }
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ChangeLogins, OutboxKind: OutboxKinds.ChangeLogins,
             Detail: new JsonObject { ["from"] = Json(tenant.Logins), ["to"] = Json(wanted), ["leave"] = Json(leave) }, OnRow: t => t with { Logins = wanted, LoginsLeave = leave });
     }
+
+    /// <summary>
+    /// The row knows of a move of this life: an arrival, a stop or a rehearsal, and each is for the build that the tenant ran. The placeholder
+    /// is then what is seen before the first release file is written here, or after it was lost, and `owner` does not come back. Of a
+    /// tenant that never moved the registry does not know whether it ever had a product.
+    /// </summary>
+    private static bool MovedWithAProduct(Tenant tenant) => tenant.HubMove is { Build: not null } or { Stop: > 0 } or { Rehearsal: > 0 } or { HasDeparted: true };
+
+    /// <summary>The file has no room for them; null when it has. No name is left out: a login that no file names is closed by nobody.</summary>
+    private static string? WhyTooManyLeave(LoginList leave) =>
+        leave.Count > LoginList.MostThatLeave ? $"{leave.Count} logins would leave at once, and the tenant chart takes eight" : null;
 
     /// <summary>Whatever stood in either field and is not in the new list.</summary>
     private static LoginList LeavingFor(Tenant tenant, LoginList wanted) => (tenant.Logins ?? LoginList.OwnerAlone).With(tenant.LoginsLeave ?? []).Without(wanted);

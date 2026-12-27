@@ -124,7 +124,10 @@ public static class ObserverRules
         && Label(job, "lifecycle") == LifecycleNames.Of(expected.Lifecycle)
         && Label(job, "move") == (expected.Move ?? "none")
         // Without it a failed Job of the last list would speak for the new one. No list, no label.
-        && Label(job, "logins") == expected.Logins?.Digest;
+        && Label(job, "logins") == expected.Logins?.Digest
+        // Back to an earlier list, the completed Job of that list is still there if the one in between failed. It was never told what
+        // leaves now, so it has taken nothing from it. The file has no such field where nothing leaves, and the Job no label.
+        && Label(job, "logins-leave") == (expected.LoginsLeave is { Count: > 0 } leave ? leave.Digest : null);
 
     private static string? Label(JobState job, string name) => job.Labels.GetValueOrDefault($"tenant.cad/{name}");
 }

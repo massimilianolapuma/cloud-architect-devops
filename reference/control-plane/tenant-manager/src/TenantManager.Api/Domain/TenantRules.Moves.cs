@@ -506,11 +506,16 @@ public static partial class TenantRules
         if (current is { State: TenantStates.Arriving, HubMove: { EncryptedColumns: null, Accepted: false } lost } && (lost.Hub, lost.Build) == (plan.From, plan.Build)
             && (lost.HubGeneration ?? plan.SourceGeneration) == plan.SourceGeneration && IsColumns(plan.EncryptedColumns))
         {
+            var leave = plan.Logins is null || plan.Logins == current.Logins ? current.LoginsLeave : LeavingFor(current, plan.Logins);
+            if (leave is not null && WhyTooManyLeave(leave) is { } tooMany)
+            {
+                return Decision.Conflict($"{tooMany}. Ask again without `logins`: the tenant then keeps {current.Logins ?? LoginList.OwnerAlone}, and an operator asks for the right list once it is ready here and those that leave are gone");
+            }
             return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["encryptedColumns"] = plan.EncryptedColumns },
                 OnRow: t => t with
                 {
                     HubMove = lost with { EncryptedColumns = plan.EncryptedColumns },
-                    Logins = plan.Logins ?? t.Logins, LoginsLeave = plan.Logins is null || plan.Logins == t.Logins ? t.LoginsLeave : LeavingFor(t, plan.Logins),
+                    Logins = plan.Logins ?? t.Logins, LoginsLeave = leave,
                 });
         }
         var own = Math.Max(current?.Generation ?? 0, highestStored);

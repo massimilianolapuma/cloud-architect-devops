@@ -15,7 +15,7 @@ namespace TenantManager.Tests.Observer;
 public sealed class LoginsObserverTests
 {
     private static readonly DateTimeOffset T0 = DateTimeOffset.UtcNow.AddMinutes(-5);
-    private static readonly LoginList Now18 = ["1.8", "1.7"], Before17 = ["1.7", "1.6"];
+    private static readonly LoginList Now18 = ["1.8", "1.7"], Before17 = ["1.7", "1.6"], Leaves16 = ["1.6"];
 
     private readonly InMemoryTenantRegistry _registry = new() { ProductApart = true };
     private readonly FakeCluster _cluster = new();
@@ -44,12 +44,16 @@ public sealed class LoginsObserverTests
 
     private Tenant Row => _registry.GetAsync("acme", default).Result!;
 
-    private void HasJob(LoginList? logins, bool failed = false)
+    private void HasJob(LoginList? logins, bool failed = false, LoginList? leave = null)
     {
         var labels = new Dictionary<string, string> { ["tenant.cad/generation"] = "1", ["tenant.cad/lifecycle"] = "active", ["tenant.cad/tier"] = "standard", ["tenant.cad/move"] = "none" };
         if (logins is not null)
         {
             labels["tenant.cad/logins"] = logins.Digest;
+        }
+        if (leave is not null)
+        {
+            labels["tenant.cad/logins-leave"] = leave.Digest;
         }
         _cluster.Jobs.Add(new JobState($"provision-{logins?.Digest}", "uid", labels, !failed, failed, failed ? null : T0.AddSeconds(80)));
     }
@@ -60,16 +64,17 @@ public sealed class LoginsObserverTests
     [Fact]
     public async Task AList_IsSettled_AfterBothFiles_AndTheTenantIsReadyThroughout()
     {
-        HasJob(Now18);
+        HasJob(Now18, leave: Leaves16);
 
         await Round();
         Assert.Equal((TenantStates.Ready, 0), (Row.State, Row.LoginsLeave!.Count));
         Assert.Equal(OutboxKinds.ChangeLogins, Assert.Single(_registry.Outbox).Kind);
         Assert.Equal((1, 0), (Count(EventKinds.ChangeLogins), Count(EventKinds.LoginsSettled)));
 
-        // Argo CD still has the first file: the second is not applied, although the Job is the same one.
+        // Argo CD still has the first file: the second is not applied, although its Job is over already.
         var first = GitCliWriter.Render(OutboxProcessor.SpecOf(Row with { LoginsLeave = ["1.6"] }));
         _files.At["t1"] = first;
+        HasJob(Now18);
         await Round();
         Assert.NotNull(Row.LoginsLeave);
         Assert.False(TenantRules.ChangeLogins(Row, ["1.9", "1.8", "1.7"], operator_: false, onPlaceholder: false).Writes);
@@ -98,9 +103,46 @@ public sealed class LoginsObserverTests
         await Round();
         Assert.Equal((1, 0), (Row.LoginsLeave!.Count, Count(EventKinds.LoginsLate)));
 
-        HasJob(Now18);
+        HasJob(Now18, leave: Leaves16);
         await Round();
         Assert.Empty(Row.LoginsLeave!);
+    }
+
+    /// <summary>
+    /// 1.9 was asked for, its Job gave it CONNECT and failed, so the completed Job of the list before was never pruned. Back to that list
+    /// 1.9 leaves: only a Job that was told so has taken anything from it. The second file has a Job of its own again.
+    /// </summary>
+    [Fact]
+    public async Task BackToTheListBefore_ItsOldJobDoesNotVouchForWhatLeaves()
+    {
+        LoginList with19 = ["1.9", "1.8", "1.7"], leaves19 = ["1.9"];
+        _registry.Seed(Row with { LoginsLeave = null });
+        HasJob(Now18);
+        foreach (var asked in new[] { with19, Now18 })
+        {
+            await _registry.MoveAsync("acme", new Audit("olga", "r"), (t, _) => TenantRules.ChangeLogins(t, asked, operator_: true, onPlaceholder: false), default);
+            if (asked == with19)
+            {
+                HasJob(with19, failed: true);
+            }
+        }
+        var asks = _registry.Outbox.Count;
+        Assert.Equal((Now18, leaves19), (Row.Logins, Row.LoginsLeave));
+
+        await Round();
+        Assert.Equal((leaves19, asks), (Row.LoginsLeave, _registry.Outbox.Count));
+
+        // The sync of the file removes both, and makes the Job of this very file.
+        _cluster.Jobs.Clear();
+        HasJob(Now18, leave: leaves19);
+        await Round();
+        Assert.Equal((0, asks + 1), (Row.LoginsLeave!.Count, _registry.Outbox.Count));
+
+        await Round(); // the second file is compared, and its Job is not there yet
+        Assert.NotNull(Row.LoginsLeave);
+        HasJob(Now18);
+        await Round();
+        Assert.Null(Row.LoginsLeave);
     }
 
     /// <summary>And the other way round: a tenant without a list is not made ready by the Job of a list.</summary>
@@ -121,7 +163,7 @@ public sealed class LoginsObserverTests
     [Fact]
     public async Task ARefusedList_IsReportedOnce_AndChangesNothing()
     {
-        HasJob(Now18, failed: true);
+        HasJob(Now18, failed: true, leave: Leaves16);
 
         await Round();
         await Round();
@@ -164,7 +206,7 @@ public sealed class LoginsObserverTests
     [Fact]
     public async Task ASuspensionUnderTheStep_KeepsBothFields()
     {
-        HasJob(Now18);
+        HasJob(Now18, leave: Leaves16);
         _registry.BeforeNextTransition = () => _registry.SuspendAsync("acme", new Audit("olga", "r"), default);
 
         await Round();
@@ -202,9 +244,9 @@ public sealed class LoginsObserverTests
         _registry.Seed(Row with { State = TenantStates.Deleting, HubMove = ofACopyLeftBehind ? new HubMove { Stop = 1, HasDeparted = true } : null });
         _registry.AddEvent("acme", 1, EventKinds.PurgeStarted, "tenant-manager");
         var move = ofACopyLeftBehind ? "departed" : "none";
-        void PurgeJob(LoginList? logins, bool done, bool failed = false)
+        void PurgeJob(LoginList? logins, bool done, bool failed = false, LoginList? leave = null)
         {
-            HasJob(logins, failed);
+            HasJob(logins, failed, leave);
             var job = _cluster.Jobs[^1];
             _cluster.Jobs[^1] = job with { Succeeded = done, CompletedAt = done ? job.CompletedAt : null, Labels = new Dictionary<string, string>(job.Labels) { ["tenant.cad/lifecycle"] = "purge", ["tenant.cad/move"] = move } };
         }
@@ -212,15 +254,16 @@ public sealed class LoginsObserverTests
         await Round(); // synced, healthy, succeeded, and no Job
         PurgeJob(Before17, done: true);
         PurgeJob(null, done: true);
-        PurgeJob(Now18, done: false);
+        PurgeJob(Now18, done: true); // of a purge that nobody told what leaves
+        PurgeJob(Now18, done: false, leave: Leaves16);
         await Round();
-        _cluster.Jobs.RemoveAt(2);
-        PurgeJob(Now18, done: false, failed: true);
+        _cluster.Jobs.RemoveAt(3);
+        PurgeJob(Now18, done: false, failed: true, leave: Leaves16);
         await Round();
         Assert.Equal(0, Count(EventKinds.PurgeVerified));
 
-        _cluster.Jobs.RemoveAt(2);
-        PurgeJob(Now18, done: true);
+        _cluster.Jobs.RemoveAt(3);
+        PurgeJob(Now18, done: true, leave: Leaves16);
         await Round();
         Assert.Equal(1, Count(EventKinds.PurgeVerified));
     }
@@ -234,7 +277,7 @@ public sealed class LoginsObserverTests
     public async Task InAnyOtherState_NothingIsSettled(string state)
     {
         _registry.Seed(Row with { State = state, HubMove = state == TenantStates.Suspended ? null : new HubMove { Stop = 1, Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), Paper = "x", Stored = true } });
-        HasJob(Now18);
+        HasJob(Now18, leave: Leaves16);
         await Round();
         Assert.Equal("1.6", $"{Row.LoginsLeave}");
         Assert.Contains("loginsLeave: [\"1.6\"]\n", _files.Of());

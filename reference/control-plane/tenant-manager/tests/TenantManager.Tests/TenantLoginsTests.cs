@@ -4,6 +4,7 @@ using System.Text.Json;
 using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 using TenantManager.Api.Moves;
+using TenantManager.Api.Observer;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 using TenantManager.Tests.Moves;
@@ -112,6 +113,21 @@ public sealed class TenantLoginsTests
         Assert.Equal("16da37d7", list.Digest);
         Assert.Equal("16da37d7", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("1.7,1.8,owner")))[..8]);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("1.10,1.9")))[..8], L("1.9", "1.10").Digest);
+        // The same for both labels, `tenant.cad/logins` and `tenant.cad/logins-leave`; the second one is absent where the file has no such field.
+        JobState Job(params (string Name, LoginList List)[] labels) => new("provision-acme-x", "u", new Dictionary<string, string>(labels.Select(l => KeyValuePair.Create($"tenant.cad/{l.Name}", l.List.Digest)))
+        {
+            ["tenant.cad/generation"] = "1", ["tenant.cad/lifecycle"] = "active", ["tenant.cad/tier"] = "standard", ["tenant.cad/move"] = "none",
+        }, true, false, Now);
+        LoginList leave = ["1.9", "1.10"];
+        var (settled, waits) = (OutboxProcessor.SpecOf(Row(logins: list)), OutboxProcessor.SpecOf(Row(logins: list, leave: leave)));
+        Assert.True(ObserverRules.Matches(Job(("logins", list)), settled));
+        Assert.True(ObserverRules.Matches(Job(("logins", list), ("logins-leave", leave)), waits));
+        Assert.True(ObserverRules.Matches(Job(("logins", list)), OutboxProcessor.SpecOf(Row(logins: list, leave: [])))); // the second file has no such field
+        Assert.False(ObserverRules.Matches(Job(("logins", list)), waits));
+        Assert.False(ObserverRules.Matches(Job(("logins", list), ("logins-leave", L("1.9"))), waits));
+        Assert.False(ObserverRules.Matches(Job(("logins", list), ("logins-leave", leave)), settled));
+        Assert.False(ObserverRules.Matches(Job(("logins", list), ("logins-leave", leave)), settled with { LoginsLeave = [] })); // empty is absent, whoever made the spec
+        Assert.True(ObserverRules.Matches(Job(("logins", list)), settled with { LoginsLeave = [] }));
     }
 
     [Fact]
@@ -227,6 +243,32 @@ public sealed class TenantLoginsTests
                 Assert.Equal(Owner, next.LoginsLeave);
             }
         }
+    }
+
+    /// <summary>
+    /// The placeholder is what a tenant shows that was accepted from another hub and has no release file here yet, or that lost it: its product
+    /// comes back as the owner, and the owner is never put back. The row knows it by the move.
+    /// </summary>
+    [Fact]
+    public void TheOwner_OfATenantThatMovedWithItsProduct_IsTakenOutByAnOperatorOnly()
+    {
+        foreach (var move in new[]
+        {
+            new HubMove { Build = Records.Build }, new HubMove { Build = Records.Build, Accepting = true }, new HubMove { HasDeparted = true },
+            new HubMove { Stop = 1 }, new HubMove { Rehearsal = 1 }, // a stop and a rehearsal are for an arrival that names a build
+        })
+        {
+            foreach (var row in new[] { Row() with { HubMove = move }, Row(logins: ["1.7", "owner"]) with { HubMove = move } })
+            {
+                var refused = Asks(row, "releaser", ["1.8", "1.7"], placeholder: true);
+                Assert.Equal(ResultKind.Forbidden, refused.Kind);
+                Assert.Contains("another hub", refused.Reason);
+                Assert.Equal(ResultKind.Accepted, Asks(row, "operator", ["1.8", "1.7"], placeholder: true).Kind);
+                Assert.Equal(ResultKind.Accepted, Asks(row, "releaser", ["1.8", "1.7", "owner"], placeholder: true).Kind);
+            }
+        }
+        // A new life of an id that lived here before has nothing of it.
+        Assert.Equal(ResultKind.Accepted, Asks(Row() with { HubMove = new HubMove { LivedHere = true } }, "releaser", ["1.8"], placeholder: true).Kind);
     }
 
     [Theory]
@@ -408,6 +450,36 @@ public sealed class TenantLoginsTests
         Assert.True(TenantRules.IsPrepared(row, plan with { Logins = [.. OfNow] }));
         Assert.False(TenantRules.IsPrepared(row, plan with { Logins = ["1.8"] }));
         Assert.False(TenantRules.IsPrepared(row, plan with { Logins = null }));
+    }
+
+    /// <summary>
+    /// A comparison fills `loginsLeave` up to eight, and the file has room for no more. With another list the names of the present one would
+    /// leave too: no file could be written of it, and none of them may be dropped. The same call without a list goes on.
+    /// </summary>
+    [Fact]
+    public void AnArrivalThatLostItsColumns_TakesNoListThatMakesMoreThanEightLeave()
+    {
+        var plan = new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build, "") { Logins = OfNow };
+        LoginList seven = ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7"];
+        var lost = Row(TenantStates.Arriving) with { Logins = Owner, LoginsLeave = seven, HubMove = new HubMove { Hub = Records.B, HubGeneration = 2, Build = Records.Build, Paper = "arrival", Stored = true } };
+
+        var eight = Do(lost, r => TenantRules.Arrive(r, plan, Records.A, Now));
+        Assert.Equal(8, eight.LoginsLeave!.Count);
+        Assert.Contains("loginsLeave: ", GitCliWriter.Render(OutboxProcessor.SpecOf(eight)));
+
+        lost = lost with { LoginsLeave = seven.With(["2.8"]) };
+        var decision = TenantRules.Arrive(lost, plan, Records.A, Now);
+        if (decision.Writes)
+        {
+            GitCliWriter.Render(OutboxProcessor.SpecOf(TenantRules.Apply(lost, decision, Now)));
+        }
+        Assert.Equal(ResultKind.Conflict, decision.Kind);
+        Assert.Contains("9 logins would leave at once", decision.Reason);
+        Assert.Contains("without `logins`", decision.Reason);
+
+        var without = Do(lost, r => TenantRules.Arrive(r, plan with { Logins = null }, Records.A, Now));
+        Assert.Equal((Owner, lost.LoginsLeave, ""), (without.Logins, without.LoginsLeave, without.HubMove!.EncryptedColumns));
+        GitCliWriter.Render(OutboxProcessor.SpecOf(without));
     }
 
     /// <summary>After a recovery the records do not know the list, as they do not know the columns: the same call brings both back, and no login that is known is lost.</summary>
