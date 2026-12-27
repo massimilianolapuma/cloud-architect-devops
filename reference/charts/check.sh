@@ -40,7 +40,7 @@ crd_urls=(
 i=0
 for url in "${crd_urls[@]}"; do
   i=$((i + 1))
-  curl -fsSL --retry 3 -o "${TMP}/crds/${i}.yaml" "$url"
+  curl -fsSL --retry 6 -o "${TMP}/crds/${i}.yaml" "$url"
 done
 node "${ROOT}/tools/crd-schemas.mjs" "${TMP}/schemas" "${TMP}"/crds/*.yaml
 
