@@ -18,7 +18,7 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 | The same, with L8 and the correction below | 2026-12-26, 14:05, exit 0 in 7.0 s: 88 tests |
 | `task ref:database-releases` | 2026-12-24, exit 0 in 16 min 31 s, builds included: 25 checks of the drivers' TLS and 134 cases, on PostgreSQL 62 (31 for each stack), SQL Server 36, MongoDB 36 |
 | `task ref:database-releases -- postgres`, commit `ee626e8` **with the correction taken out by hand** | 2026-12-27, 05:03 to 05:07, exit 201 in 254 s, as expected: 65 of 66 cases passed; the one that failed is .NET, "a login that was shut out can be dropped" |
-| `task ref:database-releases`, commit `ee626e8` | 2026-12-27, 05:07 to 05:20, exit 201 in 805 s: 141 passed, 1 failed, on SQL Server. A fault of the new case, not of the migrator, see E2 |
+| `task ref:database-releases`, commit `ee626e8` | 2026-12-27, 05:07 to 05:20, exit 201 in 805 s: 139 passed, 1 failed, on SQL Server. (The log says 141: it still counted two cases that SQL Server and MongoDB do not run.) A fault of the new case, not of the migrator, see E2 |
 | The same, commit `03828ff` | 2026-12-27, 05:22 to 05:33, exit 0 in 692 s: 25 checks of the drivers' TLS and 140 cases, on PostgreSQL 66 (33 for each stack), SQL Server 37, MongoDB 37. Lowest free disk 5,055 MiB |
 | `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 20 min 18 s, 12 PASS (K1 to K3), on a profile made new |
 | The same, commit `6295e5a` | 2026-12-25, 11:49 to 12:09, exit 0 in 1227 s, 12 PASS, on a hub with the fence, which let `tenant-gp-*` through while the piece ran; `down.sh` closed it |
