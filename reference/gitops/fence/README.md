@@ -30,7 +30,7 @@ only a product has are refused like any other: **if impersonation is ever switch
 **What only the cluster knows** is what the API server writes into an object before admission. On 2026-12-25 it was one field more than the offline objects had, `manualSelector: false` in every Job, and the policy refused them all (`reference/gitops/bootstrap/RESULTS.md`). So after a new version of Kubernetes run B20 before a tenant is synced.
 
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
-out, one at a time (39,487 changes, the objects with logins among them), and expects a refusal, but for a short list with the reason beside each.
+out, one at a time (39,602 changes, the objects with logins among them), and expects a refusal, but for a short list with the reason beside each.
 
 **OpenBao.** The ConfigMap holds its address, the Secret with its CA and the CA itself (`openbaoAddress`, `openbaoCaSecret`, `openbaoCaBundle`). A tenant's store has exactly this address and this CA, and a Job that signs in names the CA and mounts that Secret. So no chart can send a sign-in elsewhere, or have the check done with another CA.
 
