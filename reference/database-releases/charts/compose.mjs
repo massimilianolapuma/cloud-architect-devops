@@ -19,13 +19,13 @@ export function composeTenant(out) {
   change(join(out, 'templates/database.yaml'), '  connectionLimit: 20\n', '  connectionLimit: 20\n  {{- include "t.inRoles" . }}\n');
   return out;
 }
-export function composeProduct(out, { version, commit, imageDigest, localImage = '', schedule, batchPause = 0 }) {
+export function composeProduct(out, { version, commit, imageDigest, localImage = '', schedule, batchPause = 0, ownLogin = false }) {
   layer('../../gitops-promotion/charts/product', './product', out); const b = BUILDS[version];
   for (const f of ['Chart.yaml', 'values.yaml', 'templates/build.yaml']) writeFileSync(join(out, f), readFileSync(join(out, f), 'utf8').replaceAll('__VERSION__', version).replaceAll('__COMMIT__', commit).replaceAll('__IMAGE_DIGEST__', imageDigest));
   // The object that names the build goes into the workload's wave: a refused build must not leave it behind.
   change(join(out, 'templates/build.yaml'), 'sync-wave: "10"', 'sync-wave: "11"');
-  const values = join(out, 'values.yaml');
-  change(values, 'migrationDeadlineSeconds: 900', `migrationDeadlineSeconds: ${b.removes ? 1800 : 600}\n  removes: ${Boolean(b.removes)}\n  backfill: ${Boolean(b.backfill)}\n  backfillSchedule: ${JSON.stringify(schedule ?? '*/5 * * * *')}\n  backfillBatchPause: ${batchPause}\n  localImage: ${JSON.stringify(localImage)}`);
+  const values = join(out, 'values.yaml'); if (ownLogin) change(values, 'ownLogin: false', 'ownLogin: true');
+  change(values, 'migrationDeadlineSeconds: 600', `migrationDeadlineSeconds: ${b.removes ? 1800 : 600}\n  removes: ${Boolean(b.removes)}\n  backfill: ${Boolean(b.backfill)}\n  backfillSchedule: ${JSON.stringify(schedule ?? '*/5 * * * *')}\n  backfillBatchPause: ${batchPause}\n  localImage: ${JSON.stringify(localImage)}`);
   const path = join(out, 'values.schema.json'); const s = JSON.parse(readFileSync(path, 'utf8')); const login = { type: 'string', pattern: '^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$' };
   Object.assign(s.properties.id, { maxLength: 30, not: { pattern: '--' } }); // as reference/charts/tenant has it
   Object.assign(s.properties.release.properties, { number: login, previous: { anyOf: [login, { type: 'null' }] }, logins: { type: 'array', minItems: 1, maxItems: 4, uniqueItems: true, items: login } });

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { objects } from '../../gitops-promotion/writer/chart.mjs';
+import { checkObjects, objects } from '../../gitops-promotion/writer/chart.mjs';
 import { renderFile } from '../writer/writer.mjs';
 import { composeProduct, composeTenant } from './compose.mjs';
 
@@ -114,6 +114,12 @@ test('L4 the owner\'s Secret is in the migration Job and in the backfill only; t
   assert.deepEqual(secretsOf(of(o, 'Job')[0].spec.template.spec), ['db-credentials']); assert.deepEqual(secretsOf(of(o, 'CronJob')[0].spec.jobTemplate.spec.template.spec), ['db-credentials']);
   assert.deepEqual(secretsOf(of(o, 'Deployment')[0].spec.template.spec), ['db-1-6']);
   assert.deepEqual(secretsOf(of(renderProduct('1.6.1', {}), 'Deployment')[0].spec.template.spec), ['db-credentials'], 'without logins: as today');
+});
+test('L4 packaged with a login of its own, the chart asks for it without a word in the release file; the migration waits for it too', () => {
+  const chart = composeProduct(join(dir, 'own'), { version: '1.9.1', commit, imageDigest: digest, ownLogin: true });
+  const o = objects(helm(chart, [file(tenantText({ logins: ['1.9', '1.8'], loginsLeave: ['1.7'] })), file(release('1.9.1'))], ['expectedId=dr-a', 'expectedEnv=prod', 'expectedGeneration=1', `expectedChart=${digest}`]));
+  assert.deepEqual(secretsOf(of(o, 'Deployment')[0].spec.template.spec), ['db-1-9']); assert.deepEqual(secretsOf(of(o, 'Job')[0].spec.template.spec), ['db-1-9', 'db-backup', 'db-credentials']);
+  assert.ok(of(o, 'Job')[0].spec.template.spec.initContainers.every((c) => c.name !== 'migrate')); assert.doesNotThrow(() => checkObjects(o.map((x) => JSON.stringify(x)).join('\n---\n'), { suspended: false, allowHooks: false }));
 });
 test('L4 lock is shorter than statement, statement than Job; exits 10 and 11 fail at once', () => {
   for (const [build, deadline] of [['1.7.1', 600], ['1.9.1', 1800]]) {
