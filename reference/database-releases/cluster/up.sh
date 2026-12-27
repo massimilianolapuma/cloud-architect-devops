@@ -6,10 +6,13 @@ set -euo pipefail
 bash "${GP}/up.sh"
 require_machine "$ROOT"
 trap finish EXIT
-step "the image, built in the cluster"
+step "the image of the ${DR_STACK} stack, built in the cluster"
+if [ "$DR_STACK" = dotnet ]; then
+  context="${STATE}/image"; dockerfile=Dockerfile.dotnet; bash "${DRC}/image.sh" "$context"
+else context="$DR"; dockerfile=cluster/Dockerfile; fi
 # A failed build ends with 0 and may say nothing, so the image is looked up afterwards.
-mk image build -t "$DR_IMAGE" -f cluster/Dockerfile "$DR" 2>&1 | tail -3
-grep -q 'cad/dbrel:0.1.0' <<<"$(mk image ls)" || setup_fail "the image was not built"
+mk image build -t "$DR_IMAGE" -f "$dockerfile" "$context" 2>&1 | tail -3
+image_there "$DR_IMAGE" || setup_fail "the image was not built"
 connect
 step "the tenant chart with one login per release; the ApplicationSet hands it the release file"
 sync_clone platform

@@ -4,10 +4,10 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 
 | Command | What it does | Needs |
 |---|---|---|
-| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection, the names of the logins (L1 to L7) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
+| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection, the names of the logins, the rights that the .NET migrator gives and takes (L1 to L8) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
 | `task db-releases:model` | The rules explored in full mode; 5 to 7 minutes | Node |
 | `task ref:database-releases` | E0 to E7 on PostgreSQL, SQL Server and MongoDB, containers only. `-- postgres` runs one engine | Machine `cad` with Rosetta, 3 GB of free disk in it, .NET SDK 11, uv, Node, npm |
-| `task ref:database-releases-cluster` | K1 to K3 through Argo CD, PostgreSQL only | Machine `cad`, `task ref:gitops-bootstrap` |
+| `task ref:database-releases-cluster` | K1 to K3 through Argo CD, PostgreSQL only, first with the Python image and then with the .NET one. `-- dotnet` or `-- python` runs one | Machine `cad`, `task ref:gitops-bootstrap`, .NET SDK 11 |
 
 `down.sh` and `cluster/down.sh` remove what the tasks made, also after a run that was stopped.
 
@@ -26,7 +26,26 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 | `writer/` | What the release writer decides: next build, refused tenant, logins, waves |
 | `charts/` | The changes to the tenant chart and the product chart of `reference/gitops-promotion/`, as files laid over them; the delivery of the CA |
 | `suite/` | The cases, the same for every stack; `rules.test.mjs`: the rules that the languages share, offline; `tls-wire.mjs` and `certs.sh`: the connection |
-| `cluster/` | The stage, the assertions and the clean-up on the cluster |
+| `cluster/` | The stage, the assertions and the clean-up on the cluster; the image of each stack |
+
+## Which image each cluster case runs on
+
+`cluster/run.sh` makes the stage, runs the cases and clears it, once for each image. `DR_STACK` names the image for the single scripts; without it they take the Python one. This is what the scripts do; which runs were made is in `RESULTS.md`.
+
+| Case | Python, `cluster/Dockerfile` | .NET, `cluster/Dockerfile.dotnet` |
+|---|---|---|
+| K1: moves, an open session ended, rights, the login of 1.5 leaves the server | Yes | Yes |
+| K1: the application's sessions use TLS | Yes | Yes |
+| K1: another CA and another name of the server are refused | Yes | No: the probe is a line of Python. Npgsql with another CA is in E0 |
+| K2: a refused build | Yes | Yes |
+| K3: a suspension during a backfill, a purge | Yes | Yes |
+| `task ref:database-releases-cluster-failures` | Yes | No |
+
+SQL Server and MongoDB have no case on the cluster.
+
+## A login that leaves
+
+The platform drops the login of an old release after the migrator has shut it out. PostgreSQL refuses to drop a role that still has a right in a database, on a schema too, so the migrator takes back **everything** that it gave: tables, the one column and the schemas. The platform takes back only the right to connect, which it gave itself. SQL Server, once the login has no open session, and MongoDB drop a login together with its rights, so a right left behind would not show there; the case of E2 also asks each engine what the login still holds.
 
 ## The releases
 

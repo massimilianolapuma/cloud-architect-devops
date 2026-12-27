@@ -1,0 +1,8 @@
+# The same three programs of the .NET stack in one image. cluster/image.sh publishes the program on the Mac and
+# lays out the folder that this file reads; nothing is compiled in the cluster.
+FROM mcr.microsoft.com/dotnet/runtime:11.0
+COPY builds.json migrations.json /dr/
+COPY contract/postgres.sql /dr/contract/
+COPY app /app/
+ENV DR_ROOT=/dr DR_ENGINE=postgres HOME=/tmp
+ENTRYPOINT ["dotnet", "/app/Dbrel.dll"]
