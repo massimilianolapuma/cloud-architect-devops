@@ -1,7 +1,8 @@
 // The four checks of a copy of OpenBao against a server that has each fault, one at a time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { check, transit, revokeOthers } from './openbao-copy.mjs';
+import { readFileSync } from 'node:fs';
+import { PARTS, check, transit, revokeOthers } from './openbao-copy.mjs';
 import { judge } from './rebuild.mjs';
 
 /** A small OpenBao: two tenants, a platform entry with two versions, a Transit key, three tokens. */
@@ -113,4 +114,74 @@ test('an archive that lost the key of a tenant on its own list says nothing abou
 });
 test('a list or a registry that was not read is not an empty one', async () => {
   for (const k of ['known', 'registry', 'transit']) for (const bad of [undefined, null, 'x']) await assert.rejects(world({ [k]: bad }).then((w) => check(server().bao, w)), /was not read/, k);
+});
+
+// --- moves between hubs (ADR 0018) -----------------------------------------------------------------------------
+// A row has what rebuild.sh reads of its move beside the state: copyGone, oldCopy, livedAs (the generation of the life before).
+const key = (id, at = 1700000009) => (s) => { s.keys[`tenant-${id}`] = { type: 'aes256-gcm96', latest_version: 1, keys: { 1: at } }; };
+const credential = (id) => (s) => { s.kv[`tenants/tenant-${id}/db`] = { 1: 'z' }; };
+const pair = (id, n, pub = 'PUB') => (s) => { s.keys[`tenant-${id}--move-${n}`] = { type: 'rsa-4096', latest_version: 1, keys: { 1: { public_key: pub } } }; };
+const all = (...changes) => (s) => changes.forEach((c) => c(s));
+const withRow = (row, more = {}) => ({ registry: [T('acme'), T('globex'), row], ...more });
+test('every state that the registry may hold is one that this check knows', () => {
+  const sql = readFileSync(new URL('../control-plane/tenant-manager/src/TenantManager.Api/Registry/schema.sql', import.meta.url), 'utf8');
+  const states = [...sql.matchAll(/ADD CONSTRAINT tenants_state_check CHECK \(state IN \(([^)]*)\)\)/g)].at(-1)[1].match(/[a-z]+/g);
+  assert.ok(states.includes('departed')); assert.deepEqual(Object.keys(PARTS).sort(), states.sort());
+});
+test('a hub that a tenant has left can be rebuilt: its key opens the backups that stay, its copy waits for the purge', async () => {
+  for (const state of ['departing', 'departed']) {
+    assert.equal(await verdict(all(key('left'), credential('left')), withRow(T('left', state), { versionsStored: 5 })), '', state);
+    assert.match(await verdict(credential('left'), withRow(T('left', state), { versionsStored: 5 })), /left: no key/, state);
+    assert.match(await verdict(key('left'), withRow(T('left', state))), /left: no credential/, state);
+  }
+  // A return removed the copy and was then given up: the credential was seen gone, the key stays.
+  const gone = T('left', 'departed', 1, { copyGone: true });
+  assert.equal(await verdict(key('left'), withRow(gone)), '');
+  assert.match(await verdict(() => {}, withRow(gone)), /left: no key/);
+  assert.match(await verdict(all(key('left'), credential('left')), withRow(gone, { versionsStored: 5 })), /left: departed in the registry without a copy here, and its credential is still in OpenBao/);
+  assert.equal(await verdict(() => {}, withRow(T('left', 'departed', 1, { dataGone: 'gone' }))), ''); // as for a suspended one: its purge had begun
+});
+test('a tenant that arrives has its parts, or not yet; one that had lived here has its key', async () => {
+  for (const [change, versionsStored] of [[() => {}, 4], [key('new'), 4], [credential('new'), 5], [all(key('new'), credential('new'), pair('new', 5)), 5]])
+    assert.equal(await verdict(change, withRow(T('new', 'arriving', 5), { versionsStored })), '');
+  const back = T('back', 'arriving', 5, { livedAs: 2, oldCopy: true });
+  assert.equal(await verdict(key('back'), withRow(back)), ''); assert.match(await verdict(() => {}, withRow(back)), /back: no key/);
+});
+test('a refused arrival leaves its key at most; its credential was seen gone, or its removal goes on', async () => {
+  const ended = T('no', 'refused', 5, { oldCopy: false });
+  assert.equal(await verdict(() => {}, withRow(ended)), ''); assert.equal(await verdict(key('no'), withRow(ended)), '');
+  assert.match(await verdict(credential('no'), withRow(ended, { versionsStored: 5 })), /no: refused in the registry without a copy here, and its credential is still/);
+  assert.equal(await verdict(credential('no'), withRow(T('no', 'refused', 5, { oldCopy: true }), { versionsStored: 5 })), '');
+  assert.match(await verdict(() => {}, withRow(T('no', 'refused', 5, { oldCopy: false, livedAs: 2 }))), /no: no key/);
+});
+test('the pair of a move belongs to its tenant: there or gone, and the same one if it is in both', async () => {
+  const row = withRow(T('new', 'arriving', 5)), kept = { ...await outside(), 'transit/tenant-new--move-5': { 1: 'PUB' } };
+  assert.equal(await verdict(pair('new', 5), row), ''); // made since the archive
+  assert.equal(await verdict(() => {}, { ...row, transit: kept }), ''); // gone since
+  assert.equal(await verdict(pair('new', 5), { ...row, transit: kept }), '');
+  assert.match(await verdict(pair('new', 5, 'OTHER'), { ...row, transit: kept }), /tenant-new--move-5: version 1 is another key/);
+  assert.equal(await verdict(pair('acme', 3), {}), ''); // accepted, and its Job has not deleted it yet
+  assert.equal((await check(server(pair('new', 5)).bao, await world(row))).tenants, 2); // and it is no tenant of its own
+});
+test('a pair whose tenant the registry does not know is refused, in the copy and in the archive', async () => {
+  assert.match(await verdict(pair('stray', 5), {}), /stray: in OpenBao and not in the registry/);
+  assert.match(await verdict(() => {}, { transit: { ...await outside(), 'transit/tenant-stray--move-5': { 1: 'P' } } }), /tenant-stray--move-5: in the archive, and the tenant is not in the registry/);
+  // What only looks like one is a name of its own.
+  for (const name of ['', 'acme--move-', 'acme--move-05', 'acme--move-x', 'acme--x']) assert.match(await verdict(key(name), {}), new RegExp(`(^|[ ;])${name}: in OpenBao and not in the registry`), name);
+});
+test('the archive beside a tenant that moves: its key may have gone only if it was never its own here', async () => {
+  const kept = { ...await outside(), 'transit/tenant-mv': { 1: 1700000009 } }, at = (was, row, change = () => {}, more = {}) => verdict(change, { registry: [T('acme'), T('globex'), row], known: [T('acme'), T('globex'), was], transit: kept, ...more });
+  const both = all(key('mv'), credential('mv'));
+  assert.equal(await at(T('mv'), T('mv', 'departed'), both, { versionsStored: 5 }), '');
+  assert.match(await at(T('mv'), T('mv', 'departed'), all(key('mv', 1), credential('mv')), { versionsStored: 5 }), /tenant-mv: version 1 is another key/);
+  // The key of a refused arrival is deleted by a person, whom the comparison told; another one under its name is not.
+  for (const state of ['arriving', 'refused']) assert.equal(await at(T('mv', state, 5), T('mv', state, 5, { oldCopy: false })), '', state);
+  assert.match(await at(T('mv', 'refused', 5), T('mv', 'refused', 5, { oldCopy: false }), key('mv', 1)), /tenant-mv: version 1 is another key/);
+  // Coming back: the key is still that of the life before, so it is compared, and not taken for one of an id used again.
+  const back = T('mv', 'arriving', 5, { livedAs: 1, oldCopy: true });
+  assert.equal(await at(T('mv', 'departed', 1), back, key('mv')), '');
+  assert.match(await at(T('mv', 'departed', 1), back, key('mv', 1)), /tenant-mv: version 1 is another key/);
+  // On the archive's list and not in its table: only where a key has to be.
+  assert.match(await verdict(both, { registry: [T('acme'), T('globex'), T('mv', 'departed')], known: [T('acme'), T('globex'), T('mv', 'departed')], versionsStored: 5 }), /tenant-mv: the tenant is on the archive's list, and its key is not/);
+  assert.equal(await verdict(() => {}, { registry: [T('acme'), T('globex'), T('mv', 'arriving', 5)], known: [T('acme'), T('globex'), T('mv', 'arriving', 5)] }), '');
 });

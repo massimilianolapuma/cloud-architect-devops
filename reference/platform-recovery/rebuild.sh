@@ -166,8 +166,9 @@ step_8() {
 }
 
 copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" node "${PR}/openbao-copy.mjs" "$@"; }
-# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone}]
-registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
+# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone, copyGone, oldCopy, livedAs}]; the last three
+# are what a move between hubs left here (openbao-copy.mjs, PARTS)
+registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone, 'copyGone', coalesce((hub_move->>'CopyGone')::boolean, false), 'oldCopy', coalesce((hub_move->>'OldCopy')::boolean, false), 'livedAs', (hub_move->'Before'->>'Generation')::int) ORDER BY id), '[]') FROM tenants"; }
 step_9() {
   local report wrong stored code revoked
   healthy openbao openbao-db || refuse "step 8 has not brought OpenBao's database back"

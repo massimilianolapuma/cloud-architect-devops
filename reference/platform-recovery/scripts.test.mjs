@@ -178,6 +178,13 @@ test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparis
   assert.match(r.out, /\[x\nFOR THE OTHER HUB: \/f\]/, 'what goes on the screen and into the incident file');
   assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
 });
+test('step 9 tells the check of OpenBao what a move left: the copy, the one that is being removed, the life before', () => {
+  const sql = /^registry_rows\(\).*$/m.exec(readFileSync(join(here, 'rebuild.sh'), 'utf8'))[0];
+  for (const [name, from] of [['copyGone', "hub_move->>'CopyGone'"], ['oldCopy', "hub_move->>'OldCopy'"], ['livedAs', "hub_move->'Before'->>'Generation'"]]) { assert.ok(sql.includes(`'${name}'`), name); assert.ok(sql.includes(from), from); }
+  // The names are those that the service writes.
+  const row = readFileSync(join(here, '../control-plane/tenant-manager/src/TenantManager.Api/Domain/HubMove.cs'), 'utf8');
+  for (const p of [/public bool CopyGone /, /public bool OldCopy /, /public DepartedBefore\? Before /, /record DepartedBefore\(int Generation,/]) assert.match(row, p);
+});
 test('the names of the keys in OpenBao: a list, or nothing and a failure, never an empty list in its place', () => {
   const run = (login, status, body) => bash(`. "${here}/read-transit-keys.sh"; BAO=http://b
 kc() { echo "$*" >> "$TMPDIR/asked"; echo a.jwt; }

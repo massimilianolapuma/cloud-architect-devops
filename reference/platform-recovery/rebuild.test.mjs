@@ -245,6 +245,9 @@ test('a database that no living tenant of the registry has: refused by name, unt
   for (const [name, say, why, by] of [['postgres', 'remove', 'x', 'C'], ['tenant_x"; DROP', 'remove', 'x', 'C'], ['tenant_x', 'drop', 'x', 'C'], ['tenant_x', 'stay', ' ', 'C'], ['tenant_x', 'stay', 'x', '']]) assert.throws(() => chooseExtra(inc(), name, say, why, by, at));
   for (const bad of [null, {}, undefined]) { assert.throws(() => extras(inc(), bad, rows), /not a list/); assert.throws(() => extras(inc(), db('tenant_acme'), bad), /not a list/); }
 });
+test('the copy that a departed tenant left, and the database of one that moves, are no strangers on the shared server', () => {
+  for (const state of ['departing', 'departed', 'arriving', 'refused']) assert.deepEqual(extras(inc(), db('tenant_acme', 'tenant_big_co', 'tenant_mv'), [...rows, R('mv', state)]), { remove: [], stay: [], missing: [] }, state);
+});
 test('a premium tenant has its data elsewhere: a copy of it on the shared server is an extra, but not while it moves', () => {
   const premium = (...x) => [...rows, R('gold', ...x)];
   assert.throws(() => extras(inc(), db('tenant_acme', 'tenant_gold'), premium('ready', 'premium')), /tenant_gold \(database, role\)/);
