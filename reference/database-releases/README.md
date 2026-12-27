@@ -4,7 +4,7 @@ The runnable piece of the chapter "Schema change and guaranteed rollback" (ADR 0
 
 | Command | What it does | Needs |
 |---|---|---|
-| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection, the names of the logins, the rights that the .NET migrator gives and takes (L1 to L8) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
+| `task db-releases:check` | Offline: the rules as a program (quick mode), the class check of the migrations, the rendered charts, the release writer, the rule of the connection, the names of the logins, the rights that the .NET migrator gives and takes, who gets rights at the end of a run (L1 to L9) | Node, Helm, yq, GnuPG, Python 3, .NET SDK 11 |
 | `task db-releases:model` | The rules explored in full mode; 5 to 7 minutes | Node |
 | `task ref:database-releases` | E0 to E7 on PostgreSQL, SQL Server and MongoDB, containers only. `-- postgres` runs one engine | Machine `cad` with Rosetta, 3 GB of free disk in it, .NET SDK 11, uv, Node, npm |
 | `task ref:database-releases-cluster` | K1 to K3 through Argo CD, PostgreSQL only, first with the Python image and then with the .NET one. `-- dotnet` or `-- python` runs one | Machine `cad`, `task ref:gitops-bootstrap`, .NET SDK 11 |
@@ -73,10 +73,10 @@ Inside the tenant's own namespace the Secret is `db-1-6`: nobody else is there.
 
 ## Exit codes of the migrator
 
-0 done, 10 the migration is wrong, 11 refused and no data changed (if the copy failed, the older release stays shut out), 12 busy. Anything else is a crash, and a second run is safe.
+0 done, 10 the migration is wrong, 11 refused and no data changed (if the copy failed, the older release stays shut out), 12 busy: try again. **12 also means that the login of the run's own release does not exist yet**: no login was given rights, and the next run completes once the login is there. The release before may be without a login; that is said and is no error. Anything else is a crash, and a second run is safe.
 
 ## Simplifications
 
 - One binary holds every build and `DR_BUILD` picks one. A real image holds the files of its own build only, and its number is compiled in.
 - `DR_PAUSE`, `DR_BREAK` and `DR_OUT` exist for the proof: they stop a run at a point or switch a rule off.
-- The verb `admin` stands for the platform: it makes the database, the logins and the mark "owner's password changed".
+- The verb `admin` stands for the platform: it makes the database, the logins and the mark "owner's password changed". On an empty database the migrator writes that mark itself, because no release has worked there as the owner; `unmark` takes it away, as in a database that a person has adopted.
