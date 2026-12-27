@@ -199,13 +199,22 @@ function whyNot(ctx, t, file, { record, tgz }, text) {
   const asOwner = worksAsOwner(t, tgz, text);
   // Neither a file nor a history, and the product is there: somebody knows more than this repository.
   if (!now && s?.product && s.product.placeholder !== true) return 'it never had a release file, and the hub shows a product';
+  if (!now && everHad(ctx, t) === null) return 'the history of its release file cannot be read: a person has to look';
   if (!now && asOwner) return null;
   if (!ctx.state) return 'the state of the hub is not given (--state)';
   if (!s) return 'the state of the hub does not have it';
   if (s.state !== 'ready') return `it is ${s.state}`;
   const why = asOwner ? null : whyNoLogin(t, s, next); if (why) return why;
+  if (!now && s.product?.placeholder !== true) return 'the hub does not show it without a product';
   if (now && !ctx.o.emergency && !shows(s, now.chart)) return `${now.build} is not seen applied`;
   return null;
+}
+/** Why a tenant cannot go back to a build of the release before; null if it can. */
+function whyNoWayBack(ctx, live, t, built, config) {
+  const number = numberOf(built.record.build); let text;
+  try { text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, built.record.build)); } catch (e) { if (!e.shutOut) throw e; return e.message; }
+  if (!worksAsOwner(t, built.tgz, text) && !t.logins?.includes(number)) return `its tenant file does not name the login of ${number}`;
+  return [...life(ctx, t)].some(({ f }) => f.release.number === number) ? null : `it never had ${number}`;
 }
 const presentFile = ({ releases }, t) => { const text = releases.read(fileOf(t)); const f = text === null ? null : parseRelease(fileOf(t), text); return f?.generation === t.generation ? f : null; };
 
@@ -339,7 +348,7 @@ export const promote = (o) => again(o, async () => {
   for (const t of atStep.filter(moving)) log(`  ${t.id}: ${moving(t)}, passed over: ${HELD}`);
   for (const t of atStep.filter((x) => !moving(x) && x.lifecycle !== 'active')) log(`  ${t.id}: ${t.lifecycle}, passed over: follow brings it forward once it is open`);
   if (o.again && !wave.length) stop(`${o.again}: no such tenant at step ${o.step}`);
-  const ready = []; const held = [];
+  const ready = []; const held = []; const stays = [];
   for (const t of wave) {
     const file = lastFile(ctx, t); const now = file?.release;
     const back = now && RELEASE_BUILD.test(now.build) && compare(now.build, o.build) > 0;
@@ -347,6 +356,10 @@ export const promote = (o) => again(o, async () => {
     if (back && now.number !== numberOf(o.build)) {
       const { previous } = (await buildOf(ctx, now.build)).record;
       if (previous !== numberOf(o.build)) stop(`${t.id} has ${now.build}, and before it comes ${previous ?? 'none that its record names'}: an emergency goes back one release at most`);
+      // It cannot run that release: it stays on the one that is left, and holds up nobody else's way back.
+      const cannot = whyNoWayBack(ctx, live, t, built, config);
+      if (cannot && o.again) stop(`${t.id}: ${cannot}`);
+      if (cannot) { stays.push(t.id); held.push(`${t.id}: ${cannot}`); log(`  ${t.id}: STAYS ON ${now.build}, a person has to act: ${cannot}`); continue; }
       // The release before this one was left by a way back: nobody goes on back before that one has run.
       if (cameBack(ctx, t) && !shows((ctx.state ?? stop(`${t.id}: whether the way back to ${now.build} has run, only the state of the hub says (--state)`))(t), now.chart)) stop(`${t.id}: the way back to ${now.build} is not seen applied: a second one waits for it`);
     }
@@ -355,10 +368,10 @@ export const promote = (o) => again(o, async () => {
     const text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
     const why = back ? null : whyNot(ctx, t, file, built, text);
     if (why && o.again) stop(`${t.id}: ${why}`);
-    if (why) { held.push(t); log(`  ${t.id}: passed over: ${why}`); } else ready.push({ t, text, back });
+    if (why) { held.push(`${t.id}: ${why}`); log(`  ${t.id}: passed over: ${why}`); } else ready.push({ t, text, back });
   }
   // A step that nobody took is no step: the next one would go on from it.
-  if (held.length && !ready.length) stop(`nobody at step ${o.step} can take ${o.build}`);
+  if (held.length && !ready.length) stop(`nobody at step ${o.step} can take ${o.build}: ${held.join('; ')}`);
   // Ten forward at most: `follow` brings the rest, when these are seen to run. A way back waits for nobody.
   const forward = ready.filter((x) => !x.back); const written = [...ready.filter((x) => x.back), ...forward.slice(0, ctx.group)];
   if (forward.length > ctx.group) log(`  ${forward.length - ctx.group} more at this step: follow brings them, ${ctx.group} at a time`);
@@ -367,8 +380,8 @@ export const promote = (o) => again(o, async () => {
   for (const p of Object.keys(changes)) log(`  ${p}: ${o.build} ${built.record.chart}`);
   changes[`${o.env}/waves.yaml`] = renderWaves(waves);
   log('  not checked by this writer: slot, wait, holds');
-  const message = `release(${o.env}): ${o.build} to ${o.step}${o.again ? `, ${o.again} again` : ''}\n\nStep: ${o.step}\nStarted-by: ${o.actor}\nApproval: ${approval.state}\n${approval.approvedBy ? `Approved-by: ${approval.approvedBy}\nEvidence: ${approval.url}\n` : ''}${o.emergency ? `Reason: ${o.reason}\n` : ''}`;
-  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads, written.map(({ t }) => t))) && { files: Object.keys(changes), commit: releases.head };
+  const message = `release(${o.env}): ${o.build} to ${o.step}${o.again ? `, ${o.again} again` : ''}\n\nStep: ${o.step}\nStarted-by: ${o.actor}\nApproval: ${approval.state}\n${approval.approvedBy ? `Approved-by: ${approval.approvedBy}\nEvidence: ${approval.url}\n` : ''}${o.emergency ? `Reason: ${o.reason}\n` : ''}${stays.length ? `Stays-behind: ${stays.join(', ')}\n` : ''}`;
+  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads, written.map(({ t }) => t))) && { files: Object.keys(changes), commit: releases.head, stays };
 });
 
 export const follow = (o) => again(o, async () => {
@@ -383,7 +396,11 @@ export const follow = (o) => again(o, async () => {
   const builds = (test) => new Set(waves.steps.filter((s) => test(s.approval)).map((s) => s.build));
   const barred = builds((a) => a.state === 'refused' || (a.state === 'pending' && now > new Date(a.deadline)));
   const undecided = builds((a) => a.state === 'pending');
-  const good = waves.steps.filter((s) => !barred.has(s.build) && s.again === null);
+  const promoted = waves.steps.filter((s) => s.again === null);
+  // A build with an older one after it, at any step, was taken back by an emergency: it begins at the first step, while the
+  // later ones still show the build that it takes back. Nobody gets that one from here, unless it is promoted again.
+  const takenBack = (s, i) => promoted.slice(i + 1).some((later) => compare(later.build, s.build) < 0);
+  const good = promoted.filter((s, i) => !barred.has(s.build) && !takenBack(s, i));
   const completed = good.filter((s) => s.step === steps.at(-1) && !undecided.has(s.build));
   const changes = {}; const allowed = new Set(); const written = []; const gone = []; let moved = 0;
   const pass = (t, why) => log(`  ${t.id}: passed over: ${why}`);
@@ -512,11 +529,14 @@ export const giveBack = (o) => again(o, async () => {
     to = [...life(ctx, t)].find(({ f }) => f.release.build !== file.release.build)?.f ?? stop(`${t.id} had no build before ${file.release.build}`);
     if (compare(file.release.build, to.release.build) <= 0) stop(`${t.id} has ${file.release.build}, which is no step forward from ${to.release.build}`);
     if (s.product?.chart !== to.release.chart) stop(`${t.id}: the hub does not show that it still runs ${to.release.build}: a way back from ${file.release.build} is an emergency`);
+    // The hub cannot show the build before as applied while the file has another: such a state was read before that file was.
+    if (s.product.applied === true) stop(`${t.id}: the state of the hub shows ${to.release.build} applied, so it is from before ${file.release.build}: ask for it again`);
+    if (s.product.applied !== false) stop(`${t.id}: the state of the hub does not say whether ${to.release.build} is applied`);
   }
   const { record, tgz } = await buildOf(ctx, to.release.build);
   if (record.chart !== to.release.chart) stop(`${t.id}: the record of ${to.release.build} names another chart than its file did`);
   const text = checkedText(rules, live, t, tgz, renderRelease({ ...to, release: { ...to.release, attempt: nextAttempt(ctx, t, to.release.build) } }));
-  if (o.build && t.logins && !worksAsOwner(t, tgz, text) && !t.logins.includes(to.release.number)) stop(`${t.id}: its tenant file does not name the login of ${to.release.number}: an operator asks for it first`);
+  if (o.build && !worksAsOwner(t, tgz, text) && !t.logins?.includes(to.release.number)) stop(`${t.id}: its tenant file does not name the login of ${to.release.number}: an operator asks for it first`);
   log(`  ${fileOf(t)}: ${file.release.build} back to ${to.release.build}`);
   const message = `release(${o.env}): ${o.build ? 'restore' : 'return'} ${t.id}\n\nBuild: ${to.release.build}\nBefore: ${file.release.build}\nStarted-by: ${o.actor}\n${approval}`;
   return releases.commit({ [fileOf(t)]: text }, message, o.key, secondLook(ctx, heads, [t])) && { files: [fileOf(t)] };

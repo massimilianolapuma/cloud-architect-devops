@@ -4,7 +4,7 @@
 // The environment is `test`, whose only step is `all`: each promotion is a whole rollout.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
+import { STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { parseRelease, renderRelease } from './format.mjs';
 import { Repo } from './repo.mjs';
@@ -12,7 +12,7 @@ import { adopt, follow, giveBack, snapshot } from './release-writer.mjs';
 
 after(cleanup);
 const OWN = ['1.5.0', '1.6.0', '1.7.0', '1.7.1', '1.8.0', '1.8.1', '1.9.0'];
-before(() => { for (const v of OWN) build(v, { ownLogin: true }); build('1.6.2'); build('1.7.5'); }); // the last two work as the owner
+before(() => { for (const v of OWN) build(v, { ownLogin: true }); for (const v of ['1.6.1', '1.6.2', '1.7.5', '1.7.6']) build(v); }); // the last four work as the owner
 
 const pathOf = (id, env = 'test') => `${env}/releases/local/${id}.yaml`;
 const file = (w, id, env) => { const t = w.read(env ?? 'test', pathOf(id, env)); return t && parseRelease(pathOf(id, env), t).release; };
@@ -164,4 +164,70 @@ test('F12 a file that is there and cannot be read is not a file that is not ther
   const w = start({ id: 'acme' }); await go(w, '1.6.0'); const dir = `${w.dir}/damaged`; git(w.dir, 'clone', '-q', `${w.dir}/releases.git`, dir); const repo = new Repo(dir).fetch(); const blob = git(dir, 'rev-parse', `HEAD:${pathOf('acme')}`);
   assert.equal(repo.read(pathOf('nobody')), null); const at = `${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`; chmodSync(at, 0o644); writeFileSync(at, 'x');
   assert.throws(() => repo.read(pathOf('acme')), /cannot be read/);
+});
+
+// --- what an emergency has taken back ----------------------------------------------------------
+test('F12 follow brings nobody the release that an emergency has taken back: not those beyond the ten, not one that was closed', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `t${String(i).padStart(2, '0')}`); const w = start(...ids.map((id) => ({ id, logins: ['1.7', '1.6'] })), { id: 'zeta', logins: ['1.7', '1.6'] }); const on = (v) => ids.filter((id) => buildOf(w, id) === v).length;
+  await go(w, '1.6.0'); await run(w); assert.equal(on('1.6.0'), 12); assert.equal(buildOf(w, 'zeta'), '1.6.0'); put(w, { id: 'zeta', logins: ['1.7', '1.6'], lifecycle: 'suspended' });
+  await go(w, '1.7.0'); assert.equal(on('1.7.0'), 10); await go(w, '1.6.0', urgent); assert.equal(on('1.6.0'), 12); put(w, { id: 'zeta', logins: ['1.7', '1.6'] });
+  const from = w.head('test'); for (let i = 0; i < 2; i += 1) await run(w); assert.equal(w.head('test'), from, `${on('1.7.0')} of twelve on 1.7.0, zeta on ${buildOf(w, 'zeta')}`);
+  await go(w, '1.7.1'); await run(w); assert.deepEqual([on('1.7.1'), buildOf(w, 'zeta')], [12, '1.7.1'], 'control: a newer build of that release');
+});
+// Production has four steps, each its tenant: hq, acme, beta, gamma; and prime, which is premium. These builds work as the owner.
+const PROD = ['1.6.1', '1.6.2', '1.7.5', '1.7.6']; const at = (w, id) => file(w, id, 'prod')?.build ?? null;
+const prod = (w, v, steps = STEPS, more = {}) => steps.reduce((before_, s) => before_.then(() => step(w, 'prod', v, s, more)), Promise.resolve());
+const follows = (w, more = {}) => follow(w.opts('prod', { state: w.state('prod'), ...more }));
+const putProd = (w, ...ts) => commit(w.tenants, keys['tenant-manager'], 'tenants', Object.fromEntries(ts.map((t) => [`tenants/${t.id}.yaml`, tenantFile({ env: 'prod', ...t })])));
+test('F12 what was taken back stays taken back in every step: the emergency begins at the first one, and a newer build too', async () => {
+  const w = world(); for (const v of PROD) w.record(v); const acme = { id: 'acme', ring: 'early' };
+  await prod(w, '1.6.2'); putProd(w, { ...acme, lifecycle: 'suspended' }); await prod(w, '1.7.5'); assert.deepEqual([at(w, 'acme'), at(w, 'beta')], ['1.6.2', '1.7.5']);
+  await prod(w, '1.6.2', ['internal'], urgent); putProd(w, acme, { id: 'late' }); await follows(w);
+  assert.deepEqual([at(w, 'acme'), at(w, 'late')], ['1.6.2', '1.6.2'], 'the emergency has not reached their steps yet, whose last build is 1.7.5');
+  await prod(w, '1.6.2', STEPS.slice(1), urgent); await prod(w, '1.7.6', ['internal'], { now: new Date('2026-12-23T11:00:00Z') }); await follows(w);
+  assert.deepEqual([at(w, 'hq'), at(w, 'acme'), at(w, 'late')], ['1.7.6', '1.6.2', '1.6.2'], '1.7.5 is older than the newest build, and no better than before');
+});
+test('F12 a promotion that has reached the first step only does not stop follow at the later ones', async () => {
+  const w = world(); for (const v of PROD) w.record(v); const acme = { id: 'acme', ring: 'early' };
+  await prod(w, '1.6.1'); putProd(w, { ...acme, lifecycle: 'suspended' }); await prod(w, '1.6.2'); await prod(w, '1.7.5', ['internal']); putProd(w, acme, { id: 'late' });
+  await follows(w); assert.deepEqual([at(w, 'hq'), at(w, 'acme'), at(w, 'late'), at(w, 'beta')], ['1.7.5', '1.6.2', '1.6.2', '1.6.2']);
+});
+test('F12 a premium tenant in its window does not get what was taken back either', async () => {
+  for (const state of [true, false]) {
+    const w = world(); for (const v of PROD) w.record(v); const go_ = () => follows(w, { openWindows: ['prime'], ...(state ? {} : { state: undefined }) });
+    await prod(w, '1.6.2'); await go_(); assert.equal(at(w, 'prime'), '1.6.2'); await prod(w, '1.7.5'); await prod(w, '1.6.2', ['internal'], urgent);
+    await go_(); assert.equal(at(w, 'prime'), '1.6.2', `with the state: ${state}`);
+  }
+});
+test('F12 an emergency way back passes over a tenant that never had that release, and says that it stays where it is', async () => {
+  const w = start({ id: 'acme' }); await go(w, '1.6.0'); await go(w, '1.7.0'); put(w, { id: 'young', logins: ['1.7'] }, { id: 'other', logins: ['1.7', '1.6'] }); await run(w); assert.deepEqual([buildOf(w, 'young'), buildOf(w, 'other')], ['1.7.0', '1.7.0']);
+  const said = []; const r = await go(w, '1.6.0', { ...urgent, log: (l) => said.push(l) });
+  assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), buildOf(w, 'other')], ['1.6.0', '1.7.0', '1.7.0']); assert.deepEqual(r.stays, ['other', 'young']);
+  assert.match(said.join('\n'), /young: STAYS ON 1\.7\.0, a person has to act: .*does not name the login of 1\.6/); assert.match(said.join('\n'), /other: STAYS ON 1\.7\.0, a person has to act: it never had 1\.6/);
+  assert.match(git(w.nonprod, 'log', '-1', '--format=%B', 'origin/main'), /Stays-behind: other, young/);
+  // Alone at its step: nothing is written, and the refusal says why.
+  const v = start({ id: 'young', logins: ['1.7'] }); await go(v, '1.7.0'); await writesNothing(v, 'test', () => go(v, '1.6.0', urgent), /nobody at step all can take 1\.6\.0.*young.*login of 1\.6/s);
+});
+test('F12 an emergency back to a build that works as the owner is not held up by a tenant that the owner has left', async () => {
+  const w = start({ id: 'acme', logins: ['1.7', 'owner'] }); await go(w, '1.6.2'); await go(w, '1.7.0'); put(w, { id: 'young', logins: ['1.7'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.0');
+  const r = await go(w, '1.6.2', urgent); assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), r.stays], ['1.6.2', '1.7.0', ['young']]);
+});
+test('F12 a return with a state from before the promotion is refused: the release before was applied then', async () => {
+  const w = start({ id: 'acme' }); await go(w, '1.6.0'); const saved = w.state('test'); await go(w, '1.7.0', { state: saved });
+  await writesNothing(w, 'test', () => giveBack(w.opts('test', { tenant: 'acme', state: saved })), /shows 1\.6\.0 applied.*from before 1\.7\.0/);
+  for (const applied of [undefined, null, 'false']) await writesNothing(w, 'test', () => giveBack(w.opts('test', { tenant: 'acme', state: w.state('test', { acme: { product: { chart: builds['1.6.0'].chart, applied } } }) })), /does not say whether/);
+  await back(w, 'acme', '1.6.0'); assert.equal(buildOf(w, 'acme'), '1.6.0', 'control: refused, and not applied');
+});
+test('F12 a first release waits while the hub does not say that there is no product', async () => {
+  const w = start({ id: 'acme', logins: ['1.6'] }, { id: 'beta', logins: ['1.6'] }); const said = [];
+  const state = w.state('test'); state.local[0].product = null; delete state.local[1].product.placeholder;
+  await writesNothing(w, 'test', () => go(w, '1.6.0', { state, log: (l) => said.push(l) }), /nobody/); assert.equal(said.filter((l) => /does not show it without a product|the hub shows a product/.test(l)).length, 2);
+});
+test('F12 a restored tenant whose file names no login at all does not get a build that needs one', async () => {
+  const w = start({ id: 'acme', logins: ['1.6'] }); await go(w, '1.6.0'); put(w, { id: 'acme', logins: undefined, lifecycle: 'suspended' });
+  await writesNothing(w, 'test', () => giveBack(w.opts('test', { tenant: 'acme', build: '1.6.0', approval: { action: 'return', env: 'test', build: '1.6.0', tenant: 'acme', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } })), /does not name the login of 1\.6/);
+});
+test('F12 a history that cannot be read is not taken for a first release', async () => {
+  const w = start({ id: 'acme', logins: undefined }); commit(w.nonprod, keys.writer, 'odd', { [pathOf('acme')]: 'what: "is this"\n' }); commit(w.nonprod, keys.writer, 'gone', { [pathOf('acme')]: null });
+  await writesNothing(w, 'test', () => go(w, '1.6.2', { state: undefined }), /nobody.*history of its release file cannot be read/);
 });
