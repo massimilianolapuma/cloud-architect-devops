@@ -163,8 +163,20 @@ test('back is refused while a tenant is being opened, and opens what it had shut
   await refused(c, /beta: its file has productWaits/, 'back', c.folder);
   assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was);
 });
+test('a tenant with logins of its releases: plan and apply refuse before anything is shut, and the hub stays open', async () => {
+  const c = cluster(); const was = open(c); const calm = c.read().rows; const row = (more) => c.write((x) => { x.rows = JSON.stringify(JSON.parse(calm).map((r) => (r.id === 'beta' ? { ...r, ...more } : r))); });
+  const file = (more) => [() => c.tenant({ id: 'beta', env: 'test', ...more }), () => c.tenant({ id: 'beta', env: 'test' })], inRow = (more) => [() => row(more), () => row({})];
+  await ok(c, 'plan', c.folder); c.forget(); // control: without a list
+  for (const [[change, without], why] of [[file({ logins: ['1.8', 'owner'] }), /beta: its file has logins/], [file({ loginsLeave: ['1.7'] }), /beta: its file has loginsLeave/],
+    [inRow({ logins: true }), /beta: its row has logins/], [inRow({ pending: true }), /beta: a commit of it is still in the outbox/]]) {
+    change();
+    await refused(c, why, 'apply', c.folder, '--writer-stopped'); const said = await refused(c, why, 'plan', c.folder); assert.doesNotMatch(said, /THE HUB IS SHUT/);
+    assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was); without();
+  }
+  await ok(c, 'apply', c.folder, '--writer-stopped');
+});
 // What the service did last, between the look and its stop: no file shows it.
-const LATE = [['a row that waits', { waits: true }, /beta.*product_waits/], ['a commit that is still to be written', { pending: true }, /beta.*outbox/], ['a tenant that is being opened', { state: 'provisioning' }, /beta: is provisioning/]];
+const LATE = [['a list of logins that was asked for', { logins: true, pending: true }, /beta.*its row has logins/], ['its commit alone', { pending: true }, /beta.*outbox/], ['a row that waits', { waits: true }, /beta.*product_waits/], ['a commit that is still to be written', { pending: true }, /beta.*outbox/], ['a tenant that is being opened', { state: 'provisioning' }, /beta: is provisioning/]];
 test('what a tenant began before the service stopped: apply and back open the hub again, with the service as it was', async () => {
   const c = cluster(); await ok(c, 'plan', c.folder); const calm = c.read().rows; const begin = (more) => c.write((x) => { x.late = JSON.stringify(JSON.parse(calm).map((r) => (r.id === 'beta' ? { ...r, ...more } : r))); });
   const settle = () => c.write((x) => { x.rows = calm; });
