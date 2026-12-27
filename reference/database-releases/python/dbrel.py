@@ -546,6 +546,18 @@ class Admin:
                 c.execute(sql.SQL("ALTER ROLE {0} PASSWORD {1}; GRANT {0} TO {2} WITH INHERIT TRUE, SET FALSE; GRANT CONNECT ON DATABASE {3} TO {0}").format(n, sql.Literal(env("DR_PASSWORD")), sql.Identifier(OWNER), sql.Identifier(DB)))
         return "made"
 
+    def holds(self, q):  # what a login has in this database; the right to connect is not in it, but on the server
+        with self.conn() as c:
+            return column(c, "SELECT pg_describe_object(d.classid, d.objid, d.objsubid) FROM pg_shdepend d JOIN pg_roles r ON r.oid = d.refobjid JOIN pg_database b ON b.oid = d.dbid "
+                             "WHERE d.refclassid = 'pg_authid'::regclass AND r.rolname = %s AND b.datname = current_database() ORDER BY 1", login(q["release"]))
+
+    def drop_login(self, q):  # in one transaction: what the platform gave, and the login; nothing that the migrator gave
+        with self.conn() as c, c.transaction():
+            n = sql.Identifier(login(q["release"]))
+            c.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(sql.Identifier(DB), n))
+            c.execute(sql.SQL("DROP ROLE {}").format(n))
+        return "dropped"
+
     def mark(self, q):
         return self.sql({"sql": "UPDATE release.state SET owner_mark = true"})
 
@@ -623,7 +635,7 @@ class Admin:
     def do(self, q):
         if q["op"].endswith("-unique-code"):
             return self.unique(q["op"].startswith("keep"))
-        return getattr(self, q["op"])(q)
+        return getattr(self, q["op"].replace("-", "_"))(q)
 
 
 def main():

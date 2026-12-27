@@ -110,7 +110,7 @@ public static class Db
 
     // --- logins and rights --------------------------------------------------------------------------
 
-    public static string Q(string name) => Pg ? $"\"{name}\"" : $"[{name}]";
+    public static string Q(string name) => Rights.Q(Pg, name);
 
     public static List<string> Logins(DbConnection c) => Own(Pg
         ? Column(c, "SELECT rolname::text FROM pg_roles WHERE pg_has_role(@p0, oid, 'USAGE')", Owner)
@@ -123,11 +123,7 @@ public static class Db
     {
         foreach (var n in logins)
         {
-            foreach (var schema in new[] { "app", "release" })
-            {
-                foreach (var table in Tables(c, t, schema)) { RunIn(c, t, $"REVOKE ALL {(Pg ? "" : "PRIVILEGES ")}ON {schema}.{Q(table)} FROM {Q(n)}"); }
-            }
-            if (Pg) { RunIn(c, t, $"REVOKE ALL (build) ON release.started FROM {Q(n)}"); }
+            foreach (var q in Rights.Take(Pg, n, Tables(c, t, "app"), Tables(c, t, "release"))) { RunIn(c, t, q); }
         }
     }
 
@@ -150,10 +146,7 @@ public static class Db
         {
             var n = Login(r);
             if (!there.Contains(n)) { say($"login of {r} does not exist: no rights given"); continue; }
-            if (Pg) { RunIn(c, t, $"GRANT USAGE ON SCHEMA app, release TO {Q(n)}"); }
-            foreach (var table in Tables(c, t, "app")) { RunIn(c, t, $"GRANT SELECT, INSERT, UPDATE, DELETE ON app.{Q(table)} TO {Q(n)}"); }
-            foreach (var table in new[] { "state", "applied", "backfill", "copies" }) { RunIn(c, t, $"GRANT SELECT ON release.{table} TO {Q(n)}"); }
-            RunIn(c, t, Pg ? $"GRANT INSERT (build) ON release.started TO {Q(n)}" : $"GRANT INSERT ON release.started TO {Q(n)}");
+            foreach (var q in Rights.Give(Pg, n, Tables(c, t, "app"))) { RunIn(c, t, q); }
         }
     }
 

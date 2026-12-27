@@ -251,6 +251,8 @@ async function admin() {
       await make(DB, ['dbOwner', ...(SHARED ? [] : [{ role: 'end_sessions', db: 'admin' }])]); await make(`backup_${DB}`, ['readWrite', { role: 'dbOwner', db: `scratch_${DB}` }]); return 'ready';
     },
     async names() { return (await users(db)).map((u) => u.user).sort(); }, // the logins of this tenant's releases
+    async holds(q) { return (await users(db)).filter((u) => u.user === login(q.release)).flatMap((u) => u.roles.map((r) => r.role)); },
+    'drop-login': (q) => db.command({ dropUser: login(q.release), writeConcern: WC }).then(() => 'dropped'),
     async remove() { await db.dropDatabase(); await db.command({ dropAllUsersFromDatabase: 1 }); await db.command({ dropAllRolesFromDatabase: 1 }); return 'gone'; },
     async logins(q) { for (const r of q.releases) { if ((await db.command({ usersInfo: login(r) })).users.length) await db.command({ updateUser: login(r), pwd: env('DR_PASSWORD') }); else await make(login(r), []); } return 'made'; },
     mark: () => db.collection<any>('release_state').updateOne({ _id: 1 }, { $set: { ownerMark: true } }),

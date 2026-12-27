@@ -7,7 +7,11 @@ DRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DR="$(cd "${DRC}/.." && pwd)"
 # A second tenant, whose id is what the login of 1.5 of the first would be called without the "--r-".
 T2=gp-dr-1-5
-DR_IMAGE=localhost/cad/dbrel:0.1.0
+# The stack whose image runs in the Jobs and in the application: python or dotnet.
+DR_STACK="${DR_STACK:-python}"
+image_of() { case "$1" in python) echo localhost/cad/dbrel:0.1.0 ;; dotnet) echo localhost/cad/dbrel-dotnet:0.1.0 ;; *) echo "FAIL: DR_STACK is '$1': python or dotnet" >&2; return 1 ;; esac; }
+DR_IMAGE="$(image_of "$DR_STACK")"
+image_there() { grep -qF "${1#localhost/}" <<<"$(mk image ls 2>/dev/null)"; } # <image>
 # on <id>: the functions below speak of this tenant.
 on() { T="$1"; TDB="$(db "$1")"; TNS="tenant-$1"; DR_STATE="${STATE}/dbrel-$1.json"; }
 on gp-dr
@@ -38,5 +42,7 @@ released() {
 }
 roles() { sql postgres "select string_agg(rolname, ' ' order by rolname) from pg_roles where $(own_roles)"; }
 rights() { q "select coalesce(string_agg(distinct r.rolname, ' '), '') from pg_class t, aclexplode(t.relacl) a join pg_roles r on r.oid = a.grantee where t.oid = 'app.item'::regclass and r.rolname <> '${TDB}'"; }
+# EF Core keeps the list of migrations in a table of its own shape.
+applied() { local c=id; [ "$DR_STACK" = python ] || c='"MigrationId"'; q "select string_agg(${c}, ' ' order by ${c}) from release.applied"; }
 backfill() { q "select status from release.backfill"; }
 backfill_is() { [ "$(backfill)" = "$2" ]; } # <id> <status>

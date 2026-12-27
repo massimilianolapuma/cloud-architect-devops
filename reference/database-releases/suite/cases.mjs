@@ -1,6 +1,6 @@
 // E0 and E2 to E7: the same cases for every engine and tool. Each returns after its assertions or throws.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Lines, Stack, sleep } from './harness.mjs';
@@ -100,6 +100,27 @@ export const cases = {
   'E2 R1, R2, back to R1: R0 is refused; nothing changed': async (w) => {
     await w.fresh(); await w.upTo('1.6.1', '1.7.0'); await w.go('1.6.1');
     eq((await w.facts()).pair, ['1.7', '1.6']); await w.unchanged('1.5.1', /not one of the two releases/);
+  },
+  'E2 a login that was shut out can be dropped': async (w) => {
+    await w.fresh(); await w.upTo('1.6.1', '1.7.1'); eq((await w.facts()).rights, ['1.6', '1.7']);
+    // The platform takes back the right to connect, which it gave, and drops the login. All the rest is the migrator's.
+    const drop = (release) => w.admin.send({ op: 'drop-login', release }); const holds = (release) => w.do('holds', { release }); const names = (...r) => r.map((x) => w.s.login(x));
+    const left = await holds('1.5'); const out = await drop('1.5');
+    assert.ok('ok' in out, `the login of 1.5 was not dropped: ${out.error}; it still holds: ${left.join(', ')}`);
+    eq(left, []); eq(await w.do('names'), names('1.6', '1.7'));
+    // The control: 1.6 has its rights. Only PostgreSQL refuses to drop it, so elsewhere what the login holds is the proof, not the drop.
+    assert.ok((await holds('1.6')).length > 0, 'the control has to see the rights of 1.6');
+    await w.stopApps(); // SQL Server refuses to drop a login with an open session, which would say nothing about rights
+    const kept = await drop('1.6');
+    if (w.s.keepsHolder) { error(kept, w.s.keepsHolder); eq(await w.do('names'), names('1.6', '1.7')); eq((await w.facts()).rights, ['1.6', '1.7']); } else { assert.ok('ok' in kept, `the login of 1.6 was not dropped: ${kept.error}`); eq(await w.do('names'), names('1.7')); w.note('this engine drops a login that still has its rights too'); }
+  },
+  'E2 the application as a Pod runs it: ready after its start row, a write every second, and a good end on SIGTERM': async (w) => {
+    const ready = '/tmp/ready'; rmSync(ready, { force: true }); await w.fresh(); const run = w.s.start('serve', { DR_BUILD: '1.5.1', DR_USER: w.s.login('1.5') });
+    try {
+      await run.until(/1\.5\.1 started as /); const code = async () => (await w.rows())[1005]?.code; const end = Date.now() + 20000; const seen = new Set();
+      while (seen.size < 2) { assert.ok(Date.now() < end, `two different values did not come: ${[...seen]}: ${run.out}`); const c = await code(); if (c) seen.add(c); await sleep(200); }
+      assert.ok(existsSync(ready), 'the probe of the Pod looks for this file'); run.p.kill('SIGTERM'); assert.equal((await run.done).code, 0, run.out);
+    } finally { await run.kill(); rmSync(ready, { force: true }); }
   },
   'E2 the application against each fact: every write is refused, its own start row is accepted': async (w) => {
     await w.fresh(); const { '1.6.1': a } = await w.upTo('1.6.1'); const before = await w.facts();
@@ -277,3 +298,5 @@ export const cases = {
     assert.equal(r.code === 0, w.s.toolBackIsQuiet, r.out); eq((await w.facts()).columns, before.columns); await w.exit(0, '1.7.0');
   },
 };
+// Only the stacks with an image for the cluster have the command `serve`.
+cases[Object.keys(cases).find((n) => n.includes('as a Pod runs it'))].needs = 'serves';

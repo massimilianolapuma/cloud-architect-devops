@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dbrel;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 
-// The same verbs as python/dbrel.py: migrate [--until-shut], backfill, app, admin, tool-alone; and
+// The same verbs as python/dbrel.py: migrate [--until-shut], backfill, app, serve, admin, tool-alone; and
 // sql <folder>, which writes the SQL that EF Core generates, for the class check.
 try
 {
@@ -18,6 +19,7 @@ try
         case "backfill": Migrator.Backfill(); break;
         case "tool-alone": Migrator.Tool(); Migrator.Say("the tool ended without an error"); break;
         case "app": Lines(new App().Do); break;
+        case "serve": Serve(); break;
         case "admin": Lines(new Admin().Do); break;
         case "sql": Generate(args[1]); break;
         default: throw new Stop(2, "unknown command");
@@ -35,6 +37,32 @@ static void Lines(Func<JsonObject, JsonNode?> run)
         try { o["ok"] = run(JsonNode.Parse(line)!.AsObject()); }
         catch (Exception e) { o["error"] = Db.One(e); }
         Migrator.Say(o.ToJsonString());
+    }
+}
+
+// The application in a Pod: writes one item every second, until SIGTERM.
+static void Serve()
+{
+    var app = new App();
+    using var stop = new ManualResetEventSlim();
+    using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, s => { s.Cancel = true; stop.Set(); });
+    var release = int.Parse(Migrator.Me.Release.Split('.')[1], System.Globalization.CultureInfo.InvariantCulture);
+    var started = false;
+    for (var n = 1; !stop.IsSet; n++)
+    {
+        try
+        {
+            if (!started)
+            {
+                app.Do(new JsonObject { ["op"] = "start" });
+                started = true;
+                Migrator.Say($"{Migrator.Name} started as {Env.Get("DR_USER")}");
+                File.WriteAllText("/tmp/ready", "");
+            }
+            app.Do(new JsonObject { ["op"] = "put", ["id"] = 1000L + release, ["label"] = Migrator.Name, ["number"] = 1000L + (10 * release) + (n % 10) });
+        }
+        catch (Exception e) { Migrator.Say(Db.One(e)); }
+        stop.Wait(1000);
     }
 }
 
@@ -156,6 +184,11 @@ internal sealed class Admin
     private static void Drop(DbConnection c, string db) => Db.Run(c, Db.Pg ? $"DROP DATABASE IF EXISTS {Db.Q(db)} WITH (FORCE)"
         : $"IF DB_ID('{db}') IS NOT NULL BEGIN IF DATABASEPROPERTYEX('{db}', 'Status') = 'ONLINE' ALTER DATABASE {Db.Q(db)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {Db.Q(db)} END");
 
+    private static void DropLogin(DbConnection c, string login) // SQL Server refuses while a session that was ended is still there
+    {
+        for (var i = 0; ; i++) { try { Db.Run(c, $"DROP LOGIN {Db.Q(login)}"); break; } catch (DbException) when (i < 50) { Thread.Sleep(100); } }
+    }
+
     private static string Reset() => With(c =>
     {
         Drop(c, Db.Name);
@@ -172,7 +205,7 @@ internal sealed class Admin
         foreach (var r in Db.Own(all).Concat(all.Where(n => n == Db.Owner)))
         {
             foreach (var s in Db.Rows(c, "SELECT CAST(session_id AS int) FROM sys.dm_exec_sessions WHERE login_name = @p0", r)) { try { Db.Run(c, $"KILL {(int)s[0]!}"); } catch (DbException) { /* gone */ } }
-            for (var i = 0; ; i++) { try { Db.Run(c, $"DROP LOGIN {Db.Q(r)}"); break; } catch (DbException) when (i < 50) { Thread.Sleep(100); } }
+            DropLogin(c, r);
         }
         Db.Run(c, $"CREATE LOGIN {o} WITH PASSWORD = {Lit(Password)}; CREATE DATABASE {o}");
         Db.Run(c, $"USE {o}; CREATE USER {o} FOR LOGIN {o}; ALTER ROLE db_owner ADD MEMBER {o}");
@@ -199,6 +232,26 @@ internal sealed class Admin
             Db.Run(c, $"GRANT CONNECT TO {n}");
         }
         return "made";
+    });
+
+    /// <summary>What a login has in this database, without the right to connect, which is the platform's.</summary>
+    private static List<string> Holds(string login) => With(c => Db.Rows(c, Db.Pg
+        ? "SELECT pg_describe_object(d.classid, d.objid, d.objsubid) FROM pg_shdepend d JOIN pg_roles r ON r.oid = d.refobjid JOIN pg_database b ON b.oid = d.dbid WHERE d.refclassid = 'pg_authid'::regclass AND r.rolname = @p0 AND b.datname = current_database()"
+        : "SELECT p.permission_name, p.class_desc, OBJECT_NAME(p.major_id) FROM sys.database_permissions p JOIN sys.database_principals u ON u.principal_id = p.grantee_principal_id WHERE u.name = @p0 AND p.type <> 'CO'", login)
+        .Select(r => string.Join(' ', r)).Order().ToList());
+
+    /// <summary>The platform takes back what it gave, the right to connect, and the login. Nothing that the migrator gave.</summary>
+    private static string Leave(string login) => With(c =>
+    {
+        if (Db.Pg)
+        {
+            using var t = c.BeginTransaction();
+            Db.RunIn(c, t, $"REVOKE CONNECT ON DATABASE {Db.Q(Db.Name)} FROM {Db.Q(login)}");
+            Db.RunIn(c, t, $"DROP ROLE {Db.Q(login)}");
+            t.Commit();
+        }
+        else { Db.Run(c, $"DROP USER {Db.Q(login)}"); DropLogin(c, login); }
+        return "dropped";
     });
 
     private static string Snapshot() => With(c =>
@@ -273,6 +326,8 @@ internal sealed class Admin
             case "names": return new JsonArray([.. With(c => Db.Own(Db.Column(c, Db.Pg ? "SELECT rolname::text FROM pg_roles" : "SELECT name FROM sys.server_principals WHERE type = 'S'")), System0).Order().Select(n => (JsonNode)n)]);
             case "remove": Reset(); return With(c => { Drop(c, Db.Name); if (Db.Pg) { Db.Run(c, $"DROP ROLE {Db.Q($"backup_{Db.Name}")}"); } Db.Run(c, $"DROP {(Db.Pg ? "ROLE" : "LOGIN")} {Db.Q(Db.Owner)}"); return "gone"; }, System0);
             case "logins": return Logins(q);
+            case "holds": return new JsonArray([.. Holds(Db.Login((string)q["release"]!)).Select(x => (JsonNode)x)]);
+            case "drop-login": return Leave(Db.Login((string)q["release"]!));
             case "mark": return With(c => Db.Run(c, $"UPDATE release.state SET owner_mark = {(Db.Pg ? "true" : "1")}"));
             case "facts": return View();
             case "rows": return Rows();
