@@ -165,7 +165,7 @@ step_8() {
   SAID="the moment is ${gap} minutes before the loss, accepted $(jq -r '[.accepted, .gapAccepted // 0] | max' <<<"$FILE"); last rows: ${said%, }"
 }
 
-copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" node "${PR}/openbao-copy.mjs" "$@"; }
+copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" BAO_CA_FILE="$BAO_CA_FILE" node "${PR}/openbao-copy.mjs" "$@"; }
 # the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone}]
 registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
 step_9() {
@@ -197,7 +197,7 @@ step_9() {
   revoked="$(copy revoke-others | jq -r '"\(.revoked) old tokens revoked, \(.left) left"')"
   case "$revoked" in *" 0 left") ;; *) fail "$revoked" ;; esac
   echo '{}' | bao_root POST auth/token/revoke-self
-  code="$(curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self")"; unset BAO_ROOT_TOKEN
+  code="$(bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self")"; unset BAO_ROOT_TOKEN
   [ "$code" = 403 ] || fail "the root token still answers: ${code}"
   step "OpenBao, without that listener"
   bao_mine "$TRY"; bao_install "$K"; bao_mine "$TRY"; bao_restart "$K"; bao_open "$K"
