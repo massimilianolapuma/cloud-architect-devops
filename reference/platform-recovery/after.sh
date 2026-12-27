@@ -14,7 +14,7 @@ tm_forward
 opens() { local role; role="tenant_$(tr - _ <<<"$1")"
   kc -n data exec -i shared-1 -c postgres -- sh -c 'read -r PGPASSWORD || true; export PGPASSWORD; psql -X -tA "host=127.0.0.1 sslmode=require user=$1 dbname=$1 connect_timeout=5" -c "SELECT 1"' _ "$role" < "$2" >/dev/null 2>&1; }
 closed() { # closed <id>: no login, whatever the password; no Secret for a product
-  secret_field data "tenant-$1-db" password > "${WORK}/pw"; echo >> "${WORK}/pw"
+  owner_password "$1" > "${WORK}/pw"; echo >> "${WORK}/pw"
   if opens "$1" "${WORK}/pw"; then fail "$1 is closed and its role gets in"; fi
   expect_eq "$(sql data shared postgres <<<"SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tenant_$(tr - _ <<<"$1")'")" f "$1: its role may log in"
   expect_eq "$(kc -n "tenant-$1" get secret db-credentials -o name --ignore-not-found)" "" "$1: a credential for a product"
@@ -47,7 +47,7 @@ pass "P3a two tenants ready; none opened before its restore was recorded, nor fo
 step "P3 the data, the passwords, the closed tenant"
 for id in pr-acme pr-globex; do
   expect_eq "$(tenant_sql "$id" < "${PR}/sql/sums.sql")" "$(cat "${E}/${id}.sums")" "rows and checksum of ${id}"
-  one_password() { [ "$(secret_field "tenant-${id}" db-credentials password)" = "$(secret_field data "tenant-${id}-db" password)" ]; }
+  one_password() { [ "$(secret_field "tenant-${id}" db-credentials password)" = "$(owner_password "$id")" ]; }
   wait_for 300 "the credential of ${id}" one_password || fail "${id}: the product's credential is not the database's"
   secret_field "tenant-${id}" db-credentials password > "${WORK}/pw"; echo >> "${WORK}/pw"
   opens "$id" "${WORK}/pw" || fail "${id}: the product's credential does not open its database"

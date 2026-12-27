@@ -49,11 +49,11 @@ applied() { [ "$(field pr-initech .suspension)" = applied ]; }
 wait_for 600 "the suspension of pr-initech" applied || fail "the suspension of pr-initech was not applied"
 # After it, a new password for pr-acme. The Secret is immutable, so it is deleted and made again; the
 # provisioning Job, made again too, brings the new value to OpenBao.
-secret_field data tenant-pr-acme-db password > "${E}/pr-acme.password-1"
-kc -n data delete secret tenant-pr-acme-db >/dev/null
-changed() { [ "$(secret_field data tenant-pr-acme-db password)" != "$(cat "${E}/pr-acme.password-1")" ] && echo "SELECT 1" | tenant_sql pr-acme; }
+owner_password pr-acme > "${E}/pr-acme.password-1"
+kc -n data delete secret "$(owner_secret pr-acme)" >/dev/null
+changed() { [ "$(owner_password pr-acme)" != "$(cat "${E}/pr-acme.password-1")" ] && echo "SELECT 1" | tenant_sql pr-acme; }
 wait_for 300 "the new password of pr-acme" changed || fail "pr-acme got no new password"
-secret_field data tenant-pr-acme-db password > "${E}/pr-acme.password-2"
+owner_password pr-acme > "${E}/pr-acme.password-2"
 kc -n provisioning delete job -l tenant.cad/id=pr-acme --wait=true >/dev/null
 delivered() { [ "$(secret_field tenant-pr-acme db-credentials password)" = "$(cat "${E}/pr-acme.password-2")" ]; }
 wait_for 420 "the new password in OpenBao" delivered || fail "the new password of pr-acme did not reach the tenant through OpenBao"

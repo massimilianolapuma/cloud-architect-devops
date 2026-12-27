@@ -279,8 +279,8 @@ fresh_clone
 { cat "${WORK}/tenants/tenants/${ID}.yaml"
   kc -n "tenant-${ID}" get secrets,configmaps,externalsecrets.external-secrets.io,secretstores.external-secrets.io,networkpolicies,deployments,jobs,pods -o yaml
   for ns in data provisioning; do kc -n "$ns" get secrets,jobs,externalsecrets.external-secrets.io -l "tenant.cad/id=${ID}" -o yaml; done
-  kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,secrets "tenant-${ID}" "tenant-${ID}-db" --ignore-not-found -o yaml
-  { kc -n "tenant-${ID}" get secrets -o json; kc -n data get secrets "tenant-${ID}-db" -o json; } | jq -r '(.items // [.])[] | .data // {} | .[] | @base64d'
+  kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,secrets "tenant-${ID}" "$(owner_secret "$ID")" --ignore-not-found -o yaml
+  { kc -n "tenant-${ID}" get secrets -o json; kc -n data get secrets "$(owner_secret "$ID")" -o json; } | jq -r '(.items // [.])[] | .data // {} | .[] | @base64d'
   shared postgres "SELECT array_to_string(setconfig, ' ') FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = setdatabase LEFT JOIN pg_roles r ON r.oid = setrole WHERE '$(db_of "$ID")' IN (d.datname, r.rolname)"
   shared "$(db_of "$ID")" "SELECT srvname || ' ' || coalesce(array_to_string(srvoptions, ' '), '') FROM pg_foreign_server UNION ALL SELECT array_to_string(umoptions, ' ') FROM pg_user_mapping"
 } > "${WORK}/holds"

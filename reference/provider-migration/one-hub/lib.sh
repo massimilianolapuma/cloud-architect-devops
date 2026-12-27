@@ -105,7 +105,7 @@ left_of_runs() { kc -n provisioning get jobs,pods,pvc,serviceaccounts -l "tenant
 no_runs() { [ -z "$(left_of_runs)" ]; }
 no_volumes() { [ "$(kc get pv -o json | jq '[.items[] | select(.spec.storageClassName == "move-files")] | length')" = 0 ]; }
 gone() { [ -z "$(kc -n "$1" get "$2" "$3" -o name --ignore-not-found)" ]; } # gone <namespace> <kind> <name>
-password_of() { secret_field data "tenant-$1-db" password; } # the operator's: the tenant's own, before a stop
+password_of() { owner_password "$1"; } # the operator's: the tenant's own, before a stop
 opens() { # opens <id>: that password gets in, over the network of the database's Pod, with TLS
   password_of "$1" | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD || true; export PGPASSWORD; psql -X -tA 'host=127.0.0.1 user=tenant_$(tr - _ <<<"$1") dbname=tenant_$(tr - _ <<<"$1") sslmode=require connect_timeout=5' -c 'SELECT 1'" >/dev/null 2>&1
 }
