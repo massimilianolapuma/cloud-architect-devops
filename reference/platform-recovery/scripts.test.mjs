@@ -93,6 +93,20 @@ test('living Secrets: nothing read is not nothing to do', () => {
 test('an archive is not made where a failure would not be seen', () => {
   const r = bash('x="$(archive_make /dev/null)"; echo "made $x"'); assert.notEqual(r.code, 0); assert.match(r.err, /where a failure is not seen/);
 });
+// Above 64 KiB `kubectl exec` never came back when the program had ended with a part of its input unread (2026-12-27: 8 of 8).
+test('the look at a dump leaves nothing of it unread, and still says when it is not whole', () => {
+  const look = (restore) => bash(`kc() { while [ "$1" != -- ]; do shift; done; shift; local rc=0; PATH="$WORK/bin:$PATH" "$@" || rc=$?; [ "$(cat | wc -c | tr -d ' ')" = 0 ] || echo UNREAD >> "$WORK/unread"; return $rc; }
+mkdir "$WORK/bin"; printf '#!/bin/bash\\n${restore}\\n' > "$WORK/bin/pg_restore"; chmod +x "$WORK/bin/pg_restore"; head -c 200000 /dev/zero > "$WORK/dump"; rc=0
+whole_dump openbao openbao-db "$WORK/dump" >/dev/null || rc=$?; [ ! -e "$WORK/unread" ] || echo unread; echo "ended $((rc > 0))"`).out;
+  assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA'), 'ended 0');
+  assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA; exit 1'), 'ended 1'); assert.equal(look('head -c 100 >/dev/null; echo nothing'), 'ended 1');
+});
+// The list says at its beginning from what it was made, since 2026-12-27 also "keys in OpenBao": that is no tenant's line.
+test('T2 reads the dates and the old keys of tenants from a list, and not its beginning', () => {
+  const t2 = readFileSync(join(here, 't2.sh'), 'utf8'), one = (name) => t2.split('\n').find((l) => l.startsWith(`${name}() {`));
+  const list = 'Made from\n  registry of now\n  keys in OpenBao: 10 names, sha256:b8\n\nt2-held  HELD  1 x\n  date    not before 2027\nt2-reuse  OPEN  2 x\n  keys    those of generation 1\n  data    there\n';
+  const r = bash(`${one('dates')}\nprintf '%s' '${list}' > "$WORK/list"; dates "$WORK/list"`); assert.equal(r.out, 't2-held   date    not before 2027\nt2-reuse   keys    those of generation 1');
+});
 test('an archive that cannot be signed has no name', () => {
   const r = bash('gpg() { cat >/dev/null; return 2; }\nmkdir "$WORK/d"; n="$(archive_seal "$WORK/d" 2026-12-24T03:00:00Z)" || { echo "refused:$n"; exit 0; }; echo "named $n"'); assert.equal(r.out, 'refused:');
 });

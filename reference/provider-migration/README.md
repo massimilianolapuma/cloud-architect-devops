@@ -26,7 +26,7 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
-| `task ref:provider-migration-source` | About 31 min before the waits for a Pod were added, and since then not run: C1, the source half. The task makes the hub with `CAD_PODS_WAIT_SECONDS=120`: S1 waits that long, and without it 45 min. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
+| `task ref:provider-migration-source` | About 40 min: C1, the source half. The task makes the hub with `CAD_PODS_WAIT_SECONDS=120`: S1 waits that long, and without it 45 min. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
 | `task ref:provider-migration-target` | About 34 min: C2, the target half. The same with the profile | The same, and about 1.5 GB of disk above the floor |
 | `task provider-migration:model` | About 25 s, the smaller scenarios | Node |
 | `task services:test` | Minutes; plays the sequences of `model/faults.log` against the service | .NET, Git, GnuPG |
@@ -62,7 +62,7 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 |---|---|
 | M4 | After the signed list of ids only the other hub onboards |
 | D5 | A refused arrival that had a database: database, credential and pair are gone before `refused` is signed; its own key and an empty namespace stay (D5d) |
-| L1, **written on 2026-12-27, not run yet** | A move under way for longer than the limit (one minute here) is reported once, counted from the signature of `arrival`, also after a restart of the service. Beside D5: the key that a refused arrival leaves is in the list of names that a comparison reads; that the comparison calls it nobody's is K1 of `reference/platform-recovery/t2.sh`, not run yet either |
+| L1 | A move under way for longer than the limit (one minute here) is reported once, counted from the signature of `arrival`, also after a restart of the service. Beside D5: the key that a refused arrival leaves is in the list of names that a comparison reads; that the comparison calls it nobody's is K1 of `reference/platform-recovery/t2.sh` |
 | A1 | Prepared: an account and the Job of the pair, nothing else. Arriving: an empty database, no credential, and no product although the writer of releases runs (T2) |
 | A2 | A rehearsal with real files: opened, loaded, compared, emptied; it gives no right to accept (T3: 1, 7) |
 | A3 | The files of a rehearsal in the place of a stop are refused before anything is loaded (T3: 7) |
@@ -79,4 +79,4 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 
 - **One script plays every person**: two operators and two offboarders at each hub. Each acts in runs of their own, with a token file of their own, as in `RUNBOOK.md`; that they are different people is not shown.
 - Stage A has no cluster: what a Job says, and that a Pod or a database is gone, comes from a stand-in. The files that it carries are random bytes.
-- K2 to K4 have no cluster either: accounts, rights and Pods are a stand-in, so nothing about RBAC, the fence, Argo CD or the operator is shown. The runs in `RESULTS.md` reached OpenBao without TLS; since then every client checks its certificate, which has not run yet. Real sizes and a real product were not tried.
+- K2 to K4 have no cluster either: accounts, rights and Pods are a stand-in, so nothing about RBAC, the fence, Argo CD or the operator is shown. Every Job checks the certificate of OpenBao. Real sizes and a real product were not tried.

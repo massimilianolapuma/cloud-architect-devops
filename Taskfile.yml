@@ -112,7 +112,7 @@ tasks:
       - node --test "reference/service-contracts/contracts/*.test.mjs" "reference/service-contracts/service/*.test.mjs"
 
   tenant-recovery:check:
-    desc: Check the rules of a tenant's restore offline (the incident file, the moment, copy or switch, names, erasures; Node only); no network, no machine
+    desc: Check the rules of a tenant's restore offline (the incident file, the moment, copy or switch, names, erasures; Node and Helm); no network, no machine
     cmds:
       - node --test "reference/tenant-recovery/*.test.mjs"
 

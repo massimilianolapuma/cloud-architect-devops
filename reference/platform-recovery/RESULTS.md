@@ -4,6 +4,25 @@ Everything here ran on the Podman machine `cad`, minikube profile `cad`, on one 
 
 The trial T2, the comparison with living tenants in four disasters, has its own part below ("Trial T2").
 
+## 2026-12-27: with OpenBao over TLS, and what a move leaves in it
+
+Local times, each on a profile made new for it.
+
+| What | Commit | Time | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:platform-recovery` | `168b4e4` | 12:21 to 13:41 | **Failed**: hung in step 15, and was ended by hand after 31 minutes | 4,688 MiB |
+| The same | `2eadf28` | 13:50 to 14:39 | **Exit 0**, 2,923 s; P1 to P3, P2f and T3 in 2,164 s | 4,644 MiB |
+| `task ref:platform-recovery-failures` | `2eadf28` | 14:39 to 15:19 | **Exit 0**, 2,394 s; F1 to F3 in 1,654 s | 4,974 MiB |
+| `t2.sh` (trial T2) | `2eadf28` | 15:23 to 15:42 | **Failed** at F2: the script took a new head line of the list for a tenant's. The list was right | 5,641 MiB |
+| The same | `bf13959` | 15:47 to 16:35 | **Exit 0**, 2,889 s, 16 assertions; the watcher looked 1,011 times, and each time it could read the cluster | 5,271 MiB |
+
+- **The certificate of OpenBao comes back without an issuer:** step 9 made it before the start, by the CA in the envelope. The second listener for a new root token has TLS too, and was gone afterwards.
+- **P2f, for the first time:** step 9 opened the OpenBao of a hub that one tenant had left and to which another one was moving. The pair of a move whose tenant nobody knows was refused. **The rows of the two tenants were written by hand:** the proof has no second hub.
+- **K1, for the first time:** a key in OpenBao whose tenant nobody knows is on the list, and no other; the comparison deleted nothing.
+- **K2, for the first time:** names that nobody read are said to be unread, and the list shows no empty answer.
+
+**What hung.** The look at a new archive asks `pg_restore --list` over `kubectl exec`. That program reads only the beginning of the dump. With more than 64 KiB left unread `kubectl exec` never came back: 8 of 8 tries, and 0 of 8 when the rest was read. The dump of OpenBao had passed that size, 72,628 bytes. **So the daily archive of any larger OpenBao or registry would have hung.** Since `2eadf28` the rest is read.
+
 ## 2026-12-27: with two Applications for each tenant
 
 Commit `a08799e`, local times, each on a profile made new for it, nobody helped.

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: f36aa7cf740dc183b7036168d4a8890cb23fe297d1dd1ae461033781370ff8fe
+source_sha256: 9d39d1f18aa01b6c8f38f27028387e9182a5641b5d88edf7d706639bf44c5746
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -318,6 +318,7 @@ release:
 
 - L'applicazione monta la credenziale della propria release; solo il Job di migrazione monta quella dell'owner. Un programma che riceve la credenziale di un'altra release si ferma.
 - Il writer toglie un login solo dopo un passo in *avanti* finito bene e sano. Sul cluster il login è poi sparito dal server senza una nuova esecuzione del migrator (K1).
+- **Il migrator deve riprendersi tutto ciò che ha dato, diritti sugli schemi compresi.** PostgreSQL non elimina un ruolo che ha ancora un diritto in un database. Fino al 2026-12-26 il migrator .NET del pezzo lasciava `USAGE` su due schemi, quindi un login escluso non si poteva eliminare (`2BP01`). È stato corretto, e visto con .NET e Python (E2, K1). SQL Server e MongoDB eliminano un login insieme ai suoi diritti, quindi lì il difetto non si vedrebbe.
 - Sono state confrontate altre due vie. *Due login fissi a rotazione*: meno oggetti, ma un login ha bisogno di una nuova password ogni volta che cambia release, altrimenti il vecchio codice rientra con essa. *Li crea OpenBao*: [nessun plugin per SQL Server o MongoDB](https://openbao.org/docs/secrets/databases/).
 - Una sospensione spegne ogni login del tenant; una purge deve rimuoverli tutti.
 
@@ -560,11 +561,11 @@ Pezzo eseguibile: `reference/database-releases/`. Un cambio di forma, una colonn
 task db-releases:check              # offline: the rules, the class check, the charts, the release writer; seconds
 task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
 task ref:database-releases -- postgres   # one engine only
-task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only; about 18 minutes
+task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only, with the Python and the .NET image; about 43 minutes
 task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
 ```
 
-Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine `cad` con Rosetta e 3 GB di disco libero al suo interno, il .NET SDK 11, uv, Node e npm. Il terzo richiede `cad` e `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, su richiesta, misura quanto aspetta un file restituito quando nessuno termina la vecchia sync.
+Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine `cad` con Rosetta e 3 GB di disco libero al suo interno, il .NET SDK 11, uv, Node e npm. Il terzo richiede `cad`, il .NET SDK 11 e `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, su richiesta, misura quanto aspetta un file restituito quando nessuno termina la vecchia sync.
 
 | Prendi | Percorso nel pezzo |
 |---|---|
@@ -674,7 +675,11 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | E6 | Nessuna rimozione senza una copia confrontata della stessa esecuzione |
     | E7 | Interrotto in tre punti: la seconda esecuzione si è completata. Un secondo migrator esce con 12. Il limite sul lock regge |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Tutte queste esecuzioni hanno usato l'immagine dello stack Python**: migrator, backfill e applicazione.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Quelle esecuzioni hanno usato solo l'immagine dello stack Python.**
+  - **Lo stesso con entrambe le immagini**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2.570 s, **12 PASS con .NET** (1.096 s) e 12 con Python (980 s). Con .NET il login della 1.5 ha lasciato il server 63 s dopo il commit che lo ha tolto, 37 s con Python. La prova di un server con un'altra CA e un altro nome è stata eseguita solo con Python.
+  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 casi: PostgreSQL 66, SQL Server 37, MongoDB 37. La novità è un login che è stato escluso e poi eliminato. Tolta a mano la correzione, quel caso, e nessun altro, è fallito con .NET su PostgreSQL (commit `ee626e8`, exit 201 come atteso). Al commit `ffb90f9`, lo stesso giorno: **exit 0** in 832 s, 144 casi. La novità lì è un tenant nuovo il cui elenco nomina già una seconda release: la prima migrazione dà diritti solo al proprio login.
+
+    La tabella è della prima esecuzione:
 
     | Id | Che cosa è passato | Tempo, un'esecuzione locale ciascuno |
     |---|---|---|
@@ -691,7 +696,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 - **Non provato:**
   - **Il chart del tenant, il Job di provisioning e le notifiche della piattaforma stessa.** Al 2026-12-24 erano invariati: il pezzo sovrappone i propri file ai chart di `reference/gitops-promotion/`.
   - **Ogni servizio cloud o gestito**, quindi ogni affermazione su di essi viene dalla documentazione. Anche RKE2.
-  - **L'immagine dello stack .NET sul cluster**: da K1 a K3 si sono visti solo con l'immagine Python. EF Core è stato eseguito in E0-E7, contro motori in container. TypeScript, che qui serve MongoDB, non ha alcun caso sul cluster.
+  - Un server con un'altra CA o un altro nome, interrogato da un Pod con l'immagine .NET. In container Npgsql ha rifiutato un'altra CA (E0). SQL Server e MongoDB non hanno alcun caso sul cluster, e quindi TypeScript, che qui serve MongoDB, non ne ha nessuno.
   - `task ref:database-releases-cluster-failures` come task. La sua unica misura, 16 minuti, è stata presa a mano.
   - OpenBao come via per le credenziali dei login; un cambio di livello; R3, R4 e il gate sul cluster; una purge con copie registrate.
   - Una migrazione riparata dopo un fallimento con questi chart. Nell'esempio dell'ADR 0012 ha richiesto [42 s con `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).

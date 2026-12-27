@@ -142,7 +142,7 @@ ID="$NO"; arrive
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = '$(db_of "$ID")'") $(archiver "transit/keys/tenant-${ID}--move-${TO}")" "1 200" "database and pair of an arrival"
 no_product_yet "arriving"
 
-# ------------------------------------------------------------------ a move that lasts too long (added on 2026-12-27, NOT RUN YET)
+# ------------------------------------------------------------------ a move that lasts too long
 step "a move that nobody ends is reported once, also after a restart"
 LATE_WAS="$(kc -n control-plane get deployment tenant-manager -o json | jq -er '.spec.template.spec.containers[0].env[] | select(.name == "Observer__MoveLateMinutes") | .value')" || setup_fail "this tenant-manager does not know Observer__MoveLateMinutes: run task controlplane:up from this branch"
 late_after() { kc -n control-plane set env deployment/tenant-manager "Observer__MoveLateMinutes=$1" >/dev/null; kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null; tm_forward; }
@@ -167,7 +167,7 @@ until api POST "/tenants/${ID}/move/refusal" "$T_OPERATOR" '{}'; [ "$CODE" = 202
 done
 expect_eq "$(shared postgres "SELECT (SELECT count(*) FROM pg_database WHERE datname = '$(db_of "$ID")') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = '$(db_of "$ID")')")" "0 0" "database and role of the refused arrival"
 expect_eq "$(archiver "transit/keys/tenant-${ID}--move-${TO}") $(archiver "transit/keys/tenant-${ID}")" "404 200" "its pair, and its own key, which stays"
-# Its name comes through the role that lists names only; that a comparison calls it nobody's: t2.sh, K1. Added on 2026-12-27, NOT RUN YET.
+# Its name comes through the role that lists names only; that a comparison calls it nobody's: t2.sh, K1.
 "${PM}/../platform-recovery/read-transit-keys.sh" "$CTX" > "${WORK}/key-names.json" || fail "the names of the keys were not read"
 expect_eq "$(jq -r --arg k "tenant-${ID}" '[.keys[] | select(startswith($k))] | join(" ")' "${WORK}/key-names.json")" "tenant-${ID}" "the names of its keys in the list for a comparison"
 wait_for 300 "account and Jobs to go" no_runs || fail "left in provisioning: $(left_of_runs | tr '\n' ' ')"

@@ -17,6 +17,12 @@ export GNUPGHOME="${STATE}/gpg"
 L=cad.piece=tenant-recovery
 FENCE=tenant-rec- # the piece's Applications
 REC_CA=rec-shared-ca-cert # in `provisioning`: the CA of the piece's shared server
+# rec_values <address of the API server> <port> <CA of OpenBao>: this cluster's values for the platform's tenant chart
+rec_values() {
+  [ -n "${3:-}" ] || setup_fail "no values for the tenant chart without the CA of OpenBao"
+  printf '# This cluster, for reference/tenant-recovery.\nplatform:\n  apiServer: {cidr: %s/32, port: %s}\n  sharedDatabase: {namespace: rec-data, cluster: shared, host: shared-rw.rec-data.svc.cluster.local., caSecret: %s}\n  openbao: {caSecret: openbao-ca-cert, caBundle: "%s"}\n  backup: {objectStore: backup, storeNamespace: rec-store, storePort: 9000}\n' \
+    "$1" "$2" "$REC_CA" "$3"
+}
 PLUGIN=barman-cloud.cloudnative-pg.io
 WINDOW_COPY_HOURS=72 DAMAGED_DAYS=30
 

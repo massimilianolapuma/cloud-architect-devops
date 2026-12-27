@@ -668,6 +668,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,077 s. These runs came before the tenant chart had the account, the marks and the second lock of 2026-12-26.
+  - `task ref:tenant-recovery`, 2026-12-27, with OpenBao over TLS. At commit `cda7353` it stopped in the set-up with **exit 201**: the values that this piece gives the platform's tenant chart had no CA of OpenBao, and the chart does not render without one. With them, at `168b4e4`: **exit 0** in 2,194 s, R1 to R10 in 836 s. A test without a cluster renders the chart with these values now. `task ref:tenant-recovery-failures` was not run again.
   - `task ref:tenant-recovery`, 2026-12-27, commit `a08799e`, with that chart and under enforced impersonation: **exit 0** in 1,067 s, R1 to R10. The tenants of the piece still have one Application and no product.
   - `task ref:tenant-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 1,137 s, F1 to F4; the shared server was rebuilt in 103 s.
 

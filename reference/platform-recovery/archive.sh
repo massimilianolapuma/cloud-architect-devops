@@ -52,8 +52,12 @@ archive_seal() { # archive_seal <folder> <hour>: writes ${WORK}/<name>, prints t
 ARCHIVE_PARTS=16 # list, 4 bundles, 2 dumps, charts, placeholder, 4 public keys, Transit, images, versions
 # A copy that was cut short has a good beginning: `kubectl exec` has cut streams and ended with 0 (trial T1).
 whole_tar() { [ "$(tail -c 1024 "$1" | tr -d '\0' | wc -c | tr -d ' ')" = 0 ] && [ "$(wc -c < "$1")" -gt 1024 ] && tar -tf "$1" >/dev/null; } # the end of a tar is two empty blocks
+# The rest of the input is read too: with more than 64 KiB left unread `kubectl exec` does not come back (2026-12-27).
+# shellcheck disable=SC2016 # for the shell in the Pod
+READ_ALL='"$@"; rc=$?; cat >/dev/null; exit $rc'
 whole_dump() { # whole_dump <namespace> <server> <file>: PostgreSQL reads every row of it, not only its table of contents
-  kc -n "$1" exec -i "$2-1" -c postgres -- pg_restore --list < "$3" > "${WORK}/toc" && grep 'TABLE DATA' "${WORK}/toc" >/dev/null && kc -n "$1" exec -i "$2-1" -c postgres -- pg_restore -f /dev/null < "$3"; }
+  kc -n "$1" exec -i "$2-1" -c postgres -- sh -c "$READ_ALL" _ pg_restore --list < "$3" > "${WORK}/toc" && grep 'TABLE DATA' "${WORK}/toc" >/dev/null \
+    && kc -n "$1" exec -i "$2-1" -c postgres -- sh -c "$READ_ALL" _ pg_restore -f /dev/null < "$3"; }
 whole_bundle() { # whole_bundle <file> <head of main>: a clone of it checks every object
   rm -rf "${WORK}/bundled" && git clone --quiet --mirror "$1" "${WORK}/bundled" 2>/dev/null && [ -n "$2" ] && [ "$(git -C "${WORK}/bundled" rev-parse refs/heads/main)" = "$2" ]; }
 # archive_make <file with the last known list>: one archive in the store, read back. Sets ARCHIVE_NAME. Never call it

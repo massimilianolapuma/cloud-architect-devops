@@ -2,6 +2,26 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-27: OpenBao with TLS only, and the role that lists the names of keys
+
+`task ref:gitops-bootstrap`, local times, each time from a deleted profile (the first and the second after `task ref:isolation`).
+
+| Run | Commit | Result | Lowest free disk |
+|---|---|---|---|
+| 07:41 to 07:49 | `0473937` | **Exit 201 at B25**, B1 to B24 passed | 5,306 MiB |
+| 07:58 to 08:08 | `cda7353` | **Exit 0**, 575 s: `All 25 bootstrap assertions passed.` | 5,262 MiB |
+| 08:26 to 08:34 | `cda7353` | **Exit 0**, 524 s, 25 assertions | 6,121 MiB |
+
+The same 25 held on a platform that was rebuilt from its archive, on commit `2eadf28`, with the `curl` that believes OpenBao's CA only (`reference/platform-recovery/RESULTS.md`, P3d).
+
+- **B25, the renewal:** the new certificate was served 95 s and 27 s after it was stored. The Pod and its restarts were the same, OpenBao was open at every look, and `curl` with the CA went on.
+- **B25, who is refused:** a request without TLS; `bao` in the Pod with another CA; a store of External Secrets with another CA, which got no value.
+- **B17:** the role `platform-key-names` may list the names of the Transit keys, and did; on a key's entry, its use, its export, a tenant's credential and the platform's secrets it has nothing.
+- **The failed run** was a mistake of the script. External Secrets refused the certificate (`x509: certificate signed by unknown authority`), but says why only in the log of its controller.
+- **The `curl` of macOS** accepts the CAs of the system beside `--cacert`: a public site passed that our CA had not signed. With `OPENSSL_X509_TEA_DISABLE=1` it did not, so `bao_curl` sets it since `c451290`. The runs above were before that.
+
+**Not exercised here:** cert-manager as the issuer, a change of the CA, an installation that goes over from OpenBao without TLS, a certificate that ends by itself.
+
 ## 2026-12-26 and 27: two Applications for each tenant
 
 `task ref:gitops-bootstrap`, each time from a deleted profile, local times. B6, B7, B12, B20 and B24 are as they are now for the first time.

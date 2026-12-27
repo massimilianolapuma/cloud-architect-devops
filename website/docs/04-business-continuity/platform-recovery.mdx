@@ -291,6 +291,8 @@ Beside it lie the images in use, with their signatures. **Never in it**: OpenBao
 2. *Its hour* may not be later than now, than the loss, or than the start of an intrusion. One older than the accepted gap needs a person who takes it by name, with a reason.
 3. *The incident*: name and checksum are written in the incident file, and each later step compares them.
 
+**A fault, found on 2026-12-27: an archive with a larger dump was never finished.** The script looks at each new archive before it leaves, and asks `pg_restore --list` through `kubectl exec` what a dump holds. That program reads only the beginning. With more than 64 KiB left unread `kubectl exec` never came back, in 8 of 8 tries. In the proof the dump of OpenBao had grown to 72,628 bytes, and step 15 of a rebuild hung. **So the daily archive of any larger OpenBao or registry would have hung, without an error** (inference: it was seen in the proof, no daily Job has run into it). Since commit `2eadf28` the rest is read, and it came back in 8 of 8 tries. If you have copied `archive.sh` from before, take the correction, and look whether your newest archive is of today: a Job that hangs does not fail, so an alert on failed Jobs would not tell you.
+
 **Nothing from it is run before its signature is checked** with the public key on paper. It is the second copy; the first is the backup of ADR 0016. It lives as long as those backups and no longer, because the keys of purged tenants are in it.
 
 **What the store has to do.** The credential that adds archives must not read or remove them. It can add a second version under a name that exists; it cannot take the first away while the lock lasts, and **the first is the one that is read**. That a store at another provider refuses replacement as asked is UNVERIFIED.
@@ -305,7 +307,7 @@ Two pairs, in different places. One pair is enough.
 
 | Envelope | Holds |
 |---|---|
-| **A** | A stick, encrypted: the key that opens the archive; OpenBao's cloud keys, **each with its id**, because the right key under another id does not open it (trial); the emergency key of ADR 0012; the script of the runbook. Share 1. The hardware keys of the [emergency accounts](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) for cloud, Git host and registrar |
+| **A** | A stick, encrypted: the key that opens the archive; OpenBao's cloud keys, **each with its id**, because the right key under another id does not open it (trial); the CA of OpenBao's certificate with its key; the emergency key of ADR 0012; the script of the runbook. Share 1. The hardware keys of the [emergency accounts](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) for cloud, Git host and registrar |
 | **B** | The passphrase and the accounts' PINs, on paper. Share 2 in one pair, share 3 in the other |
 | Both | The printed runbook, telephone numbers, fingerprints of the public keys. Attackers [look for such documents too](https://learn.microsoft.com/security/ransomware/protect-against-ransomware-phase1) |
 
@@ -331,7 +333,7 @@ OpenBao [prefers backups made while it is stopped](https://openbao.org/docs/conc
 
 1. every key that is listed can be read;
 2. every token can be looked up;
-3. each tenant has all its parts, or none;
+3. each tenant has the parts that its state asks for;
 4. as many versions are stored as the descriptions name.
 
 They need OpenBao open and a right to read everything. So they run at every rebuild and every quarter, and not daily: the recovery cluster would hold backups, key and that right together. Daily it checks that the dump loads.
@@ -342,7 +344,11 @@ A Transit key is one that OpenBao uses for others and never gives out: a tenant'
 
 - **After each rotation**, version and public key are put outside, and the log is seen in the store, *before* the new version is used. A version made after the backup is lost, with every field it encrypted (trial).
 - **After a recovery nobody rotates before the versions are compared.** The same number would mean another key (trial). A key that lags gets a new name (proposed).
-- **A key may be missing only for a tenant that the restored registry calls deleted.** Any other missing key stops step 9 (seen, P2d). The other way round it stops too: a deleted tenant whose key is still there shows that OpenBao is older than the registry, because a purge empties OpenBao first.
+- **What may be missing follows from the tenant's state in the restored registry.** A living tenant, one that is stopped for a move and one that has left all need their key. A deleted one has none. For one that is arriving, or whose arrival was refused, both are possible, and so for the key pair of a move that has ended. Any other missing key stops step 9 (seen, P2d, without a move). The other way round it stops too: a deleted tenant whose key is still there shows that OpenBao is older than the registry, because a purge empties OpenBao first.
+
+**A correction.** Until 2026-12-27 this check refused every OpenBao of a hub that one tenant had left, or to which one was moving: it did not know those states. **A rebuild of such a hub would have stopped at step 9.** The fault was found by reading and corrected with tests. On the cluster the corrected step 9 passed on the same day, with the rows of such tenants written by hand (P2f). A whole rebuild of a hub with a departed tenant has never run.
+
+**Keys that belong to nobody.** A refused arrival leaves the tenant's key in OpenBao, and a backup can bring back the key of a tenant that was purged. The list of step 11 names each key without a tenant and without a move under way, with the reason. It reads names only, and deletes nothing (seen, K1): after step 15 the platform team looks at each once more, also at the other hub, and deletes it by name. `KEYS NOT READ` on the list means that nobody looked, not that there are none (seen, K2).
 
 ## What must exist before what
 
@@ -453,6 +459,7 @@ A review on 2026-12-25 found that the first version of the piece lost orders and
 - **Step 14, two projects.** Each tenant has [two Applications](/02-delivery/packaging-gitops.mdx#two-applications-for-each-tenant), one for the platform's part and one for the product, and waves do not order one after the other. So the project `tenants` opens first, and the product of a tenant keeps a closed window of its own until that tenant is `Synced`. **A tenant that does not become `Synced` holds up nobody else.** The step then ends without `OK` and names it: repair it, and run the step again. It is closed meanwhile, as all are. The order saves the products from using up their retries before their namespace is there; it does not protect data, because every tenant of a lost stamp is closed.
 - **An archive from before the products had Applications of their own** brings the old placeholder back, the empty chart of a tenant without a release. The new one fails when a release is waiting; the old one says nothing, and a change of tier then misses one of its two checks. So publish the new one after step 14 and before the first change of tier, and put its digest into the ApplicationSets and into the setting `observer.placeholderChart`, all together.
 - **Step 9, the root token.** OpenBao 2.7.3 refused to make one, with 405, whatever the shares (trial); this is [its default](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/configuration/listener/tcp.mdx). So one server starts with a second listener that only it can reach, where two people give their shares. Afterwards the token is revoked, the listener taken out and the server restarted (seen, P2d, with the static key). A second listener outside an incident raises an alert.
+- **Step 9, the certificate.** OpenBao listens with TLS only. The step makes a certificate before OpenBao starts, by the CA from envelope A, so every client goes on with the CA that it has. An envelope from before 2026-12-27 has none: then a new CA is made, and the clients get it from the later steps. [What is missing for an installation](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane).
 - **Step 9, the old tokens.** Every token valid at the moment of the backup is valid again (trial).
 - **Step 9, sign-in by name.** Set as `https://kubernetes.default.svc`, OpenBao's Kubernetes sign-in worked at once in a new cluster. Set by address it answered 403 until somebody set it again (trial).
 - **Step 9, the service last.** `tenant-manager` signs with a key that is in OpenBao, so it cannot start at step 8.
@@ -685,7 +692,7 @@ Runnable piece: `reference/platform-recovery/`. One local cluster is the whole p
 ```bash
 task platform-recovery:check         # offline: order of the steps, moment, gap, checks of a copy; seconds
 task platform-recovery:model         # offline: the rules of the comparison, every order of events; about 10 seconds
-task ref:platform-recovery           # P1 to P3 and T3; about 40 minutes
+task ref:platform-recovery           # P1 to P3 and T3; about 50 minutes
 task ref:platform-recovery-failures  # on request, F1 to F3: what goes wrong when the order is left; about 40 minutes
 ```
 
@@ -697,6 +704,7 @@ The first two need Node. **The other two delete the cluster profile `cad` and ma
 | The steps | `rebuild.sh` |
 | The rules, without a cluster: order, take-over, moment, gap, intrusion, whole or torn | `rebuild.mjs` |
 | The four checks of a copy of OpenBao, its Transit keys, the end of old tokens | `openbao-copy.mjs` |
+| The names of the keys in OpenBao, for the list of those that belong to nobody | `read-transit-keys.sh` |
 | The archive and the envelopes, made and opened | `archive.sh` |
 | What a living cluster has of its tenants | `read-cluster.sh` |
 | The comparison itself, `recovery compare` and `recovery apply` | `reference/control-plane/`, "After a disaster" in its `README.md` |
@@ -777,6 +785,11 @@ Statements about products were read from their documentation on 2026-12-24. The 
 **State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform. **Those runs had one Application for each tenant. In the night of 2026-12-27 it passed with two**, on commit `a08799e`; the scripts then close and open two projects.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
+  - With OpenBao over TLS, and with what moves leave behind:
+    - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **failed**. P1 to P3c had passed; then step 15 hung on the look at the new archive and was ended by hand after 31 minutes ([the fault](#the-archive)). At step 9 it had already opened the OpenBao of a hub with moves (P2f).
+    - The same, commit `2eadf28`: **exit 0** in 2,923 s, P1 to P3 and P2f in 2,164 s. OpenBao came back with a certificate that step 9 made before its start, by the CA in the envelope. P2f: step 9 opened the OpenBao of a hub that one tenant had left and to which another one was moving, and refused the key pair of a tenant that nobody knows. **The rows of the two tenants were written by hand.** The assertions of the bootstrap, 25 now, held on the rebuilt platform.
+    - `task ref:platform-recovery-failures`, 2026-12-27, commit `2eadf28`: **exit 0** in 2,394 s, F1 to F3.
+    - `t2.sh`, 2026-12-27, commit `bf13959`: **exit 0** in 2,889 s, 16 assertions; the watcher looked 1,011 times and could read the cluster each time. No closed tenant was seen open, and no purged one returned. A key whose tenant nobody knows was on the list, and no other, and the comparison deleted nothing (K1). Names that nobody had read were said to be unread (K2). A run before, at `2eadf28`, stopped at F2 with **exit 1**: the script took a new line at the head of the list for a tenant's. The list was right.
   - `task ref:platform-recovery`, 2026-12-27, commit `a08799e`, with two Applications for each tenant: **exit 0** in 2,807 s, of which the proof 2,052 s. P1 to P3 as in the table below. Sync was off in both projects from step 7 on; after step 14 three tenants and three products were `Synced`, and all closed until each restore was recorded.
   - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 2,426 s, of which F1 to F3 1,687 s, with the same outcomes.
   - `t2.sh`, 2026-12-27, commit `a08799e`: **exit 0**, 15 assertions in 3,079 s. The watcher looked 1,130 times, could read the cluster each time, and saw no closed tenant open and no purged one return. A purge withdrawn by two people left its tenant closed.
@@ -811,6 +824,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - **A rebuild after an intrusion**: the new, empty OpenBao is not built, so step 9 is refused; an earlier moment for the tenants' data was tried as a rule, not on a cluster.
   - **A rebuild from the archive and the envelopes alone**, as after the sudden loss of a provider: the databases always came from the backups. An hourly archive.
   - A tenant whose Application does not become `Synced` at step 14, on a cluster; an archive from before the split. The first is tested offline.
+  - **A whole rebuild of a hub with a tenant that has departed.** The proof of step 9 writes the rows of such tenants by hand, because it has no second hub.
   - Step 3, the old hub shut out, and step 13, Keycloak.
   - A second cluster; a rebuild while a stamp lives through all steps. F2 shows the order for its secrets only.
   - OpenBao opened by shares *in a rebuild*; several servers of OpenBao; a change of its key.

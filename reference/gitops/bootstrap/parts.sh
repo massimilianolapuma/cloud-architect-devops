@@ -285,11 +285,6 @@ bao_certificate() {
     jq -n --arg ns "$ns" --rawfile c "${ca}.crt" '{apiVersion: "v1", kind: "Secret", metadata: {name: "openbao-ca-cert", namespace: $ns}, data: {"ca.crt": ($c | @base64)}}'
   done | jq -s '{apiVersion: "v1", kind: "List", items: .}' | kc apply --server-side --force-conflicts --field-manager=bootstrap -f - >/dev/null || setup_fail "the CA of OpenBao was not stored"
 }
-# The CA as the tenants' SecretStores and the fence get it: base64 in one line.
-bao_ca_bundle() {
-  local b; b="$(kc -n openbao get secret openbao-ca-cert -o 'jsonpath={.data.ca\.crt}')" && [ -n "$b" ] || setup_fail "the CA of OpenBao cannot be read (openbao/openbao-ca-cert)"
-  printf '%s' "$b" | tr -d '\n'
-}
 # bao_values <folder of keys> [root]: the Helm values. With `root` a second listener, on 127.0.0.1 only, lets the
 # holders of two shares make a root token, which OpenBao refuses by default. For the length of a rebuild.
 bao_values() {

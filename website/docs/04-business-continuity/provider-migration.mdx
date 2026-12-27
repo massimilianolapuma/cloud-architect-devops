@@ -423,7 +423,7 @@ After `taken` or `refused` the pair is deleted. *Proposed for products*: encrypt
 
 The recommendation is to keep it closed. It is worth another look if a rehearsal shows that the fields make up most of a stop that a tenant does not accept.
 
-**A condition before any tenant moves: OpenBao is reached over TLS with a checked certificate, at both hubs.** Somebody in between could otherwise read passwords, or put a public key of their own in the place of the target's, and the source would seal the tenant's data for them. **The local proof does not have this.**
+**A condition before any tenant moves: OpenBao is reached over TLS with a checked certificate, at both hubs.** Somebody in between could otherwise read passwords, or put a public key of their own in the place of the target's, and the source would seal the tenant's data for them. Every client in the runnable pieces does this since 2026-12-27, with no way round. [What an installation has to add](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane): a renewal on a date, and a warning.
 
 **2. Azure SQL Managed Instance.** With a service-managed key its databases cannot go to SQL Server; with a customer's key [the destination must have access to that same key](https://learn.microsoft.com/azure/azure-sql/managed-instance/managed-instance-link-migrate?view=azuresql). Two ways, in this order, both **[account]**:
 
@@ -611,8 +611,8 @@ They go into one file, `target.json`. After it nobody should have to ask which p
 - **A restore to a moment before the move**: not built, no trial (Q4).
 - **The product started on the copy before the point of no return**: decided not to build it. In a trial a small stand-in product started that way.
 - **How a product opens its own encrypted fields**: a question of ADR 0005.
-- **TLS to OpenBao**, a condition for the first tenant.
-- **Two leftovers that nothing reports.** A tenant that moves for more than a day raises no alert, so a move that somebody forgot keeps its files at the hub. After a refused arrival the tenant's key stays in the target's OpenBao, and no list names it. A person has to look for both.
+- **The certificate of OpenBao.** TLS with a checked certificate, the condition for the first tenant, is built since 2026-12-27. What an installation still needs is a renewal on a date and a warning: the certificate ends after 90 days, and nothing here does either. A certificate that ends by itself, cert-manager as the issuer, a change of the CA and the change-over of an installation without TLS were never tried ([the details](/01-multi-tenant/control-plane.mdx#security-of-the-control-plane)).
+- **What a move leaves behind.** *A move that somebody forgot* keeps its files at the hub. Both hubs report it once when it has been under way for more than a day (a setting): an event, an alert in the log, and two fields in the API. The time counts from the signature of `arrival`, so a restart does not set it back (seen with a limit of one minute, L1). Nothing is called off by it. *The key of a refused arrival* stays in the target's OpenBao. Only [the comparison after a disaster](/04-business-continuity/platform-recovery.mdx#transit-keys) lists such keys. **So in ordinary work a person still writes the tenant's id down**, and the platform team deletes the key if the tenant does not come.
 - **Tenants on SQL Server and MongoDB cannot move**: they have no Job that copies, loads or compares. Who may load there is open too, because a restore is a right of the server.
 - **A second person at the departure, held releases, images, evidence and backup**: [no service checks them](#what-no-service-checks). The script asks for all but the held releases.
 - **Effort**: which steps a script did, which need a person, how many lines differ between two targets. These numbers come with the full proof, and none is known today. Whether five people can run it is not known either.
@@ -641,11 +641,11 @@ task provider-migration:model         # offline: the rules, smaller scenarios; u
 task infra:check                      # offline: the interface, with a mock and a stand-in; seconds
 task ref:provider-migration-jobs      # the Jobs, two PostgreSQL and two OpenBao in containers; 6 to 7 minutes
 task ref:provider-migration-records   # two real services, the twelve steps, every way back; 6 to 8 minutes
-task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 31 minutes
-task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 34 minutes
+task ref:provider-migration-source    # a tenant leaves the real hub cad, the other hub has no cluster; about 40 minutes
+task ref:provider-migration-target    # a tenant enters the real hub cad and comes back, the other side is in containers; about 37 minutes
 ```
 
-The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The next two need the Podman machine `cad`, and the second of them also .NET and GnuPG. The last two play one half of a move each on the local cluster, in 31 and 34 minutes. They need `cad`, .NET, Node and GnuPG. **They delete the cluster profile `cad`, make it again and leave it used up.**
+The first two need Node, Git and OpenSSL, the third OpenTofu, Node and `jq`. The next two need the Podman machine `cad`, and the second of them also .NET and GnuPG. The last two play one half of a move each on the local cluster, in about 40 and 37 minutes. They need `cad`, .NET, Node and GnuPG. **They delete the cluster profile `cad`, make it again and leave it used up.**
 
 | Take | Path |
 |---|---|
@@ -703,7 +703,7 @@ cd reference/provider-migration
 
 **Change before use:**
 
-- **Reach OpenBao over TLS**, with a checked certificate, at both hubs.
+- **Renew the certificate of OpenBao on a date, and have a warning before it ends**, at both hubs. The scripts and Jobs reach OpenBao with TLS only; nothing renews by itself.
 - **Give the record store a real place**: outside the hub, under other administrators, with a lock. In the proof it is a container.
 - **Tell the script how to ask**: in the file of the hubs, the program that prints the evidence record of a build, and the one that asks the registry for its images. Without the second, a name is all that it has.
 - **Move the checks of [this list](#what-no-service-checks) into the services**, first of all the second person at the departure. Until then nobody calls the services but through the script (proposed).
@@ -720,7 +720,7 @@ cd reference/provider-migration
 **Before the first tenant**
 
 - [ ] Build the target hub from Git, with a new OpenBao, a new tenants repository and keys of its own.
-- [ ] Put TLS with a checked certificate between OpenBao and everything that calls it, at both hubs.
+- [ ] Have TLS with a checked certificate between OpenBao and everything that calls it, at both hubs, with a scheduled renewal and an alarm on the date.
 - [ ] Exchange the public keys of the hubs, and read the fingerprints aloud with two people.
 - [ ] Copy the images by digest, and verify each signature and attestation at the target.
 - [ ] Decide who copies the images of each release that the source makes during the waves.
@@ -765,6 +765,11 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
+  - With OpenBao over TLS, where every Job of a move checked its certificate and name:
+    - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 cases, in containers.
+    - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,409 s, 15 cases. The stand-in is that of the runs below.
+    - `task ref:provider-migration-target`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,204 s, 13 cases. One case is new. A move under way for longer than the limit, one minute here, gave one event and one alert, counted from the signature of `arrival`, and still one after a restart of the service; the arrival went on (L1). The key that a refused arrival leaves was in the list of names that a comparison reads, and its pair was not (beside D5).
+    - `task ref:provider-migration-records` was not run again: nothing in it asks OpenBao.
   - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`, with two Applications for each tenant: **exit 0, 15 cases**, 2,279 s with the new profile. The stand-in is that of the run below. New: with a Pod of the tenant left the Job waited once, 120 s as set for the proof, named the Pod and ended with 12, with no second try and the login untouched (S1); with a Pod that still worked it waited, and closed the login once the Pod had gone (S4). A suspension during a rehearsal was in force after 61 s.
   - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`, with two Applications: **exit 0, 12 cases**, 2,264 s with the new profile. The product started only after the acceptance; account, Jobs and the Pod of the move were gone before the tenant was `ready`, and the folder went after it.
   - In these two runs one tenant that stayed wrote 8,252 and 7,235 times: none was refused, none was lost.
@@ -794,14 +799,14 @@ Statements about products were read from their documentation on 2026-12-24 and 2
   - In the two tasks in containers accounts, rights, Pods and the state of the cluster came from stand-ins, and in the second one the files were random bytes. In the two on the cluster the other side was a stand-in, as said above.
   - On the cluster the proof's own script called the services and carried the files, **not `move.sh`**, and an administrator did it, without the right to enter one Pod only.
   - One script played every person. That they are different people is not shown.
-  - OpenBao was reached without TLS. No real product, no real size: **no time here supports an estimate of a stop.**
+  - In the runs up to commit `a08799e` OpenBao was reached without TLS. No real product, no real size: **no time here supports an estimate of a stop.**
 - **Not exercised:**
   - **A move between two real clusters: one tenant through all twelve steps between two whole hubs, with the first switched off at the end.** The task for it is not built, and `fit.sh`, which measures whether a second hub fits, has not run on the machine.
   - `move.sh` on a cluster, with one person or two. A first backup at the target: that hub has no store for backups, and the question of step 8 found none, as it should.
   - On a cluster: a Job of a stop or of a load that comes too late, and what the database server's log then says. Both were seen in containers.
   - **Every cloud service**, and every row of [Service by service](#service-by-service) that names one.
   - `reference/infra/` on a cluster: `apply.sh` has not run with the real script.
-  - TLS to OpenBao; the lock and the custodian of a real record store.
+  - The lock and the custodian of a real record store.
   - Premium tenants, switchover, logical replication, every reverse replication.
   - SQL Server and MongoDB, but for the trials below.
   - DNS, certificates, Keycloak, objects, an outbox with a broker, RKE2, Rancher, Ceph.

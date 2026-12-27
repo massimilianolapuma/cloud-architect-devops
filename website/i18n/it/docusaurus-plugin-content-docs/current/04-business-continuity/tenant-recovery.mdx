@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: cfe930b978c94984faf9d11ed74551f7a9dffd03a4183eb363298f5710917d48
+source_sha256: fa0a8162f54e343859643b76030b830c0a8ec4d31c547812b1db67b0d17e08ed
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -669,6 +669,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s. Queste esecuzioni sono precedenti all'introduzione nel chart del tenant dell'account, dei marcatori e del secondo blocco del 2026-12-26.
+  - `task ref:tenant-recovery`, 2026-12-27, con OpenBao su TLS. Al commit `cda7353` si è fermato nella preparazione con **exit 201**: i valori che questo pezzo dà al chart del tenant della piattaforma non avevano la CA di OpenBao, e il chart non si renderizza senza. Con essa, a `168b4e4`: **exit 0** in 2.194 s, da R1 a R10 in 836 s. Ora un test senza cluster renderizza il chart con questi valori. `task ref:tenant-recovery-failures` non è stato rieseguito.
   - `task ref:tenant-recovery`, 2026-12-27, commit `a08799e`, con quel chart e con l'impersonation imposta: **exit 0** in 1.067 s, da R1 a R10. I tenant del pezzo hanno ancora una sola Application e nessun prodotto.
   - `task ref:tenant-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 1.137 s, da F1 a F4; il server condiviso è stato ricostruito in 103 s.
 

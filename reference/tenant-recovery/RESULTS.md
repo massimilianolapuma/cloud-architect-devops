@@ -1,5 +1,14 @@
 # Restore of one tenant: results
 
+## 2026-12-27: with OpenBao over TLS
+
+| Command | Commit | When | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:tenant-recovery` | `cda7353` | 08:34 to 08:41 | **Exit 201** in the set-up | 5,064 MiB |
+| The same | `168b4e4` | 08:42 to 09:19, 2194 s | **Exit 0**: `R1 to R10 passed in 836 s` | 4,001 MiB |
+
+The first run stopped because the values that this piece gives the platform's tenant chart had no CA of OpenBao, and the chart does not render without. `values.test.mjs` renders it with them now, offline. The second run began on the cluster of the first and removed what that had left, so it took longer. `task ref:tenant-recovery-failures` was not run again.
+
 ## 2026-12-27: with two Applications for each tenant
 
 Commit `a08799e`, on a bootstrap made new for it.

@@ -404,6 +404,8 @@ A hub from before 2026-12-26 has the product inside the tenant's Application. Ne
 1. **The fence of the change-over**, `reference/gitops/split/one-application/tenant-fence.yaml`, and `product-fence` beside it. The hub's old fence refuses the new tenant chart, and the final one refuses a product in the tenant's Application. This one lets both layouts pass, and still refuses a bad object of a product.
 2. **The sync windows of `tenants`, written into `products` too**, for `tenant-<id>--product`. Otherwise a release reaches the product outside its window from the first minute. `plan` names a window that is missing, but only for tenants that are there.
 
+**A hub whose OpenBao has no TLS yet gets that together with the new tenant chart**, because this chart reaches OpenBao with TLS only. That is one short stop of the platform, and was never tried: `reference/gitops/bootstrap/README.md`, "From OpenBao without TLS".
+
 **Then, by ordinary syncs, which change nothing for a tenant**: the new tenant chart; the project `products`, and an account in every project, and only then impersonation, enforced; the new placeholder in the registry, with its digest in the ApplicationSets and in `tenant-manager`, all together; the new `tenant-manager`, with the setting `argocd.productsProject` still empty. The project `tenants` keeps the kinds of a product until the end.
 
 **The change-over itself**, one hub at a time, without production first:
@@ -778,6 +780,7 @@ The sums are printed under each matrix, so they can be checked by hand. The figu
       | S6 | With impersonation off, refused by the fence; with it on, synced as `product-deployer` of the tenant |
       | O6 | An unsigned release commit beside a suspension: the login closed, the suspension not applied for 180 s, and applied after the seal. Before the suspension the Application said `Synced` and `Healthy` beside the error |
 
+    - `task ref:product-changeover`, 2026-12-27, commit `168b4e4`, with OpenBao over TLS: **exit 0** in 1,625 s, X1 and X2 again. The hub was shut for 157 s and 159 s over, and 157 s back. The older tenant chart, without TLS, under the fence of the change-over is shown without a cluster only. `task ref:product-application` was not run again.
     - `task ref:product-changeover`, 2026-12-26, commit `2a4756f`: **exit 0** in 1,570 s, 2 cases passed (same file). X1: a standard, a premium and a suspended tenant with the same Pods, restarts and rows afterwards; a foreign object, and a second Application without the marks, stop it. X2: back and forward again with the same Pods, a suspension applied in each layout, and `back` refused while a tenant was being opened. **The hub was shut for 157 s, 157 s and 159 s**, with three small tenants: no figure for a hub with many.
     - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4,166 s, `All 16 control-plane assertions passed.` `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9,299 s, `All 13 assertions of the slow and failure cases passed`, C1 to C9 and C11 in one run. [What they showed](/01-multi-tenant/control-plane.mdx#verification-status).
     - `task ref:gitops-promotion`, 2026-12-26, commit `a08799e`: **exit 0** in 3,647 s, G1 to G11. The sample keeps one Application for each tenant; new is that its syncs ran under enforced impersonation.

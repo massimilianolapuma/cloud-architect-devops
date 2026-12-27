@@ -17,12 +17,12 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | `rebuild.sh` | `rebuild.sh <incident> <step>`: one step of the runbook. It reads the incident file in the store, refuses if the state is not the one it expects, and ends with a line that begins with `OK` |
 | `incident.mjs` | The incident file: each change is a new numbered object in the store, written only if the number is free, so that two people cannot undo each other |
 | `rebuild.mjs` | The rules, without a cluster: order of the steps, who takes over, the one moment, the accepted gap, when a copy of OpenBao is not whole |
-| `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens. What it expects of a tenant in each state is the table beside `PARTS`. Until 2026-12-27 it refused every OpenBao of a hub that one tenant had left, or to which one was moving. The case on a cluster, P2f of `check.sh`, **has not run yet**; its two rows are written by hand, because the proof has no second hub |
+| `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens. What it expects of a tenant in each state is the table beside `PARTS`. Until 2026-12-27 it refused every OpenBao of a hub that one tenant had left, or to which one was moving. The case on a cluster is P2f of `check.sh`; its two rows are written by hand, because the proof has no second hub |
 | `archive.sh` | The daily archive, the envelopes, and how both are opened |
 | `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client. It has a network of its own and joins the profile's while the cluster needs it, because no packet passes between two Podman networks there |
 | `lib.sh` | Archives of the servers, recovery to a moment, living Secrets compared with OpenBao |
 | `read-cluster.sh` | What a living cluster has of its tenants, for the comparison |
-| `read-transit-keys.sh` | The names of the keys in OpenBao's Transit, for the same: which belong to nobody. Its cases on a cluster are K1 and K2 of `t2.sh`. **They have not run yet** (written on 2026-12-27) |
+| `read-transit-keys.sh` | The names of the keys in OpenBao's Transit, for the same: which belong to nobody. Its cases on a cluster are K1 and K2 of `t2.sh`. |
 | `up.sh`, `before.sh`, `archives.sh`, `check.sh`, `after.sh`, `failures.sh`, `down.sh` | The stage, the proof, the clean-up |
 
 The parts of the platform are installed by the functions of `reference/gitops/bootstrap/parts.sh`, the same that `up.sh` of the bootstrap calls for a new one. The list of tenants is made and written by `tenant-manager` itself (`reference/control-plane/README.md`, "After a disaster").
