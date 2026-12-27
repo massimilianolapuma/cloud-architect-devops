@@ -4,7 +4,7 @@ title: Identità e routing dei tenant, con un solo issuer e un claim del tenant,
 status: proposed
 date: 2026-12-05
 deciders: Massimiliano La Puma
-source_sha256: d97a7d2a4a90431f0ec8ba8602fab8b6563c271ca1e35371d62cc0dc505a8701
+source_sha256: f323b7c6fc427bb79ea4d1079dfee6b628e504c12bc70464bcb8c1a555c1f25f
 ---
 
 # ADR 0007: Identità e routing dei tenant, con un solo issuer e un claim del tenant, un host per tenant, il claim verificato al gateway e in ogni servizio, e Traefik Proxy con un validatore scritto dal team all'edge
@@ -145,7 +145,7 @@ All'interno di questa opzione:
 
 ### Conferma
 
-- `task ref:identity`, eseguito sulla macchina `cad`, supera ogni controllo di `reference/identity/check.sh`, dopo il suo preflight e tre attese limitate; un fallimento del preflight ferma l'esecuzione come errore di configurazione, non come asserzione fallita. È passato il 2026-12-21 (26 asserzioni su 26) con gli id dei tenant impostati da `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex`; con gli id predefiniti `acme` e `globex` si ferma al preflight ovunque `tenant-acme` e `tenant-globex` appartengano a un altro pezzo, come succede dopo `task ref:control-plane`, e non esiste alcuna esecuzione con quegli id. I namespace dei tenant girano con la baseline completa dell'ADR 0004, egress deny incluso. I `401` e `403` all'edge sono le risposte del validatore di esempio, quindi i controlli dimostrano l'esempio e il meccanismo di Traefik alla versione fissata:
+- `task ref:identity`, eseguito sulla macchina `cad`, supera ogni controllo di `reference/identity/check.sh`, dopo il suo preflight e tre attese limitate; un fallimento del preflight ferma l'esecuzione come errore di configurazione, non come asserzione fallita. È passato il 2026-12-21 (26 asserzioni su 26) con gli id dei tenant impostati da `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex`; con gli id predefiniti `acme` e `globex` si ferma al preflight ovunque `tenant-acme` e `tenant-globex` appartengano a un altro pezzo, come succede dopo `task ref:control-plane`, Con quegli id è passato il 2026-12-26 al commit `a08799e`, 26 su 26, su un profilo in cui erano liberi. I namespace dei tenant girano con la baseline completa dell'ADR 0004, egress deny incluso. I `401` e `403` all'edge sono le risposte del validatore di esempio, quindi i controlli dimostrano l'esempio e il meccanismo di Traefik alla versione fissata:
   - A1, A1b, A1c: un token utente e un token macchina di un tenant sull'host di quel tenant ricevono `200`, e il servizio riceve il token e l'header del tenant;
   - A2, A2b, A2c: gli stessi token sull'host dell'altro tenant ricevono `403` dal validatore;
   - A3: nessun token riceve `401` dal validatore;

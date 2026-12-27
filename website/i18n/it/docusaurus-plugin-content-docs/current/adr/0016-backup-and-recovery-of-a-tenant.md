@@ -4,7 +4,7 @@ title: Backup e ripristino di un tenant, sempre a fianco del database vivo, con 
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 4e56a8ac951ed05f53155dc6e1468b90b794721bae8d4dde7d22729ae59973dd
+source_sha256: 48f53f21593ea1227ed15af01af621203c78b85d320bf6406d31702a8f0c3cff
 ---
 
 # ADR 0016: Backup e ripristino di un tenant, sempre a fianco del database vivo, con backup bloccati e target che un'esercitazione ha misurato
@@ -119,6 +119,7 @@ Opzione scelta: "Recuperare il server a fianco, ricopiare un database" per i ten
 - `task tenant-recovery:check` (offline, parte di `task verify`), 2026-12-24, exit 0, 23 test: le regole del file dell'incidente, l'istante, copia o switch, nomi, cancellazioni.
 - `task ref:tenant-recovery` (sulla macchina `cad`), 2026-12-24, exit 0 in 18 min 22 s, da R1 a R10: due tenant standard e uno premium; backup bloccati che né la credenziale di un server né l'amministratore dello store possono cancellare o accorciare (nasconderne uno dietro un delete marker non è stato provato come amministratore); danno; entrambi gli atti a un istante, con conteggi e checksum annotati prima; i passi 8 e 9 interrotti e ripresi; lo switch tramite Argo CD; il vicino intatto; il namespace di nuovo da Git; un valore cancellato in nessuno dei nuovi file.
 - `task ref:tenant-recovery-failures` (su richiesta), 2026-12-24, exit 0 in 16 min 25 s, da F1 a F4: un server perso con un tenant sottoposto a purge che non è tornato; un secondo ripristino dopo un primo; un falso backup sopra un nome buono; un oggetto che sopravvive alla sua prima copia.
+- Entrambi di nuovo il 2026-12-27 al commit `a08799e`, con il chart del tenant della separazione: exit 0 in 1.067 s e in 1.137 s. I tenant del pezzo hanno una sola Application e nessun prodotto.
 - **Nessun tempo di queste esecuzioni sostiene un target**: sono osservazioni singole su al massimo 60.000 righe piccole. Lo store era RustFS con un blocco di un giorno.
 - `task charts:check`, 2026-12-24, exit 0. Due esecuzioni precedenti dello stesso giorno erano finite con exit 201, perché il chart di prodotto di esempio rifiutava `databaseServer`; ora il suo schema accetta il campo.
 - Non costruiti o non eseguiti: Ceph RGW e ogni servizio cloud; l'hold; il cluster di recupero e il test automatico; il confronto degli oggetti, la lista per ricevente e la release come passi dello script; i Job che cancellano copie e database danneggiati; la riscrittura settimanale; la via di ritorno di uno switch; SQL Server e MongoDB; gli snapshot dei volumi; le dimensioni reali.
