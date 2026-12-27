@@ -56,6 +56,11 @@ spec:
           args: [migrate]
           env:
             {{- include "product.drEnv" (dict "root" . "secret" "db-credentials") | nindent 12 }}
+            {{- if .Values.product.ownLogin }}
+            # Not used by the migrator: with it the Job does not begin before the platform has made the login of this release.
+            - name: DR_APP_USER
+              valueFrom: {secretKeyRef: {name: {{ include "product.loginSecret" . }}, key: username}}
+            {{- end }}
             {{- include "product.drLimits" . | nindent 12 }}
           {{- include "product.drResources" . | nindent 10 }}
           {{- include "product.containerSecurity" . | nindent 10 }}

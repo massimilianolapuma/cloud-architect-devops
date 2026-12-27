@@ -26,7 +26,6 @@ export class World {
   // One release forward or back as the platform does it: the login, the migrator, the application.
   async go(build) {
     await this.logins(build.split('.').slice(0, 2).join('.'));
-    if (build.startsWith('1.6')) await this.do('mark');
     if (build === '1.9.1') { const c = await this.gate('1'); assert.equal(c.code, 0, c.out); }
     await this.exit(0, build);
     return this.app(build);
@@ -143,7 +142,22 @@ export const cases = {
     await w.exit(0, '1.7.1'); await w.unchanged('1.8.1', /never started/); await w.app('1.7.1'); await w.exit(0, '1.8.1');
   },
   'E3 R1 is refused until the owner\'s password was changed': async (w) => {
-    await w.fresh(); await w.logins('1.6'); await w.unchanged('1.6.1', /owner's password/); await w.go('1.6.1');
+    await w.fresh(); await w.logins('1.6'); await w.do('unmark'); await w.unchanged('1.6.1', /owner's password/); await w.do('mark'); await w.go('1.6.1');
+  },
+  'E3 a new tenant starts with 1.6.1: a patch and the backfill are accepted, for no release has worked there as the owner': async (w) => {
+    await w.empty('1.6'); await w.exit(0, '1.6.1'); await w.exit(0, '1.6.2'); assert.match((await w.fill()).out, /nothing to do/);
+  },
+  'E3 its own login is missing: exit 12 and nothing given; made: exit 0': async (w) => {
+    const busy = async (build, release) => assert.match((await w.exit(12, build)).out, new RegExp(`busy: the login of ${release} does not exist`));
+    // A new tenant.
+    await w.empty(); await busy('1.5.1', '1.5'); let f = await w.facts(); eq([f.isNew, f.last, f.rights], [true, null, []]);
+    await w.logins('1.5'); await w.exit(0, '1.5.1'); eq((await w.facts()).rights, ['1.5']); const old = await w.app('1.5.1');
+    // Forward: the release before keeps working, and the next run completes.
+    await busy('1.6.1', '1.6'); f = await w.facts(); eq([f.pair, f.last, f.rights, f.backfill], [['1.6', '1.5'], '1.5', ['1.5'], null]);
+    await old.ok({ op: 'put', id: 1, label: 'still served', number: 1 }); await w.logins('1.6'); await w.go('1.6.1'); eq((await w.facts()).rights, ['1.5', '1.6']);
+    // Back to a release that was shut out and whose login has gone: it stays shut out, and the backfill stays complete.
+    await w.complete(); await w.stopApps(); await w.do('drop-login', { release: '1.5' }); const before = await w.facts(); eq([before.shut, before.backfill], [['1.5'], 'complete']);
+    await busy('1.5.1', '1.5'); eq(await w.facts(), before); await w.logins('1.5'); await w.exit(0, '1.5.1'); f = await w.facts(); eq([f.shut, f.backfill, f.rights], [[], 'open', ['1.5', '1.6']]);
   },
   'E3 E4 a tenant on a withdrawn release: to its previous, then to the release after; the rows it wrote are read': async (w) => {
     await w.fresh(); const { '1.7.1': r2 } = await w.upTo('1.6.1', '1.7.1'); await r2.ok({ op: 'put', id: 1, label: 'by 1.7', number: 11 });
@@ -265,7 +279,7 @@ export const cases = {
     error(await r1.send({ op: 'commit' })); assert.equal((await w.rows())[1].label, 'before');
   },
   'E7 killed inside a migration, and between two steps: a second run completes': async (w) => {
-    await w.fresh(); await w.apps[0].ok({ op: 'put', id: 1, label: 'a', number: 1 }); await w.logins('1.6'); await w.do('mark');
+    await w.fresh(); await w.apps[0].ok({ op: 'put', id: 1, label: 'a', number: 1 }); await w.logins('1.6');
     for (const [build, id, more = {}] of w.s.kills) {
       const held = !more.DR_PAUSE; if (held) await w.do('hold', { id: 1 });
       const run = held ? w.s.start('migrate', { DR_BUILD: build, DR_USER: w.s.owner() }) : await w.paused('migrate', build, more.DR_PAUSE);
@@ -283,11 +297,11 @@ export const cases = {
     eq([g.isNew, g.pair, g.rights, g.backfill], [false, ['1.7', null], ['1.7'], 'complete']);
   },
   'E7 two migrators at once: one works, the other exits 12': async (w) => {
-    await w.fresh(); await w.logins('1.6'); await w.do('mark'); const first = await w.paused('migrate', '1.6.1', 'before-tool');
+    await w.fresh(); await w.logins('1.6'); const first = await w.paused('migrate', '1.6.1', 'before-tool');
     assert.match((await w.exit(12, '1.6.1', { DR_LOCK_WAIT: '2' })).out, /busy/); await w.killed(first); await w.exit(0, '1.6.1');
   },
   'E7 a long transaction: the lock limit holds, the release before keeps working, and the next run completes': async (w) => {
-    await w.fresh(); const r0 = w.apps[0]; await r0.ok({ op: 'put', id: 1, label: 'a', number: 1 }); await r0.ok({ op: 'put', id: 2, label: 'b', number: 2 }); await w.logins('1.6'); await w.do('mark');
+    await w.fresh(); const r0 = w.apps[0]; await r0.ok({ op: 'put', id: 1, label: 'a', number: 1 }); await r0.ok({ op: 'put', id: 2, label: 'b', number: 2 }); await w.logins('1.6');
     const build = w.s.blocked ?? '1.6.1'; if (build !== '1.6.1') await w.exit(0, '1.6.1');
     await w.do('hold', { id: 1 }); const t = Date.now(); const r = await w.exit(12, build, { DR_LOCK_SECONDS: '1', DR_LOCK_TRIES: '2', DR_LOCK_PAUSE: '1' });
     w.note(`gave up after ${((Date.now() - t) / 1000).toFixed(1)} s: ${r.out.split('\n').at(-1)}`); assert.ok(Date.now() - t < 15000);

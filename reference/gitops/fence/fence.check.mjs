@@ -13,7 +13,7 @@ import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
 import { objects as read, renderChart } from '../../gitops-promotion/writer/chart.mjs';
 import { packageProduct } from '../../gitops-promotion/charts/build.mjs';
 import { generated } from './generate.mjs';
-import { BACKUP, CHART, applied, at, examples, file, group, isCustom, made, schemaOf, states, tenant, yaml } from './lib.mjs';
+import { BACKUP, CHART, applied, at, examples, file, group, isCustom, listed, made, schemaOf, states, tenant, yaml } from './lib.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'fence-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -77,7 +77,7 @@ test('W0 another version of CloudNativePG fails here, with the command that help
 test('W1 everything that the tenant chart renders passes, made and changed, in every state', () => {
   let count = 0;
   for (const id of ['acme', 'a-1-b', 'a'.repeat(30)]) {
-    const objects = Object.values(states(id)).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part })));
+    const objects = Object.values({ ...states(id), ...listed(id) }).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part })));
     count += objects.length;
     const answers = ask([...objects, ...objects.map((o) => [o, o])], { cost: id.length === 30 });
     assert.deepEqual(answers.filter((a) => !a.matched || a.messages.length).map((a) => `${a.what}: ${a.messages}`), []);
@@ -85,7 +85,7 @@ test('W1 everything that the tenant chart renders passes, made and changed, in e
   assert.ok(count > 1000, `${count} objects`);
 });
 test('W1 from each state of a tenant to each other: what is there already passes too', () => {
-  const all = Object.values(states()).map((text) => tenant(text));
+  const all = Object.values({ ...states(), ...Object.fromEntries(Object.entries(listed()).filter(([k]) => /^(standard|arriving,|opening|departing,|departed,|prepared-old)/.test(k))) }).map((text) => tenant(text));
   const key = (o) => `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
   const pairs = new Map();
   for (const a of all) for (const b of all) for (const o of b) {
@@ -296,6 +296,63 @@ test('W3 the database role and the database', () => {
   refuses(right, [['another tenant\'s database', (o) => { o.spec.name = 'tenant_globex'; o.spec.ensure = 'absent'; }, db], ['another owner', (o) => { o.spec.owner = 'postgres'; }, db], ['a copy of another database', (o) => { o.spec.template = 'tenant_globex'; }, db],
     ['an extension', extension('dblink'), db], ['a foreign server', (o) => { o.spec.servers = [{ name: 'x' }]; }, db], ['a wrapper', (o) => { o.spec.fdws = [{ name: 'x' }]; }, db]]);
 });
+// The logins of the releases (ADR 0014). `acme-1-6` and `acme-db-owner` are ids whose names look like a part of acme's.
+const LISTED = file({ logins: ['1.8', '1.7'], loginsLeave: ['1.5'] });
+const OTHERS = ['globex', 'acme-1-6', 'acme-db-owner', 'acme-r', 'acm'];
+test('W3 the logins of the releases: of this tenant, by their whole names', () => {
+  const why = /not one that the tenant chart makes/; const objects = tenant(LISTED); const u = (id) => id.replaceAll('-', '_');
+  const renamed = (name) => (o) => { o.metadata.name = name; track(o, 'tenant-acme'); };
+  refuses(pick(objects, 'DatabaseRole', 'tenant-acme--r-1-8'), [
+    ...OTHERS.flatMap((id) => [[`the role of a login of ${id}`, (o) => { o.spec.name = `tenant_${u(id)}__r_1_8`; }, why], [`its password`, (o) => { o.spec.passwordSecret.name = `tenant-${id}--r-1-8-db`; }, why], ['its name', renamed(`tenant-${id}--r-1-8`), why]]),
+    ...['superuser', 'createdb', 'createrole', 'replication', 'bypassrls'].map((r) => [r, (o) => { o.spec[r] = true; }, why]),
+    ['the role of another release', (o) => { o.spec.name = 'tenant_acme__r_1_7'; }, why], ['the password of another release', (o) => { o.spec.passwordSecret.name = 'tenant-acme--r-1-7-db'; }, why],
+    ['the owner\'s role', (o) => { o.spec.name = 'tenant_acme'; }, why], ['the owner\'s password', (o) => { o.spec.passwordSecret.name = 'tenant-acme-db'; }, why],
+    ['a member of the owner', (o) => { o.spec.inRoles = ['tenant_acme']; }, why], ['a member of another login', (o) => { o.spec.inRoles = ['tenant_acme__r_1_7']; }, why], ['a member of a role that ends sessions', (o) => { o.spec.inRoles = ['pg_signal_backend']; }, why],
+    ['a role that stays behind', (o) => { o.spec.databaseRoleReclaimPolicy = 'retain'; }, why], ['another server', (o) => { o.spec.cluster.name = 'registry'; }, why], ['more connections', (o) => { o.spec.connectionLimit = 100; }, why],
+    ...['tenant-acme--r-1', 'tenant-acme--r-1-8-x', 'tenant-acme--r-01-8', 'tenant-acme--r-1-10000', 'tenant-acme--r-', 'tenant-acme--r-1-8-db', 'tenant-acme-r-1-8', 'tenant-acme--x-1-8'].map((n) => [`the name ${n}`, renamed(n), why])]);
+  // The owner is a member of its own tenant's logins, and of nothing else.
+  const roles = (list) => (o) => { o.spec.inRoles = list; };
+  for (const text of [LISTED, file({ logins: ['1.8'], loginsLeave: ['owner'] }), file({ logins: ['1.8'], lifecycle: 'purge' }), file({ logins: ['1.8'], lifecycle: 'suspended' })]) refuses(pick(tenant(text), 'DatabaseRole', 'tenant-acme'), [
+    ...OTHERS.flatMap((id) => [[`a login of ${id}`, roles([`tenant_${u(id)}__r_1_8`]), why], [`a login of ${id} beside its own`, roles(['tenant_acme__r_1_8', `tenant_${u(id)}__r_1_8`]), why], [`the owner ${id}`, roles([`tenant_${u(id)}`]), why]]),
+    ...['pg_signal_backend', 'pg_read_all_data', 'postgres', 'tenant_acme__r_', 'tenant_acme__r_1', 'tenant_acme__r_1_8_x', 'xtenant_acme__r_1_8', 'tenant_acme__r_1_8\npostgres', 'tenant_acme__r_01_8'].flatMap((r) => [[r, roles([r]), why], [`${r} beside its own`, roles(['tenant_acme__r_1_8', r]), why]]),
+    ['the password of a login', (o) => { o.spec.passwordSecret.name = 'tenant-acme--r-1-8-db'; }, why], ['a third Secret', (o) => { o.spec.passwordSecret.name = 'tenant-acme--owner-db-2'; }, why]]);
+  // `acme-db-owner` has a Secret tenant-acme-db-owner-db; the owner's second one here has two hyphens.
+  refuses(pick(tenant(file({ logins: ['1.8'] })), 'DatabaseRole', 'tenant-acme'), OTHERS.concat('acme-owner').flatMap((id) => [`tenant-${id}-db`, `tenant-${id}--owner-db`]).map((n) => [n, (o) => { o.spec.passwordSecret.name = n; }, why]));
+  const [secret, password] = ['ExternalSecret', 'Password'].map((k) => pick(objects, k, 'tenant-acme--r-1-8-db'));
+  refuses(secret, [['over another tenant\'s Secret', (o) => { o.spec.target.name = 'tenant-globex--r-1-8-db'; }, why], ['over the owner\'s', (o) => { o.spec.target.name = 'tenant-acme-db'; }, why], ['the name of another role in it', (o) => { o.spec.target.template.data.username = 'tenant_acme'; }, why], ['a password that is written here', (o) => { o.spec.target.template.data.password = 'x'; }, why],
+    ['another generator', (o) => { o.spec.dataFrom[0].sourceRef.generatorRef.name = 'tenant-globex-db'; }, why], ['another release\'s name', renamed('tenant-acme--r-1-7-db'), why], ['made again and again', (o) => { o.spec.refreshPolicy = 'Periodic'; }, why]]);
+  refuses(password, [['a short one', (o) => { o.spec.length = 1; }, why], ['another tenant\'s', renamed('tenant-acme-1-6--r-1-8-db'), why]]);
+});
+test('W3 the logins of the releases: what the Job may read and is told, what the product gets', () => {
+  const why = /not one that the tenant chart makes/; const what = /an argument of a Job/; const label = /platform object/; const objects = tenant(LISTED);
+  const names = (list) => (o) => { o.rules[0].resourceNames = list; }; const own = ['tenant-acme--owner-db', 'tenant-acme--r-1-8-db'];
+  refuses(pick(objects, 'Role', 'provision-tenant-acme'), [...OTHERS.flatMap((id) => [[`a login of ${id}`, names([...own, `tenant-${id}--r-1-8-db`]), why], [`the owner ${id}`, names([`tenant-${id}-db`, own[1]]), why]]),
+    ['the logins without the owner', names([own[1]]), why], ['both passwords of the owner', names(['tenant-acme-db', ...own]), why], ['the owner behind', names([own[1], own[0]]), why], ['the CA with its key', names([...own, 'shared-ca']), why], ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['none, which is every one', names([]), why]]);
+  for (const n of [0, 1, 12]) assert.deepEqual(ask([(() => { const o = structuredClone(pick(objects, 'Role', 'provision-tenant-acme')); names([own[0], ...Array.from({ length: n }, (_, i) => `tenant-acme--r-1-${i}-db`)])(o); return o; })()])[0].messages, [], `${n} logins`);
+  for (const [text, job] of [[LISTED, /^provision-/], [file({ logins: ['1.8'], lifecycle: 'purge' }), /^end-sessions-/], [`${examples.departing}logins: ["1.8"]\n`, /--out-/]]) refuses(pick(tenant(text), 'Job', job), [
+    ...['', '1', '1.8,', ',1.8', '1.8 1.7', '1.8;1.7', 'tenant_globex__r_1_8', '1.8,postgres', '01.8', '1.10000', '1.8,owner,', 'OWNER', Array(13).fill('1.8').join()].map((v) => [`the list '${v}'`, arg('--logins', v), what]), ['two lists', pod((_, c) => c.args.push('--logins', '1.8')), what],
+    ['a login\'s Secret for the owner\'s', arg('--credential-secret', 'data/tenant-acme--r-1-8-db'), what], ['the second Secret of another tenant', arg('--credential-secret', 'data/tenant-acme-1-6--owner-db'), what]]);
+  refuses(pick(objects, 'Job', /^provision-/), ['16DA37D7', '16da37d', '16da37d70', 'x', ''].map((v) => [`the digest '${v}'`, (o) => { o.metadata.labels['tenant.cad/logins'] = v; }, label]));
+  refuses(pick(objects, 'Role', 'provision-tenant-acme'), [['the digest where it says nothing', (o) => { o.metadata.labels['tenant.cad/logins'] = '16da37d7'; }, label]]);
+  const change = (f) => (o) => f(o.spec);
+  refuses(pick(objects, 'ExternalSecret', 'db-1-8'), [['another tenant\'s entry', change((s) => { s.dataFrom[0].extract.key = 'tenants/tenant-globex/logins'; }), why], ['the whole entry', change((s) => { delete s.dataFrom[0].extract.property; }), why], ['another release\'s', change((s) => { s.dataFrom[0].extract.property = 'r-1-7'; }), why],
+    ['over the owner\'s credential', change((s) => { s.target.name = 'db-credentials'; }), why], ['from another store', change((s) => { s.secretStoreRef.name = 'database-ca'; }), why], ['another name', (o) => { o.metadata.name = 'db-1-8-x'; track(o, 'tenant-acme'); }, why]]);
+  refuses(pick(objects, 'ExternalSecret', 'db-ca'), [['the CA\'s private key', change((s) => { s.data[0].remoteRef = { ...s.data[0].remoteRef, key: 'shared-ca', property: 'ca.key' }; }), why], ['a password of `data`', change((s) => { s.data[0].remoteRef.key = 'tenant-globex-db'; }), why], ['the whole Secret', change((s) => { s.dataFrom = [{ extract: { key: 'shared-ca-public' } }]; }), why]]);
+  refuses(pick(objects, 'SecretStore', 'database-ca'), [['another namespace', change((s) => { s.provider.kubernetes.remoteNamespace = 'provisioning'; }), why], ['another account', change((s) => { s.provider.kubernetes.auth.serviceAccount.name = 'product-deployer'; }), why], ['another API server', change((s) => { s.provider.kubernetes.server.url = 'https://evil.example'; }), why]]);
+  refuses(pick(objects, 'RoleBinding', 'db-ca-tenant-acme'), [['the Role that copies the key', (o) => { o.roleRef.name = 'shared-ca-copier'; }, why], ['the Role with its logins', (o) => { o.roleRef.name = 'provision-tenant-acme'; }, why], ['the product\'s account', (o) => { o.subjects[0].name = 'product-deployer'; }, why], ['another tenant\'s account', (o) => { o.subjects[0].namespace = 'tenant-globex'; }, why], ['one more', (o) => { o.subjects.push(o.subjects[0]); }, why],
+    ['another name', (o) => { o.metadata.name = 'db-ca-tenant-globex'; track(o, 'tenant-acme'); }, why]]);
+});
+test('W3 the account of a move reads the owner\'s Secret, and no login of a release', () => {
+  const why = /not one that the tenant chart makes/; const names = (list) => (o) => { o.rules[0].resourceNames = list; };
+  for (const [lists, owner] of [['', 'tenant-acme-db'], ['logins: ["1.8", "owner"]\n', 'tenant-acme-db'], ['logins: ["1.8"]\nloginsLeave: ["owner"]\n', 'tenant-acme--owner-db']]) for (const run of ['departing', 'arriving', 'copied', 'rehearsal-source']) {
+    const objects = tenant(examples[run] + lists); const role = pick(objects, 'Role', 'move-tenant-acme--owner');
+    assert.deepEqual(role.rules, [{ apiGroups: [''], resources: ['secrets'], resourceNames: [owner], verbs: ['get'] }]);
+    refuses(role, [['a login of a release', names(['tenant-acme--r-1-8-db']), why], ['the owner and a login', names([owner, 'tenant-acme--r-1-8-db']), why], ['both of the owner', names(['tenant-acme-db', 'tenant-acme--owner-db']), why], ['another tenant\'s owner', names(['tenant-acme-owner-db']), why],
+      ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['another verb', (o) => { o.rules[0].verbs.push('list'); }, why], ['another name', (o) => { o.metadata.name = 'move-tenant-acme-owner'; track(o, 'tenant-acme'); }, why]]);
+    refuses(pick(objects, 'RoleBinding', 'move-tenant-acme--owner'), [['the provisioner\'s Role', (o) => { o.roleRef.name = 'provision-tenant-acme'; }, why], ['another tenant\'s account', (o) => { o.subjects[0].name = 'tenant-globex'; }, why], ['that name in the tenant\'s namespace', (o) => { o.subjects[0].namespace = 'tenant-acme'; }, why], ['one more', (o) => { o.subjects.push({ ...o.subjects[0], name: 'provisioner' }); }, why]]);
+    refuses(pick(objects, 'RoleBinding', 'provision-tenant-acme'), [['the account of the move', (o) => { o.subjects.push({ kind: 'ServiceAccount', name: 'tenant-acme', namespace: 'provisioning' }); }, why]]);
+  }
+});
 test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts', () => {
   const rule = /not one that the tenant chart makes/; const who = rule;
   const wider = [
@@ -311,6 +368,7 @@ test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts'
   ];
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'provision-tenant-acme'), bindings);
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme'), bindings);
+  refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme--owner'), bindings);
   refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes/]]);
 });
 test('W3 what outlives an Application: the account of the product, its rights, the guardrails', () => {
@@ -527,11 +585,17 @@ test('W9 a bad object of a product is refused, and so is one of the platform', (
   const out = (chart) => pick(tenant(examples.departing, chart), 'Job', /--out-/); const shape = /another name or shape/;
   refuses(out({}), [['the wait without its rule', (o) => { delete o.spec.podFailurePolicy; delete o.spec.podReplacementPolicy; }, shape]], ONE);
   refuses(out({ chart: OLD }), [['the longer time without the wait', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the rule without the wait', (o) => { o.spec.podFailurePolicy = out({}).spec.podFailurePolicy; }, shape]], PLAIN);
+  refuses(pick(tenant(examples.departing), 'Role', 'move-tenant-acme--owner'), [['another tenant\'s owner', (o) => { o.rules[0].resourceNames = ['tenant-globex-db']; }, why], ['a login of a release', (o) => { o.rules[0].resourceNames.push('tenant-acme--r-1-8-db'); }, why]], ONE);
+  refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme--owner'), [['another account', (o) => { o.subjects[0].name = 'tenant-globex'; }, why]], ONE);
   refuses(pick(tenant(file()), 'RoleBinding', 'product-deployer'), [['another right for the product', (o) => { o.roleRef.name = 'cluster-admin'; }, why]], ONE);
 });
 
 // --- W4 ----------------------------------------------------------------------------------------
 test('W4 far from the cost at which the API server gives up', () => {
+  // The longest id with as many logins as a file can name: four that stay and eight that leave.
+  const twelve = tenant(file({ id: 'a'.repeat(30), logins: [1, 2, 3, 4].map((n) => `999${n}.9999`), loginsLeave: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `998${n}.9999`) }));
+  assert.equal(pick(twelve, 'DatabaseRole', `tenant-${'a'.repeat(30)}`).spec.inRoles.length, 12);
+  assert.deepEqual(ask([...twelve, ...twelve.map((o) => [o, o])], { cost: true }).flatMap((a) => a.messages), []);
   console.log(`dearest object: ${dearest.what}, ${dearest.cost} of 10000000 in all; dearest expression with its variables: ${largest.largest} of 1000000 (${largest.what})`);
   assert.ok(dearest.cost < 1_000_000 && largest.largest < 100_000, 'a tenth of each limit');
 });
@@ -546,6 +610,11 @@ test('W5 Argo CD deletes what it made, but nothing without its tracking id and n
   const kept = [['NetworkPolicy', 'default-deny'], ['ResourceQuota', 'tenant-quota'], ['LimitRange', 'tenant-defaults'], ['ServiceAccount', 'product-deployer'], ['RoleBinding', 'product-deployer'], ['RoleBinding', 'tenant-manager-pods']];
   const at_ = (text) => ask(kept.map(([k, n]) => pick(tenant(text), k, n)), { policy: 'tenant-fence-delete' }).map((a) => a.messages.length);
   assert.deepEqual([at_(file()), at_(file({ lifecycle: 'purge' }))], [[1, 1, 1, 1, 1, 1], [0, 0, 0, 1, 1, 1]]);
+  // A login that stays is data like the database, one that leaves is not: file 2, or a purge, takes it.
+  const logins = tenant(LISTED).filter((o) => /--r-/.test(o.metadata.name)); assert.equal(logins.length, 9);
+  assert.deepEqual(ask(logins, { policy: 'tenant-fence-delete' }).map((a, i) => [/--r-1-5/.test(logins[i].metadata.name), a.messages.length]).filter(([leaves, n]) => leaves !== (n === 0)), []);
+  const gone = tenant(file({ logins: ['1.8'], lifecycle: 'purge' })).filter((o) => /--r-|--owner/.test(o.metadata.name)); assert.equal(gone.length, 5);
+  assert.deepEqual(ask(gone, { policy: 'tenant-fence-delete' }).flatMap((a) => a.messages), []);
   assert.deepEqual(answers.map((a) => a.messages.join()), ['', '', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: this object holds data and is marked Delete=false', 'tenant-fence: Argo CD deletes only what it made', 'tenant-fence: Argo CD deletes only what it made']);
   // The end of a run: claim, Pod and Jobs go, and nothing here holds them.
   const run = tenant(examples.copied).filter((o) => ['PersistentVolumeClaim', 'Pod', 'Job'].includes(o.kind));
@@ -572,6 +641,10 @@ const PASSES = [
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
+  [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
+  // The number of logins is free: one of its own less, or one twice.
+  [/^DatabaseRole$/, /^\/spec\/inRoles\/-?$/, 'the owner is a member of one of its own logins less, or of one twice: no right of another tenant'],
+  [/^Role$/, /^\/rules\/0\/resourceNames\/-$/, 'the same Secret of this tenant named twice', (o) => /--r-/.test(o.rules[0].resourceNames.at(-1))],
   [/^PersistentVolumeClaim$/, /^\/metadata\/finalizers(\/| gone)$/, 'the API server sets it'],
   // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.
   [/^Job$/, /^\/spec\/template\/spec\/containers\/0\/args\/\d+$/, 'a number, a key or a column of this tenant\'s own move', (o, x) => o.spec.template.spec.containers[0].args.every((a, i, all) => a === x.spec.template.spec.containers[0].args[i] || ['--generation', '--stop', '--rehearsal', '--source-generation', '--source-stop', '--encrypted-columns', '--move-public-key'].includes(all[i - 1]))],
@@ -610,12 +683,14 @@ function* changes(schema, value, path = '') {
 }
 test('W6 every field that the schemas know is refused on a platform object, but for the list', () => {
   const seen = new Map();
-  for (const text of Object.values(states())) for (const o of tenant(text)) {
-    const what = o.kind === 'Job' ? `Job ${o.metadata.labels['tenant.cad/mode'] ?? o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
+  for (const text of Object.values({ ...states(), ...listed() })) for (const o of tenant(text)) {
+    let what = o.kind === 'Job' ? `Job ${o.metadata.labels['tenant.cad/mode'] ?? o.metadata.name.split('-')[0]} ${o.spec.template.spec.volumes.length}` : `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
+    // With the logins of its releases the same object has lists and arguments that it does not have without.
+    if (/tenant\.cad\/logins|__r_|--r-/.test(JSON.stringify([o.metadata.labels, o.spec, o.rules]))) what += ', with logins';
     if (!seen.has(what)) seen.set(what, ['Job', 'Pod', 'PersistentVolumeClaim'].includes(o.kind) ? filled(o) : made(o));
   }
   let count = 0; const unreadable = new Set(); const used = new Set(); const holes = [];
-  const every = Object.values(states()).flatMap((text) => tenant(text)).map((x) => [x.kind, x.metadata.name, JSON.stringify(made(x).spec)]);
+  const every = Object.values({ ...states(), ...listed() }).flatMap((text) => tenant(text)).map((x) => [x.kind, x.metadata.name, JSON.stringify(made(x).spec)]);
   for (const [what, o] of seen) {
     // Another state's form of the same object is no hole: the service writes the state, and the chart both forms.
     const others = new Set(every.filter(([kind, name]) => kind === o.kind && name === o.metadata.name).map(([, , spec]) => spec));

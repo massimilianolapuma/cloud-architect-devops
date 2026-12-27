@@ -29,4 +29,16 @@ public static partial class Names
         var release = Owner().IsMatch(owner) && name.StartsWith(begin, StringComparison.Ordinal) ? name[begin.Length..].Replace('_', '.') : "";
         return Number().IsMatch(release) && Login(owner, release) == name ? release : null;
     }
+
+    /// <summary>
+    /// Who gets rights at the end of a run: the logins, and the releases that have none. Null when the login of the
+    /// run's own release is missing: then nobody gets any, because its application would be left without rights. The
+    /// release before may be without a login, and that is no error.
+    /// </summary>
+    public static (List<string> Give, List<string> Lacking)? Receivers(string owner, string own, IEnumerable<string> releases, ICollection<string> there)
+    {
+        if (!there.Contains(Login(owner, own))) { return null; }
+        var has = releases.ToLookup(r => there.Contains(Login(owner, r)));
+        return ([.. has[true].Select(r => Login(owner, r))], [.. has[false]]);
+    }
 }

@@ -23,3 +23,15 @@ def release_of(owner, name):
     begin = f"{owner}__r_"
     release = name[len(begin):].replace("_", ".") if OWNER.fullmatch(owner) and name.startswith(begin) else ""
     return release if RELEASE.fullmatch(release) and login(owner, release) == name else None
+
+
+def receivers(owner, own, releases, there):
+    """Who gets rights at the end of a run: the logins, and the releases that have none.
+
+    None when the login of the run's own release is missing: then nobody gets any, because its application
+    would be left without rights. The release before may be without a login, and that is no error.
+    """
+    if login(owner, own) not in there:
+        return None
+    has = [(r, login(owner, r)) for r in releases if r]
+    return {"give": [n for _, n in has if n in there], "lacking": [r for r, n in has if n not in there]}

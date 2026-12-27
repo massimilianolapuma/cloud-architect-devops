@@ -421,7 +421,8 @@ bao_configure() {
   # Every tenant's SecretStore: one role, for the service account tenant-secrets in a namespace tenant-*, and one
   # policy, whose path is the namespace that signed in. A short life: a token outlives its namespace.
   accessor="$(bao_root GET sys/auth </dev/null | jq -r '(.data // .)["kubernetes/"].accessor')"
-  jq -n --arg a "$accessor" '{policy: ("path \"secret/data/tenants/{{identity.entity.aliases." + $a + ".metadata.service_account_namespace}}/db\" { capabilities = [\"read\"] }\n")}' \
+  # Two entries of that path: the owner's credential, and the logins of the releases (ADR 0014).
+  jq -n --arg a "$accessor" '{policy: (["db", "logins"] | map("path \"secret/data/tenants/{{identity.entity.aliases." + $a + ".metadata.service_account_namespace}}/" + . + "\" { capabilities = [\"read\"] }\n") | add)}' \
     | bao_root PUT sys/policies/acl/tenant-credential
   echo '{"bound_service_account_names":["tenant-secrets"],"bound_service_account_namespaces":["tenant-*"],"token_policies":["tenant-credential"],"token_ttl":120,"token_max_ttl":120}' \
     | bao_root POST auth/kubernetes/role/tenant-credential

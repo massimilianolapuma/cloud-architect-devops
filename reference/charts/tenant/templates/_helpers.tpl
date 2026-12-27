@@ -10,6 +10,9 @@
 {{- fail (printf "move %q needs tier premium: only the move from standard to premium is built" .Values.move) -}}
 {{- end -}}
 {{- include "tenant.checkHubMove" . -}}
+{{- if and (or .Values.logins .Values.loginsLeave) (eq .Values.lifecycle "active") (ne .Values.tier "standard") -}}
+{{- fail "only a standard tenant has logins of its releases: `logins` and `loginsLeave` are not built for a premium one, nor for a change of tier" -}}
+{{- end -}}
 {{- if not .Values.platform.sharedDatabase.caSecret -}}
 {{- fail "platform.sharedDatabase.caSecret is required: every Job checks who its database server is" -}}
 {{- end -}}
@@ -274,19 +277,121 @@ argocd.argoproj.io/compare-options: IgnoreExtraneous
 {{- end -}}
 {{- end -}}
 
+{{/*
+The logins of the releases (ADR 0014), of a standard tenant: who may log in as the application. `logins` has release
+numbers, and `owner` for a tenant that still works as the owner of its database; no list is the same as `owner` alone.
+`loginsLeave` has what leaves: it is rendered in every state, without marks, until a file no longer names it. The service
+writes that file only when a provisioning Job has seen that the login has no rights: PostgreSQL drops no other, and Argo CD
+would wait for it, with a suspension behind it (trial 1 g of the design).
+  loginLists     the two lists, a name that is in both in the first only; without any list, both empty
+  listsDigest    the label tenant.cad/logins: tenant-manager computes the same, over the names sorted by byte
+  loginWord      in the name of the Jobs, because it is in their arguments: in the order of the file, and with those that
+                 leave where the arguments have them too
+  loginArgument  `--logins`: at a purge, and in the run `out`, also those that leave, whose sessions have to end
+A file that closes a tenant always renders: with another tier the fields are left out (tenant.check refuses an active one).
+*/}}
+{{- define "tenant.loginLists" -}}
+{{- $in := .Values.logins | default list -}}
+{{- $out := .Values.loginsLeave | default list -}}
+{{- if ne .Values.tier "standard" -}}{{- $in = list -}}{{- $out = list -}}{{- end -}}
+{{- if and $out (not $in) -}}{{- $in = list "owner" -}}{{- end -}}
+{{- $leave := list -}}
+{{- range $out -}}{{- if not (has . $in) -}}{{- $leave = append $leave . -}}{{- end -}}{{- end -}}
+{{- dict "stay" $in "leave" $leave | toJson -}}
+{{- end -}}
+{{- define "tenant.listsDigest" -}}
+{{- if and .Values.logins (eq .Values.tier "standard") }}{{ .Values.logins | sortAlpha | join "," | sha256sum | trunc 8 }}{{ end -}}
+{{- end -}}
+{{- define "tenant.loginWord" -}}
+{{- $lists := include "tenant.loginLists" . | fromJson -}}
+{{- if $lists.stay }}/logins-{{ join "," $lists.stay }}{{ if and $lists.leave (include "tenant.removes" .) }}/leave-{{ join "," $lists.leave }}{{ end }}{{ end -}}
+{{- end -}}
+{{- define "tenant.loginArgument" -}}
+{{- $lists := include "tenant.loginLists" .root | fromJson -}}
+{{- if $lists.stay }}{{ join "," (ternary (concat $lists.stay $lists.leave) $lists.stay .all) }}{{ end -}}
+{{- end -}}
+{{/* Of one release, `1.8`: the PostgreSQL role, and the object in the namespace of the shared server. An id has no two hyphens in a row, so neither can be another tenant's. */}}
+{{- define "tenant.loginRole" -}}{{ include "tenant.db" .root }}__r_{{ .release | replace "." "_" }}{{- end -}}
+{{- define "tenant.loginName" -}}tenant-{{ .root.Values.id }}--r-{{ .release | replace "." "-" }}{{- end -}}
+
+{{/*
+The Secret with the password of the owner's role on the shared server. It changes once in a tenant's life: when `owner`
+leaves the list, the role takes the second one, and the first goes with the file after that, so nobody has the old
+password any more.
+*/}}
+{{- define "tenant.ownerSecret" -}}
+{{- $lists := include "tenant.loginLists" . | fromJson -}}
+tenant-{{ .Values.id }}-{{ if and $lists.stay (not (has "owner" $lists.stay)) }}-owner-db{{ else }}db{{ end }}
+{{- end -}}
+
+{{/*
+A password for a role on the shared server, and the Secret that holds it: generated once by External Secrets' Password
+generator and never rewritten (refreshPolicy CreatedOnce + immutable target).
+  name  of the generator, the ExternalSecret and the Secret     user  the role     drop  without the protection marks
+*/}}
+{{- define "tenant.passwordPair" -}}
+{{- $data := .root.Values.platform.sharedDatabase.namespace -}}
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ .name }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" .root | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" .root "wave" 1 "drop" .drop) | nindent 4 }}
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .name }}
+  namespace: {{ $data }}
+  labels:
+    {{- include "tenant.labels" .root | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" .root "wave" 1 "drop" .drop) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ .name }}
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels:
+          cnpg.io/reload: "true"
+          tenant.cad/id: {{ .root.Values.id | quote }}
+      data:
+        username: {{ .user }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: {{ .name }}
+{{- end -}}
+
 {{/* <namespace>/<name> of the Secret that holds the tenant role's credential. */}}
 {{- define "tenant.credentialSecret" -}}
 {{- if eq .Values.tier "premium" -}}
 tenant-{{ .Values.id }}/{{ include "tenant.server" . }}-app
 {{- else -}}
-{{ .Values.platform.sharedDatabase.namespace }}/tenant-{{ .Values.id }}-db
+{{ .Values.platform.sharedDatabase.namespace }}/{{ include "tenant.ownerSecret" . }}
 {{- end -}}
 {{- end -}}
 
 
 {{/*
-Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, and the server when a
-recovery made it): the Jobs are
+Eight hex digits of the tenant file's state (generation, tier, lifecycle, move, the server when a
+recovery made it, and the logins of the releases where there is a list): the Jobs are
 named after it, so each new state gets a new Job and the Job of the old state is pruned.
 During a move to another hub the lifecycle is left out: a suspension ordered during the stop must not start
 the provisioning Job again, which would find the password changed. A new stop is a new state.
@@ -302,6 +407,7 @@ came with the CA of the database, `/bao-ca` with that of OpenBao). A living plat
 {{- $step := printf "/ca/bao-ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
 {{- if include "tenant.accepting" . }}{{ $step = printf "%s/accepting" $step }}{{ end -}}
 {{- if include "tenant.oldCopy" . }}{{ $step = printf "%s/old-copy" $step }}{{ end -}}
+{{- $step = printf "%s%s" $step (include "tenant.loginWord" .) -}}
 {{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}
 {{- end -}}
 
@@ -312,6 +418,9 @@ tenant.cad/lifecycle: {{ .Values.lifecycle | quote }}
 tenant.cad/move: {{ .Values.move | default "none" | quote }}
 {{- with .Values.stop }}
 tenant.cad/stop: {{ include "tenant.int" . | quote }}
+{{- end }}
+{{- with include "tenant.listsDigest" . }}
+tenant.cad/logins: {{ . | quote }}
 {{- end }}
 {{- end -}}
 
@@ -343,13 +452,17 @@ template:
           - --tenant
           - {{ $v.id | quote }}
           - --credential-secret
-          - {{ $v.platform.sharedDatabase.namespace }}/tenant-{{ $v.id }}-db
+          - {{ $v.platform.sharedDatabase.namespace }}/{{ include "tenant.ownerSecret" .root }}
           - --db-host
           - {{ $v.platform.sharedDatabase.host }}
           - --db-name
           - {{ include "tenant.db" .root }}
           - --db-ca-file
           - /db-ca/ca.crt
+          {{- with include "tenant.loginArgument" (dict "root" .root "all" true) }}
+          - --logins
+          - {{ . | quote }}
+          {{- end }}
         resources:
           {{- toYaml $prov.resources | nindent 10 }}
         securityContext:

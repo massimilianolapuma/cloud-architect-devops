@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { packageProduct } from '../charts/build.mjs';
+import { parseRelease, parseYaml } from './format.mjs';
 import { packChart, writeLayout } from './oci.mjs';
 import { promote } from './release-writer.mjs';
 
@@ -64,6 +65,9 @@ export function build(version, { as = version, commit: c = COMMIT, ...more } = {
   return builds[as];
 }
 
+// The release before, by number: 1.5 for every build of 1.6, null for the first.
+const before = (version) => { const [major, minor] = version.split('.').map(Number); return minor ? `${major}.${minor - 1}` : null; };
+
 let n = 0;
 export const WAVES = (env) => `env: "${env}"\nsteps:\n`;
 export const tenantFile = (t) =>
@@ -109,8 +113,20 @@ export function world() {
     const b = builds[as];
     const passed = Object.fromEntries(['dev', 'test', 'preprod'].map((e) => [e, { chart: b.chart, url: `https://ci.example.invalid/${as}/${e}` }]));
     writeFileSync(join(w.evidence, `${b.version}.json`), JSON.stringify({
-      build: b.version, commit: b.commit, chart: b.chart, images: { app: IMAGE }, checks: 'passed', cutBy: 'rita', authors: ['ugo', 'ada'], passed, ...more,
+      build: b.version, previous: before(b.version), commit: b.commit, chart: b.chart, images: { app: IMAGE }, checks: 'passed', cutBy: 'rita', authors: ['ugo', 'ada'], passed, ...more,
     }));
+  };
+  // The answer of tenant-manager as if all went well: every tenant ready, its product applied at the chart of its file, its
+  // logins seen. `more`: by id, what is otherwise.
+  w.state = (env, more = {}) => {
+    git(w.tenants, 'fetch', '-q', 'origin'); w.head(env);
+    const list = git(w.tenants, 'ls-tree', '--name-only', 'origin/main', 'tenants/').split('\n').filter(Boolean).map((path) => parseYaml(git(w.tenants, 'show', `origin/main:${path}`))).filter((t) => t.env === env);
+    return { local: list.map((t) => {
+      const text = w.read(env, `${env}/releases/local/${t.id}.yaml`); const f = text && parseRelease(`${env}/releases/local/${t.id}.yaml`, text);
+      const chart = f?.generation === t.generation ? f.release.chart : `sha256:${'0'.repeat(64)}`;
+      const { product, ...rest } = more[t.id] ?? {};
+      return { id: t.id, env, generation: t.generation, state: t.lifecycle === 'active' ? 'ready' : t.lifecycle, logins: t.logins ?? null, loginsWait: Boolean(t.loginsLeave), product: { chart, placeholder: f?.generation !== t.generation, applied: t.lifecycle === 'active', ...product }, ...rest };
+    }) };
   };
   w.approval = (env, buildVersion, step, more = {}) => ({
     action: 'promote', env, build: buildVersion, step, startedBy: 'sara', approvedBy: 'piero', url: 'https://ci.example.invalid/approval/1', ...more,
@@ -129,7 +145,7 @@ export const text = (path) => readFileSync(path, 'utf8');
 // --- shared steps of the tests ----------------------------------------------------------------
 export const STEPS = ['internal', 'early', 'standard-1', 'standard-2'];
 export const step = (w, env, version, s, more = {}) =>
-  promote(w.opts(env, { build: version, step: s, approval: w.approval(env, version, s), ...more }));
+  promote(w.opts(env, { state: w.state(env), build: version, step: s, approval: w.approval(env, version, s), ...more }));
 // Refused, and nothing was written: the head of the repository did not move.
 export async function writesNothing(w, env, run, pattern) {
   const from = w.head(env);

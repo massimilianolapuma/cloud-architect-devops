@@ -123,12 +123,12 @@ def take_rights(c, names):
 
 
 def give_rights(c, releases):
-    there = set(logins(c))
-    for r in releases:
-        if login(r) not in there:
-            say(f"login of {r} does not exist: no rights given")
-            continue
-        n = sql.Identifier(login(r))
+    who = names.receivers(OWNER, ME["release"], releases, logins(c))
+    if who is None:  # the caller's transaction is undone
+        raise Stop(12, f"busy: the login of {ME['release']} does not exist yet: no rights given")
+    for r in who["lacking"]:
+        say(f"login of {r} does not exist: no rights given")
+    for n in map(sql.Identifier, who["give"]):
         c.execute(sql.SQL("GRANT USAGE ON SCHEMA app, release TO {0}; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO {0};"
                           "GRANT SELECT ON release.state, release.applied, release.backfill, release.copies TO {0}; GRANT INSERT (build) ON release.started TO {0}").format(n))
 
@@ -157,7 +157,8 @@ def prepare(c):
             refuse("tables and no record of releases: a person adopts this database, once")
         with c.transaction():
             c.execute((ROOT / "contract/postgres.sql").read_text())
-            c.execute("INSERT INTO release.state (one, is_new) VALUES (1, true)")
+            # Nobody has worked in an empty database as the owner. One that a person adopts keeps the default, false.
+            c.execute("INSERT INTO release.state (one, is_new, owner_mark) VALUES (1, true, true)")
 
 
 def log(c, direction, result):
@@ -560,6 +561,9 @@ class Admin:
 
     def mark(self, q):
         return self.sql({"sql": "UPDATE release.state SET owner_mark = true"})
+
+    def unmark(self, q):  # as in a database that a person has adopted
+        return self.sql({"sql": "UPDATE release.state SET owner_mark = false"})
 
     def settle(self, q):
         with self.conn() as c, c.transaction():

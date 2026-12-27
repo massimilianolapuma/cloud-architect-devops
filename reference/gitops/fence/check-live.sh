@@ -26,9 +26,11 @@ fence_tmp="$(mktemp -d)"
 fence_file() { printf 'id: "fenceprobe"\nenv: "test"\ngeneration: 1\ntier: "%s"\nclass: "customer"\ncluster: "in-cluster"\nring: "standard"\nlifecycle: "active"\n' "$1"; }
 # The chart as the platform repository has it for this cluster, as JSON objects with Argo CD's tracking id.
 fence_file standard > "${fence_tmp}/standard.yaml"; fence_file premium > "${fence_tmp}/premium.yaml"
+# A tenant with the logins of its releases (ADR 0014): one stays, one leaves, and the owner has left.
+{ fence_file standard; printf 'logins: ["1.8"]\nloginsLeave: ["1.7", "owner"]\n'; } > "${fence_tmp}/logins.yaml"
 pf_start gitops svc/git 8080
 git clone --quiet "http://127.0.0.1:${PF_PORT}/git/platform.git" "${fence_tmp}/platform"
-fence_objects() { # fence_objects <tier>
+fence_objects() { # fence_objects <standard|premium|logins>
   helm template t "${fence_tmp}/platform/charts/tenant" -f "${fence_tmp}/$1.yaml" -f "${fence_tmp}/platform/charts/tenant/values.yaml" \
     -f "${fence_tmp}/platform/charts/tenant/values-cluster.yaml" --set-string expectedId=fenceprobe,expectedCluster=in-cluster \
     | yq -o=json -I=0 '.' | jq -c 'select(.kind != null) | (.apiVersion | if contains("/") then split("/")[0] else "" end) as $g
@@ -50,7 +52,7 @@ login="$(fence_object standard DatabaseRole tenant-)"; database="$(fence_object 
 fence_on() { ! jq -c 'del(.metadata.annotations)' <<<"$job" | as_argo >/dev/null; }
 wait_for 60 "the fence" fence_on || fail "the fence is not in force"
 
-for tier in standard premium; do while read -r object; do
+for tier in standard premium logins; do while read -r object; do
   admitted "${tier}: $(jq -r '.kind + " " + .metadata.name' <<<"$object")" "$object"
 done < <(fence_objects "$tier" | jq -c 'select(.metadata.namespace == "data" or .metadata.namespace == "provisioning" or .kind == "Namespace")'); done
 c='.spec.template.spec.containers[0]'
@@ -61,6 +63,13 @@ refused_object "a Job with a second container" "$job" ".spec.template.spec.conta
 refused_object "a Job with another address for a name" "$job" '.spec.template.spec.hostAliases = [{ip: "192.0.2.1", hostnames: ["openbao.openbao.svc.cluster.local"]}]'
 refused_object "a Role that opens another Secret" "$role" '.rules[0].resourceNames = ["shared-ca"]'
 refused_object "a login that is superuser" "$login" '.spec.superuser = true'
+release="$(fence_object logins DatabaseRole tenant-fenceprobe--r-1-8)"; member="$(fence_object logins DatabaseRole tenant-)"; reader="$(fence_object logins Role provision-)"; told="$(fence_object logins Job provision-)"
+expect_eq "$(jq -c .spec.inRoles <<<"$member")" '["tenant_fenceprobe__r_1_8","tenant_fenceprobe__r_1_7"]' "control: the owner is a member of its logins"
+refused_object "a login of a release for another tenant" "$release" '.spec.name = "tenant_other__r_1_8"'
+refused_object "an owner who is a member of another tenant's login" "$member" '.spec.inRoles += ["tenant_other__r_1_8"]'
+refused_object "an owner who may end every session of the server" "$member" '.spec.inRoles += ["pg_signal_backend"]'
+refused_object "a Role that opens another tenant's login" "$reader" '.rules[0].resourceNames += ["tenant-other--r-1-8-db"]'
+refused_object "a Job with a list that is none" "$told" "${c}.args |= map(if . == \"1.8\" then \"1.8,postgres\" else . end)"
 refused_object "a copy of another database" "$database" '.spec.template = "tenant_other"'
 refused_object "a server of all tenants by the name of a premium one" "$login" '{apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: "shared", namespace: "data", annotations: {"argocd.argoproj.io/tracking-id": "tenant-fenceprobe:postgresql.cnpg.io/Cluster:data/shared"}}, spec: {instances: 1, storage: {size: "1Gi"}}}'
 refused_object "a sync option" "$role" '.metadata.annotations["argocd.argoproj.io/sync-options"] = "Replace=true,Force=true"'
@@ -88,7 +97,7 @@ for kind in jobs.batch pods persistentvolumeclaims serviceaccounts roles.rbac.au
   done < <(kc get "$kind" -A -o json | jq -c '.items[] | select((.metadata.annotations["argocd.argoproj.io/tracking-id"] // "") | startswith("tenant-"))')
 done
 rm -rf "$fence_tmp"
-pass "the policy is in force; the tenant chart's objects pass, new and living (${living}); fourteen others and two deletions are refused by the fence itself"
+pass "the policy is in force; the tenant chart's objects pass, new and living (${living}); nineteen others and two deletions are refused by the fence itself"
 
 step "B21 the files of a move: a Pod with the label tenant.cad/network=none reaches nothing"
 expect_eq "$(kc -n provisioning get networkpolicy no-network -o json | jq -c '[.spec.podSelector.matchLabels, (.spec.policyTypes | sort), .spec.ingress, .spec.egress]')" '[{"tenant.cad/network":"none"},["Egress","Ingress"],null,null]' "the policy no-network"

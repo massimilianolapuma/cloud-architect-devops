@@ -11,7 +11,7 @@ import { renderRelease } from '../writer/format.mjs';
 import { objects, renderChart } from '../writer/chart.mjs';
 
 after(cleanup);
-before(() => build('1.6.1'));
+before(() => { build('1.6.1'); build('1.6.1', { as: 'own', ownLogin: true }); });
 
 const release = (over = {}) => ({ env: 'prod', id: 'acme', generation: 1, ...over, release: { number: '1.6', build: '1.6.1', commit: COMMIT, chart: builds['1.6.1'].chart, attempt: 1, config: { commit: COMMIT, values: { message: 'hi' } }, ...over.release } });
 const render = ({ tenant = {}, rel = release(), relText, expected = {}, extraTenant = '' } = {}) =>
@@ -104,6 +104,32 @@ test('F6 the two fields: numbers as a release has them, or owner; each once, nev
   for (const list of ['["0.1"]', '["9999.9999"]', '["owner"]', '["1.8","1.7","1.6","owner"]']) for (const field of ['logins', 'loginsLeave']) ok(`${field}: ${list}\n`);
   for (const list of ['[]', '["1.8","1.8"]', '["1.6.1"]', '["01.6"]', '["12345.1"]', '["1"]', '["1_6"]', '["Owner"]', '["owner "]', '["1.6\\n"]', '[1.6]', '"1.6"', 'null']) for (const field of ['logins', 'loginsLeave']) no(`${field}: ${list}\n`);
   const many = (n) => JSON.stringify(Array.from({ length: n }, (_, i) => `1.${i}`)); no(`logins: ${many(5)}\n`); ok(`loginsLeave: ${many(8)}\n`); no(`loginsLeave: ${many(9)}\n`);
+});
+// Every Secret that a container reads, by name.
+const secrets = (o) => [...new Set(JSON.stringify(o).match(/"(?:secretKeyRef|secret)":\{[^{}]*"(?:name|secretName)":"[^"]+"/g)?.map((x) => /"(?:name|secretName)":"([^"]+)"$/.exec(x)?.[1] ?? /"(?:name|secretName)":"([^"]+)"/.exec(x)[1]) ?? [])].sort();
+const own = (tenant = {}) => objects(renderChart(builds.own.tgz, { tenantText: tenantFile({ id: 'acme', env: 'prod', logins: ['1.6'], ...tenant }), releaseText: renderRelease({ ...release(), release: { ...release().release, chart: builds.own.chart } }),
+  expected: { expectedId: 'acme', expectedEnv: 'prod', expectedGeneration: '1', expectedChart: builds.own.chart } }));
+test('F6 with a login of its own: the workload has that of its release and never the owner\'s; the migration waits for it too', () => {
+  const o = own(); const [app] = o.filter((x) => x.kind === 'Deployment'); const [job] = o.filter((x) => x.kind === 'Job');
+  assert.deepEqual(secrets(app), ['db-1-6', 'db-ca']);
+  assert.deepEqual(secrets(job), ['db-1-6', 'db-ca', 'db-credentials'], 'the owner migrates; no container starts before all its Secrets are there');
+  for (const x of [app, job]) { // the server is checked, by the CA that the platform brings
+    const pod = x.spec.template.spec; const env = Object.fromEntries(pod.containers[0].env.map((e) => [e.name, e.value ?? e.valueFrom.secretKeyRef]));
+    assert.deepEqual([env.PGSSLMODE, env.PGSSLROOTCERT], ['verify-full', '/db-ca/ca.crt']); assert.deepEqual(env.DB_HOST, { name: 'db-1-6', key: 'host' }); assert.deepEqual(env.PGDATABASE, { name: 'db-1-6', key: 'dbname' });
+    assert.ok(pod.containers[0].volumeMounts.some((m) => m.name === 'db-ca' && m.readOnly)); assert.equal(env.PGHOST, undefined, 'a certificate has no name with a final dot: the script takes it off');
+  }
+  assert.deepEqual(own({ lifecycle: 'suspended' }).filter((x) => x.kind === 'Job'), []);
+});
+test('F6 without the switch: the owner\'s credential and the constant host, as before', () => {
+  const o = objects(render()); for (const kind of ['Deployment', 'Job']) assert.deepEqual(secrets(o.find((x) => x.kind === kind)), ['db-credentials'], kind);
+  assert.ok(!render().includes('db-ca'));
+});
+test('F6 the limits of the migration: three tries in 600 s, one Pod at a time, and no other try after exit 10 or 11', () => {
+  for (const o of [objects(render()), own()]) {
+    const { spec } = o.find((x) => x.kind === 'Job');
+    assert.deepEqual([spec.backoffLimit, spec.podReplacementPolicy, spec.activeDeadlineSeconds, spec.template.spec.restartPolicy], [2, 'Failed', 600, 'Never']);
+    assert.deepEqual(spec.podFailurePolicy, { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [10, 11] } }] });
+  }
 });
 test('F6 refuses values that differ from the parameters', () => {
   for (const [k, v, why] of [['expectedId', 'beta', /id/], ['expectedEnv', 'test', /env/], ['expectedGeneration', '2', /generation/], ['expectedChart', `sha256:${'0'.repeat(64)}`, /another chart/]])

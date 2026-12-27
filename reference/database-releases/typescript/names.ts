@@ -14,3 +14,13 @@ export function releaseOf(owner: string, name: string): string | null {
   const begin = `${owner}__r_`; const release = OWNER.test(owner) && name.startsWith(begin) ? name.slice(begin.length).replaceAll('_', '.') : '';
   return RELEASE.test(release) && login(owner, release) === name ? release : null;
 }
+/**
+ * Who gets rights at the end of a run: the logins, and the releases that have none. Null when the login of the
+ * run's own release is missing: then nobody gets any, because its application would be left without rights. The
+ * release before may be without a login, and that is no error.
+ */
+export function receivers(owner: string, own: string, releases: (string | null)[], there: string[]): { give: string[]; lacking: string[] } | null {
+  if (!there.includes(login(owner, own))) return null;
+  const has = releases.filter((r): r is string => !!r).map((r) => ({ r, n: login(owner, r) }));
+  return { give: has.filter(({ n }) => there.includes(n)).map(({ n }) => n), lacking: has.filter(({ n }) => !there.includes(n)).map(({ r }) => r) };
+}

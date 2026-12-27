@@ -14,6 +14,13 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
   </ItemGroup>
 
+  <!-- The migrators' own rule for names, their statements for rights, and the tables of their contract: not copies. -->
+  <ItemGroup>
+    <Compile Include="../../../../database-releases/dotnet/Names.cs" Link="Migrators/Names.cs" />
+    <Compile Include="../../../../database-releases/dotnet/Rights.cs" Link="Migrators/Rights.cs" />
+    <None Include="../../../../database-releases/contract/postgres.sql" Link="testdata/contract.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="testdata/chart-jobs.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

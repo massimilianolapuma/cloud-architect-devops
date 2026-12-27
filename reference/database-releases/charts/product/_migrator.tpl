@@ -46,9 +46,9 @@ resources:
   requests: {cpu: 5m, memory: 16Mi}
   limits: {cpu: 500m, memory: 256Mi}
 {{- end -}}
-{{/* The login of the release that this chart is; the owner's while the file names no logins. */}}
+{{/* The login of the release that this chart is; the owner's while neither the packaging (ownLogin) nor the file says so. */}}
 {{- define "product.appSecret" -}}
-{{- if .Values.release.logins }}db-{{ .Values.release.number | replace "." "-" }}{{ else }}db-credentials{{ end -}}
+{{- if .Values.product.ownLogin }}{{ include "product.loginSecret" . }}{{ else if .Values.release.logins }}db-{{ .Values.release.number | replace "." "-" }}{{ else }}db-credentials{{ end -}}
 {{- end -}}
 {{/* By digest. localImage is for the proof: an image built in the cluster has no registry and so no digest to pull. */}}
 {{- define "product.drImage" -}}
