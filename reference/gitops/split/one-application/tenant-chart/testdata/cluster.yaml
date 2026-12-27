@@ -1,0 +1,6 @@
+# The platform's values of a hub that runs this older chart, for W9 of ../../../../fence/fence.check.mjs. It knows no CA of OpenBao.
+platform:
+  sharedDatabase:
+    caSecret: shared-ca-cert
+  apiServer:
+    cidr: 192.0.2.10/32

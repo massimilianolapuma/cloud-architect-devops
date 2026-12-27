@@ -107,8 +107,8 @@ cp "${WORK}"/right/* "${OPENED}/archive/"
 # hand, as tenant-manager writes them: this proof has no second hub. Step 9 then reads both as in a real rebuild.
 bao_as() { # bao_as <service account> <role> <method> <path> [body]: the status, signed in from provisioning
   local t; t="$(kc -n provisioning create token "$1" --duration=10m)" || fail "no token for $1"
-  t="$(printf '{"role":"%s","jwt":"%s"}' "$2" "$t" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the sign-in of $1"
-  printf '%s' "${5:-}" | curl -sS -o /dev/null -w '%{http_code}' -X "$3" -H @<(printf 'X-Vault-Token: %s\n' "$t") --data-binary @- "${BAO}/v1/$4"
+  t="$(printf '{"role":"%s","jwt":"%s"}' "$2" "$t" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the sign-in of $1"
+  printf '%s' "${5:-}" | bao_curl -sS -o /dev/null -w '%{http_code}' -X "$3" -H @<(printf 'X-Vault-Token: %s\n' "$t") --data-binary @- "${BAO}/v1/$4"
 }
 PAIR=transit/keys/tenant-pr-come--move-2
 registry_sql() { sql control-plane registry registry; }

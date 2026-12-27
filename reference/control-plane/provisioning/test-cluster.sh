@@ -21,8 +21,8 @@ cluster_ready data shared || setup_fail "CloudNativePG cluster data/shared is no
 
 pf_start data svc/shared-rw 5432
 export PROVISIONER_TEST_PG_PORT="$PF_PORT"
-pf_start openbao svc/openbao 8200
-export PROVISIONER_TEST_BAO_ADDR="http://127.0.0.1:${PF_PORT}"
+bao_forward svc/openbao # the tests check the name of this address, and connect to the port-forward
+export PROVISIONER_TEST_BAO_ADDR="$BAO" PROVISIONER_TEST_BAO_CA="$BAO_CA_FILE"
 PROVISIONER_TEST_SA_JWT="$(kc -n provisioning create token provisioner --duration=30m)"
 export PROVISIONER_TEST_SA_JWT
 

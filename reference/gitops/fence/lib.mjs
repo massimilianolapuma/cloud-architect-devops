@@ -82,7 +82,7 @@ export function tenant(text, { part = 'tenant', platform, chart = CHART } = {}) 
     writeFileSync(join(dir, 'tenant.yaml'), text);
     writeFileSync(join(dir, 'more.yaml'), JSON.stringify(platform ? { platform } : {}));
     const id = /^id: "?([^"\n]*)/m.exec(text)[1];
-    const out = execFileSync('helm', ['template', 't', chart, '-f', join(dir, 'tenant.yaml'), '-f', `${chart}/values.yaml`, '-f', `${CHART}/testdata/cluster.yaml`, '-f', join(dir, 'more.yaml'), '--set-string', `expectedId=${id},expectedCluster=in-cluster,platform.part=${part}`], { encoding: 'utf8' });
+    const out = execFileSync('helm', ['template', 't', chart, '-f', join(dir, 'tenant.yaml'), '-f', `${chart}/values.yaml`, '-f', `${chart}/testdata/cluster.yaml`, '-f', join(dir, 'more.yaml'), '--set-string', `expectedId=${id},expectedCluster=in-cluster,platform.part=${part}`], { encoding: 'utf8' });
     return part === 'rehearsal' ? applied(yaml(out), `tenant-${id}--rehearsal`, 'provisioning') : applied(yaml(out), `tenant-${id}`, `tenant-${id}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

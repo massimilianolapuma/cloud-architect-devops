@@ -388,5 +388,5 @@ async function cases() {
 
 await cases().catch((e) => { if (e.message !== 'stopped') throw e; });
 console.log(`${passed} passed, ${failed.length} failed${failed.length ? `: ${failed.join('; ')}` : ''}`);
-console.log('Not shown here: the cluster (accounts, its rights, Argo CD, the operator), TLS to OpenBao (X10), a real product, real sizes.');
+console.log('Not shown here: the cluster (accounts, its rights, Argo CD, the operator), a real product, real sizes.');
 process.exitCode = failed.length || !passed ? 1 : 0;

@@ -259,21 +259,22 @@ tenant_sql() {
 # root_token <folder of keys>: a new root token with two shares, through the second listener that bao_values adds
 # on request. Sets BAO_ROOT_TOKEN; whoever calls it revokes it.
 root_token() {
-  local a n at
-  pf_start openbao pod/openbao-0 8210; at="http://127.0.0.1:${PF_PORT}/v1/sys/generate-root"
-  wait_for 30 "the second listener" curl -fsS -o /dev/null "${at}/attempt" || fail "the second listener does not answer"
-  curl -fsS -X DELETE "${at}/attempt" >/dev/null
-  a="$(echo '{}' | curl -fsS -X POST --data-binary @- "${at}/attempt")"
+  local a n at main="${BAO:-}"
+  bao_forward pod/openbao-0 8210; at="${BAO}/v1/sys/generate-root" BAO="$main"
+  wait_for 30 "the second listener" bao_curl -fsS -o /dev/null "${at}/attempt" || fail "the second listener does not answer"
+  bao_curl -fsS -X DELETE "${at}/attempt" >/dev/null
+  a="$(echo '{}' | bao_curl -fsS -X POST --data-binary @- "${at}/attempt")"
   for n in 0 1; do
-    jq -c --argjson n "$n" --slurpfile a <(printf '%s' "$a") '{key: .[$n], nonce: $a[0].nonce}' "$1/shares.json" | curl -fsS -X POST --data-binary @- "${at}/update" > "${WORK}/root"
+    jq -c --argjson n "$n" --slurpfile a <(printf '%s' "$a") '{key: .[$n], nonce: $a[0].nonce}' "$1/shares.json" | bao_curl -fsS -X POST --data-binary @- "${at}/update" > "${WORK}/root"
   done
   BAO_ROOT_TOKEN="$(printf '%s\n%s' "$(jq -r '.encoded_token // .encoded_root_token' "${WORK}/root")" "$(jq -r .otp <<<"$a")" | node -e '
     const [e, otp] = require("fs").readFileSync(0, "utf8").split("\n"), k = Buffer.from(otp);
     process.stdout.write(Buffer.from(Buffer.from(e, "base64").map((b, i) => b ^ k[i])).toString());')"
   rm -f "${WORK}/root"
 }
-# `bao status` ends with 1 when nobody answers, with 0 or 2 when somebody does. A kubectl that fails is neither.
-no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_ADDR=http://127.0.0.1:8210 bao status >/dev/null 2>&1; echo "ended $?"' </dev/null)" = "ended 1" ]; }
+# `bao status` ends with 0 or 2 when somebody answers, and with 1 when nobody does or the certificate is not good. So the
+# first listener is asked in the same way beside it: it has to answer. A kubectl that fails is neither.
+no_second_listener() { [ "$(kc -n openbao exec openbao-0 -c openbao -- sh -c 'for p in 8200 8210; do BAO_ADDR=https://127.0.0.1:$p bao status >/dev/null 2>&1; printf "%s=%s " $p $?; done' </dev/null)" = "8200=0 8210=1 " ]; }
 # Which try of step 9 has OpenBao: an annotation of its StatefulSet. It is written, and OpenBao is stopped, only on the
 # version of the object that was read (--resource-version), so no try takes or stops what has become another one's.
 bao_sts() { kc -n openbao get statefulset openbao --ignore-not-found -o json; }
@@ -302,8 +303,8 @@ bao_stop() {
   local now="" pod n stopped=no
   if [ -n "${BAO_ROOT_TOKEN:-}" ]; then
     # Its own token, whoever has OpenBao now. That it is gone, OpenBao has to say itself.
-    echo '{}' | curl -fsS --max-time 10 -X POST -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") --data-binary @- "${BAO}/v1/auth/token/revoke-self" >/dev/null || true
-    [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self" || true)" = 403 ] \
+    echo '{}' | bao_curl -fsS --max-time 10 -X POST -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") --data-binary @- "${BAO}/v1/auth/token/revoke-self" >/dev/null || true
+    [ "$(bao_curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/auth/token/lookup-self" || true)" = 403 ] \
       || echo "the root token of this try could not be revoked. Nobody has it any more; the next step 9 that finds the copy whole revokes it with every other token" >&2
     unset BAO_ROOT_TOKEN
   fi
@@ -329,8 +330,8 @@ living_secrets() {
   [ -n "$ids" ] || fail "no living Secret was found: nothing was compared"
   bao_connect
   token="$(kc -n provisioning create token provisioner --duration=10m)" || fail "no token for the provisioner"
-  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$token" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the provisioner's sign-in"
-  held() { curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/db"; }
+  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$token" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the provisioner's sign-in"
+  held() { bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/db"; }
   for round in write look; do
     for id in $ids; do
       now="$(held "$id" | jq -er '.data.data.password | strings | select(. != "")')" || fail "${id}: OpenBao gives no credential"
@@ -339,7 +340,7 @@ living_secrets() {
       if [ "$now" = "$there" ]; then continue; fi
       if [ "$round" = look ]; then left=$((left + 1)); continue; fi
       own="$(secret_field data "tenant-${id}-db" password)" && same "$there" "$own" && [ "$(echo "SELECT 1" | tenant_sql "$id")" = 1 ] || fail "${id}: neither value is known to open its database: a person decides"
-      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null || fail "${id}: the living value was not written back"
+      held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | bao_curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null || fail "${id}: the living value was not written back"
       newer=$((newer + 1))
     done
   done

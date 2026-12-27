@@ -94,8 +94,7 @@ connect
 mkdir -p "${STATE}/platform/charts/tenant" "${STATE}/tenants/tenants"
 CH="${ROOT}/reference/charts/tenant"
 cp -R "${CH}/Chart.yaml" "${CH}/values.yaml" "${CH}/values.schema.json" "${CH}/templates" "${STATE}/platform/charts/tenant/"
-printf '# This cluster, for reference/tenant-recovery.\nplatform:\n  apiServer: {cidr: %s/32, port: %s}\n  sharedDatabase: {namespace: rec-data, cluster: shared, host: shared-rw.rec-data.svc.cluster.local., caSecret: %s}\n  backup: {objectStore: backup, storeNamespace: rec-store, storePort: 9000}\n' \
-  "$api" "$api_port" "$REC_CA" > "${STATE}/platform/charts/tenant/values-cluster.yaml"
+bao_ca="$(bao_ca_bundle)"; rec_values "$api" "$api_port" "$bao_ca" > "${STATE}/platform/charts/tenant/values-cluster.yaml"
 push platform "the platform's tenant chart, with an archive for premium servers"
 for x in "rec-acme standard" "rec-umbrella standard" "rec-globex premium"; do
   read -r id tier <<<"$x"

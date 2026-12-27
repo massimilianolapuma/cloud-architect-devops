@@ -92,20 +92,21 @@ test('the volumes take provisioner and binding from the default class; the files
   }
   const none = bash(`${APPLY} *storageclass*) echo '{"items":[]}' ;; esac; }\npart_platform`); assert.notEqual(none.status, 0); assert.match(none.stderr, /no default StorageClass/);
 });
-test('the fence and the tenant chart get the same API server and the same CA', () => {
-  const r = bash(`${APPLY} esac; }\npart_fence 192.0.2.77 6443; cluster_values 192.0.2.77 6443 > "$OUT/values"`);
+test('the fence and the tenant chart get the same API server and the same CAs', () => {
+  const r = bash(`${APPLY} esac; }\npart_fence 192.0.2.77 6443 Q0E/b+Y=; cluster_values 192.0.2.77 6443 Q0E/b+Y= > "$OUT/values"`);
   assert.equal(r.status, 0, r.stderr);
+  for (const f of ['part_fence', 'cluster_values']) assert.notEqual(bash(`${APPLY} esac; }\n${f} 192.0.2.77 6443`).status, 0, `${f} without the CA of OpenBao`);
   const objects = yaml(r.read('applied')), source = ['tenant', 'product'].flatMap((f) => yaml(readFileSync(join(here, `../fence/${f}-fence.yaml`), 'utf8')));
   const [params] = objects; assert.equal(params.kind, 'ConfigMap');
   const values = JSON.parse(execFileSync('yq', ['-o=json', '.', join(r.dir, 'values')], { encoding: 'utf8' })).platform;
-  assert.deepEqual(values, { apiServer: { cidr: params.data.apiServerCidr, port: Number(params.data.apiServerPort) }, sharedDatabase: { caSecret: params.data.sharedCaSecret } });
+  assert.deepEqual(values, { apiServer: { cidr: params.data.apiServerCidr, port: Number(params.data.apiServerPort) }, sharedDatabase: { caSecret: params.data.sharedCaSecret }, openbao: { caSecret: params.data.openbaoCaSecret, caBundle: params.data.openbaoCaBundle } });
   assert.equal(params.data.apiServerCidr, '192.0.2.77/32'); assert.equal(params.data.proofs, '');
   // Nothing else has changed.
-  Object.assign(source[0].data, { apiServerCidr: '192.0.2.77/32', apiServerPort: '6443' }); assert.deepEqual(objects, source);
+  Object.assign(source[0].data, { apiServerCidr: '192.0.2.77/32', apiServerPort: '6443', openbaoCaBundle: 'Q0E/b+Y=' }); assert.deepEqual(objects, source);
 });
 test('the fence is in force before the platform repository is written, and an unknown API server stops both', () => {
-  const r = bash(`pf_start() { echo git >> "$OUT/order"; exit 0; }\npart_fence() { echo "fence $*" >> "$OUT/order"; }\nsecret_field() { echo platform:x; }\nkc() { echo '{"items":[{"endpoints":[{"addresses":["192.0.2.7"]}],"ports":[{"port":8443}]}]}'; }\npart_platform_repository`);
-  assert.equal(r.read('order'), 'fence 192.0.2.7 8443\ngit\n');
+  const r = bash(`pf_start() { echo git >> "$OUT/order"; exit 0; }\npart_fence() { echo "fence $*" >> "$OUT/order"; }\nsecret_field() { echo platform:x; }\nbao_ca_bundle() { echo Q0E=; }\nkc() { echo '{"items":[{"endpoints":[{"addresses":["192.0.2.7"]}],"ports":[{"port":8443}]}]}'; }\npart_platform_repository`);
+  assert.equal(r.read('order'), 'fence 192.0.2.7 8443 Q0E=\ngit\n');
   const none = bash(`pf_start() { touch "$OUT/order"; }\npart_fence() { touch "$OUT/order"; }\nsecret_field() { echo platform:x; }\nkc() { echo '{"items":[]}'; }\npart_platform_repository`);
   assert.notEqual(none.status, 0); assert.equal(existsSync(join(none.dir, 'order')), false);
 });
@@ -153,7 +154,7 @@ test('a hub whose tenants still have one Application each is not switched by the
   const up = readFileSync(join(here, 'up.sh'), 'utf8'); assert.ok(up.indexOf('\npart_layout\n') > 0 && up.indexOf('\npart_layout\n') < up.indexOf('\npart_images\n'));
 });
 test('how long a stop waits for the last Pod: the chart says it, or this cluster by CAD_PODS_WAIT_SECONDS', () => {
-  const values = (set) => bash(`${set}\ncluster_values 192.0.2.77 6443 > "$OUT/values"`);
+  const values = (set) => bash(`${set}\ncluster_values 192.0.2.77 6443 Q0E= > "$OUT/values"`);
   const read = (r) => JSON.parse(execFileSync('yq', ['-o=json', '.platform', join(r.dir, 'values')], { encoding: 'utf8' }));
   assert.equal(read(values('unset CAD_PODS_WAIT_SECONDS')).provisioning, undefined);
   for (const n of ['0', '120', '2700']) assert.deepEqual(read(values(`export CAD_PODS_WAIT_SECONDS=${n}`)).provisioning, { podsWaitSeconds: Number(n) });

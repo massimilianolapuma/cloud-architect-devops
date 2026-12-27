@@ -84,8 +84,8 @@ test('the opened envelopes go as a whole, and closing twice is no fault', () => 
   const r = bash('mkdir -p "$OPENED/stick" "$OPENED/gpg"; echo k > "$OPENED/stick/shares.json"; archive_close; archive_close; [ ! -e "$OPENED" ] && echo gone'); assert.equal(r.out, 'gone', r.err); assert.ok(!existsSync(join(r.dir, 'cad-pr/opened')));
 });
 test('a second listener that could not be asked for is not one that is gone', () => {
-  assert.equal(bash('kc() { echo "ended 1"; }\nno_second_listener && echo gone').out, 'gone');
-  for (const kc of ['return 1', 'echo "ended 0"', 'echo "ended 2"', ':']) assert.notEqual(bash(`kc() { ${kc}; }\nno_second_listener`).code, 0, kc);
+  assert.equal(bash('kc() { echo "8200=0 8210=1 "; }\nno_second_listener && echo gone').out, 'gone');
+  for (const kc of ['return 1', 'echo "8200=0 8210=0 "', 'echo "8200=0 8210=2 "', ':', 'echo "8200=1 8210=1 "']) assert.notEqual(bash(`kc() { ${kc}; }\nno_second_listener`).code, 0, kc);
 });
 test("tenant-manager's password at the Git server and in its remote", () => {
   const s = (users, remote) => bash(`secret_field() { case "$2" in git-server-users) ${users} ;; *) ${remote} ;; esac; }\ngit_writers_agree`).code === 0;

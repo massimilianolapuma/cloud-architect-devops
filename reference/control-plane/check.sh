@@ -29,15 +29,14 @@ RECONCILER_PERIOD="$(kc -n control-plane get deployment tenant-manager -o json \
 case "$RECONCILER_PERIOD" in ''|*[!0-9]*) setup_fail "cannot read Reconciler__PeriodSeconds of tenant-manager" ;; esac
 
 # ------------------------------------------------------------------ OpenBao (read only)
-pf_start openbao svc/openbao 8200
-BAO="http://127.0.0.1:${PF_PORT}"
+bao_forward svc/openbao
 bao_login() { # bao_login <namespace> <service account> <role>: prints a token
   local jwt
   jwt="$(kc -n "$1" create token "$2" --duration=10m)"
-  printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token
+  printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token
 }
 bao_code() { # bao_code <token> <path>: HTTP status of a read
-  curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${BAO}/v1/$2"
+  bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${BAO}/v1/$2"
 }
 bao_absent() { # bao_absent <id>: the Transit key and the credential of the tenant answer 404
   local tok
@@ -276,7 +275,7 @@ step "A11 acme's credential arrives through OpenBao and External Secrets; a cros
 owner="$(kc -n tenant-acme get secret db-credentials -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')"
 expect_eq "$owner" "ExternalSecret/db-credentials" "owner of the Secret db-credentials"
 tok="$(bao_login tenant-acme tenant-secrets tenant-credential)"
-bao_hash="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$tok") "${BAO}/v1/secret/data/tenants/tenant-acme/db" | jq -S -c .data.data | shasum -a 256 | cut -c1-64)"
+bao_hash="$(bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$tok") "${BAO}/v1/secret/data/tenants/tenant-acme/db" | jq -S -c .data.data | shasum -a 256 | cut -c1-64)"
 k8s_hash="$(kc -n tenant-acme get secret db-credentials -o json | jq -S -c '.data | map_values(@base64d)' | shasum -a 256 | cut -c1-64)"
 unset tok
 expect_eq "$k8s_hash" "$bao_hash" "db-credentials against OpenBao secret/tenants/tenant-acme/db (digest of the values)"

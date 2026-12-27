@@ -1,6 +1,6 @@
 // Stands in for the cluster of one side in K2 to K4, in a container with nothing but Node:
 //   :8443  the API server, over TLS: one Secret, the Pods of a namespace, and the review of a service account's token
-//   :8200  the way to OpenBao: passes everything on, and can hold one request before or after OpenBao has done it, so
+//   :8200  the way to OpenBao, over TLS on both sides: passes everything on, and can hold one request before or after OpenBao has done it, so
 //          that a Job is killed exactly there
 //   ctl    `node stand-in.mjs ctl` takes one command as JSON on standard input, so that nothing secret is an argument
 // It does not check rights in the cluster (RBAC): what an account may read there is not shown by K2 to K4.
@@ -15,7 +15,9 @@ const AUDIENCE = 'https://kubernetes.default.svc.cluster.local';
 const body = async (req) => { const parts = []; for await (const c of req) parts.push(c); return Buffer.concat(parts); };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
-export function standIn({ bao }) {
+export function standIn({ bao, ca }) {
+  if (!bao.startsWith('https://')) throw new Error(`${bao} is not https`);
+  if (!ca) throw new Error('nothing is asked without the CA of OpenBao');
   const state = { secrets: {}, pods: {}, tokens: {} }; // tokens: sha256 of the token -> { ns, name, uid }
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const holds = [];
@@ -61,7 +63,7 @@ export function standIn({ bao }) {
     const sent = await body(req);
     await wait(req, 'before');
     if (res.destroyed) return; // the Job is dead: a real network would not deliver its request later either
-    const on = http.request(new URL(req.url, bao), { method: req.method, headers: { ...req.headers, host: new URL(bao).host } }, async (got) => {
+    const on = https.request(new URL(req.url, bao), { ca, method: req.method, headers: { ...req.headers, host: new URL(bao).host } }, async (got) => {
       const answer = await body(got);
       await wait(req, 'after');
       res.writeHead(got.statusCode, got.headers); res.end(answer);
@@ -79,7 +81,7 @@ export function standIn({ bao }) {
     held: () => ({ held: holds.filter((h) => h.held).length, waiting: holds.filter((h) => !h.held).length }),
     release: ({ path }) => { for (const h of holds.filter((x) => !path || x.path === path)) { holds.splice(holds.indexOf(h), 1); h.go?.(); } },
     ask: ({ method, path, token, json }) => new Promise((resolve, reject) => {
-      const r = http.request(new URL(`/v1/${path}`, bao), { method, headers: { ...(token ? { 'x-vault-token': token } : {}), 'content-type': 'application/json' } }, async (got) => {
+      const r = https.request(new URL(`/v1/${path}`, bao), { ca, method, headers: { ...(token ? { 'x-vault-token': token } : {}), 'content-type': 'application/json' } }, async (got) => {
         const text = (await body(got)).toString();
         let said = null; try { said = JSON.parse(text); } catch { /* no body */ }
         resolve({ status: got.statusCode, json: said });
@@ -99,9 +101,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stdout.write(await r.text());
     process.exitCode = r.ok ? 0 : 1;
   } else {
-    const s = standIn({ bao: process.env.BAO });
-    https.createServer({ cert: readFileSync('/run/secrets/crt'), key: readFileSync('/run/secrets/key') }, s.api).listen(8443);
-    http.createServer(s.proxy).listen(8200);
+    const read = (name) => readFileSync(`/run/secrets/${name}`);
+    const s = standIn({ bao: process.env.BAO, ca: read('bao-ca') });
+    https.createServer({ cert: read('crt'), key: read('key') }, s.api).listen(8443);
+    https.createServer({ cert: read('bao-crt'), key: read('bao-key') }, s.proxy).listen(8200);
     http.createServer(s.control).listen(CTL, '127.0.0.1');
     process.on('SIGTERM', () => process.exit(0));
   }

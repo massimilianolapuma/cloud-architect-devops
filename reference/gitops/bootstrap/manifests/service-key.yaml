@@ -30,7 +30,8 @@ metadata:
 spec:
   provider:
     vault:
-      server: http://openbao.openbao.svc.cluster.local.:8200
+      server: https://openbao.openbao.svc.cluster.local.:8200
+      caProvider: {type: Secret, name: openbao-ca-cert, key: ca.crt}
       path: secret
       version: v2
       auth:

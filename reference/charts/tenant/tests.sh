@@ -407,7 +407,7 @@ role_spec() { q "$(sel DatabaseRole tenant-acme) | .spec | tostring"; }
 all_objects() { q 'select(.kind != null) | .kind + "/" + (.metadata.namespace // "-") + "/" + .metadata.name' | sort | tr '\n' ' '; }
 RESULT="$(printf 'b%.0s' $(seq 64))"
 RESULT_R="$(printf 'c%.0s' $(seq 64))"
-BAO='--openbao-address http://openbao.openbao.svc.cluster.local.:8200 --openbao-auth-mount kubernetes'
+BAO='--openbao-address https://openbao.openbao.svc.cluster.local.:8200 --openbao-ca-file /openbao-ca/ca.crt --openbao-auth-mount kubernetes'
 DB='--tenant-namespace tenant-acme --credential-secret data/tenant-acme-db --db-host shared-rw.data.svc.cluster.local. --db-name tenant_acme --db-ca-file /db-ca/ca.crt'
 MOVE='--openbao-role tenant-move --kv-mount secret --transit-mount transit'
 FIELDS='--encrypted-columns public.orders.card,public.orders.note'
@@ -664,9 +664,36 @@ not_moved "a column that is not schema.table.column" '/encryptedColumns' departi
 for f in departing prepared prepared-old-copy arriving; do not_moved "a purge while ${f}" 'no purge while' "$f" 's/^lifecycle.*/lifecycle: "purge"/'; done
 not_moved "a premium tenant (not built)" 'only a standard tenant' departing 's/^tier.*/tier: "premium"/'
 
+CASE="OpenBao over TLS"
+# In every render of the example files and of this script: no address without TLS, nothing that leaves the check out, and
+# each Job that signs in to OpenBao has the certificate of its CA, from the platform's Secret and at the place it names.
+bao_jobs() { q 'select(.kind == "Job") | .spec.template.spec as $s | select($s.containers[0].args | contains(["--openbao-address"])) | ($s.containers[0].args | join(" ") | capture("(?P<a>--openbao-address [^ ]*) (?P<c>--openbao-ca-file [^ ]*)") | .a + " " + .c) + " " + ([$s.volumes[] | select(.name == "openbao-ca") | .secret.secretName + ":" + (.secret.items | map(.key + ">" + .path) | join(","))] | join("+")) + " " + ([$s.containers[0].volumeMounts[] | select(.name == "openbao-ca") | .mountPath + "(" + (.readOnly | tostring) + ")"] | join("+"))'; }
+GOOD_JOB='--openbao-address https://openbao.openbao.svc.cluster.local.:8200 --openbao-ca-file /openbao-ca/ca.crt openbao-ca-cert:ca.crt>ca.crt /openbao-ca(true)'
+jobs_seen=0
+for f in "${TMP}"/t-*.yaml "${HERE}"/../../gitops/tenants/examples/*.yaml; do
+  OUT="$f"
+  case "$f" in "${TMP}"/*) ;; *)
+    OUT="${TMP}/bao-$(basename "$f")"; id="$(yq -r .id "$f")"
+    helm template t "$HERE" -n "tenant-${id}" -f "$f" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string "expectedId=${id},expectedCluster=in-cluster" > "$OUT" ;;
+  esac
+  expect "$(basename "$f"): no address of OpenBao without TLS, no skip of the check" "$(grep -niE 'http://[^ "]*openbao|skip.?(tls.?)?verify|insecure|tls.?disable' "$OUT" || true)" ""
+  while read -r job; do if [ -n "$job" ]; then jobs_seen=$((jobs_seen + 1)); expect "$(basename "$f"): a Job that signs in" "$job" "$GOOD_JOB"; fi; done <<<"$(bao_jobs)"
+done
+expect "Jobs that sign in were looked at" "$([ "$jobs_seen" -gt 20 ] && echo yes || echo "only ${jobs_seen}")" "yes"
+render acme standard active
+expect "a tenant's SecretStore: the address, the CA of the platform, and no other setting of TLS" "$(q "$(sel SecretStore openbao) | .spec.provider.vault | [.server, .caBundle, (keys | sort | join(\",\"))] | join(\" \")")" \
+  "https://openbao.openbao.svc.cluster.local.:8200 $(yq -r .platform.openbao.caBundle "${HERE}/testdata/cluster.yaml") auth,caBundle,path,server,version"
+# The name that this state had before the Jobs knew the CA of OpenBao: a Job's template cannot change under its name.
+expect "a Job of this chart does not have the name of the one before it" "$(q "${PJOB} | .metadata.name" | grep -c "^provision-acme-fca3a3f6$" || true)" "0"
+tenant_file acme standard active > "${TMP}/no-bao.values"
+bao_without() { helm template t "$HERE" -f "${TMP}/no-bao.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string "expectedId=acme,expectedCluster=in-cluster,$1" 2>&1 >/dev/null | grep -oF -- "$2" | head -1; }
+expect "no Secret with the CA: refused" "$(bao_without platform.openbao.caSecret= 'platform.openbao.caSecret and caBundle are required')" "platform.openbao.caSecret and caBundle are required"
+expect "no CA for the SecretStore: refused" "$(bao_without platform.openbao.caBundle= 'platform.openbao.caSecret and caBundle are required')" "platform.openbao.caSecret and caBundle are required"
+expect "an address without TLS: refused" "$(bao_without platform.openbao.address=http://openbao.openbao.svc.cluster.local.:8200 'platform.openbao.address has to begin with https://')" "platform.openbao.address has to begin with https://"
+
 CASE="CA of the database server"
 # What a Job mounts, as path=Secret:keys, and its arguments about a CA.
-mounted() { q "$1 | .spec.template.spec as \$s | \$s.volumes[] | select(has(\"secret\")) | .name as \$n | (\$s.containers[0].volumeMounts[] | select(.name == \$n) | .mountPath + \"(\" + (.readOnly | tostring) + \")\") + \"=\" + .secret.secretName + \":\" + (.secret.items | map(.key) | join(\",\"))" | tr '\n' ' '; }
+mounted() { q "$1 | .spec.template.spec as \$s | \$s.volumes[] | select(has(\"secret\") and .name != \"openbao-ca\") | .name as \$n | (\$s.containers[0].volumeMounts[] | select(.name == \$n) | .mountPath + \"(\" + (.readOnly | tostring) + \")\") + \"=\" + .secret.secretName + \":\" + (.secret.items | map(.key) | join(\",\"))" | tr '\n' ' '; }
 ca_args() { q "$1 | .spec.template.spec.containers[0].args | join(\" \")" | grep -oE -- '--(source-)?db-ca-file [^ ]*' | tr '\n' ' ' || true; }
 OWN='--db-ca-file /db-ca/ca.crt '
 SHARED='/db-ca(true)=shared-ca-cert:ca.crt '
@@ -694,7 +721,7 @@ expect "waves: server, copy of its CA, Job" "$(wave_of "$(sel Cluster tenant-glo
 expect "the copy holds ca.crt and nothing else" "$(q "$(sel ExternalSecret ca-tenant-globex) | .metadata.namespace + \" \" + (.spec.data | map(.secretKey + \"<\" + .remoteRef.key + \"/\" + .remoteRef.property) | join(\",\")) + \" \" + ((.spec.dataFrom // []) | length | tostring)")" "provisioning ca.crt<tenant-globex-ca/ca.crt 0"
 expect "its reader may get that one Secret and nothing else" \
   "$(q "$(sel Role ca-reader-globex) | .metadata.namespace + \" \" + (.rules | length | tostring) + \" \" + (.rules[0].resources | join(\",\")) + \" \" + (.rules[0].resourceNames | join(\",\")) + \" \" + (.rules[0].verbs | join(\",\"))") $(q 'select(.kind == "RoleBinding" and (.subjects[] | select(.name == "ca-reader-globex"))) | .metadata.namespace + "/" + .roleRef.name')" "tenant-globex 1 secrets tenant-globex-ca get tenant-globex/ca-reader-globex"
-expect "no Job runs as the reader, or mounts the Secret with the private key" "$(q 'select(.kind == "Job") | .spec.template.spec | .serviceAccountName + " " + ([.volumes[] | select(has("secret")) | .secret.secretName] | join(","))')" "provisioner ca-tenant-globex"
+expect "no Job runs as the reader, or mounts the Secret with the private key" "$(q 'select(.kind == "Job") | .spec.template.spec | .serviceAccountName + " " + ([.volumes[] | select(has("secret")) | .secret.secretName] | join(","))')" "provisioner openbao-ca-cert,ca-tenant-globex"
 # OpenBao gives the role of a move to every account tenant-* in this namespace.
 expect "the reader's name does not take the role of a move" "$(q 'select(.kind == "ServiceAccount" and .metadata.namespace == "provisioning") | .metadata.name' | grep -c '^tenant-' || true)" "0"
 objects > "${TMP}/names-ca"

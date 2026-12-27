@@ -170,7 +170,7 @@ public class MoveOptionsTests
         {
             Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args[..i], .. args[(i + 2)..]]));
         }
-        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--openbao-address", "http://openbao:8200"]));
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--openbao-address", "https://openbao:8200"]));
         Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--credential-secret", "data/tenant-acme-db"]));
         Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--rehearsal", "7"]));
         Assert.InRange(ModeLimits.Of("carry"), TimeSpan.FromDays(1), TimeSpan.FromDays(7));

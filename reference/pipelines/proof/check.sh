@@ -72,8 +72,9 @@ pass "P8 four outside addresses do not answer; one of them does from a network w
 
 step "P9 a key in OpenBao, checked with its public key only"
 had=yes; pm image exists "$OPENBAO_IMAGE" || { had=no; pm pull -q "$OPENBAO_IMAGE" >/dev/null; }
-pm run -d --name cad-pipelines-openbao --network "${CLOSED}:alias=openbao" -e BAO_DEV_ROOT_TOKEN_ID=trial -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 "$OPENBAO_IMAGE" server -dev >/dev/null
-bao() { pm exec -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN=trial cad-pipelines-openbao bao "$@"; }
+pm run -d --name cad-pipelines-openbao --network "${CLOSED}:alias=openbao" -e BAO_DEV_ROOT_TOKEN_ID=trial -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 --hostname openbao "$OPENBAO_IMAGE" server -dev -dev-tls -dev-tls-cert-dir=/tmp >/dev/null
+# With -dev-tls it makes a CA of its own, and a certificate for its host name and 127.0.0.1.
+bao() { pm exec -e BAO_ADDR=https://127.0.0.1:8200 -e BAO_CACERT=/tmp/vault-ca.pem -e BAO_TOKEN=trial cad-pipelines-openbao bao "$@"; }
 wait_for "$LIMIT" "OpenBao" bao status
 bao secrets enable transit >/dev/null
 bao write -f transit/keys/release type=ecdsa-p256 >/dev/null
@@ -82,7 +83,10 @@ printf 'path "transit/sign/release/*" { capabilities = ["update"] }\npath "trans
 pm cp "${STATE}/sign.hcl" cad-pipelines-openbao:/tmp/sign.hcl
 bao policy write sign /tmp/sign.hcl >/dev/null
 TOKEN="$(bao token create -policy=sign -no-default-policy -field=token)"
-b() { t BAO_ADDR=http://openbao:8200 BAO_TOKEN="$TOKEN" "$@"; }
+# Cosign trusts what SSL_CERT_FILE names: the CA of the registries, and here that of OpenBao beside it.
+pm exec cad-pipelines-openbao cat /tmp/vault-ca.pem > "${STATE}/openbao-ca.pem"; cat "${STATE}/tls/ca.crt" "${STATE}/openbao-ca.pem" > "${STATE}/tls/with-openbao.crt"
+if t BAO_ADDR=https://openbao:8200 BAO_TOKEN="$TOKEN" -- cosign public-key --key openbao://release >/dev/null 2>&1; then fail "P9 Cosign takes an OpenBao whose CA it does not know"; fi
+b() { t BAO_ADDR=https://openbao:8200 SSL_CERT_FILE=/w/tls/with-openbao.crt BAO_TOKEN="$TOKEN" "$@"; }
 b -- sh -c 'cosign public-key --key openbao://release > /w/keys/openbao.pub'
 baoimage="$(variant openbao)"
 b -- cosign sign --yes --key openbao://release --signing-config /w/empty.json "$baoimage" >/dev/null 2>&1 || fail "P9 signing with the key in OpenBao"

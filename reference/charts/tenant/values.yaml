@@ -43,7 +43,14 @@ platform:
       limits: {cpu: 500m, memory: 192Mi}
   openbao:
     namespace: openbao
-    address: http://openbao.openbao.svc.cluster.local.:8200
+    # With TLS only: the chart, the fence and the Jobs refuse another beginning.
+    address: https://openbao.openbao.svc.cluster.local.:8200
+    # Whom Jobs and SecretStores believe that they talk to OpenBao: the certificate of the CA of its certificate, without
+    # its key. The platform sets both, per cluster; nothing renders without them. For the Jobs a Secret in the
+    # provisioning namespace with ca.crt only; for a tenant's SecretStore the same PEM, base64 in one line, because a
+    # SecretStore reads a CA only from its own namespace. While a CA is changed, both hold the old one and the new one.
+    caSecret: ""
+    caBundle: ""
     kvMount: secret
     transitMount: transit
     authMount: kubernetes

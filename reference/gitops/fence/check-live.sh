@@ -54,7 +54,7 @@ for tier in standard premium; do while read -r object; do
   admitted "${tier}: $(jq -r '.kind + " " + .metadata.name' <<<"$object")" "$object"
 done < <(fence_objects "$tier" | jq -c 'select(.metadata.namespace == "data" or .metadata.namespace == "provisioning" or .kind == "Namespace")'); done
 c='.spec.template.spec.containers[0]'
-refused_object "a Job with a foreign OpenBao" "$job" "${c}.args |= map(if startswith(\"http\") then \"http://evil.example:8200\" else . end)"
+refused_object "a Job with a foreign OpenBao" "$job" "${c}.args |= map(if startswith(\"http\") then \"https://evil.example:8200\" else . end)"
 refused_object "a Job for another tenant" "$job" "${c}.args |= map(if . == \"fenceprobe\" then \"fenceprobe-two\" else . end)"
 refused_object "a Job with an environment variable" "$job" "${c}.env = [{name: \"X\", value: \"y\"}]"
 refused_object "a Job with a second container" "$job" ".spec.template.spec.containers += [${c} + {name: \"two\"}]"

@@ -79,7 +79,7 @@ public sealed class KeepKeyTests : IDisposable
         string[] Job(string mode, string tier) =>
         [
             "--mode", mode, "--tenant", "acme", "--tier", tier, "--credential-secret", "data/tenant-acme-db", "--db-host", "h.", "--db-name", "tenant_acme", "--tenant-namespace", "tenant-acme",
-            "--openbao-address", "http://openbao:8200", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner", "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/ca",
+            "--openbao-address", "https://openbao:8200", "--openbao-ca-file", "/openbao-ca", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner", "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/ca",
         ];
 
         Assert.True(JobOptions.Parse([.. Job("deprovision", "standard"), "--keep-key", "true"]).KeepKey);

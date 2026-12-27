@@ -237,6 +237,54 @@ bao_keys_new() { # bao_keys_new <static|shares>: a folder for an OpenBao that wi
   kc annotate namespace openbao "cad.bootstrap/keys=${name}" >/dev/null
   echo "keys of this OpenBao: ${dir} (${1})"
 }
+# --- its certificate ---
+# The contract is the Secret openbao/openbao-tls (tls.crt, tls.key), and openbao-ca-cert (ca.crt only) wherever somebody
+# asks OpenBao. Here a CA of the platform signs it. The key of that CA is in the folder of keys, outside the cluster, and
+# in the envelope of the archive. An installation can let cert-manager write the same Secrets instead (README.md).
+# named_curve: the openssl of a Mac writes the whole curve into the key otherwise, and clients refuse such a certificate.
+BAO_NAMES="${BAO_NAME} openbao.openbao.svc openbao.openbao"
+# bao_issue <folder of keys> <days> <names>: a new certificate. OpenBao takes it by itself (tls_auto_reload), and stays open.
+bao_issue() {
+  local d name names=""
+  for name in $3; do names="${names:+${names},}DNS:${name}"; done
+  d="$(mktemp -d "${WORK}/tls.XXXXXX")"
+  (
+    umask 077
+    printf '[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=openbao\n[leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$names" > "${d}/cnf"
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -sha256 -config "${d}/cnf" -keyout "${d}/key" -out "${d}/csr" 2>/dev/null
+    openssl x509 -req -sha256 -days "$2" -in "${d}/csr" -CA "$1/openbao-ca.crt" -CAkey "$1/openbao-ca.key" -set_serial "0x$(openssl rand -hex 16)" -extfile "${d}/cnf" -extensions leaf -out "${d}/crt" 2>/dev/null
+  ) || setup_fail "no certificate for OpenBao was made"
+  jq -n --rawfile c "${d}/crt" --rawfile k "${d}/key" '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/tls", metadata: {name: "openbao-tls", namespace: "openbao"}, data: {"tls.crt": ($c | @base64), "tls.key": ($k | @base64)}}' \
+    | kc apply --server-side --force-conflicts --field-manager=bootstrap -f - >/dev/null || setup_fail "the certificate of OpenBao was not stored"
+  rm -rf "$d"
+}
+bao_certificate_good() { # bao_certificate_good <folder of keys> <certificate>: of this CA, with the name, for 30 days more
+  openssl verify -CAfile "$1/openbao-ca.crt" "$2" >/dev/null 2>&1 && openssl x509 -checkend $((30 * 86400)) -noout -in "$2" >/dev/null 2>&1 \
+    && openssl x509 -noout -text -in "$2" | grep -qE "DNS:${BAO_NAME//./\\.}(,|\$)"
+}
+# bao_certificate <folder of keys>: the CA if there is none, the certificate if it is missing or ends within 30 days, and
+# the CA's certificate for who asks. With CAD_BAO_CERT_NEW=1 a new certificate in any case.
+bao_certificate() {
+  local ca="$1/openbao-ca" now ns
+  if [ ! -e "${ca}.crt" ] && [ ! -e "${ca}.key" ]; then
+    (
+      umask 077
+      printf '[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=CA of OpenBao %s\n[ca]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' "$(date -u +%Y%m%dT%H%M%SZ)" > "${WORK}/ca.cnf"
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -sha256 -days 3650 -config "${WORK}/ca.cnf" -extensions ca -keyout "${ca}.key.new" -out "${ca}.crt.new" 2>/dev/null
+      mv "${ca}.key.new" "${ca}.key"; mv "${ca}.crt.new" "${ca}.crt"
+    ) || setup_fail "no CA for OpenBao was made"
+    echo "a new CA for the certificate of OpenBao: ${ca}.crt, its key beside it and not in the cluster"
+  fi
+  if [ ! -s "${ca}.crt" ] || [ ! -s "${ca}.key" ]; then setup_fail "of the CA of OpenBao only one half is there: ${ca}.crt and ${ca}.key belong together. Bring the other one, or take both away for a new CA"; fi
+  now="$(kc -n openbao get secret openbao-tls --ignore-not-found -o json)" || setup_fail "the certificate of OpenBao cannot be read"
+  if [ -n "$now" ]; then jq -r '.data["tls.crt"] | @base64d' <<<"$now" > "${WORK}/openbao-now.crt"; fi
+  if [ -z "$now" ] || [ -n "${CAD_BAO_CERT_NEW:-}" ] || ! bao_certificate_good "$1" "${WORK}/openbao-now.crt"; then
+    bao_issue "$1" 90 "$BAO_NAMES"; echo "a new certificate for OpenBao, for 90 days"
+  fi
+  for ns in openbao provisioning control-plane; do
+    jq -n --arg ns "$ns" --rawfile c "${ca}.crt" '{apiVersion: "v1", kind: "Secret", metadata: {name: "openbao-ca-cert", namespace: $ns}, data: {"ca.crt": ($c | @base64)}}'
+  done | jq -s '{apiVersion: "v1", kind: "List", items: .}' | kc apply --server-side --force-conflicts --field-manager=bootstrap -f - >/dev/null || setup_fail "the CA of OpenBao was not stored"
+}
 # bao_values <folder of keys> [root]: the Helm values. With `root` a second listener, on 127.0.0.1 only, lets the
 # holders of two shares make a root token, which OpenBao refuses by default. For the length of a rebuild.
 bao_values() {
@@ -246,7 +294,7 @@ bao_values() {
     seal="$(printf 'seal "static" {\n  current_key_id = "%s"\n  current_key = "file:///key/seal.key"\n}' "$(cat "$1/key-id")")"
   fi
   if [ "${2:-}" = root ]; then
-    listener="$(printf 'listener "tcp" {\n  tls_disable = 1\n  address = "127.0.0.1:8210"\n  cluster_address = "127.0.0.1:8211"\n  disable_unauthed_generate_root_endpoints = false\n}')"
+    listener="$(printf 'listener "tcp" {\n  tls_cert_file = "/tls/tls.crt"\n  tls_key_file = "/tls/tls.key"\n  tls_auto_reload = true\n  address = "127.0.0.1:8210"\n  cluster_address = "127.0.0.1:8211"\n  disable_unauthed_generate_root_endpoints = false\n}')"
   fi
   SEAL="$seal" LISTENER="$listener" yq '
     .server.standalone.config |= (sub("# __SEAL__", strenv(SEAL)) | sub("# __ROOT_LISTENER__", strenv(LISTENER)))
@@ -255,8 +303,8 @@ bao_values() {
 bao_pod() { kc -n openbao get pod openbao-0 -o json 2>/dev/null; }
 bao_waits_for_key() { bao_pod | jq -e '.status.initContainerStatuses[0].state.running != null' >/dev/null; }
 bao_runs() { bao_pod | jq -e '.status.phase == "Running" and .metadata.deletionTimestamp == null' >/dev/null; }
-bao_status() { curl -fsS "${BAO}/v1/sys/seal-status" | jq -r ".$1"; }
-bao_connect() { pf_start openbao pod/openbao-0 8200; BAO="http://127.0.0.1:${PF_PORT}"; wait_for 120 "OpenBao API" curl -fsS -o /dev/null "${BAO}/v1/sys/seal-status"; }
+bao_status() { bao_curl -fsS "${BAO}/v1/sys/seal-status" | jq -r ".$1"; }
+bao_connect() { bao_forward pod/openbao-0; wait_for 120 "OpenBao API" bao_curl -fsS -o /dev/null "${BAO}/v1/sys/seal-status"; }
 # bao_start <folder of keys>: gives a waiting Pod its key, waits until the server answers. BAO is its address.
 bao_start() {
   if [ "$(cat "$1/seal")" = static ]; then
@@ -276,13 +324,13 @@ bao_start() {
 bao_enter_shares() { # bao_enter_shares <folder of keys>: two of the three
   local n
   for n in 0 1; do
-    jq --argjson n "$n" '{key: .[$n]}' "$1/shares.json" | curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/unseal" | jq -r '"share entered: sealed \(.sealed), \(.progress) of \(.t)"'
+    jq --argjson n "$n" '{key: .[$n]}' "$1/shares.json" | bao_curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/unseal" | jq -r '"share entered: sealed \(.sealed), \(.progress) of \(.t)"'
   done
 }
 # bao_open <folder of keys>: an initialised OpenBao that is sealed, for example after its Pod was made again.
 bao_open() {
   opened() { [ "$(bao_status sealed)" = false ]; }
-  active() { curl -fsS -o /dev/null "${BAO}/v1/sys/health"; } # open and serving: right after the last share it answers 500
+  active() { bao_curl -fsS -o /dev/null "${BAO}/v1/sys/health"; } # open and serving: right after the last share it answers 500
   if ! opened; then
     if [ "$(cat "$1/seal")" = shares ]; then bao_enter_shares "$1"; fi
     wait_for 60 "OpenBao to open" opened || setup_fail "OpenBao stays sealed: $(kc -n openbao logs openbao-0 --tail=20 | grep -E 'ERROR|rror ' | tail -n 1 | cut -c1-200)"
@@ -291,10 +339,11 @@ bao_open() {
   kc -n openbao wait --for=condition=Ready pod/openbao-0 --timeout=120s
 }
 bao_root() { # bao_root <method> <path>, JSON body (if any) on standard input
-  curl -fsS -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") \
+  bao_curl -fsS -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") \
     -H 'Content-Type: application/json' --data-binary @- "${BAO}/v1/$2"
 }
 bao_install() { # bao_install <folder of keys> [root]
+  bao_certificate "$1"
   bao_values "$@" > "${WORK}/openbao-values.yaml"
   hc upgrade --install openbao openbao --repo "$OPENBAO_CHART_REPO" --version "$OPENBAO_CHART_VERSION" \
     -n openbao --create-namespace -f "${WORK}/openbao-values.yaml"
@@ -315,6 +364,9 @@ part_openbao() {
   if [ -z "$named" ]; then
     if kc -n openbao get statefulset openbao >/dev/null 2>&1; then bao_keys >/dev/null; fi # says what to do
     bao_keys_new "${CAD_BAO_SEAL:-static}"
+  elif [ -n "$(bao_note configured)" ] && ! secret_exists openbao openbao-tls; then
+    # Its Pod would go on without TLS, and nobody asks it that way any more.
+    setup_fail "this OpenBao runs without TLS: it is of an earlier bootstrap. Run task testbed:down, then this again. For an installation: README.md, \"From OpenBao without TLS\""
   fi
   keys="$(bao_keys)"
   [ "${CAD_BAO_SEAL:-$(cat "${keys}/seal")}" = "$(cat "${keys}/seal")" ] || setup_fail "this OpenBao is opened by $(cat "${keys}/seal"): the setting is for a new one (task testbed:down first)"
@@ -324,7 +376,7 @@ part_openbao() {
     # The root token stays in this script's environment and is revoked at its end. The shares go to the folder:
     # they open this OpenBao, or, beside a static key, only allow a new root token.
     if [ "$(cat "${keys}/seal")" = static ]; then init='{"recovery_shares":3,"recovery_threshold":2}'; else init='{"secret_shares":3,"secret_threshold":2}'; fi
-    init="$(printf '%s' "$init" | curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/init")"
+    init="$(printf '%s' "$init" | bao_curl -fsS -X PUT --data-binary @- "${BAO}/v1/sys/init")"
     (umask 077; printf '%s' "$init" | jq '(.recovery_keys_base64 // []) + (.keys_base64 // [])' > "${keys}/shares.json")
     [ "$(jq length "${keys}/shares.json")" = 3 ] || setup_fail "OpenBao did not give three shares"
     BAO_ROOT_TOKEN="$(printf '%s' "$init" | jq -r '.root_token')"
@@ -403,7 +455,7 @@ bao_configure() {
     | bao_root POST sys/mounts/oa-k8s
   echo '{"kubernetes_host":"https://kubernetes.default.svc"}' | bao_root POST oa-k8s/config
   echo '{"type":"userpass"}' | bao_root POST sys/auth/oa-userpass
-  oa_accessor="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/auth" | jq -r '.data["oa-userpass/"].accessor // .["oa-userpass/"].accessor')"
+  oa_accessor="$(bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/auth" | jq -r '.data["oa-userpass/"].accessor // .["oa-userpass/"].accessor')"
   approver_ids=()
   while read -r user; do
     name="$(printf '%s' "$user" | jq -r .name)"
@@ -411,7 +463,7 @@ bao_configure() {
     printf '%s' "$user" | jq -c --rawfile pw <(gen_secret) '{password: ($pw | rtrimstr("\n")), token_policies, token_ttl, token_max_ttl}' \
       | bao_root POST "auth/oa-userpass/users/${name}"
     echo '{}' | bao_root POST "identity/entity/name/${name}" >/dev/null
-    eid="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/identity/entity/name/${name}" | jq -r .data.id)"
+    eid="$(bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/identity/entity/name/${name}" | jq -r .data.id)"
     jq -n --arg n "$name" --arg c "$eid" --arg a "$oa_accessor" '{name: $n, canonical_id: $c, mount_accessor: $a}' \
       | bao_root POST identity/entity-alias >/dev/null
     if [ "$(printf '%s' "$user" | jq -r .approver_group)" = "true" ]; then approver_ids+=("$eid"); fi
@@ -421,7 +473,7 @@ bao_configure() {
     | bao_root POST identity/group/name/oa-approvers >/dev/null
   echo '{"bound_service_account_names":["operator-access-admin"],"bound_service_account_namespaces":["operator-access"],"token_policies":["oa-admin"],"token_ttl":3600}' \
     | bao_root POST auth/kubernetes/role/operator-access-admin
-  curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/audit" \
+  bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$BAO_ROOT_TOKEN") "${BAO}/v1/sys/audit" \
     | jq -r '.data // . | to_entries[] | select(.value | type == "object" and has("type")) | "audit device \(.key) type \(.value.type) file_path \(.value.options.file_path)"' || true
 }
 
@@ -453,26 +505,28 @@ part_argocd() {
     "${gpg_values[@]}" "$@" --wait --timeout 10m
 }
 
-# cluster_values <address> <port>: the values of this cluster for the tenant chart. CAD_PODS_WAIT_SECONDS: how long a stop
+# cluster_values <address> <port> <CA of OpenBao>: the values of this cluster for the tenant chart. CAD_PODS_WAIT_SECONDS: how long a stop
 # waits for the tenant's last Pod, if not as long as the chart says (a proof does not wait 45 minutes).
 cluster_values() {
-  local wait="${CAD_PODS_WAIT_SECONDS:-}"
+  local wait="${CAD_PODS_WAIT_SECONDS:-}" ca="${3:-}"
+  [ -n "$ca" ] || setup_fail "the values of the cluster are not written without the CA of OpenBao"
   case "$wait" in "" | 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [12][0-9][0-9][0-9]) ;; *) setup_fail "CAD_PODS_WAIT_SECONDS is a whole number from 0 to 2700, not '${wait}'" ;; esac
   [ "${wait:-0}" -le 2700 ] || setup_fail "CAD_PODS_WAIT_SECONDS is at most 2700, not ${wait}"
-  printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n  sharedDatabase:\n    caSecret: shared-ca-cert\n' \
-    "$PROFILE" "$1" "$2"
+  printf '# Written by reference/gitops/bootstrap/up.sh for cluster %s.\nplatform:\n  apiServer:\n    cidr: %s/32\n    port: %s\n  sharedDatabase:\n    caSecret: shared-ca-cert\n  openbao:\n    caSecret: openbao-ca-cert\n    caBundle: %s\n' \
+    "$PROFILE" "$1" "$2" "$ca"
   if [ -n "$wait" ]; then printf '  provisioning:\n    podsWaitSeconds: %s\n' "$wait"; fi
 }
-# part_fence <address> <port>: the policies around a tenant's Applications, with this cluster's API server
+# part_fence <address> <port> <CA of OpenBao>: the policies around a tenant's Applications, with this cluster's API server and CA
 part_fence() {
-  sed "s|^  apiServerCidr: .*|  apiServerCidr: $1/32|; s|^  apiServerPort: .*|  apiServerPort: \"$2\"|" \
+  local ca="${3:-}"; [ -n "$ca" ] || setup_fail "the fence is not written without the CA of OpenBao"
+  sed "s|^  apiServerCidr: .*|  apiServerCidr: $1/32|; s|^  apiServerPort: .*|  apiServerPort: \"$2\"|; s|^  openbaoCaBundle: .*|  openbaoCaBundle: ${ca}|" \
     "${ROOT}/reference/gitops/fence/tenant-fence.yaml" | kc apply -f -
   kc apply -f "${ROOT}/reference/gitops/fence/product-fence.yaml"
 }
 # The platform repository: the tenant chart and this cluster's values. The fence goes first: no Application may
 # render the chart without it.
 part_platform_repository() {
-  local api_endpoint api_addr api_port repo PLATFORM_GIT_PW
+  local api_endpoint api_addr api_port bao_ca repo PLATFORM_GIT_PW
   step "platform repository: the tenant chart and this cluster's values"
   PLATFORM_GIT_PW="$(secret_field gitops git-server-users users | sed -n 's/^platform://p')"
   api_endpoint="$(kc get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o json \
@@ -482,7 +536,8 @@ ${api_endpoint}
 EOF_API
   echo "API server endpoint: ${api_addr}:${api_port}"
   [ -n "$api_addr" ] && [ "$api_addr" != null ] && [ -n "$api_port" ] || setup_fail "the API server's endpoint cannot be read"
-  part_fence "$api_addr" "$api_port"
+  bao_ca="$(bao_ca_bundle)"
+  part_fence "$api_addr" "$api_port" "$bao_ca"
   pf_start gitops svc/git 8080
   GIT_URL="http://127.0.0.1:${PF_PORT}/git"
   repo="${WORK}/platform"
@@ -494,7 +549,7 @@ EOF_API
   mkdir -p "${repo}/charts/tenant"
   cp -R "${ROOT}/reference/charts/tenant/Chart.yaml" "${ROOT}/reference/charts/tenant/values.yaml" \
     "${ROOT}/reference/charts/tenant/values.schema.json" "${ROOT}/reference/charts/tenant/templates" "${repo}/charts/tenant/"
-  cluster_values "$api_addr" "$api_port" > "${repo}/charts/tenant/values-cluster.yaml"
+  cluster_values "$api_addr" "$api_port" "$bao_ca" > "${repo}/charts/tenant/values-cluster.yaml"
   git_local add -A .
   if git_local diff --cached --quiet; then
     echo "platform repository unchanged"

@@ -33,7 +33,7 @@ On this computer everything is in one folder of mode 700, `$TMPDIR/cad-pr`, remo
 
 | In the folder | In an installation |
 |---|---|
-| `envelopes/A`: a file that opens only with the passphrase of B. It holds the key that opens the archive, OpenBao's key or shares with their id, and the emergency key | A stick, in a sealed envelope |
+| `envelopes/A`: a file that opens only with the passphrase of B. It holds the key that opens the archive, OpenBao's key or shares with their id, the CA of OpenBao's certificate with its key, and the emergency key | A stick, in a sealed envelope |
 | `envelopes/B`: the passphrase, the fingerprint of the archive's signer, those of the two who sign a list | Paper, in another envelope and with another person |
 | `hub-archive`: the key that signs the archive | The recovery cluster of ADR 0016 |
 | `store/keys`: the backup key of each server | The server's, and the backup custodian's copy |

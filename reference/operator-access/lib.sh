@@ -23,13 +23,13 @@ PG_HOST="oa-pg-rw.oa-data.svc.cluster.local."
 OA_REQUESTS_MIB=$((256 + 64 + 8 + 8 + 2 * 32))
 
 # --- OpenBao -------------------------------------------------------------------------
-bao_open() { pf_start openbao svc/openbao 8200; BAO="http://127.0.0.1:${PF_PORT}"; }
+bao_open() { bao_forward svc/openbao; }
 
 # bao <token> <method> <path>, JSON body on stdin (use </dev/null for none).
 # Sets BAO_CODE and BAO_BODY; never fails, never prints.
 bao() {
   local out
-  out="$(curl -sS -X "$2" -H @<(printf 'X-Vault-Token: %s\n' "$1") -H 'Content-Type: application/json' \
+  out="$(bao_curl -sS -X "$2" -H @<(printf 'X-Vault-Token: %s\n' "$1") -H 'Content-Type: application/json' \
     --data-binary @- -w '\n%{http_code}' "${BAO}/v1/$3" || true)"
   BAO_CODE="${out##*$'\n'}"
   BAO_BODY="${out%$'\n'*}"

@@ -16,14 +16,14 @@ archive_people() {
   a="$(person_key "${STATE}/hub-archive" archive)" || fail "no key for the archive"
   (umask 077; mkdir -p "${WORK}/opener"); GNUPGHOME="${WORK}/opener" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'opener <opener@cad.local>' rsa3072 encr never 2>/dev/null
   GNUPGHOME="${WORK}/opener" gpg --batch --armor --export opener@cad.local | GNUPGHOME="${STATE}/hub-archive" gpg --batch --quiet --import 2>/dev/null
-  # Envelope A, a stick: the key that opens the archive, OpenBao's key and shares with their id, the emergency
+  # Envelope A, a stick: the key that opens the archive, OpenBao's key and shares with their id, the CA of its certificate, the emergency
   # key and the pipeline's two keys (which an installation has elsewhere). Envelope B, on paper: its passphrase
   # and the fingerprint of the archive's signer.
   keys="$(bao_keys)"; touch "${keys}/keep"; basename "$keys" > "${STATE}/keys-kept" # down.sh takes this mark away, and no other
   (
     umask 077; mkdir -p "${WORK}/stick/openbao"
     GNUPGHOME="${WORK}/opener" gpg --batch --armor --export-secret-keys opener@cad.local > "${WORK}/stick/opener.asc"
-    cp "${keys}"/seal "${keys}"/key-id "${keys}"/shares.json "${WORK}/stick/openbao/"; [ ! -e "${keys}/seal.key" ] || cp "${keys}/seal.key" "${WORK}/stick/openbao/"
+    cp "${keys}"/seal "${keys}"/key-id "${keys}"/shares.json "${keys}"/openbao-ca.crt "${keys}"/openbao-ca.key "${WORK}/stick/openbao/"; [ ! -e "${keys}/seal.key" ] || cp "${keys}/seal.key" "${WORK}/stick/openbao/"
     basename "$keys" > "${WORK}/stick/openbao/name"
     for b in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do kc -n gitops get secret "$b" -o json | jq '{apiVersion, kind, type, metadata: {name: .metadata.name, namespace: .metadata.namespace}, data}' > "${WORK}/stick/${b}.json"; done
     gen_secret > "${ENVELOPES}/B/passphrase"; echo "$a" > "${ENVELOPES}/B/archive-signer"
@@ -86,8 +86,8 @@ archive_make() {
   # Transit versions and public keys, with a role that reads nothing else.
   bao_connect
   token="$(kc -n control-plane create token platform-archiver --duration=10m)"
-  token="$(printf '{"role":"platform-archiver","jwt":"%s"}' "$token" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)"
-  printf '%s\n' "$token" | BAO="$BAO" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
+  token="$(printf '{"role":"platform-archiver","jwt":"%s"}' "$token" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)"
+  printf '%s\n' "$token" | BAO="$BAO" BAO_CA_FILE="$BAO_CA_FILE" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
   kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | "\(.image) \(.imageID)"' | sort -u > "$d/images.txt"
   cat "${BOOT}/versions.sh" "${PR}/../tenant-recovery/versions.sh" > "$d/versions.sh"
   # An archive with an empty part would be found out on the day of a rebuild.

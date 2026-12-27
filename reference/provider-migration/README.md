@@ -73,10 +73,10 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 | P9, as far as it goes with a stand-in | The other side is stopped and removed for good: service, record store, PostgreSQL, OpenBao. Then the database server and the product at `cad` start again: the tenant writes, its rows are the source's, all 1,001 fields open, and no address, key or credential of the source is in its file, namespace, Secrets, OpenBao or database. **The source was containers, not a cluster.** Its name and hashes stay in the signed records and in the registry, on purpose |
 
 **Shown on containers only** (K3, K4): a late `out` and a late `in` (T3: 5, 9), the server's log (8), kills at each step of the load.
-**Shown by neither**: `move.sh` with two persons on a cluster, a first backup at the target, TLS to OpenBao (X10).
+**Shown by neither**: `move.sh` with two persons on a cluster, a first backup at the target.
 
 ## What the proofs do not show
 
 - **One script plays every person**: two operators and two offboarders at each hub. Each acts in runs of their own, with a token file of their own, as in `RUNBOOK.md`; that they are different people is not shown.
 - Stage A has no cluster: what a Job says, and that a Pod or a database is gone, comes from a stand-in. The files that it carries are random bytes.
-- K2 to K4 have no cluster either: accounts, rights and Pods are a stand-in, so nothing about RBAC, the fence, Argo CD or the operator is shown. OpenBao is reached without TLS. Real sizes and a real product were not tried.
+- K2 to K4 have no cluster either: accounts, rights and Pods are a stand-in, so nothing about RBAC, the fence, Argo CD or the operator is shown. The runs in `RESULTS.md` reached OpenBao without TLS; since then every client checks its certificate, which has not run yet. Real sizes and a real product were not tried.

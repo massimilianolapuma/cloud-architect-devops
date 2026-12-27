@@ -8,9 +8,9 @@ import { FILLED, at, group, made, states, tenant, version } from './lib.mjs';
 
 const ID = 'zz-q'; const SERVER = `tenant-${ID}--inc43`;
 // Values that differ between clusters: rendered as these words, written as the platform's parameters.
-const WORDS = { sharedDatabaseHost: 'host.zz.', sharedCaSecret: 'ca-of-zz', openbaoAddress: 'http://zz.openbao:8200', postgresImage: 'zz/postgresql:17.0', apiServerCidr: '192.0.2.77/32', apiServerPort: 64321, backupObjectStore: 'store-zz', backupNamespace: 'ns-zz', backupPort: 64322 };
+const WORDS = { sharedDatabaseHost: 'host.zz.', sharedCaSecret: 'ca-of-zz', openbaoAddress: 'https://zz.openbao:8200', openbaoCaSecret: 'bao-ca-zz', openbaoCaBundle: 'Q0EtenotYnVuZGxl', postgresImage: 'zz/postgresql:17.0', apiServerCidr: '192.0.2.77/32', apiServerPort: 64321, backupObjectStore: 'store-zz', backupNamespace: 'ns-zz', backupPort: 64322 };
 const PLATFORM = {
-  sharedDatabase: { host: WORDS.sharedDatabaseHost, caSecret: WORDS.sharedCaSecret }, openbao: { address: WORDS.openbaoAddress },
+  sharedDatabase: { host: WORDS.sharedDatabaseHost, caSecret: WORDS.sharedCaSecret }, openbao: { address: WORDS.openbaoAddress, caSecret: WORDS.openbaoCaSecret, caBundle: WORDS.openbaoCaBundle },
   premium: { image: WORDS.postgresImage }, apiServer: { cidr: WORDS.apiServerCidr, port: WORDS.apiServerPort },
 };
 const STORE = { objectStore: WORDS.backupObjectStore, storeNamespace: WORDS.backupNamespace, storePort: WORDS.backupPort };

@@ -28,7 +28,11 @@ data:
   postgresImage: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
   sharedDatabaseHost: shared-rw.data.svc.cluster.local.
   sharedCaSecret: shared-ca-cert
-  openbaoAddress: http://openbao.openbao.svc.cluster.local.:8200
+  openbaoAddress: https://openbao.openbao.svc.cluster.local.:8200
+  # Whom Jobs and SecretStores believe that they talk to OpenBao: the Secret with the certificate of its CA, and the same
+  # certificate in base64. The bootstrap writes the second. While a CA is changed it holds the old one and the new one.
+  openbaoCaSecret: openbao-ca-cert
+  openbaoCaBundle: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCmEgdGVzdAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
   # The API server of this cluster, as in values-cluster.yaml. The bootstrap writes both.
   apiServerCidr: 192.0.2.10/32
   apiServerPort: "8443"
@@ -116,7 +120,7 @@ spec:
     - {name: args, expression: "variables.isJob ? variables.pod.containers[0].?args.orValue([]) : []"}
     # What it mounts follows from its arguments.
     - name: mounts
-      expression: "['tmp'] + ('--db-ca-file' in variables.args ? ['db-ca'] : []) + ('--source-db-ca-file' in variables.args ? ['source-db-ca'] : []) + ('--move-folder' in variables.args ? ['move'] : [])"
+      expression: "['tmp'] + ('--openbao-ca-file' in variables.args ? ['openbao-ca'] : []) + ('--db-ca-file' in variables.args ? ['db-ca'] : []) + ('--source-db-ca-file' in variables.args ? ['source-db-ca'] : []) + ('--move-folder' in variables.args ? ['move'] : [])"
     # The run `erasures`, which reaches nothing but the folder.
     - {name: alone, expression: "variables.isJob && variables.name.startsWith('move-') && variables.name.contains('--erasures-')"}
     # The run `out` of a stop, which first waits for the tenant's last Pod.
@@ -240,7 +244,7 @@ spec:
       message: "tenant-fence: a ExternalSecret in the tenant's namespace is not one that the tenant chart makes"
     - expression: >-
         variables.skipped || !(variables.here && variables.kind == 'external-secrets.io/SecretStore') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'spec'])
-          && ((variables.name == 'openbao' && ((object[?'spec'] == optional.of(dyn({'provider': dyn({'vault': dyn({'auth': dyn({'kubernetes': dyn({'mountPath': dyn('kubernetes'), 'role': dyn('tenant-credential'), 'serviceAccountRef': dyn({'name': dyn('tenant-secrets')})})}), 'path': dyn('secret'), 'server': dyn(string(params.data.openbaoAddress)), 'version': dyn('v2')})})})))))))
+          && ((variables.name == 'openbao' && ((object[?'spec'] == optional.of(dyn({'provider': dyn({'vault': dyn({'auth': dyn({'kubernetes': dyn({'mountPath': dyn('kubernetes'), 'role': dyn('tenant-credential'), 'serviceAccountRef': dyn({'name': dyn('tenant-secrets')})})}), 'caBundle': dyn(string(params.data.openbaoCaBundle)), 'path': dyn('secret'), 'server': dyn(string(params.data.openbaoAddress)), 'version': dyn('v2')})})})))))))
       reason: Forbidden
       message: "tenant-fence: a SecretStore in the tenant's namespace is not one that the tenant chart makes"
     - expression: >-
@@ -366,8 +370,8 @@ spec:
             && c.?resources.orValue(dyn({})) in [dyn({'requests': dyn({'cpu': '50m', 'memory': '96Mi'}), 'limits': dyn({'cpu': '500m', 'memory': '192Mi'})}),
               dyn({'requests': dyn({'cpu': '50m', 'memory': '256Mi'}), 'limits': dyn({'cpu': '1', 'memory': '1Gi'})})]
             && c.?securityContext == optional.of(dyn({'allowPrivilegeEscalation': dyn(false), 'readOnlyRootFilesystem': dyn(true), 'capabilities': dyn({'drop': ['ALL']})}))
-            && c.?volumeMounts.orValue([]).all(m, m.all(k, k in ['name', 'mountPath', 'readOnly', 'recursiveReadOnly']) && m.name in ['tmp', 'db-ca', 'source-db-ca', 'move']
-              && m.mountPath == '/' + m.name && m.?readOnly.orValue(false) == (m.name.endsWith('db-ca') || (m.name == 'move' && variables.name.startsWith('provision-'))) && !has(m.recursiveReadOnly))))
+            && c.?volumeMounts.orValue([]).all(m, m.all(k, k in ['name', 'mountPath', 'readOnly', 'recursiveReadOnly']) && m.name in ['tmp', 'db-ca', 'source-db-ca', 'openbao-ca', 'move']
+              && m.mountPath == '/' + m.name && m.?readOnly.orValue(false) == (m.name.endsWith('-ca') || (m.name == 'move' && variables.name.startsWith('provision-'))) && !has(m.recursiveReadOnly))))
       reason: Forbidden
       message: "tenant-fence: a Job in provisioning has one container, the provisioner's, with nothing that the tenant chart does not set"
     - expression: >-
@@ -380,12 +384,12 @@ spec:
             && v.persistentVolumeClaim.?readOnly.orValue(false) == variables.name.startsWith('provision-')
             && variables.pod.?affinity == optional.of(dyn({'podAffinity': dyn({'preferredDuringSchedulingIgnoredDuringExecution': dyn([dyn({'weight': dyn(100),
               'podAffinityTerm': dyn({'topologyKey': dyn('kubernetes.io/hostname'), 'labelSelector': dyn({'matchLabels': dyn({'tenant.cad/claim': v.persistentVolumeClaim.claimName})})})})])})}))
-          : v.name in ['db-ca', 'source-db-ca'] && v.all(k, k in ['name', 'secret']) && v.secret.all(k, k in ['secretName', 'items', 'defaultMode'])
+          : v.name in ['db-ca', 'source-db-ca', 'openbao-ca'] && v.all(k, k in ['name', 'secret']) && v.secret.all(k, k in ['secretName', 'items', 'defaultMode'])
             && v.secret.?defaultMode.orValue(420) == 420 && v.secret.?items == optional.of(dyn([dyn({'key': 'ca.crt', 'path': 'ca.crt'})]))
-            && (v.secret.?secretName.orValue('') == params.data.sharedCaSecret
+            && (v.secret.?secretName.orValue('') == (v.name == 'openbao-ca' ? params.data.openbaoCaSecret : params.data.sharedCaSecret)
               || (v.name == 'db-ca' && v.secret.?secretName.orValue('').matches('^ca-' + variables.serverForm + '$')))))
       reason: Forbidden
-      message: "tenant-fence: a Job in provisioning mounts a scratch folder, the certificates of its database servers and the folder of its own move"
+      message: "tenant-fence: a Job in provisioning mounts a scratch folder, the certificates of its database servers and of OpenBao, and the folder of its own move"
     # The account and the role in OpenBao belong to the mode, and the mode to the name.
     - expression: >-
         !variables.isJob || (variables.alone
@@ -405,6 +409,7 @@ spec:
     - expression: >-
         !variables.isJob || (variables.args.all(a, !a.contains('\n')) && '--tenant' in variables.args
           && size(variables.args) == 2 * size(variables.args.filter(a, a.startsWith('--')))
+          && ('--openbao-address' in variables.args) == ('--openbao-ca-file' in variables.args)
           && variables.args.filter(a, a.startsWith('--')).all(f, variables.args.exists_one(a, a == f)
             && variables.argText.matches('\n' + f + '\n(' + {
               '--mode': '[a-z-]+', '--tier': 'standard|premium', '--tenant': variables.id, '--tenant-namespace': variables.tenant,
@@ -413,7 +418,7 @@ spec:
               '--db-name': variables.db, '--db-ca-file': '/db-ca/ca[.]crt', '--source-db-ca-file': '/source-db-ca/ca[.]crt',
               '--db-host': params.data.sharedDatabaseHost.replace('.', '[.]') + '|' + variables.serverForm + '-rw[.]' + variables.tenant + '[.]svc[.]cluster[.]local[.]',
               '--source-db-host': params.data.sharedDatabaseHost.replace('.', '[.]'),
-              '--openbao-address': params.data.openbaoAddress.replace('.', '[.]'), '--openbao-auth-mount': 'kubernetes',
+              '--openbao-address': params.data.openbaoAddress.replace('.', '[.]'), '--openbao-ca-file': '/openbao-ca/ca[.]crt', '--openbao-auth-mount': 'kubernetes',
               '--openbao-role': 'provisioner|tenant-move', '--kv-mount': 'secret', '--transit-mount': 'transit',
               '--move-phase': 'copy|retire', '--move-state': 'departing|arriving|refused|accepted',
               '--generation': '[0-9]+', '--source-generation': '[0-9]+', '--stop': '[0-9]+', '--rehearsal': '[0-9]+',
