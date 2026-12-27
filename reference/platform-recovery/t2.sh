@@ -19,6 +19,11 @@
 #   R3  registry and Git both older: a suspension that only the cluster knows (F1)
 #   R4  a Git generator that fails deletes nothing
 #
+# Added on 2026-12-27, NOT RUN YET:
+#   K1  t2-left: a key in OpenBao's Transit whose tenant nobody knows (in R1): the list names it, and no key of a tenant
+#       that lives; nothing deletes it. The names come through the role platform-key-names
+#   K2  the names are not read (in R1): the list says so, and shows no empty answer
+#
 # Added after the review of 2026-12-24:
 #   M1  t2-late: purged after every copy was made, so that only its living cluster, which has nothing of it,
 #       can tell (in R3): closed, "not known" on the list, and its resume is refused
@@ -225,11 +230,24 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
     GitOps__SigningKey="$FPR" GitOps__GnupgHome="$GNUPG_DIR" Recovery__Enabled=true Recovery__Contact="the trial" \
     Recovery__Signers__0__Name=Rita Recovery__Signers__0__Fingerprint="$RITA" Recovery__Signers__1__Name=Sara Recovery__Signers__1__Fingerprint="$SARA" \
     dotnet "${WORK}/tm/TenantManager.Api.dll" recovery "$verb" --incident-file "${WORK}/incident.json" --known-list "${WORK}/known.json" \
-    --move-records none:Bruno --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "$@"
+    --move-records none:Bruno --cluster "in-cluster=${WORK}/cluster.json" --registry-at unknown --openbao-at unknown "${KEYS[@]+"${KEYS[@]}"}" "$@"
+}
+KEYS=() # the option with the names of the keys; the writing takes the file that the list was made with
+read_keys() { "${HERE}/read-transit-keys.sh" "$CTX" > "${WORK}/keys.json" || fail "the names of the keys in OpenBao were not read"; KEYS=(--transit-keys "${WORK}/keys.json"); }
+left_key() { # left_key make|there|remove: a key of a tenant that never was, as the provisioner makes them
+  local bao token
+  pf_start openbao pod/openbao-0 8200; bao="http://127.0.0.1:${PF_PORT}/v1"
+  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$(kc -n provisioning create token provisioner --duration=10m)" | curl -fsS -X POST --data-binary @- "${bao}/auth/kubernetes/login" | jq -er .auth.client_token)" || setup_fail "no sign-in as the provisioner"
+  to_key() { printf '%s' "$3" | curl -sS -o /dev/null -w '%{http_code}' -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${bao}/transit/keys/tenant-t2-left$2"; }
+  case "$1" in
+    make) expect_eq "$(to_key POST "" '{"type":"aes256-gcm96"}')" 200 "a key without a tenant" ;;
+    there) to_key GET "" "" ;;
+    remove) to_key POST /config '{"deletion_allowed":true}' >/dev/null; to_key DELETE "" "" >/dev/null ;;
+  esac
 }
 L=0
 compare() { # compare <expected verdicts>: a new list in LIST
-  L=$((L + 1)); LIST="${WORK}/list-${L}.txt"
+  L=$((L + 1)); LIST="${WORK}/list-${L}.txt"; read_keys
   recovery compare --out "$LIST" > "${WORK}/compare.out" || { cat "${WORK}/compare.out" >&2; fail "the comparison failed"; }
   sed -n '/^To sign/p;/^Open after/p' "$LIST" | sed 's/^/  /'
   expect_eq "$(verdicts "$LIST")" "$1" "verdicts of ${LIST##*/}"
@@ -316,7 +334,7 @@ all_synced() { # t2-dropped too: its sync ends since a suspended tenant has no S
 # ------------------------------------------------------------------ clean-up
 clean_up() {
   step "clean-up: every tenant t2-* offboarded"
-  sync_window null; generator 1
+  sync_window null; generator 1; left_key remove
   service_up Recovery__Enabled- Recovery__Contact- Offboarding__GraceDays=0
   local id t left
   request 200 GET /tenants "$T_READER"
@@ -447,6 +465,16 @@ R1="dropped:HELD/1 f1:OPEN/1 held:HELD/1 keep:OPEN/1 late:OPEN/1 limited:OPEN/1 
 CLUSTER_FILTER='del(.items[] | select(.kind == "Database" and .metadata.name == "tenant-t2-held"))'
 compare "$R1"; data_says t2-held "not known" "J5"
 CLUSTER_FILTER="."
+# K1 and K2, on lists that nobody signs.
+left_key make; compare "$R1"
+expect_eq "$(sed -n 's/^  nobody  \([^:]*\):.*/\1/p' "$LIST" | paste -sd , -)" "tenant-t2-left" "K1: the keys of nobody"
+grep -F "KEYS OF NOBODY in OpenBao: 1" "$LIST" >/dev/null || fail "K1: the list does not say it at its beginning"
+expect_eq "$(left_key there)" 200 "K1: the key after the comparison, which deletes none"
+KEYS=(); recovery compare --out "${WORK}/unread.txt" > "${WORK}/compare.out" || fail "K2: the comparison failed"
+grep -F "KEYS NOT READ" "${WORK}/unread.txt" >/dev/null || fail "K2: the list does not say that nobody read the names"
+if grep -F "nobody  tenant-" "${WORK}/unread.txt" >/dev/null; then fail "K2: keys on a list without names"; fi
+left_key remove
+pass "K1, K2: a key without a tenant is on the list, and no other; names that were not read are said to be unread"
 compare "$R1"; sign
 data_says t2-held there "R1"; data_says t2-dropped gone "R1"; data_says t2-wiped gone "R1"
 dates "$LIST" | sed 's/^/  /'

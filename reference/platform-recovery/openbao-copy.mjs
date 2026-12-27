@@ -43,9 +43,37 @@ export async function transit(bao) {
   });
   return out;
 }
-const LIVING = ['ready', 'suspended', 'migrating'], UNSETTLED = ['provisioning', 'failed', 'deleting'];
-/** Has this tenant both its parts for certain? One whose purge had begun, or that was not finished, may lack them. */
-const whole = (row) => LIVING.includes(row.state) && !['gone', 'unknown'].includes(row.dataGone ?? row.data);
+/** What OpenBao has of a tenant in each state of the registry: `must`, `may` or `not`. The states are those of
+ *  `tenants_state_check` in schema.sql; a test compares them.
+ *
+ *  | State                          | Key `tenant-<id>`                     | Credential `tenants/tenant-<id>/db`          |
+ *  |--------------------------------|---------------------------------------|----------------------------------------------|
+ *  | ready, suspended, migrating    | must                                  | must                                         |
+ *  | provisioning, failed, deleting | may: being made, or being deleted     | may                                          |
+ *  | deleted                        | not: a purge empties OpenBao first    | not                                          |
+ *  | departing                      | must: the tenant is only stopped      | must: a call-off opens it again              |
+ *  | departed                       | must: it opens the backups that stay  | must until the purge; not without a copy     |
+ *  | arriving                       | may: made after `arrival` is signed;  | may: being made, or that of the old copy     |
+ *  |                                | must if it had lived here before      | being removed                                |
+ *  | refused                        | may: nothing deletes it but a person; | may while the removal goes on; not once that |
+ *  |                                | must if it had lived here before      | was seen gone                                |
+ *
+ *  Without its data (`gone`, `unknown`) a purge had begun: what must be there may then be missing. The pair of a move,
+ *  `tenant-<id>--move-<generation>`, belongs to its tenant and is there from the preparation to the end of the move. */
+const always = (key, credential) => () => ({ key, credential }), lived = (r) => (Number.isInteger(r.livedAs) ? 'must' : 'may');
+export const PARTS = {
+  ready: always('must', 'must'), suspended: always('must', 'must'), migrating: always('must', 'must'),
+  provisioning: always('may', 'may'), failed: always('may', 'may'), deleting: always('may', 'may'),
+  deleted: always('not', 'not'),
+  departing: always('must', 'must'), departed: (r) => ({ key: 'must', credential: r.copyGone === true ? 'not' : 'must' }),
+  arriving: (r) => ({ key: lived(r), credential: 'may' }), refused: (r) => ({ key: lived(r), credential: r.oldCopy === false ? 'not' : 'may' }),
+};
+const parts = (row) => {
+  const p = PARTS[row.state]?.(row) ?? { key: 'may', credential: 'may' }, lost = ['gone', 'unknown'].includes(row.dataGone ?? row.data);
+  return Object.fromEntries(Object.entries(p).map(([k, v]) => [k, lost && v === 'must' ? 'may' : v]));
+};
+/** Whose a Transit key is: the tenant's own, or the pair of one of its moves; null for a key of the platform. */
+const owner = (name) => { const m = /^tenant-([^]*?)(--move-[1-9]\d*)?$/.exec(name); return m && { id: m[1], pair: Boolean(m[2]) }; };
 export async function check(bao, { versionsStored, transit: outside, known, registry }) {
   for (const [what, list] of Object.entries({ "the archive's list": known, 'the registry': registry })) if (!Array.isArray(list)) throw new Error(`${what} was not read`);
   if (typeof outside !== 'object' || !outside) throw new Error("the archive's table of Transit keys was not read");
@@ -68,20 +96,21 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
   await each(accessors, async (accessor) => { if ((await bao('POST', 'auth/token/lookup-accessor', { accessor })).status !== 200) r.tokensBroken++; });
   // 3: every living tenant of the registry has both its parts, and OpenBao knows nobody that the registry does not.
   const now = await transit(bao);
-  const parts = {
-    key: new Set(Object.keys(now).map((n) => n.split('/').at(-1)).filter((n) => n.startsWith('tenant-')).map((n) => n.slice(7))),
+  const owners = Object.keys(now).map((n) => owner(n.split('/').at(-1))).filter(Boolean);
+  const has = {
+    key: new Set(owners.filter((o) => !o.pair).map((o) => o.id)),
     credential: new Set(paths.map(([, p]) => p.match(/^tenants\/tenant-([^/]+)\//)?.[1]).filter(Boolean)),
   };
-  const tenants = new Set(Object.values(parts).flatMap((s) => [...s])); r.tenants = tenants.size;
-  for (const t of [...tenants].sort()) if (!rows.has(t)) r.tenantsWrong.push(`${t}: in OpenBao and not in the registry of the same moment`);
+  const tenants = new Set(Object.values(has).flatMap((s) => [...s])); r.tenants = tenants.size;
+  for (const t of [...new Set([...tenants, ...owners.map((o) => o.id)])].sort()) if (!rows.has(t)) r.tenantsWrong.push(`${t}: in OpenBao and not in the registry of the same moment`);
   for (const row of registry) {
-    if (![...LIVING, ...UNSETTLED, 'deleted'].includes(row.state)) r.tenantsWrong.push(`${row.id}: the registry calls it '${row.state}'`);
+    if (!Object.hasOwn(PARTS, row.state)) r.tenantsWrong.push(`${row.id}: the registry calls it '${row.state}'`);
     // A purge takes both parts out of OpenBao before the registry says deleted. The judge decides what one that is left means.
-    const left = Object.entries(parts).filter(([, has]) => has.has(row.id)).map(([part]) => part);
+    const left = Object.entries(has).filter(([, ids]) => ids.has(row.id)).map(([part]) => part), want = parts(row);
     if (row.state === 'deleted' && left.length) r.leftovers.push({ tenant: row.id, generation: row.generation, parts: left });
-    if (!whole(row)) continue;
-    r.living++;
-    const missing = Object.entries(parts).filter(([, has]) => !has.has(row.id)).map(([part]) => `no ${part}`);
+    else for (const part of left) if (want[part] === 'not') r.tenantsWrong.push(`${row.id}: ${row.state} in the registry without a copy here, and its ${part} is still in OpenBao`);
+    if (want.key === 'must' && want.credential === 'must') r.living++;
+    const missing = Object.entries(has).filter(([part, ids]) => want[part] === 'must' && !ids.has(row.id)).map(([part]) => `no ${part}`);
     if (missing.length) r.tenantsWrong.push(`${row.id}: ${missing.join(', ')}`);
   }
   // Who may read it hangs on one policy and one role, the same for all.
@@ -92,15 +121,20 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
   // The Transit keys against what was kept outside: the same number may be another key. The archive is of another
   // hour than the copy, so a tenant's key is judged by what the registry says has become of the tenant.
   for (const [name, versions] of Object.entries(outside)) {
-    const key = name.split('/').at(-1), id = key.startsWith('tenant-') ? key.slice(7) : null;
-    if (id !== null) {
+    const key = name.split('/').at(-1), of = owner(key), id = of?.id;
+    if (of) {
       const row = rows.get(id), was = before.get(id);
       if (!row) { r.transit.push(`${key}: in the archive, and the tenant is not in the registry. If the archive is younger than the moment, name a later moment or an older archive`); continue; }
-      if (row.state === 'deleted') { if (!parts.key.has(id) && !parts.credential.has(id)) r.purgedSince++; continue; }
+      // The pair of a move: deleted when that ended. Its name has the generation, so it is never made again.
+      if (of.pair && now[name] === undefined) continue;
+      if (!of.pair && row.state === 'deleted') { if (!has.key.has(id) && !has.credential.has(id)) r.purgedSince++; continue; }
+      // Being purged; or of an arrival, whose key a person deletes after a refusal.
       if (row.state === 'deleting' && now[name] === undefined) continue;
-      if (!Number.isInteger(was?.generation) || !Number.isInteger(row.generation)) { r.transit.push(`${key}: the archive's list does not say of which generation its key is`); continue; }
+      if (['arriving', 'refused'].includes(row.state) && parts(row).key !== 'must' && now[name] === undefined) continue;
+      if (!of.pair && (!Number.isInteger(was?.generation) || !Number.isInteger(row.generation))) { r.transit.push(`${key}: the archive's list does not say of which generation its key is`); continue; }
       // The id was used again: the archive holds the key of the other one. That the current one is there: check 3.
-      if (was.generation !== row.generation) { r.otherGeneration++; continue; }
+      // One that is coming back still has the key of the life before.
+      if (!of.pair && was.generation !== row.generation && was.generation !== row.livedAs) { r.otherGeneration++; continue; }
     }
     for (const [v, k] of Object.entries(versions)) {
       r.transitCompared++;
@@ -109,7 +143,7 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
     }
   }
   const kept = new Set(Object.keys(outside).map((n) => n.split('/').at(-1)));
-  for (const t of known) if (whole(t) && !kept.has(`tenant-${t.id}`)) r.transit.push(`tenant-${t.id}: the tenant is on the archive's list, and its key is not in the archive`);
+  for (const t of known) if (parts(t).key === 'must' && !kept.has(`tenant-${t.id}`)) r.transit.push(`tenant-${t.id}: the tenant is on the archive's list, and its key is not in the archive`);
   return r;
 }
 export async function revokeOthers(bao) {

@@ -166,8 +166,9 @@ step_8() {
 }
 
 copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" BAO_CA_FILE="$BAO_CA_FILE" node "${PR}/openbao-copy.mjs" "$@"; }
-# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone}]
-registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone) ORDER BY id), '[]') FROM tenants"; }
+# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone, copyGone, oldCopy, livedAs}]; the last three
+# are what a move between hubs left here (openbao-copy.mjs, PARTS)
+registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone, 'copyGone', coalesce((hub_move->>'CopyGone')::boolean, false), 'oldCopy', coalesce((hub_move->>'OldCopy')::boolean, false), 'livedAs', (hub_move->'Before'->>'Generation')::int) ORDER BY id), '[]') FROM tenants"; }
 step_9() {
   local report wrong stored code revoked
   healthy openbao openbao-db || refuse "step 8 has not brought OpenBao's database back"
@@ -272,6 +273,8 @@ recovery() { # recovery compare|apply <arguments>
   gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
   return "$rc"
 }
+read_transit_keys() { "${PR}/read-transit-keys.sh" "$CTX"; } # the names, with a role that reads no key
+names_of_keys() { [ ! -s "${1%.txt}.keys.json" ] || printf '%s' "${1%.txt}.keys.json"; } # names_of_keys <list>: the file of names that belongs to it
 step_11() {
   local n list args=() c
   [ "${1:-}" = --move-records ] || refuse "say first who knows of the moves between hubs: --move-records store, \"store:<name> and <name>\" or none:<name> (RUNBOOK.md, step 11)"
@@ -281,6 +284,9 @@ step_11() {
   for c in "$@"; do args+=(--cluster "$c"); done
   MADE="$(jq -n --arg m "$MOVES" '{moves: $m, clusters: $ARGS.positional}' --args "$@")"
   mkdir -p "${STATE}/lists"; n="$(find "${STATE}/lists" -name "${INC}-*.txt" | wc -l | tr -d ' ')"; list="${STATE}/lists/${INC}-$((n + 1)).txt"
+  # Which keys in OpenBao belong to nobody. It is a report: without the names the list is made all the same, and says so.
+  if read_transit_keys > "${list%.txt}.keys.json"; then args+=(--transit-keys "$(names_of_keys "$list")")
+  else rm -f "${list%.txt}.keys.json"; note "the names of the keys in OpenBao were NOT read: the list says so"; fi
   recovery compare "${args[@]}" --out "$list" || refuse "the comparison did not make a list that can be signed"
   SAID="list ${list}, to be signed by two people, after asking who gave orders since ${MOMENT}"
 }
@@ -289,6 +295,7 @@ step_12() {
   [ "$#" = 3 ] || refuse "name the list and the two signatures"
   args=(--move-records "$(jq -er .moves <<<"$FILE")") || refuse "step 11 did not record who knows of the moves between hubs: run it again"
   while read -r c; do args+=(--cluster "$c"); done < <(jq -r '.clusters[]' <<<"$FILE")
+  c="$(names_of_keys "$1")"; [ -z "$c" ] || args+=(--transit-keys "$c") # those that the signed list was made with
   # From here on the writers of the repositories have a password, new ones; the service still writes nothing.
   # A try killed between the two Secrets, or before the restart, is brought to its end.
   if ! git_writers_agree; then

@@ -46,7 +46,13 @@ public sealed record ClosingRequest(string? To);
 public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, string? NotInForce, int Stop, int? Rehearsal, string? Build, string? Record, bool Stored, bool Accepted, bool Accepting, bool Taken,
     int? CopiedStop, int? CopiedRehearsal, DateTimeOffset? PurgeAfter, DateTimeOffset? CopyPurgeAfter, bool CopyGone, string? ReturnAskedBy, string? ReturnAgreedBy, string? Doubt)
 {
-    public static MoveView? From(Tenant t)
+    /// <summary>When the <c>arrival</c> of the move under way was signed; null when none is, or the observer has not looked yet.</summary>
+    public DateTimeOffset? UnderWaySince { get; init; }
+
+    /// <summary>It has been under way for longer than <c>Observer:MoveLateMinutes</c>: somebody finishes it, or calls it off.</summary>
+    public bool Late { get; init; }
+
+    public static MoveView? From(Tenant t, ProductStatus? seen = null)
     {
         if (t.HubMove is not { } move)
         {
@@ -56,7 +62,7 @@ public sealed record MoveView(string? Hub, int? HubGeneration, string Closed, st
         var left = t.State is TenantStates.Departed or TenantStates.Refused;
         var closed = left ? said!.Closed : move.Mark;
         return new MoveView(move.Hub, move.HubGeneration, closed, ClosedMarks.Rank(move.Mark) > ClosedMarks.Rank(closed) ? move.Mark : null, move.Stop, move.Rehearsing ? move.Rehearsal : null,
-            move.Build, said?.Name, move.Stored, move.Accepted, move.Accepting, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.CopyGone, move.ReturnAskedBy, move.ReturnAgreedBy, move.Doubt);
+            move.Build, said?.Name, move.Stored, move.Accepted, move.Accepting, move.Taken, move.CopiedStop, move.RehearsalRun, left ? null : move.PurgeAfter, left ? move.PurgeAfter : null, move.CopyGone, move.ReturnAskedBy, move.ReturnAgreedBy, move.Doubt) { UnderWaySince = seen?.MoveOf(t.Id)?.Since, Late = seen?.MoveOf(t.Id)?.Late == true };
     }
 }
 

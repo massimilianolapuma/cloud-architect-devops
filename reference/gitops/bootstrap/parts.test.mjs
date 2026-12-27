@@ -69,8 +69,15 @@ test('OpenBao: the provisioner makes and deletes the entry of a stop, and change
   // So the pair of a move, which is of another type, it can delete and not make.
   assert.deepEqual(set.filter((r) => r.parameters).map((r) => r.parameters), [{ type: ['aes256-gcm96'], deletion_allowed: [true] }]);
 });
+test('OpenBao: who asks for the names of the keys gets names, and nothing of a key', () => {
+  const set = rules('platform-key-names');
+  assert.deepEqual(set, [{ path: 'transit/keys', capabilities: ['list'], parameters: null }]);
+  for (const path of ['transit/keys/tenant-acme', 'transit/export/encryption-key/tenant-acme', 'transit/decrypt/tenant-acme', 'transit/encrypt/tenant-acme', 'transit/backup/tenant-acme', 'transit/keys/tenant-acme/config', 'secret/data/tenants/tenant-acme/db', 'sys/mounts', 'sys/policies/acl/platform-key-names']) assert.equal(may(set, path), 'deny', path);
+  assert.deepEqual(sent('auth/kubernetes/role/platform-key-names'), { bound_service_account_names: ['platform-key-names'], bound_service_account_namespaces: ['control-plane'], token_policies: ['platform-key-names'], token_ttl: 120, token_max_ttl: 120 });
+  assert.equal(yaml(readFileSync(join(here, 'manifests/service-key.yaml'), 'utf8')).filter((o) => o.kind === 'ServiceAccount' && o.metadata.name === 'platform-key-names' && o.metadata.namespace === 'control-plane' && o.automountServiceAccountToken === false).length, 1);
+});
 test('OpenBao: every policy is its own file, and without an accessor nothing goes on', () => {
-  for (const p of ['oa-admin', 'oa-req-oa-a', 'oa-req-oa-b', 'oa-approver']) assert.equal(policy(p), readFileSync(join(here, `openbao/${p}.hcl`), 'utf8'));
+  for (const p of ['oa-admin', 'oa-req-oa-a', 'oa-req-oa-b', 'oa-approver', 'platform-key-names']) assert.equal(policy(p), readFileSync(join(here, `openbao/${p}.hcl`), 'utf8'));
   const r = bash(`bao_root() { [ "$1" = GET ] || cat > /dev/null; case "$2" in sys/policies/acl/tenant-move) touch "$OUT/written" ;; sys/auth) echo '{}' ;; esac; }\nwait_for() { :; }\nbao_configure`);
   assert.notEqual(r.status, 0); assert.match(r.stderr, /no accessor/); assert.equal(existsSync(join(r.dir, 'written')), false);
 });

@@ -39,15 +39,23 @@ public static class ListSignatures
     }
 
     /// <summary>The fingerprint of the primary key of the one good signature in the file; null if there is anything else in it.</summary>
-    internal static async Task<string?> SignedByAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct)
+    internal static async Task<string?> SignedByAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct) =>
+        (await SignatureAsync(list, signatureFile, gnupgHome, ct))?.Fingerprint;
+
+    /// <summary>The same, and the hour that is inside the signature: whoever changes it breaks the signature.</summary>
+    internal static async Task<(string Fingerprint, DateTimeOffset At)?> SignatureAsync(byte[] list, string signatureFile, string? gnupgHome, CancellationToken ct)
     {
         var (exit, output) = await Gnupg.RunAsync(["--batch", "--no-auto-key-retrieve", "--status-fd", "1", "--verify", "--", Path.GetFullPath(signatureFile), "-"], list, gnupgHome, ct);
         var status = output.Split('\n').Where(l => l.StartsWith("[GNUPG:] ", StringComparison.Ordinal)).Select(l => l[9..].Trim().Split(' ')).ToList();
         // GOODSIG and not only VALIDSIG: an expired or revoked key gives a VALIDSIG too.
         var good = status.Count(l => l[0] == "GOODSIG");
         var valid = status.Where(l => l[0] == "VALIDSIG").ToList();
-        return exit == 0 && status.Count(l => l[0] == "NEWSIG") == 1 && good == 1 && valid.Count == 1 ? valid[0][^1] : null;
+        return exit == 0 && status.Count(l => l[0] == "NEWSIG") == 1 && good == 1 && valid.Count == 1 && MadeAt(valid[0]) is { } at ? (valid[0][^1], at) : null;
     }
+
+    /// <summary>VALIDSIG names the key, the day, and then the moment in seconds.</summary>
+    private static DateTimeOffset? MadeAt(string[] valid) =>
+        valid.Length > 3 && long.TryParse(valid[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
 }
 
 /// <summary>Runs <c>gpg</c> with an argument list, never through a shell, and gives it its input on the standard input.</summary>

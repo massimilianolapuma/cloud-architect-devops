@@ -10,8 +10,8 @@ public interface IMoveSeal
 {
     Task<string> SignAsync(string text, CancellationToken ct);
 
-    /// <summary>The text of the file and the fingerprint of the one key whose good signature it has; refuses anything else.</summary>
-    Task<(string Text, string Fingerprint)> OpenAsync(string file, CancellationToken ct);
+    /// <summary>The text of the file, the fingerprint of the one key whose good signature it has, and when that was made; refuses anything else.</summary>
+    Task<(string Text, string Fingerprint, DateTimeOffset At)> OpenAsync(string file, CancellationToken ct);
 }
 
 /// <summary>With GnuPG, and the key that signs the commits of the service.</summary>
@@ -27,15 +27,15 @@ public sealed class GnupgSeal(string signingKey, string? gnupgHome) : IMoveSeal
         return exit == 0 && Split(file) == text.Length ? file : throw new InvalidOperationException("gpg did not sign");
     }
 
-    public async Task<(string Text, string Fingerprint)> OpenAsync(string file, CancellationToken ct)
+    public async Task<(string Text, string Fingerprint, DateTimeOffset At)> OpenAsync(string file, CancellationToken ct)
     {
         var at = Split(file) ?? throw new MoveRefusedException("not one text with one signature after it");
         var signature = Path.GetTempFileName();
         try
         {
             await File.WriteAllTextAsync(signature, file[at..], ct);
-            var by = await ListSignatures.SignedByAsync(System.Text.Encoding.UTF8.GetBytes(file[..at]), signature, gnupgHome, ct);
-            return (file[..at], by ?? throw new MoveRefusedException("no good signature of this text"));
+            var by = await ListSignatures.SignatureAsync(System.Text.Encoding.UTF8.GetBytes(file[..at]), signature, gnupgHome, ct);
+            return by is var (fingerprint, made) ? (file[..at], fingerprint, made) : throw new MoveRefusedException("no good signature of this text");
         }
         finally
         {
@@ -53,7 +53,11 @@ public sealed class GnupgSeal(string signingKey, string? gnupgHome) : IMoveSeal
 }
 
 /// <summary>A record with the file that it was read from.</summary>
-public sealed record SignedRecord(MoveRecord Record, string File);
+public sealed record SignedRecord(MoveRecord Record, string File)
+{
+    /// <summary>When it was signed, by the clock of the hub that signed it. The hour is part of the signature.</summary>
+    public DateTimeOffset SignedAt { get; init; }
+}
 
 public sealed record SignedIdList(IdList List, string File);
 
@@ -68,17 +72,17 @@ public sealed class MoveBook(MoveOptions options, IMoveSeal seal)
 
     public async Task<SignedRecord> OpenAsync(string file, CancellationToken ct)
     {
-        var (text, by) = await seal.OpenAsync(file, ct);
+        var (text, by, at) = await seal.OpenAsync(file, ct);
         var record = MoveRecord.Parse(text);
         CheckHubs(record.Source, record.Target);
         CheckKey(record.ShutOut is not null ? options.EmergencyKey : KeyOf(record.Signer), by,
             record.ShutOut is not null ? "a refusal by two people counts with the emergency key only" : $"a record `{record.Kind}` counts with the key of {record.Signer} only");
-        return new SignedRecord(record, file);
+        return new SignedRecord(record, file) { SignedAt = at };
     }
 
     public async Task<SignedIdList> OpenListAsync(string file, CancellationToken ct)
     {
-        var (text, by) = await seal.OpenAsync(file, ct);
+        var (text, by, _) = await seal.OpenAsync(file, ct);
         var list = IdList.Parse(text);
         CheckHubs(list.Source, list.Target);
         CheckKey(KeyOf(list.Source), by, $"this list counts with the key of {list.Source} only");

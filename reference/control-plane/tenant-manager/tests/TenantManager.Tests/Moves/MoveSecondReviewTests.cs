@@ -277,7 +277,7 @@ public sealed class MoveSecondReviewTests : IClassFixture<SignersFixture>, IDisp
 
         public Task<string> SignAsync(string text, CancellationToken ct) => seal.SignAsync(text, ct);
 
-        public Task<(string Text, string Fingerprint)> OpenAsync(string file, CancellationToken ct) { Opened++; return seal.OpenAsync(file, ct); }
+        public Task<(string Text, string Fingerprint, DateTimeOffset At)> OpenAsync(string file, CancellationToken ct) { Opened++; return seal.OpenAsync(file, ct); }
     }
 
     // S3: a signature that was good is not looked at again; another file under the same name is.

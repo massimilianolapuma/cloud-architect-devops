@@ -55,6 +55,7 @@ expect "one write verb in all" "$(q 'select(.kind == "Role" or .kind == "Cluster
 expect "project whose windows are read" "$(env Observer__Project)" "tenants"
 expect "one Application per tenant unless a project of the products is given" "$(q "${dep} | .spec.template.spec.containers[0].env[] | select(.name == \"Observer__ProductsProject\") | \"[\" + .value + \"]\"")" "[]"
 expect "late after 30 minutes: a deletion, and a purge that waits for Pods" "$(env Observer__DeletionLateMinutes) $(env Observer__PurgePodsLateMinutes)" "30 30"
+expect "a move between hubs is reported after a day" "$(env Observer__MoveLateMinutes)" "1440"
 expect "how late a comparison has to be before a tier change goes on" "$(env Observer__CloseSettleSeconds)" "240"
 project_rule() { q "${vap} | .spec.validations[] | select(.message | test(\"in project\")) | .expression + \" | \" + .message"; }
 expect "admission policy: one project" "$(project_rule)" "object.spec.project == 'tenants' | tenant-manager may start a sync in project tenants only"

@@ -82,7 +82,7 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t), ProductWaits = t.ProductIsHeldBack, WaitsForPods = products.PodsOf(t.Id) };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t, products), ProductWaits = t.ProductIsHeldBack, WaitsForPods = products.PodsOf(t.Id) };
 }
 
 public static partial class TenantEndpoints
