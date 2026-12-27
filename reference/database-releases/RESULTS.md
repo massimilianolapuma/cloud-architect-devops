@@ -144,6 +144,8 @@ Versions: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (Developer edition, under R
 - **A change of tier (K3)**, and so the owner of a premium tenant as a `DatabaseRole`.
 - **R3, R4 and the gate on the cluster**, and a purge with registered copies.
 - **The list "Failures, on request"** except the returned file: a repaired migration with `retry.refresh: true`, a migration longer than its deadline, a suspension with a long statement, SQL Server with a login made again after a restore, MongoDB with three members and a change of primary. No task exists for them.
-- **The two rules of 2026-12-27 on the cluster**: a missing own login, and the mark on an empty database. `cluster/check.sh` still writes the mark by hand, and K1 to K3 have not run with these programs.
+- **The proof on the platform (L8, L9, L10)**, written on 2026-12-27 and not run. **Every run on the cluster in the table above is of the proof before it**: a stage of its own, with a tenant chart, a writer and tenant files of this piece, which are gone. Offline its way was gone through with the real release writer and the real charts (`cluster/plan.test.mjs`); `tenant-manager`, Argo CD and the databases were played there.
+- **Of the engines, since the run of commit `457ee43`**: the case of E3 "a new tenant whose list names a second release already", with its correction for .NET (the schema `app` is not named before it exists), and 1.4 as the `previous` of 1.5.1.
+- **A missing own login on the cluster**: the platform makes the login before the release, so no case there meets it.
 - Exit 12 with a retry by Kubernetes; the writer's waves on a cluster; the deadline of 1,800 s.
 - Any cloud or managed service; RKE2; SQL Server Standard; Alembic on SQL Server; large tables; forges and approvals.

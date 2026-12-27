@@ -18,7 +18,7 @@ file and gives each tenant its own chart. Names are invented.
 
 | Command | Does | Needs a person |
 |---|---|---|
-| `promote` | Opens the next step of a build: writes the files of at most ten tenants of that wave and `waves.yaml` in one signed commit. An emergency goes back one release at most, and then for the whole wave | Yes: an approval record, or `--emergency` with a reason |
+| `promote` | Opens the next step of a build: writes the files of at most ten tenants of that wave and `waves.yaml` in one signed commit. An emergency goes back one release at most, and then for the whole wave; a second way back waits until the state of the hub shows the first as applied | Yes: an approval record, or `--emergency` with a reason |
 | `promote --again <id>` | Raises `attempt` for one tenant whose migration failed, or sends a build again that the tenant had to give back. Build and attempt name one deployment: a build that a tenant had before gets the next attempt too. Refused for a premium tenant, which belongs to no step, and for any tenant once a later build has started in that environment | Yes |
 | `follow` | Writes the first file of a tenant, restores a lost one, with `--state` brings every open tenant of an open step forward (see below), moves a premium tenant in an open window, removes a file after a signed `offboard` | No: only what a step already allows |
 | `follow`, for a tenant that arrived from another hub | Writes its first file with the chart digest in the tenant file's `arrivalChart`, whatever the step of its ring says, or refuses the run: no record of that digest, or a build refused here. A promotion that would write another first file is refused too | No |

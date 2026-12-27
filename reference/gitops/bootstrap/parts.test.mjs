@@ -168,9 +168,6 @@ test('what works in provisioning can read the copy of the certificate, and not t
   assert.deepEqual(rights('provisioning', 'shared-ca-reader'), ['data secrets shared-ca-public get']); assert.deepEqual(rights('data', 'shared-ca-copier'), ['data secrets shared-ca get']);
   assert.deepEqual(CA.filter((o) => o.kind === 'ExternalSecret').map((o) => [o.metadata.namespace, o.spec.target.name, o.spec.data, o.spec.dataFrom]), [['data', 'shared-ca-public', [{ secretKey: 'ca.crt', remoteRef: { key: 'shared-ca', property: 'ca.crt' } }], undefined],
     ['provisioning', 'shared-ca-cert', [{ secretKey: 'ca.crt', remoteRef: { key: 'shared-ca-public', property: 'ca.crt' } }], undefined]]);
-  // reference/database-releases/cluster makes and deletes objects in `data` too.
-  const theirs = yaml(readFileSync(join(here, '../../database-releases/cluster/ca.yaml'), 'utf8')).map((o) => `${o.kind} ${o.metadata.namespace}/${o.metadata.name}`);
-  assert.deepEqual(CA.map((o) => `${o.kind} ${o.metadata.namespace}/${o.metadata.name}`).filter((k) => theirs.includes(k)), []);
 });
 test('the certificate is copied in `data` first, and the part ends only when both copies are the server\'s', () => {
   const cluster = (stale) => `wait_for() { shift 2; "$@"; }\nsecret_exists() { :; }\n${APPLY} *annotate*) ;; *) echo '{}' ;; esac; }\nsecret_field() { case "$1/$2" in data/shared-ca) echo NEW ;; ${stale}) echo OLD ;; *) echo NEW ;; esac; }\npart_shared_ca`;
