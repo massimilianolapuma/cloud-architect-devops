@@ -125,7 +125,7 @@ export function world() {
       const text = w.read(env, `${env}/releases/local/${t.id}.yaml`); const f = text && parseRelease(`${env}/releases/local/${t.id}.yaml`, text);
       const chart = f?.generation === t.generation ? f.release.chart : `sha256:${'0'.repeat(64)}`;
       const { product, ...rest } = more[t.id] ?? {};
-      return { id: t.id, env, generation: t.generation, state: t.lifecycle === 'active' ? 'ready' : t.lifecycle, logins: t.logins ?? null, loginsWait: Boolean(t.loginsLeave), product: { chart, applied: t.lifecycle === 'active', ...product }, ...rest };
+      return { id: t.id, env, generation: t.generation, state: t.lifecycle === 'active' ? 'ready' : t.lifecycle, logins: t.logins ?? null, loginsWait: Boolean(t.loginsLeave), product: { chart, placeholder: f?.generation !== t.generation, applied: t.lifecycle === 'active', ...product }, ...rest };
     }) };
   };
   w.approval = (env, buildVersion, step, more = {}) => ({

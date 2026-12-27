@@ -195,6 +195,8 @@ function whyNot(ctx, t, file, { record, tgz }, text) {
     if (record.previous !== now.number) return `it has ${now.number}, and before ${record.build} comes ${record.previous ?? 'none'}: one release at a time`;
   }
   const asOwner = worksAsOwner(t, tgz, text);
+  // Neither a file nor a history, and the product is there: somebody knows more than this repository.
+  if (!now && s?.product && s.product.placeholder !== true) return 'it never had a release file, and the hub shows a product';
   if (!now && asOwner) return null;
   if (!ctx.state) return 'the state of the hub is not given (--state)';
   if (!s) return 'the state of the hub does not have it';
@@ -276,6 +278,17 @@ export function* history({ o, releases }, t) {
 export function* life(ctx, t) {
   for (const x of history(ctx, t)) { yield x; if (x.subject === `release(${ctx.o.env}): restore ${t.id}`) return; }
 }
+// What a tenant has: its file, or the last one if that is lost. A file that is not there does not say that there never was one.
+const lastFile = (ctx, t) => presentFile(ctx, t) ?? history(ctx, t).next().value?.f ?? null;
+/** Whether this generation ever had a release file, whoever signed it: true, false, or null if a version cannot be read. */
+export function everHad({ releases }, t) {
+  let clear = true;
+  for (const c of releases.log('HEAD', '--', fileOf(t))) {
+    const text = releases.read(fileOf(t), c.sha); if (text === null) continue; // the commit that took it away
+    try { if (parseRelease(fileOf(t), text).generation === t.generation) return true; } catch { clear = false; }
+  }
+  return clear ? false : null;
+}
 const had = (ctx, t, build) => [...life(ctx, t)].some(({ f }) => f.release.build === build);
 // Build and attempt name one deployment of a tenant, its migration Job and its event: a build that the
 // tenant had before gets the next attempt.
@@ -320,7 +333,7 @@ export const promote = (o) => again(o, async () => {
   if (o.again && !wave.length) stop(`${o.again}: no such tenant at step ${o.step}`);
   const ready = []; const held = [];
   for (const t of wave) {
-    const file = presentFile(ctx, t); const now = file?.release;
+    const file = lastFile(ctx, t); const now = file?.release;
     const back = now && RELEASE_BUILD.test(now.build) && compare(now.build, o.build) > 0;
     if (back && !o.emergency) stop(`${t.id} runs ${now.build}: going back to ${o.build} is an emergency`);
     if (back && now.number !== numberOf(o.build)) {
@@ -379,7 +392,7 @@ export const follow = (o) => again(o, async () => {
   const standing = {};
   const whyStands = (step) => (standing[step] ??= [(() => {
     const entry = good.filter((s) => s.step === step).at(-1); if (!entry) return null;
-    const members = followed.filter((t) => t.ring !== 'premium' && stepOf(ctx, t, clusters) === step).map((t) => ({ t, now: presentFile(ctx, t)?.release })).filter((x) => x.now);
+    const members = followed.filter((t) => t.ring !== 'premium' && stepOf(ctx, t, clusters) === step).map((t) => ({ t, now: lastFile(ctx, t)?.release })).filter((x) => x.now);
     const have = members.filter((x) => x.now.build === entry.build); const gaveBack = members.filter((x) => compare(x.now.build, entry.build) < 0 && had(ctx, x.t, entry.build));
     if (gaveBack.length * 10 > have.length + gaveBack.length) return `step ${step} stands: ${gaveBack.map((x) => x.t.id).join(', ')} had to give ${entry.build} back`;
     const waits = have.filter((x) => x.t.lifecycle === 'active' && !shows(hubSays(ctx, x.t), x.now.chart));
@@ -456,7 +469,7 @@ export const snapshot = (o) => again(o, async () => {
   for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle === 'active' && !moving(x))) {
     checkArrival(ctx, t, built.record.chart);
     const text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
-    const why = whyNot(ctx, t, presentFile(ctx, t), built, text);
+    const why = whyNot(ctx, t, lastFile(ctx, t), built, text);
     if (why) { log(`  ${t.id}: passed over: ${why}`); continue; }
     changes[fileOf(t)] = text; written.push(t);
   }

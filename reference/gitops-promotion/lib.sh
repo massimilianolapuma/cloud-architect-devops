@@ -101,11 +101,12 @@ writer() { # writer <command> <env> <arguments>
 # hub_state: what tenant-manager's GET /tenants would say of the tenants here, made from their Applications; prints the file.
 # No tenant-manager runs in this piece: every tenant counts as ready, and none has logins (its builds work as the owner).
 hub_state() {
-  kc -n argocd get applications.argoproj.io -l cad.piece=gitops-promotion -o json | jq '[.items[] | . as $a
+  kc -n argocd get applications.argoproj.io -l cad.piece=gitops-promotion -o json | jq --arg placeholder "$(digest placeholder)" '[.items[] | . as $a
     | (.spec.sources[1].helm.parameters | map({key: .name, value: .value}) | from_entries) as $p
     | ([.status.sync.comparedTo.sources[1]?.targetRevision][0]) as $compared
+    | (if .status.sync.status == "Synced" then $compared else (.status.history // [] | last | .revisions[1]?) end) as $chart
     | {id: $p.expectedId, env: $p.expectedEnv, generation: ($p.expectedGeneration | tonumber), state: "ready", logins: null, loginsWait: false, product: {
-        chart: (if .status.sync.status == "Synced" then $compared else (.status.history // [] | last | .revisions[1]?) end),
+        chart: $chart, placeholder: ($chart == $placeholder),
         applied: (.status.sync.status == "Synced" and .status.health.status == "Healthy" and $a.operation == null and .status.operationState.phase == "Succeeded"
           and ([.status.conditions[]? | select(.type | test("Error$"))] | length) == 0 and $compared == .spec.sources[1].targetRevision)}}]' > "${STATE}/hub-state.json"
   echo "${STATE}/hub-state.json"

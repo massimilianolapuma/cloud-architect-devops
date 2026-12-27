@@ -34,7 +34,11 @@ export class Repo {
     return this.gitWithin(ms, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0];
   }
   read(path, at = 'HEAD') {
-    try { return this.git('show', `${at}:${path}`); } catch { return null; }
+    try { return this.git('show', `${at}:${path}`); } catch (e) {
+      // Not there, or there and not readable (a damaged or a partial clone): the first is an answer, the second is none.
+      if (this.git('ls-tree', '--name-only', at, '--', path).trim()) throw new Error(`${path} is in ${at} and cannot be read: ${(e.stderr || e.message).trim()}`);
+      return null;
+    }
   }
   list(prefix, at = 'HEAD') {
     return this.git('ls-tree', '-r', '--name-only', at, '--', prefix).split('\n').filter(Boolean);
@@ -42,7 +46,10 @@ export class Repo {
   // Newest first: { sha, signer, seal, merge, subject }. The writer never merges.
   // Anybody who can push writes messages: records end with NUL, which a message cannot hold, trailers
   // are unfolded, and the free text comes last. A line made to look like a trusted commit stays text.
+  // A clone that is cut short has no history to ask: what is not in it would count as what never happened.
   log(...args) {
+    this.whole ??= this.git('rev-parse', '--is-shallow-repository').trim() === 'false';
+    if (!this.whole) throw new Error(`${this.dir} is a shallow clone: the whole history is needed`);
     return this.git('log', '-z', '--first-parent', '--format=%H%x09%G?%x09%GP%x09%P%x09%(trailers:key=Argocd-gpg-seal,valueonly,unfold,separator=%x20)%x09%s', ...args)
       .split('\0').filter(Boolean).map((record) => {
         const [sha, state, fpr, parents, seal, ...subject] = record.split('\t');

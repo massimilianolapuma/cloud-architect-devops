@@ -5,7 +5,9 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { parseRelease, renderRelease } from './format.mjs';
+import { Repo } from './repo.mjs';
 import { adopt, follow, giveBack, snapshot } from './release-writer.mjs';
 
 after(cleanup);
@@ -131,4 +133,27 @@ test('F12 a restored tenant starts with the build of that moment and gets the la
 test('F12 the state is a list for a hub of this run', async () => {
   const w = start({ id: 'acme' }); await go(w, '1.5.0');
   await writesNothing(w, 'test', () => go(w, '1.6.0', { state: { other: [] } }), /no hub here/); await writesNothing(w, 'test', () => go(w, '1.6.0', { state: { local: { detail: 'x' } } }), /not a list/);
+});
+test('F12 a lost release file is not a tenant without a release: a promotion goes on from what it had', async () => {
+  const w = start({ id: 'acme' }); await go(w, '1.6.0'); await go(w, '1.7.0'); const lose = () => commit(w.nonprod, keys.writer, 'lost', { [pathOf('acme')]: null }); lose();
+  const said = []; const o = { log: (l) => said.push(l), state: { local: w.state('test').local.map((t) => ({ ...t, product: { chart: builds['1.7.0'].chart, placeholder: false, applied: true } })) } };
+  await writesNothing(w, 'test', () => go(w, '1.9.0', o), /nobody/); assert.match(said.join('\n'), /it has 1\.7, and before 1\.9\.0 comes 1\.8/);
+  await writesNothing(w, 'test', () => go(w, '1.6.0', o), /going back to 1\.6\.0 is an emergency/); await writesNothing(w, 'test', () => go(w, '1.5.0', { ...o, ...urgent }), /one release at most/);
+  await writesNothing(w, 'test', () => back(w, 'acme', '1.6.0'), /no release file/);
+  put(w, { id: 'acme', logins: ['1.8', '1.7'] }); await go(w, '1.8.0', o); assert.equal(buildOf(w, 'acme'), '1.8.0', 'control: the next release');
+});
+test('F12 a first release does not go to a tenant whose product the hub shows', async () => {
+  const w = start({ id: 'acme', logins: ['1.6'] }, { id: 'beta', logins: undefined }); const said = []; const hub = { product: { placeholder: false } };
+  await writesNothing(w, 'test', () => go(w, '1.6.0', { state: w.state('test', { acme: hub, beta: hub }), log: (l) => said.push(l) }), /nobody/); assert.match(said.join('\n'), /acme: .*the hub shows a product/);
+  await writesNothing(w, 'test', () => go(w, '1.6.2', { state: w.state('test', { acme: hub, beta: hub }) }), /works as the owner|nobody/);
+});
+test('F12 a clone that is cut short is refused by every command: its history would say that nothing ever happened', async () => {
+  const w = start({ id: 'acme' }); await go(w, '1.6.0'); await go(w, '1.7.0'); await back(w, 'acme', '1.6.0');
+  const cut = (name) => { const dir = `${w.dir}/shallow-${name}`; git(w.dir, 'clone', '-q', '--depth', '1', `file://${w.dir}/${name}.git`, dir); return dir; }; const releases = cut('releases'); const tenants = { local: { dir: cut('tenants'), key: keys['tenant-manager'] } };
+  for (const more of [{ releases }, { tenants }]) for (const run_ of [() => go(w, '1.7.1', more), () => follow(w.opts('test', { state: w.state('test'), ...more })), () => giveBack(w.opts('test', { tenant: 'acme', state: w.state('test'), ...more }))]) await writesNothing(w, 'test', run_, /shallow/);
+});
+test('F12 a file that is there and cannot be read is not a file that is not there', async () => {
+  const w = start({ id: 'acme' }); await go(w, '1.6.0'); const dir = `${w.dir}/damaged`; git(w.dir, 'clone', '-q', `${w.dir}/releases.git`, dir); const repo = new Repo(dir).fetch(); const blob = git(dir, 'rev-parse', `HEAD:${pathOf('acme')}`);
+  assert.equal(repo.read(pathOf('nobody')), null); const at = `${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`; chmodSync(at, 0o644); writeFileSync(at, 'x');
+  assert.throws(() => repo.read(pathOf('acme')), /cannot be read/);
 });

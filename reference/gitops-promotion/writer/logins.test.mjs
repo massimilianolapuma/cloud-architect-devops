@@ -2,11 +2,13 @@
 // (ADR 0014). Real Git, GnuPG and Helm on throwaway repositories; the service is a server in this process.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, builds, cleanup, commit, keys, step, tenantFile, text, world } from './testkit.mjs';
+import { renderRelease } from './format.mjs';
 import { logins, wanted } from './logins.mjs';
 import { giveBack, promote } from './release-writer.mjs';
 
@@ -73,6 +75,34 @@ test('F11 nothing is asked for: a patch, a release as the owner, a tenant that i
   for (const [more, why] of [[{ lifecycle: 'suspended' }, /suspended/], [{ productWaits: true }, /waiting/], [{ move: 'departing', stop: 1 }, /departing/], [{ tier: 'premium', ring: 'premium' }, /premium/]]) { w.acme({ logins: ['1.7'], ...more }); assert.match((await asked(w, { build: '1.8.0' })).why, why); }
   const v = start(); await roll(v, '1.6.2'); build('1.7.5'); v.record('1.7.5'); assert.match((await asked(v, { build: '1.7.5' })).why, /works as the owner.*no login/);
   await assert.rejects(logins(v.opts('test', { build: '1.7.0', ask: async () => ({ status: 202 }) })), /--state/);
+});
+// No release file is not "never had one": the file can be lost while the product runs, and the owner does not come back.
+const both = async (w, more) => [(await asked(w, { build: '1.8.0', ...more })), (await asked(w, { ownerLeaves: true, ...more }))];
+const lose = (w) => commit(w.nonprod, keys.writer, 'lost', { 'test/releases/local/acme.yaml': null });
+test('F11 a release file that is missing: nothing is asked for a tenant that had one, with --owner-leaves neither', async () => {
+  const w = start(); await roll(w, '1.6.2'); w.acme({ logins: ['1.7', 'owner'] }); lose(w);
+  const gone = { hub: { acme: { product: { placeholder: true } } } }; // even if the hub shows no product any more
+  for (const more of [{}, gone]) for (const r of await both(w, more)) { assert.equal(r.list, null); assert.match(r.why, /release file is missing: run follow first/); }
+  // A file of an earlier generation is no file of this one; here this generation had one too.
+  const f = renderRelease({ env: 'test', id: 'acme', generation: 1, release: { number: '1.6', build: '1.6.2', commit: builds['1.6.2'].commit, chart: builds['1.6.2'].chart, attempt: 1, config: { commit: builds['1.6.2'].commit, values: {} } } });
+  const v = start(); await roll(v, '1.6.2'); v.acme({ generation: 2, logins: ['1.7', 'owner'] });
+  assert.deepEqual((await both(v)).map((r) => r.list), [['1.8'], ['1.7']], 'control: generation 2 never had a release');
+  commit(v.nonprod, keys.writer, 'generation 2', { 'test/releases/local/acme.yaml': f.replace('generation: 1', 'generation: 2') }); commit(v.nonprod, keys.writer, 'the older file again', { 'test/releases/local/acme.yaml': f });
+  for (const r of await both(v)) assert.match(r.why, /missing: run follow first/);
+});
+test('F11 a truly new tenant: its first login, and the owner may go; not if the hub shows a product, or shows nothing', async () => {
+  const w = start(); w.acme({ logins: ['1.7', 'owner'] }); assert.deepEqual((await both(w)).map((r) => r.list), [['1.8'], ['1.7']], 'control');
+  for (const product of [{ placeholder: false }, { placeholder: undefined }]) for (const r of await both(w, { hub: { acme: { product } } })) assert.match(r.why, /hub does not show .* without a product/);
+  // One that arrived ran at the other hub: its first file here is follow's.
+  w.acme({ logins: ['1.7', 'owner'], arrivalChart: builds['1.7.0'].chart }); for (const r of await both(w)) assert.match(r.why, /arrived.*run follow first/);
+});
+test('F11 a history that is cut short or cannot be read proves nothing', async () => {
+  const w = start(); await roll(w, '1.6.2'); w.acme({ logins: ['1.7', 'owner'] }); lose(w); const more = { hub: { acme: { product: { placeholder: true } } } };
+  const shallow = join(w.dir, 'shallow'); execFileSync('git', ['clone', '-q', '--depth', '1', `file://${w.dir}/releases.git`, shallow]);
+  for (const what of [{ build: '1.8.0' }, { ownerLeaves: true }]) await assert.rejects(asked(w, { ...what, ...more, releases: shallow }), /shallow/);
+  // A version of the file that is signed and is no release file: of which generation, nobody can say.
+  const v = start(); v.acme({ logins: ['1.7', 'owner'] }); commit(v.nonprod, keys.writer, 'by hand', { 'test/releases/local/acme.yaml': 'generation: ?\n' }); lose(v);
+  for (const r of await both(v)) assert.match(r.why, /history.*cannot be read/);
 });
 test('F11 one tenant, one step, and what the service refuses', async () => {
   const w = start(); await roll(w, '1.6.2'); put(w, { id: 'other' });

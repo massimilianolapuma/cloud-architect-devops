@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { numberOf, parseRelease } from './format.mjs';
 import { renderChart } from './chart.mjs';
-import { buildOf, compare, configuration, context, fileOf, life, liveTenants, moving, releaseText, shows, stepOf, worksAsOwner } from './release-writer.mjs';
+import { buildOf, compare, configuration, context, everHad, fileOf, life, liveTenants, moving, releaseText, shows, stepOf, worksAsOwner } from './release-writer.mjs';
 
 const stop = (message) => { throw new Error(message); };
 const newestFirst = (list) => [...list].sort((a, b) => (a === 'owner' ? 1 : b === 'owner' ? -1 : compare(`${b}.0`, `${a}.0`)));
@@ -54,6 +54,15 @@ async function forTenant(ctx, t, config, live) {
   if (s.loginsWait !== false) return { why: 'a list waits already' };
   if (JSON.stringify(s.logins ?? null) !== JSON.stringify(t.logins ?? null)) return { why: 'the hub shows another list than its file: ask for the state again' };
   const text = ctx.releases.read(fileOf(t)); const file = text === null ? null : parseRelease(fileOf(t), text); const now = file?.generation === t.generation ? file.release : null;
+  // Without a file: only for a tenant that never had one. If it was lost the product runs on, perhaps as the owner, and the
+  // owner does not come back.
+  if (!now) {
+    const past = everHad(ctx, t);
+    if (past === null) return { why: 'the history of its release file cannot be read: a person has to look' };
+    if (past) return { why: 'its release file is missing: run follow first' };
+    if (t.arrivalChart) return { why: 'it arrived from another hub and has no release file here yet: run follow first' };
+    if (s.product?.placeholder !== true) return { why: 'the hub does not show it without a product' };
+  }
   const running = now && await buildOf(ctx, now.build);
   if (running && running.record.previous === undefined) return { why: `the record of ${now.build} does not say which release is before it` };
   let list;
