@@ -31,6 +31,12 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 
 **`KEYS OF NOBODY` on the list.** Step 11 reads the names of the keys in OpenBao (`read-transit-keys.sh`), and the list names at its end each one that belongs to no tenant and to no move under way, with the reason. The writing deletes none. After step 15 the platform team looks at each once more, also at the other hub if the tenant moved, and deletes it by name. `KEYS NOT READ` means that nobody looked: OpenBao refused the names, for example a copy from before the role `platform-key-names`. It does not mean that there are none.
 
+**The logins of the releases (ADR 0014).** Both lists come back with the tenants repository, and every password is made new.
+
+- *On the list of step 11*: `logins 1.8, 1.7; 1.6 leave`. A login that a living cluster has and that neither file nor row names is put into `loginsLeave`, with a note: if it is in use, an operator asks for a list that has it. A note that the owner takes its password from another Secret than the logins lead to: a person looks which is right. `owner` is never added to a list by itself.
+- *In step 14*: the login of a release that the tenant's row does not name is a stranger, as a database is. **It has its old password, and nobody would manage it.** `extra tenant_<id>__r_<a>_<b> stay <reason>` closes it; then an operator names it, and later lets it leave. `remove` takes its rights and drops it: only if neither the release that runs nor the one before is meant.
+- *A list counts as applied* once `loginsWait` is `false` again, after the resume. Until then no new release is promoted.
+
 **`--move-records` in step 11: has a tenant ever moved from or to another hub?** An empty registry cannot know, so a person says it, and the list that two people sign has it.
 
 | | Say | Before |

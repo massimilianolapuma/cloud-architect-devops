@@ -27,6 +27,13 @@ known_list() { api GET /known-list "$T_READER"; expect_eq "$CODE" 200 "GET /know
 for id in pr-acme pr-initech gone-pr; do onboard "$id"; done
 for id in pr-acme pr-initech gone-pr; do wait_state "$id" ready $(($(date +%s) + 900)) "onboarding"; done
 rows pr-acme 5000; rows pr-initech 1000
+# L13 of ADR 0014, added on 2026-12-27, NOT RUN YET: pr-acme has the login of a release, and its owner has left the list. It has no
+# product, so nobody works there as the owner.
+api PUT /tenants/pr-acme/logins "$T_OPERATOR" '{"logins":["1.8"]}'; expect_eq "$CODE" 202 "the logins of pr-acme"
+wait_field pr-acme .loginsWait false 900 "the logins of pr-acme"
+expect_eq "$(field pr-acme .state) $(owner_secret pr-acme)" "ready tenant-pr-acme--owner-db" "pr-acme with its list: state, and the Secret of its owner"
+expect_eq "$(kc -n data get secret tenant-pr-acme-db -o name --ignore-not-found)" "" "the owner's Secret of before"
+secret_field data tenant-pr-acme--r-1-8-db password > "${E}/pr-acme.release-1"
 # An archive from before the third tenant: P2 tears a copy with it.
 known_list "${WORK}/list-1.json"
 archive_make "${WORK}/list-1.json"; echo "$ARCHIVE_NAME" > "${E}/archive-old"
