@@ -50,6 +50,7 @@ Non-production first, one hub at a time.
 ## The way back
 
 - `back` is refused while a tenant file or a row of the registry has `productWaits`: that tenant is being opened, and with the old setting `tenant-manager` would not start. Wait until it is `ready`.
+- `back` is refused while a tenant has `logins` or `loginsLeave`, in its file or in its row (ADR 0014): the old chart does not know the fields and would render no file of that tenant, not even one that closes it. No list goes back to none, so a hub on which a release has a login of its own stays with two Applications.
 - `apply` and `back` look at the tenants again after `tenant-manager` has stopped. If one began something in between, they open the hub as it was, and nothing was changed.
 - It takes the marks from what lives now, not from the list: a release may have made objects since.
 - `tenant-manager` is stopped first and started last, **with `argocd.productsProject` empty**. With the old value it would wait for Applications that are gone, and no suspension would ever count as applied.

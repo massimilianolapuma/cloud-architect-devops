@@ -223,6 +223,17 @@ test('back is refused while a tenant file has productWaits, and names it; also h
   const waits = (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', productWaits: true }); };
   for (const direction of ['back', 'back-halfway']) refuses(waits, /acme.*productWaits/, direction);
 });
+test('back is refused while a tenant has logins of its releases: the old chart does not know the fields, not even in a file that closes the tenant', () => {
+  const file = (w, more) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', ...more }); };
+  for (const direction of ['back', 'back-halfway']) {
+    refuses((w) => file(w, { logins: ['1.8', 'owner'] }), /acme: its file has logins/, direction);
+    refuses((w) => file(w, { logins: ['owner'], loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses((w) => file(w, { loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses((w) => { w.rows[0].logins = true; }, /acme: its row has logins/, direction); // asked for, and no file shows it yet
+  }
+  const w = world(); file(w, { logins: ['1.8', 'owner'] }); w.rows[0].logins = true;
+  assert.deepEqual(preconditions(w, 'apply'), []); // the new chart knows them
+});
 test('back asks after a change-over what apply asks; from halfway it asks only what it needs', () => {
   const both = (w) => { const [main] = w.applications; main.spec.sources = [source('tenant')]; w.applications.push(application('tenant-acme--product', [])); w.service.productsProject = 'products'; return w; };
   assert.deepEqual(preconditions(both(world()), 'back'), []);

@@ -159,6 +159,12 @@ export function preconditions(w, direction) {
   for (const { tenant: t } of files) if (Object.hasOwn(t, 'productWaits')) why.push(`${t.id}: its file has productWaits: it is being opened, wait until it is ready`);
   // A service with one Application for each tenant does not start on such a row. No file has to show it.
   for (const r of w.rows) if (r.waits) why.push(`${r.id}: its row has product_waits: its product is being opened, or its tier changes; wait until it is ready`);
+  // The logins of the releases (ADR 0014): the old chart has a closed schema without them, so it would render no file of such a tenant, also none that closes it.
+  if (direction !== 'apply') {
+    const way = 'the old chart does not know the logins of the releases, and there is no way back for this hub while a tenant has them';
+    for (const { tenant: t } of files) for (const field of ['logins', 'loginsLeave']) if (Object.hasOwn(t, field)) why.push(`${t.id}: its file has ${field}: ${way}`);
+    for (const r of w.rows) if (r.logins) why.push(`${r.id}: its row has logins: ${way}`);
+  }
   // The fence knows by a variable whether a product may be in the tenant's Application, and by another the marks of the new tenant chart.
   const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
   if (!fence.includes('product')) why.push(`the policy tenant-fence is not there, or refuses a product in the tenant's Application: ${FENCE}`);
