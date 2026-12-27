@@ -41,7 +41,7 @@ The tenant chart (`reference/charts/tenant`) has two optional parts for this, bo
 
 `restore.sh` reads every form of the tenant file (`reference/gitops/tenants/README.md`), maps included, and changes one line of it: everything else stays byte for byte. So a tenant that arrived from another hub can be restored here, back to its acceptance and not before. It refuses with the reason, in step 2 and at every later commit, while the tenant changes its tier, moves (`move`), or is being accepted (`accepting`). `incident.test.mjs` runs over all example files; **no restore of such a tenant has run on a cluster**.
 
-While this piece is on the cluster the fence around tenants' Applications (`reference/gitops/fence`) lets `tenant-rec-*` through: `up.sh` opens it, `down.sh` closes it, also when it stops halfway.
+While this piece is on the cluster the fence around tenants' Applications (`reference/gitops/fence`) lets `tenant-rec-*` through: `up.sh` opens it, `down.sh` closes it, also when it stops halfway. **For the premium tenant `check.sh` shuts it again in R7a and R7**, with the values of this piece's archive in it: a tenant that changes its server goes through the fence as in an installation. The two standard tenants have a shared server of the piece's own, which the fence does not know.
 
 ## Before you copy it
 
