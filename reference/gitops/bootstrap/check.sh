@@ -615,7 +615,8 @@ trap 'b25_down; cleanup' EXIT
 b25_down
 yq -o=json -I=0 'select(.kind == "SecretStore" or .kind == "ExternalSecret")' "${HERE}/manifests/service-key.yaml" | jq -c --arg ca "$(kc -n control-plane get secret registry-ca -o jsonpath='{.data.ca\.crt}')" '
   .metadata.name = "b25-other-ca" | if .kind == "SecretStore" then .spec.provider.vault |= (del(.caProvider) | .caBundle = $ca) else .spec.secretStoreRef.name = "b25-other-ca" | .spec.target.name = "b25-other-ca" end' | kc apply -f - >/dev/null
-b25_said() { kc -n control-plane get secretstore b25-other-ca -o json | jq -r '[.status.conditions[]? | select(.type == "Ready" and .status == "False") | .message] | join(" ")'; kc -n control-plane get events -o json --field-selector involvedObject.name=b25-other-ca | jq -r '[.items[].message] | join(" ")'; }
+# The store and its events say only "unable to create client"; the reason is in the log of the controller (seen on 2026-12-27).
+b25_said() { kc -n external-secrets logs deployment/external-secrets --since=5m | jq -rR 'fromjson? | select(.secretstore.name == "b25-other-ca") | .error' | tail -n 1; }
 b25_refuses() { b25_said | grep -q "x509: certificate signed by unknown authority"; }
 wait_for 120 "External Secrets to refuse the certificate" b25_refuses || fail "a store with another CA: $(b25_said | tr '\n' ' ' | cut -c1-300)"
 if secret_exists control-plane b25-other-ca; then fail "a store with another CA got a value"; fi
