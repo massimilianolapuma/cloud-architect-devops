@@ -141,7 +141,8 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
         await command.ExecuteNonQueryAsync();
     }
 
-    private Task<long> SessionsAsync(string role) => AskAsync<long>($"SELECT count(*) FROM pg_stat_activity WHERE usename = '{role}'");
+    /// <summary>Asked in another database: after the end of sessions every statement in the tenant's is cut after a millisecond.</summary>
+    private Task<long> SessionsAsync(string role) => AskAsync<long>($"SELECT count(*) FROM pg_stat_activity WHERE usename = '{role}'", "postgres");
 
     /// <summary>The server ends a session a moment after its client has closed it.</summary>
     private async Task LeftAsync(long sessions)
