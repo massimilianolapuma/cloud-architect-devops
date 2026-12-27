@@ -246,11 +246,15 @@ public static partial class TenantEndpoints
 
         // The logins of the tenant's releases: the release writer asks before it promotes, an operator corrects. The answer is about the
         // request; that a login is there is told by `loginsWait` of the tenant.
-        tenants.MapPut("/{id}/logins", async (string id, PutLoginsRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        tenants.MapPut("/{id}/logins", async (string id, PutLoginsRequest body, HttpContext http, ITenantRegistry registry, LoginsOptions logins, CancellationToken ct) =>
         {
             if (LoginList.WhyNot(body.Logins) is { } unfit)
             {
                 return BadRequest(unfit);
+            }
+            if (logins.WhyNoList is { } off)
+            {
+                return ToHttp(RegistryResult.Conflict(off));
             }
             var isOperator = http.User.IsInRole(AuthSetup.Operator);
             // Only a releaser is asked whether nobody works as the owner. In doubt somebody does.

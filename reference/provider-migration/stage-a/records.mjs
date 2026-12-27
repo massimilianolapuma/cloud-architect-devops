@@ -168,6 +168,10 @@ async function killAtTheStore(hub, when, call) {
 // ---- the cases
 
 async function cases() {
+  await test('L12 an arrival brings its list of logins to a hub that takes them', async () => {
+    await a.onboard('listed'); await prepare(a, b, 'listed', { logins: ['1.8', 'owner'] });
+    is((await b.ask('GET', '/tenants/listed', null, 'reader')).json.logins, ['1.8', 'owner'], 'the logins at the hub of arrival');
+  });
   await test('W a tenant goes, comes back, and goes again', async () => {
     const id = 'w-acme';
     const { g } = await upToAcceptance(id);

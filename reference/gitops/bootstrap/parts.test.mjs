@@ -138,7 +138,7 @@ test('the ApplicationSet of the rehearsals comes with the other four', () => {
 test('tenant-manager knows the project of the products, the placeholder, and how late a comparison has to be', () => {
   const r = bash(`hc() { printf '%s\\n' "$@" > "$OUT/helm"; }\nkc() { :; }\nPLACEHOLDER=sha256:7\npart_tenant_manager --set recovery.enabled=true`); assert.equal(r.status, 0, r.stderr);
   const args = r.read('helm').split('\n');
-  for (const set of ['observer.placeholderChart=sha256:7', 'argocd.productsProject=products', 'observer.closeSettleSeconds=60', 'recovery.enabled=true']) assert.equal(args[args.indexOf(set) - 1], '--set', set);
+  for (const set of ['observer.placeholderChart=sha256:7', 'argocd.productsProject=products', 'logins.enabled=true', 'observer.closeSettleSeconds=60', 'recovery.enabled=true']) assert.equal(args[args.indexOf(set) - 1], '--set', set);
   // More than what Argo CD may keep, and the 20 s of a release writer that has looked.
   const cm = JSON.parse(execFileSync('yq', ['-o=json', '.configs.cm', join(here, 'values/argocd.yaml')], { encoding: 'utf8' }));
   assert.ok(60 > parseInt(cm['timeout.reconciliation'], 10) + parseInt(cm['timeout.reconciliation.jitter'], 10) + 20);

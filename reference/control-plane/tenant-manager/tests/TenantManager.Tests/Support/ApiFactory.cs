@@ -16,11 +16,13 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     private readonly string? _connectionString;
     private readonly int _graceDays;
+    private readonly bool _logins;
 
-    public ApiFactory(string? connectionString = null, int graceDays = 0)
+    public ApiFactory(string? connectionString = null, int graceDays = 0, bool logins = true)
     {
         _connectionString = connectionString;
         _graceDays = graceDays;
+        _logins = logins;
     }
 
     public TestTokens Tokens { get; } = new();
@@ -35,6 +37,11 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Offboarding:GraceDays", _graceDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
         builder.UseSetting("Placement:StandardCluster", "pool-a");
         builder.UseSetting("Placement:PremiumCluster", "pool-a");
+        if (_logins)
+        {
+            builder.UseSetting("Observer:ProductsProject", "products");
+            builder.UseSetting("Logins:Enabled", "true");
+        }
         if (_connectionString is not null)
         {
             builder.UseSetting("ConnectionStrings:Registry", _connectionString);

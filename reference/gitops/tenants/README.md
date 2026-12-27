@@ -65,6 +65,11 @@ Examples: `examples/opening.yaml`, `examples/accepting-waits.yaml`, `reference/c
 Each release signs in with a login of its own (ADR 0014). The release writer, with the role `releaser`, or an operator asks for the
 list (`PUT /tenants/{id}/logins`); the service writes it. Standard tenants only.
 
+**A hub takes a list only if `logins.enabled` of the chart of `tenant-manager` says so** (`Logins:Enabled`; off by default, and refused without
+`argocd.productsProject`). Off, a new list and an arrival with one get `409`. A tenant that has a list is closed, opened, moved out and
+purged as any other, and a list that waits is settled. A new hub has it on from the bootstrap, which makes the final layout at once. A hub that is changed
+over turns it on last of all: `reference/gitops/split/README.md`, "Days later".
+
 - **Whatever closes a tenant names every login that exists.** A login that no file names is closed by no suspension, and its object
   keeps the Application `OutOfSync`, so that nothing counts as applied. Both ways in which the service writes a closing file keep both fields.
 - **So a login leaves in two files.** The first moves it to `loginsLeave`: it is still there, and the provisioning Job takes its

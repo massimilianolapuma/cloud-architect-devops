@@ -135,6 +135,10 @@ spec:
             - {name: Observer__ArgoNamespace, value: {{ .Values.argocd.namespace | quote }}}
             - {name: Observer__Project, value: {{ .Values.argocd.project | quote }}}
             - {name: Observer__ProductsProject, value: {{ .Values.argocd.productsProject | quote }}}
+            {{- if and .Values.logins.enabled (not .Values.argocd.productsProject) }}
+            {{- fail "logins.enabled needs argocd.productsProject: with one Application for each tenant nobody can make the logins of the releases, nor close a tenant that has them" }}
+            {{- end }}
+            - {name: Logins__Enabled, value: {{ .Values.logins.enabled | quote }}}
             {{- if .Values.observer.placeholderChart }}
             - {name: Observer__PlaceholderChart, value: {{ .Values.observer.placeholderChart | quote }}}
             {{- end }}

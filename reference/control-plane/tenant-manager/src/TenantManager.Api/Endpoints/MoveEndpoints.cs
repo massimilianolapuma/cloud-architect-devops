@@ -122,7 +122,7 @@ public static class MoveEndpoints
                 : TenantEndpoints.ToHttp(await moves.DepartAsync(id, body.To, body.Generation.Value, TenantEndpoints.AuditOf(http), ct), products)))
             .RequireAuthorization(AuthSetup.Operate);
 
-        app.MapPost("/tenants/{id}/move/arrival", (string id, ArrivalRequest body, HttpContext http, PlacementOptions placement, CancellationToken ct) =>
+        app.MapPost("/tenants/{id}/move/arrival", (string id, ArrivalRequest body, HttpContext http, PlacementOptions placement, LoginsOptions logins, CancellationToken ct) =>
             WithMoves(http, async moves =>
             {
                 var name = body.DisplayName?.Trim();
@@ -136,6 +136,8 @@ public static class MoveEndpoints
                     : TenantEndpoints.IsDisplayName(name) ? null : "displayName is required, in printable characters";
                 return why is not null
                     ? TenantEndpoints.BadRequest(why)
+                    : body.Logins is not null && logins.WhyNoList is { } off
+                    ? TenantEndpoints.ToHttp(RegistryResult.Conflict(off), products)
                     : TenantEndpoints.ToHttp(await moves.ArriveAsync(new ArrivalPlan(id, name!, body.Env!, body.Tier!, body.Class!, body.Ring!, placement.ClusterFor(body.Tier!, id),
                         body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!) { Logins = body.Logins is null ? null : [.. body.Logins] }, TenantEndpoints.AuditOf(http), ct), products);
             })).RequireAuthorization(AuthSetup.Operate);

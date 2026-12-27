@@ -322,9 +322,19 @@ bao_stop() {
 # living_secrets: step 14 on a stamp that lives, while its External Secrets is stopped. Of each tenant the credential
 # in the cluster is compared with OpenBao; where they differ, the one that opens the database wins and is written
 # back, with the provisioning Job's own role, which writes credentials and keys of tenants only. Sets LIVING_SAID. A
-# value that could not be read is not one that is equal: each read is checked.
+# value that could not be read is not one that is equal: each read is checked. The logins of the releases (ADR 0014)
+# in the same way, by their hashes: each living `db-<a>-<b>` with its property of the entry `logins`.
+digest() { shasum -a 256 | cut -d' ' -f1; }
+login_living() { # login_living <id> <a>-<b>: the five fields as the product has them; fails if one is missing or empty
+  kc -n "tenant-$1" get secret "db-$2" -o json | jq -ceS '.data | {username, password, host, port, dbname} | select(all(.[]; . != null and . != "")) | map_values(@base64d)'
+}
+login_opens() { # login_opens <id> <a>-<b>: whether the password that the operator gave this login opens the database
+  local db said; db="tenant_$(tr - _ <<<"$1")"
+  said="$({ secret_field data "tenant-$1--r-$2-db" password; echo; echo "SELECT 1"; } | kc -n data exec -i shared-1 -c postgres -- sh -c \
+    'read -r PGPASSWORD; export PGPASSWORD; exec psql -X -v ON_ERROR_STOP=1 -qtA "host=127.0.0.1 sslmode=require user=$1 dbname=$2 connect_timeout=5"' _ "${db}__r_$(tr - _ <<<"$2")" "$db")" && [ "$said" = 1 ]
+}
 living_secrets() {
-  local ids id token there now own newer=0 left=0 compared=0 round
+  local ids id token there now own names name entry newer=0 left=0 compared=0 round
   LIVING_SAID=""
   ids="$(kc get secrets -A --field-selector metadata.name=db-credentials -o json | jq -r '.items[].metadata.namespace | select(startswith("tenant-")) | ltrimstr("tenant-")')" || fail "the living Secrets cannot be read"
   [ -n "$ids" ] || fail "no living Secret was found: nothing was compared"
@@ -332,8 +342,25 @@ living_secrets() {
   token="$(kc -n provisioning create token provisioner --duration=10m)" || fail "no token for the provisioner"
   token="$(printf '{"role":"provisioner","jwt":"%s"}' "$token" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the provisioner's sign-in"
   held() { bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/db"; }
+  # The entry as it is; {} where OpenBao has none (404), as one from before the list. Any other answer is a failure.
+  held_logins() {
+    local said; said="$(bao_curl -sS -w '\n%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-$1/logins")" || return 1
+    case "${said##*$'\n'}" in 200) printf '%s' "${said%$'\n'*}" | jq -ce '.data.data | objects' ;; 404) echo '{}' ;; *) return 1 ;; esac
+  }
   for round in write look; do
     for id in $ids; do
+      names="$(kc -n "tenant-${id}" get secrets -o json | jq -r '.items[].metadata.name | select(test("^db-[0-9]+-[0-9]+$")) | ltrimstr("db-")')" || fail "${id}: its living logins cannot be read"
+      for name in $names; do
+        entry="$(held_logins "$id")" || fail "${id}: OpenBao does not say its logins"
+        now="$(printf '%s' "$entry" | jq -cS --arg p "r-${name}" '.[$p] // {} | {username, password, host, port, dbname}' | digest)" || fail "${id}, login ${name}: OpenBao's value cannot be read"
+        there="$(login_living "$id" "$name" | digest)" || fail "${id}, login ${name}: its living Secret cannot be read"
+        [ "$round" = look ] || compared=$((compared + 1))
+        if [ "$now" = "$there" ]; then continue; fi
+        if [ "$round" = look ]; then left=$((left + 1)); continue; fi
+        own="$(secret_field data "tenant-${id}--r-${name}-db" password | digest)" && [ "$(login_living "$id" "$name" | jq -j .password | digest)" = "$own" ] && login_opens "$id" "$name" || fail "${id}, login ${name}: neither value is known to open its database: a person decides"
+        printf '%s' "$entry" | jq -c --arg p "r-${name}" --slurpfile v <(login_living "$id" "$name") '{data: (. + {($p): $v[0]})}' | bao_curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/logins" >/dev/null || fail "${id}, login ${name}: the living value was not written back"
+        newer=$((newer + 1))
+      done
       now="$(held "$id" | jq -er '.data.data.password | strings | select(. != "")')" || fail "${id}: OpenBao gives no credential"
       there="$(secret_field "tenant-${id}" db-credentials password)" && [ -n "$there" ] || fail "${id}: its living Secret cannot be read"
       [ "$round" = look ] || compared=$((compared + 1))
