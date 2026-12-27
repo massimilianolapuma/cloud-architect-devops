@@ -181,6 +181,12 @@ The kube current context was `minikube` before and after both runs.
 
 `task e2e` ran this piece first, on a profile it created: every check PASS. The whole run, its environment and the earlier runs of that day are in `reference/RESULTS-phase-1.md`.
 
+## Rerun of 2026-12-26 at commit `a08799e`
+
+`task ref:isolation` on a new profile, 21:58 to 22:03: exit 0 in 292 s,
+`All isolation checks passed (P1-P6, W1, W2, A0-A6).` Lowest free disk of the
+machine: 9,096 MiB.
+
 ## Not exercised live
 
 - That the DNS egress allow is needed: no check and no run removed

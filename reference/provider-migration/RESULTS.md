@@ -6,7 +6,7 @@ the real hub `cad`, with the other hub as a service without a cluster.
 
 ## 2026-12-27: with two Applications for each tenant
 
-Commit `a08799e`, local times, nobody helped. Each half on a profile made new for it; the other hub as before, a service without a cluster.
+Commit `a08799e`, local times, nobody helped. Each half on a profile made new for it; the other hub as before, a service without a cluster; at the target it also has real files, a PostgreSQL and an OpenBao.
 
 | Task | Time | Result | Lowest free disk |
 |---|---|---|---|

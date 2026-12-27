@@ -10,7 +10,7 @@ Local times, each task on a profile made new for it (`task testbed:down`, `task 
 |---|---|---|---|---|
 | `task ref:control-plane-failures` | `2a4756f` | 17:57 to 20:32 | **Exit 0**, 9,299 s, 13 assertions, C1 to C9 and C11 in one run | 4,822 MiB |
 | `task ref:control-plane` | `a08799e` | 20:48 to 21:58 | **Exit 0**, 4,166 s, all 16 assertions | 5,007 MiB |
-| `task services:test:db` | `a08799e` | 2026-12-27, 04:44 to 04:45 | **Exit 0**, 31 s, 36 tests | 5,632 MiB |
+| `task services:test:db` | `a08799e` | 2026-12-27, 04:44 to 04:45 | **Exit 0**, 31 s, 79 tests of the service and 36 of the provisioner | 5,632 MiB |
 
 Single observations, for the order of size only. The column before is the run of 2026-12-25, with one Application.
 
