@@ -160,6 +160,7 @@ export class HubProcess {
       ...process.env, DOTNET_ENVIRONMENT: 'Production', Logging__LogLevel__Default: 'Warning',
       Auth__SigningKey: token.key.toString('base64'), Auth__Issuer: token.issuer, Auth__Audience: token.audience,
       Placement__StandardCluster: `pool-${this.name.slice(-1)}`, Registry__ApplySchema: 'true',
+      Logins__Enabled: 'true', Observer__ProductsProject: 'products', // an arrival with a list is taken (ADR 0014)
       Moves__Hub: this.name, Moves__OnboardsFirst: 'site-a', Moves__SigningKey: keys.of[this.name], Moves__EmergencyKey: keys.of.emergency, Moves__GnupgHome: keys.home[this.name],
       Moves__Peers__0__Name: this.peer, Moves__Peers__0__Fingerprint: keys.of[this.peer], Moves__StoreRemote: this.store.remote, Moves__StoreWorkDir: join(this.dir, 'store-clone'),
       HUB_CLUSTER: join(this.dir, 'cluster.json'), HUB_OBSERVED: join(this.dir, 'observed'), ...this.registry.env, ...extra,
