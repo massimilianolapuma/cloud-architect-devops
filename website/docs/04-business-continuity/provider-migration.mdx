@@ -264,7 +264,10 @@ The purge of the old copy and the return of a tenant are different: there the se
 
 - **No administrator dumps or loads.** A dump brings the tenant's own code along, and PostgreSQL warns that restoring it [executes code of the choice of the source's superusers](https://www.postgresql.org/docs/17/app-pgdump.html). So the Job does both with the tenant's own role, in one transaction. The tenant's code tried to become administrator and got no right (seen).
 - **The Job empties a database only if it is empty already or carries the mark of an unfinished load**, and only after it has opened the files with the key pair. The acceptance deletes the pair. So a Job that comes late finds none and touches nothing (seen).
-- **The Job changes the tenant's password at the stop**, because today a tenant has one login. The new one is stored before it is set, and every later Job begins by setting the old one back. Killed at every step, one known password always opened (seen). This goes away with the application logins of [ADR 0014](/adr/0014-schema-change-and-rollback.md).
+- **The Job changes the owner's password at the stop.** The new one is stored before it is set, and every later Job begins by setting the old one back. Killed at every step, one known password always opened (seen).
+- **The logins of the releases are closed by the file that stops the tenant**, where [each release has its own](/01-multi-tenant/control-plane.mdx#one-login-for-each-release). The Job ends their open sessions and sees twice, before the copy and after it, that every one of them is closed.
+- **Their list travels with the arrival.** The script reads it at the source in step 2 and hands it to the target, which makes the same logins with passwords of its own: closed while the tenant arrives, open with the tenant. So the stop gets no longer. The files carry no rights; the first run of the product's migrator at the target gives them. No signed record names the logins.
+- **From step 2 on nobody should change the list at the source.** The service refuses it only from the stop on. No stop and no rehearsal begins while a list waits. If `owner` has left in between, step 5 says `NOT YET`: the arrival is refused, and another move opened. For any other change it says `THE LOGINS HAVE CHANGED` and goes on, and somebody asks at the target for the missing login after step 10.
 - **The list of erasures travels.** Otherwise a later restore would bring back a person who was erased at the other hub.
 - **The tenant starts with the build it had.** A release file with another digest is refused. If the target has no signed record of that build, the release writer skips this tenant with an alert and goes on with the others.
 - **The old address must refuse clearly**, because a resolver [may go on using an expired record](https://www.rfc-editor.org/rfc/rfc8767.html). Public addresses change: customers with address lists are told at step 1.
@@ -357,7 +360,7 @@ One form, five kinds, signed by each hub's `tenant-manager`. All name both hubs,
 |---|---|---|
 | **Until step 9** | The stop is called off, and the tenant works again at the source | The time |
 | **Between 9 and 10** | The target removes its database, then the key pair, and signs `refused`. The source has the tenant again, suspended, and a person resumes it | The time |
-| **After 10** | The problem is corrected at the target, or the tenant moves back with the same steps | A second stop |
+| **After 10** | The problem is corrected at the target, or the tenant moves back with the same steps. If the old copy is still there, the logins of the life before go with it, whatever the new list says | A second stop |
 
 - **After step 10 traffic does not go back.** Microsoft says the same: not [unless a tested reverse synchronization or reconciliation](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute) has restored the source to a complete, consistent state.
 - **The copy at the source stays 30 days** (proposed), the grace period of ADR 0006. It is out of date from the first write at the target.
@@ -731,6 +734,7 @@ cd reference/provider-migration
 
 - [ ] Check that it is a standard tenant on PostgreSQL: no other can move yet.
 - [ ] Before step 2, copy the images of the build that it runs, and verify signature and attestation at the target.
+- [ ] Tell the release team not to change the tenant's logins at the source from step 2 on.
 - [ ] List encrypted columns, extensions, settings and address lists, and have somebody outside the product team look at the list.
 - [ ] Tell the tenant in writing that no moment before the move can be restored.
 - [ ] Rehearse, and compare twice the measured stop with what the tenant accepts.
@@ -765,6 +769,8 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
+  - TODO-RUN: `task ref:provider-migration-source` (L12, a stop with a list of logins, and a return whose old copy has logins)
+  - TODO-RUN: `task ref:provider-migration-target` (L12, a tenant that arrives with a list of logins)
   - With OpenBao over TLS, where every Job of a move checked its certificate and name:
     - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 cases, in containers.
     - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,409 s, 15 cases. The stand-in is that of the runs below.
@@ -801,6 +807,7 @@ Statements about products were read from their documentation on 2026-12-24 and 2
   - One script played every person. That they are different people is not shown.
   - In the runs up to commit `a08799e` OpenBao was reached without TLS. No real product, no real size: **no time here supports an estimate of a stop.**
 - **Not exercised:**
+  - **A move of a tenant with a login for each release**, on the cluster. Built on 2026-12-27.
   - **A move between two real clusters: one tenant through all twelve steps between two whole hubs, with the first switched off at the end.** The task for it is not built, and `fit.sh`, which measures whether a second hub fits, has not run on the machine.
   - `move.sh` on a cluster, with one person or two. A first backup at the target: that hub has no store for backups, and the question of step 8 found none, as it should.
   - On a cluster: a Job of a stop or of a load that comes too late, and what the database server's log then says. Both were seen in containers.

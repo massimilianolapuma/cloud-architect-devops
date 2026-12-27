@@ -47,8 +47,8 @@
     {
       "title": { "en": "Branch: R2 arrives too early", "it": "Deviazione: R2 arriva troppo presto" },
       "body": {
-        "en": "If the backfill is not complete, the migrator refuses R2 before it changes anything. The tenant counts as refused, not as failed: R1 goes on serving, the release file that ran before is put back, and the other tenants go on. In the local run the returned file waited for the retries of the refused sync, until that sync was ended by hand. When the backfill is complete, the tenant catches up.",
-        "it": "Se il backfill non è completo, il migrator rifiuta R2 prima di cambiare qualcosa. Il tenant risulta rifiutato, non fallito: R1 continua a servire, si rimette il file di release che girava prima e gli altri tenant proseguono. Nella prova locale il file rimesso ha aspettato i nuovi tentativi della sincronizzazione rifiutata, finché questa non è stata chiusa a mano. Quando il backfill è completo, il tenant recupera."
+        "en": "If the backfill is not complete, the migrator refuses R2 before it changes anything. The tenant counts as refused, not as failed: R1 goes on serving, the tenant gets the build that it ran back, and the other tenants go on. In the local run the returned file waited for the retries of the refused sync, until that sync was ended by hand. When the backfill is complete, the tenant catches up.",
+        "it": "Se il backfill non è completo, il migrator rifiuta R2 prima di cambiare qualcosa. Il tenant risulta rifiutato, non fallito: R1 continua a servire, al tenant si restituisce la build che eseguiva e gli altri tenant proseguono. Nella prova locale il file rimesso ha aspettato i nuovi tentativi della sincronizzazione rifiutata, finché questa non è stata chiusa a mano. Quando il backfill è completo, il tenant recupera."
       },
       "highlight": ["backfill", "refused"]
     },

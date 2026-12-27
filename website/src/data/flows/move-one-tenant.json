@@ -235,8 +235,8 @@
         "it": "2. Prepara l'hub di arrivo"
       },
       "body": {
-        "en": "A Job at the target makes a key pair for this move only. The target signs the record arrival, which carries the public key and the build, and the source stores it. A person sets the extensions and settings of the database at the target and lowers the TTL of the DNS name. A person copies the images of that build by digest and verifies them at the target; the script asks for them first, or wants the name of who has seen them. The tenant notices nothing.",
-        "it": "Un Job nell'hub di arrivo crea una coppia di chiavi solo per questo spostamento. L'hub di arrivo firma il record arrival, che contiene la chiave pubblica e la build, e l'hub di origine lo archivia. Una persona imposta estensioni e parametri del database all'arrivo e abbassa il TTL del nome DNS. Una persona copia le immagini di quella build per digest e le verifica nell'hub di arrivo; lo script prima le chiede, oppure vuole il nome di chi le ha viste. Il tenant non si accorge di nulla."
+        "en": "A Job at the target makes a key pair for this move only. The target signs the record arrival, which carries the public key and the build, and the source stores it. A person sets the extensions and settings of the database at the target and lowers the TTL of the DNS name. A person copies the images of that build by digest and verifies them at the target; the script asks for them first, or wants the name of who has seen them. If the tenant's releases have database logins of their own, the script hands their list to the target. The tenant notices nothing.",
+        "it": "Un Job nell'hub di arrivo crea una coppia di chiavi solo per questo spostamento. L'hub di arrivo firma il record arrival, che contiene la chiave pubblica e la build, e l'hub di origine lo archivia. Una persona imposta estensioni e parametri del database all'arrivo e abbassa il TTL del nome DNS. Una persona copia le immagini di quella build per digest e le verifica nell'hub di arrivo; lo script prima le chiede, oppure vuole il nome di chi le ha viste. Se le release del tenant hanno login propri al database, lo script ne passa l'elenco all'hub di arrivo. Il tenant non si accorge di nulla."
       },
       "highlight": [
         "prepare",
@@ -294,8 +294,8 @@
         "it": "6. Copia"
       },
       "body": {
-        "en": "A Job at the source first waits until the tenant has no Pod, 45 minutes at most; if the wait runs out, nothing was changed and the stop is called off. Then it closes the login, sees no session, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
-        "it": "Un Job nell'hub di origine per prima cosa aspetta che il tenant non abbia più Pod, al massimo 45 minuti; se l'attesa scade, nulla è cambiato e il fermo viene annullato. Poi chiude il login, verifica che non ci siano sessioni e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
+        "en": "A Job at the source first waits until the tenant has no Pod, 45 minutes at most; if the wait runs out, nothing was changed and the stop is called off. Then it closes the owner's login, ends the sessions of every other login of the tenant and checks that these are closed too, and makes the files, sealed for the target's key pair. The source signs copied, which names exactly these files. It lets the target open them and gives no right to the tenant.",
+        "it": "Un Job nell'hub di origine per prima cosa aspetta che il tenant non abbia più Pod, al massimo 45 minuti; se l'attesa scade, nulla è cambiato e il fermo viene annullato. Poi chiude il login del proprietario, termina le sessioni di ogni altro login del tenant e verifica che anche questi siano chiusi, e crea i file, sigillati per la coppia di chiavi dell'hub di arrivo. L'hub di origine firma copied, che elenca esattamente questi file. Permette all'hub di arrivo di aprirli e non dà alcun diritto sul tenant."
       },
       "highlight": [
         "copy",

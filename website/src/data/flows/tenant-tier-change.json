@@ -39,8 +39,8 @@
     {
       "title": { "en": "Ask for the move", "it": "Chiedere lo spostamento" },
       "body": {
-        "en": "An operator calls PUT /tenants/{id}/tier with premium. It is accepted only from the state ready; the move from premium back to standard answers 409, because it is not built. A tenant with a product gets 409 too: that change is a later piece. The registry sets the state migrating; tier and ring stay as they are for now. Writable: yes. Data: on the shared server only. Rollback: nothing was done yet.",
-        "it": "Un operatore chiama PUT /tenants/{id}/tier con premium. La richiesta è accettata solo dallo stato ready; lo spostamento inverso, da premium a standard, risponde 409 perché non è realizzato. Anche un tenant con un prodotto riceve 409: quel cambio è una parte successiva. Il registro imposta lo stato migrating; livello e ring per ora restano com'erano. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: non è ancora stato fatto nulla."
+        "en": "An operator calls PUT /tenants/{id}/tier with premium. It is accepted only from the state ready; the move from premium back to standard answers 409, because it is not built. A tenant with a product, or with a list of database logins for its releases, gets 409 too: that change is a later piece. The registry sets the state migrating; tier and ring stay as they are for now. Writable: yes. Data: on the shared server only. Rollback: nothing was done yet.",
+        "it": "Un operatore chiama PUT /tenants/{id}/tier con premium. La richiesta è accettata solo dallo stato ready; lo spostamento inverso, da premium a standard, risponde 409 perché non è realizzato. Anche un tenant con un prodotto, o con un elenco di login al database per le sue release, riceve 409: quel cambio è una parte successiva. Il registro imposta lo stato migrating; livello e ring per ora restano com'erano. Scrivibile: sì. Dati: solo sul server condiviso. Rollback: non è ancora stato fatto nulla."
       },
       "highlight": ["request", "migrating"]
     },
