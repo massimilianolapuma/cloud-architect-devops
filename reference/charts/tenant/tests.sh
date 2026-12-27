@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behaviour assertions of the tenant chart, run by reference/charts/check.sh.
-#   tests.sh <tmpdir>
+#   tests.sh <tmpdir> [--record]     --record: see "without a list"
 # Each case renders the chart from a tenant file (the format of
 # reference/gitops/tenants/README.md) and checks the rendered objects with yq.
 set -euo pipefail
@@ -778,6 +778,33 @@ done
 render acme premium active 1 standard-to-premium; was="$(cat "$OUT")"
 { cat "${OUT}.values"; echo 'productWaits: true'; } > "${TMP}/waits.values"; from_file "${TMP}/waits.values"
 expect "in a tier change too" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
+
+# --------------------------------------------------- the logins of the releases (ADR 0014)
+# Without the fields `logins` and `loginsLeave` a tenant gets, to the letter, what it got before they were there:
+# the chart goes to every tenant at once, and a Job whose template changes under its name makes the sync fail.
+# testdata/without-logins.sha256 has the SHA-256 of the text of each state, made with the chart before that change.
+# After another, wanted change of the chart: `tests.sh <tmpdir> --record` writes it again. Read first which states
+# change, and whether a Job among them has a new name (tenant.stateDigest).
+CASE="without a list"
+every_state() { # every_state <directory>: each state without a list, as text, in a file of its own
+  local tier life move f name part
+  mkdir -p "$1"
+  for life in active suspended purge; do
+    for tier in standard premium; do render acme "$tier" "$life"; cp "$OUT" "$1/${tier}-${life}"; done
+    for move in standard-to-premium standard-to-premium-retire; do render acme premium "$life" 1 "$move"; cp "$OUT" "$1/${move}-${life}"; done
+    on_server acme premium "$life" tenant-acme--inc43; cp "$OUT" "$1/recovered-server-${life}"
+  done
+  on_server acme premium active tenant-acme--inc43 "${TMP}/backup.yaml"; cp "$OUT" "$1/recovered-server-with-an-archive"
+  for f in "$EXAMPLES"/*.yaml; do for part in tenant rehearsal; do
+    name="$(basename "$f" .yaml)"; from_file "$f" --set-string "platform.part=${part}"; cp "$OUT" "$1/example-${name}-${part}"
+  done; done
+}
+every_state "${TMP}/without"
+sums() { (cd "${TMP}/without" && for f in *; do printf '%s %s\n' "$(shasum -a 256 < "$f" | cut -d' ' -f1)" "$f"; done); }
+RECORD="${HERE}/testdata/without-logins.sha256"
+if [ "${2:-}" = --record ]; then sums > "$RECORD"; echo "  recorded: ${RECORD}"; fi
+expect "states that are not, to the letter, what they were" "$(sums | diff "$RECORD" - | sed -n 's/^> [0-9a-f]* //p;s/^< [0-9a-f]* /not there or changed: /p' | sort -u | tr '\n' ' ')" ""
+expect "states looked at" "$(wc -l < "$RECORD" | tr -d ' ')" "60"
 
 if [ "$fails" -ne 0 ]; then
   echo "tenant chart: ${fails} assertion(s) failed" >&2
