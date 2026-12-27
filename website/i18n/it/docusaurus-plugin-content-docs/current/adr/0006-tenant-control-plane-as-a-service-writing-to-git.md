@@ -4,7 +4,7 @@ title: Control plane dei tenant come servizio che scrive lo stato desiderato su 
 status: proposed
 date: 2026-12-05
 deciders: Massimiliano La Puma
-source_sha256: f790ec8148f389e301b2deaf8ec17005ae4872c2aefae14697a52b5af12b6b51
+source_sha256: cc6461b8a4f5ca81b481b270c597d074ebf3555855618341cd4d99592fc0c120
 ---
 
 # ADR 0006: Control plane dei tenant come servizio che scrive lo stato desiderato su Git
@@ -133,8 +133,9 @@ Misurato, non asserito: da 166 a 225 secondi da `202` a `ready` per tenant; un d
   - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4166 s, `All 16 control-plane assertions passed.` `ready` dopo 197-259 s, con due commit per ogni apertura; scritture rifiutate per 85,1 s durante il cambio di livello di un tenant senza prodotto, per 26 MB; nessun purge finché restava un Pod, ed è iniziato da sé in seguito (A7b).
   - `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9299 s, `All 13 assertions of the slow and failure cases passed`, da C1 a C9 e C11 in una sola esecuzione. Con un prodotto `409`, nessun commit e gli stessi Pod (C5a); un cambio annullato quando una prima release era già in Git, senza nulla di congelato (C5b); nessuna migrazione mentre il Job di provisioning è rimasto bloccato per 960 s (C7); con una finestra sui soli prodotti il login chiuso, e nessun purge per 180 s (C9); un purge che aspettava un Pod segnalato dopo 2 minuti, un'impostazione della prova (C11).
 - Con TLS verso OpenBao, dal 2026-12-27:
-  - TODO-RUN: task ref:gitops-bootstrap
-  - TODO-RUN: task ref:control-plane
+  - `task ref:gitops-bootstrap`, 2026-12-27, commit `cda7353`, due volte: **exit 0** in 575 s e in 524 s, `All 25 bootstrap assertions passed.` B25 è nuovo: OpenBao non ha dato alcuna risposta senza TLS; `bao` e uno store di External Secrets con un'altra CA non hanno ottenuto nulla; un nuovo certificato è stato servito 95 s e 27 s dopo essere stato salvato, dallo stesso Pod, che è rimasto aperto. Il ruolo che elenca i nomi delle chiavi non ha potuto fare nulla con una chiave (B17). Un'esecuzione precedente, a `0473937`, si è fermata a B25 con **exit 201**: lo script cercava il motivo di un rifiuto dove External Secrets non lo scrive. Il rifiuto in sé era corretto.
+  - `task ref:control-plane`, 2026-12-27, commit `168b4e4`: **exit 0** in 4170 s, tutte le 16 asserzioni. Ogni Job di provisioning e lo store di ogni tenant hanno controllato il certificato di OpenBao.
+  - I casi lenti e di errore non sono stati rieseguiti con TLS.
 - Non provato dalla prova e dichiarato tale nel capitolo: cluster dedicati su AKS, GKE e RKE2 e la loro registrazione; lo spostamento dei workload di un tenant su un altro cluster, quindi il downtime di una migrazione tra cluster, che ADR 0004 registra come non misurato; adapter di provisioning; istanze di database gestite; SQL Server e MongoDB; il cambio di livello online; host Git e i loro log di audit; audit logging della API di Kubernetes; un control plane su un proprio cluster di gestione e il suo ripristino; passi di identità, chiavi transit e crypto-shredding; il periodo di grazia di 30 giorni, la cui fine è costruita ed è stata eseguita solo con un periodo di 0; finestre di cancellazione dei provider; scala oltre i cinque tenant della prova.
 
 ## Pro e contro delle opzioni

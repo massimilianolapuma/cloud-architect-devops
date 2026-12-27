@@ -4,7 +4,7 @@ title: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e c
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 8c2069d5b2562ace6d56aac06ad42caf99a01bb8bf5f7a4c0962a9b5c55b0237
+source_sha256: bd6011fcb7b7856878b2c36000b5e356bf4d16add66ca1ddd58d61b89d1499d6
 ---
 
 # ADR 0018: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e copia per tenant e un'unica interfaccia di infrastruttura
@@ -105,9 +105,9 @@ Opzione scelta: "Fermo e copia, un tenant alla volta, tra due hub vivi, con modu
   - `task ref:provider-migration-records` e `task ref:provider-migration-jobs`, in container, 2026-12-27, commit `a08799e`: exit 0 in 369 s e 378 s, 15 casi ciascuno.
   - I sostituti sono quelli nominati sopra: **nessun tenant si è spostato tra due cluster reali.**
 - Con TLS verso OpenBao, e con la segnalazione di uno spostamento che dura troppo:
-  - TODO-RUN: task ref:provider-migration-jobs
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 casi, in container. Ogni Job ha controllato il certificato e il nome di OpenBao, qui e nelle due metà su `cad`.
+  - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2409 s, 15 casi.
+  - `task ref:provider-migration-target`, 2026-12-27, commit `168b4e4`: **exit 0** in 2204 s, 13 casi. Uno spostamento in corso da più del limite, qui un minuto, ha dato un evento e un allarme, contati dalla firma di `arrival`, e ancora uno solo dopo un riavvio del servizio; l'arrivo è andato avanti (L1). La chiave che un arrivo rifiutato lascia era nell'elenco dei nomi che un confronto legge, e la sua coppia no (accanto a D5).
 - Un modello delle regole: 29.737.418 stati in 19 scenari, nessuna violazione, e nessun tenant che nessuno possa aprire; di 56 regole tolte una alla volta, la perdita di 53 è stata notata. Mette alla prova le regole, non il codice, e non perde mai un record store.
 - **Non confermato**: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine, e lo sforzo di un cambio di provider; `move.sh` che guida i passi su un cluster; un primo backup reale a destinazione. Il 2026-12-24 due hub non stavano sulla macchina del progetto. Il task `ref:provider-migration` relativo non è costruito.
 - Una volta l'anno si fa la prova generale di un tenant per ogni progetto, e si compila la colonna "misurato" del suo registro.

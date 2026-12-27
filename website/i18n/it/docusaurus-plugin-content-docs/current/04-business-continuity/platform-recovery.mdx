@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: aced29e185aa969ad5b150ffc3e8b353c1c54bf7495f5fa8b5d2dd4eb99e6dba
+source_sha256: b9708acec075b117193249f254f531eb2eae5720db7f0d6e5953109477b42c8b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -292,6 +292,8 @@ Accanto stanno le immagini in uso, con le loro firme. **Mai dentro**: la chiave 
 2. *La sua ora* non può essere successiva ad adesso, alla perdita o all'inizio di un'intrusione. Uno più vecchio del distacco accettato richiede una persona che lo prenda per nome, con un motivo.
 3. *L'incidente*: nome e checksum sono scritti nel file dell'incidente, e ogni passo successivo li confronta.
 
+**Un difetto, trovato il 2026-12-27: un archivio con un dump più grande non veniva mai terminato.** Lo script guarda ogni nuovo archivio prima che parta, e chiede a `pg_restore --list` tramite `kubectl exec` che cosa contiene un dump. Quel programma legge solo l'inizio. Con più di 64 KiB rimasti non letti `kubectl exec` non è mai tornato, in 8 tentativi su 8. Nella prova il dump di OpenBao era cresciuto fino a 72.628 byte, e il passo 15 di una ricostruzione si è bloccato. **Quindi l'archivio giornaliero di un OpenBao o di un registro più grande si sarebbe bloccato, senza un errore** (inferenza: si è visto nella prova, nessun Job giornaliero vi è incappato). Dal commit `2eadf28` il resto viene letto, ed è tornato in 8 tentativi su 8. Se hai copiato `archive.sh` da prima, prendi la correzione, e controlla se il tuo archivio più recente è di oggi: un Job che si blocca non fallisce, quindi un allarme sui Job falliti non te lo direbbe.
+
 **Nulla di ciò che contiene viene eseguito prima che la firma sia controllata** con la chiave pubblica su carta. È la seconda copia; la prima è il backup di ADR 0016. Vive quanto quei backup e non di più, perché dentro ci sono le chiavi dei tenant sottoposti a purge.
 
 **Che cosa deve fare lo store.** La credenziale che aggiunge gli archivi non deve poterli leggere né rimuovere. Può aggiungere una seconda versione sotto un nome esistente; non può togliere la prima finché dura il blocco, ed **è la prima quella che viene letta**. Che uno store presso un altro provider rifiuti la sostituzione come richiesto è UNVERIFIED.
@@ -345,9 +347,9 @@ Una chiave Transit è una chiave che OpenBao usa per altri e non consegna mai: l
 - **Dopo un ripristino nessuno ruota prima che le versioni siano confrontate.** Lo stesso numero significherebbe un'altra chiave (prova preliminare). Una chiave rimasta indietro prende un nuovo nome (proposto).
 - **Che cosa può mancare dipende dallo stato del tenant nel registro ripristinato.** Un tenant vivo, uno fermato per uno spostamento e uno che è partito hanno tutti bisogno della loro chiave. Uno cancellato non ne ha. Per uno che sta arrivando, o il cui arrivo è stato rifiutato, sono possibili entrambe le cose, e così per la coppia di chiavi di uno spostamento terminato. Ogni altra chiave mancante ferma il passo 9 (visto, P2d, senza uno spostamento). Si ferma anche nel caso opposto: un tenant cancellato la cui chiave c'è ancora mostra che OpenBao è più vecchio del registro, perché un purge svuota prima OpenBao.
 
-**Una correzione.** Fino al 2026-12-27 questo controllo rifiutava ogni OpenBao di un hub che un tenant aveva lasciato, o verso cui uno si stava spostando: non conosceva quegli stati. **La ricostruzione di un hub così si sarebbe fermata al passo 9.** Il difetto è stato trovato leggendo, e il controllo è stato corretto con test che non richiedono un cluster. Una ricostruzione completa di un hub con un tenant partito non è mai stata eseguita.
+**Una correzione.** Fino al 2026-12-27 questo controllo rifiutava ogni OpenBao di un hub che un tenant aveva lasciato, o verso cui uno si stava spostando: non conosceva quegli stati. **La ricostruzione di un hub così si sarebbe fermata al passo 9.** Il difetto è stato trovato leggendo, e corretto con test. Sul cluster il passo 9 corretto è passato lo stesso giorno, con le righe di tali tenant scritte a mano (P2f). Una ricostruzione completa di un hub con un tenant partito non è mai stata eseguita.
 
-**Chiavi che non appartengono a nessuno.** Un arrivo rifiutato lascia la chiave del tenant in OpenBao, e un backup può riportare la chiave di un tenant sottoposto a purge. L'elenco del passo 11 nomina ogni chiave senza un tenant e senza uno spostamento in corso, con il motivo. Legge solo i nomi, e non cancella nulla: dopo il passo 15 il team della piattaforma guarda ciascuna ancora una volta, anche nell'altro hub, e la cancella per nome. `KEYS NOT READ` nell'elenco significa che nessuno ha guardato, non che non ce ne sono.
+**Chiavi che non appartengono a nessuno.** Un arrivo rifiutato lascia la chiave del tenant in OpenBao, e un backup può riportare la chiave di un tenant sottoposto a purge. L'elenco del passo 11 nomina ogni chiave senza un tenant e senza uno spostamento in corso, con il motivo. Legge solo i nomi, e non cancella nulla (visto, K1): dopo il passo 15 il team della piattaforma guarda ciascuna ancora una volta, anche nell'altro hub, e la cancella per nome. `KEYS NOT READ` nell'elenco significa che nessuno ha guardato, non che non ce ne sono (visto, K2).
 
 ## Che cosa deve esistere prima di che cosa
 
@@ -691,7 +693,7 @@ Pezzo eseguibile: `reference/platform-recovery/`. Un cluster locale è l'intera 
 ```bash
 task platform-recovery:check         # offline: order of the steps, moment, gap, checks of a copy; seconds
 task platform-recovery:model         # offline: the rules of the comparison, every order of events; about 10 seconds
-task ref:platform-recovery           # P1 to P3 and T3; about 40 minutes
+task ref:platform-recovery           # P1 to P3 and T3; about 50 minutes
 task ref:platform-recovery-failures  # on request, F1 to F3: what goes wrong when the order is left; about 40 minutes
 ```
 
@@ -784,9 +786,11 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
-  - TODO-RUN: task ref:platform-recovery
-  - TODO-RUN: task ref:platform-recovery-failures
-  - TODO-RUN: reference/platform-recovery/t2.sh
+  - Con OpenBao su TLS, e con ciò che gli spostamenti lasciano dietro di sé:
+    - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti ([il difetto](#larchivio)). Al passo 9 aveva già aperto l'OpenBao di un hub con spostamenti (P2f).
+    - Lo stesso, commit `2eadf28`: **exit 0** in 2923 s, da P1 a P3 e P2f in 2164 s. OpenBao è tornato con un certificato che il passo 9 ha creato prima del suo avvio, con la CA della busta. P2f: il passo 9 ha aperto l'OpenBao di un hub che un tenant aveva lasciato e verso cui un altro si stava spostando, e ha rifiutato la coppia di chiavi di un tenant che nessuno conosce. **Le righe dei due tenant sono state scritte a mano.** Le asserzioni del bootstrap, ora 25, hanno tenuto sulla piattaforma ricostruita.
+    - `task ref:platform-recovery-failures`, 2026-12-27, commit `2eadf28`: **exit 0** in 2394 s, da F1 a F3.
+    - `t2.sh`, 2026-12-27, commit `bf13959`: **exit 0** in 2889 s, 16 asserzioni; l'osservatore ha guardato 1011 volte e ogni volta ha potuto leggere il cluster. Non si è visto aprirsi alcun tenant chiuso, né tornare alcuno sottoposto a purge. Una chiave il cui tenant nessuno conosce era nell'elenco, e nessun'altra, e il confronto non ha cancellato nulla (K1). I nomi che nessuno aveva letto sono stati dichiarati non letti (K2). Un'esecuzione precedente, a `2eadf28`, si è fermata a F2 con **exit 1**: lo script ha preso una nuova riga in testa all'elenco per quella di un tenant. L'elenco era corretto.
   - `task ref:platform-recovery`, 2026-12-27, commit `a08799e`, con due Application per ogni tenant: **exit 0** in 2807 s, di cui la prova 2052 s. Da P1 a P3 come nella tabella qui sotto. Il sync è stato spento in entrambi i progetti dal passo 7 in poi; dopo il passo 14 tre tenant e tre prodotti erano `Synced`, e tutti chiusi finché ogni ripristino non è stato registrato.
   - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 2426 s, di cui F1-F3 1687 s, con gli stessi esiti.
   - `t2.sh`, 2026-12-27, commit `a08799e`: **exit 0**, 15 asserzioni in 3079 s. L'osservatore ha guardato 1130 volte, ogni volta ha potuto leggere il cluster, e non ha visto aprirsi alcun tenant chiuso né tornare alcuno sottoposto a purge. Un purge ritirato da due persone ha lasciato il suo tenant chiuso.

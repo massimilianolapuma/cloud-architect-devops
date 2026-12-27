@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: a5452c12f267c182fe5bc5047442f6dae0e87fc3edd0329e2887ee913064b95b
+source_sha256: 87364aa8bf25e4717c397cf31c0fbf2976b8d0801a6852d27c9010f8132740a2
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -781,7 +781,7 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
       | S6 | Con l'impersonation spenta, rifiutato dal recinto; con essa accesa, sincronizzato come `product-deployer` del tenant |
       | O6 | Un commit di release non firmato accanto a una sospensione: il login chiuso, la sospensione non applicata per 180 s, e applicata dopo il sigillo. Prima della sospensione la Application diceva `Synced` e `Healthy` accanto all'errore |
 
-    - TODO-RUN: task ref:product-changeover
+    - `task ref:product-changeover`, 2026-12-27, commit `168b4e4`, con OpenBao su TLS: **exit 0** in 1.625 s, di nuovo X1 e X2. L'hub è stato chiuso per 157 s e 159 s all'andata, e 157 s al ritorno. Il chart del tenant più vecchio, senza TLS, sotto il recinto del passaggio è mostrato solo senza cluster. `task ref:product-application` non è stato rieseguito.
     - `task ref:product-changeover`, 2026-12-26, commit `2a4756f`: **exit 0** in 1.570 s, 2 casi superati (stesso file). X1: un tenant standard, uno premium e uno sospeso con gli stessi Pod, riavvii e righe dopo; un oggetto estraneo, e una seconda Application senza le marcature, lo fermano. X2: ritorno e di nuovo avanti con gli stessi Pod, una sospensione applicata in ciascuna disposizione, e `back` rifiutato mentre un tenant veniva aperto. **L'hub è stato chiuso per 157 s, 157 s e 159 s**, con tre piccoli tenant: nessuna cifra per un hub con molti.
     - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4.166 s, `All 16 control-plane assertions passed.` `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9.299 s, `All 13 assertions of the slow and failure cases passed`, da C1 a C9 e C11 in una sola esecuzione. [Che cosa hanno mostrato](/01-multi-tenant/control-plane.mdx#stato-di-verifica).
     - `task ref:gitops-promotion`, 2026-12-26, commit `a08799e`: **exit 0** in 3.647 s, da G1 a G11. L'esempio mantiene una sola Application per ogni tenant; la novità è che le sue sync sono girate con l'impersonation imposta.
