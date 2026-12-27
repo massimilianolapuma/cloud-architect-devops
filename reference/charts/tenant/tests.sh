@@ -806,6 +806,173 @@ if [ "${2:-}" = --record ]; then sums > "$RECORD"; echo "  recorded: ${RECORD}";
 expect "states that are not, to the letter, what they were" "$(sums | diff "$RECORD" - | sed -n 's/^> [0-9a-f]* //p;s/^< [0-9a-f]* /not there or changed: /p' | sort -u | tr '\n' ' ')" ""
 expect "states looked at" "$(wc -l < "$RECORD" | tr -d ' ')" "60"
 
+# --- with a list. The names are those of design section 7.1, which the provisioner, tenant-manager and the product use too.
+listed() { # listed <values file> <logins as JSON, or -> <loginsLeave as JSON, or -> [helm arguments]  -> sets OUT
+  { cat "$1"; [ "$2" = - ] || echo "logins: $2"; [ "$3" = - ] || echo "loginsLeave: $3"; } > "${TMP}/listed.values"
+  from_file "${TMP}/listed.values" "${@:4}"
+}
+base() { # base <state>: the values file of a standard tenant's state, without a list
+  case "$1" in active|suspended|purge) tenant_file acme standard "$1" > "${TMP}/base.values"; echo "${TMP}/base.values" ;; *) echo "${EXAMPLES}/$1.yaml" ;; esac
+}
+STATES="active suspended purge $(cd "$EXAMPLES" && for f in *.yaml; do printf '%s ' "${f%.yaml}"; done)"
+# Everything in `data` that belongs to a login or to a pair of the owner: kind/name=marks.
+in_data() { q "select(.metadata.namespace == \"data\" and (.metadata.name | test(\"$1\"))) | .kind + \"/\" + .metadata.name + \"=\" + (.metadata.annotations[\"argocd.argoproj.io/sync-options\"] // \"none\") + \"@\" + .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]" | sort | tr '\n' ' '; }
+three() { echo "DatabaseRole/tenant-acme--r-$1=$2@1"; echo "ExternalSecret/tenant-acme--r-$1-db=$2@1"; echo "Password/tenant-acme--r-$1-db=$2@1"; }
+two() { echo "ExternalSecret/$1=$2@1"; echo "Password/$1=$2@1"; }
+members() { q "$(sel DatabaseRole tenant-acme) | (.spec.inRoles // []) | join(\",\")"; }
+owner_secret() { q "$(sel DatabaseRole tenant-acme) | .spec.passwordSecret.name"; }
+may_log_in() { q 'select(.kind == "DatabaseRole" and (.metadata.name | test("--r-"))) | .spec.name + "=" + (.spec.login | tostring)' | sort | tr '\n' ' '; }
+flag() { q "$1 | .spec.template.spec.containers[0].args | join(\" \")" | grep -oE -- "$2 [^ ]*" | tr '\n' ' ' || true; } # flag <job> <argument>
+readable() { q "$(sel Role provision-tenant-acme) | .rules[0].resourceNames | join(\",\")"; }
+sorted() { sort | tr '\n' ' '; }
+
+CASE="a list in every state"
+for s in $STATES; do
+  from_file "$(base "$s")"
+  there="$(q "$(sel Database tenant-acme) | .metadata.name")"; marks="$(q "$(sel Database tenant-acme) | .metadata.annotations[\"argocd.argoproj.io/sync-options\"] // \"none\"")"
+  open=false; [ -z "$(q "$(sel ExternalSecret db-credentials) | .metadata.name")" ] || open=true
+  provision="$(flag "$PJOB" --mode)"
+  listed "$(base "$s")" '["1.8", "1.7", "owner"]' '["1.5"]'
+  if [ -z "$there" ]; then
+    expect "${s}: nothing of the tenant is there, no login either" "$(in_data '--')$(may_log_in)" ""
+  else
+    expect "${s}: each login has its three objects, marked as the database is; the one that leaves has no mark" "$(in_data '--r-|--owner')" "$({ three 1-8 "$marks"; three 1-7 "$marks"; three 1-5 none; } | sorted)"
+    expect "${s}: they are open only with the product" "$(may_log_in)" "tenant_acme__r_1_5=${open} tenant_acme__r_1_7=${open} tenant_acme__r_1_8=${open} "
+    expect "${s}: the owner is a member of every one" "$(members)" "tenant_acme__r_1_8,tenant_acme__r_1_7,tenant_acme__r_1_5"
+    expect "${s}: the provisioner reads the owner's Secret and those of the list" "$(readable)" "tenant-acme-db,tenant-acme--r-1-8-db,tenant-acme--r-1-7-db"
+  fi
+  case "$provision" in
+    '--mode provision ') want='--logins 1.8,1.7,owner ' ;; '--mode deprovision ') want='--logins 1.8,1.7,owner,1.5 ' ;; *) want='' ;;
+  esac
+  expect "${s}: what the provisioning Job is told (${provision:-no Job})" "$(flag "$PJOB" --logins)" "$want"
+  case "$s" in purge|departed-purge|*-old-copy|refused|departing|departing-suspended) want='--logins 1.8,1.7,owner,1.5 ' ;; *) want='' ;; esac
+  expect "${s}: and the Jobs that end every session" "$(flag "$EJOB" --logins)$(flag "$MJOB" --logins)" "$want"
+  delivered=''; [ "$open" = false ] || delivered='ExternalSecret/db-1-7 ExternalSecret/db-1-8 ExternalSecret/db-ca ExternalSecret/db-credentials SecretStore/database-ca SecretStore/openbao '
+  expect "${s}: what the product gets" "$(delivery acme)" "$delivered"
+done
+
+# Whatever closes a tenant, before or after a file of a list: it names every login that exists.
+CASE="the closing file names every login that the open one names"
+logins_named() { q 'select(.kind == "DatabaseRole" and (.metadata.name | test("--r-"))) | .metadata.name' | sorted; }
+for lists in '["1.8", "1.7", "owner"]|["1.5"]' '["1.8"]|-' '["1.8", "1.7", "1.6"]|["owner", "1.5"]' '-|["1.5"]'; do
+  listed "$(base active)" "${lists%|*}" "${lists#*|}"; names="$(logins_named)"; expect "control: some" "$([ -n "$names" ] && echo yes)" "yes"
+  for s in suspended purge departing departing-suspended departed departed-purge accepting-suspended called-off-suspended; do
+    listed "$(base "$s")" "${lists%|*}" "${lists#*|}"; expect "${lists}: ${s}" "$(logins_named)" "$names"
+  done
+done
+
+CASE="a login"
+listed "$(base active)" '["1.8", "1.10"]' -
+expect "its role: the owner's restrictions, dropped with its object" "$(q "$(sel DatabaseRole tenant-acme--r-1-10) | .spec | (keys | sort | join(\",\")) + \" \" + .name + \" \" + .databaseRoleReclaimPolicy + \" \" + (.connectionLimit | tostring) + \" \" + ([.superuser, .createdb, .createrole] | map(tostring) | join(\",\")) + \" \" + .passwordSecret.name + \" \" + .cluster.name")" \
+  "cluster,connectionLimit,createdb,createrole,databaseRoleReclaimPolicy,inherit,login,name,passwordSecret,superuser tenant_acme__r_1_10 delete 20 false,false,false tenant-acme--r-1-10-db shared"
+expect "its password: once, never rewritten, under its own name" "$(q "$(sel ExternalSecret tenant-acme--r-1-10-db) | .spec | .refreshPolicy + \" \" + (.target.immutable | tostring) + \" \" + .target.name + \" \" + .target.template.data.username + \" \" + .target.template.metadata.labels[\"cnpg.io/reload\"] + \" \" + .dataFrom[0].sourceRef.generatorRef.name")" \
+  "CreatedOnce true tenant-acme--r-1-10-db tenant_acme__r_1_10 true tenant-acme--r-1-10-db"
+expect "what the product gets of it: its property of the entry of all logins" "$(q "$(sel ExternalSecret db-1-10) | .spec.target.name + \" \" + .spec.dataFrom[0].extract.key + \" \" + .spec.dataFrom[0].extract.property")" "db-1-10 tenants/tenant-acme/logins r-1-10"
+expect "waves: passwords and logins, the owner, the Job, what reads its work" \
+  "$(jwave "$(sel DatabaseRole tenant-acme--r-1-10)") $(jwave "$(sel DatabaseRole tenant-acme)") $(jwave "$PJOB") $(jwave "$(sel ExternalSecret db-1-10)") $(jwave "$(sel ExternalSecret db-credentials)")" "1 2 4 6 6"
+
+CASE="the server's certificate for the product"
+expect "one more reader of the copy without a key" "$(q "select(.kind == \"RoleBinding\" and .metadata.name == \"db-ca-tenant-acme\") | .metadata.namespace + \" \" + .roleRef.kind + \"/\" + .roleRef.name + \" \" + (.subjects | map(.kind + \"/\" + .namespace + \"/\" + .name) | join(\",\"))")" "data Role/shared-ca-reader ServiceAccount/tenant-acme/tenant-secrets"
+expect "ca.crt and nothing else, every hour" "$(q "$(sel ExternalSecret db-ca) | .spec | .refreshInterval + \" \" + .secretStoreRef.name + \" \" + .target.name + \" \" + (.data | map(.secretKey + \"<\" + .remoteRef.key + \"/\" + .remoteRef.property) | join(\",\")) + \" \" + (has(\"dataFrom\") | tostring)")" "1h database-ca db-ca ca.crt<shared-ca-public/ca.crt false"
+expect "the store reads \`data\` as the tenant's own account" "$(q "$(sel SecretStore database-ca) | .spec.provider.kubernetes | .remoteNamespace + \" \" + .auth.serviceAccount.name + \" \" + .server.url")" "data tenant-secrets https://kubernetes.default.svc"
+listed "$(base active)" '["owner"]' -
+expect "not for a tenant that has only the owner" "$(delivery acme)$(q 'select(.kind == "RoleBinding" and .metadata.namespace == "data") | .metadata.name')" "ExternalSecret/db-credentials SecretStore/openbao provision-tenant-acme"
+expect "and the owner is in no role" "$(q "$(sel DatabaseRole tenant-acme) | .spec | has(\"inRoles\")")" "false"
+
+# File 1 names the login that leaves; file 2 does not, and has the same Job: nothing runs again.
+CASE="a login leaves in two files"
+job_of() { q "$PJOB"; }
+listed "$(base active)" '["1.8", "1.7"]' '["1.5"]'; one="$(job_of)"
+listed "$(base active)" '["1.8", "1.7"]' -; two="$(job_of)"
+expect "file 2 has the Job of file 1, name and template" "$([ -n "$one" ] && [ "$one" = "$two" ] && echo same || echo changed)" "same"
+expect "and the login is not in it any more" "$(in_data '1-5')$(members)" "tenant_acme__r_1_8,tenant_acme__r_1_7"
+listed "$(base active)" '["1.9", "1.8", "1.7"]' -
+expect "another list, another Job" "$([ "$(q "${PJOB} | .metadata.name")" != "$(yq -r .metadata.name <<<"$one")" ] && echo differs)" "differs"
+# The order of a list is in the argument, so it has to be in the name: a Job cannot change.
+listed "$(base active)" '["1.7", "1.8"]' -
+expect "the same list in another order: another Job, the same label" "$([ "$(q "${PJOB} | .metadata.name")" != "$(yq -r .metadata.name <<<"$one")" ] && echo differs) $([ "$(job_label acme logins)" = "$(yq -r '.metadata.labels["tenant.cad/logins"]' <<<"$one")" ] && echo same)" "differs same"
+listed "$(base purge)" '["1.8", "1.7"]' '["1.5"]'; one="$(q "${PJOB} | .metadata.name") $(q "${EJOB} | .metadata.name")"
+listed "$(base purge)" '["1.8", "1.7"]' -
+expect "at a purge the leaving logins are in the arguments, and so in the names" "$([ "$(q "${PJOB} | .metadata.name") $(q "${EJOB} | .metadata.name")" != "$one" ] && echo differs)" "differs"
+
+# CloudNativePG sets the password again when the owner's object changes, and a stop for a move has closed that one.
+CASE="a stop with a list"
+listed "$(base active)" '["1.8", "1.7"]' - ; was="$(role_spec)"
+for s in departing departing-suspended; do listed "$(base "$s")" '["1.8", "1.7"]' -; expect "${s}: nothing of the owner's role changes" "$([ "$(role_spec)" = "$was" ] && echo same || echo changed)" "same"; done
+
+CASE="the digest of a list"
+# The same value as in the tests of tenant-manager (S10): 1.7,1.8,owner, sorted by byte.
+listed "$(base active)" '["1.8", "1.7", "owner"]' '["1.5"]'
+expect "on the Job, and on the owner's credential, which External Secrets then reads again" "$(job_label acme logins) $(q "$(sel ExternalSecret db-credentials) | .metadata.labels[\"tenant.cad/logins\"]")" "16da37d7 16da37d7"
+listed "$(base purge)" '["1.8", "1.7", "owner"]' -
+expect "on every Job that names its state" "$(q 'select(.kind == "Job") | .metadata.labels["tenant.cad/logins"]' | sorted)" "16da37d7 16da37d7 "
+listed "$(base active)" '["1.10", "1.9"]' -
+expect "by byte, not by number" "$(job_label acme logins)" "$(printf '1.10,1.9' | shasum -a 256 | cut -c1-8)"
+
+# The owner leaves like a login, and its old password goes with file 2.
+CASE="the owner leaves"
+pairs() { in_data '^tenant-acme(--owner)?-db$'; }
+listed "$(base active)" '["1.8", "1.7", "owner"]' -
+expect "before: today's pair, with its marks" "$(owner_secret) $(pairs)" "tenant-acme-db $(two tenant-acme-db "$MARKS" | sorted)"
+listed "$(base active)" '["1.8", "1.7"]' '["owner"]'
+expect "file 1: the second pair, and the first without marks" "$(owner_secret) $(pairs)" "tenant-acme--owner-db $({ two tenant-acme--owner-db "$MARKS"; two tenant-acme-db none; } | sorted)"
+expect "the Job works with the new password, and reads no other of the owner" "$(flag "$PJOB" --credential-secret)$(readable)" "--credential-secret data/tenant-acme--owner-db tenant-acme--owner-db,tenant-acme--r-1-8-db,tenant-acme--r-1-7-db"
+expect "and is told that the owner is not in the list" "$(flag "$PJOB" --logins)" "--logins 1.8,1.7 "
+expect "the second pair is the owner's" "$(q "$(sel ExternalSecret tenant-acme--owner-db) | .spec.target.name + \" \" + .spec.target.template.data.username + \" \" + .spec.dataFrom[0].sourceRef.generatorRef.name")" "tenant-acme--owner-db tenant_acme tenant-acme--owner-db"
+listed "$(base active)" '["1.8", "1.7"]' -
+expect "file 2: the old password is gone" "$(owner_secret) $(pairs)" "tenant-acme--owner-db $(two tenant-acme--owner-db "$MARKS" | sorted)"
+listed "$(base active)" - '["1.8"]'
+expect "no list is the owner: a login that leaves alone is still cleared by a Job" "$(owner_secret) $(flag "$PJOB" --logins)$(job_label acme logins) $(in_data '--r-')" "tenant-acme-db --logins owner null $(three 1-8 none | sorted)"
+for s in purge departing departed prepared-old-copy; do
+  listed "$(base "$s")" '["1.8"]' -
+  expect "${s}: no Job names the old Secret of the owner" "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].args | join(" ")' | grep -c 'data/tenant-acme-db' || true)" "0"
+done
+
+# S3: a return with an old copy, and an arrival, with a list that lacks the owner.
+CASE="a move with a list without the owner"
+for s in prepared-old-copy refused-old-copy; do
+  listed "$(base "$s")" '["1.8", "1.7"]' -
+  expect "${s}: the logins and the owner's second pair go with the old copy" "$(in_data '--r-|-db$')" "$({ three 1-8 none; three 1-7 none; two tenant-acme--owner-db none; } | sorted)"
+done
+listed "$(base arriving)" '["1.8", "1.7"]' -
+expect "arriving: made closed, with their marks, and no pair that would be left behind" "$(in_data '--r-|-db$') $(may_log_in)" "$({ three 1-8 "$MARKS"; three 1-7 "$MARKS"; two tenant-acme--owner-db "$MARKS"; } | sorted) tenant_acme__r_1_7=false tenant_acme__r_1_8=false "
+listed "$(base opening)" '["1.8", "1.7"]' -
+expect "opened: the same objects, open" "$(in_data '--r-|-db$') $(may_log_in)" "$({ three 1-8 "$MARKS"; three 1-7 "$MARKS"; two tenant-acme--owner-db "$MARKS"; } | sorted) tenant_acme__r_1_7=true tenant_acme__r_1_8=true "
+
+# Argo CD does not wait for the last wave (trial 1 of the ADR's design, T7 of the split): a provisioning Job there would
+# count as applied while it runs, and after it has failed.
+CASE="something stands in a wave after the provisioning Job, wherever a product may open"
+after_job() { yq -o=json -I=0 'select(.kind != null) | {"k": .kind, "c": .metadata.labels["app.kubernetes.io/component"], "w": (.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")}' "$OUT" | jq -rs '(map(select(.k == "Job" and .c == "provision").w | tonumber) | first) as $j | if $j == null then "no Job" elif any(.[]; (.w | tonumber) > $j) then "yes" else "last" end'; }
+for s in $STATES; do for lists in '-|-' '["1.8", "owner"]|["1.5"]'; do
+  listed "$(base "$s")" "${lists%|*}" "${lists#*|}"
+  case "$s" in
+    # Not in these, with a list or without: nothing opens in them, and whoever has to know (tenant-manager) asks for the
+    # Job itself, by its labels. So here `Succeeded` says nothing about the Job.
+    purge|departed-purge|prepared-old-copy|refused*|arriving) want=last ;;
+    *) want=yes; [ -n "$(q "${PJOB} | .metadata.name")" ] || want='no Job' ;;
+  esac
+  expect "${s}, ${lists}" "$(after_job)" "$want"
+done; done
+
+CASE="names of logins"
+login_names() { listed <(tenant_file "$1" standard active) '["1.6", "1.8"]' '["owner"]'; objects; q 'select(.kind == "DatabaseRole") | "role " + .spec.name'; }
+login_names acme | sort -u > "${TMP}/names-acme"
+for other in acme-1-6 acme-r-1-6 acme-db-owner acme-owner acme-owner-db acme-db-1-6; do
+  expect "no object or role shared by acme and ${other}" "$(login_names "$other" | sort -u | comm -12 "${TMP}/names-acme" - | tr '\n' ' ')" ""
+done
+listed <(tenant_file "$long" standard active) '["9999.9999", "owner"]' '["9998.9999"]'
+expect "the longest names: PostgreSQL takes 63 bytes" "$(q 'select(.kind == "DatabaseRole") | .spec.name | select(length > 63)')" ""
+
+CASE="a list where none is built"
+no_list() { listed "$@" 2>&1 >/dev/null | grep -oF 'only a standard tenant has logins' | head -1; }
+tenant_file acme premium active > "${TMP}/premium.values"; tenant_file acme premium suspended > "${TMP}/premium-off.values"; tenant_file acme premium active 1 standard-to-premium > "${TMP}/change.values"
+expect "a premium tenant: refused" "$(no_list "${TMP}/premium.values" '["1.8"]' -)" "only a standard tenant has logins"
+expect "a change of tier: refused" "$(no_list "${TMP}/change.values" - '["1.8"]')" "only a standard tenant has logins"
+from_file "${TMP}/premium-off.values"; was="$(cat "$OUT")"; listed "${TMP}/premium-off.values" '["1.8"]' '["1.7"]'
+expect "but a file that closes always renders, without them" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
+listed "$(base active)" '["1.8", "1.7"]' '["1.7"]'
+expect "in both fields: it stays" "$(in_data '1-7')" "$(three 1-7 "$MARKS" | sorted)"
+
 if [ "$fails" -ne 0 ]; then
   echo "tenant chart: ${fails} assertion(s) failed" >&2
   exit 1

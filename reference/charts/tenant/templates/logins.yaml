@@ -1,0 +1,134 @@
+{{- if and (eq .Values.tier "standard") (or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .)) (not (include "tenant.onlyRehearsal" .)) }}
+{{- $lists := include "tenant.loginLists" . | fromJson -}}
+{{- $shared := .Values.platform.sharedDatabase -}}
+{{- $secret := include "tenant.ownerSecret" . -}}
+{{- if ne $secret (printf "tenant-%s-db" .Values.id) }}
+---
+# The owner has left the list: from here on its role has this password, which no application was ever given.
+{{ include "tenant.passwordPair" (dict "root" . "name" $secret "user" (include "tenant.db" .) "drop" false) }}
+{{- end }}
+{{- range $release := without (concat $lists.stay $lists.leave) "owner" }}
+{{- $one := dict "root" $ "release" $release }}
+{{- $leaves := has $release $lists.leave }}
+{{- $name := include "tenant.loginName" $one }}
+---
+# The login of release {{ $release }}{{ if $leaves }}, which leaves: without marks, so the file that no longer names it removes it{{ end }}. Wave 1, before the owner, who
+# is made a member of it. It has no right by itself: the migrator of its release gives them. Open only while the product is.
+{{ include "tenant.passwordPair" (dict "root" $ "name" (printf "%s-db" $name) "user" (include "tenant.loginRole" $one) "drop" $leaves) }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $name }}
+  namespace: {{ $shared.namespace }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "tenant.protected" (dict "root" $ "wave" 1 "drop" $leaves) | nindent 4 }}
+spec:
+  cluster:
+    name: {{ $shared.cluster }}
+  name: {{ include "tenant.loginRole" $one }}
+  login: {{ eq (include "tenant.open" $) "true" }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  connectionLimit: 20
+  passwordSecret:
+    name: {{ $name }}-db
+  databaseRoleReclaimPolicy: delete
+{{- end }}
+{{- if and (include "tenant.open" .) (without $lists.stay "owner") }}
+{{- $ns := include "tenant.ns" . }}
+{{- range $release := without $lists.stay "owner" }}
+{{- $number := $release | replace "." "-" }}
+---
+# What the product of release {{ $release }} connects with. After the provisioning Job, which writes the entry whole.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db-{{ $number }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" $ | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao
+  target:
+    name: db-{{ $number }}
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: tenants/{{ $ns }}/logins
+        property: r-{{ $number }}
+{{- end }}
+---
+# The certificate of the shared server's CA, so that the product checks whom it connects to. From the copy that holds no
+# key (reference/gitops/bootstrap/manifests/shared-ca.yaml), and not through OpenBao: a renewed one arrives within the hour.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: db-ca-tenant-{{ .Values.id }}
+  namespace: {{ $shared.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shared-ca-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.platform.secretsServiceAccount }}
+    namespace: {{ $ns }}
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: database-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: {{ $shared.namespace }}
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: {type: ConfigMap, name: kube-root-ca.crt, key: ca.crt}
+      auth:
+        serviceAccount:
+          name: {{ .Values.platform.secretsServiceAccount }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: database-ca
+  target:
+    name: db-ca
+    creationPolicy: Owner
+  data:
+    - secretKey: ca.crt
+      remoteRef:
+        key: shared-ca-public
+        property: ca.crt
+{{- end }}
+{{- end }}

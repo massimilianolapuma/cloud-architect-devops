@@ -3,6 +3,9 @@
 {{- $db := include "tenant.db" . -}}
 {{- $retire := and (include "tenant.retire" .) (eq .Values.lifecycle "active") -}}
 {{- $purge := or (include "tenant.removes" .) $retire -}}
+{{- $lists := include "tenant.loginLists" . | fromJson -}}
+{{- $releases := without (concat $lists.stay $lists.leave) "owner" -}}
+{{- $secret := include "tenant.ownerSecret" . -}}
 # Standard tier: database and role tenant_<id> on the shared CloudNativePG cluster, as
 # Database and DatabaseRole resources in its namespace (design D6 steps 2 and 3). The same
 # objects are the source of a tier change to premium: kept as they are while the data is
@@ -12,52 +15,9 @@
 #
 # Wave 1: the role's password, generated once by External Secrets' Password generator
 # and never rewritten (refreshPolicy CreatedOnce + immutable target).
-apiVersion: generators.external-secrets.io/v1alpha1
-kind: Password
-metadata:
-  name: tenant-{{ .Values.id }}-db
-  namespace: {{ $data }}
-  labels:
-    {{- include "tenant.labels" . | nindent 4 }}
-  annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
-spec:
-  length: 32
-  digits: 8
-  symbols: 0
-  noUpper: false
-  allowRepeat: true
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: tenant-{{ .Values.id }}-db
-  namespace: {{ $data }}
-  labels:
-    {{- include "tenant.labels" . | nindent 4 }}
-  annotations:
-    {{- include "tenant.protected" (dict "root" . "wave" 1 "drop" $retire) | nindent 4 }}
-spec:
-  refreshPolicy: CreatedOnce
-  target:
-    name: tenant-{{ .Values.id }}-db
-    creationPolicy: Owner
-    immutable: true
-    template:
-      type: kubernetes.io/basic-auth
-      metadata:
-        labels:
-          cnpg.io/reload: "true"
-          tenant.cad/id: {{ .Values.id | quote }}
-      data:
-        username: {{ $db }}
-        password: "{{ `{{ .password }}` }}"
-  dataFrom:
-    - sourceRef:
-        generatorRef:
-          apiVersion: generators.external-secrets.io/v1alpha1
-          kind: Password
-          name: tenant-{{ .Values.id }}-db
+{{- if or (eq $secret (printf "tenant-%s-db" .Values.id)) (has "owner" $lists.leave) }}
+{{ include "tenant.passwordPair" (dict "root" . "name" (printf "tenant-%s-db" .Values.id) "user" $db "drop" (or $retire (has "owner" $lists.leave))) }}
+{{- end }}
 ---
 # Wave 2: the role. retain (the default) leaves the role in PostgreSQL if the object is
 # deleted; the purge switches to delete, so removing the file drops it (design D9).
@@ -82,7 +42,14 @@ spec:
   # Before a drop the Job of wave 3 has to log in, also when 20 statements still run.
   connectionLimit: {{ if $purge }}25{{ else }}20{{ end }}
   passwordSecret:
-    name: tenant-{{ .Values.id }}-db
+    name: {{ $secret }}
+  {{- with $releases }}
+  # The migrator finds the logins of a tenant by this, also one that leaves. The owner may end their sessions, too.
+  inRoles:
+    {{- range . }}
+    - {{ include "tenant.loginRole" (dict "root" $ "release" .) }}
+    {{- end }}
+  {{- end }}
   databaseRoleReclaimPolicy: {{ if $purge }}delete{{ else }}retain{{ end }}
 ---
 {{- if $purge }}

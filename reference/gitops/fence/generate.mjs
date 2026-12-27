@@ -4,7 +4,7 @@
 //   node generate.mjs [--check]      --check: fails if the file is not what would be written
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FILLED, at, group, made, states, tenant, version } from './lib.mjs';
+import { FILLED, at, group, listed, made, states, tenant, version } from './lib.mjs';
 
 const ID = 'zz-q'; const SERVER = `tenant-${ID}--inc43`;
 // Values that differ between clusters: rendered as these words, written as the platform's parameters.
@@ -15,8 +15,14 @@ const PLATFORM = {
 };
 const STORE = { objectStore: WORDS.backupObjectStore, storeNamespace: WORDS.backupNamespace, storePort: WORDS.backupPort };
 
+// The logins of the releases: rendered with these numbers. A name with one of them is written with the release that the
+// object's own name has; in a list there is one for each login, and the policy's variable has those of this tenant.
+const RELEASES = ['7001.7002', '7003.7004', '7005.7006', '7007.7008'];
+const isLogin = (v) => typeof v === 'string' && RELEASES.some((r) => v === `tenant_${ID.replace('-', '_')}__r_${r.replace('.', '_')}` || v === `tenant-${ID}--r-${r.replace('.', '-')}-db`);
+
 const quote = (s) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n')}'`;
 const PARTS = [[SERVER, 'variables.server'], [`tenant_${ID.replace('-', '_')}`, 'variables.db'], [`tenant-${ID}`, 'variables.tenant'], [ID, 'variables.id'],
+  ...RELEASES.flatMap((r) => [[r.replace('.', '-'), 'variables.release'], [r.replace('.', '_'), "variables.release.replace('-', '_')"]]),
   ...Object.entries(WORDS).filter(([, v]) => typeof v === 'string').map(([k, v]) => [v, `string(params.data.${k})`])];
 function text(s) {
   const found = PARTS.map(([word, name]) => [s.indexOf(word), word, name]).filter(([i]) => i >= 0).sort((a, b) => a[0] - b[0] || b[1].length - a[1].length)[0];
@@ -28,13 +34,14 @@ export function literal(v) {
   if (typeof v === 'string') return text(v).join(' + ') || "''";
   if (typeof v === 'number') { const p = Object.entries(WORDS).find(([, w]) => w === v); return p ? `int(params.data.${p[0]})` : String(v); }
   if (v === null || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v) && v.some(isLogin)) { const rest = v.filter((x) => !isLogin(x)); return `${rest.length ? `${literal(rest)} + ` : ''}variables.loginNames`; }
   if (Array.isArray(v)) return `[${v.map((x) => `dyn(${literal(x)})`).join(', ')}]`;
   return `{${Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${text(k).join(' + ')}: dyn(${literal(x)})`).join(', ')}}`;
 }
 
 function forms() {
   const found = new Map();
-  for (const text of Object.values(states(ID))) for (const backup of [undefined, STORE]) for (const x of tenant(text, { platform: { ...PLATFORM, ...(backup ? { backup } : {}) } })) {
+  for (const text of Object.values({ ...states(ID), ...listed(ID, RELEASES) })) for (const backup of [undefined, STORE]) for (const x of tenant(text, { platform: { ...PLATFORM, ...(backup ? { backup } : {}) } })) {
     if (['Job', 'Pod', 'PersistentVolumeClaim'].includes(x.kind)) continue; // numbers in their names and arguments: written by hand
     const o = made(x);
     const place = o.kind === 'Namespace' ? '' : o.metadata.namespace === `tenant-${ID}` ? 'here' : o.metadata.namespace;

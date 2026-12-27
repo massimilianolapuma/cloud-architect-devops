@@ -103,3 +103,10 @@ export function states(id = 'acme') {
   for (const lifecycle of ['active', 'suspended', 'purge']) all[`a recovered server, ${lifecycle}`] = mine({ tier: 'premium', lifecycle, databaseServer: `tenant-${id}--inc43` });
   return all;
 }
+// The standard tenant's states again, each with lists of logins (ADR 0014): `releases` are the numbers that they name.
+export function listed(id = 'acme', releases = ['1.8', '1.7', '1.6', '1.5']) {
+  const [a, b, c, d] = releases;
+  const LISTS = { 'the first list': [[a, 'owner']], 'a login leaves': [[a, b, c], [d]], 'the owner leaves': [[a, b], ['owner', d]], 'only one that leaves': [undefined, [d]] };
+  return Object.fromEntries(Object.entries(states(id)).filter(([, text]) => /^tier: "standard"/m.test(text)).flatMap(([name, text]) => Object.entries(LISTS).map(([what, [logins, leave]]) =>
+    [`${name}, ${what}`, `${text}${logins ? `logins: ${JSON.stringify(logins)}\n` : ''}${leave ? `loginsLeave: ${JSON.stringify(leave)}\n` : ''}`])));
+}

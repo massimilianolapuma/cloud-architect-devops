@@ -3,6 +3,7 @@
 {{- $bao := .Values.platform.openbao -}}
 {{- $cred := include "tenant.credentialSecret" . | splitList "/" -}}
 {{- $copy := include "tenant.copy" . -}}
+{{- $listed := without (include "tenant.loginLists" . | fromJson).stay "owner" -}}
 {{- $hasSource := include "tenant.hasSource" . -}}
 {{- $sourceSecret := printf "%s/tenant-%s-db" .Values.platform.sharedDatabase.namespace .Values.id -}}
 {{- if or (not (include "tenant.absent" .)) (include "tenant.oldCopy" .) }}
@@ -19,7 +20,10 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [{{ index $cred 1 }}]
+    {{- if $listed }}
+    # And those of the listed logins: the Job writes them to OpenBao for the product.
+    {{- end }}
+    resourceNames: [{{ index $cred 1 }}{{ range $listed }}, {{ include "tenant.loginName" (dict "root" $ "release" .) }}-db{{ end }}]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -180,6 +184,10 @@ spec:
             - {{ include "tenant.db" . }}
             - --tenant-namespace
             - {{ include "tenant.ns" . }}
+            {{- with include "tenant.loginArgument" (dict "root" . "all" (eq (include "tenant.removes" .) "true")) }}
+            - --logins
+            - {{ . | quote }}
+            {{- end }}
             {{- end }}
             - --openbao-address
             - {{ $bao.address }}

@@ -217,6 +217,10 @@ spec:
             {{- if eq $mode "out" }}
             - --pods-wait-seconds
             - {{ include "tenant.int" $prov.podsWaitSeconds | quote }}
+            {{- with include "tenant.loginArgument" (dict "root" . "all" true) }}
+            - --logins
+            - {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if $from }}
             - --source-generation
