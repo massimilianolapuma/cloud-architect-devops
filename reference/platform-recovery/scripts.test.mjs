@@ -188,7 +188,7 @@ test('the Secret that opens the owner\'s role is the one that its object names, 
 });
 test('no proof names the owner\'s Secret by itself', () => {
   for (const f of ['lib.sh', 'before.sh', 'after.sh', 'failures.sh', 't2.sh', '../provider-migration/one-hub/lib.sh', '../provider-migration/one-hub-target.sh']) {
-    const named = readFileSync(join(here, f), 'utf8').split('\n').filter((l) => /tenant-(\$\{?\w+\}?|pr-\w+)-db\b/.test(l) && !/^\s*#/.test(l));
+    const named = readFileSync(join(here, f), 'utf8').split('\n').filter((l) => /tenant-(\$\{?\w+\}?|pr-\w+)-db\b/.test(l) && !/^\s*#|grep -x secret\/tenant-/.test(l)); // but where it looks that the one of before is gone
     assert.deepEqual(named, [], f);
   }
 });
