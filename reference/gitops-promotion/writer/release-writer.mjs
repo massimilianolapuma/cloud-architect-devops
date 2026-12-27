@@ -212,9 +212,10 @@ function whyNot(ctx, t, file, { record, tgz }, text) {
 /** Why a tenant cannot go back to a build of the release before; null if it can. */
 function whyNoWayBack(ctx, live, t, built, config) {
   const number = numberOf(built.record.build); let text;
+  // Asked first: the chart of the older release may not even read the file of a tenant that is newer than it.
+  if (![...life(ctx, t)].some(({ f }) => f.release.number === number)) return `it never had ${number}`;
   try { text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, built.record.build)); } catch (e) { if (!e.shutOut) throw e; return e.message; }
-  if (!worksAsOwner(t, built.tgz, text) && !t.logins?.includes(number)) return `its tenant file does not name the login of ${number}`;
-  return [...life(ctx, t)].some(({ f }) => f.release.number === number) ? null : `it never had ${number}`;
+  return worksAsOwner(t, built.tgz, text) || t.logins?.includes(number) ? null : `its tenant file does not name the login of ${number}`;
 }
 const presentFile = ({ releases }, t) => { const text = releases.read(fileOf(t)); const f = text === null ? null : parseRelease(fileOf(t), text); return f?.generation === t.generation ? f : null; };
 

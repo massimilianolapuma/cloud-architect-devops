@@ -4,7 +4,7 @@
 // The environment is `test`, whose only step is `all`: each promotion is a whole rollout.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
+import { STEPS, build, builds, cleanup, commit, git, keys, productSchema, step, tenantFile, withSchema, world, writesNothing } from './testkit.mjs';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { parseRelease, renderRelease } from './format.mjs';
 import { Repo } from './repo.mjs';
@@ -200,13 +200,13 @@ test('F12 a premium tenant in its window does not get what was taken back either
   }
 });
 test('F12 an emergency way back passes over a tenant that never had that release, and says that it stays where it is', async () => {
-  const w = start({ id: 'acme' }); await go(w, '1.6.0'); await go(w, '1.7.0'); put(w, { id: 'young', logins: ['1.7'] }, { id: 'other', logins: ['1.7', '1.6'] }); await run(w); assert.deepEqual([buildOf(w, 'young'), buildOf(w, 'other')], ['1.7.0', '1.7.0']);
+  const w = start({ id: 'acme' }, { id: 'bare' }); await go(w, '1.6.0'); await go(w, '1.7.0'); put(w, { id: 'bare', logins: ['1.7'] }, { id: 'young', logins: ['1.7'] }, { id: 'other', logins: ['1.7', '1.6'] }); await run(w); assert.deepEqual([buildOf(w, 'young'), buildOf(w, 'other')], ['1.7.0', '1.7.0']);
   const said = []; const r = await go(w, '1.6.0', { ...urgent, log: (l) => said.push(l) });
-  assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), buildOf(w, 'other')], ['1.6.0', '1.7.0', '1.7.0']); assert.deepEqual(r.stays, ['other', 'young']);
-  assert.match(said.join('\n'), /young: STAYS ON 1\.7\.0, a person has to act: .*does not name the login of 1\.6/); assert.match(said.join('\n'), /other: STAYS ON 1\.7\.0, a person has to act: it never had 1\.6/);
-  assert.match(git(w.nonprod, 'log', '-1', '--format=%B', 'origin/main'), /Stays-behind: other, young/);
+  assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), buildOf(w, 'other')], ['1.6.0', '1.7.0', '1.7.0']); assert.equal(buildOf(w, 'bare'), '1.7.0'); assert.deepEqual(r.stays, ['bare', 'other', 'young']);
+  assert.match(said.join('\n'), /bare: STAYS ON 1\.7\.0, a person has to act: .*does not name the login of 1\.6/); assert.match(said.join('\n'), /other: STAYS ON 1\.7\.0, a person has to act: it never had 1\.6/);
+  assert.match(git(w.nonprod, 'log', '-1', '--format=%B', 'origin/main'), /Stays-behind: bare, other, young/);
   // Alone at its step: nothing is written, and the refusal says why.
-  const v = start({ id: 'young', logins: ['1.7'] }); await go(v, '1.7.0'); await writesNothing(v, 'test', () => go(v, '1.6.0', urgent), /nobody at step all can take 1\.6\.0.*young.*login of 1\.6/s);
+  const v = start({ id: 'young', logins: ['1.7'] }); await go(v, '1.7.0'); await writesNothing(v, 'test', () => go(v, '1.6.0', urgent), /nobody at step all can take 1\.6\.0.*young: it never had 1\.6/);
 });
 test('F12 an emergency back to a build that works as the owner is not held up by a tenant that the owner has left', async () => {
   const w = start({ id: 'acme', logins: ['1.7', 'owner'] }); await go(w, '1.6.2'); await go(w, '1.7.0'); put(w, { id: 'young', logins: ['1.7'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.0');
@@ -230,4 +230,9 @@ test('F12 a restored tenant whose file names no login at all does not get a buil
 test('F12 a history that cannot be read is not taken for a first release', async () => {
   const w = start({ id: 'acme', logins: undefined }); commit(w.nonprod, keys.writer, 'odd', { [pathOf('acme')]: 'what: "is this"\n' }); commit(w.nonprod, keys.writer, 'gone', { [pathOf('acme')]: null });
   await writesNothing(w, 'test', () => go(w, '1.6.2', { state: undefined }), /nobody.*history of its release file cannot be read/);
+});
+test('F12 an emergency is not held up by a newer tenant whose file the older chart refuses', async () => {
+  const old = productSchema(); for (const f of ['logins', 'loginsLeave', 'loginsRequest']) delete old.properties[f]; build('1.6.3', { extra: withSchema(old) });
+  const w = start({ id: 'acme', logins: undefined }); w.record('1.6.3'); await go(w, '1.6.3'); await go(w, '1.7.5'); put(w, { id: 'young', logins: ['1.7', 'owner'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.5');
+  const r = await go(w, '1.6.3', urgent); assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), r.stays], ['1.6.3', '1.7.5', ['young']]);
 });
