@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 9d39d1f18aa01b6c8f38f27028387e9182a5641b5d88edf7d706639bf44c5746
+source_sha256: d8c14215f8515a9e04735c3ff3b43cd325b627c22ee4c33675dbc8d9ceddad2c
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -34,7 +34,7 @@ import expandContract from '@site/src/data/flows/expand-contract.json';
 - **R3.** Scrive solo la nuova.
 - **R4.** Rimuove la vecchia.
 
-*Una volta per ciascun prodotto, prima della sua prima modifica di questo tipo*, c'è una release in più. Non cambia alcun dato e si limita a dare all'applicazione un login di database proprio.
+*Una volta per ciascun prodotto, prima della sua prima modifica di questo tipo*, c'è una release in più. Non cambia alcun dato e si limita a dare all'applicazione un login di database proprio. Un tenant che già lavora ha bisogno di una seconda release ordinaria dopo di essa, prima del primo cambio di forma ([perché](#adozione-nellordine)).
 
 **Che cosa dà in cambio la piattaforma:**
 
@@ -201,13 +201,13 @@ Le diramazioni mostrano un rollback, un secondo rollback che viene rifiutato, e 
 
 ### Registro della decisione
 
-[ADR 0014](/adr/0014-schema-change-and-rollback.md), proposto il 2026-12-23. Chiede modifiche ad ADR 0006, ADR 0009, ADR 0010, ADR 0012, a un capitolo e ai chart della piattaforma. Il 2026-12-24 i testi dei quattro ADR e del capitolo sui rilasci dei tenant sono stati modificati, e altri capitoli allineati; i chart, il Job di provisioning e il release writer no, quindi la piattaforma non segue ancora queste regole. Le modifiche sono nell'ADR, in [Modifiche richieste da questa decisione](/adr/0014-schema-change-and-rollback.md#modifiche-richieste-da-questa-decisione).
+[ADR 0014](/adr/0014-schema-change-and-rollback.md), proposto il 2026-12-23. Chiede modifiche ad ADR 0006, ADR 0009, ADR 0010, ADR 0012, a un capitolo e ai chart della piattaforma. Il 2026-12-24 i testi dei quattro ADR e del capitolo sui rilasci dei tenant sono stati modificati, e altri capitoli allineati; i chart, il Job di provisioning, il control plane e il release writer hanno seguito il 2026-12-27, per i tenant standard. [Che cosa è stato eseguito](#stato-di-verifica) è qui sotto. Le modifiche sono nell'ADR, in [Modifiche richieste da questa decisione](/adr/0014-schema-change-and-rollback.md#modifiche-richieste-da-questa-decisione).
 
 ## Che cosa deve valere sempre
 
 | | Regola | Chi la fa rispettare | Che cosa si è visto | Che cosa può ancora romperla |
 |---|---|---|---|---|
-| I1 | **Solo due release possono leggere o scrivere: la più recente che ha migrato questo database, e la sua `previous`** | **Il motore**: diritti e sessioni | E2 ed E7 sui tre motori; E1 per un server che i tenant condividono | Un amministratore; vecchio codice a cui viene dato un nuovo login; la release precedente all'adozione, finché la password dell'owner non viene cambiata |
+| I1 | **Solo due release possono leggere o scrivere: la più recente che ha migrato questo database, e la sua `previous`** | **Il motore**: diritti e sessioni | E2 ed E7 sui tre motori; E1 per un server che i tenant condividono | Un amministratore; vecchio codice a cui viene dato un nuovo login; la release precedente all'adozione, finché l'owner non è uscito dall'elenco dei login |
 | I2 | Le release vicine lavorano su ciò che l'altra ha migrato e scritto | La nostra pipeline rifiuta la release | E4, con applicazioni di esempio | Un valore, una cancellazione o una sovrascrittura completa che nessun test compie |
 | I3 | Una build parte solo se gli elenchi delle migrazioni si combinano | Il nostro migrator | E3 | Lo strumento avviato a mano |
 | I4 | La nuova forma si legge solo dopo un backfill completo | Il motore per l'esclusione, il nostro codice per il passaggio | E5 | Una conversione errata |
@@ -264,7 +264,7 @@ Il manifest di una build nomina la sua release e la sua `previous`. Quando una r
 ### Tenant che sono indietro
 
 - **Un tenant che viene aperto, o che cambia livello, non riceve alcuna release.** Il release writer della piattaforma lo salta finché il suo file del tenant ha `productWaits` o la parola di un cambio di livello.
-- **Un tenant sospeso non viene fatto avanzare.** Alla ripresa prende la build nel suo file, oppure la `previous` di quella release se nel frattempo è stata ritirata. Poi va avanti una release alla volta, ogni passo dopo che il precedente è sano. Il costo: quelle build vanno conservate.
+- **Un tenant sospeso non viene fatto avanzare.** Alla ripresa prende la build nel suo file, oppure la `previous` di quella release se nel frattempo è stata ritirata (il caso di un ritiro non è nel writer della piattaforma). Poi `follow` lo porta avanti una release alla volta, ogni passo dopo che il precedente è sano. Il costo: quelle build vanno conservate.
 - **Un recupero** inizia con [un backup dell'intero database](/01-multi-tenant/tenant-releases.mdx#il-vincolo). Dal suo secondo passo in poi, la release da cui è partito è fuori portata.
 - **Un report che legge i database di più tenant** segue il tenant più lento e qui non ha un login. Dovrebbe leggere attraverso l'interfaccia del prodotto.
 
@@ -302,36 +302,83 @@ Tutto questo si è visto in E1. Un caso resta aperto: una scrittura MongoDB che 
 
 ### Da dove vengono i login
 
-**Aperto dal 2026-12-26.** La Application della piattaforma non legge più il file di release, così che un commit di release non firmato non possa bloccarla. Come l'elenco qui sotto arrivi al chart del tenant non è progettato ([ADR 0014](/adr/0014-schema-change-and-rollback.md)). L'esempio qui ha una sola Application e non incontra la questione.
-
-Il file di release nomina la release precedente e i login da mantenere, quattro al massimo. Il chart del tenant crea un login per ciascuno, con il [`DatabaseRole` di CloudNativePG](https://cloudnative-pg.io/docs/1.30/declarative_role_management/) su PostgreSQL. Il suo nome, `tenant_<id>__r_1_6`, è uno che nessun tenant può avere: `tenant_<id>_1_6` sarebbe l'owner di un tenant chiamato `<id>-1-6`, che così entrerebbe. SQL Server e MongoDB qui non hanno un operator: per loro va esteso il Job di provisioning della piattaforma. *È pianificato, non costruito.*
+**L'elenco è nel file del tenant, e solo `tenant-manager` lo scrive.** Il file che dice se un tenant è aperto o chiuso dice anche chi può accedere al suo database. Quindi il commit che sospende un tenant chiude ogni login, e nulla che vada storto con una release può ritardarlo. Il file di release non sa nulla dei login. Costruito dal 2026-12-27, per i tenant standard su PostgreSQL.
 
 ```yaml
-# The release file of ADR 0012 with two fields more, as the sample's writer prints them
-release:
-  number: "1.7"
-  build: "1.7.1"
-  # commit, chart, attempt and config as before
-  previous: "1.6"
-  logins: ["1.7","1.6","1.5"]   # 1.5 goes in a later commit, after a healthy move forward
+# Three fields of the tenant file, reference/gitops/tenants/README.md
+logins: ["1.8", "1.7"]        # who may sign in: one to four releases, the newest first
+loginsLeave: ["1.6"]          # only while one of them leaves
+loginsRequest: "5f0c9a3e"     # a new number at every change of the two lists
 ```
 
-- L'applicazione monta la credenziale della propria release; solo il Job di migrazione monta quella dell'owner. Un programma che riceve la credenziale di un'altra release si ferma.
-- Il writer toglie un login solo dopo un passo in *avanti* finito bene e sano. Sul cluster il login è poi sparito dal server senza una nuova esecuzione del migrator (K1).
-- **Il migrator deve riprendersi tutto ciò che ha dato, diritti sugli schemi compresi.** PostgreSQL non elimina un ruolo che ha ancora un diritto in un database. Fino al 2026-12-26 il migrator .NET del pezzo lasciava `USAGE` su due schemi, quindi un login escluso non si poteva eliminare (`2BP01`). È stato corretto, e visto con .NET e Python (E2, K1). SQL Server e MongoDB eliminano un login insieme ai suoi diritti, quindi lì il difetto non si vedrebbe.
+Un tenant senza questi campi ha un solo login, il proprietario del suo database, come prima. In un elenco quel proprietario è una voce come le altre, `owner`, e sta per ultimo.
+
+**Un login arriva in un file, prima della sua release.**
+
+1. Quando una release viene tagliata, la pipeline chiede a `tenant-manager` il suo login, tenant per tenant (`node writer/logins.mjs logins --build <build>`). Ha un token con il ruolo `releaser`, che non dà alcun diritto su alcun dato e non mostra alcuna password.
+2. `tenant-manager` scrive l'elenco nel file del tenant. Il chart del tenant crea una password e un login con il [`DatabaseRole` di CloudNativePG](https://cloudnative-pg.io/docs/1.30/declarative_role_management/), e il Job di provisioning lo lascia connettere. Il tenant resta `ready`, e il suo prodotto continua a funzionare.
+3. Il prodotto riceve la password come un Secret proprio, `db-1-8`, e il certificato dell'autorità del server, `db-ca`, con cui controllare il server. Il Secret dell'owner, `db-credentials`, resta al Job di migrazione.
+4. Il login può connettersi e non fare altro. **Solo il migrator dà i diritti**, alla propria release e a quella precedente.
+5. Il release writer invia la release a un tenant solo quando lì il login è stato *visto*. Dietro c'è un secondo blocco: né il Job di migrazione né l'applicazione partono senza il Secret.
+
+**Un login se ne va in due file, con la richiesta per il successivo.** PostgreSQL non elimina un login che ha ancora un diritto da qualche parte, e un file che semplicemente lo dimenticasse potrebbe fermare per sempre la Application del tenant.
+
+1. Il primo file sposta il nome da `logins` a `loginsLeave`. Il login c'è ancora. Il Job di provisioning guarda prima di cambiare qualcosa: se al login resta un diritto qualsiasi, o la sua release è una della coppia che il database ha registrato, il Job rifiuta e dice quale. Altrimenti gli toglie il diritto di connettersi, e il login non apre più il database.
+2. Quando `tenant-manager` ha visto quel Job terminare bene, scrive il secondo file, senza il nome. Argo CD allora rimuove il login, la sua password e il suo Secret.
+
+Ogni file nomina ogni login che esiste, così una sospensione che arriva tra i due chiude anche quello che se ne va.
+
+**A che serve `loginsRequest`.** Il Job di provisioning prende il nome da ciò che dice il file del tenant, e un Job terminato resta lì come terminato. Poniamo che 1.6 dovesse uscire, che il Job le abbia tolto il diritto di connettersi e poi sia fallito, e che un operatore torni al vecchio elenco. Per quell'elenco c'è già un Job terminato, di prima; direbbe "tutto bene" mentre 1.6 non può connettersi. Con un numero nuovo per ogni richiesta il Job ha un nome nuovo, e viene eseguito.
+
+**Se un elenco è rifiutato**, il tenant resta `ready` e funziona. `tenant-manager` lo segnala una volta (`logins-late`), subito se il Job è fallito, altrimenti dopo 30 minuti. Se l'elenco era sbagliato, un operatore chiede quello giusto. Se era giusto e una persona ha tolto i diritti a mano, il login viene nominato di nuovo, si aspetta, e poi lo si toglie di nuovo.
+
+- Il nome nel database, `tenant_<id>__r_1_6`, è uno che nessun tenant può avere: `tenant_<id>_1_6` sarebbe l'owner di un tenant chiamato `<id>-1-6`, che così entrerebbe.
+- **Il migrator deve riprendersi tutto ciò che ha dato, diritti sugli schemi compresi.** Altrimenti il login non se ne va mai. Fino al 2026-12-26 il migrator .NET del pezzo lasciava `USAGE` su due schemi, quindi un login escluso non si poteva eliminare (`2BP01`). È stato corretto, e visto con .NET e Python (E2, K1). SQL Server e MongoDB eliminano un login insieme ai suoi diritti, quindi lì il difetto non si vedrebbe.
+- **Se manca il login della propria release, il migrator termina con 12**, "riprova". L'applicazione altrimenti partirebbe senza diritti. Il login della release precedente può mancare.
 - Sono state confrontate altre due vie. *Due login fissi a rotazione*: meno oggetti, ma un login ha bisogno di una nuova password ogni volta che cambia release, altrimenti il vecchio codice rientra con essa. *Li crea OpenBao*: [nessun plugin per SQL Server o MongoDB](https://openbao.org/docs/secrets/databases/).
-- Una sospensione spegne ogni login del tenant; una purge deve rimuoverli tutti.
+
+**Che cosa fanno con i login gli atti della piattaforma:**
+
+| Atto | I login |
+|---|---|
+| Sospensione | Un solo commit chiude l'owner e ogni release. Le sessioni aperte finiscono con i Pod. Se il Job di un elenco è appena in esecuzione, la sospensione lo aspetta: normalmente secondi, al massimo i suoi 900 s e la pausa prima del tentativo successivo. Un accesso da tagliare subito [si taglia a mano](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione) |
+| Riattivazione | Si aprono, il Job viene eseguito, e solo allora il prodotto parte, con la release che aveva. Un login che stava uscendo esce ora |
+| Purge | Le sessioni di tutti sono terminate, il database è eliminato, la voce in OpenBao è cancellata, e i login se ne vanno con il file del tenant |
+| Un file del tenant perso | Login, password e diritti restano, e il file viene riscritto |
+| Ripristino di un tenant | [Un operatore chiede le due release che il database ripristinato nomina](#ripristinare-un-tenant-a-un-istante), mentre il tenant è sospeso |
+| Spostamento verso un altro hub | L'elenco va insieme all'arrivo. La destinazione crea i login con password nuove; la prima esecuzione del migrator lì dà i diritti ([lo spostamento](/04-business-continuity/provider-migration.mdx#spostare-un-tenant)) |
+| Ricostruzione della piattaforma | Gli elenchi tornano con il repository dei tenant, le password sono nuove ([la ricostruzione](/04-business-continuity/platform-recovery.mdx#i-login-delle-release)) |
+
+**Limiti.**
+
+- **Solo tenant standard.** Il servizio risponde `409` per un tenant premium, e rifiuta il cambio di livello di un tenant che ha un elenco.
+- Al massimo quattro login, e otto in uscita. Un tenant che va avanti ne ha tre, dopo un ritorno quattro. Se un disastro ne lascia più di otto da chiudere, una persona chiude gli altri a mano.
+- **Il Secret dell'owner è ancora nel namespace del tenant**, perché serve alla migrazione. Il release writer rifiuta un chart il cui *Deployment* lo usa accanto a un login di una release. Non rifiuta un Job o un CronJob che lo faccia: un programma così lavora come owner, e nessuna regola qui lo esclude. L'autore e il revisore del chart devono guardare.
+- **SQL Server e MongoDB: progettato, non costruito.** I campi, la richiesta, l'ordine e le regole del writer sono gli stessi. Ciò che su PostgreSQL fa un operator lo farebbe il Job di provisioning: creare il login, impostarne la password da OpenBao a ogni esecuzione, eliminarlo con il secondo file. Anche una sospensione richiederebbe un Job, che spegne il login o ne toglie i ruoli; oggi per un tenant sospeso non gira alcun Job. Su un server condiviso resta la [barriera](#un-server-condiviso-da-più-tenant) nel migrator.
+- **È un'impostazione, spenta per impostazione predefinita** (`Logins:Enabled`). Un'installazione che parte con due Application l'ha accesa; una convertita l'accende [come ultimo atto](/02-delivery/packaging-gitops.mdx#cambiare-disposizione-a-un-hub-in-funzione).
 
 ### Adozione, nell'ordine
 
-1. Il chart del tenant e il Job della piattaforma accettano i due nuovi campi, e renderizzano ciò che renderizzano oggi finché i campi mancano.
-2. La **prima release del prodotto sotto queste regole non cambia alcuna forma**. Si limita a spostare l'applicazione sul proprio login.
-3. Per ciascun tenant, quando quella release è sana, la password dell'owner viene cambiata e le altre sessioni dell'owner vengono terminate. Un segno lo registra nel database del tenant.
-4. Il migrator di una R1 si rifiuta di partire senza quel segno (E3).
+**Un tenant già esistente** lavora come proprietario del suo database. Passa al nuovo al ritmo delle sue release, ogni tenant per conto proprio:
 
-Fino al passo 3 la vecchia applicazione *è* l'owner, e nulla può escluderla.
+| Passo | `logins` | Esegue | Una release indietro |
+|---|---|---|---|
+| 1. **Una patch build il cui chart conosce i tre campi**, e non cambia altro. Un chart di prodotto rifiuta un file con un campo che non conosce, anche uno che chiude il tenant | Nessuno | 1.6, come owner | Come prima |
+| 2. Si chiede il login di 1.7 | `1.7`, `owner` | 1.6 | Come prima |
+| 3. **1.7, la prima release sotto queste regole, non cambia alcuna forma.** Si limita a spostare l'applicazione sul proprio login. Un database che ha tabelle e nessun record di queste regole è adottato da una persona, una volta | Lo stesso | 1.7 | 1.6, come owner |
+| 4. Il login di 1.8, poi 1.8, ancora senza backfill | `1.8`, `1.7`, `owner` | 1.8 | 1.7 |
+| 5. **Un operatore toglie l'owner** (`logins --owner-leaves`) | `1.8`, `1.7` | 1.8 | 1.7 |
+| 6. Il login di 1.9, poi 1.9, **la prima che può portare un backfill** | `1.9`, `1.8`, `1.7` | 1.9 | 1.8 |
 
-**È troppo pesante?** Su PostgreSQL è un ciclo in un chart che esiste. Senza, restano gli elenchi, la coppia come controllo nel nostro codice e l'ordine del writer. Fermano ogni errore fatto nell'ordine normale, ma non un processo congelato o un batch Job dimenticato di una vecchia release: lì una scrittura può andare persa. Un team che lo accetta può partire senza.
+**Che cosa fa il passo 5.** L'owner riceve una nuova password, che usa solo il Job di migrazione. La vecchia è cancellata. Il Job di provisioning termina le altre sessioni dell'owner finché non ce n'è più nessuna, e poi scrive il segno "nessuno lavora come owner" nel database del tenant. Il migrator di una R1 si rifiuta di partire senza quel segno (E3). Fino ad allora la vecchia applicazione *è* l'owner, e nulla può escluderla.
+
+**Si fa una volta sola, e non c'è via di ritorno.** Nessun ruolo può rimettere l'owner. Una build che lavora come owner partirebbe con la password *nuova*, e nessuna regola la fermerebbe, quindi il release writer non scrive più build di questo tipo per questo tenant, neanche in emergenza. Per questo viene dopo la seconda release e non dopo la prima: dopo la 1.7 la via di ritorno porta ancora a una release che lavora come owner, e la 1.7 è quella che più probabilmente ne avrà bisogno.
+
+Se un ripristino riporta un registro o un file di prima del passo 5, l'owner è di nuovo nell'elenco, con una password che ancora nessuno ha. Il Job allora imposta il segno a falso, un backfill è rifiutato, e l'owner deve uscire un'altra volta.
+
+**Un tenant nuovo** non ha nulla di tutto questo. Riceve il login della sua prima release, e il migrator scrive il segno da sé, perché trova il database vuoto.
+
+**È troppo pesante?** Costa fino a due commit in più per ciascun tenant e release, un Job di provisioning per ciascuno di essi, e una pipeline che ha bisogno del control plane quando una release viene tagliata. Senza, restano gli elenchi, la coppia come controllo nel nostro codice e l'ordine del writer. Fermano ogni errore fatto nell'ordine normale, ma non un processo congelato o un batch Job dimenticato di una vecchia release: lì una scrittura può andare persa. Un team che lo accetta può partire senza.
 
 ## Classi di migrazione
 
@@ -406,18 +453,20 @@ Un secondo segno, **lungo**, si applica a qualsiasi classe: lavoro la cui durata
 |---|---|---|---|
 | 0 | Fatto, o nulla da fare | Successo | Prosegue |
 | 10 | La migrazione è errata | Fallisce subito | **Fallito**: nessun commit successivo |
-| 11 | Rifiutata; nessun dato è stato cambiato. *Al gate, e alla barriera di un MongoDB condiviso, la release più vecchia resta esclusa* | Fallisce subito | **Rifiutato**: restituisce il file al tenant, prosegue |
-| 12 | Occupato: un lock, o nessuna connessione | Ritenta, al massimo due volte | Fallito, se fallisce ancora |
+| 11 | Rifiutata; nessun dato è stato cambiato. *Al gate, e alla barriera di un MongoDB condiviso, la release più vecchia resta esclusa* | Fallisce subito | **Rifiutato**: una persona o la pipeline restituisce il tenant (`return --tenant <id>`), gli altri proseguono |
+| 12 | Occupato: un lock, nessuna connessione, o il login della propria release che non c'è ancora | Ritenta, al massimo due volte | Fallito, se fallisce ancora |
 | Qualsiasi altro | Un crash, un kill, memoria esaurita | Come per 12: una seconda esecuzione è sicura | Fallito, se fallisce ancora |
 
 "Subito" usa la [`podFailurePolicy`](https://kubernetes.io/docs/concepts/workloads/controllers/job/).
 
-- **Un tenant fallito ferma l'ondata**, [come chiede Microsoft](https://learn.microsoft.com/azure/well-architected/operational-excellence/safe-deployments). **Uno rifiutato no**: il writer rimette l'ultimo file la cui esecuzione è finita con 0, e la persona di turno del prodotto ha tempo fino allo slot successivo per rimuovere la causa.
-- **Due rifiuti la fermano comunque** (proposto): quello del tenant sintetico, e più di uno in un gruppo di 10. Allora la causa probabile è la release.
-- **Un'ondata viene divisa in commit di al massimo 10 tenant** (proposto), perché Argo CD non può fermarsi dentro un commit.
+- **Un tenant fallito ferma l'ondata**, [come chiede Microsoft](https://learn.microsoft.com/azure/well-architected/operational-excellence/safe-deployments). **Uno rifiutato no**: `return --tenant <id>` ridà al tenant la build precedente, senza un'emergenza, quando lo stato dell'hub mostra che esegue ancora quella build. La persona di turno del prodotto ha tempo fino allo slot successivo per rimuovere la causa. `follow` non offre di nuovo a quel tenant la build rifiutata: deve arrivarne una più recente, oppure una persona la rimanda (`promote --again <id>`).
+- **Due rifiuti la fermano comunque** (proposto): quello del tenant sintetico, e più di uno su dieci. Allora la causa probabile è la release. Il writer ha la seconda regola: un passo si ferma quando più di uno su dieci dei suoi tenant ha riconsegnato la build. Non distingue un tenant sintetico da un altro.
+- **Un'ondata viene divisa in commit di al massimo 10 tenant** (proposto), perché Argo CD non può fermarsi dentro un commit. `promote` scrive i primi dieci, `follow` altri dieci a ogni esecuzione, e nessuno mentre un tenant con quella build non si vede applicato.
 - **Ogni oggetto del prodotto tranne il Job va nella wave dell'applicazione**, così che un rifiuto non cambi nulla di quella in esecuzione. In K2 il Pod è rimasto, ed è tornato sulla propria build dopo un riavvio.
 
-**Un file restituito non arriva da solo.** Dopo un rifiuto, Argo CD continua a ritentare la build rifiutata. Quella sync mantiene il chart della build rifiutata e legge i file più recenti, che ora nominano un altro chart, quindi ogni tentativo fallisce, **anche con `retry.refresh: true`**. Lasciato a sé stesso, il Job del file restituito è comparso circa **16 minuti** dopo il suo commit; con quella sync terminata a mano il tenant era in ordine dopo **71 s** (K2, un'osservazione ciascuno). Quindi **termina la sync della build rifiutata**, come fa `argocd app terminate-op`. Chi lo fa, e con quale diritto, è una questione aperta. Nel frattempo il tenant funziona, sulla build che aveva.
+**Un file restituito non arriva da solo.** Dopo un rifiuto, Argo CD continua a ritentare la build rifiutata. Quella sync mantiene il chart della build rifiutata e legge i file più recenti, che ora nominano un altro chart, quindi ogni tentativo fallisce, **anche con `retry.refresh: true`**. Lasciato a sé stesso, il Job del file restituito è comparso circa **16 minuti** dopo il suo commit; con quella sync terminata a mano il tenant era in ordine dopo **71 s** (K2, un'osservazione ciascuno). Quindi **termina la sync della build rifiutata**, come fa `argocd app terminate-op`. Lo fa una persona: un diritto per il control plane è stato lasciato fuori. Nel frattempo il tenant funziona, sulla build che aveva.
+
+**Dal 2026-12-27 i prodotti hanno cinque tentativi invece di dieci.** I tentativi di una build rifiutata possono solo fallire, quindi averne meno qui non costa nulla: le loro pause sommano 270 secondi invece di 870 (calcolo aritmetico; l'attesa con cinque non è stata misurata). Il prezzo si paga altrove: se il registry o l'API server mancano più a lungo di così, il prodotto resta non sincronizzato fino al commit successivo, o finché una persona non rimanda la build.
 
 ### Limiti
 
@@ -437,7 +486,7 @@ Tutti proposti. Lock, istruzione e Job sono ciascuno più brevi del successivo, 
 
 **Che cosa ne segue per una sospensione.** L'ADR 0012 l'aveva lasciata [senza un limite superiore](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione). Con questi limiti il workload va a zero dopo la scadenza del Job, una pausa fino a 2 minuti, e la sync: **circa 13 minuti, circa 33 con un gate** (calcolo aritmetico, non misurato). Durante un backfill ha impiegato da 88 a 119 s in tre esecuzioni (K3). **Il login si chiude senza questa attesa**, perché la parte della piattaforma è una Application a sé dal 2026-12-26 ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)). Le sessioni aperte proseguono finché il Pod non termina, comprese quelle della migrazione stessa, e la sospensione risulta applicata solo quando lo sono entrambe le parti. Da K1 a K3 si esegue l'esempio dell'ADR 0012, che mantiene una sola Application.
 
-**Dopo un rifiuto quella cifra non vale.** Una volta registrato il file restituito, ogni tentativo della sync rifiutata fallisce, e una sospensione aspetta dietro gli stessi tentativi: fino a circa **16 minuti** dal ritorno del file, il tempo visto per quel file in K2 (inferenza; lì non è stata provata alcuna sospensione). Non è un limite superiore. Quindi, prima di sospendere un tenant appena rifiutato, termina la sync della build rifiutata. **Se l'accesso va tagliato adesso, non aspettare affatto una sync**: [lo fa una persona a mano](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
+**Dopo un rifiuto quella cifra non vale.** Una volta registrato il file restituito, ogni tentativo della sync rifiutata fallisce, e una sospensione aspetta dietro gli stessi tentativi: fino a circa **16 minuti** dal ritorno del file, il tempo visto per quel file in K2 con dieci tentativi (inferenza; lì non è stata provata alcuna sospensione; con cinque tentativi dovrebbe essere circa un terzo). Non è un limite superiore. Quindi, prima di sospendere un tenant appena rifiutato, termina la sync della build rifiutata. **Se l'accesso va tagliato adesso, non aspettare affatto una sync**: [lo fa una persona a mano](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
 
 ## Lavoro lungo
 
@@ -545,9 +594,9 @@ Non è stato eseguito nulla su un servizio gestito. Dove I1 non si può ottenere
 
 1. Sospendi il tenant. Copia il database danneggiato e conservalo.
 2. Ripristina *a fianco*, mai sopra. Confronta. Passa al ripristinato, con una rinomina o cambiando l'indirizzo nel record del tenant (non costruito).
-3. *Prima che l'applicazione venga fatta entrare*, una persona rimette il file di release **della release che il log ripristinato nomina**, o della sua `previous` se è stata ritirata, con i login della coppia ripristinata e di quella in uso.
-4. Il Job di provisioning adegua i login; il migrator assegna i diritti alla coppia nel database ripristinato. Vai avanti una release alla volta.
-5. Riprendi. Consegna al tenant l'elenco di ciò che è andato perso, ricavato dalla copia conservata.
+3. *Prima che l'applicazione venga fatta entrare*, mentre il tenant è sospeso, un operatore chiede i login delle **due release che il database ripristinato nomina** (`SELECT newest, previous FROM release.state`), e di `owner` se era ancora nell'elenco. Gli altri login vanno tra quelli in uscita. Poi una persona dà al tenant la build della più recente delle due, o della sua `previous` se è stata ritirata: `return --tenant <id> --build <build>`, con un'approvazione. *Se quella tabella non c'è*, il database ripristinato è di prima dell'adozione: una persona lo adotta prima, e il tenant parte con la prima release sotto queste regole. Chi riprende senza questi passi non perde nulla: il migrator rifiuta con 11, e nessuna applicazione parte.
+4. Riprendi. Il Job di provisioning adegua i login, e il migrator assegna i diritti alla coppia nel database ripristinato. `follow` riporta avanti il tenant, una release alla volta, anche a build che aveva prima del danno.
+5. La copia danneggiata contiene ancora diritti dei vecchi login, e un login con diritti da qualche parte non può uscire. Lo script di ripristino li toglie. Consegna al tenant l'elenco di ciò che è andato perso, ricavato dalla copia conservata.
 
 Una prova generale una volta a trimestre per ciascun motore, in un posto di appoggio (proposto).
 
@@ -558,14 +607,14 @@ Una prova generale una volta a trimestre per ciascun motore, in un posto di appo
 Pezzo eseguibile: `reference/database-releases/`. Un cambio di forma, una colonna rinominata e di altro tipo, attraversa le sue quattro release su tre motori, con rollback, crash e rifiuti lungo la strada.
 
 ```bash
-task db-releases:check              # offline: the rules, the class check, the charts, the release writer; seconds
+task db-releases:check              # offline: the rules, the class check, the charts, the way through the platform's release writer; seconds
 task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
 task ref:database-releases -- postgres   # one engine only
-task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only, with the Python and the .NET image; about 43 minutes
+task ref:database-releases-cluster  # L8 and L9 on the platform, PostgreSQL only: the rules with both images, and the adoption
 task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
 ```
 
-Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine `cad` con Rosetta e 3 GB di disco libero al suo interno, il .NET SDK 11, uv, Node e npm. Il terzo richiede `cad`, il .NET SDK 11 e `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, su richiesta, misura quanto aspetta un file restituito quando nessuno termina la vecchia sync.
+Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine `cad` con Rosetta e 3 GB di disco libero al suo interno, il .NET SDK 11, uv, Node e npm. Il terzo richiede `cad`, il .NET SDK 11, `task controlplane:up` e un hub senza un tenant vivo. `task ref:database-releases-cluster-failures`, su richiesta, misura quanto aspetta un file restituito quando nessuno termina la vecchia sync (L10).
 
 | Prendi | Percorso nel pezzo |
 |---|---|
@@ -575,8 +624,8 @@ Il primo richiede Node, Helm, yq e GnuPG. Il secondo richiede la Podman machine 
 | I fatti conservati nel database del tenant | `contract/` |
 | Il migrator, il backfill e l'applicazione di esempio del tuo linguaggio | `python/`, `dotnet/` oppure `typescript/` |
 | La copia prima di una rimozione | `gate/` |
-| Che cosa decide il release writer | `writer/writer.mjs` |
-| Le modifiche al chart del tenant e al chart del prodotto | `charts/` |
+| Che cosa decide il release writer, e la richiesta di un login | `reference/gitops-promotion/writer/`: `release-writer.mjs`, `logins.mjs` |
+| Il Job di migrazione, il backfill e il workload per un chart di prodotto | `charts/product/`. I login sono nel chart del tenant della piattaforma, `reference/charts/tenant/` |
 | I casi, gli stessi per ogni stack | `suite/` |
 
 **Il manifest**, abbreviato dal pezzo:
@@ -628,11 +677,13 @@ spec:
 
 - [ ] Scegli un motore e un linguaggio.
 - [ ] Per i tenant regolamentati: trova un percorso di supporto per Alembic o migrate-mongo prima della produzione, se il prodotto li usa.
-- [ ] Estendi il chart del tenant e il Job di provisioning; con un file di release privo dei nuovi campi, controlla che renderizzino ciò che renderizzano oggi.
+- [ ] Accendi i login nel control plane (`Logins:Enabled`), e dai alla pipeline di release un token con il ruolo `releaser`. La risposta a uno rubato è ritirarlo.
+- [ ] Rilascia una patch build il cui chart di prodotto accetta `logins`, `loginsLeave` e `loginsRequest`, prima che un tenant riceva un elenco.
 - [ ] Dai al Job di migrazione un'identità propria, e togli all'applicazione ogni diritto di cambiare le tabelle.
 - [ ] Rilascia una release che non cambia alcuna forma e sposta l'applicazione sul proprio login.
-- [ ] Per ciascun tenant: cambia la password dell'owner, termina le altre sessioni dell'owner, scrivi il segno.
-- [ ] Imposta `retry.refresh: true`, e decidi chi termina la sync di una build rifiutata. Una sospensione può aspettare dietro di essa.
+- [ ] Dopo la seconda release, per ciascun tenant: un operatore toglie `owner`. Da lì non si torna indietro.
+- [ ] Cerca i Job e i CronJob del prodotto che usano `db-credentials`; solo la migrazione può.
+- [ ] Imposta `retry.refresh: true` e pochi tentativi per i prodotti, e nomina chi termina la sync di una build rifiutata. Una sospensione può aspettare dietro di essa.
 
 **Nella pipeline del prodotto**
 
@@ -643,6 +694,7 @@ spec:
 
 **Per ogni cambio di forma**
 
+- [ ] Chiedi il login di ogni release quando viene tagliata, prima della sua prima promozione.
 - [ ] R1: aggiungi, scrivi in entrambe, avvia il backfill. Risolvi l'elenco dei valori inesatti.
 - [ ] R2: leggi la nuova, dopo che il backfill è completo.
 - [ ] R3: scrivi solo la nuova. Rimuovi una regola di unicità dalla vecchia colonna e mettila sulla nuova.
@@ -675,9 +727,13 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | E6 | Nessuna rimozione senza una copia confrontata della stessa esecuzione |
     | E7 | Interrotto in tre punti: la seconda esecuzione si è completata. Un secondo migrator esce con 12. Il limite sul lock regge |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Quelle esecuzioni hanno usato solo l'immagine dello stack Python.**
+  - **Le esecuzioni sul cluster elencate di seguito sono della forma precedente al 2026-12-27**: uno stage proprio, con un chart del tenant, un writer e file di release del pezzo, che non ci sono più. Mostrano le regole, non la piattaforma. `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Quelle esecuzioni hanno usato solo l'immagine dello stack Python.**
   - **Lo stesso con entrambe le immagini**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2.570 s, **12 PASS con .NET** (1.096 s) e 12 con Python (980 s). Con .NET il login della 1.5 ha lasciato il server 63 s dopo il commit che lo ha tolto, 37 s con Python. La prova di un server con un'altra CA e un altro nome è stata eseguita solo con Python.
-  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 casi: PostgreSQL 66, SQL Server 37, MongoDB 37. La novità è un login che è stato escluso e poi eliminato. Tolta a mano la correzione, quel caso, e nessun altro, è fallito con .NET su PostgreSQL (commit `ee626e8`, exit 201 come atteso). Al commit `ffb90f9`, lo stesso giorno: **exit 0** in 832 s, 144 casi. La novità lì è un tenant nuovo il cui elenco nomina già una seconda release: la prima migrazione dà diritti solo al proprio login.
+  - TODO-RUN: `task ref:database-releases` (E0 to E7 on the three engines at the present commit, with the missing own login and the mark of a new tenant, L0 and L14)
+  - TODO-RUN: `task ref:database-releases-cluster` (L0 and L8, K1 to K3 on the platform with both images; L9, the adoption line by line)
+  - TODO-RUN: `task ref:database-releases-cluster-failures` (L10, a returned file with five retries when nobody ends the sync)
+  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 casi: PostgreSQL 66, SQL Server 37, MongoDB 37. La novità è un login che è stato escluso e poi eliminato. Tolta a mano la correzione, quel caso, e nessun altro, è fallito con .NET su PostgreSQL (commit `ee626e8`, exit 201 come atteso). Al commit `ffb90f9`, lo stesso giorno: **exit 0** in 832 s, 144 casi. La novità lì è un tenant nuovo il cui elenco nomina già una seconda release: la prima migrazione dà diritti solo al proprio login. Nel mezzo, al commit `457ee43`: **exit 0** in 785 s, 148 casi: PostgreSQL 70, SQL Server 39, MongoDB 39. Le novità lì sono una release il cui login manca, che termina con 12 e si completa quando il login c'è, e un tenant nuovo che riceve il segno dell'owner dalla sua prima migrazione. Con i programmi di prima di quella correzione entrambi i casi sono falliti su tutti e quattro gli stack, come atteso.
+  - La parte della piattaforma, senza un cluster: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 test del control plane e 64 del provisioner, con PostgreSQL in un container. Tra essi: un login che ha un diritto non se ne va; le sessioni dell'owner finiscono prima che il segno sia scritto; il segno torna falso quando l'owner può essere usato di nuovo.
 
     La tabella è della prima esecuzione:
 
@@ -692,13 +748,14 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - Le release di uno stack condividono il codice in un unico binario. Le vicine non sono immagini separate per digest.
   - Le migrazioni di EF Core sono scritte a mano; non viene confrontato alcun model snapshot.
   - "Ripristino" è una copia del database fatta prima, non un ripristino a un istante scelto.
-  - Sul cluster i file di release sono firmati dal controllo stesso con una chiave di test; le approvazioni non sono di mezzo. Il segno "password dell'owner cambiata" è scritto dal controllo.
+  - Sul cluster i file di release sono firmati dal controllo stesso con una chiave di test; le approvazioni non sono di mezzo. Il segno che nessuno lavora come owner è scritto dal controllo. Entrambe le cose valgono per le esecuzioni fino al 2026-12-27, commit `6c0b330`.
 - **Non provato:**
-  - **Il chart del tenant, il Job di provisioning e le notifiche della piattaforma stessa.** Al 2026-12-24 erano invariati: il pezzo sovrappone i propri file ai chart di `reference/gitops-promotion/`.
+  - **I login sulla piattaforma, sul cluster**: come uno arriva e se ne va, l'adozione di un tenant, una sospensione, una purge, un ripristino, uno spostamento e una ricostruzione con un elenco. Costruiti e provati senza cluster il 2026-12-27.
+  - Un login per ogni release su SQL Server e MongoDB, e per un tenant premium: non costruito.
   - **Ogni servizio cloud o gestito**, quindi ogni affermazione su di essi viene dalla documentazione. Anche RKE2.
   - Un server con un'altra CA o un altro nome, interrogato da un Pod con l'immagine .NET. In container Npgsql ha rifiutato un'altra CA (E0). SQL Server e MongoDB non hanno alcun caso sul cluster, e quindi TypeScript, che qui serve MongoDB, non ne ha nessuno.
-  - `task ref:database-releases-cluster-failures` come task. La sua unica misura, 16 minuti, è stata presa a mano.
-  - OpenBao come via per le credenziali dei login; un cambio di livello; R3, R4 e il gate sul cluster; una purge con copie registrate.
+  - `task ref:database-releases-cluster-failures` come task. La sua unica misura, 16 minuti con dieci tentativi, è stata presa a mano.
+  - OpenBao come via per le credenziali dei login, sul cluster; un cambio di livello; R3, R4 e il gate sul cluster; una purge con copie registrate.
   - Una migrazione riparata dopo un fallimento con questi chart. Nell'esempio dell'ADR 0012 ha richiesto [42 s con `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
   - Una migrazione più lunga della sua scadenza; la scadenza di 1.800 s; exit 12 con un nuovo tentativo di Kubernetes; una sospensione con un'istruzione lunga.
   - I gruppi di 10 tenant del writer su un cluster; una pipeline reale con il test delle vicine, con i flag accesi e spenti; forge e approvazioni.

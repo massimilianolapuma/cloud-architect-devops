@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 87364aa8bf25e4717c397cf31c0fbf2976b8d0801a6852d27c9010f8132740a2
+source_sha256: aaec1820a2ea81d244d512adb2355344f142116b2774b43090e9d0d1126449e2
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -368,11 +368,12 @@ Gli ApplicationSet, i template di Argo CD per le Application, creano entrambe da
 
 - *Per chiudere un tenant* non c'è un ordine: un solo commit, e ogni parte segue da sé.
 - *Per aprirne uno*, `tenant-manager` scrive due commit. Il primo file del tenant dice `productWaits: true`: il chart del prodotto allora non renderizza alcun Pod né alcun Job, e il release writer salta il tenant. Quando il servizio ha visto applicata la parte della piattaforma proprio a quel file, toglie il campo, e il prodotto parte.
-- *Un secondo blocco non richiede nessuno.* Il Secret con la credenziale di database esiste solo per un tenant aperto, ed è creato dopo il Job di provisioning. [Un container non parte prima che il suo Secret ci sia](https://kubernetes.io/docs/concepts/configuration/secret/).
+- *Un secondo blocco non richiede nessuno.* Il Secret con la credenziale di database esiste solo per un tenant aperto, ed è creato dopo il Job di provisioning. [Un container non parte prima che il suo Secret ci sia](https://kubernetes.io/docs/concepts/configuration/secret/). Dove ogni release ha un login proprio, l'applicazione **e il Job di migrazione** fanno entrambi riferimento al Secret della loro release, quindi nessuno dei due parte prima che quel login ci sia.
 
 **Che cosa devi fare:**
 
 - **Chart del prodotto**: accetta `productWaits` nel suo schema e non renderizzare alcun Pod né alcun Job finché c'è. Un chart che non conosce il campo rifiuta il file: la sua Application mostra un errore e non cambia nulla finché il campo non se ne va.
+- **Chart del prodotto, per un login per ogni release**: accetta anche `logins`, `loginsLeave` e `loginsRequest`, prima in una patch build che non fa altro. Poi leggi la credenziale della propria release da `db-<release>`, e lascia `db-credentials` alla migrazione ([come](/03-database-releases/schema-change-and-rollback.mdx#adozione-nellordine)).
 - **Un hub nuovo**: nulla di più. Il bootstrap crea entrambi i progetti, i diritti, le policy e gli ApplicationSet.
 - **Un hub con tenant**: [passalo alla nuova disposizione](#cambiare-disposizione-a-un-hub-in-funzione).
 - **Sync window**: scrivi ciascuna due volte, [una per ogni Application](#finestre-chiuse).
@@ -392,7 +393,7 @@ Gli ApplicationSet, i template di Argo CD per le Application, creano entrambe da
 2. **Rifiuta ogni altro file sul server Git.** Con un `path`, Argo CD obbedisce anche a un file `.argocd-source.yaml` che vi si trovi: il 2026-12-23, sulla v3.6.7, un commit *firmato* con quel file gli ha fatto applicare un oggetto scelto dall'autore. L'hook dell'esempio accetta solo `<env>/releases/<target>/<id>.yaml` e `<env>/waves.yaml`, solo su `main`, e ha rifiutato sette push firmati con un altro file (G11). Su un forge, usa le [regole indicate nel capitolo sul control plane](/01-multi-tenant/control-plane.mdx#sicurezza-del-control-plane). UNVERIFIED: che un forge possa consentire solo un elenco di percorsi, e che l'identità stessa del writer non possa aggirare la regola.
 3. **Nomina per ultimo il `values.yaml` proprio del chart**, dopo il file del tenant e il file di release, così che nessuno dei due possa essere scavalcato da esso.
 
-**Una conseguenza dello schema chiuso.** Entrambi i chart leggono il file del tenant, e il chart del prodotto rifiuta una chiave che non conosce. Nella dimostrazione una nuova chiave in un file del tenant ha fermato gli aggiornamenti del prodotto, mentre il Pod in esecuzione è rimasto. Quindi un nuovo campo del file del tenant deve essere accettato da **ogni chart del prodotto ancora in uso** prima che `tenant-manager` lo scriva (inferenza). Un tenant premium può essere [tre release indietro](/01-multi-tenant/tenant-releases.mdx#il-vincolo).
+**Una conseguenza dello schema chiuso.** Entrambi i chart leggono il file del tenant, e il chart del prodotto rifiuta una chiave che non conosce. Nella dimostrazione una nuova chiave in un file del tenant ha fermato gli aggiornamenti del prodotto, mentre il Pod in esecuzione è rimasto. Quindi un nuovo campo del file del tenant deve essere accettato da **ogni chart del prodotto ancora in uso** prima che `tenant-manager` lo scriva (inferenza). Per i campi dei login la pipeline di release lo prova da sé: prima di chiedere un login, renderizza con questi campi il chart che il tenant esegue, e non chiede se ciò fallisce. Un tenant premium può essere [tre release indietro](/01-multi-tenant/tenant-releases.mdx#il-vincolo).
 
 **I file firmati non sono un confine di sicurezza.** Tutti i tenant di un hub condividono un solo motore. Nella [falla corretta nella v3.6.7](https://github.com/argoproj/argo-cd/security/advisories/GHSA-32j2-vqvw-hj3m), l'accesso in push a un repository osservato bastava per eseguire comandi al suo interno. **Chiunque possa fare push di un file di release è considerato affidabile dall'intero hub.**
 
@@ -420,7 +421,12 @@ Un hub di prima del 2026-12-26 ha il prodotto dentro la Application del tenant. 
 
 **Giorni dopo**, in un commit proprio, i tipi di un prodotto, il registry e i repository delle release lasciano il progetto `tenants`, e il recinto finale prende il posto di quello del punto 1. Non prima: Argo CD non mostra un oggetto di un tipo che il suo progetto non ha.
 
-È stato eseguito sul cluster locale con tre piccoli tenant, andata, ritorno e di nuovo andata: l'hub è stato chiuso per circa 160 s ogni volta, e i Pod sono rimasti gli stessi. **Non provato**: un hub con molti tenant, un `apply` che si ferma a metà, e il passo "giorni dopo".
+**L'ultimo atto di tutti: `changeover.sh logins <folder>`.** Permette a `tenant-manager` di accettare [elenchi di login](/01-multi-tenant/control-plane.mdx#un-login-per-ogni-release). Fino ad allora l'impostazione `Logins:Enabled` è spenta, e ogni nuovo elenco riceve `409`. Lo script rifiuta prima che il passaggio sia concluso, e finché il recinto finale non è al suo posto: il recinto precedente rifiuta gli oggetti di un login, e un tenant con un elenco allora non si potrebbe chiudere.
+
+- `plan` e `apply` rifiutano un hub in cui l'impostazione è accesa, o in cui un tenant ha un elenco.
+- `back` prima spegne l'impostazione. **Quando un tenant ha un elenco, `back` è rifiutato**: il vecchio chart del tenant non conosce i campi, e nessun elenco torna a nessuno. Quell'hub resta con due Application.
+
+È stato eseguito sul cluster locale con tre piccoli tenant, andata, ritorno e di nuovo andata: l'hub è stato chiuso per circa 160 s ogni volta, e i Pod sono rimasti gli stessi. **Non provato**: un hub con molti tenant, un `apply` che si ferma a metà, il passo "giorni dopo", e l'atto che accende i login.
 
 L'elenco completo è in `reference/gitops/split/README.md`. Se i tenant sono in un cluster diverso da quello di Argo CD, lo script lì non li legge.
 
@@ -496,10 +502,11 @@ Questi tempi sono stati misurati con una sola Application, dove aspettava anche 
 | Lo stesso, con `retry.refresh: true` (seconda esecuzione) | **98 s** dopo il sigillo |
 | In una finestra chiusa di un tenant premium | Quando la finestra si apre, o con una sync manuale |
 
-Sono singole osservazioni su un solo Mac, con 10 tentativi e pause da 10 secondi a 2 minuti. Non sono obiettivi.
+Sono singole osservazioni su un solo Mac, con 10 tentativi e pause da 10 secondi a 2 minuti. Non sono obiettivi. **Dal 2026-12-27 gli ApplicationSet della piattaforma per i prodotti fanno 5 tentativi**, quindi un'attesa dietro una sync fallita dovrebbe essere circa un terzo: le pause sommano 270 secondi invece di 870 (calcolo aritmetico, non misurato).
 
 - **Imposta `retry.refresh: true`**, come fanno l'esempio e gli ApplicationSet della piattaforma; il valore predefinito di Argo CD è `false`. Accorcia anche il ritorno da una migrazione fallita: con i dati riparati e il tentativo incrementato, il tenant eseguiva la nuova build dopo **42 s**, contro 1.186 s senza. Una sola osservazione per ciascuno.
-- **Dai una scadenza a ogni migrazione.** Senza, l'attesa non ha limite. L'esempio imposta 900 secondi; l'[ADR 0014](/adr/0014-schema-change-and-rollback.md) ne imposta 600, o 1800 quando la build rimuove qualcosa (qui non costruito).
+- **Dai ai prodotti pochi tentativi, alla parte della piattaforma di più.** Dopo una migrazione rifiutata o errata i tentativi ripetono il vecchio chart e possono solo fallire, e il file corretto aspetta dietro di essi. Il prezzo è un guasto del registry o dell'API server che dura più delle pause: il prodotto allora resta non sincronizzato fino al commit successivo o a un `promote --again`. Gli ApplicationSet della piattaforma ne tengono 10.
+- **Dai una scadenza a ogni migrazione.** Senza, l'attesa non ha limite. L'esempio imposta 600 secondi, come fa l'[ADR 0014](/adr/0014-schema-change-and-rollback.md), e 900 fino al 2026-12-27; una build che rimuove qualcosa può richiederne 1.800. Il writer rifiuta un chart il cui Job non ha una scadenza o ne ha una più lunga.
 - **Se non si può aspettare**, una persona porta il workload a zero, rifiuta il login e termina le sessioni aperte, con accesso a tempo limitato e una registrazione. Mentre una sorgente era rifiutata, Argo CD non ha ripristinato il workload nei 120 secondi osservati (G3). Nel funzionamento normale lo fa: 3 repliche impostate a mano sono tornate 1 dopo 22 secondi (G10).
 
 #### Finestre chiuse
@@ -559,7 +566,10 @@ Uno *stamp* è un cluster condiviso con i suoi server di database.
 2. L'environment protetto della pipeline chiede l'approvazione: [environment di GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) o [approvazioni di Azure Pipelines](https://learn.microsoft.com/azure/devops/pipelines/process/approvals?view=azure-devops).
    **L'esempio non mostra nulla a chi approva.** Nel design il job stampa la differenza e le evidenze prima dell'approvazione. Questo non è costruito: `promote` ha bisogno dell'approvazione per essere eseguito, ed elenca i file che scrive solo dopo. Finché non esiste, chi approva deve cercare da sé la build, le sue evidenze e i tenant del passo.
 3. Il writer controlla tutto ciò che è nella tabella qui sotto.
-4. Scrive i file dei tenant di quel passo, e la registrazione del passo, in **un solo commit firmato** che nomina chi ha approvato. *Deciso nell'[ADR 0014](/adr/0014-schema-change-and-rollback.md), non costruito*: un'ondata, cioè tenant attivi approvati insieme, esce in commit firmati di al massimo 10 tenant, e nessuno segue un fallimento. Il writer di oggi mette l'intera ondata in un solo commit ed esclude solo un tenant in purge, quindi fa avanzare anche uno sospeso.
+4. Scrive i file dei primi dieci tenant di quel passo, e la registrazione del passo, in **un solo commit firmato** che nomina chi ha approvato. Un'ondata è il gruppo di tenant attivi approvati insieme.
+5. **`follow` porta il resto**, eseguito più e più volte: dieci tenant in un commit, ciascuno avanti di una release. Prosegue solo quando ogni tenant che ha la build si vede applicata, quindi nessun commit segue un fallimento, e si ferma quando più di uno su dieci ha dovuto riconsegnare la build. Ogni tenant che è indietro recupera in questo modo, dopo una sospensione per esempio. Costruito il 2026-12-27; è stato eseguito in test senza cluster.
+
+**Una release con un numero nuovo richiede prima un login.** Il writer la invia a un tenant solo se lo stato dell'hub, la risposta dell'elenco dei tenant di `tenant-manager`, mostra il tenant `ready`, il login di quella release presente, e la build attuale applicata. `logins.mjs` chiede i login quando la release viene tagliata. Un tenant che non passa è saltato e nominato; se nessuno al passo può ricevere la build, non viene scritto nulla. Una patch della release in esecuzione non richiede nulla di tutto ciò.
 
 | Il writer rifiuta | Testato |
 |---|---|
@@ -569,14 +579,19 @@ Uno *stamp* è un cluster condiviso con i suoi server di database.
 | Un chart la cui versione, il cui commit o il cui digest dell'immagine dell'applicazione differisce dalla registrazione della build, o con un tipo di oggetto vietato. **Le altre immagini non sono confrontate** | F2, con una sola immagine |
 | Un passo fuori ordine, o una seconda build mentre una è in rollout | F7 |
 | Un file che non corrisponde a un file del tenant attivo e firmato | F9 |
-| Scrivere per un tenant che viene aperto, si sposta su un altro hub o cambia livello. Una promozione lo salta e lo dice; un tenant che ha già un file di release mantiene allora la sua build fino alla promozione successiva | F10 |
+| Scrivere per un tenant che è sospeso o che viene aperto, si sposta su un altro hub o cambia livello. Una promozione lo salta e lo dice; `follow` lo porta avanti dopo | F10 |
+| Una release che non è la successiva per quel tenant; una il cui login lì non è stato visto | F11, F12 |
+| Una build che lavora come proprietario del database, per un tenant il cui owner se n'è andato; nessuna emergenza e nessuna chiave lo cambiano | F11, F12 |
+| Un chart il cui Deployment usa la credenziale dell'owner accanto a un login di una release, o il cui Job non ha una scadenza o ne ha una sopra i 1.800 secondi | F11, F12 |
 | Qualsiasi promozione normale in quell'ambiente mentre l'approvazione di un'emergenza è scaduta | F4 |
 
-**Non costruiti nell'esempio**: l'anteprima per chi approva, lo slot settimanale, le attese tra i passi, il vincolo sullo stato dell'hub, i blocchi, il train. Il writer stampa di non aver controllato lo slot, le attese, il vincolo e i blocchi. Finché non esistono li deve controllare una persona.
+**Non costruiti nell'esempio**: l'anteprima per chi approva, lo slot settimanale, le attese tra i passi, il tasso di errore e le altre misure del gate, i blocchi, il train, l'approvazione propria di un tenant. Il writer stampa a ogni esecuzione che cosa non ha controllato. Finché non esistono li deve controllare una persona.
 
 **Una modifica di configurazione per una build già in rollout non è progettata.** Aspetta la build successiva, oppure richiede una build di patch. Tutti i passi di un rollout usano la configurazione del primo.
 
 **Una migrazione fallita** ferma solo il suo tenant: la vecchia build ha continuato a girare, e il tentativo successivo ha completato la release (G5). Rilanciala con `promote --again <id>`.
+
+**Una migrazione rifiutata non ha cambiato alcun dato.** `return --tenant <id>` ridà al tenant la build precedente, senza un'emergenza e senza un'approvazione. Lo fa solo se lo stato dell'hub mostra che il tenant esegue ancora quella build, e che quella rifiutata è ciò che l'hub vuole e non ha applicato. Dopo, `follow` lascia in pace il tenant finché non arriva una build più recente; `promote --again <id>` rimanda la stessa. **`return` non può riconoscere ogni stato vecchio**: lo stato non porta né ora né revisione, quindi uno salvato mentre la stessa build precedente non era ancora applicata appare identico. Chiedi lo stato subito prima.
 
 **`--again` non copre tutti i tenant.** Stando al codice del writer, rifiuta:
 
@@ -585,7 +600,7 @@ Uno *stamp* è un cluster condiviso con i suoi server di database.
 
 In entrambi i casi nessun comando ripara il tenant su quella build. Mantiene la sua vecchia build finché non lo raggiunge una più recente: un tenant premium ha allora bisogno di una build che abbia completato tutti i suoi passi, e di una finestra aperta. Ripara quindi un tenant fallito prima che parta la build successiva.
 
-**Un nuovo tentativo è lento con le impostazioni predefinite**: anche il nuovo tentativo aspetta che la vecchia sync esaurisca i suoi ritentativi, 1.186 secondi dalla riparazione alla build in esecuzione.
+**Un nuovo tentativo è lento con le impostazioni predefinite**: anche il nuovo tentativo aspetta che la vecchia sync esaurisca i suoi ritentativi, 1.186 secondi dalla riparazione alla build in esecuzione, con 10 tentativi.
 
 ### Perché la migrazione non è un hook
 
@@ -605,7 +620,18 @@ L'hook è migliore in un solo caso, e blocca un tenant in due. Il Job deve resta
 1. Un operatore nominativo esegue `promote --emergency` con una motivazione. Le attese e l'approvazione preventiva sono saltate. I controlli di firma, digest e chart **e le evidenze dell'ambiente precedente restano**. La correzione parte comunque dal primo passo.
 2. Se la pipeline è fuori servizio, lo stesso programma gira offline con la chiave di emergenza, che si apre solo con due persone. Segue `adopt`.
 3. Entro la fine del giorno lavorativo successivo un approvatore che non l'ha richiesta, non ha tagliato la build e non ha scritto un commit in essa approva o rifiuta, con `approve`. Dopo la scadenza il writer rifiuta il passo normale successivo. **Non rifiuta un altro `--emergency`**, quindi una build può superare ogni passo senza che un'approvazione sia mai data. Il writer non lancia alcun allarme: qualcuno fuori dal team che rilascia deve controllare in `waves.yaml` le approvazioni che restano `pending`. Chi lo fa non è deciso.
-4. Anche tornare a una build precedente è un'emergenza. L'[ADR 0014](/adr/0014-schema-change-and-rollback.md) stabilisce la regola, con due eccezioni: riportare un tenant rifiutato alla build che esegue, e fare la prova con il tenant sintetico. L'esempio non conosce le eccezioni: chiede `--emergency` ogni volta.
+4. **Anche tornare a una build precedente è un'emergenza**, al massimo di una release, e per l'intera ondata. Una seconda aspetta finché lo stato dell'hub non mostra la prima applicata. Ciò che un'emergenza ha ritirato, `follow` non lo dà a nessuno, a nessun passo: va promosso di nuovo, oppure deve arrivare una build più recente. `follow` nomina ogni build che trattiene, e perché. La via di ritorno di un singolo tenant la cui migrazione è stata rifiutata non richiede un'emergenza: è `return`. Una prova con il tenant sintetico ([ADR 0014](/adr/0014-schema-change-and-rollback.md)) non ha ancora una via propria.
+5. **Anche una patch della release precedente, quando la successiva è in rollout o completa, è un'emergenza.** Al suo passo ritira quella più recente, per ogni tenant che la ha. Quindi correggi prima la release più recente.
+6. **Una correzione con un nuovo numero di release richiede il suo login**, anche in emergenza. Perciò una correzione è una patch build della release in esecuzione ovunque possa esserlo. Se `tenant-manager` è fuori servizio, basta uno stato salvato in precedenza, se mostra quel login.
+
+**Un'emergenza non raggiunge ogni tenant.** Un tenant resta sulla release che viene ritirata quando:
+
+- il suo file non nomina il login della release precedente;
+- quella release lavora come proprietario del database, e l'owner se n'è andato;
+- il tenant non ha mai avuto quella release, uno nuovo per esempio;
+- il chart più vecchio rifiuta il file del tenant, perché non conosce i campi dei login.
+
+Il comando allora stampa `STAYS ON <build>, a person has to act`, con il motivo, e il commit nomina il tenant (`Stays-behind:`). Gli altri tornano indietro. **Chi esegue un'emergenza legge queste righe prima di dire che è finita**: un tenant così esegue ancora la release cattiva. Se nessuno può tornare indietro, non viene scritto nulla.
 
 L'esempio fa terminare il giorno lavorativo alle 23:59 UTC e non conosce i giorni festivi. Sposta i tenant premium solo con `follow`, quando la loro finestra è indicata come aperta: **un'emergenza per un tenant premium in una finestra chiusa non ha ancora un comando proprio**.
 
@@ -613,16 +639,16 @@ L'esempio fa terminare il giorno lavorativo alle 23:59 UTC e non conosce i giorn
 
 - **L'approvazione di un forge può essere aggirata** dagli amministratori, [su GitHub per impostazione predefinita](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). Il writer rifiuta un'esecuzione senza registrazione di approvazione, ma si fida della registrazione che gli viene data. UNVERIFIED: che ogni forge passi al job il nome di chi ha approvato.
 - **Chi controlla il codice del writer, o la macchina su cui gira, può rilasciare senza approvazione.** Proteggi il suo repository con la revisione dei responsabili, esegui un job alla volta, e confronta ogni giorno i passi firmati con le approvazioni del forge.
-- **Lo stato di un hub** va letto da un job in sola lettura all'interno di ogni cluster di gestione: nessuna via di ingresso dall'esterno, ma un runner in più da aggiornare per ogni hub. Non costruito.
+- **Lo stato di un hub** va letto da un job in sola lettura all'interno di ogni cluster di gestione: nessuna via di ingresso dall'esterno, ma un runner in più da aggiornare per ogni hub. Il writer prende quello stato come un file (`--state <hub>=<file>`) e se ne fida; il job che lo preleva, e ogni quanto gira `follow`, non sono costruiti.
 
 ### Il contratto dell'ADR 0009, riga per riga
 
-| Requisito | Stato al 2026-12-23 |
+| Requisito | Stato al 2026-12-23, le righe sulle ondate al 2026-12-27 |
 |---|---|
 | Una versione per tenant | **Eseguito**, per digest del chart |
-| Ordine dei passi | **Eseguito** nei test senza cluster, con un solo commit per un'intera ondata. Commit di al massimo 10 tenant, e nessuno dopo un fallimento ([ADR 0014](/adr/0014-schema-change-and-rollback.md)): non costruito |
+| Ordine dei passi | **Eseguito** nei test senza cluster, in commit di al massimo 10 tenant, senza alcuno dopo un fallimento ([ADR 0014](/adr/0014-schema-change-and-rollback.md), dal 2026-12-27). Sul cluster con un solo commit per un'intera ondata |
 | Un'attesa contata da "sincronizzato e sano" | Non costruito. Su un sito disconnesso richiede un writer in loco |
-| Una migrazione fallita ferma il suo tenant | **Eseguito**. Un arresto automatico all'interno di un'ondata: **non soddisfatto** |
+| Una migrazione fallita ferma il suo tenant | **Eseguito**. Un arresto dentro un'ondata: tra i suoi commit, nei test senza cluster; dentro un solo commit **non soddisfatto** |
 | Finestre | Una finestra `deny` e una sync manuale attraverso di essa **eseguite**, avviate da uno script |
 | Blocco, train, ordine delle build di patch | Non costruiti |
 | L'approvazione di un tenant, con una scadenza | **Non soddisfatto**: la sua forma è aperta |
@@ -691,7 +717,7 @@ Il primo richiede Git, GnuPG, Helm, yq e Node. Il secondo richiede la macchina P
 
 | Prendi | Percorso nel pezzo |
 |---|---|
-| Il release writer | `writer/`, con `rules.json`: ambienti, passi e quali richiedono un'approvazione. Per più di un'immagine, estendi prima `checkIdentity` in `writer/chart.mjs`, e `charts/build.mjs` |
+| Il release writer | `writer/`, con `rules.json`: ambienti, passi, quali richiedono un'approvazione, e quanti tenant entrano in un commit. `writer/logins.mjs` chiede i login di una release, senza una chiave di firma. Per più di un'immagine, estendi prima `checkIdentity` in `writer/chart.mjs`, e `charts/build.mjs` |
 | La regola del server Git | `git-server/releases-pre-receive` |
 | Il generatore, l'ordine dei valori, le sorgenti con un `path` | `reference/gitops/applicationset.yaml` e `products-applicationset.yaml` accanto |
 | I due progetti, con una policy e chiavi per ciascun repository e l'account di ognuno | `reference/gitops/bootstrap/manifests/appproject.yaml`, `appproject-products.yaml` |
@@ -706,14 +732,18 @@ Il primo richiede Git, GnuPG, Helm, yq e Node. Il secondo richiede la macchina P
 
 | Comando | Fa | Richiede una persona |
 |---|---|---|
-| `promote` | Apre il passo successivo di una build. `--again <id>` riesegue una migrazione fallita, solo per l'ultima build e mai per un tenant premium; `--emergency` salta l'approvazione preventiva | Sì |
-| `follow` | Scrive il primo file, ripristina uno perso, sposta un tenant premium in una finestra aperta, rimuove un file dopo un `offboard` firmato | No |
+| `promote` | Apre il passo successivo di una build, per i suoi primi dieci tenant. `--again <id>` riesegue una migrazione fallita, o rimanda una build che il tenant ha riconsegnato, solo per l'ultima build e mai per un tenant premium; `--emergency` salta l'approvazione preventiva | Sì |
+| `follow` | Scrive il primo file, ripristina uno perso, con `--state` porta avanti dieci tenant di un passo aperto, sposta un tenant premium in una finestra aperta, rimuove un file dopo un `offboard` firmato | No |
+| `return --tenant <id>` | Ridà a un tenant rifiutato la build precedente | No |
+| `return --tenant <id> --build <build>` | Per un tenant che è stato ripristinato ed è ancora sospeso: la build di quel momento | Sì |
 | `snapshot` | Mette una build di `main` in DEV | No |
 | `approve` | Registra la decisione successiva su un'emergenza | Sì |
 | `seal` | Ripristina l'ultimo contenuto affidabile, con la chiave di emergenza | Due persone |
 | `adopt` | Permette al writer di riprendere il controllo dopo che è stata usata la chiave di emergenza | Sì |
 
-La pipeline gli fornisce i cloni dei repository, una registrazione di ciascuna build (`<build>.json`), la registrazione dell'approvazione e l'elenco delle finestre premium aperte. I formati sono in `reference/gitops-promotion/README.md`.
+**`logins.mjs`, il secondo programma**: `logins --build <build>` chiede il login di una release che è stata tagliata, con un token del ruolo `releaser`. `logins --owner-leaves` toglie l'owner, con il token di un operatore, una volta per tutte.
+
+La pipeline dà al writer cloni completi dei repository (uno superficiale è rifiutato, perché la storia dice che cosa un tenant ha già avuto), lo stato di ciascun hub, una registrazione di ciascuna build (`<build>.json`, che nomina anche la release precedente), la registrazione dell'approvazione, e l'elenco delle finestre premium aperte. I formati sono in `reference/gitops-promotion/README.md`.
 
 ### Checklist di adozione
 
@@ -722,9 +752,11 @@ La pipeline gli fornisce i cloni dei repository, una registrazione di ciascuna b
 - [ ] Prendi `tenant-manager` e il chart del tenant in una versione che supporti questa disposizione, come quelli in `reference/`. Leggi prima [che cosa non è costruito o non è provato](/01-multi-tenant/control-plane.mdx#cosa-cambia-con-adr-0012-e-cosa-non-è-costruito).
 - [ ] Decidi se una funzionalità beta di Argo CD può portare il confine tra un prodotto e la piattaforma. Accendi l'impersonation, imposta, e controlla che ogni progetto nomini un account.
 - [ ] Su un hub con tenant, pianifica [il passaggio](#cambiare-disposizione-a-un-hub-in-funzione): prima il recinto e le finestre.
-- [ ] Imposta `retry.refresh: true` negli ApplicationSet, e misura una sospensione durante una sync fallita.
+- [ ] Imposta `retry.refresh: true` negli ApplicationSet, con pochi tentativi per i prodotti, e misura una sospensione durante una sync fallita.
 - [ ] Decidi chi termina le istruzioni in esecuzione di un tenant sospeso, e con quale diritto.
 - [ ] Mostra a chi approva, prima dell'approvazione, quali tenant cambiano, da quale build a quale, e le evidenze. L'esempio non lo fa.
+- [ ] Esegui `follow` secondo una pianificazione, con uno stato fresco di ciascun hub, e leggi che cosa trattiene e salta.
+- [ ] Stabilisci chi interviene su un tenant che un'emergenza non ha raggiunto.
 - [ ] Nomina gli approvatori. Non devono aver lavorato alla build, e ci sono sei approvazioni per release.
 
 **Il chart del prodotto**
@@ -732,7 +764,8 @@ La pipeline gli fornisce i cloni dei repository, una registrazione di ciascuna b
 - [ ] Scrivi nel chart versione, commit e digest di **ogni** immagine quando viene impacchettato, e blocca il suo tag.
 - [ ] Fai confrontare al writer ciascuno di quei digest con la registrazione della build, con un test che li modifica uno per uno. L'esempio ne confronta uno.
 - [ ] Porta a zero ogni workload, schedule e autoscaler quando il tenant non è attivo, nella prima wave, e non renderizzare alcuna migrazione. Fai lo stesso finché il file del tenant ha `productWaits`.
-- [ ] Fai della migrazione un semplice Job, con una scadenza, un nome per build e tentativo, e nessun danno da una seconda esecuzione.
+- [ ] Accetta `logins`, `loginsLeave` e `loginsRequest`, prima che un tenant riceva un login per ogni release.
+- [ ] Fai della migrazione un semplice Job, con una scadenza di 600 secondi (al massimo 1.800), due tentativi ulteriori, un nome per build e tentativo, e nessun danno da una seconda esecuzione.
 - [ ] Chiudi lo schema, e rifiuta i valori che differiscono dai parametri.
 - [ ] Usa solo i tipi di oggetto che il writer consente, e consenti gli stessi nel progetto `products` e nel diritto del suo account. Installa il recinto, e ripeti il suo controllo dopo una nuova versione di Kubernetes, di CloudNativePG o del chart del tenant.
 
@@ -770,6 +803,8 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
 - **Provato dal vivo in locale** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 con PostgreSQL 17.12, Helm v4.3.3; un cluster, un prodotto fittizio, chiavi di test). **Le esecuzioni fino al commit `a2cc505` avevano una sola Application per ogni tenant:**
   - Con due Application per ogni tenant:
     - `task ref:gitops-bootstrap`, tre esecuzioni: il 2026-12-26 al commit `0c1b77e`, su un profilo nuovo, **exit 0** in 397 s, e a `a08799e`, dopo `task ref:isolation`, **exit 0** in 337 s; il 2026-12-27 a `a08799e`, su un profilo nuovo, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` ogni volta, e i sei test su cluster del Job di provisioning. L'account di un prodotto ha cinque verbi su otto tipi nel proprio namespace e nulla altrove; il prodotto di esempio passa il recinto, altre tredici richieste no (B24).
+    - TODO-RUN: `task ref:product-application` (L7 in O6, an unsigned release commit and a suspension: the logins of the releases close too)
+    - TODO-RUN: `task ref:product-changeover` (X2 and X3, the setting for the logins, off and on, and the refusals of `back`, `plan` and `apply`)
     - `task ref:product-application`, 2026-12-26, commit `e73f3c7`: **exit 0** in 1.807 s, 6 casi superati (`reference/gitops/split/RESULTS.md`).
 
       | Id | Che cosa si è visto |
@@ -814,8 +849,8 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
   - Diversi hub o cluster, un hub letto dall'esterno, un tenant che cambia cluster. Un solo Argo CD ha fatto le veci di due hub.
   - Un prodotto con più di un'immagine: quello fittizio ne ha una, e il writer ne confronta una.
   - Una migrazione fallita di un tenant premium, o di una build che non è più l'ultima: `--again` rifiuta entrambe, stando alla lettura del codice. La dimostrazione ha usato un tenant del ring `early`.
-  - PREPROD. DEV, gli snapshot, le finestre premium nel writer, il percorso di emergenza e il rilascio offline sono stati eseguiti solo nei test senza cluster.
-  - L'anteprima per chi approva, lo slot, le attese, il vincolo sullo stato dell'hub, il train e i blocchi: non costruiti.
+  - PREPROD. DEV, gli snapshot, le finestre premium nel writer, il percorso di emergenza e il rilascio offline sono stati eseguiti solo nei test senza cluster. Così pure ciò che il writer ha dal 2026-12-27: commit di dieci, `follow --state`, `return`, una release alla volta, e la richiesta di un login. Tutte le esecuzioni sul cluster qui sopra sono del writer precedente, con 10 tentativi.
+  - L'anteprima per chi approva, lo slot, le attese, le misure del gate, il train e i blocchi: non costruiti.
   - `client_connection_check_interval` sul ruolo di un tenant, oltre una sola sessione.
   - Ibernazione di un tenant con un prodotto, istanze di database gestite, SQL Server, MongoDB, migrazioni reali.
   - Un registry con TLS o credenziali, Harbor, firme di chart e immagini, trasferimento air-gapped, il primo segreto come descritto qui.

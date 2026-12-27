@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: fa0a8162f54e343859643b76030b830c0a8ec4d31c547812b1db67b0d17e08ed
+source_sha256: c0c3334c9e8db52d8df562c1245efb5a0329dab490f39035a616024a013c855b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -252,11 +252,11 @@ Lo fanno due persone: una agisce, una legge ad alta voce e controlla. Ogni passo
 | 9 | **Dare il nome del tenant ai dati ripristinati** | "The name opens: restored"; il database danneggiato rifiuta il tenant e ha una data di scadenza |
 | 10 | **Confrontare gli oggetti** con il database | Quelli nascosti sono tornati; una persona ha deciso su quelli mancanti e su quelli sconosciuti |
 | 11 | **Definire la lista per ciascun ricevente** di eventi | Ogni riga ha una decisione e un nome |
-| 12 | **Rimettere la release** che il log ripristinato nomina, o la sua `previous` se è stata ritirata. Poi riprendere | `ready`, con quella release |
+| 12 | **Rimettere i login e la release** del database ripristinato, [in questo ordine](#i-login-dopo-un-ripristino): la release che nomina, o la sua `previous` se è stata ritirata. Poi riprendere | `ready`, con quella release |
 | 13 | **Far provare il tenant.** Fermare il cronometro. Inviare la lista di ciò che è andato perso | L'approvatore del tenant dice sì; un'ora di fine |
 | 14 | **Fare pulizia** del server recuperato non in uso e del dump. **Guardare dentro lo store** | "Nothing left"; un backup di base e un file di log di oggi, per nome |
 
-**Che cosa lo script non fa ancora.** Non apre un tenant di `tenant-manager` nell'ordine giusto: [il passo 12 spetta al servizio](#perché-i-passi-fanno-quello-che-fanno). L'hold del passo 1, il confronto del passo 10, la lista del passo 11 e la release del passo 12 non sono costruiti. Per 6, 10, 11 e 13 lo script annota un nome e una decisione e non controlla nulla di ciò che sta dietro.
+**Che cosa lo script non fa ancora.** Non apre un tenant di `tenant-manager` nell'ordine giusto: [il passo 12 spetta al servizio](#perché-i-passi-fanno-quello-che-fanno). L'hold del passo 1, il confronto del passo 10 e la lista del passo 11 non sono costruiti. I login e la release del passo 12 sono atti del control plane e del release writer, costruiti il 2026-12-27 e mai eseguiti insieme a questo script. Per 6, 10, 11 e 13 lo script annota un nome e una decisione e non controlla nulla di ciò che sta dietro.
 
 **La via di ritorno, per una copia, è aperta solo finché il passo 10 non è avviato.** Fino ad allora il passo 9 con `--back` nomina di nuovo il database danneggiato, e non si perde nulla (visto, R5). **Quindi essere certi dei dati prima del passo 10.** Dal passo 10 in poi lo script lo rifiuta. Il database danneggiato c'è ancora, ma riaprirlo è un lavoro manuale che non è scritto; dopo il passo 12 perde anche ciò che il tenant ha scritto da allora. Per uno switch la via di ritorno è un commit che nomina il vecchio server; non è costruita.
 
@@ -298,6 +298,21 @@ Visto in R5: il passo 8 è stato interrotto nel mezzo del caricamento, e l'esecu
 - **Passo 12, un commit dove un tenant reale ne richiede due.** Un tenant di `tenant-manager` ha [due Application](/02-delivery/packaging-gitops.mdx#due-application-per-ogni-tenant). Si apre con due commit: prima la parte della piattaforma, e il prodotto quando quella parte è stata vista applicata. **`restore.sh` riprende con un solo commit, quindi le aprirebbe entrambe insieme**, e il prodotto potrebbe avviare la sua migrazione prima che il Job di provisioning abbia finito (leggendo il codice). In mezzo c'è allora solo il Secret con la credenziale, creato dopo quel Job. In un'installazione questo passo spetta a `tenant-manager`. I tenant del pezzo hanno una sola Application e nessun prodotto; l'attesa di entrambe le Application ai passi 7, 9 e 12 è provata offline, e nessun ripristino di un tenant così è stato eseguito.
 - **Passo 12, la credenziale.** Dopo uno switch la credenziale del tenant ha nominato il vecchio server per un massimo di un minuto (visto). Il passo aspetta finché non nomina quello nuovo.
 - **Passo 14.** Anche un server *senza* archivio riporta che l'archiviazione funziona (prova preliminare). Perciò l'ultimo passo cerca i file di oggi nello store stesso.
+
+### I login dopo un ripristino
+
+**Solo per un tenant le cui release hanno [login propri](/01-multi-tenant/control-plane.mdx#un-login-per-ogni-release)**, cioè con `logins` nel suo file del tenant. Il database ripristinato viene da un giorno precedente. Nomina una coppia di release più vecchia, per esempio 1.5 e 1.4, e non contiene diritti per alcun login. Tra il passo 9 e il passo 12, mentre il tenant è sospeso:
+
+1. *Quali due release?* Come amministratore, nel database ripristinato: `SELECT newest, previous FROM release.state`.
+2. *La tabella non c'è?* Allora il database è di prima che il prodotto avesse login per ogni release. Una persona lo adotta prima, e il tenant parte con la prima release sotto quelle regole, non con quella precedente: quella lavora come owner, e il release writer non la scrive più. Se `owner` è ancora nell'elenco del tenant, la build più vecchia può tornare.
+3. *I login.* Un operatore chiede al control plane questi due, e `owner` per ultimo se c'è ancora. Gli altri restano chiusi, e se ne vanno dopo la riattivazione.
+4. *La release.* `return --tenant <id> --build <build>` scrive la build di quel giorno, con un'approvazione. Funziona solo per un tenant sospeso.
+5. *Riprendere.* Il Job di provisioning lascia connettere i due login, e il migrator del prodotto dà loro i diritti.
+6. *In seguito* `follow` riporta avanti il tenant, una release alla volta, anche a build che aveva prima del danno. Il login di ciascuna è chiesto prima.
+
+**Se qualcuno dimentica il 3 e il 4**, nulla va perso: il migrator rifiuta, e il prodotto non parte. Sospendi, eseguili, riprendi.
+
+**Il database danneggiato trattiene un login.** È conservato per 30 giorni, e PostgreSQL non elimina un login che ha un diritto in un database qualsiasi. Perciò il passo 9 toglie da esso i diritti dei login delle release. Se il passo 9 viene annullato con `--back`, quei login non hanno diritti nel database che si riapre, finché il migrator non è stato eseguito alla riattivazione.
 
 ### Due trappole di uno switch
 
@@ -659,6 +674,7 @@ databaseServer: "tenant-globex--inc43"
 - [ ] Scrivere ogni cancellazione di persona e ogni purge nella lista fuori dal database, il giorno in cui viene fatto.
 - [ ] Ogni settimana, applicare le cancellazioni ai database danneggiati che sono conservati, e riscrivere le tabelle con cancellazioni in ogni database del tenant.
 - [ ] Eseguire il test automatico ogni settimana, e considerare fallito un test non eseguito.
+- [ ] Esercitarsi su [i login dopo un ripristino](#i-login-dopo-un-ripristino) con un tenant che da allora è andato avanti di due release.
 - [ ] Tenere l'esercitazione ogni trimestre, e mantenere aggiornato il runbook stampato.
 
 ## Stato di verifica
@@ -667,6 +683,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
+  - TODO-RUN: `task ref:tenant-recovery` (L11, a login with rights in the damaged database can leave after step 9, and not before)
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s. Queste esecuzioni sono precedenti all'introduzione nel chart del tenant dell'account, dei marcatori e del secondo blocco del 2026-12-26.
   - `task ref:tenant-recovery`, 2026-12-27, con OpenBao su TLS. Al commit `cda7353` si è fermato nella preparazione con **exit 201**: i valori che questo pezzo dà al chart del tenant della piattaforma non avevano la CA di OpenBao, e il chart non si renderizza senza. Con essa, a `168b4e4`: **exit 0** in 2.194 s, da R1 a R10 in 836 s. Ora un test senza cluster renderizza il chart con questi valori. `task ref:tenant-recovery-failures` non è stato rieseguito.
@@ -703,7 +720,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - Un blocco di 32 giorni e la sua fine; il lifecycle dello store; l'hold.
   - Un cluster di recupero; il test automatico; un'esercitazione con due persone.
   - Un tenant con due Application, la parte della piattaforma e il prodotto, in qualsiasi passo; `restore.sh` che le apre entrambe insieme al passo 12; il passo 12 compiuto da `tenant-manager`.
-  - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; la release del passo 12; il confronto degli oggetti; la lista per ciascun ricevente.
+  - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; l'elenco dei login e la release del passo 12, e la via in avanti dopo di essa; il confronto degli oggetti; la lista per ciascun ricevente.
   - La pianificazione giornaliera dei backup di base; una riga al minuto in `recovery_check`; gli allarmi; i Job che cancellano copie e database danneggiati; la riscrittura settimanale, le sue cancellazioni nei database danneggiati che sono conservati, e il suo lock su una tabella in uso.
   - La via di ritorno di uno switch; un ripristino rifiutato dal passo 6 al passo 14 sul cluster (la regola è testata offline); un tenant che ha cambiato fascia dopo l'istante; un tenant sospeso prima del passo 7.
   - Dimensioni reali; più di un'istanza; SQL Server e MongoDB; gli snapshot dei volumi. I backup di OpenBao non facevano parte di queste esecuzioni; li contiene [il ripristino della piattaforma](/04-business-continuity/platform-recovery.mdx#stato-di-verifica).

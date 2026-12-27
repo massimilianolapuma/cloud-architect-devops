@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: b9708acec075b117193249f254f531eb2eae5720db7f0d6e5953109477b42c8b
+source_sha256: 8a2d2059c5344b26571597b1e1dac84574119553d2575e16de1c7f8cf2911798
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -481,6 +481,20 @@ In quest'ordine il valore buono è rimasto per i 150 secondi osservati (visto, F
 
 Dopo un furto è il contrario: **le password rubate continuano a funzionare** finché non sono sostituite. Il Secret della password è cancellato, [e ne viene creata una nuova](https://raw.githubusercontent.com/external-secrets/external-secrets/v2.15.0/docs/api/externalsecret.md). Finché il Job di provisioning non è stato eseguito, le nuove connessioni falliscono (inferenza). Questa parte non è costruita.
 
+### I login delle release
+
+**Un tenant può avere [un login di database per ogni release](/01-multi-tenant/control-plane.mdx#un-login-per-ogni-release).** I due elenchi nel suo file del tenant, chi può accedere e chi sta uscendo, tornano con il repository dei tenant. Tutte le password sono create di nuovo. Costruito il 2026-12-27.
+
+- **Ogni elenco attende dopo una ricostruzione**, anche dove riga e file concordano. Una richiesta successiva può essere persa, insieme a ciò che il suo Job aveva fatto. Perciò il confronto dà a ciascun elenco un nuovo numero di richiesta, e il Job di provisioning gira di nuovo alla riattivazione. Fino ad allora il tenant non riceve alcuna nuova release.
+- **Un login che solo il cluster vivo conosce** è messo tra quelli in uscita, con una nota sull'elenco. Se è in uso, un operatore chiede un elenco che lo contenga.
+- **`owner` non viene mai rimesso** in un elenco che ne è privo. Se l'owner di un database vivo prende la sua password da un Secret diverso da quello a cui portano gli elenchi, l'elenco lo dice, e una persona guarda quale sia giusto.
+- **Al passo 14 il login di una release che la riga del tenant non nomina è un estraneo**, come un database sconosciuto. Ha la sua vecchia password, e nessuno se ne occuperebbe. Decide una persona nominata: `extra tenant_<id>__r_<a>_<b> stay <reason>` lo chiude, `remove` lo elimina. `remove` è rifiutato per la release che gira, per quella precedente, e per un login che è proprietario di qualcosa nel database.
+- **Più di otto che devono uscire** non entrano nel file. Una persona chiude gli altri a mano.
+- **Un tenant sospeso con un elenco non può spostarsi in un altro hub finché non è stato riattivato una volta**: il servizio risponde `409`, perché solo un tenant `ready` porta a termine il proprio elenco. Accettato di proposito. La sua sospensione, la sua dismissione e la sua purge vanno avanti.
+- **Un ripristino dopo che il servizio era tornato al lavoro è un nuovo incidente, con un nuovo nome**, anche se è per la stessa perdita. Il numero di richiesta è costruito da quel nome. Con il vecchio nome un vecchio elenco potrebbe riavere il suo vecchio numero, e un Job di allora garantirebbe per esso.
+
+Su uno stamp che è vivo, i Secret da confrontare sono `db-credentials` e il `db-<a>-<b>` di ciascuna release.
+
 ## Il confronto
 
 Un registro più vecchio di una sospensione scriverebbe quel tenant come attivo in Git, e Argo CD lo aprirebbe. Un Git più vecchio fa lo stesso senza il registro. **Perciò nessuno chiede quale copia sia più vecchia.** Si ascoltano cinque voci, ciascuna con la generazione di cui parla:
@@ -775,7 +789,7 @@ export REBUILD_BY=ada
 **In esercizio**
 
 - [ ] Dopo ogni rotazione di una chiave Transit, mettere versione e chiave pubblica fuori prima che la nuova versione sia usata.
-- [ ] Dopo qualsiasi ripristino del registro, avviare `tenant-manager` in modalità di ripristino, e confrontare.
+- [ ] Dopo qualsiasi ripristino del registro, avviare `tenant-manager` in modalità di ripristino, e confrontare. Dai all'incidente un nome che non è mai stato usato.
 - [ ] Aprire una coppia di buste ogni trimestre, e sigillarla di nuovo.
 - [ ] Ricostruire un hub ogni sei mesi. Trattare come fallita un'esercitazione che non si è svolta.
 
@@ -786,6 +800,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
+  - TODO-RUN: `task ref:platform-recovery` (L13, a list of logins, and an owner that had left, after a rebuild)
   - Con OpenBao su TLS, e con ciò che gli spostamenti lasciano dietro di sé:
     - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti ([il difetto](#larchivio)). Al passo 9 aveva già aperto l'OpenBao di un hub con spostamenti (P2f).
     - Lo stesso, commit `2eadf28`: **exit 0** in 2923 s, da P1 a P3 e P2f in 2164 s. OpenBao è tornato con un certificato che il passo 9 ha creato prima del suo avvio, con la CA della busta. P2f: il passo 9 ha aperto l'OpenBao di un hub che un tenant aveva lasciato e verso cui un altro si stava spostando, e ha rifiutato la coppia di chiavi di un tenant che nessuno conosce. **Le righe dei due tenant sono state scritte a mano.** Le asserzioni del bootstrap, ora 25, hanno tenuto sulla piattaforma ricostruita.
@@ -826,6 +841,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - **Una ricostruzione dai soli archivio e buste**, come dopo la perdita improvvisa di un provider: i database sono sempre venuti dai backup. Un archivio orario.
   - Un tenant la cui Application non diventa `Synced` al passo 14, su un cluster; un archivio precedente alla separazione. Il primo è provato offline.
   - **Una ricostruzione completa di un hub con un tenant partito.** La prova del passo 9 scrive a mano le righe di tali tenant, perché non ha un secondo hub.
+  - Un login che solo il cluster vivo conosce, e un login sconosciuto al passo 14: solo nei test senza cluster.
   - Il passo 3, il vecchio hub chiuso fuori, e il passo 13, Keycloak.
   - Un secondo cluster; una ricostruzione mentre uno stamp resta vivo per tutti i passi. F2 mostra l'ordine solo per i suoi segreti.
   - OpenBao aperto da quote *in una ricostruzione*; più server di OpenBao; un cambio della sua chiave.
