@@ -4,6 +4,22 @@
 databases and OpenBao in containers; two real services with stand-ins for the Jobs; and one half of a move at a time on
 the real hub `cad`, with the other hub as a service without a cluster.
 
+## 2026-12-27: with OpenBao over TLS, and a move that lasts too long
+
+Local times, nobody helped. The two halves each on a profile made new for them; the other hub is a service without a cluster.
+
+| Task | Commit | Time | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:provider-migration-jobs` | `0473937` | 07:30 to 07:37 | **Passed**, 394 s, 15 cases | 4,837 MiB |
+| `task ref:provider-migration-source` | `168b4e4` | 11:04 to 11:44 | **Passed**, 2,409 s, 15 cases in 2,159 s | 5,624 MiB |
+| `task ref:provider-migration-target` | `168b4e4` | 11:44 to 12:21 | **Passed**, 2,204 s, 13 cases in 1,941 s | 5,592 MiB |
+
+- **Every Job of a move checked OpenBao's certificate and name**, in the containers and at each half on `cad`.
+- **L1, for the first time:** a move under way for longer than the limit, one minute here, gave one event and one alert. They count from the signature of `arrival`, and after a restart of the service there was still one. The arrival went on.
+- **Beside D5, for the first time:** the key that a refused arrival leaves is in the list of names that a comparison reads, and its pair is not. The list came through the role `platform-key-names`.
+
+`task ref:provider-migration-records` was not run again: nothing in it asks OpenBao.
+
 ## 2026-12-27: with two Applications for each tenant
 
 Commit `a08799e`, local times, nobody helped. Each half on a profile made new for it; the other hub as before, a service without a cluster; at the target it also has real files, a PostgreSQL and an OpenBao.
@@ -45,7 +61,7 @@ left behind would not show by its name; its password, CA, keys and the address o
 1. **A Job that was killed with its Pod held the move up.** Its session stayed at the server, and the lock of the move with it, because PostgreSQL asks a silent client only after two hours. The tenant was stopped all that time, and the next Pod waited without a word. Now each session of a move asks the server to look after 15 s of silence, and the server gives a dead one up after about 30 s (`6841055`). The next Job does not end the holder of the lock itself: it cannot tell a dead Job from one that still works.
 2. **A tenant that came back never got its key pair.** Its file `prepared` does not name the namespace, which `Prune=false` keeps. Argo CD showed the Application OutOfSync for ever, and `tenant-manager` waited for Synced, as it should. Now the chart marks the namespace `IgnoreExtraneous`, and the fence takes that one annotation, on a namespace only (`534b543`).
 
-**Not run since the change for two Applications (2026-12-26):** both scripts changed after the runs above. New in the first half: the wait of `out` for the Pods (S1, S4) and a stop that is called off twice (S2); in the second: the order at the acceptance (A5). The helpers with one and with two Applications have offline tests only (`scripts.test.mjs`).
+**Run again since the change for two Applications:** see the two dated parts at the top; both scripts changed after the runs above. New in the first half: the wait of `out` for the Pods (S1, S4) and a stop that is called off twice (S2); in the second: the order at the acceptance (A5). The helpers with one and with two Applications have offline tests only (`scripts.test.mjs`).
 
 ## On containers of the machine `cad`
 
@@ -90,7 +106,7 @@ move, and the comparison of ADR 0017 that calls the tenant `DEPARTED`. One scrip
 
 The other corrections were of the proofs themselves: the stand-in for the token review did not name the audience, and some expected texts were wrong.
 
-**Not run since 2026-12-26:** K2 to K4 now begin the case `password` with a Pod that is left, exit code 12 and the password as it was.
+**Run again on 2026-12-27** (at the top): K2 to K4 now begin the case `password` with a Pod that is left, exit code 12 and the password as it was.
 
 **Not shown there:** accounts and rights of a real cluster, the fence, Argo CD, the operator; TLS to OpenBao (X10); a real product; real sizes.
 

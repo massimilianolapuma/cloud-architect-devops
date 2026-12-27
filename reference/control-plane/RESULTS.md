@@ -2,6 +2,12 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-27: OpenBao with TLS only
+
+`task ref:control-plane`, commit `168b4e4`, on a profile made new for it, 09:23 to 10:33 local time: **exit 0**, 4,170 s, all 16 assertions, nobody helped. Lowest free disk 4,911 MiB. Every provisioning Job and every tenant's store checked OpenBao's certificate, and the fence held address and CA. The slow and failure cases were not run again.
+
+Single observations: `202` to `ready` 248, 249 and 218 s (standard), 228 s (premium); a suspension with a product 107 s; a tier change of 26 MB under load, no write accepted, 132 s.
+
 ## 2026-12-26: two Applications for each tenant
 
 Local times, each task on a profile made new for it (`task testbed:down`, `task controlplane:up`), nobody helped. The commits differ only in `reference/control-plane/check.sh` and `reference/gitops/split/check.sh`. The logs are on this Mac only.

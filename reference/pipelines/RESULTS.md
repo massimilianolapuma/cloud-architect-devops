@@ -12,6 +12,10 @@ the tools image.
 | `task ref:pipelines`, 04:05 | exit 0; 40 PASS, 2 RECORDED | 189 s, clean-up included |
 | `task ref:pipelines-failures`, 09:29 | exit 0; 13 PASS, 8 RECORDED | 329 s, clean-up included |
 
+## 2026-12-27: with OpenBao over TLS
+
+`task ref:pipelines`, commit `cda7353`, 08:19 to 08:25 local time: **exit 0**, 40 PASS, 2 RECORDED, 354 s with the clean-up. Lowest free disk 4,554 MiB. In P9 the OpenBao of the proof has TLS (`-dev-tls`). Cosign refused it without its CA, and signed with it.
+
 ## 2026-12-26: under enforced impersonation
 
 `task ref:pipelines`, commit `a08799e`, 23:44 to 23:48 local time: **exit 0**, 40 PASS, 2 RECORDED, 211 s with the clean-up. Lowest free disk 2,269 MiB. On a hub with two Applications for each tenant; `ref:pipelines-failures` was not run again.
