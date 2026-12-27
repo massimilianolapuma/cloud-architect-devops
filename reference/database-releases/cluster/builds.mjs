@@ -14,10 +14,10 @@ import { composeProduct } from '../charts/compose.mjs';
 const BUILDS = JSON.parse(readFileSync(new URL('../builds.json', import.meta.url), 'utf8'));
 const OWNER = ['1.3.1', '1.3.2'];
 export const ALL = [...OWNER, '1.4.1', '1.5.1', '1.6.1', '1.6.2', '1.7.0', '1.7.1', '1.8.1'];
-// 1.3.1 is from before the two fields of the logins: its schema refuses a tenant file that has them.
+// 1.3.1 is from before the fields of the logins: its schema refuses a tenant file that has them.
 function before() {
   const s = JSON.parse(readFileSync(new URL('../../gitops-promotion/charts/product/values.schema.json', import.meta.url), 'utf8'));
-  delete s.properties.logins; delete s.properties.loginsLeave; return { '../values.schema.json': JSON.stringify(s) };
+  delete s.properties.logins; delete s.properties.loginsLeave; delete s.properties.loginsRequest; return { '../values.schema.json': JSON.stringify(s) };
 }
 /** store: (chart) => its digest. The commits are invented: there is no repository of the product here. */
 export async function makeBuilds({ out, evidence, store, imageDigest, localImage, versions = ALL }) {

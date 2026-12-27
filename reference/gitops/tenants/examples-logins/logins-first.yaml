@@ -7,3 +7,4 @@ cluster: "in-cluster"
 ring: "standard"
 lifecycle: "active"
 logins: ["1.7", "owner"]
+loginsRequest: "0b7e21d4"

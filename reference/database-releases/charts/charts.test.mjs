@@ -97,7 +97,7 @@ test('L4 the platform\'s tenant chart makes every Secret that the products ask f
   }
 });
 test('L7 the longest id and the longest release number: every name of the platform\'s objects fits in 63 characters; the product chart refuses what is no id', () => {
-  const id = `a${'b'.repeat(28)}c`; const o = renderTenant({ id, logins: ['9999.9999', '1.6'], loginsLeave: ['9999.9998'] });
+  const id = `a${'b'.repeat(28)}c`; const o = renderTenant({ id, logins: ['9999.9999', '1.6'], loginsLeave: ['9999.9998'], loginsRequest: '5f0c9a3e' });
   assert.ok(o.some((x) => x.metadata.name.includes('9999-9999')) && o.some((x) => x.spec?.name?.includes('9999_9999')));
   assert.deepEqual(o.flatMap((x) => [x.metadata.name, x.kind === 'DatabaseRole' ? x.spec.name : '', x.spec?.target?.name ?? '']).filter((x) => x.length > 63), []);
   for (const bad of ['acme--r-1-6', 'a'.repeat(31)]) assert.throws(() => helm(product['1.7.1'], [file(tenantText({ id: bad })), file(release('1.7.1').replaceAll('dr-a', bad))], [`expectedId=${bad}`, 'expectedEnv=prod', 'expectedGeneration=1', `expectedChart=${digest}`]), /\/id|at '\/id'|id:/, bad);

@@ -782,7 +782,10 @@ expect "in a tier change too" "$([ "$(cat "$OUT")" = "$was" ] && echo same || ec
 # --------------------------------------------------- the logins of the releases (ADR 0014)
 # Without the fields `logins` and `loginsLeave` a tenant gets, to the letter, what it got before they were there:
 # the chart goes to every tenant at once, and a Job whose template changes under its name makes the sync fail.
-# testdata/without-logins.sha256 has the SHA-256 of the text of each state, made with the chart before that change.
+# testdata/without-logins.sha256 has the SHA-256 of the text of each state. 53 of the 60 were made with the chart before that
+# change. The other seven were made again after it, with commit 5b4ff11, which gave the account of a move a Role of its own for
+# the owner's Secret, `move-tenant-<id>--owner`: departing, departing-suspended, arriving, arriving-suspended, copied,
+# rehearsal-source and rehearsal-target. So those seven do not prove that nothing else changed in them.
 # After another, wanted change of the chart: `tests.sh <tmpdir> --record` writes it again. Read first which states
 # change, and whether a Job among them has a new name (tenant.stateDigest).
 CASE="without a list"
@@ -807,8 +810,9 @@ expect "states that are not, to the letter, what they were" "$(sums | diff "$REC
 expect "states looked at" "$(wc -l < "$RECORD" | tr -d ' ')" "60"
 
 # --- with a list. The names are those of design section 7.1, which the provisioner, tenant-manager and the product use too.
+REQUEST=5f0c9a3e # of the change that the file is from; another one, or none: `REQUEST=... listed ...`
 listed() { # listed <values file> <logins as JSON, or -> <loginsLeave as JSON, or -> [helm arguments]  -> sets OUT
-  { cat "$1"; [ "$2" = - ] || echo "logins: $2"; [ "$3" = - ] || echo "loginsLeave: $3"; } > "${TMP}/listed.values"
+  { cat "$1"; [ "$2" = - ] || echo "logins: $2"; [ "$3" = - ] || echo "loginsLeave: $3"; [ "$2$3" = -- ] || [ -z "$REQUEST" ] || echo "loginsRequest: \"${REQUEST}\""; } > "${TMP}/listed.values"
   from_file "${TMP}/listed.values" "${@:4}"
 }
 base() { # base <state>: the values file of a standard tenant's state, without a list
@@ -879,12 +883,52 @@ listed "$(base active)" '["owner"]' -
 expect "not for a tenant that has only the owner" "$(delivery acme)$(q 'select(.kind == "RoleBinding" and .metadata.namespace == "data") | .metadata.name')" "ExternalSecret/db-credentials SecretStore/openbao provision-tenant-acme"
 expect "and the owner is in no role" "$(q "$(sel DatabaseRole tenant-acme) | .spec | has(\"inRoles\")")" "false"
 
+# The name of the Job says which change it served, and not only which list: a list may be taken back to the one before it,
+# whose Job has run and is still there where a sync failed. Under the same name that one would vouch for what it never saw.
+CASE="each change of a list has a Job of its own"
+job_of() { q "${PJOB} | ... comments=\"\""; } # a comment may be of the template behind it
+said() { yq 'del(.metadata.name) | del(.metadata.labels["tenant.cad/logins-request"])' <<<"$1"; } # said <job>: all but the name and the label
+digest() { printf '%s' "$1" | shasum -a 256 | cut -c1-8; }
+# Not the Job of a move: that has the number of the stop, and no move begins while a list waits.
+state_jobs() { q "select(.kind == \"Job\" and (.metadata.name | test(\"^move-\") | not)) | $1" | sort; }
+listed "$(base active)" '["1.8", "1.7"]' -; one="$(job_of)"
+REQUEST=12345678 listed "$(base active)" '["1.8", "1.7"]' -; two="$(job_of)"
+expect "the same list again: another name" "$([ "$(yq .metadata.name <<<"$one")" != "$(yq .metadata.name <<<"$two")" ] && echo differs)" "differs"
+expect "and another label, also of digits alone" "$(for j in "$one" "$two"; do yq -r '.metadata.labels | .["tenant.cad/logins"] + " " + .["tenant.cad/logins-request"] + " " + (.["tenant.cad/logins-request"] | tag)' <<<"$j"; done | tr '\n' ' ')" "$(digest 1.7,1.8) 5f0c9a3e !!str $(digest 1.7,1.8) 12345678 !!str "
+expect "and nothing else, so what the Job is told does not change" "$([ -n "$one" ] && [ "$(said "$one")" = "$(said "$two")" ] && echo same)" "same"
+for s in $STATES; do for lists in '["1.8", "1.7"]|-' '["1.8", "1.7"]|["1.5"]' '-|["1.5"]'; do
+  listed "$(base "$s")" "${lists%|*}" "${lists#*|}"; one="$(state_jobs .metadata.name)"
+  expect "${s}, ${lists}: the change is on each Job that names its state" "$(state_jobs '.metadata.labels["tenant.cad/logins-request"]' | sort -u)" "$([ -z "$one" ] || echo "$REQUEST")"
+  expect "${s}, ${lists}: and on nothing else" "$(q 'select(.metadata.labels | has("tenant.cad/logins-request")) | .kind' | sort -u)$(q 'select(.kind == "Job" and (.metadata.name | test("^move-"))) | .metadata.labels["tenant.cad/logins-request"]' | sed '/^null$/d')" "$([ -z "$one" ] || echo Job)"
+  REQUEST=12345678 listed "$(base "$s")" "${lists%|*}" "${lists#*|}"
+  expect "${s}, ${lists}: no Job of one change has the name of a Job of another" "$(comm -12 <(echo "$one") <(state_jobs .metadata.name) | sed '/^$/d')" ""
+done; done
+# A file that was restored may have a list and no change. It has to render, or nobody could close the tenant.
+for s in active suspended purge; do for lists in '["1.8", "1.7"]|-' '["1.8", "1.7"]|["1.5"]' '-|["1.5"]'; do
+  listed "$(base "$s")" "${lists%|*}" "${lists#*|}"; one="$(state_jobs .metadata.name)"; others="$(q 'select(.kind != "Job")')"
+  REQUEST='' listed "$(base "$s")" "${lists%|*}" "${lists#*|}"
+  expect "${s}, ${lists}, a file without its change: all else is the same" "$([ -n "$others" ] && [ "$(q 'select(.kind != "Job")')" = "$others" ] && echo same)" "same"
+  expect "${s}, ${lists}, a file without its change: its Jobs, under other names, without the label" "$(state_jobs .metadata.name | wc -l | tr -d ' ') $(comm -12 <(echo "$one") <(state_jobs .metadata.name) | sed '/^$/d')$(state_jobs '.metadata.labels["tenant.cad/logins-request"]' | sed '/^null$/d')" "$(sed '/^$/d' <<<"$one" | wc -l | tr -d ' ') "
+done; done
+for s in suspended purge; do
+  render acme premium "$s"; was="$(cat "$OUT")"; listed "${OUT}.values" '["1.8"]' -
+  expect "premium, ${s}: closed as without a list" "$([ "$(cat "$OUT")" = "$was" ] && echo same || echo changed)" "same"
+done
+for bad in 'loginsRequest: "5f0c9a3e"' 'logins: ["1.8"]|loginsRequest: "5F0C9A3E"' 'logins: ["1.8"]|loginsRequest: "5f0c9a3"' 'logins: ["1.8"]|loginsRequest: "5f0c9a3e0"' 'logins: ["1.8"]|loginsRequest: "5f0c9a3e\n"' \
+  'loginsLeave: ["1.5"]|loginsRequest: ""' 'logins: ["1.8"]|loginsRequest: 12345678' 'logins: ["1.8"]|loginsRequest: ["5f0c9a3e"]'; do
+  { tenant_file acme standard active; tr '|' '\n' <<<"$bad"; } > "${TMP}/bad-request.values"
+  expect "refused, by the schema: ${bad}" "$(helm template t "$HERE" -f "${TMP}/bad-request.values" -f "${HERE}/values.yaml" -f "${HERE}/testdata/cluster.yaml" --set-string expectedId=acme,expectedCluster=in-cluster 2>&1 >/dev/null | grep -c "at '/loginsRequest'\|dependenc\|anyOf")" "1"
+done
+
 # File 1 names the login that leaves; file 2 does not, and has the same Job: nothing runs again.
 CASE="a login leaves in two files"
-job_of() { q "$PJOB"; }
+for lists in '["1.8", "1.7"]|["1.5"]' '["1.8", "1.7"]|["owner"]' '["1.8", "1.7", "owner"]|["1.5"]'; do
+  listed "$(base active)" "${lists%|*}" "${lists#*|}"; one="$(job_of)"
+  listed "$(base active)" "${lists%|*}" -; two="$(job_of)"
+  expect "${lists}: file 2 has the Job of file 1: name, labels, all of it" "$([ -n "$one" ] && [ "$one" = "$two" ] && echo same || echo changed)" "same"
+done
 listed "$(base active)" '["1.8", "1.7"]' '["1.5"]'; one="$(job_of)"
-listed "$(base active)" '["1.8", "1.7"]' -; two="$(job_of)"
-expect "file 2 has the Job of file 1, name and template" "$([ -n "$one" ] && [ "$one" = "$two" ] && echo same || echo changed)" "same"
+listed "$(base active)" '["1.8", "1.7"]' -
 expect "and the login is not in it any more" "$(in_data '1-5')$(members)" "tenant_acme__r_1_8,tenant_acme__r_1_7"
 listed "$(base active)" '["1.9", "1.8", "1.7"]' -
 expect "another list, another Job" "$([ "$(q "${PJOB} | .metadata.name")" != "$(yq -r .metadata.name <<<"$one")" ] && echo differs)" "differs"
@@ -902,6 +946,7 @@ for s in departing departing-suspended; do listed "$(base "$s")" '["1.8", "1.7"]
 
 CASE="the digest of a list"
 # The same value as in the tests of tenant-manager (S10): 1.7,1.8,owner, sorted by byte.
+expect "the value that tenant-manager's test has for LoginList.Digest" "$(sed -n 's/.*Assert.Equal("\([0-9a-f]\{8\}\)", list.Digest).*/\1/p' "${HERE}/../../control-plane/tenant-manager/tests/TenantManager.Tests/TenantLoginsTests.cs")" "16da37d7"
 listed "$(base active)" '["1.8", "1.7", "owner"]' '["1.5"]'
 expect "on the Job, and on the owner's credential, which External Secrets then reads again" "$(job_label acme logins) $(q "$(sel ExternalSecret db-credentials) | .metadata.labels[\"tenant.cad/logins\"]")" "16da37d7 16da37d7"
 listed "$(base purge)" '["1.8", "1.7", "owner"]' -

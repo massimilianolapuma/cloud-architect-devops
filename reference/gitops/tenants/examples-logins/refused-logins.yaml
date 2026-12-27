@@ -8,5 +8,6 @@ ring: "standard"
 lifecycle: "suspended"
 move: "refused"
 logins: ["1.8", "1.7", "1.6"]
+loginsRequest: "5f0c9a3e"
 oldCopy: true
 arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
