@@ -28,7 +28,7 @@ before(async () => {
     podman: 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; esac; exit 0',
     // One StatefulSet, in a file, and servers that are healthy; helm waits while the test has something to do.
     kubectl: String.raw`echo "$*" >> "$TMPDIR/kubectl"; sts="$TMPDIR/sts"; write() { jq "$1 | .metadata.resourceVersion |= (tonumber + 1 | tostring)" "$sts" > "$sts.$$"; mv "$sts.$$" "$sts"; }
-case "$*" in *current-context*) echo none ;; *"get clusters"*) [ -e "$TMPDIR/healthy" ] && printf "Cluster in healthy state/1" ;; *kube-system*) printf uid ;; *"annotate namespace"*) ;;
+case "$*" in *current-context*) echo none ;; *"get clusters"*) [ -e "$TMPDIR/healthy" ] && printf "Cluster in healthy state/1" ;; *kube-system*) printf uid ;; *"annotate namespace"*) ;; *"get secret openbao-tls"*) ;; *"apply --server-side"*bootstrap*) cat > /dev/null ;;
   *"get statefulset"*) cat "$sts" ;; *"get pod openbao-0"*) [ "$(jq .spec.replicas "$sts")" = 0 ] || echo pod/openbao-0 ;;
   *annotate*) write ".metadata.annotations[\"cad.recovery/try\"] = \"$(sed -E 's/.*try=([0-9a-z]*).*/\1/' <<<"$*")\"" ;; *scale*) write ".spec.replicas = 0" ;; *) exit 1 ;; esac`,
     helm: 'touch "$TMPDIR/held"; for i in $(seq 1 200); do [ -e "$TMPDIR/hold" ] || break; sleep 0.1; done; exit 1', minikube: 'exit 1',

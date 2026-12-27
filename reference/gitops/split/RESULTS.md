@@ -7,6 +7,10 @@
 | `task ref:product-application` | `e73f3c7` | 16:03 to 16:33 | **Exit 0**, 1,807 s: `check.sh application: 6 cases passed` | 5,928 MiB |
 | `task ref:product-changeover` | `2a4756f` | 17:26 to 17:53 | **Exit 0**, 1,570 s: `check.sh changeover: 2 cases passed` | 5,841 MiB |
 
+## 2026-12-27: with OpenBao over TLS
+
+`task ref:product-changeover`, commit `168b4e4`, on a profile made new for it, 10:37 to 11:04 local time: **exit 0**, 1,625 s, X1 and X2, nobody helped. Lowest free disk 5,675 MiB. The hub was shut for 157 s and 159 s over, 157 s back. The fence of the change-over had the address and the CA of OpenBao. **The older tenant chart without TLS under it is shown offline only** (W9). `task ref:product-application` was not run again.
+
 ## `application`
 
 | Case | What was seen |

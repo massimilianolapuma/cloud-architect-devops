@@ -102,13 +102,13 @@ mkdir "${WORK}/right"; cp "${OPENED}"/archive/{transit,known-list}.json "${WORK}
 r Bea 9
 tail -n 1 "$LOG" | grep "3 living tenants with both parts: 0 wrong; 1 purged since the archive" >/dev/null || fail "step 9 did not count gone-pr as purged since the archive"
 cp "${WORK}"/right/* "${OPENED}/archive/"
-# P2f, added on 2026-12-27, NOT RUN YET: a hub that one tenant has left, and to which another one is moving. OpenBao is
+# P2f: a hub that one tenant has left, and to which another one is moving. OpenBao is
 # open now, with its roles: it gets the pair of a move, made as the move's own Job makes it. The two rows are written by
 # hand, as tenant-manager writes them: this proof has no second hub. Step 9 then reads both as in a real rebuild.
 bao_as() { # bao_as <service account> <role> <method> <path> [body]: the status, signed in from provisioning
   local t; t="$(kc -n provisioning create token "$1" --duration=10m)" || fail "no token for $1"
-  t="$(printf '{"role":"%s","jwt":"%s"}' "$2" "$t" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the sign-in of $1"
-  printf '%s' "${5:-}" | curl -sS -o /dev/null -w '%{http_code}' -X "$3" -H @<(printf 'X-Vault-Token: %s\n' "$t") --data-binary @- "${BAO}/v1/$4"
+  t="$(printf '{"role":"%s","jwt":"%s"}' "$2" "$t" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the sign-in of $1"
+  printf '%s' "${5:-}" | bao_curl -sS -o /dev/null -w '%{http_code}' -X "$3" -H @<(printf 'X-Vault-Token: %s\n' "$t") --data-binary @- "${BAO}/v1/$4"
 }
 PAIR=transit/keys/tenant-pr-come--move-2
 registry_sql() { sql control-plane registry registry; }

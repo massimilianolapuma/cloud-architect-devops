@@ -8,7 +8,7 @@ namespace TenantProvisioner.Tests;
 /// <summary>
 /// The cluster side of the tests, set up by test-cluster.sh: port-forwards to the shared
 /// CloudNativePG cluster (PROVISIONER_TEST_PG_PORT) and to OpenBao
-/// (PROVISIONER_TEST_BAO_ADDR), and a token of the service account the Job runs as
+/// (PROVISIONER_TEST_BAO_ADDR, checked with the CA in PROVISIONER_TEST_BAO_CA), and a token of the service account the Job runs as
 /// (PROVISIONER_TEST_SA_JWT). Without them the tests fail; they never skip.
 /// Every kubectl call names context cad.
 /// </summary>
@@ -16,12 +16,14 @@ public sealed class ClusterEnvironment
 {
     private const string DataNamespace = "data";
     private readonly string _baoAddress;
+    private readonly string _baoCa;
     private readonly string _jwt;
 
     public ClusterEnvironment()
     {
         var port = Require("PROVISIONER_TEST_PG_PORT");
         _baoAddress = Require("PROVISIONER_TEST_BAO_ADDR");
+        _baoCa = Require("PROVISIONER_TEST_BAO_CA");
         _jwt = Require("PROVISIONER_TEST_SA_JWT");
         // Without TLS: see DbEndpoint. The in-cluster Job always connects with TLS.
         Connect = new DbEndpoint("127.0.0.1", int.Parse(port, System.Globalization.CultureInfo.InvariantCulture), Encrypt: false);
@@ -44,7 +46,7 @@ public sealed class ClusterEnvironment
 
     private async Task<OpenBaoClient> LoginAsync(CancellationToken ct)
     {
-        var bao = new OpenBaoClient(new HttpClient { BaseAddress = new Uri(_baoAddress) });
+        var bao = new OpenBaoClient(BaoTls.Client(_baoAddress, _baoCa, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, new Uri(_baoAddress).Port)));
         await bao.LoginKubernetesAsync("kubernetes", "provisioner", _jwt, ct);
         return bao;
     }

@@ -41,6 +41,7 @@ public sealed record JobOptions(
     string SecretNamespace,
     string SecretName,
     string OpenBaoAddress,
+    string OpenBaoCaFile,
     string OpenBaoAuthMount,
     string OpenBaoRole,
     BaoSettings Bao,
@@ -71,7 +72,7 @@ public sealed record JobOptions(
     private static readonly string[] Flags =
     [
         "--mode", "--tenant", "--tier", "--credential-secret", "--db-host", "--db-name", "--tenant-namespace",
-        "--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
+        "--openbao-address", "--openbao-ca-file", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
         "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
         "--source-result", "--source-stop", "--source-generation", "--move-folder", "--keep-key",
@@ -140,7 +141,7 @@ public sealed record JobOptions(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
         return new JobOptions(
             mode, target, secret[0], secret[1],
-            Get("--openbao-address"), Get("--openbao-auth-mount"), Get("--openbao-role"),
+            BaoTls.Address(Get("--openbao-address")).OriginalString, Get("--openbao-ca-file"), Get("--openbao-auth-mount"), Get("--openbao-role"),
             new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
             Get("--db-ca-file"), move, source, move is null ? null : Get("--source-db-ca-file"),
             state, generation, stop,

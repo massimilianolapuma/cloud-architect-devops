@@ -77,6 +77,35 @@ What `oa-admin` still reaches, stated as a convenience of the proof and not a pa
 - Through Kubernetes roles under `oa-k8s/`, it defines roles with any namespace and Role names. OpenBao can create only what its service account's Roles in `tenant-oa-a` and `tenant-oa-b` allow (`bind` on Role `oa-l1` only). The proof asserts that a RoleBinding to `cluster-admin` is refused.
 - `sys/audit-hash/to-file`: the HMAC of any value under the key of the file audit device.
 
+## The certificate of OpenBao
+
+OpenBao listens with TLS only, and everybody who asks it checks the certificate and the name `openbao.openbao.svc.cluster.local`. No client here has a way without.
+
+| Secret | Holds | For |
+|---|---|---|
+| `openbao/openbao-tls` | `tls.crt`, `tls.key` | the server |
+| `openbao-ca-cert` in `openbao`, `provisioning`, `control-plane` | `ca.crt` only | the Pod itself and the scripts; the Jobs; the store of the service's signing key |
+
+The tenants' SecretStores and the fence get the same CA from the cluster's values.
+
+- **Who issues it.** Here a CA that `up.sh` makes with `openssl`. **Its key is not in the cluster**: it is in the folder of keys, and in the envelope of the platform's archive. An installation can let cert-manager write `openbao-tls` instead, with the names of `BAO_NAMES` in `parts.sh`, and has to put the CA's certificate into the other Secrets and values. That was not tried.
+- **Renewal.** The certificate is good for 90 days. `up.sh` and `openbao-certificate.sh` make a new one when less than 30 are left. OpenBao sees it by itself (`tls_auto_reload`), without a restart, so it is not sealed. **Nothing here runs the script on a date, and nothing warns.** An installation needs both.
+- **The kubelet does not check it.** Its readiness probe asks `/v1/sys/health` of the Pod and sends no secret. The chart's own probe would run `bao status` with the check off.
+- **Another CA.** Each place takes several certificates one after the other: first both CAs, then the new certificate, then the old CA out. There is no script for it.
+
+### From OpenBao without TLS
+
+`up.sh` refuses such a profile: make it anew. For an installation, **not tried**. Its workloads go on, because they use the Secrets that they have; nobody can be opened, closed or released meanwhile.
+
+1. Close the windows of both projects. No Job of a tenant runs, no move, no tier change.
+2. The certificate and the Secrets above. The new image of the provisioner.
+3. OpenBao with the new listener. **It restarts, so it is sealed once**, and is opened as at each start.
+4. The store in `control-plane`; the fence with address, Secret and CA; then the tenant chart with the cluster's values, in one commit.
+5. Open the windows, a tenant without customers first. Each provisioning Job runs once more, under a new name.
+6. Whoever could listen before has read what went over the network. Change the tenants' passwords if that is not excluded.
+
+If the products do not have Applications of their own yet, do this together with step 0 and 1 of `../split/README.md`: the fence of the change-over takes the older chart without TLS while its `openbaoCaBundle` is `none` or missing, and the present chart only with it.
+
 ## Who may do what in OpenBao
 
 A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, with its first root token, writes a policy, a role or a sign-in. Until 2026-12-24 the provisioning Job wrote a policy and a role for each tenant, and could have given itself any path with them.
@@ -88,7 +117,7 @@ A policy's *name* limits nothing of what is in it. So nobody but the bootstrap, 
 | `tenant-move`: the runs of a move to another hub | Service account `tenant-<id>` in `provisioning`, there only while the tenant moves; 120 seconds | One policy (`openbao/tenant-move.hcl`): encrypt and decrypt with the key of the tenant that the account is named after; make and use its pair `tenant-<id>--move-*` (`rsa-4096` only); read and change its entry `secret/moves/tenant-<id>`, not make it | The other tenant's key, pair and entry, also of `acme-move` for `acme`; credentials; policies; an account of that name in another namespace (B23) |
 | `platform-tenant-manager-gpg` | `control-plane/platform-secrets` | Read the service's signing key | Everything else (B17) |
 | `platform-archiver` | `control-plane/platform-archiver` | Read versions and public keys of Transit, and the list of mounts | Values, exports, decryption (B17) |
-| `platform-key-names` (`openbao/platform-key-names.hcl`) | `control-plane/platform-key-names`; 120 seconds | List the names of the Transit keys, for the comparison after a disaster | A key's entry, its use, its deletion, every secret (B17). **Not run on a cluster yet** |
+| `platform-key-names` (`openbao/platform-key-names.hcl`) | `control-plane/platform-key-names`; 120 seconds | List the names of the Transit keys, for the comparison after a disaster | A key's entry, its use, its deletion, every secret (B17) |
 | `operator-access-admin` | `operator-access/operator-access-admin` | The run-time paths of `oa-*`, listed above | Policies, attachments, OpenBao's own database (B14) |
 
 **Limits that are left, none of them narrowed here:**
@@ -120,7 +149,8 @@ Prerequisite: the Podman machine `cad` is the running machine (`task machine:sta
 
 ```
 task controlplane:up         # bring up or complete the bootstrap (idempotent)
-task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B24), then the provisioning Job tests
+task ref:gitops-bootstrap    # up.sh, then check.sh (assertions B1-B25), then the provisioning Job tests
+bash reference/gitops/bootstrap/openbao-certificate.sh    # OpenBao's certificate, if less than 30 days are left (`new`: in any case)
 task provisioning:test       # the Job tests alone, on a running bootstrap
 task testbed:down            # remove the profile cad, and everything in it
 ```
@@ -152,7 +182,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B15:** `main` of `tenants.git` holds `tenants/<id>.yaml` and nothing else. With `tenant-manager`'s own credential four other references (a tag called `main` among them) and six other files are refused, `.argocd-source.yaml` first, because Argo CD would let it change the verified source; a commit with a tenant file is accepted.
 
 - **B16:** the same as B15 for `releases.git` and `releases-prod.git`, with each writer's own credential: seven other files, a file of the other repository's environments among them, and two other references are refused.
-- **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value; the role `platform-key-names` lists their names and may do nothing with one (**this last part was added on 2026-12-27 and has not run**).
+- **B17:** the service's signing key in the cluster is the one that OpenBao holds, brought by a role that reads that entry only; the two other roles do not read it; the archiver sees versions and public keys of the Transit keys, and no value; the role `platform-key-names` lists their names and may do nothing with one.
 - **B18:** with real requests: a tenant's sign-in reads its own credential; another tenant's, `platform/*` and every write are refused; the provisioner is refused a policy `tenant-*`, a role `tenant-*`, the service's key and an exportable key. Each refusal has a control with the same login that succeeds.
 - **B19:** every session of OpenBao in its own database is encrypted, with the server's certificate and name checked; the server refuses a login without TLS, with the right password, and takes the same one with TLS.
 - **B20:** the fence (`../fence/check-live.sh`): the tenant chart's objects pass, new and living; others are refused by the policy itself; `proofs` is empty, and the project `tenants` names the account that this policy looks at.
@@ -160,8 +190,9 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B22:** `provisioning` has the CA certificate of the shared server, and nobody there reads its key.
 - **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
 - **B24:** the account of a product has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product passes the fence; a Pod with an account of the platform, a Service that is reached from outside, a finalizer, an owner, and a change or deletion of `tenant-secrets` are refused by the policy itself; `tenant-manager` lists Pods only where the tenant chart lets it.
+- **B25:** OpenBao does not answer without TLS; `bao` in its Pod and External Secrets refuse the certificate with another CA; a new certificate is served by the same Pod, which stays open.
 
-B1 to B24 passed on 2026-12-26 and 27, with Applications of their own for the products (`RESULTS.md`).
+B1 to B25 passed on 2026-12-27, with OpenBao over TLS (`RESULTS.md`).
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried. **A hub with `tenants-*` but no `products-*`** has the product inside the tenant's Application. If it has tenants, `up.sh` stops too: new ApplicationSets alone would make every product anew. The way over is `../split/README.md`.
 

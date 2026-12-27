@@ -10,7 +10,7 @@ public class MoveAndProbeUnitTests
         "--mode", "provision", "--tenant", "acme", "--tier", "premium",
         "--credential-secret", "tenant-acme/tenant-acme-app", "--db-host", "tenant-acme-rw.tenant-acme.svc.cluster.local.",
         "--db-name", "tenant_acme", "--tenant-namespace", "tenant-acme",
-        "--openbao-address", "http://openbao:8200", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
+        "--openbao-address", "https://openbao:8200", "--openbao-ca-file", "/openbao-ca", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
         "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/db-ca/ca.crt",
     ];
 

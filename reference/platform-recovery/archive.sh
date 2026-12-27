@@ -16,14 +16,14 @@ archive_people() {
   a="$(person_key "${STATE}/hub-archive" archive)" || fail "no key for the archive"
   (umask 077; mkdir -p "${WORK}/opener"); GNUPGHOME="${WORK}/opener" gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'opener <opener@cad.local>' rsa3072 encr never 2>/dev/null
   GNUPGHOME="${WORK}/opener" gpg --batch --armor --export opener@cad.local | GNUPGHOME="${STATE}/hub-archive" gpg --batch --quiet --import 2>/dev/null
-  # Envelope A, a stick: the key that opens the archive, OpenBao's key and shares with their id, the emergency
+  # Envelope A, a stick: the key that opens the archive, OpenBao's key and shares with their id, the CA of its certificate, the emergency
   # key and the pipeline's two keys (which an installation has elsewhere). Envelope B, on paper: its passphrase
   # and the fingerprint of the archive's signer.
   keys="$(bao_keys)"; touch "${keys}/keep"; basename "$keys" > "${STATE}/keys-kept" # down.sh takes this mark away, and no other
   (
     umask 077; mkdir -p "${WORK}/stick/openbao"
     GNUPGHOME="${WORK}/opener" gpg --batch --armor --export-secret-keys opener@cad.local > "${WORK}/stick/opener.asc"
-    cp "${keys}"/seal "${keys}"/key-id "${keys}"/shares.json "${WORK}/stick/openbao/"; [ ! -e "${keys}/seal.key" ] || cp "${keys}/seal.key" "${WORK}/stick/openbao/"
+    cp "${keys}"/seal "${keys}"/key-id "${keys}"/shares.json "${keys}"/openbao-ca.crt "${keys}"/openbao-ca.key "${WORK}/stick/openbao/"; [ ! -e "${keys}/seal.key" ] || cp "${keys}/seal.key" "${WORK}/stick/openbao/"
     basename "$keys" > "${WORK}/stick/openbao/name"
     for b in release-writer-gpg release-writer-prod-gpg release-emergency-gpg; do kc -n gitops get secret "$b" -o json | jq '{apiVersion, kind, type, metadata: {name: .metadata.name, namespace: .metadata.namespace}, data}' > "${WORK}/stick/${b}.json"; done
     gen_secret > "${ENVELOPES}/B/passphrase"; echo "$a" > "${ENVELOPES}/B/archive-signer"
@@ -52,8 +52,12 @@ archive_seal() { # archive_seal <folder> <hour>: writes ${WORK}/<name>, prints t
 ARCHIVE_PARTS=16 # list, 4 bundles, 2 dumps, charts, placeholder, 4 public keys, Transit, images, versions
 # A copy that was cut short has a good beginning: `kubectl exec` has cut streams and ended with 0 (trial T1).
 whole_tar() { [ "$(tail -c 1024 "$1" | tr -d '\0' | wc -c | tr -d ' ')" = 0 ] && [ "$(wc -c < "$1")" -gt 1024 ] && tar -tf "$1" >/dev/null; } # the end of a tar is two empty blocks
+# The rest of the input is read too: with more than 64 KiB left unread `kubectl exec` does not come back (2026-12-27).
+# shellcheck disable=SC2016 # for the shell in the Pod
+READ_ALL='"$@"; rc=$?; cat >/dev/null; exit $rc'
 whole_dump() { # whole_dump <namespace> <server> <file>: PostgreSQL reads every row of it, not only its table of contents
-  kc -n "$1" exec -i "$2-1" -c postgres -- pg_restore --list < "$3" > "${WORK}/toc" && grep 'TABLE DATA' "${WORK}/toc" >/dev/null && kc -n "$1" exec -i "$2-1" -c postgres -- pg_restore -f /dev/null < "$3"; }
+  kc -n "$1" exec -i "$2-1" -c postgres -- sh -c "$READ_ALL" _ pg_restore --list < "$3" > "${WORK}/toc" && grep 'TABLE DATA' "${WORK}/toc" >/dev/null \
+    && kc -n "$1" exec -i "$2-1" -c postgres -- sh -c "$READ_ALL" _ pg_restore -f /dev/null < "$3"; }
 whole_bundle() { # whole_bundle <file> <head of main>: a clone of it checks every object
   rm -rf "${WORK}/bundled" && git clone --quiet --mirror "$1" "${WORK}/bundled" 2>/dev/null && [ -n "$2" ] && [ "$(git -C "${WORK}/bundled" rev-parse refs/heads/main)" = "$2" ]; }
 # archive_make <file with the last known list>: one archive in the store, read back. Sets ARCHIVE_NAME. Never call it
@@ -86,8 +90,8 @@ archive_make() {
   # Transit versions and public keys, with a role that reads nothing else.
   bao_connect
   token="$(kc -n control-plane create token platform-archiver --duration=10m)"
-  token="$(printf '{"role":"platform-archiver","jwt":"%s"}' "$token" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)"
-  printf '%s\n' "$token" | BAO="$BAO" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
+  token="$(printf '{"role":"platform-archiver","jwt":"%s"}' "$token" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)"
+  printf '%s\n' "$token" | BAO="$BAO" BAO_CA_FILE="$BAO_CA_FILE" node "${PR}/openbao-copy.mjs" transit > "$d/transit.json"
   kc get pods -A -o json | jq -r '.items[] | .status.containerStatuses[]? | "\(.image) \(.imageID)"' | sort -u > "$d/images.txt"
   cat "${BOOT}/versions.sh" "${PR}/../tenant-recovery/versions.sh" > "$d/versions.sh"
   # An archive with an empty part would be found out on the day of a rebuild.

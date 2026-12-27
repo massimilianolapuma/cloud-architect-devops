@@ -2,6 +2,10 @@
 
 Only facts seen in this session are recorded here. Run of **2026-12-10**. The 2026-12-09 entry at the end records why the first build stopped.
 
+## 2026-12-27: with OpenBao over TLS
+
+`task ref:operator-access`, commit `cda7353`, 08:08 to 08:19 local time: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 641 s.`. Lowest free disk 4,539 MiB. Every request of the scripts checked OpenBao's certificate and name.
+
 ## 2026-12-26: under enforced impersonation
 
 `task ref:operator-access`, commit `a08799e`, 23:30 to 23:41 local time: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 633 s.`. Lowest free disk 4,020 MiB. The hub has two Applications for each tenant now; no tenant was on it.

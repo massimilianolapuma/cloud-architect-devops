@@ -19,7 +19,7 @@
 #   R3  registry and Git both older: a suspension that only the cluster knows (F1)
 #   R4  a Git generator that fails deletes nothing
 #
-# Added on 2026-12-27, NOT RUN YET:
+# Added on 2026-12-27:
 #   K1  t2-left: a key in OpenBao's Transit whose tenant nobody knows (in R1): the list names it, and no key of a tenant
 #       that lives; nothing deletes it. The names come through the role platform-key-names
 #   K2  the names are not read (in R1): the list says so, and shows no empty answer
@@ -235,10 +235,10 @@ recovery() { # recovery compare|apply <options>: the command of the service, fro
 KEYS=() # the option with the names of the keys; the writing takes the file that the list was made with
 read_keys() { "${HERE}/read-transit-keys.sh" "$CTX" > "${WORK}/keys.json" || fail "the names of the keys in OpenBao were not read"; KEYS=(--transit-keys "${WORK}/keys.json"); }
 left_key() { # left_key make|there|remove: a key of a tenant that never was, as the provisioner makes them
-  local bao token
-  pf_start openbao pod/openbao-0 8200; bao="http://127.0.0.1:${PF_PORT}/v1"
-  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$(kc -n provisioning create token provisioner --duration=10m)" | curl -fsS -X POST --data-binary @- "${bao}/auth/kubernetes/login" | jq -er .auth.client_token)" || setup_fail "no sign-in as the provisioner"
-  to_key() { printf '%s' "$3" | curl -sS -o /dev/null -w '%{http_code}' -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${bao}/transit/keys/tenant-t2-left$2"; }
+  local token
+  bao_forward pod/openbao-0
+  token="$(printf '{"role":"provisioner","jwt":"%s"}' "$(kc -n provisioning create token provisioner --duration=10m)" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || setup_fail "no sign-in as the provisioner"
+  to_key() { printf '%s' "$3" | bao_curl -sS -o /dev/null -w '%{http_code}' -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/transit/keys/tenant-t2-left$2"; }
   case "$1" in
     make) expect_eq "$(to_key POST "" '{"type":"aes256-gcm96"}')" 200 "a key without a tenant" ;;
     there) to_key GET "" "" ;;
@@ -253,7 +253,7 @@ compare() { # compare <expected verdicts>: a new list in LIST
   expect_eq "$(verdicts "$LIST")" "$1" "verdicts of ${LIST##*/}"
 }
 verdicts() { awk '/^t2-/ { v = v (v ? " " : "") substr($1, 4) ":" $4 "/" $3 } END { print v }' "$1"; }
-dates() { awk '/^t2-/ { id = $1 } /^  (date|keys) / { print id, $0 }' "$1"; }
+dates() { awk '/^t2-/ { id = $1 } id && /^  (date|keys) / { print id, $0 }' "$1"; }
 data_says() { # data_says <id> <pattern> <what>: what the list says of the tenant's data
   local line; line="$(awk -v id="$1" '/^t2-/ { at = $1 } /^  data / && at == id' "$LIST")"
   [[ "$line" == "  data    $2"* ]] || fail "$3: the list says of $1: '${line}'"

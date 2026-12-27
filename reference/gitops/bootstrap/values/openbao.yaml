@@ -1,9 +1,11 @@
 # OpenBao, NOT in dev mode (plan point 7): standalone server, storage in the PostgreSQL database
-# openbao-db (manifests/postgres.yaml), TLS off inside the cluster. parts.sh fills in the two lines
+# openbao-db (manifests/postgres.yaml). TLS only, with the certificate of the Secret openbao-tls (parts.sh, bao_certificate). parts.sh fills in the two lines
 # marked __...__: how it is opened (a static key or shares) and, during a rebuild only, the second
 # listener for a new root token. The root token is revoked at the end of the bootstrap. Two audit devices, both declared
 # here: one to stdout, one to a file on its own emptyDir, which reference/operator-access
 # reads for its assertion E8 (user decision OA-D26).
+global:
+  tlsDisable: false
 injector:
   enabled: false
 csi:
@@ -14,6 +16,10 @@ server:
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 500m, memory: 256Mi}
+  # Without a path the chart runs `bao status` with the check of the certificate off. The kubelet asks instead: ready when it is open and serves.
+  # The kubelet checks no certificate, and has no setting for it; it sends nothing secret, and asks its own Pod only.
+  readinessProbe:
+    path: /v1/sys/health
   dataStorage:
     enabled: false
   auditStorage:
@@ -42,12 +48,20 @@ server:
   # at the end, a search domain answers it here with 127.0.0.1; with the dot it is not a name of the certificate.
   extraEnvironmentVars:
     BAO_PG_CONNECTION_URL: "postgresql://openbao:$(OPENBAO_DB_PASSWORD)@openbao-db-rw.openbao:5432/openbao?sslmode=verify-full&sslrootcert=/db-ca/ca.crt"
+    # For `bao` by hand in this Pod: it asks 127.0.0.1, and checks the name that everybody else uses.
+    BAO_CACERT: /openbao-ca/ca.crt
+    BAO_TLS_SERVER_NAME: openbao.openbao.svc.cluster.local
   volumes:
     - name: key
       emptyDir: {medium: Memory, sizeLimit: 1Mi}
     # The certificate only: the Secret holds the CA's key too.
     - name: db-ca
       secret: {secretName: openbao-db-ca, items: [{key: ca.crt, path: ca.crt}]}
+    # Never by subPath: such a file does not follow a renewal.
+    - name: tls
+      secret: {secretName: openbao-tls, defaultMode: 288} # 0440
+    - name: openbao-ca
+      secret: {secretName: openbao-ca-cert}
     - name: audit
       emptyDir: {sizeLimit: 512Mi}
   volumeMounts:
@@ -56,6 +70,12 @@ server:
     - name: db-ca
       mountPath: /db-ca
       readOnly: true
+    - name: tls
+      mountPath: /tls
+      readOnly: true
+    - name: openbao-ca
+      mountPath: /openbao-ca
+      readOnly: true
     - name: audit
       mountPath: /openbao/audit
   standalone:
@@ -63,7 +83,10 @@ server:
     config: |
       ui = false
       listener "tcp" {
-        tls_disable = 1
+        tls_cert_file = "/tls/tls.crt"
+        tls_key_file = "/tls/tls.key"
+        # Looks every 30 s, so a renewal needs no signal and no restart, which would seal it.
+        tls_auto_reload = true
         address = "[::]:8200"
         cluster_address = "[::]:8201"
       }

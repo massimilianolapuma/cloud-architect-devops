@@ -5,9 +5,24 @@
 //       same moment, as [{id, state, generation, dataGone}]: only it can say that a key is missing rightly
 //   openbao-copy.mjs transit                                       names, versions and public keys, to keep outside
 //   openbao-copy.mjs revoke-others                                 every token that came with the copy
-// BAO is the address; the token is the first line of standard input. Values are read and never printed.
+// BAO is the address and BAO_CA_FILE the CA of its certificate (bao_forward of the bootstrap); the token is the first line of standard input. Values are read and never printed.
 import { readFileSync } from 'node:fs';
+import { request } from 'node:https';
 
+/** Asks OpenBao through the port-forward on 127.0.0.1, and checks certificate and name as in the cluster: this CA and no other. */
+export function client(address, caFile, token) {
+  const { protocol, hostname, port } = new URL(address);
+  if (protocol !== 'https:') throw new Error(`${address} is not https: OpenBao is asked with TLS only`);
+  if (!caFile) throw new Error('BAO_CA_FILE is not set: nothing is sent without the CA of OpenBao');
+  const ca = readFileSync(caFile, 'utf8');
+  if (!ca.includes('BEGIN CERTIFICATE')) throw new Error(`${caFile} holds no CA`);
+  return (method, path, body) => new Promise((resolve, reject) => {
+    const r = request({ host: '127.0.0.1', port, servername: hostname, ca, rejectUnauthorized: true, method, path: `/v1/${path}`, headers: { host: `${hostname}:${port}`, 'X-Vault-Token': token, 'content-type': 'application/json' }, signal: AbortSignal.timeout(30000) }, async (got) => {
+      try { let text = ''; got.setEncoding('utf8'); for await (const c of got) text += c; resolve({ status: got.statusCode, body: text ? JSON.parse(text) : {} }); } catch (e) { reject(e); }
+    });
+    r.on('error', reject); r.end(body && JSON.stringify(body));
+  });
+}
 const keys = async (bao, path) => { const r = await bao('LIST', path); if (r.status === 404) return []; if (r.status !== 200) throw new Error(`LIST ${path}: ${r.status}`); return r.body.data.keys; };
 async function each(items, f, width = 12) { const todo = [...items]; await Promise.all(Array.from({ length: width }, async () => { while (todo.length) await f(todo.shift()); })); }
 const mounts = async (bao, type) => {
@@ -142,10 +157,7 @@ export async function revokeOthers(bao) {
 
 if (process.argv[1]?.endsWith('/openbao-copy.mjs')) {
   const token = readFileSync(0, 'utf8').split('\n')[0], [what, stored, archive, registry] = process.argv.slice(2), json = (file) => JSON.parse(readFileSync(file, 'utf8'));
-  const bao = async (method, path, body) => {
-    const r = await fetch(`${process.env.BAO}/v1/${path}`, { method, headers: { 'X-Vault-Token': token, 'content-type': 'application/json' }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
-    const text = await r.text(); return { status: r.status, body: text ? JSON.parse(text) : {} };
-  };
+  const bao = client(process.env.BAO, process.env.BAO_CA_FILE, token);
   const run = { check: () => check(bao, { versionsStored: Number(stored), transit: json(`${archive}/transit.json`), known: json(`${archive}/known-list.json`).tenants, registry: json(registry) }), transit: () => transit(bao), 'revoke-others': () => revokeOthers(bao) }[what];
   if (!run) { console.error('usage: openbao-copy.mjs check|transit|revoke-others'); process.exit(2); }
   run().then((r) => console.log(JSON.stringify(r)), (e) => { console.error(e.message); process.exit(1); });

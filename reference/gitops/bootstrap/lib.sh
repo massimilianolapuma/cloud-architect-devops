@@ -64,6 +64,26 @@ pf_start() {
   setup_fail "port-forward to ${ns}/${res}:${remote} did not start"
 }
 
+# --- OpenBao, from a script ----------------------------------------------------------------------------------------
+# Through a port-forward, and checked as in the cluster: the name in the certificate and the CA of OpenBao. There is no
+# way without: bao_forward ends the script if it does not get the CA, and curl takes no address but https.
+BAO_NAME="openbao.openbao.svc.cluster.local"
+bao_forward() { # bao_forward <resource> [port]: sets BAO, the address for bao_curl; BAO_CA_FILE is the CA
+  BAO_CA_FILE="${WORK}/openbao-ca.crt"
+  secret_field openbao openbao-ca-cert 'ca\.crt' > "$BAO_CA_FILE" && openssl x509 -noout -in "$BAO_CA_FILE" 2>/dev/null \
+    || setup_fail "the CA of OpenBao cannot be read (openbao/openbao-ca-cert): nothing is sent without it"
+  if grep -q "PRIVATE KEY" "$BAO_CA_FILE"; then setup_fail "openbao/openbao-ca-cert holds a private key: only the certificate may be handed out"; fi
+  pf_start openbao "$1" "${2:-8200}"
+  BAO="https://${BAO_NAME}:${PF_PORT}"
+}
+# The setting is for the curl of macOS, which otherwise accepts the CAs of the system beside --cacert. Elsewhere it does nothing.
+bao_curl() { OPENSSL_X509_TEA_DISABLE=1 curl --proto '=https' --noproxy '*' --cacert "${BAO_CA_FILE:-${WORK}/openbao-ca.crt}" --connect-to "${BAO_NAME}::127.0.0.1:" "$@"; }
+# The CA as the tenants' SecretStores and the fence get it: base64 in one line.
+bao_ca_bundle() {
+  local b; b="$(kc -n openbao get secret openbao-ca-cert -o 'jsonpath={.data.ca\.crt}')" && [ -n "$b" ] || setup_fail "the CA of OpenBao cannot be read (openbao/openbao-ca-cert)"
+  printf '%s' "$b" | tr -d '\n'
+}
+
 wait_for() { # wait_for <seconds> <description> <command...>
   local limit="$1" desc="$2"; shift 2
   local end=$((SECONDS + limit))

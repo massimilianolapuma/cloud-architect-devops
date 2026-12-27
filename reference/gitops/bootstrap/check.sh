@@ -77,9 +77,9 @@ echo "  PostgreSQL ${PG_IMAGE} (server_version ${pg_version})"
 pass "images match versions.sh"
 
 step "B4 OpenBao is initialised, unsealed, not in dev mode, on PostgreSQL; its key material is in no Secret"
-pf_start openbao svc/openbao 8200
-BAO_PF_PORT="$PF_PORT" # B14 uses it again after other port-forwards
-status="$(curl -fsS "http://127.0.0.1:${PF_PORT}/v1/sys/seal-status")"
+bao_forward svc/openbao
+B_BAO="$BAO" # B14 uses it again after other port-forwards
+status="$(bao_curl -fsS "${B_BAO}/v1/sys/seal-status")"
 expect_eq "$(printf '%s' "$status" | jq -r .initialized)" "true" "OpenBao initialized"
 expect_eq "$(printf '%s' "$status" | jq -r .sealed)" "false" "OpenBao sealed"
 expect_eq "$(printf '%s' "$status" | jq -r .storage_type)" "postgresql" "OpenBao storage"
@@ -101,12 +101,12 @@ pass "OpenBao initialised and unsealed (${SEAL}), not dev mode, on PostgreSQL; i
 
 step "B5 OpenBao: the provisioner logs in with its service account and touches credentials and keys of tenants only"
 jwt="$(kc -n provisioning create token provisioner --duration=10m)"
-token="$(printf '{"role":"provisioner","jwt":"%s"}' "$jwt" | curl -fsS -X POST --data-binary @- \
-  "http://127.0.0.1:${PF_PORT}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
+token="$(printf '{"role":"provisioner","jwt":"%s"}' "$jwt" | bao_curl -fsS -X POST --data-binary @- \
+  "${B_BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
 unset jwt
 cap() { # cap <path>: the provisioner's capabilities on a path
-  printf '{"paths":["%s"]}' "$1" | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- \
-    "http://127.0.0.1:${PF_PORT}/v1/sys/capabilities-self" | jq -r --arg p "$1" '.[$p] | sort | join(",")'
+  printf '{"paths":["%s"]}' "$1" | bao_curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- \
+    "${B_BAO}/v1/sys/capabilities-self" | jq -r --arg p "$1" '.[$p] | sort | join(",")'
 }
 expect_eq "$(cap sys/policies/acl/tenant-acme)" "deny" "provisioner on a policy named after a tenant"
 expect_eq "$(cap auth/kubernetes/role/tenant-acme)" "deny" "provisioner on a role named after a tenant"
@@ -344,17 +344,17 @@ step "B14 OpenBao: operator-access-admin holds only run-time paths of oa- object
 login() { # login <namespace> <service account> <role>: an OpenBao token for that identity
   local jwt t
   jwt="$(kc -n "$1" create token "$2" --duration=10m)"
-  t="$(printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | curl -fsS -X POST --data-binary @- \
-    "http://127.0.0.1:${BAO_PF_PORT}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
+  t="$(printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | bao_curl -fsS -X POST --data-binary @- \
+    "${B_BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)"
   printf '%s' "$t"
 }
 cap_of() { # cap_of <token> <path>
-  printf '{"paths":["%s"]}' "$2" | curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
-    "http://127.0.0.1:${BAO_PF_PORT}/v1/sys/capabilities-self" | jq -r --arg p "$2" '.[$p] | sort | join(",")'
+  printf '{"paths":["%s"]}' "$2" | bao_curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
+    "${B_BAO}/v1/sys/capabilities-self" | jq -r --arg p "$2" '.[$p] | sort | join(",")'
 }
 write_code() { # write_code <token> <method> <path>, JSON body on stdin: the HTTP status
-  curl -s -o /dev/null -w '%{http_code}' -X "$2" -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
-    "http://127.0.0.1:${BAO_PF_PORT}/v1/$3"
+  bao_curl -s -o /dev/null -w '%{http_code}' -X "$2" -H @<(printf 'X-Vault-Token: %s\n' "$1") --data-binary @- \
+    "${B_BAO}/v1/$3"
 }
 kc -n operator-access get serviceaccount operator-access-admin >/dev/null \
   || fail "service account operator-access/operator-access-admin is missing"
@@ -410,7 +410,7 @@ unset oa_token prov_token
 # engine's driver would use. The control shows that the refusal is about the password, not about the address.
 connect() { # connect <name> <user:password@ or user@>: the answer to a connection to that database, as operator-access-admin
   jq -n --arg u "postgresql://$2openbao-db-rw.openbao.svc.cluster.local.:5432/openbao?sslmode=require" '{plugin_name: "postgresql-database-plugin", connection_url: $u, allowed_roles: ["none"], verify_connection: true}' \
-    | curl -s -X POST -H @<(printf 'X-Vault-Token: %s\n' "$oa_token") --data-binary @- "http://127.0.0.1:${BAO_PF_PORT}/v1/oa-db/config/$1" | jq -r '(.errors // ["connected"]) | join(" ")'
+    | bao_curl -s -X POST -H @<(printf 'X-Vault-Token: %s\n' "$oa_token") --data-binary @- "${B_BAO}/v1/oa-db/config/$1" | jq -r '(.errors // ["connected"]) | join(" ")'
 }
 oa_token="$(login operator-access operator-access-admin operator-access-admin)"
 case "$(connect oa-probe openbao@)" in *"password authentication failed"* | *"no password"* | *"empty password"*) ;; *) fail "operator-access-admin reaches OpenBao's own database, or was refused for another reason: $(connect oa-probe openbao@ | cut -c1-300)" ;; esac
@@ -510,7 +510,7 @@ expect_eq "$(cap_of "$key_token" secret/data/platform/tenant-manager-gpg)" "read
 for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/tenant-acme/db transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
   expect_eq "$(cap_of "$key_token" "$p")" "deny" "the role of the service's key on ${p}"
 done
-same="$(curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$key_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/secret/data/platform/tenant-manager-gpg" \
+same="$(bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$key_token") "${B_BAO}/v1/secret/data/platform/tenant-manager-gpg" \
   | jq --slurpfile s <(kc -n control-plane get secret tenant-manager-gpg -o json) '.data.data == ($s[0].data | map_values(@base64d))')"
 expect_eq "$same" "true" "the Secret tenant-manager-gpg is what OpenBao holds"
 expect_eq "$(kc -n control-plane get secret tenant-manager-gpg -o json | jq -r '.metadata.ownerReferences[0].kind')" "ExternalSecret" "who owns the Secret"
@@ -527,7 +527,7 @@ done
 # The names only: no entry of a key, which the archiver may read.
 names_token="$(login control-plane platform-key-names platform-key-names)"
 expect_eq "$(cap_of "$names_token" transit/keys)" "list" "the role of the names on the list of keys"
-expect_eq "$(curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
+expect_eq "$(bao_curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "${B_BAO}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
 for p in transit/keys/tenant-acme transit/keys/tenant-acme/config transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/tenants/tenant-acme/db secret/data/platform/tenant-manager-gpg sys/mounts; do
   expect_eq "$(cap_of "$names_token" "$p")" "deny" "the role of the names on ${p}"
 done
@@ -541,7 +541,7 @@ trap 'b18_down; cleanup' EXIT
 for ns in tenant-b18-one tenant-b18-two b18-other; do kc create namespace "$ns" >/dev/null; kc -n "$ns" create serviceaccount tenant-secrets >/dev/null; done
 kc -n tenant-b18-one create serviceaccount somebody >/dev/null
 prov="$(login provisioning provisioner provisioner)"
-read_code() { curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "http://127.0.0.1:${BAO_PF_PORT}/v1/$2"; }
+read_code() { bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${B_BAO}/v1/$2"; }
 for t in one two; do
   expect_eq "$(echo '{"data":{"password":"b18"}}' | write_code "$prov" POST "secret/data/tenants/tenant-b18-${t}/db")" "200" "control: the provisioner writes a credential"
 done
@@ -560,7 +560,7 @@ for p in secret/data/tenants/tenant-b18-two/db secret/data/platform/tenant-manag
   expect_eq "$(read_code "$mine" "$p")" "403" "a tenant reads ${p}"
 done
 expect_eq "$(echo '{"data":{"password":"x"}}' | write_code "$mine" POST secret/data/tenants/tenant-b18-one/db)" "403" "a tenant writes its credential"
-refused_login() { printf '{"role":"%s","jwt":"%s"}' "$3" "$(kc -n "$1" create token "$2" --duration=10m)" | curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @- "http://127.0.0.1:${BAO_PF_PORT}/v1/auth/kubernetes/login"; }
+refused_login() { printf '{"role":"%s","jwt":"%s"}' "$3" "$(kc -n "$1" create token "$2" --duration=10m)" | bao_curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @- "${B_BAO}/v1/auth/kubernetes/login"; }
 expect_eq "$(refused_login tenant-b18-one tenant-secrets tenant-credential)" "200" "control: the sign-in of a tenant"
 expect_eq "$(refused_login b18-other tenant-secrets tenant-credential)" "403" "a sign-in from a namespace that is no tenant's"
 expect_eq "$(refused_login tenant-b18-one somebody tenant-credential)" "403" "a sign-in of another service account of the tenant"
@@ -598,6 +598,45 @@ pass "${all} sessions of OpenBao, all with TLS and a checked certificate; a logi
 # B20 to B24: the fence, the network of a move's files, the CA, the right of a move, the account of a product.
 # shellcheck source=../fence/check-live.sh
 . "${ROOT}/reference/gitops/fence/check-live.sh"
+
+step "B25 OpenBao answers with TLS only, and a new certificate neither stops nor seals it"
+bao_forward svc/openbao
+expect_eq "$(kc -n openbao exec openbao-0 -c openbao -- bao status -format=json </dev/null | jq -r .sealed)" "false" "control: \`bao\` in the Pod, with the CA and the name"
+if kc -n openbao exec openbao-0 -c openbao -- sh -c 'BAO_CACERT=/db-ca/ca.crt bao status' </dev/null >/dev/null 2>&1; then fail "\`bao\` takes the certificate with another CA"; fi
+# To the port itself, without a token. Go's server says it in clear; any 200 would be the end of this.
+plain="$(curl -s -m 10 "http://127.0.0.1:${PF_PORT}/v1/sys/health" || true)" # tls-only: this has to fail
+case "$plain" in *"HTTP request to an HTTPS server"*) echo "  refused: a request without TLS" ;; *) fail "OpenBao answers without TLS: '$(cut -c1-120 <<<"$plain")'" ;; esac
+expect_eq "$(kc -n openbao get secret openbao-tls -o json | jq -c '.data | keys')$(kc -n openbao get secret openbao-ca-cert -o json | jq -c '.data | keys')" '["tls.crt","tls.key"]["ca.crt"]' "keys of the two Secrets: not the key of the CA"
+for ns in provisioning control-plane; do expect_eq "$(secret_field "$ns" openbao-ca-cert 'ca\.crt')" "$(secret_field openbao openbao-ca-cert 'ca\.crt')" "the CA in ${ns}"; done
+expect_eq "$(kc -n argocd get configmap tenant-fence -o jsonpath='{.data.openbaoCaBundle}')" "$(bao_ca_bundle)" "the CA that the fence asks for"
+# External Secrets, with a CA that is not OpenBao's: a second store beside the one that works, for the same entry.
+b25_down() { kc -n control-plane delete externalsecret,secretstore b25-other-ca --ignore-not-found >/dev/null 2>&1 || true; kc -n control-plane delete secret b25-other-ca --ignore-not-found >/dev/null 2>&1 || true; }
+trap 'b25_down; cleanup' EXIT
+b25_down
+yq -o=json -I=0 'select(.kind == "SecretStore" or .kind == "ExternalSecret")' "${HERE}/manifests/service-key.yaml" | jq -c --arg ca "$(kc -n control-plane get secret registry-ca -o jsonpath='{.data.ca\.crt}')" '
+  .metadata.name = "b25-other-ca" | if .kind == "SecretStore" then .spec.provider.vault |= (del(.caProvider) | .caBundle = $ca) else .spec.secretStoreRef.name = "b25-other-ca" | .spec.target.name = "b25-other-ca" end' | kc apply -f - >/dev/null
+# The store and its events say only "unable to create client"; the reason is in the log of the controller (seen on 2026-12-27).
+b25_said() { kc -n external-secrets logs deployment/external-secrets --since=5m | jq -rR 'fromjson? | select(.secretstore.name == "b25-other-ca") | .error' | tail -n 1; }
+b25_refuses() { b25_said | grep -q "x509: certificate signed by unknown authority"; }
+wait_for 120 "External Secrets to refuse the certificate" b25_refuses || fail "a store with another CA: $(b25_said | tr '\n' ' ' | cut -c1-300)"
+if secret_exists control-plane b25-other-ca; then fail "a store with another CA got a value"; fi
+expect_eq "$(kc -n control-plane get secretstore platform -o json | jq -r '.status.conditions[] | select(.type == "Ready") | .status')" "True" "control: the store with the right CA"
+b25_down; trap cleanup EXIT
+# The renewal, as reference/gitops/bootstrap/openbao-certificate.sh makes it.
+b25_serial() { openssl s_client -connect "127.0.0.1:${PF_PORT}" -servername "$BAO_NAME" </dev/null 2>/dev/null | openssl x509 -noout -serial; }
+b25_pod() { kc -n openbao get pod openbao-0 -o json | jq -c '[.metadata.uid, ([.status.containerStatuses[].restartCount] | add)]'; }
+serial="$(b25_serial)" pod="$(b25_pod)"; [ -n "$serial" ] || fail "the certificate that OpenBao serves cannot be read"
+CAD_BAO_CERT_NEW=1 bao_certificate "$KEYS"
+b25_renewed() { local now; now="$(b25_serial)"; [ -n "$now" ] && [ "$now" != "$serial" ]; }
+b25_from=$SECONDS
+while ! b25_renewed; do
+  [ "$((SECONDS - b25_from))" -lt 240 ] || fail "OpenBao still serves the old certificate after 240 s"
+  [ "$(bao_curl -fsS -m 5 "${BAO}/v1/sys/seal-status" | jq -r .sealed)" = false ] || fail "OpenBao is closed during the renewal"
+  sleep 3
+done
+expect_eq "$(b25_pod)" "$pod" "the Pod and its restarts"
+expect_eq "$(bao_curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" "false" "OpenBao sealed, after the renewal"
+pass "no answer without TLS; a store with another CA gets nothing; the new certificate was served after $((SECONDS - b25_from)) s, by the same Pod, open all the time"
 
 echo
 echo "All ${N} bootstrap assertions passed."

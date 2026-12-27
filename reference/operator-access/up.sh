@@ -27,8 +27,8 @@ case "$cnpg_img" in
   *) setup_fail "CloudNativePG operator ${cnpg_img}, the pin is ${CNPG_VERSION}" ;;
 esac
 bao_open
-wait_for 60 "OpenBao API" curl -fsS -o /dev/null "${BAO}/v1/sys/seal-status"
-[ "$(curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" = "false" ] \
+wait_for 60 "OpenBao API" bao_curl -fsS -o /dev/null "${BAO}/v1/sys/seal-status"
+[ "$(bao_curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" = "false" ] \
   || setup_fail "OpenBao is sealed: run task testbed:down, then task ref:gitops-bootstrap"
 admin_login
 echo "operator-access-admin logged in"

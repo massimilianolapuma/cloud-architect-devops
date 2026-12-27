@@ -108,7 +108,7 @@ test('W1 the platform\'s values in the ConfigMap are those of the chart', () => 
   const [p, c] = ['values.yaml', 'testdata/cluster.yaml'].map((f) => JSON.parse(execFileSync('yq', ['-o=json', '.platform', `${CHART}/${f}`], { encoding: 'utf8' })));
   assert.deepEqual(PARAMS.data, {
     provisionerImage: p.provisioning.image, postgresImage: p.premium.image, sharedDatabaseHost: p.sharedDatabase.host, sharedCaSecret: c.sharedDatabase.caSecret,
-    openbaoAddress: p.openbao.address, apiServerCidr: c.apiServer.cidr, apiServerPort: String(p.apiServer.port), backupObjectStore: 'none', backupNamespace: 'none', backupPort: String(p.backup.storePort), moveStorageClass: p.provisioning.moveVolume.storageClass, moveVolumeSize: p.provisioning.moveVolume.size, proofs: '',
+    openbaoAddress: p.openbao.address, openbaoCaSecret: c.openbao.caSecret, openbaoCaBundle: c.openbao.caBundle, apiServerCidr: c.apiServer.cidr, apiServerPort: String(p.apiServer.port), backupObjectStore: 'none', backupNamespace: 'none', backupPort: String(p.backup.storePort), moveStorageClass: p.provisioning.moveVolume.storageClass, moveVolumeSize: p.provisioning.moveVolume.size, proofs: '',
   });
 });
 // What the API server and its built-in admission add to a Pod and to a claim, by the documentation of Kubernetes.
@@ -217,8 +217,13 @@ const pod = (change) => (o) => change(o.spec.template.spec, o.spec.template.spec
 test('W3 the provisioner\'s Job: address, image, environment, containers, volumes, account, arguments', () => {
   const what = /an argument of a Job/; const one = /one container/; const vol = /mounts a scratch/;
   const common = [
-    ['a foreign OpenBao', arg('--openbao-address', 'http://evil.example:8200'), what],
-    ['a dot of the address replaced', arg('--openbao-address', 'http://openbaoxopenbao.svc.cluster.local.:8200'), what],
+    ['a foreign OpenBao', arg('--openbao-address', 'https://evil.example:8200'), what],
+    ['OpenBao without TLS', arg('--openbao-address', 'http://openbao.openbao.svc.cluster.local.:8200'), what],
+    ['another file for the CA of OpenBao', arg('--openbao-ca-file', '/tmp/ca.crt'), what],
+    ['no CA of OpenBao', pod((_, c) => c.args.splice(c.args.indexOf('--openbao-ca-file'), 2)), what],
+    ['another Secret for the CA of OpenBao', pod((p) => { p.volumes.find((v) => v.name === 'openbao-ca').secret.secretName = 'shared-ca-cert'; }), vol],
+    ['a key beside the CA of OpenBao', pod((p) => { delete p.volumes.find((v) => v.name === 'openbao-ca').secret.items; }), vol],
+    ['a dot of the address replaced', arg('--openbao-address', 'https://openbaoxopenbao.svc.cluster.local.:8200'), what],
     ['another database server', arg('--db-host', 'shared-rw.evil.example.'), what],
     ['another tenant', arg('--tenant', 'globex'), what], ['a tenant that begins the same', arg('--tenant', 'acme-two'), what],
     ['another credential', arg('--credential-secret', 'data/tenant-globex-db'), what], ['another database', arg('--db-name', 'tenant_globex'), what],
@@ -245,6 +250,14 @@ test('W3 the provisioner\'s Job: address, image, environment, containers, volume
     ['the provisioner\'s account', pod((p) => { p.serviceAccountName = 'provisioner'; }), /account of a Job/], ['the provisioner\'s role', arg('--openbao-role', 'provisioner'), /account of a Job/],
     ['another tenant\'s key', arg('--transit-key', 'tenant-globex'), what], ['another tenant\'s entry', arg('--move-entry', 'moves/tenant-globex'), what], ['another tenant\'s pair', arg('--move-key', 'tenant-acme-two--move-5'), what]]);
   refuses(pick(tenant(file({ lifecycle: 'purge' })), 'Job', /^end-sessions-/), [['another mode', arg('--mode', 'freeze'), /account of a Job/]]);
+});
+test('W3 a tenant\'s store asks OpenBao at its address, and believes the platform\'s CA only', () => {
+  const store = /not one that the tenant chart makes/; const vault = (change) => (o) => change(o.spec.provider.vault);
+  refuses(pick(tenant(file()), 'SecretStore', 'openbao'), [
+    ['no TLS', vault((v) => { v.server = v.server.replace('https', 'http'); }), store], ['another address', vault((v) => { v.server = 'https://evil.example:8200'; }), store],
+    ['another CA', vault((v) => { v.caBundle = 'ZXZpbA=='; }), store], ['no CA: those of the image are asked', vault((v) => { delete v.caBundle; }), store],
+    ['a CA of the tenant\'s namespace', vault((v) => { v.caProvider = { type: 'ConfigMap', name: 'mine', key: 'ca.crt' }; }), store],
+    ['another role', vault((v) => { v.auth.kubernetes.role = 'provisioner'; }), store]]);
 });
 test('W3 the folder of a move: no other claim, no other Pod, no other mount', () => {
   const claimed = /volume claim in provisioning/; const waits = /Pod in provisioning/; const vol = /mounts a scratch/;
@@ -476,6 +489,8 @@ test('W8 every refusal is Forbidden, is told apart by its beginning, and nothing
 // It goes on the hub before anything else (../split/README.md, step 0): with it the old tenant chart passes and the new
 // one, with the product in the tenant's Application beside them.
 const ONE = { from: at('../split/one-application/tenant-fence.yaml') }; const OLD = at('../split/one-application/tenant-chart');
+// The values of a hub that still runs the older chart: OpenBao without TLS, and no CA.
+const PLAIN = { ...ONE, params: { openbaoAddress: 'http://openbao.openbao.svc.cluster.local.:8200', openbaoCaSecret: 'none', openbaoCaBundle: 'none' } };
 const passing = (objects, more = ONE) => ask([...objects, ...objects.map((o) => [o, o])], more).filter((a) => !a.matched || a.messages.length).map((a) => `${a.what}: ${a.messages}`);
 const old = () => Object.entries(states()).filter(([, text]) => !/^productWaits:/m.test(text)); // its schema does not have the field
 const beside = () => applied([...EIGHT, ...sample(), ...sample('suspended')], 'tenant-acme', 'tenant-acme');
@@ -484,7 +499,10 @@ test('W9 the old tenant chart, the new one and the product beside them pass, in 
   const now = Object.values(states()).flatMap((text) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part })));
   assert.deepEqual(passing(now), []);
   const before_ = old().flatMap(([, text]) => ['tenant', 'rehearsal'].flatMap((part) => tenant(text, { part, chart: OLD })));
-  assert.ok(before_.length > 300, `${before_.length}`); assert.deepEqual(passing(before_), []);
+  assert.ok(before_.length > 300, `${before_.length}`); assert.deepEqual(passing(before_, PLAIN), []);
+  // The two charts talk to OpenBao in two ways, so a hub has the values of one of them: with those of TLS no store is left without a CA.
+  const store = (chart) => pick(tenant(file(), chart), 'SecretStore', 'openbao');
+  assert.equal(passing([store({ chart: OLD })]).length, 2); assert.equal(passing([store({})], PLAIN).length, 2);
 });
 test('W9 the two other policies do not do: the older one refuses the new chart, that of the hub at the end the product', () => {
   assert.ok(passing(beside(), {}).length > 0);
@@ -508,7 +526,7 @@ test('W9 a bad object of a product is refused, and so is one of the platform', (
   for (const name of ['product-deployer', 'tenant-secrets']) assert.ok(ask([(() => { const o = by('ServiceAccount'); o.metadata.name = name; track(o, 'tenant-acme'); return o; })()], ONE)[0].messages.length, name);
   const out = (chart) => pick(tenant(examples.departing, chart), 'Job', /--out-/); const shape = /another name or shape/;
   refuses(out({}), [['the wait without its rule', (o) => { delete o.spec.podFailurePolicy; delete o.spec.podReplacementPolicy; }, shape]], ONE);
-  refuses(out({ chart: OLD }), [['the longer time without the wait', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the rule without the wait', (o) => { o.spec.podFailurePolicy = out({}).spec.podFailurePolicy; }, shape]], ONE);
+  refuses(out({ chart: OLD }), [['the longer time without the wait', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the rule without the wait', (o) => { o.spec.podFailurePolicy = out({}).spec.podFailurePolicy; }, shape]], PLAIN);
   refuses(pick(tenant(file()), 'RoleBinding', 'product-deployer'), [['another right for the product', (o) => { o.roleRef.name = 'cluster-admin'; }, why]], ONE);
 });
 

@@ -238,6 +238,8 @@ spec:
             {{- end }}
             - --openbao-address
             - {{ $bao.address }}
+            - --openbao-ca-file
+            - /openbao-ca/ca.crt
             - --openbao-auth-mount
             - {{ $bao.authMount }}
             - --openbao-role
@@ -276,12 +278,14 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- include "tenant.caMount" "openbao-ca" | nindent 12 }}
             {{- if ne $mode "pair" }}
             {{- include "tenant.caMount" "db-ca" | nindent 12 }}
             {{- include "tenant.folderMount" "" | nindent 12 }}
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: {{ $prov.moveScratch }}}}
+        {{- include "tenant.caVolume" (dict "name" "openbao-ca" "secret" $bao.caSecret) | nindent 8 }}
         {{- if ne $mode "pair" }}
         {{- include "tenant.caVolume" (dict "name" "db-ca" "secret" (include "tenant.ownCaSecret" .)) | nindent 8 }}
         {{- include "tenant.folderVolume" (dict "claim" (include "tenant.moveClaim" .)) | nindent 8 }}

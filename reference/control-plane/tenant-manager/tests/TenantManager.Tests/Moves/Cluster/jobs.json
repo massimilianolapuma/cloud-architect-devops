@@ -29,7 +29,9 @@
          "--generation",
          "5",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -51,7 +53,7 @@
  "prepared-old-copy": [
   {
    "metadata": {
-    "name": "end-sessions-acme-dc0a3ac8",
+    "name": "end-sessions-acme-c31631a5",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -92,7 +94,7 @@
   },
   {
    "metadata": {
-    "name": "provision-acme-dc0a3ac8",
+    "name": "provision-acme-c31631a5",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -127,7 +129,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -182,6 +186,8 @@
          "3",
          "--stop",
          "123456789",
+         "--pods-wait-seconds",
+         "2700",
          "--tenant-namespace",
          "tenant-acme",
          "--credential-secret",
@@ -193,7 +199,9 @@
          "--db-ca-file",
          "/db-ca/ca.crt",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -223,7 +231,7 @@
   },
   {
    "metadata": {
-    "name": "provision-acme-ff9c1822",
+    "name": "provision-acme-401f39ab",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -258,7 +266,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -330,7 +340,9 @@
          "--db-ca-file",
          "/db-ca/ca.crt",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -400,7 +412,7 @@
   },
   {
    "metadata": {
-    "name": "provision-acme-54e89d1d",
+    "name": "provision-acme-873e7342",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -434,7 +446,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -500,7 +514,9 @@
          "--db-ca-file",
          "/db-ca/ca.crt",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -574,7 +590,9 @@
          "--db-ca-file",
          "/db-ca/ca.crt",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -600,7 +618,7 @@
   },
   {
    "metadata": {
-    "name": "provision-acme-54e89d1d",
+    "name": "provision-acme-873e7342",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -634,7 +652,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -660,7 +680,7 @@
  "accepting": [
   {
    "metadata": {
-    "name": "provision-acme-eb8b12ea",
+    "name": "provision-acme-34d18f39",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -694,7 +714,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -728,7 +750,7 @@
  "refused": [
   {
    "metadata": {
-    "name": "provision-acme-8333c017",
+    "name": "provision-acme-8b65e7a0",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -756,7 +778,9 @@
          "--generation",
          "5",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",
@@ -776,7 +800,7 @@
  "departed-purge": [
   {
    "metadata": {
-    "name": "end-sessions-acme-5adbf3cc",
+    "name": "end-sessions-acme-392a0c93",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -817,7 +841,7 @@
   },
   {
    "metadata": {
-    "name": "provision-acme-5adbf3cc",
+    "name": "provision-acme-392a0c93",
     "namespace": "provisioning",
     "labels": {
      "tenant.cad/id": "acme",
@@ -852,7 +876,9 @@
          "--tenant-namespace",
          "tenant-acme",
          "--openbao-address",
-         "http://openbao.openbao.svc.cluster.local.:8200",
+         "https://openbao.openbao.svc.cluster.local.:8200",
+         "--openbao-ca-file",
+         "/openbao-ca/ca.crt",
          "--openbao-auth-mount",
          "kubernetes",
          "--openbao-role",

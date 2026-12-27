@@ -193,6 +193,12 @@
             "address": {
               "type": "string"
             },
+            "caSecret": {
+              "type": "string"
+            },
+            "caBundle": {
+              "type": "string"
+            },
             "kvMount": {
               "type": "string"
             },

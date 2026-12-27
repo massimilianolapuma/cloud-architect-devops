@@ -3,5 +3,8 @@
 platform:
   sharedDatabase:
     caSecret: shared-ca-cert
+  openbao:
+    caSecret: openbao-ca-cert
+    caBundle: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCmEgdGVzdAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
   apiServer:
     cidr: 192.0.2.10/32

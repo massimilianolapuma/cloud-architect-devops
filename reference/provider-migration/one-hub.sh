@@ -233,5 +233,5 @@ audit_is_clean "$(cat "${WORK}/bao.stop")" "$(cat "${WORK}/sa.stop")"
 echo
 echo "OK C1, the source half: ${N} cases in $((SECONDS - STARTED)) s."
 echo "NOT SHOWN: a tenant at work at the target; files opened and loaded; an arrival at cad, and that no product starts there (C2);"
-echo "  move.sh with two persons; encrypted columns; TLS to OpenBao (X10: this run reached it without); two clusters."
+echo "  move.sh with two persons; encrypted columns; two clusters."
 echo "The profile is used up: task testbed:down."

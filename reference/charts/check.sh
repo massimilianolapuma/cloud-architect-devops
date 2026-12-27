@@ -80,6 +80,9 @@ done
 echo "==> the fence admits what the tenant chart renders, and nothing else"
 node --test "${ROOT}/reference/gitops/fence/fence.check.mjs"
 
+echo "==> OpenBao listens with TLS only, and nothing leaves the check out"
+node --test "${ROOT}/reference/gitops/bootstrap/openbao-chart.check.mjs"
+
 echo "==> ApplicationSets and AppProject: assertions"
 bash "${ROOT}/reference/gitops/tests.sh" "$TMP"
 

@@ -67,7 +67,7 @@ kc get clusterrolebinding oa-baseline >/dev/null || setup_fail "missing clusterr
 kc get validatingadmissionpolicybinding oa-openbao-issuer >/dev/null || setup_fail "missing validatingadmissionpolicybinding oa-openbao-issuer"
 # OpenBao: unsealed; the role of OA-D26 logs in; the bootstrap's objects and the piece's are there.
 bao_open
-expect_eq "$(curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" "false" "OpenBao sealed"
+expect_eq "$(bao_curl -fsS "${BAO}/v1/sys/seal-status" | jq -r .sealed)" "false" "OpenBao sealed"
 admin_login
 for p in oa-req-oa-a oa-req-oa-b oa-approver; do
   bao "$ADMIN_TOKEN" GET "sys/policies/acl/${p}" </dev/null; expect_eq "$BAO_CODE" "200" "policy ${p}"

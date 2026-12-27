@@ -101,7 +101,7 @@ export class Side {
   /** The arguments that the chart renders (charts/tenant/templates/move.yaml and provisioning.yaml). */
   args(mode, o) {
     const id = o.id ?? 'acme';
-    const bao = ['--openbao-address', 'http://openbao.openbao.svc.cluster.local:8200', '--openbao-auth-mount', 'kubernetes', '--openbao-role', o.account === 'provisioner' ? 'provisioner' : 'tenant-move', '--kv-mount', 'secret', '--transit-mount', 'transit'];
+    const bao = ['--openbao-address', 'https://openbao.openbao.svc.cluster.local:8200', '--openbao-ca-file', '/run/secrets/bao-ca', '--openbao-auth-mount', 'kubernetes', '--openbao-role', o.account === 'provisioner' ? 'provisioner' : 'tenant-move', '--kv-mount', 'secret', '--transit-mount', 'transit'];
     const db = ['--tenant-namespace', `tenant-${id}`, '--credential-secret', `data/tenant-${id}-db`, '--db-host', o.host ?? HOST, '--db-name', `tenant_${id}`, '--db-ca-file', '/run/secrets/db-ca'];
     const more = Object.entries(o.more).flatMap(([k, v]) => [`--${k}`, String(v)]);
     const base = ['--mode', mode, '--tenant', id];
@@ -119,7 +119,7 @@ export class Side {
     const S = '/var/run/secrets/kubernetes.io/serviceaccount';
     await pm(['run', '-d', '--name', name, '--label', LABEL, '--network', `cad-pm-${this.name}`, '--read-only', '--tmpfs', '/tmp:rw,size=512m,mode=1777', '--cap-drop', 'all', '--security-opt', 'no-new-privileges', '--memory', '1g',
       '--secret', `cad-pm-${this.name}-sa-${account},target=${S}/token,uid=1654,mode=0400`, '--secret', `cad-pm-${this.name}-api-ca,target=${S}/ca.crt,uid=1654,mode=0400`,
-      '--secret', `cad-pm-${o.ca ?? this.name}-db-ca,target=db-ca,uid=1654,mode=0400`, '-e', 'KUBERNETES_SERVICE_HOST=kubernetes.default.svc', '-e', 'KUBERNETES_SERVICE_PORT=8443',
+      '--secret', `cad-pm-${o.ca ?? this.name}-db-ca,target=db-ca,uid=1654,mode=0400`, '--secret', `cad-pm-${this.name}-bao-ca,target=bao-ca,uid=1654,mode=0400`, '-e', 'KUBERNETES_SERVICE_HOST=kubernetes.default.svc', '-e', 'KUBERNETES_SERVICE_PORT=8443',
       ...(o.folder ? ['-v', `${o.folder}:/move`] : []), env.JOB_IMAGE, ...this.args(mode, { ...o, account })]);
     return name;
   }
