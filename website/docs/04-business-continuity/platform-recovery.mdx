@@ -774,12 +774,12 @@ export REBUILD_BY=ada
 
 Statements about products were read from their documentation on 2026-12-24. The totals of the three matrices and their changes of weight were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform. **All these runs had one Application for each tenant.** Since 2026-12-26 there are two, and the scripts close and open two projects.
+**State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform. **Those runs had one Application for each tenant. In the night of 2026-12-27 it passed with two**, on commit `a08799e`; the scripts then close and open two projects.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
-  - TODO-RUN: task ref:platform-recovery
-  - TODO-RUN: task ref:platform-recovery-failures
-  - TODO-RUN: reference/platform-recovery/t2.sh
+  - `task ref:platform-recovery`, 2026-12-27, commit `a08799e`, with two Applications for each tenant: **exit 0** in 2,807 s, of which the proof 2,052 s. P1 to P3 as in the table below. Sync was off in both projects from step 7 on; after step 14 three tenants and three products were `Synced`, and all closed until each restore was recorded.
+  - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 2,426 s, of which F1 to F3 1,687 s, with the same outcomes.
+  - `t2.sh`, 2026-12-27, commit `a08799e`: **exit 0**, 15 assertions in 3,079 s. The watcher looked 1,130 times, could read the cluster each time, and saw no closed tenant open and no purged one return. A purge withdrawn by two people left its tenant closed.
   - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 tests passed**, and 105 at `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 tests passed**. Offline. The larger searches of 2026-12-24, with a name used up to three times, went through 14,959,400 states and all ended. Of 37 faults put into the rules on purpose 27 were found. **The other ten were not noticed**: by the notes of those runs they need a person who errs or an event that the model does not have, end in a limit that is already listed, or make no difference. So the model says nothing for or against those ten rules.
   - `tsort` on the list of needs above, with the incident file first, 2026-12-25: exit 0, no circle.
@@ -810,6 +810,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - **Every cloud service**: the cluster's identity (step 5), a provider's secret store and its log, a store at a provider, a second region.
   - **A rebuild after an intrusion**: the new, empty OpenBao is not built, so step 9 is refused; an earlier moment for the tenants' data was tried as a rule, not on a cluster.
   - **A rebuild from the archive and the envelopes alone**, as after the sudden loss of a provider: the databases always came from the backups. An hourly archive.
+  - A tenant whose Application does not become `Synced` at step 14, on a cluster; an archive from before the split. The first is tested offline.
   - Step 3, the old hub shut out, and step 13, Keycloak.
   - A second cluster; a rebuild while a stamp lives through all steps. F2 shows the order for its secrets only.
   - OpenBao opened by shares *in a rebuild*; several servers of OpenBao; a change of its key.

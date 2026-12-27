@@ -34,7 +34,7 @@ import releasePromotion from '@site/src/data/flows/release-promotion.json';
 
 **What it gives, and what it costs.** On the test cluster a signed change of one file moved one tenant in 44 seconds and left the others untouched, and an unsigned change moved nobody. The price: **one unsigned change among the production release files stops every release for the tenants they serve**, on all three platforms, until two people repair it. New customers wait too, and a suspension only closes the login: the software itself does not stop. Running systems go on.
 
-**What is not ready.** The mechanism was proven on one local cluster, with a small stand-in product. Since 2026-12-26 the product of a tenant is installed apart from the platform's part, under rights of its own; [what has run](#verification-status) says which runs came before that. **A tenant that has a product cannot move from the standard to the premium tier yet.** The [decision record](#decision-record) is still `proposed`.
+**What is not ready.** The mechanism was proven on one local cluster, with a small stand-in product. Since 2026-12-26 the product of a tenant is installed apart from the platform's part, under rights of its own; that ran on the same cluster, and so did the way there and back for a system with tenants ([what has run](#verification-status)). **A tenant that has a product cannot move from the standard to the premium tier yet.** The [decision record](#decision-record) is still `proposed`.
 
 ### Words used here
 
@@ -417,6 +417,8 @@ A hub from before 2026-12-26 has the product inside the tenant's Application. Ne
 
 **Days later**, in a commit of its own, the kinds of a product, the registry and the release repositories leave the project `tenants`, and the final fence takes the place of the one from point 1. Not earlier: Argo CD does not show an object of a kind that its project does not have.
 
+It ran on the local cluster with three small tenants, there, back and there again: the hub was shut for some 160 s each time, and the Pods stayed the same. **Not exercised**: a hub with many tenants, an `apply` that stops halfway, and the step "days later".
+
 The whole list is in `reference/gitops/split/README.md`. If the tenants are in another cluster than Argo CD, the script does not read them there.
 
 #### The platform's own chart
@@ -435,10 +437,10 @@ The whole list is in `reference/gitops/split/README.md`. If the tenants are in a
 
 | Case | What happens | Seen in the proof |
 |---|---|---|
-| **New tenant** | Placeholder first; the writer then adds the first file, with the build of the tenant's step, once the tenant file no longer has `productWaits` | Yes, without `productWaits` |
+| **New tenant** | Placeholder first; the writer then adds the first file, with the build of the tenant's step, once the tenant file no longer has `productWaits` | Yes |
 | **Tenant removed** | After a verified purge, `tenant-manager` removes the tenant file with a signed `offboard` commit. Only that commit lets the writer remove the release file | The first half, on 2026-12-24 with the real service. The writer's half only in the tests without a cluster (F5) |
 | **Identifier used again** | The old release file has the old generation: placeholder, never the old build | Yes (G6) |
-| **Tenant file lost** | Both Applications go: **an outage, no loss of isolation**. The denial of the network, the quota, the limits and the product's account stay until the namespace goes, so a Pod that is still ending has no network rather than an open one. The product's Application first waits for a sync that runs or is being retried. The database stays | With one Application: gone in 19 s; 60 s after the restore the same build ran, and its migration ran once more (G7) |
+| **Tenant file lost** | Both Applications go: **an outage, no loss of isolation**. The denial of the network, the quota, the limits and the product's account stay until the namespace goes, so a Pod that is still ending has no network rather than an open one. The product's Application first waits for a sync that runs or is being retried. The database stays | Yes. During a migration the product's Application went only when its retries were used up, about 20 minutes after the loss, and no living Pod was without its guardrails (A8, 2026-12-26). In the sample with one Application: gone in 19 s; 60 s after the restore the same build ran, and its migration ran once more (G7) |
 | **Release file lost, or of another generation or environment** | The tenant falls to the placeholder and **its product is removed**: an outage | Yes: the writer's `follow` repaired it, 41 s (G1d) |
 
 The last case is the dangerous one, because nothing in Argo CD stops it. The writer refuses to write a file that does not match a live, signed tenant file (F9). Whoever holds its key could still do it.
@@ -470,6 +472,8 @@ So, for each tenant database:
 - **After 30 minutes the service reports it**, once: an event, an `ALERT` in its log, and the names of the Pods in its API. If the list of Pods cannot be read, nothing starts either, and that is reported in the same way.
 - A legal date for the deletion can pass meanwhile. That is what the report is for.
 
+*Seen on 2026-12-26*: no purge began while a Pod was left, and it began by itself once the Pod had ended; the report came after two minutes, the setting of the proof (C11, `reference/control-plane/RESULTS.md`).
+
 *Seen with one Application*: on 2026-12-24 both offboardings of its proof suspended first, and the purge followed the applied suspension (`reference/control-plane/RESULTS.md`). The same kind of statement also blocks the drop: in earlier runs of the sample it had to be ended by hand. The platform's tenant chart now has a Job for it, which uses the credential of the tenant's own role, so no right over other tenants. A whole purge with a statement still running passed on 2026-12-24 and 25: 143 to 153 s from the approval to `deleted` in three runs (C4).
 
 #### How long a suspension can wait
@@ -478,7 +482,7 @@ Each Application runs one sync at a time, so **the workload waits for the produc
 
 **A sync that is being retried keeps the commits it started with**, and a newer commit waits until the retries are used up.
 
-These times were measured with one Application, where the login waited too. Now they stand for the workload:
+These times were measured with one Application, where the login waited too. Now they stand for the workload. In a run with two, on 2026-12-26, a suspension during a migration closed the login and took the credential away after 92 s, while the migration ran on; it was applied after 455 s (C8).
 
 | The suspension arrives | It was applied after |
 |---|---|
@@ -503,7 +507,7 @@ Argo CD's [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync
 - **A suspension or a purge may pass.** `tenant-manager` may start a manual sync for these two only (PG-D11), up to one in each Application. An admission policy narrows the right.
 - **An opening waits, and it is two commits.** If the window closes between them, the tenant is held with its product off until the next one.
 
-*Seen with one Application*, on 2026-12-24 for a standard tenant: the suspension was applied after 61 s in a closed window, and the resume was held until the window opened (`reference/control-plane/RESULTS.md`, C2). In G8 a script started the sync. The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
+*Seen* for a standard tenant (`reference/control-plane/RESULTS.md`, C2): in a closed window the service started one sync in each Application, the suspension was applied after 91 s, and the resume was held until the window opened (2026-12-26; 61 s with one Application, 2026-12-24). With a window on the products alone the login closed, and the suspension did not count as applied until that window opened (C9). In G8 a script started the sync. The reason for the limit was seen in G8: a sync applies everything that waits. For a suspension that was harmless, with no workload and no migration; after the resume, a sync in the closed window ran the waiting release with its migration.
 
 ### Unsigned commits, and how work starts again
 
@@ -761,12 +765,22 @@ Statements about products were read from their documentation on 2026-12-22 by th
 The sums are printed under each matrix, so they can be checked by hand. The figures for moved weights were computed with a script that was not kept.
 
 - **Exercised live locally** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 with PostgreSQL 17.12, Helm v4.3.3; one cluster, a stand-in product, test keys). **The runs up to commit `a2cc505` had one Application for each tenant:**
-  - TODO-RUN: task ref:gitops-bootstrap
-  - TODO-RUN: task ref:product-application
-  - TODO-RUN: task ref:product-changeover
-  - TODO-RUN: task ref:control-plane
-  - TODO-RUN: task ref:control-plane-failures
-  - TODO-RUN: task ref:gitops-promotion
+  - With two Applications for each tenant:
+    - `task ref:gitops-bootstrap`, three runs: 2026-12-26 at commit `0c1b77e`, on a new profile, **exit 0** in 397 s, and at `a08799e`, after `task ref:isolation`, **exit 0** in 337 s; 2026-12-27 at `a08799e`, on a new profile, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` each time, and the six cluster tests of the provisioning Job. The account of a product has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product passes the fence, thirteen other requests do not (B24).
+    - `task ref:product-application`, 2026-12-26, commit `e73f3c7`: **exit 0** in 1,807 s, 6 cases passed (`reference/gitops/split/RESULTS.md`).
+
+      | Id | What was seen |
+      |---|---|
+      | S1 | With the fences off, five objects outside its rights refused to the product's account by the API server; all five made by the controller's account, the control |
+      | S2 | Replace with Force over the shared database server, and a hook over an account in `provisioning`: refused. The product's own ConfigMap was replaced, the control |
+      | S3 | A chart that makes a Role only under a suspension: synced while active, then refused. The login closed all the same; the suspension was applied only when the chart was put right |
+      | S4 | A project that names no account: no sync. With the entry: synced |
+      | S6 | With impersonation off, refused by the fence; with it on, synced as `product-deployer` of the tenant |
+      | O6 | An unsigned release commit beside a suspension: the login closed, the suspension not applied for 180 s, and applied after the seal. Before the suspension the Application said `Synced` and `Healthy` beside the error |
+
+    - `task ref:product-changeover`, 2026-12-26, commit `2a4756f`: **exit 0** in 1,570 s, 2 cases passed (same file). X1: a standard, a premium and a suspended tenant with the same Pods, restarts and rows afterwards; a foreign object, and a second Application without the marks, stop it. X2: back and forward again with the same Pods, a suspension applied in each layout, and `back` refused while a tenant was being opened. **The hub was shut for 157 s, 157 s and 159 s**, with three small tenants: no figure for a hub with many.
+    - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4,166 s, `All 16 control-plane assertions passed.` `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9,299 s, `All 13 assertions of the slow and failure cases passed`, C1 to C9 and C11 in one run. [What they showed](/01-multi-tenant/control-plane.mdx#verification-status).
+    - `task ref:gitops-promotion`, 2026-12-26, commit `a08799e`: **exit 0** in 3,647 s, G1 to G11. The sample keeps one Application for each tenant; new is that its syncs ran under enforced impersonation.
   - `task ref:gitops-promotion`, 2026-12-23, recorded in `reference/gitops-promotion/RESULTS.md`: **exit 0, G1 to G11 passed**, in 10,154 s. All times in this chapter are single observations; they are of this run unless the text names the second. The latest run, 2026-12-26 at commit `a2cc505`: **exit 0**, G1 to G11, in 3,534 s.
 
     | Id | What passed |
@@ -791,7 +805,8 @@ The sums are printed under each matrix, so they can be checked by hand. The figu
 - **Not exercised:**
   - **With the real `tenant-manager`, on a cluster:** the closed window of a premium tenant (a standard one was used), a premium tenant whose product works on its own database, and a release to `prod`. In `task ref:gitops-promotion` a script and a stand-in chart do the service's part.
   - Every forge: approvals and their hand-over to the job, the refusal of unsigned pushes, rules on file paths. The approval records of the proof were written by the script.
-  - Impersonation from a hub to another cluster; what twice as many Applications cost; the change-over of a hub whose tenants are in another cluster, or of an installation's own ApplicationSets.
+  - Impersonation from a hub to another cluster; what twice as many Applications cost; the change-over of an installation's own ApplicationSets.
+  - Of the change-over: a hub with many tenants, or with the tenants in another cluster than Argo CD; an `apply` that stops halfway, which only the tests without a cluster cover; "days later", when the product's kinds leave the project `tenants`.
   - Several hubs or clusters, a hub read from outside, a tenant that changes cluster. One Argo CD stood for two hubs.
   - A product with more than one image: the stand-in has one, and the writer compares one.
   - A failed migration of a premium tenant, or of a build that is no longer the last: `--again` refuses both, by reading the code. The proof used a tenant of the ring `early`.

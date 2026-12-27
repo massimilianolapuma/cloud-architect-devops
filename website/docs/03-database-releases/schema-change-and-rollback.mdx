@@ -673,7 +673,7 @@ Statements about products were read from their documentation on 2026-12-23. The 
     | E6 | No removal without a compared copy of the same run |
     | E7 | Killed at three points: the second run completed. A second migrator exits 12. The lock limit holds |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s, and at `a08799e`, from 23:48 to 00:08 on 2026-12-27, under enforced impersonation: **exit 0, 12 PASS**, in 1,178 s. **All these runs used the image of the Python stack**: migrator, backfill and application.
 
     | Id | What passed | Time, one local run each |
     |---|---|---|
@@ -690,6 +690,7 @@ Statements about products were read from their documentation on 2026-12-23. The 
 - **Not exercised:**
   - **The platform's own tenant chart, provisioning Job and notifications.** On 2026-12-24 they were unchanged: the piece lays its files over the charts of `reference/gitops-promotion/`.
   - **Every cloud or managed service**, so every statement about them comes from documentation. RKE2 as well.
+  - **The image of the .NET stack on the cluster**: K1 to K3 were seen with the Python image only. EF Core ran in E0 to E7, against engines in containers. TypeScript, which here serves MongoDB, has no cluster case.
   - `task ref:database-releases-cluster-failures` as a task. Its one measure, 16 minutes, was taken by hand.
   - OpenBao as the way to the logins' credentials; a change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
   - A migration repaired after a failure with these charts. In the sample of ADR 0012 it took [42 s with `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).

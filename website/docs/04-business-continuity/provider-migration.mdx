@@ -749,12 +749,12 @@ cd reference/provider-migration
 
 Statements about products were read from their documentation on 2026-12-24 and 25. The totals of the two matrices and of the changed weights were computed again for this chapter on 2026-12-25.
 
-**State on 2026-12-25: a tenant has left a real hub, another has entered it, and one came back, but no tenant has moved between two clusters, and none on a cloud.** One local cluster played one side at a time. In those runs the real service read the results of real Jobs, with Argo CD and the fence in between. **These runs had one Application for each tenant**, and the Job of the stop did not wait for the Pods yet.
+**State on 2026-12-25: a tenant has left a real hub, another has entered it, and one came back, but no tenant has moved between two clusters, and none on a cloud.** One local cluster played one side at a time. In those runs the real service read the results of real Jobs, with Argo CD and the fence in between. Those runs had one Application for each tenant. **On 2026-12-27 both halves passed again with two**, and with a Job of the stop that waits for the Pods. That no tenant has moved between two real clusters is still so.
 
 - **Exercised live locally** (one Mac). For the `ref:` tasks named here that passed, `services:test`, `services:test:db` and the full model the records are in `reference/provider-migration/RESULTS.md` and `model/RESULTS.md` beside it. For the first line below, which is offline, this chapter is the only record:
   - `task provider-migration:check`, `task provider-migration:model` and `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, with 30, 8 and 15 tests passed. The first and the third again on 2026-12-26 at `ae74ad2`: exit 0, 31 and 15 tests. Offline; the cluster under the infrastructure module was a stand-in.
-  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 cases**, 374 s. In containers of the Podman machine `cad`, also on `2fe9732`, `64b0685` and `7572f9a` before.
-  - `task ref:provider-migration-records`, in the night of 2026-12-25 to 26, commit `da3f684`: **exit 0, 15 cases**, 378 s. Also on `2fe9732` and `64b0685` before. The questions that `move.sh` asks at steps 2, 5 and 8 are in this run. The same cases with registries in memory, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 passed, and one skipped because it needs PostgreSQL.
+  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 cases**, 374 s; again on 2026-12-27 at `a08799e`, in 378 s. In containers of the Podman machine `cad`, also on `2fe9732`, `64b0685` and `7572f9a` before.
+  - `task ref:provider-migration-records`, in the night of 2026-12-25 to 26, commit `da3f684`: **exit 0, 15 cases**, 378 s; again on 2026-12-27 at `a08799e`, in 369 s. Also on `2fe9732` and `64b0685` before. The questions that `move.sh` asks at steps 2, 5 and 8 are in this run. The same cases with registries in memory, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 passed, and one skipped because it needs PostgreSQL.
 
     | Part | What was seen |
     |---|---|
@@ -765,8 +765,9 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: the steps | Two real `tenant-manager`, each with a PostgreSQL and a record store. A tenant went, came back and went again. The twelve steps of `move.sh`, and every way out of them, left no files and no right |
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`, with two Applications for each tenant: **exit 0, 15 cases**, 2,279 s with the new profile. The stand-in is that of the run below. New: with a Pod of the tenant left the Job waited once, 120 s as set for the proof, named the Pod and ended with 12, with no second try and the login untouched (S1); with a Pod that still worked it waited, and closed the login once the Pod had gone (S4). A suspension during a rehearsal was in force after 61 s.
+  - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`, with two Applications: **exit 0, 12 cases**, 2,264 s with the new profile. The product started only after the acceptance; account, Jobs and the Pod of the move were gone before the tenant was `ready`, and the folder went after it.
+  - In these two runs one tenant that stayed wrote 8,252 and 7,235 times: none was refused, none was lost.
   - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 cases**, 1,846 s with the new profile. The hub `cad` is real: service, chart, Argo CD, fence, database operator, OpenBao, Jobs. *Stand-in*: the other hub is a real service without a cluster, and what its Jobs did is only said. So nobody saw the tenant at work there.
   - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 cases**, 2,022 s with the new profile. The hub `cad` is real again. *Stand-in*: the other side is a real service, a record store, a PostgreSQL and an OpenBao in containers on the same machine, **not a cluster**: no chart, no Argo CD and no fence there.
 
@@ -795,7 +796,7 @@ Statements about products were read from their documentation on 2026-12-24 and 2
   - One script played every person. That they are different people is not shown.
   - OpenBao was reached without TLS. No real product, no real size: **no time here supports an estimate of a stop.**
 - **Not exercised:**
-  - **One tenant through all twelve steps between two whole hubs, with the first switched off at the end.** The task for it is not built, and `fit.sh`, which measures whether a second hub fits, has not run on the machine.
+  - **A move between two real clusters: one tenant through all twelve steps between two whole hubs, with the first switched off at the end.** The task for it is not built, and `fit.sh`, which measures whether a second hub fits, has not run on the machine.
   - `move.sh` on a cluster, with one person or two. A first backup at the target: that hub has no store for backups, and the question of step 8 found none, as it should.
   - On a cluster: a Job of a stop or of a load that comes too late, and what the database server's log then says. Both were seen in containers.
   - **Every cloud service**, and every row of [Service by service](#service-by-service) that names one.
