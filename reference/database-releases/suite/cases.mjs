@@ -147,6 +147,9 @@ export const cases = {
   'E3 a new tenant starts with 1.6.1: a patch and the backfill are accepted, for no release has worked there as the owner': async (w) => {
     await w.empty('1.6'); await w.exit(0, '1.6.1'); await w.exit(0, '1.6.2'); assert.match((await w.fill()).out, /nothing to do/);
   },
+  'E3 a new tenant whose list names a second release already: the first run gives rights to its own login only': async (w) => {
+    await w.empty('1.5', '1.6'); await w.exit(0, '1.5.1'); eq((await w.facts()).rights, ['1.5']); eq(await w.do('holds', { release: '1.6' }), []);
+  },
   'E3 its own login is missing: exit 12 and nothing given; made: exit 0': async (w) => {
     const busy = async (build, release) => assert.match((await w.exit(12, build)).out, new RegExp(`busy: the login of ${release} does not exist`));
     // A new tenant.

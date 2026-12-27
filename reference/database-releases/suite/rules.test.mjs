@@ -97,6 +97,11 @@ for (const [engine, contract] of [['postgres', 'postgres.sql'], ['sqlserver', 's
   });
 }
 
+test('L8 dotnet, postgres: on a new database, before the first table, the schema app is not named: it is not there', () => {
+  const [{ take }] = dotnet('rights-before', [['postgres', 'tenant_acme__r_1_5', 'state', 'started']]); assert.ok(take.some((s) => / ON SCHEMA release FROM /.test(s)));
+  assert.deepEqual(take.filter((s) => /\bapp\b/.test(s)), []);
+});
+
 const receiving = {
   python: (q) => python('import names; print(json.dumps([names.receivers(*x) for x in json.load(sys.stdin)]))', q),
   typescript: async (q) => { const n = await import('../typescript/names.ts'); return q.map((x) => n.receivers(...x)); },
