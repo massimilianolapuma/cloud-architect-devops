@@ -317,8 +317,10 @@ applied_says() { tail -n 1 "$1" | sed 's/^OK //'; grep '^FOR THE OTHER HUB: ' "$
 # strangers: databases and roles tenant_* of the shared server that no living tenant of the registry
 # should have there: a purged one, or a premium one, whose data has moved. Argo CD
 # would never look at them, and nobody would know of their data. Refused until a person has said what becomes of each.
+# A login's rights in its database went with that database, if it had to go too: so the server is asked again before each
+# name. Beside a living database they are taken away first, because PostgreSQL drops no role that has any.
 strangers() {
-  local found rows said n
+  local found rows said n db owns
   tenant_things() { sql data shared postgres <<<"SELECT coalesce(json_agg(x), '[]') FROM (SELECT 'database' AS kind, datname AS name FROM pg_database WHERE datname LIKE 'tenant\\_%' UNION ALL SELECT 'role', rolname FROM pg_roles WHERE rolname LIKE 'tenant\\_%') x"; }
   found="$(tenant_things)" || fail "the databases of the shared server cannot be read"
   rows="$(registry_rows)" || fail "the registry cannot be read"
@@ -326,8 +328,14 @@ strangers() {
   # The names have passed the rule: tenant_, letters, digits, underscores.
   for n in $(jq -r '.remove[]' <<<"$said"); do
     still
-    # The login of a release has rights in its tenant's database, and PostgreSQL drops no role that has any.
-    case "$n" in *__r_*) if jq -e --arg n "${n%__r_*}" 'any(.[]; .kind == "database" and .name == $n)' <<<"$found" >/dev/null; then sql data shared "${n%__r_*}" <<<"DROP OWNED BY \"${n}\""; fi ;; esac
+    found="$(tenant_things)" || fail "the databases of the shared server cannot be read"
+    db="${n%__r_*}"
+    if [ "$db" != "$n" ] && jq -e --arg d "$db" --arg n "$n" 'any(.[]; .kind == "database" and .name == $d) and any(.[]; .kind == "role" and .name == $n)' <<<"$found" >/dev/null; then
+      # As in take_release_rights of ../tenant-recovery/restore.sh: DROP OWNED deletes what the login owns, and that is the tenant's.
+      owns="$(sql data shared "$db" <<<"SET search_path = pg_catalog; SELECT count(*) FROM pg_shdepend s JOIN pg_roles r ON r.oid = s.refobjid WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype = 'o' AND s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND r.rolname = '${n}'")" || fail "what ${n} owns in ${db} cannot be read"
+      [ "$owns" = 0 ] || fail "${n} owns something in ${db}: DROP OWNED would delete it. A person gives it to another owner first, or says that ${n} stays"
+      sql data shared "$db" <<<"DROP OWNED BY \"${n}\""
+    fi
     sql data shared postgres <<<"DROP DATABASE IF EXISTS \"${n}\" WITH (FORCE)"; sql data shared postgres <<<"DROP ROLE IF EXISTS \"${n}\""
     note "removed, by order: ${n}"
   done
