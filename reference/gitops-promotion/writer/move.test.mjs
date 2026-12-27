@@ -93,12 +93,14 @@ test('F10 the first file of an accepted tenant has the digest that arrived, not 
   await follow(w.opts('prod'));
   assert.equal(w.head('prod'), from, 'nothing more to do');
 });
-test('F10 also before any step of that build here, suspended, and for a premium tenant without a window', async () => {
+test('F10 also before any step of that build here, once it is open, and for a premium tenant without a window', async () => {
   const w = await ready('1.7.0');
   put(w, { id: 'late', arrivalChart: chart('1.6.2'), lifecycle: 'suspended' });
   put(w, { id: 'first', tier: 'premium', ring: 'premium', cluster: 'prem-1', arrivalChart: chart('1.6.1') });
   await follow(w.opts('prod'));
-  assert.deepEqual([releaseOf(w, 'late').build, releaseOf(w, 'first').build], ['1.6.2', '1.6.1']);
+  assert.deepEqual([releaseOf(w, 'late'), releaseOf(w, 'first').build], [null, '1.6.1'], 'a tenant that is closed gets nothing yet');
+  put(w, { id: 'late', arrivalChart: chart('1.6.2') });
+  await follow(w.opts('prod')); assert.equal(releaseOf(w, 'late').build, '1.6.2');
 });
 test('F10 a used id: the file of an earlier generation does not count as the first', async () => {
   const w = await ready('1.6.1', '1.7.0');
@@ -210,6 +212,18 @@ test('F10 follow and snapshot look again too', async () => {
   const door = shut(w, { id: 'snap', env: 'dev', ring: 'snapshot' });
   await writesNothing(w, 'dev', () => snapshot(w.opts('dev', { build: v, ...door })), /no tenant kept/);
   assert.equal(door.count(), 1);
+});
+test('F10 a commit about another tenant does not start the round again; one about a tenant that is written does, also its end', async () => {
+  const w = await ready(); put(w, { id: 'late', ...ringOf }); let times = 0;
+  const each = (change) => ({ beforePush: () => { times += 1; if (times === 1) change(); } });
+  await step(w, 'prod', '1.6.1', 'internal', each(() => { put(w, { id: 'beta', logins: ['1.7', 'owner'] }); put(w, { id: 'new-one' }); }));
+  assert.deepEqual([times, releaseOf(w, 'late').build], [1, '1.6.1']);
+  times = 0; await step(w, 'prod', '1.6.1', 'early', each(() => put(w, { id: 'acme', ring: 'early', logins: ['1.7', 'owner'] }))); assert.equal(times, 2);
+  // follow takes away the release file of a tenant that has ended; it came back meanwhile.
+  commit(w.tenants, keys['tenant-manager'], 'tenant(late): offboard', { 'tenants/late.yaml': null }); times = 0;
+  await follow(w.opts('prod', each(() => put(w, { id: 'late', ...ringOf })))); assert.equal(releaseOf(w, 'late').build, '1.6.1');
+  // A head that is not the service's is no reason to go on, whatever it changes.
+  times = 0; await writesNothing(w, 'prod', () => step(w, 'prod', '1.6.1', 'standard-1', each(() => commit(w.tenants, null, 'unsigned', { 'tenants/x.yaml': tenantFile({ id: 'x', env: 'prod' }) }))), /not signed by tenant-manager/);
 });
 test('F10 what is not published within the limit after the second look is given up', async () => {
   const w = await ready();

@@ -7,9 +7,9 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, root, step, text, world, writesNothing } from './testkit.mjs';
-import { parseRelease, parseWaves } from './format.mjs';
-import { checkObjects, checkTemplates } from './chart.mjs';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, root, step, tenantFile, text, world, writesNothing } from './testkit.mjs';
+import { parseRelease, parseWaves, renderRelease } from './format.mjs';
+import { checkObjects, checkTemplates, usesOwner } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
 
 after(cleanup);
@@ -20,7 +20,7 @@ before(() => {
   build('1.6.6', { as: 'elsewhere', extra: { 'cm.yaml': 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: data\n' } });
   build('1.6.7', { as: 'hook', asHook: true });
   // Nothing when it is checked for the tenant as it is; the provisioner's Job, or a workload, later.
-  const job = 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: x\n  namespace: provisioning\n';
+  const job = 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: x\n  namespace: provisioning\nspec: {activeDeadlineSeconds: 60}\n';
   build('1.6.9', { as: 'later', extra: { 'later.yaml': `{{- if eq (.Values.move | default "") "departing" }}\n${job}{{- end }}\n` } });
   build('1.6.10', { as: 'at-purge', extra: { 'later.yaml': `{{- if eq .Values.lifecycle "purge" }}\n${job}{{- end }}\n` } });
   build('1.6.11', { as: 'clock', extra: { 'later.yaml': `{{- if gt (now | unixEpoch | int64) 1900000000 }}\n${job}{{- end }}\n` } });
@@ -39,13 +39,18 @@ before(() => {
   delete schema.properties.productWaits;
   const before_ = (as, v, more, extra = {}) => build(v, { as, extra: { '../values.schema.json': JSON.stringify({ ...schema, ...more }), ...extra } });
   before_('before-the-field', '1.6.16', {});
+  build('1.6.1', { as: 'own', ownLogin: true });
+  build('1.6.26', { as: 'with-logins', extra: { 'later.yaml': `{{- if and .Values.logins (eq .Values.lifecycle "suspended") }}\napiVersion: batch/v1\nkind: CronJob\nmetadata: {name: n}\nspec: {jobTemplate: {spec: {activeDeadlineSeconds: 60}}}\n{{- end }}\n` } });
+  build('1.6.27', { as: 'while-one-leaves', extra: { 'later.yaml': `{{- if .Values.loginsLeave }}\n${job}{{- end }}\n` } });
   // The property is not in these schemas either, and the field passes them all the same.
   const runs = { 'later.yaml': `{{- if .Values.productWaits }}\n${here}{{- end }}\n` };
   before_('open-schema', '1.6.22', { additionalProperties: true }, runs);
   before_('by-a-pattern', '1.6.23', { patternProperties: { '^product': {} } }, runs);
   before_('by-a-reference', '1.6.24', { $ref: '#/definitions/any', definitions: { any: { type: 'object' } } }, runs);
-  build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {}\n' } });
+  build('1.6.8', { as: 'keeps-running', extra: { 'more.yaml': 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nightly\nspec: {jobTemplate: {spec: {activeDeadlineSeconds: 60}}}\n' } });
 });
+
+const releaseFile = (b) => renderRelease({ env: 'prod', id: 'acme', generation: 1, release: { number: '1.6', build: b.version, commit: b.commit, chart: b.chart, attempt: 1, config: { commit: COMMIT, values: {} } } });
 
 // --- F2 ----------------------------------------------------------------------------------------
 test('F2 control: a chart that matches its record is promoted; the file names its digest', async () => {
@@ -100,9 +105,9 @@ test('F2 the checks read the objects, not their text', () => {
 // What the policy at the cluster refuses too (reference/gitops/fence/product-fence.yaml), said before it is published.
 test('F2 refuses an account of the platform, an owner, a finalizer and a priority', () => {
   const check = (o) => checkObjects(JSON.stringify(o), { suspended: false, allowHooks: false });
-  const pods = (spec, metadata = {}) => {
+  const pods = (spec, metadata = {}) => { const activeDeadlineSeconds = 60;
     const template = { metadata, spec: { containers: [], ...spec } };
-    return [{ kind: 'Deployment', metadata: { name: 'x' }, spec: { template } }, { kind: 'Job', metadata: { name: 'x' }, spec: { template } }, { kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { spec: { template } } } }];
+    return [{ kind: 'Deployment', metadata: { name: 'x' }, spec: { template } }, { kind: 'Job', metadata: { name: 'x' }, spec: { activeDeadlineSeconds, template } }, { kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { spec: { activeDeadlineSeconds, template } } } }];
   };
   for (const name of ['app', 'my-tenant-reader', 'tenant', undefined]) for (const o of pods(name ? { serviceAccountName: name } : {})) check(o); // control
   for (const name of ['product-deployer', 'tenant-secrets', 'tenant-acme']) {
@@ -117,6 +122,31 @@ test('F2 refuses an account of the platform, an owner, a finalizer and a priorit
     for (const o of pods({}, { [field]: value })) assert.throws(() => check(o), new RegExp(field), `the Pods of a ${o.kind}`);
     assert.throws(() => check({ kind: 'CronJob', metadata: { name: 'x' }, spec: { jobTemplate: { metadata: { [field]: value }, spec: {} } } }), new RegExp(field), 'the Jobs of a CronJob');
   }
+});
+test('F2 refuses the owner\'s credential in a workload beside a login of the release, and a Job without a time limit', () => {
+  const check = (...os) => checkObjects(os.map((o) => JSON.stringify(o)).join('\n---\n'), { suspended: false, allowHooks: false });
+  const container = (...names) => ({ name: 'c', env: names.map((name) => ({ name: 'X', valueFrom: { secretKeyRef: { name, key: 'password' } } })) });
+  const deploy = (spec) => ({ kind: 'Deployment', metadata: { name: 'app' }, spec: { template: { spec } } });
+  const job = (spec, more = { activeDeadlineSeconds: 600 }) => ({ kind: 'Job', metadata: { name: 'm' }, spec: { ...more, template: { spec } } });
+  const cron = (more) => ({ kind: 'CronJob', metadata: { name: 'b' }, spec: { jobTemplate: { spec: { ...more, template: { spec: { containers: [] } } } } } });
+  check(deploy({ containers: [container('db-1-8')] }), job({ containers: [container('db-credentials', 'db-1-8')] })); // control: the owner migrates
+  check(deploy({ containers: [container('db-credentials')] }), job({ containers: [container('db-credentials')] })); // control: a release from before
+  const mounts = [{ containers: [container('db-credentials')] }, { containers: [], initContainers: [container('db-credentials')] }, { containers: [{ envFrom: [{ secretRef: { name: 'db-credentials' } }] }] },
+    { containers: [], volumes: [{ name: 'x', secret: { secretName: 'db-credentials' } }] }, { containers: [], volumes: [{ name: 'x', projected: { sources: [{ secret: { name: 'db-credentials' } }] } }] }];
+  for (const spec of mounts) for (const beside of [job({ containers: [container('db-1-8')] }), deploy({ containers: [container('db-1-8')] })]) assert.throws(() => check(deploy(spec), beside), /owner.*db-credentials/, JSON.stringify(spec));
+  for (const more of [{}, { activeDeadlineSeconds: 1801 }, { activeDeadlineSeconds: '600' }, { activeDeadlineSeconds: 0 }]) for (const o of [job({ containers: [] }, more), cron(more)]) assert.throws(() => check(o), /activeDeadlineSeconds/, JSON.stringify(o));
+  check(job({ containers: [] }, { activeDeadlineSeconds: 1800 })); check(cron({ activeDeadlineSeconds: 290 }));
+});
+test('F2 whether a chart works as the owner is read from its workload, in whatever state the tenant is', () => {
+  const [plain, own] = [builds['1.6.1'], builds.own]; const at = (b) => ({ releaseText: releaseFile(b), expected: { expectedId: 'acme', expectedEnv: 'prod', expectedGeneration: '1', expectedChart: b.chart } });
+  for (const more of [{}, { lifecycle: 'suspended' }, { move: 'prepared' }, { move: 'departing', stop: 1 }, { productWaits: true }, { logins: ['1.6'] }]) {
+    const tenantText = tenantFile({ id: 'acme', env: 'prod', ...more });
+    assert.equal(usesOwner(plain.tgz, { tenantText, ...at(plain) }), true, JSON.stringify(more)); assert.equal(usesOwner(own.tgz, { tenantText, ...at(own) }), false, JSON.stringify(more));
+  }
+});
+test('F2 refuses a chart that misbehaves only where the tenant has logins', async () => {
+  const w = world();
+  for (const [as, v] of [['with-logins', '1.6.26'], ['while-one-leaves', '1.6.27']]) { w.record(as); await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /logins.*(CronJob|namespace)/); }
 });
 test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
   const w = world();

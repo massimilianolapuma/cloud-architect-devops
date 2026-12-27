@@ -23,6 +23,10 @@
 # - Both generators poll every 30 s (requeueAfterSeconds), a setting of the proof.
 # - `retry.refresh`: a sync that is being retried takes the newest commit, but the chart that it began with. So a new
 #   build waits until the retries of a failed one have ended; a file that closes the tenant does not.
+# - `limit: 5`, where the platform's sets have 10: the retries of a refused build repeat its chart and can only fail, and
+#   the file that takes the tenant back waits for their end. Five pauses are 270 s, ten are 870 s (arithmetic). The price:
+#   after a fault of the registry or of the API server that lasts longer, the product stays unsynced until the next commit;
+#   `promote --again <id>` makes one (ADR 0014).
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -102,7 +106,7 @@ spec:
           selfHeal: true
           allowEmpty: true
         retry:
-          limit: 10
+          limit: 5
           refresh: true
           backoff:
             duration: 10s

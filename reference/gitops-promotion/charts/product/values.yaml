@@ -9,5 +9,9 @@ product:
     host: "shared-rw.data.svc.cluster.local."
     port: 5432
   replicas: 1
-  migrationDeadlineSeconds: 900
+  # Of the whole Job, its wait for a Secret included. Below the 1,800 that the release writer accepts.
+  migrationDeadlineSeconds: 600
   migrationAsHook: false
+  # The workload signs in as its release, with the Secret db-<release> of the platform, and checks the server with db-ca.
+  # Written at packaging. Off: it works as the owner, like every release before the tenant's first list of logins.
+  ownLogin: false

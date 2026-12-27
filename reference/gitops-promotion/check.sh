@@ -168,11 +168,13 @@ note "$(cat "${STATE}/refusal")"
 jq -n --arg h "$(head_of releases-prod)" '{action: "adopt", env: "prod", head: $h, startedBy: "sara", approvedBy: "piero", url: "https://ci.example.invalid/approval"}' > "${STATE}/adopt.json"
 writer adopt prod --approval "${STATE}/adopt.json"
 promote prod 1.6.2 early; deployed gp-new 1.6.2
-expect 420 "gp-beta, suspended, takes 1.6.2 without a workload" gp-beta suspended gp-beta
-expect 180 "gp-beta synced with chart 1.6.2" gp-beta chart_is gp-beta 1.6.2
+expect 180 "gp-beta has compared the commit" gp-beta seen_releases gp-beta "$(head_of releases-prod)"
+suspended gp-beta && chart_is gp-beta 1.6.1 || fail "G3: gp-beta, suspended, was not passed over: $(line gp-beta)"
 [ "$(job gp-beta 1.6.2-1)" = absent ] || fail "a migration ran for a suspended tenant"
-pass "G3 after adopt the writer made its next promotion"
-lifecycle gp-beta active; to_build gp-beta 1.6.2
+pass "G3 after adopt the writer made its next promotion, and passed over the suspended gp-beta"
+lifecycle gp-beta active; to_build gp-beta 1.6.1
+writer follow prod --state "local=$(hub_state)"; to_build gp-beta 1.6.2
+pass "G3 once gp-beta was open, follow brought it to the build of its step"
 
 # ============================================================================================ G4, G6 slow
 step "G4 suspension of a tenant whose workload fills the 20 connections of its role and reconnects"
