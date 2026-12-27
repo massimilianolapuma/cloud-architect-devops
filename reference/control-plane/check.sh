@@ -31,11 +31,6 @@ case "$RECONCILER_PERIOD" in ''|*[!0-9]*) setup_fail "cannot read Reconciler__Pe
 
 # ------------------------------------------------------------------ OpenBao (read only)
 bao_forward svc/openbao
-bao_login() { # bao_login <namespace> <service account> <role>: prints a token
-  local jwt
-  jwt="$(kc -n "$1" create token "$2" --duration=10m)"
-  printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token
-}
 bao_code() { # bao_code <token> <path>: HTTP status of a read
   bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${BAO}/v1/$2"
 }
