@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 975ebb6c2452efd2074035e90153de18adec11cea0c7efafa946815ae6a322eb
+source_sha256: aced29e185aa969ad5b150ffc3e8b353c1c54bf7495f5fa8b5d2dd4eb99e6dba
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -306,7 +306,7 @@ Due coppie, in luoghi diversi. Una coppia basta.
 
 | Busta | Contiene |
 |---|---|
-| **A** | Una chiavetta, cifrata: la chiave che apre l'archivio; le chiavi cloud di OpenBao, **ciascuna con il suo id**, perché la chiave giusta sotto un altro id non lo apre (prova preliminare); la chiave di emergenza di ADR 0012; lo script del runbook. Quota 1. Le chiavi hardware degli [account di emergenza](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) per cloud, host Git e registrar |
+| **A** | Una chiavetta, cifrata: la chiave che apre l'archivio; le chiavi cloud di OpenBao, **ciascuna con il suo id**, perché la chiave giusta sotto un altro id non lo apre (prova preliminare); la CA del certificato di OpenBao con la sua chiave; la chiave di emergenza di ADR 0012; lo script del runbook. Quota 1. Le chiavi hardware degli [account di emergenza](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) per cloud, host Git e registrar |
 | **B** | La passphrase e i PIN degli account, su carta. Quota 2 in una coppia, quota 3 nell'altra |
 | Entrambe | Il runbook stampato, numeri di telefono, impronte delle chiavi pubbliche. Anche gli attaccanti [cercano documenti di questo tipo](https://learn.microsoft.com/security/ransomware/protect-against-ransomware-phase1) |
 
@@ -332,7 +332,7 @@ OpenBao [preferisce i backup fatti mentre è fermo](https://openbao.org/docs/con
 
 1. ogni chiave elencata si può leggere;
 2. ogni token si può cercare;
-3. ogni tenant ha tutte le sue parti, o nessuna;
+3. ogni tenant ha le parti che il suo stato richiede;
 4. sono conservate tante versioni quante ne nominano le descrizioni.
 
 Richiedono OpenBao aperto e il diritto di leggere tutto. Perciò girano a ogni ricostruzione e ogni trimestre, e non ogni giorno: il cluster di recupero terrebbe insieme backup, chiave e quel diritto. Ogni giorno controlla che il dump si carichi.
@@ -343,7 +343,11 @@ Una chiave Transit è una chiave che OpenBao usa per altri e non consegna mai: l
 
 - **Dopo ogni rotazione**, versione e chiave pubblica sono messe fuori, e il log viene visto nello store, *prima* che la nuova versione sia usata. Una versione creata dopo il backup è persa, con ogni campo che ha cifrato (prova preliminare).
 - **Dopo un ripristino nessuno ruota prima che le versioni siano confrontate.** Lo stesso numero significherebbe un'altra chiave (prova preliminare). Una chiave rimasta indietro prende un nuovo nome (proposto).
-- **Una chiave può mancare solo per un tenant che il registro ripristinato chiama cancellato.** Ogni altra chiave mancante ferma il passo 9. Ogni altra chiave mancante ferma il passo 9 (visto, P2d). Si ferma anche nel caso opposto: un tenant cancellato la cui chiave c'è ancora mostra che OpenBao è più vecchio del registro, perché un purge svuota prima OpenBao.
+- **Che cosa può mancare dipende dallo stato del tenant nel registro ripristinato.** Un tenant vivo, uno fermato per uno spostamento e uno che è partito hanno tutti bisogno della loro chiave. Uno cancellato non ne ha. Per uno che sta arrivando, o il cui arrivo è stato rifiutato, sono possibili entrambe le cose, e così per la coppia di chiavi di uno spostamento terminato. Ogni altra chiave mancante ferma il passo 9 (visto, P2d, senza uno spostamento). Si ferma anche nel caso opposto: un tenant cancellato la cui chiave c'è ancora mostra che OpenBao è più vecchio del registro, perché un purge svuota prima OpenBao.
+
+**Una correzione.** Fino al 2026-12-27 questo controllo rifiutava ogni OpenBao di un hub che un tenant aveva lasciato, o verso cui uno si stava spostando: non conosceva quegli stati. **La ricostruzione di un hub così si sarebbe fermata al passo 9.** Il difetto è stato trovato leggendo, e il controllo è stato corretto con test che non richiedono un cluster. Una ricostruzione completa di un hub con un tenant partito non è mai stata eseguita.
+
+**Chiavi che non appartengono a nessuno.** Un arrivo rifiutato lascia la chiave del tenant in OpenBao, e un backup può riportare la chiave di un tenant sottoposto a purge. L'elenco del passo 11 nomina ogni chiave senza un tenant e senza uno spostamento in corso, con il motivo. Legge solo i nomi, e non cancella nulla: dopo il passo 15 il team della piattaforma guarda ciascuna ancora una volta, anche nell'altro hub, e la cancella per nome. `KEYS NOT READ` nell'elenco significa che nessuno ha guardato, non che non ce ne sono.
 
 ## Che cosa deve esistere prima di che cosa
 
@@ -454,6 +458,7 @@ Una revisione del 2026-12-25 ha trovato che la prima versione del pezzo perdeva 
 - **Passo 14, due progetti.** Ogni tenant ha [due Application](/02-delivery/packaging-gitops.mdx#due-application-per-ogni-tenant), una per la parte della piattaforma e una per il prodotto, e le wave non le mettono in ordine l'una rispetto all'altra. Perciò si apre prima il progetto `tenants`, e il prodotto di un tenant mantiene una finestra chiusa propria finché quel tenant non è `Synced`. **Un tenant che non diventa `Synced` non blocca nessun altro.** Il passo allora termina senza `OK` e lo nomina: riparalo, e riesegui il passo. Nel frattempo è chiuso, come tutti. L'ordine evita che i prodotti esauriscano i loro tentativi prima che il loro namespace esista; non protegge i dati, perché ogni tenant di uno stamp perso è chiuso.
 - **Un archivio precedente alle Application proprie dei prodotti** riporta il vecchio segnaposto, il chart vuoto di un tenant senza release. Quello nuovo fallisce quando una release è in attesa; quello vecchio non dice nulla, e a un cambio di livello manca allora uno dei suoi due controlli. Perciò pubblica quello nuovo dopo il passo 14 e prima del primo cambio di livello, e metti il suo digest negli ApplicationSet e nell'impostazione `observer.placeholderChart`, tutto insieme.
 - **Passo 9, il root token.** OpenBao 2.7.3 ha rifiutato di crearne uno, con 405, qualunque fossero le quote (prova preliminare); questo è [il suo comportamento predefinito](https://raw.githubusercontent.com/openbao/openbao/main/website/content/docs/configuration/listener/tcp.mdx). Perciò un server parte con un secondo listener che solo esso può raggiungere, dove due persone inseriscono le proprie quote. Dopo, il token è revocato, il listener rimosso e il server riavviato (visto, P2d, con la chiave statica). Un secondo listener fuori da un incidente fa scattare un alert.
+- **Passo 9, il certificato.** OpenBao ascolta solo con TLS. Il passo crea un certificato prima che OpenBao parta, con la CA della busta A, così ogni client prosegue con la CA che ha. Una busta precedente al 2026-12-27 non ne ha: allora si crea una nuova CA, e i client la ricevono dai passi successivi. [Che cosa manca a un'installazione](/01-multi-tenant/control-plane.mdx#sicurezza-del-control-plane).
 - **Passo 9, i vecchi token.** Ogni token valido al momento del backup è di nuovo valido (prova preliminare).
 - **Passo 9, accesso per nome.** Impostato come `https://kubernetes.default.svc`, l'accesso Kubernetes di OpenBao ha funzionato subito in un nuovo cluster. Impostato per indirizzo ha risposto 403 finché qualcuno non lo ha reimpostato (prova preliminare).
 - **Passo 9, il servizio per ultimo.** `tenant-manager` firma con una chiave che sta in OpenBao, quindi non può partire al passo 8.
@@ -698,6 +703,7 @@ I primi due richiedono Node. **Gli altri due cancellano il profilo del cluster `
 | I passi | `rebuild.sh` |
 | Le regole, senza un cluster: ordine, subentro, istante, distacco, intrusione, intero o lacerato | `rebuild.mjs` |
 | I quattro controlli di una copia di OpenBao, le sue chiavi Transit, la fine dei vecchi token | `openbao-copy.mjs` |
+| I nomi delle chiavi in OpenBao, per l'elenco di quelle che non appartengono a nessuno | `read-transit-keys.sh` |
 | L'archivio e le buste, creati e aperti | `archive.sh` |
 | Che cosa un cluster vivo ha dei suoi tenant | `read-cluster.sh` |
 | Il confronto stesso, `recovery compare` e `recovery apply` | `reference/control-plane/`, "After a disaster" nel suo `README.md` |
@@ -778,6 +784,9 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
+  - TODO-RUN: task ref:platform-recovery
+  - TODO-RUN: task ref:platform-recovery-failures
+  - TODO-RUN: reference/platform-recovery/t2.sh
   - `task ref:platform-recovery`, 2026-12-27, commit `a08799e`, con due Application per ogni tenant: **exit 0** in 2807 s, di cui la prova 2052 s. Da P1 a P3 come nella tabella qui sotto. Il sync è stato spento in entrambi i progetti dal passo 7 in poi; dopo il passo 14 tre tenant e tre prodotti erano `Synced`, e tutti chiusi finché ogni ripristino non è stato registrato.
   - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 2426 s, di cui F1-F3 1687 s, con gli stessi esiti.
   - `t2.sh`, 2026-12-27, commit `a08799e`: **exit 0**, 15 asserzioni in 3079 s. L'osservatore ha guardato 1130 volte, ogni volta ha potuto leggere il cluster, e non ha visto aprirsi alcun tenant chiuso né tornare alcuno sottoposto a purge. Un purge ritirato da due persone ha lasciato il suo tenant chiuso.
@@ -812,6 +821,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - **Una ricostruzione dopo un'intrusione**: l'OpenBao nuovo e vuoto non è costruito, quindi il passo 9 è rifiutato; un istante precedente per i dati dei tenant è stato provato come regola, non su un cluster.
   - **Una ricostruzione dai soli archivio e buste**, come dopo la perdita improvvisa di un provider: i database sono sempre venuti dai backup. Un archivio orario.
   - Un tenant la cui Application non diventa `Synced` al passo 14, su un cluster; un archivio precedente alla separazione. Il primo è provato offline.
+  - **Una ricostruzione completa di un hub con un tenant partito.** La prova del passo 9 scrive a mano le righe di tali tenant, perché non ha un secondo hub.
   - Il passo 3, il vecchio hub chiuso fuori, e il passo 13, Keycloak.
   - Un secondo cluster; una ricostruzione mentre uno stamp resta vivo per tutti i passi. F2 mostra l'ordine solo per i suoi segreti.
   - OpenBao aperto da quote *in una ricostruzione*; più server di OpenBao; un cambio della sua chiave.

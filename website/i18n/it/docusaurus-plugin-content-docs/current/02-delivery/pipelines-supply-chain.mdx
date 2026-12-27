@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 1af39c9e1e0302511c491719f173ab36b025985e599cb7d215cbeeb33fb10ab3
+source_sha256: 5e69912a73ea327c7f60423cbb0dc292db92fbae3a7e5079d373e176996e1e7b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -792,6 +792,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | C7 | Il workflow di release su repository usa e getta; tag che fermano la build; una lista delle correzioni che non ferma nulla |
     | C8 | Un file modificato, mancante, rinominato, aggiunto o collegato in un bundle |
 
+  - TODO-RUN: task ref:pipelines
   - `ref:pipelines` è stato eseguito alle 04:05 del 2026-12-24, con gli environment del wrapper GitHub, la label `tenant.cad/env` e il rifiuto dei volumi immagine. `ref:pipelines-failures` è stato eseguito una volta prima di queste modifiche e di nuovo con esse, alle 09:29, con lo stesso esito.
   - `task ref:pipelines`, 2026-12-24: **exit 0, 40 asserzioni superate**, 2 osservazioni registrate, in 189 s. Di nuovo il 2026-12-26 al commit `a08799e`, su un hub con due Application per ogni tenant: **exit 0**, le stesse 40 e 2, in 211 s con la pulizia. `task ref:pipelines-failures` non è stato rieseguito.
 
