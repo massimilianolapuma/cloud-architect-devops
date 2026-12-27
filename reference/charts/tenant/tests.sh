@@ -430,7 +430,7 @@ state departing
 expect "its one Role reads the Pods of the tenant's namespace and nothing else" \
   "$(q 'select(.kind == "Role" and .metadata.name == "move-tenant-acme") | .metadata.namespace + " " + (.rules | length | tostring) + " " + (.rules[0].resources | join(",")) + " " + (.rules[0].verbs | join(","))')" "tenant-acme 1 pods list"
 expect "and it is bound to that Role there, and to the one Secret of its login" \
-  "$(q 'select(.kind == "RoleBinding" and (.subjects[] | select(.name == "tenant-acme"))) | .metadata.namespace + "/" + .roleRef.name' | sort | tr '\n' ' ')" "data/provision-tenant-acme tenant-acme/move-tenant-acme "
+  "$(q 'select(.kind == "RoleBinding" and (.subjects[] | select(.name == "tenant-acme"))) | .metadata.namespace + "/" + .roleRef.name' | sort | tr '\n' ' ')" "data/move-tenant-acme--owner tenant-acme/move-tenant-acme "
 
 CASE="prepared"
 state prepared
@@ -836,7 +836,7 @@ for s in $STATES; do
   if [ -z "$there" ]; then
     expect "${s}: nothing of the tenant is there, no login either" "$(in_data '--')$(may_log_in)" ""
   else
-    expect "${s}: each login has its three objects, marked as the database is; the one that leaves has no mark" "$(in_data '--r-|--owner')" "$({ three 1-8 "$marks"; three 1-7 "$marks"; three 1-5 none; } | sorted)"
+    expect "${s}: each login has its three objects, marked as the database is; the one that leaves has no mark" "$(in_data '--r-|--owner-db')" "$({ three 1-8 "$marks"; three 1-7 "$marks"; three 1-5 none; } | sorted)"
     expect "${s}: they are open only with the product" "$(may_log_in)" "tenant_acme__r_1_5=${open} tenant_acme__r_1_7=${open} tenant_acme__r_1_8=${open} "
     expect "${s}: the owner is a member of every one" "$(members)" "tenant_acme__r_1_8,tenant_acme__r_1_7,tenant_acme__r_1_5"
     expect "${s}: the provisioner reads the owner's Secret and those of the list" "$(readable)" "tenant-acme-db,tenant-acme--r-1-8-db,tenant-acme--r-1-7-db"
@@ -952,6 +952,20 @@ for s in $STATES; do for lists in '-|-' '["1.8", "owner"]|["1.5"]'; do
     *) want=yes; [ -n "$(q "${PJOB} | .metadata.name")" ] || want='no Job' ;;
   esac
   expect "${s}, ${lists}" "$(after_job)" "$want"
+done; done
+
+# Every run of a move reads the owner's credential, and no other Secret (the provisioner's code, MoveProgram). So its account
+# has a Role of its own in `data`; the provisioner's, which opens the logins too, is the provisioner's alone.
+CASE="what the account of a move may read"
+of_move() { q "$(sel Role move-tenant-acme--owner) | .metadata.namespace + \" \" + (.rules | length | tostring) + \" \" + (.rules[0].resources | join(\",\")) + \" \" + (.rules[0].resourceNames | join(\",\")) + \" \" + (.rules[0].verbs | join(\",\"))"; }
+# Every Secret that a Role bound to the account opens to it, wherever.
+opened() { q 'select(.kind == "RoleBinding" and (.subjects[] | select(.name == "tenant-acme"))) | .metadata.namespace + "/" + .roleRef.name' | while IFS=/ read -r ns role; do [ -z "$role" ] || q "select(.kind == \"Role\" and .metadata.namespace == \"${ns}\" and .metadata.name == \"${role}\") | .rules[] | select(.resources | contains([\"secrets\"])) | \"${ns}/\" + (.resourceNames // [\"every one\"] | join(\",\"))"; done | tr '\n' ' '; }
+for s in $STATES; do for lists in '-|-|tenant-acme-db' '["1.8", "owner"]|["1.5"]|tenant-acme-db' '["1.8"]|["owner"]|tenant-acme--owner-db'; do
+  IFS='|' read -r logins leave secret <<<"$lists"; listed "$(base "$s")" "$logins" "$leave"
+  case "$s" in departing*|arriving*|copied|rehearsal-*) want="data/${secret} "; role="data 1 secrets ${secret} get" ;; *) want=''; role='' ;; esac
+  expect "${s}, ${logins}: the owner's Secret in force and nothing else" "$(opened)|$(of_move)" "${want}|${role}"
+  expect "${s}, ${logins}: the provisioner's Role is the provisioner's alone" "$(q 'select(.kind == "RoleBinding" and (.metadata.name | test("^provision-"))) | .subjects[] | .namespace + "/" + .name' | sort -u | tr '\n' ' ')" "$([ -z "$(readable)" ] || echo 'provisioning/provisioner ')"
+  job="$(flag "$MJOB" --credential-secret)"; expect "${s}, ${logins}: a run is told no other" "$([ -z "$job" ] || [ "$job" = "--credential-secret data/${secret} " ] && echo yes || echo "$job")" "yes"
 done; done
 
 CASE="names of logins"

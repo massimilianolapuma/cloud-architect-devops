@@ -43,12 +43,6 @@ subjects:
   - kind: ServiceAccount
     name: {{ $prov.serviceAccount }}
     namespace: {{ $prov.namespace }}
-{{- if include "tenant.moveAccount" . }}
-  # The Job of a move connects with the tenant's own login (templates/move.yaml).
-  - kind: ServiceAccount
-    name: tenant-{{ .Values.id }}
-    namespace: {{ $prov.namespace }}
-{{- end }}
 {{- if $hasSource }}
 ---
 # During a tier change the provisioner also reads the source's credential: to freeze the

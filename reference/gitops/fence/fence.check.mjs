@@ -342,6 +342,17 @@ test('W3 the logins of the releases: what the Job may read and is told, what the
   refuses(pick(objects, 'RoleBinding', 'db-ca-tenant-acme'), [['the Role that copies the key', (o) => { o.roleRef.name = 'shared-ca-copier'; }, why], ['the Role with its logins', (o) => { o.roleRef.name = 'provision-tenant-acme'; }, why], ['the product\'s account', (o) => { o.subjects[0].name = 'product-deployer'; }, why], ['another tenant\'s account', (o) => { o.subjects[0].namespace = 'tenant-globex'; }, why], ['one more', (o) => { o.subjects.push(o.subjects[0]); }, why],
     ['another name', (o) => { o.metadata.name = 'db-ca-tenant-globex'; track(o, 'tenant-acme'); }, why]]);
 });
+test('W3 the account of a move reads the owner\'s Secret, and no login of a release', () => {
+  const why = /not one that the tenant chart makes/; const names = (list) => (o) => { o.rules[0].resourceNames = list; };
+  for (const [lists, owner] of [['', 'tenant-acme-db'], ['logins: ["1.8", "owner"]\n', 'tenant-acme-db'], ['logins: ["1.8"]\nloginsLeave: ["owner"]\n', 'tenant-acme--owner-db']]) for (const run of ['departing', 'arriving', 'copied', 'rehearsal-source']) {
+    const objects = tenant(examples[run] + lists); const role = pick(objects, 'Role', 'move-tenant-acme--owner');
+    assert.deepEqual(role.rules, [{ apiGroups: [''], resources: ['secrets'], resourceNames: [owner], verbs: ['get'] }]);
+    refuses(role, [['a login of a release', names(['tenant-acme--r-1-8-db']), why], ['the owner and a login', names([owner, 'tenant-acme--r-1-8-db']), why], ['both of the owner', names(['tenant-acme-db', 'tenant-acme--owner-db']), why], ['another tenant\'s owner', names(['tenant-acme-owner-db']), why],
+      ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['another verb', (o) => { o.rules[0].verbs.push('list'); }, why], ['another name', (o) => { o.metadata.name = 'move-tenant-acme-owner'; track(o, 'tenant-acme'); }, why]]);
+    refuses(pick(objects, 'RoleBinding', 'move-tenant-acme--owner'), [['the provisioner\'s Role', (o) => { o.roleRef.name = 'provision-tenant-acme'; }, why], ['another tenant\'s account', (o) => { o.subjects[0].name = 'tenant-globex'; }, why], ['that name in the tenant\'s namespace', (o) => { o.subjects[0].namespace = 'tenant-acme'; }, why], ['one more', (o) => { o.subjects.push({ ...o.subjects[0], name: 'provisioner' }); }, why]]);
+    refuses(pick(objects, 'RoleBinding', 'provision-tenant-acme'), [['the account of the move', (o) => { o.subjects.push({ kind: 'ServiceAccount', name: 'tenant-acme', namespace: 'provisioning' }); }, why]]);
+  }
+});
 test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts', () => {
   const rule = /not one that the tenant chart makes/; const who = rule;
   const wider = [
@@ -357,6 +368,7 @@ test('W3 rights: the one rule of the tenant chart, for the platform\'s accounts'
   ];
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'provision-tenant-acme'), bindings);
   refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme'), bindings);
+  refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme--owner'), bindings);
   refuses(pick(tenant(file()), 'Role', 'provision-tenant-acme'), [['a name of its own', (o) => { o.metadata.name = 'mine'; track(o, 'tenant-acme'); }, /a kind that the tenant chart does not have there|not one that the tenant chart makes/]]);
 });
 test('W3 what outlives an Application: the account of the product, its rights, the guardrails', () => {
@@ -573,6 +585,8 @@ test('W9 a bad object of a product is refused, and so is one of the platform', (
   const out = (chart) => pick(tenant(examples.departing, chart), 'Job', /--out-/); const shape = /another name or shape/;
   refuses(out({}), [['the wait without its rule', (o) => { delete o.spec.podFailurePolicy; delete o.spec.podReplacementPolicy; }, shape]], ONE);
   refuses(out({ chart: OLD }), [['the longer time without the wait', (o) => { o.spec.activeDeadlineSeconds = 17100; }, shape], ['the rule without the wait', (o) => { o.spec.podFailurePolicy = out({}).spec.podFailurePolicy; }, shape]], PLAIN);
+  refuses(pick(tenant(examples.departing), 'Role', 'move-tenant-acme--owner'), [['another tenant\'s owner', (o) => { o.rules[0].resourceNames = ['tenant-globex-db']; }, why], ['a login of a release', (o) => { o.rules[0].resourceNames.push('tenant-acme--r-1-8-db'); }, why]], ONE);
+  refuses(pick(tenant(examples.departing), 'RoleBinding', 'move-tenant-acme--owner'), [['another account', (o) => { o.subjects[0].name = 'tenant-globex'; }, why]], ONE);
   refuses(pick(tenant(file()), 'RoleBinding', 'product-deployer'), [['another right for the product', (o) => { o.roleRef.name = 'cluster-admin'; }, why]], ONE);
 });
 
