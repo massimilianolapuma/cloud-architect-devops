@@ -317,6 +317,7 @@ release:
 
 - The application mounts the credential of its own release; the migration Job alone mounts the owner's. A program that gets another release's credential stops.
 - The writer takes a login out only after a move *forward* that ended well and is healthy. On the cluster the login then left the server with no new run of the migrator (K1).
+- **The migrator has to take back everything that it gave, the rights on schemas included.** PostgreSQL does not drop a role that still holds a right in a database. Until 2026-12-26 the .NET migrator of the piece left `USAGE` on two schemas, so a login that was shut out could not be dropped (`2BP01`). It is corrected, and seen with .NET and Python (E2, K1). SQL Server and MongoDB drop a login together with its rights, so there the fault would not show.
 - Two other ways were compared. *Two fixed logins in turn*: fewer objects, but a login needs a new password each time it changes release, or old code comes back in with it. *OpenBao makes them*: [no plugin for SQL Server or MongoDB](https://openbao.org/docs/secrets/databases/).
 - A suspension switches off every login of the tenant; a purge has to remove every one.
 
@@ -559,11 +560,11 @@ Runnable piece: `reference/database-releases/`. One change of shape, a renamed a
 task db-releases:check              # offline: the rules, the class check, the charts, the release writer; seconds
 task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
 task ref:database-releases -- postgres   # one engine only
-task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only; about 18 minutes
+task ref:database-releases-cluster  # K1 to K3 through Argo CD, PostgreSQL only, with the Python and the .NET image; about 43 minutes
 task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
 ```
 
-The first needs Node, Helm, yq and GnuPG. The second needs the Podman machine `cad` with Rosetta and 3 GB of free disk in it, the .NET SDK 11, uv, Node and npm. The third needs `cad` and `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, on request, measures how long a returned file waits when nobody ends the old sync.
+The first needs Node, Helm, yq and GnuPG. The second needs the Podman machine `cad` with Rosetta and 3 GB of free disk in it, the .NET SDK 11, uv, Node and npm. The third needs `cad`, the .NET SDK 11 and `task ref:gitops-bootstrap`. `task ref:database-releases-cluster-failures`, on request, measures how long a returned file waits when nobody ends the old sync.
 
 | Take | Path in the piece |
 |---|---|
@@ -673,7 +674,11 @@ Statements about products were read from their documentation on 2026-12-23. The 
     | E6 | No removal without a compared copy of the same run |
     | E7 | Killed at three points: the second run completed. A second migrator exits 12. The lock limit holds |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s, and at `a08799e`, from 23:48 to 00:08 on 2026-12-27, under enforced impersonation: **exit 0, 12 PASS**, in 1,178 s. **All these runs used the image of the Python stack**: migrator, backfill and application.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s, and at `a08799e`, from 23:48 to 00:08 on 2026-12-27, under enforced impersonation: **exit 0, 12 PASS**, in 1,178 s. **Those runs used the image of the Python stack only.**
+  - **The same with both images**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2,570 s, **12 PASS with .NET** (1,096 s) and 12 with Python (980 s). With .NET the login of 1.5 left the server 63 s after the commit that took it out, 37 s with Python. The probe of a server with another CA and another name ran with Python only.
+  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 cases: PostgreSQL 66, SQL Server 37, MongoDB 37. New is a login that was shut out and is then dropped. With the correction taken out by hand that case, and no other, failed with .NET on PostgreSQL (commit `ee626e8`, exit 201 as expected).
+
+    The table is of the first run:
 
     | Id | What passed | Time, one local run each |
     |---|---|---|
@@ -690,7 +695,7 @@ Statements about products were read from their documentation on 2026-12-23. The 
 - **Not exercised:**
   - **The platform's own tenant chart, provisioning Job and notifications.** On 2026-12-24 they were unchanged: the piece lays its files over the charts of `reference/gitops-promotion/`.
   - **Every cloud or managed service**, so every statement about them comes from documentation. RKE2 as well.
-  - **The image of the .NET stack on the cluster**: K1 to K3 were seen with the Python image only. EF Core ran in E0 to E7, against engines in containers. TypeScript, which here serves MongoDB, has no cluster case.
+  - A server with another CA or another name, asked from a Pod with the .NET image. In containers Npgsql refused another CA (E0). SQL Server and MongoDB have no case on the cluster, and so TypeScript, which here serves MongoDB, has none.
   - `task ref:database-releases-cluster-failures` as a task. Its one measure, 16 minutes, was taken by hand.
   - OpenBao as the way to the logins' credentials; a change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
   - A migration repaired after a failure with these charts. In the sample of ADR 0012 it took [42 s with `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
