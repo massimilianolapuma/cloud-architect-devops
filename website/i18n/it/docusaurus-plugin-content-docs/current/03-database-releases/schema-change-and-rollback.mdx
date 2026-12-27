@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: dcbb810ec49715fe5dbe0e439c5f1b2c49d7cf5ed4e236a52738409f371e52ac
+source_sha256: 9d39d1f18aa01b6c8f38f27028387e9182a5641b5d88edf7d706639bf44c5746
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -677,7 +677,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 
   - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Quelle esecuzioni hanno usato solo l'immagine dello stack Python.**
   - **Lo stesso con entrambe le immagini**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2.570 s, **12 PASS con .NET** (1.096 s) e 12 con Python (980 s). Con .NET il login della 1.5 ha lasciato il server 63 s dopo il commit che lo ha tolto, 37 s con Python. La prova di un server con un'altra CA e un altro nome è stata eseguita solo con Python.
-  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 casi: PostgreSQL 66, SQL Server 37, MongoDB 37. La novità è un login che è stato escluso e poi eliminato. Tolta a mano la correzione, quel caso, e nessun altro, è fallito con .NET su PostgreSQL (commit `ee626e8`, exit 201 come atteso).
+  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 casi: PostgreSQL 66, SQL Server 37, MongoDB 37. La novità è un login che è stato escluso e poi eliminato. Tolta a mano la correzione, quel caso, e nessun altro, è fallito con .NET su PostgreSQL (commit `ee626e8`, exit 201 come atteso). Al commit `ffb90f9`, lo stesso giorno: **exit 0** in 832 s, 144 casi. La novità lì è un tenant nuovo il cui elenco nomina già una seconda release: la prima migrazione dà diritti solo al proprio login.
 
     La tabella è della prima esecuzione:
 
