@@ -162,6 +162,7 @@ service_env() { kc -n control-plane get deployment tenant-manager -o json | jq -
 PLACEHOLDER="$(service_env Observer__PlaceholderChart)"
 [ -n "$PLACEHOLDER" ] || fail "tenant-manager does not know the placeholder: it would refuse every tier change"
 expect_eq "$(service_env Observer__ProductsProject)" "products" "tenant-manager: the project of the products"
+expect_eq "$(service_env Logins__Enabled)" "true" "tenant-manager: lists of logins are taken, because this hub has the final layout" # added on 2026-12-27, NOT RUN YET
 expect_eq "$(service_env Observer__CloseSettleSeconds)" "60" "tenant-manager: how late a comparison has to be"
 for set in "nonprod releases dev,test,preprod" "prod releases-prod prod"; do
   read -r part repo envs <<<"$set"

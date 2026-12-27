@@ -645,12 +645,13 @@ part_applicationsets() {
 }
 
 # tenant-manager. Further Helm arguments may follow. closeSettleSeconds: more than this Argo CD keeps what it read (30 s and
-# 5 s of jitter, values/argocd.yaml) and 20 s of a release writer that has looked already.
+# 5 s of jitter, values/argocd.yaml) and 20 s of a release writer that has looked already. logins: this hub has two Applications for each
+# tenant, the fence and the tenant chart of now from its first day, so a tenant with a list can always be closed.
 part_tenant_manager() {
   step "tenant-manager"
   hc upgrade --install tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane \
     -f "${ROOT}/reference/charts/tenant-manager/examples/proof.yaml" --set "observer.placeholderChart=${PLACEHOLDER}" \
-    --set argocd.productsProject=products --set observer.closeSettleSeconds=60 "$@" --wait --timeout 5m
+    --set argocd.productsProject=products --set logins.enabled=true --set observer.closeSettleSeconds=60 "$@" --wait --timeout 5m
   # The image tag does not change between builds of the proof: restart to run the build above.
   kc -n control-plane rollout restart deployment/tenant-manager
   kc -n control-plane rollout status deployment/tenant-manager --timeout=300s
