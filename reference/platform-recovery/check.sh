@@ -102,6 +102,35 @@ mkdir "${WORK}/right"; cp "${OPENED}"/archive/{transit,known-list}.json "${WORK}
 r Bea 9
 tail -n 1 "$LOG" | grep "3 living tenants with both parts: 0 wrong; 1 purged since the archive" >/dev/null || fail "step 9 did not count gone-pr as purged since the archive"
 cp "${WORK}"/right/* "${OPENED}/archive/"
+# P2f, added on 2026-12-27, NOT RUN YET: a hub that one tenant has left, and to which another one is moving. OpenBao is
+# open now, with its roles: it gets the pair of a move, made as the move's own Job makes it. The two rows are written by
+# hand, as tenant-manager writes them: this proof has no second hub. Step 9 then reads both as in a real rebuild.
+bao_as() { # bao_as <service account> <role> <method> <path> [body]: the status, signed in from provisioning
+  local t; t="$(kc -n provisioning create token "$1" --duration=10m)" || fail "no token for $1"
+  t="$(printf '{"role":"%s","jwt":"%s"}' "$2" "$t" | curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -er .auth.client_token)" || fail "OpenBao does not take the sign-in of $1"
+  printf '%s' "${5:-}" | curl -sS -o /dev/null -w '%{http_code}' -X "$3" -H @<(printf 'X-Vault-Token: %s\n' "$t") --data-binary @- "${BAO}/v1/$4"
+}
+PAIR=transit/keys/tenant-pr-come--move-2
+registry_sql() { sql control-plane registry registry; }
+bao_connect; kc -n provisioning create serviceaccount tenant-pr-come >/dev/null
+expect_eq "$(bao_as tenant-pr-come tenant-move POST "$PAIR" '{"type":"rsa-4096"}')" 200 "the pair of a move"
+no Cleo "pr-come: in OpenBao and not in the registry" 9 # control: nobody knows its tenant
+registry_sql <<'ROWS'
+INSERT INTO tenants (id, display_name, env, tier, cluster, class, ring, state, generation, updated_at, hub_move)
+  VALUES ('pr-come', 'Arrives', 'test', 'standard', 'in-cluster', 'customer', 'standard', 'arriving', 2, now(),
+    '{"Hub":"site-b","HubGeneration":1,"Build":"sha256:0","Stored":false,"Accepted":false,"Rehearsing":false,"HasDeparted":false,"Taken":false}');
+UPDATE tenants SET state = 'departed', hub_move = jsonb_build_object('Stop', 1, 'Hub', 'site-b', 'HubGeneration', 2, 'Paper', E'x\nkind: departure\nx',
+    'Stored', true, 'HasDeparted', true, 'Taken', true, 'Accepted', false, 'Rehearsing', false) WHERE id = 'pr-acme';
+ROWS
+r Dora 9
+tail -n 1 "$LOG" | grep "3 living tenants with both parts: 0 wrong" >/dev/null || fail "step 9 with a departed tenant and a move under way"
+# As it was: the rows, the pair and its account.
+registry_sql <<<"DELETE FROM tenants WHERE id = 'pr-come'; UPDATE tenants SET state = 'ready', hub_move = NULL WHERE id = 'pr-acme'"
+bao_connect
+expect_eq "$(bao_as provisioner provisioner POST "${PAIR}/config" '{"deletion_allowed":true}' | cut -c1)$(bao_as provisioner provisioner DELETE "$PAIR")" 2204 "the pair, deleted as at the end of a move"
+kc -n provisioning delete serviceaccount tenant-pr-come >/dev/null
+pass "P2f step 9 opens the OpenBao of a hub that a tenant has left and to which another one is moving; the pair of a tenant that nobody knows is refused"
+
 bea_takes() { # Bea's step 9 runs, and OpenBao has its mark
   REBUILD_BY=Bea bash "${PR}/rebuild.sh" "$INC" 9 > "${WORK}/step-9" 2>&1 & JOB=$!
   has_taken() { local id; id="$(incident read | jq -er '[.steps[] | select(.step == 9 and .by == "Bea" and (.ended or .failed | not)) | .id][0] // empty')" && [ -n "$id" ] && [ "$(bao_mark "$(bao_sts)")" = "$id" ]; }

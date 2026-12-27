@@ -35,6 +35,9 @@ public sealed class ObserverOptions
     /// <summary>After how long a purge that waits for the last Pod is reported.</summary>
     public int PurgePodsLateMinutes { get; set; } = 30;
 
+    /// <summary>After how long a move between hubs is reported, counted from the signature of its <c>arrival</c>. A day.</summary>
+    public int MoveLateMinutes { get; set; } = 24 * 60;
+
     /// <summary>
     /// How much later than the commit that shut the door a comparison has to be, to say that no release waits: more than
     /// Argo CD keeps what it read of a repository, and the time after which a release writer that has looked gives up.

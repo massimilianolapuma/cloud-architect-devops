@@ -62,6 +62,7 @@ PostgreSQL and a second OpenBao, in containers. The stand-in is the cluster of t
 |---|---|
 | M4 | After the signed list of ids only the other hub onboards |
 | D5 | A refused arrival that had a database: database, credential and pair are gone before `refused` is signed; its own key and an empty namespace stay (D5d) |
+| L1, **written on 2026-12-27, not run yet** | A move under way for longer than the limit (one minute here) is reported once, counted from the signature of `arrival`, also after a restart of the service. Beside D5: the key that a refused arrival leaves is in the list of names that a comparison reads; that the comparison calls it nobody's is K1 of `reference/platform-recovery/t2.sh`, not run yet either |
 | A1 | Prepared: an account and the Job of the pair, nothing else. Arriving: an empty database, no credential, and no product although the writer of releases runs (T2) |
 | A2 | A rehearsal with real files: opened, loaded, compared, emptied; it gives no right to accept (T3: 1, 7) |
 | A3 | The files of a rehearsal in the place of a stop are refused before anything is loaded (T3: 7) |

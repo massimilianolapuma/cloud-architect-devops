@@ -141,6 +141,7 @@ spec:
             - {name: Observer__PlaceholderAfterMinutes, value: {{ .Values.observer.placeholderAfterMinutes | quote }}}
             - {name: Observer__DeletionLateMinutes, value: {{ .Values.observer.deletionLateMinutes | quote }}}
             - {name: Observer__PurgePodsLateMinutes, value: {{ .Values.observer.purgePodsLateMinutes | quote }}}
+            - {name: Observer__MoveLateMinutes, value: {{ .Values.observer.moveLateMinutes | int | quote }}}
             - {name: Observer__CloseSettleSeconds, value: {{ .Values.observer.closeSettleSeconds | quote }}}
             - {name: Observer__ProvisioningNamespace, value: {{ .Values.observer.provisioningNamespace | quote }}}
             - {name: Observer__FailedAfterMinutes, value: {{ .Values.observer.failedAfterMinutes | quote }}}

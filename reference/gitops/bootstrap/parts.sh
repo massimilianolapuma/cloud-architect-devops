@@ -387,6 +387,10 @@ bao_configure() {
     | bao_root PUT sys/policies/acl/platform-archiver
   echo '{"bound_service_account_names":["platform-archiver"],"bound_service_account_namespaces":["control-plane"],"token_policies":["platform-archiver"],"token_ttl":600}' \
     | bao_root POST auth/kubernetes/role/platform-archiver
+  # The names of the keys in Transit, for the comparison (platform-recovery/read-transit-keys.sh): the list and nothing else.
+  bao_policy platform-key-names
+  echo '{"bound_service_account_names":["platform-key-names"],"bound_service_account_namespaces":["control-plane"],"token_policies":["platform-key-names"],"token_ttl":120,"token_max_ttl":120}' \
+    | bao_root POST auth/kubernetes/role/platform-key-names
   # reference/operator-access (OA-D26). Everything that can be fixed in advance is created
   # here, with the root token, from the files in openbao/: the piece's ACL policies, its two
   # secrets engines with the response keys left in clear in the audit log, the Kubernetes

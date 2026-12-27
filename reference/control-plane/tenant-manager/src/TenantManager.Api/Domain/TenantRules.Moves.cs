@@ -773,6 +773,21 @@ public static partial class TenantRules
     // ---- at both
 
     /// <summary>
+    /// The generation of the arrival, which names a move at both hubs, while something of that move is at this hub; null for a tenant in no
+    /// move. At the source: from the stop to the call-off or the target's answer, and while a rehearsal runs. At the target: from the
+    /// preparation until the files are gone, after the acceptance or after a refusal.
+    /// </summary>
+    public static int? MoveUnderWay(Tenant tenant) => tenant.HubMove is not { } move ? null : tenant.State switch
+    {
+        TenantStates.Departing => move.ArrivalGeneration,
+        TenantStates.Departed => move.Taken ? null : move.HubGeneration,
+        TenantStates.Arriving => tenant.Generation,
+        TenantStates.Refused => move is { ArrivalGone: true, OldCopy: false, Stored: true } ? null : tenant.Generation,
+        TenantStates.Deleting or TenantStates.Deleted => null,
+        _ => move.Rehearsing ? move.ArrivalGeneration : move.Accepting ? tenant.Generation : null,
+    };
+
+    /// <summary>
     /// What a refusal carries to a source that the tenant never left for that arrival. Only the refusal of the very arrival for
     /// which the tenant is stopped now marks the row, as closed as the target had it: called off, it stays closed. Any other, an
     /// old one that is shown again too, changes no row: it is written down as not in force here, and a person gives the order.

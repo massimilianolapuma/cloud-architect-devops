@@ -33,6 +33,8 @@ public static class RecoveryCommand
                                             the signed records of the moves between hubs, from the store of the settings
                                             (Moves:*); the two people who say that a store that came back older has
                                             everything again; or the one who says that this hub has taken part in no move
+          --transit-keys <json>             the names of the keys in OpenBao, which reference/platform-recovery/read-transit-keys.sh
+                                            printed. Without it the list says that nobody read them
           --accept-empty-repository         a person says that an empty tenants repository is right
         """;
 
@@ -169,7 +171,7 @@ public static class RecoveryCommand
         {
             return null;
         }
-        string? incident = null, known = null, file = null, list = null, registryAt = null, openBaoAt = null, moves = null;
+        string? incident = null, known = null, file = null, list = null, registryAt = null, openBaoAt = null, moves = null, keys = null;
         var clusters = new Dictionary<string, string?>(StringComparer.Ordinal);
         var signatures = new List<string>();
         var acceptEmpty = false;
@@ -192,6 +194,7 @@ public static class RecoveryCommand
                 "--registry-at" => Once(ref registryAt, value),
                 "--openbao-at" => Once(ref openBaoAt, value),
                 "--move-records" => (value == "store" || (value.Split(':', 2) is ["none" or "store", var who] && !string.IsNullOrWhiteSpace(who) && who == Read.Printable(who) && (value[0] == 'n' || TwoNames(who).Length is 1 or 2))) && Once(ref moves, value),
+                "--transit-keys" => Once(ref keys, value),
                 "--out" => Once(ref file, value),
                 "--list" => Once(ref list, value),
                 "--signature" => Add(signatures, value),
@@ -207,7 +210,7 @@ public static class RecoveryCommand
         var compare = args[1] == "compare";
         return incident is null || known is null || registryAt is null || openBaoAt is null || moves is null || clusters.Count == 0 || (compare ? file is null || list is not null || signatures.Count > 0 : list is null || file is not null)
             ? null
-            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt), moves.StartsWith("none:", StringComparison.Ordinal) ? moves["none:".Length..].Trim() : null) { StoreBy = moves.StartsWith("store:", StringComparison.Ordinal) ? TwoNames(moves["store:".Length..]) : [] }, file, list, signatures);
+            : new Call(new RecoveryInputs(incident, known == "none" ? null : known, clusters, acceptEmpty, new RestoredTo(registryAt, openBaoAt), moves.StartsWith("none:", StringComparison.Ordinal) ? moves["none:".Length..].Trim() : null) { StoreBy = moves.StartsWith("store:", StringComparison.Ordinal) ? TwoNames(moves["store:".Length..]) : [], TransitKeysFile = keys }, file, list, signatures);
     }
 
     /// <summary>`Bea, Cleo` or `Bea and Cleo`; the second form passes the runbook's script as one person's name does.</summary>

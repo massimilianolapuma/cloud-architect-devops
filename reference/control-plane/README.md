@@ -129,7 +129,13 @@ What a tenant looks like:
   - The last known list says in `departed` which ids have left. It can only close. A list from before it said so is no "no", and the comparison says that to those who sign.
   - A living cluster is read with `reference/platform-recovery/read-cluster.sh <kube context>`, new for every `compare` and every `apply`. A file that does not say that all five kinds were asked for is refused, because a kind that is missing looks like a tenant that was purged.
   - What a restored row says was *seen applied* is as old as its backup. A suspension keeps it only where its file stays and the living cluster says it too; otherwise it is `asked` again. A `ready` tenant whose file has to be written goes back to `provisioning`.
-  - The comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
+  - *Keys of nobody.* With `--transit-keys <file>`, which `reference/platform-recovery/read-transit-keys.sh <kube context>` makes, the list names each key
+    in OpenBao's Transit that belongs to no tenant and to no move under way, with the reason: a refused arrival, a deleted tenant, a pair whose move has
+    ended, an id that no source knows. **It only lists**: a person looks once more and deletes by name. A key whose tenant is undecided or in doubt is
+    said to be open. The service has no access to OpenBao; the names come through a role that may list names and read no key.
+    Without the option, the list says `KEYS NOT READ`. If tenants that live here have no key in the file, it says that this is not the whole list. The
+    end of a refused arrival deletes its pair; the tenant's own key `tenant-<id>` stays, and until 2026-12-27 nothing named it.
+  - Otherwise the comparison does not see OpenBao. `--registry-at` and `--openbao-at` say to which moment each was brought back: two known moments that differ are refused; an unknown one is a condition on the list, which names the deleted tenants whose keys may be back.
   - A closing by name in the incident file that does not fit (another generation than the one that wins, or one that nobody knows) blocks the list until a later order names the right one. For a tenant that has moved or is in doubt, `suspend` counts for the id: it closes whichever generation wins.
   - *A lost cluster.* When a person declares a cluster `lost`, every tenant on it is marked `gone` and closed, an active one too: a cluster built new has empty databases under the same names. The list says it of each and gives the count. `POST /data-restorations` `{ tenants: [{ id, generation }] }` (`offboarder`) records up to 500 restores in one step, all or none; there is no "all". A recorded restore answers the loss of that incident, also in a second run; the same cluster lost in another incident marks its tenants again. Not exercised on a cluster.
   - *Who does what after a lost cluster:*
@@ -373,6 +379,14 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 
 `409`: refused, with the reason. `503`: the store, the cluster or the head of the tenants repository cannot be read, so nothing was decided.
 
+- **A move of more than a day is reported**, at both hubs, once: the event `move-late` and an `ALERT` in the log after `Observer:MoveLateMinutes`
+  (1,440), and `move.underWaySince` and `move.late` in the API. It is only a report: nothing is called off, and nobody is closed.
+  - *Under way*: from the preparation, the stop or the rehearsal until nothing of the move is at this hub: called off, answered (source), or its files
+    gone after the acceptance or the refusal (target). A tenant accepted while it was closed counts until its first resume: its files are here until then.
+  - *Since when*: the hour inside the signature of `arrival`. It is the first record of a move, the same file in both stores, and is never written anew;
+    a `copied` is made again with every stop. So a restart, or a registry from a backup, does not set the time back. The records' text has no hour, and
+    the event names what was counted (`countedFrom`). Before the key pair is made nothing is signed: then it is the registry's own event.
+  - The hour is that of the hub that signed. *Limits*: a registry that lost the event says it once more. A tenant in doubt, or a hub that stops, has its own alert and not this one.
 - **An order to close** is written down in every state. In `departing`, `prepared` and `arriving` it is accepted, and the move carries it.
   Where the tenant is at the other hub the answer is `409` and names that hub; the API shows it as `move.notInForce`, and the event kind ends
   in `-not-in-force`. An offboarding at a hub whose tenant was taken is of the copy that is left there, and the answer says so.

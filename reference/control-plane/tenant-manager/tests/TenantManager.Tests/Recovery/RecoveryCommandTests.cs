@@ -61,6 +61,22 @@ public sealed class RecoveryCommandTests : IClassFixture<SignersFixture>, IDispo
         Assert.Equal("suspended/1 | suspended/1", _s.Now("acme"));
     }
 
+    /// <summary>The names of the keys come as a file, as the living clusters do; without the option the list says that nobody read them.</summary>
+    [Fact]
+    public async Task TheNamesOfTheKeys_ComeWithAnOption()
+    {
+        var keys = Path.Combine(_s.Repo.Root, "keys.json");
+        await File.WriteAllTextAsync(keys, """{"kind":"TransitKeyNames","keys":["tenant-acme","tenant-initech","tenant-ghost"]}""");
+
+        Assert.Equal(0, (await Run(["recovery", "compare", .. Sources(), "--transit-keys", keys, "--out", List])).Code);
+        Assert.Contains("nobody  tenant-ghost", await File.ReadAllTextAsync(List));
+
+        await File.WriteAllTextAsync(keys, """{"errors":["permission denied"]}""");
+        Assert.Equal(1, (await Run(["recovery", "compare", .. Sources(), "--transit-keys", keys, "--out", List + "2"])).Code);
+        Assert.False(File.Exists(List + "2"));
+        Assert.Equal(2, (await Run(["recovery", "compare", .. Sources(), "--transit-keys", keys, "--transit-keys", keys, "--out", List + "3"])).Code);
+    }
+
     /// <summary>One name, or two; the form of the call is no refusal, what is missing is.</summary>
     [Theory]
     [InlineData("store:Bea", 1)]

@@ -166,6 +166,7 @@ public sealed class TenantObserver(
 
     private readonly HashSet<(string, int)> _withoutProduct = [];
     private IReadOnlyList<string> _windowsDiffer = [];
+    private readonly Dictionary<(string, int), DateTimeOffset> _signedAt = [];
 
     private TimeSpan Deadline => TimeSpan.FromMinutes(options.FailedAfterMinutes);
 
@@ -214,8 +215,61 @@ public sealed class TenantObserver(
             }
         }
         products.PublishPods(pods);
+        await ObserveMovesAsync(tenants.Where(t => doubts?.ContainsKey(t.Id) != true), ct);
         await ObserveProductsAsync(tenants, ct);
         await CompareWindowsAsync(ct);
+    }
+
+    /// <summary>
+    /// A move that is under way for longer than the limit: one event and one alert, whichever hub this is, and the API shows it. Nothing
+    /// is called off and nobody is closed. The time counts from the signature of <c>arrival</c>: it is the first record of a move, the same
+    /// file in the stores of both hubs, and it is never written anew, while a <c>copied</c> is made again with every stop. The hour is
+    /// inside the signature. So neither a restart nor a registry from a backup sets it back. An event that the registry lost is said again.
+    /// </summary>
+    private async Task ObserveMovesAsync(IEnumerable<Tenant> tenants, CancellationToken ct)
+    {
+        if (moves is null)
+        {
+            return;
+        }
+        var underWay = new Dictionary<string, MoveTime>(StringComparer.Ordinal);
+        foreach (var tenant in tenants)
+        {
+            if (TenantRules.MoveUnderWay(tenant) is not { } generation)
+            {
+                continue;
+            }
+            try
+            {
+                var (since, from) = await MovesSinceAsync(tenant, generation, ct);
+                var late = clock.GetUtcNow() - since >= TimeSpan.FromMinutes(options.MoveLateMinutes);
+                underWay[tenant.Id] = new MoveTime(since, late);
+                if (late && !(await store.EventsAsync(tenant.Id, ct)).Any(e => e.Kind == EventKinds.MoveLate && (int?)e.Detail?["generation"] == generation))
+                {
+                    await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.MoveLate, null,
+                        new JsonObject { ["generation"] = generation, ["since"] = Text(since), ["countedFrom"] = from, ["state"] = tenant.State }, ct);
+                    logger.LogError("observer: ALERT: the move of {Tenant} as generation {Generation} is under way since {Since:O}, and the tenant is {State} here: finish it, or call it off. Its files stay at this hub until then",
+                        tenant.Id, generation, since, tenant.State);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "observer: nobody can tell this round since when {Tenant} moves", tenant.Id);
+            }
+        }
+        products.PublishMoves(underWay);
+    }
+
+    /// <summary>What names the hour, too: only a preparation that has no key pair yet, for which nothing is signed, counts from the registry.</summary>
+    private async Task<(DateTimeOffset Since, string From)> MovesSinceAsync(Tenant tenant, int generation, CancellationToken ct)
+    {
+        if (!_signedAt.TryGetValue((tenant.Id, generation), out var at) && await moves!.ArrivalSignedAtAsync(tenant.Id, generation, ct) is { } signed)
+        {
+            _signedAt[(tenant.Id, generation)] = at = signed; // a record never changes
+        }
+        return at != default ? (at, MoveRecord.NameOf(tenant.Id, generation, RecordKinds.Arrival))
+            : (await store.EventsAsync(tenant.Id, ct)).FirstOrDefault(e => e.Generation == tenant.Generation && e.Kind == EventKinds.ArrivalPrepared) is { } prepared
+                ? (prepared.At, "the registry's event arrival-prepared: nothing is signed yet") : (tenant.UpdatedAt, "the registry's row: the store has no arrival");
     }
 
     private Task<TenantParts> PartsAsync(Tenant tenant, CancellationToken ct) => TenantParts.ReadAsync(cluster, repository, options, tenant.Id, ct);
