@@ -67,7 +67,7 @@ function cluster() {
     clock: 1, port, heads, placeholder: NEW, tenants: [{ id: 'acme', env: 'prod', chart: builds['1.6.1'].chart }, { id: 'beta', env: 'test' }],
     rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false, waits: false, logins: false, pending: false }))),
     sets: Object.fromEntries(['tenants-nonprod', 'tenants-prod'].map((x) => [x, { ...set(x, NEW), status: {} }])), applications: {}, projects: { tenants: project('tenants'), products: project('products') },
-    replicas: { 'argocd/argocd-applicationset-controller': 1, 'control-plane/tenant-manager': 1 }, release: { argocd: { project: 'tenants', productsProject: '' } },
+    replicas: { 'argocd/argocd-applicationset-controller': 1, 'control-plane/tenant-manager': 1 }, release: { argocd: { project: 'tenants', productsProject: '' }, logins: { enabled: false } },
     policies: [{ metadata: { name: 'tenant-fence' }, spec: { variables: ['product', 'outlives'].map((name) => ({ name })) } }, { metadata: { name: 'product-fence' }, spec: {} }],
     settings: { 'application.sync.impersonation.enabled': 'true', 'application.sync.impersonation.enforced': 'true' },
     objects: [...mine.map(([g, k, x]) => object(g, k, 'tenant-acme', x)), account('tenant-acme'), account('tenant-beta')],
@@ -184,6 +184,34 @@ test('a tenant with logins of its releases: plan and apply refuse before anythin
     assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was); without();
   }
   await ok(c, 'apply', c.folder, '--writer-stopped');
+});
+const fence = (...variables) => (x) => { x.policies[0].spec.variables = variables.map((name) => ({ name })); };
+test('lists of logins: the last act of a change-over, only under the fence of the end; back turns them off before anything else', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder);
+  await refused(c, /changed over with this folder/, 'logins', c.folder); // before the change-over
+  await ok(c, 'apply', c.folder, '--writer-stopped'); assert.equal(c.read().release.logins.enabled, false);
+  c.forget(); await refused(c, /tenant-fence/, 'logins', c.folder); assert.deepEqual(c.did(), []); // the fence of step 0 is still there
+  c.write(fence('loginNames')); await ok(c, 'logins', c.folder);
+  assert.deepEqual(c.did(), ['helm logins=true', 'scale tenant-manager 1 productsProject=products']); assert.equal(c.read().release.logins.enabled, true);
+  await ok(c, 'logins', c.folder); // again
+
+  // Back, with the fence of the end still there: from now on nobody gets a list, and the fence can be exchanged.
+  c.forget(); await refused(c, /logins\.enabled is off now/, 'back', c.folder);
+  assert.deepEqual(c.did(), ['helm logins=false', 'scale tenant-manager 1 productsProject=products']); assert.deepEqual(open(c)[0], [null, null]);
+  c.write(fence('product', 'outlives')); c.forget(); await ok(c, 'back', c.folder); assert.equal(c.read().release.logins.enabled, false);
+});
+test('back turns the lists of logins off first, also when nothing else is in its way', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped'); c.write((x) => { x.release.logins.enabled = true; });
+  c.forget(); await ok(c, 'back', c.folder);
+  assert.deepEqual(c.did().slice(0, 3), ['helm logins=false', 'scale tenant-manager 1 productsProject=products', 'scale tenant-manager 0 productsProject=products']);
+});
+test('back leaves the lists of logins on where a tenant has one: there is no way back, and nothing was changed', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped'); c.write((x) => { x.release.logins.enabled = true; x.rows = JSON.stringify(JSON.parse(x.rows).map((r) => ({ ...r, logins: r.id === 'beta' }))); });
+  c.forget(); await refused(c, /beta: its row has logins/, 'back', c.folder); assert.deepEqual(c.did(), []); assert.equal(c.read().release.logins.enabled, true);
+});
+test('back stops where the lists of logins cannot be turned off, and the hub stays open', async () => {
+  const c = cluster(); await ok(c, 'plan', c.folder); await ok(c, 'apply', c.folder, '--writer-stopped'); c.write((x) => { x.release.logins.enabled = true; x.failOn = 'logins.enabled=false'; }); const was = open(c);
+  c.forget(); const said = await refused(c, /not turned off/, 'back', c.folder); assert.doesNotMatch(said, /THE HUB IS SHUT/); assert.deepEqual(c.did(), []); assert.deepEqual(open(c), was);
 });
 // What the service did last, between the look and its stop: no file shows it.
 const LATE = [['a list of logins that was asked for', { logins: true, pending: true }, /beta.*its row has logins/], ['its commit alone', { pending: true }, /beta.*outbox/], ['a row that waits', { waits: true }, /beta.*product_waits/], ['a commit that is still to be written', { pending: true }, /beta.*outbox/], ['a tenant that is being opened', { state: 'provisioning' }, /beta: is provisioning/]];

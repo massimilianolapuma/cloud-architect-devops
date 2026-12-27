@@ -102,7 +102,14 @@ function helm() {
   const rest = args.slice(2);
   if (rest[0] === 'get') return out(s.release);
   if (rest.includes('--help')) return out('--force-conflicts');
-  if (rest[0] === 'upgrade') { s.release.argocd.productsProject = /argocd\.productsProject=(\S*)/.exec(rest.join(' '))[1]; return did(`helm productsProject=${s.release.argocd.productsProject}`); }
+  if (rest[0] === 'upgrade') {
+    if (s.failOn && rest.join(' ').includes(s.failOn)) { s.failOn = null; return bad('the connection was lost'); }
+    const set = (name) => new RegExp(`${name.replace('.', '\\.')}=([^\\s,]*)`).exec(rest.join(' '))?.[1]; const line = []; const [project, logins] = [set('argocd.productsProject'), set('logins.enabled')];
+    if (project !== undefined) { s.release.argocd.productsProject = project; line.push(`productsProject=${project}`); }
+    if (logins !== undefined && String(s.release.logins?.enabled) !== logins) { s.release.logins = { enabled: logins === 'true' }; line.push(`logins=${logins}`); }
+    if (s.release.logins?.enabled && !s.release.argocd.productsProject) return bad('logins.enabled needs argocd.productsProject');
+    return did(`helm ${line.join(' ')}`);
+  }
   return bad(`not known here: helm ${rest.join(' ')}`);
 }
 const was = structuredClone(s);
