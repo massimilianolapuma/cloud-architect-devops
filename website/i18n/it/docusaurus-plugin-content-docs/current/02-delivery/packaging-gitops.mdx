@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: b3e3693c133d50fe6f20fb61c60402ea29735c2bd88122b5a66102643b41d56c
+source_sha256: a5452c12f267c182fe5bc5047442f6dae0e87fc3edd0329e2887ee913064b95b
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -405,6 +405,8 @@ Un hub di prima del 2026-12-26 ha il prodotto dentro la Application del tenant. 
 1. **Il recinto del passaggio**, `reference/gitops/split/one-application/tenant-fence.yaml`, e `product-fence` accanto a esso. Il vecchio recinto dell'hub rifiuta il nuovo chart del tenant, e quello finale rifiuta un prodotto nella Application del tenant. Questo lascia passare entrambe le disposizioni, e rifiuta comunque un oggetto errato di un prodotto.
 2. **Le sync window di `tenants`, scritte anche in `products`**, per `tenant-<id>--product`. Altrimenti dal primo minuto una release raggiunge il prodotto fuori dalla sua finestra. `plan` nomina una finestra che manca, ma solo per i tenant che ci sono.
 
+**Un hub il cui OpenBao non ha ancora TLS lo riceve insieme al nuovo chart del tenant**, perché questo chart raggiunge OpenBao solo con TLS. È un solo breve fermo della piattaforma, e non è mai stato provato: `reference/gitops/bootstrap/README.md`, "From OpenBao without TLS".
+
 **Poi, con sync ordinarie, che non cambiano nulla per un tenant**: il nuovo chart del tenant; il progetto `products`, e un account in ogni progetto, e solo allora l'impersonation, imposta; il nuovo segnaposto nel registry, con il suo digest negli ApplicationSet e in `tenant-manager`, tutto insieme; il nuovo `tenant-manager`, con l'impostazione `argocd.productsProject` ancora vuota. Il progetto `tenants` mantiene i tipi di un prodotto fino alla fine.
 
 **Il passaggio vero e proprio**, un hub alla volta, prima quelli senza produzione:
@@ -779,6 +781,7 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
       | S6 | Con l'impersonation spenta, rifiutato dal recinto; con essa accesa, sincronizzato come `product-deployer` del tenant |
       | O6 | Un commit di release non firmato accanto a una sospensione: il login chiuso, la sospensione non applicata per 180 s, e applicata dopo il sigillo. Prima della sospensione la Application diceva `Synced` e `Healthy` accanto all'errore |
 
+    - TODO-RUN: task ref:product-changeover
     - `task ref:product-changeover`, 2026-12-26, commit `2a4756f`: **exit 0** in 1.570 s, 2 casi superati (stesso file). X1: un tenant standard, uno premium e uno sospeso con gli stessi Pod, riavvii e righe dopo; un oggetto estraneo, e una seconda Application senza le marcature, lo fermano. X2: ritorno e di nuovo avanti con gli stessi Pod, una sospensione applicata in ciascuna disposizione, e `back` rifiutato mentre un tenant veniva aperto. **L'hub è stato chiuso per 157 s, 157 s e 159 s**, con tre piccoli tenant: nessuna cifra per un hub con molti.
     - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4.166 s, `All 16 control-plane assertions passed.` `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9.299 s, `All 13 assertions of the slow and failure cases passed`, da C1 a C9 e C11 in una sola esecuzione. [Che cosa hanno mostrato](/01-multi-tenant/control-plane.mdx#stato-di-verifica).
     - `task ref:gitops-promotion`, 2026-12-26, commit `a08799e`: **exit 0** in 3.647 s, da G1 a G11. L'esempio mantiene una sola Application per ogni tenant; la novità è che le sue sync sono girate con l'impersonation imposta.

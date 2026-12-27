@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: a0066fd438b8034e55eb23ac11057c6ab10ba7b12aad2b7155055322c66434d6
+source_sha256: a6cabbcc38722ff16326f6cb7eb6011ac0dd95ea9cea531c8d82348cc6c112ba
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -424,7 +424,7 @@ Dopo `taken` o `refused` la coppia viene cancellata. *Proposto per i prodotti*: 
 
 La raccomandazione è di tenerla chiusa. Vale la pena riconsiderarlo se una prova generale mostra che i campi costituiscono la maggior parte di un fermo che un tenant non accetta.
 
-**Una condizione prima che qualsiasi tenant si sposti: OpenBao è raggiunto via TLS con un certificato verificato, in entrambi gli hub.** Altrimenti qualcuno nel mezzo potrebbe leggere le password, o mettere una propria chiave pubblica al posto di quella della destinazione, e l'origine sigillerebbe i dati del tenant per lui. **La prova locale non ha questo.**
+**Una condizione prima che qualsiasi tenant si sposti: OpenBao è raggiunto via TLS con un certificato verificato, in entrambi gli hub.** Altrimenti qualcuno nel mezzo potrebbe leggere le password, o mettere una propria chiave pubblica al posto di quella della destinazione, e l'origine sigillerebbe i dati del tenant per lui. Ogni client dei pezzi eseguibili lo fa dal 2026-12-27, senza modo di aggirarlo. [Che cosa un'installazione deve aggiungere](/01-multi-tenant/control-plane.mdx#sicurezza-del-control-plane): un rinnovo a una data, e un avviso.
 
 **2. Azure SQL Managed Instance.** Con una chiave gestita dal servizio i suoi database non possono andare su SQL Server; con una chiave del cliente [la destinazione deve avere accesso a quella stessa chiave](https://learn.microsoft.com/azure/azure-sql/managed-instance/managed-instance-link-migrate?view=azuresql). Due vie, in quest'ordine, entrambe **[account]**:
 
@@ -612,8 +612,8 @@ Vanno in un unico file, `target.json`. Dopo di esso nessuno dovrebbe dover chied
 - **Un ripristino a un momento precedente allo spostamento**: non costruito, nessuna prova (Q4).
 - **Il prodotto avviato sulla copia prima del punto di non ritorno**: si è deciso di non costruirlo. In una prova preliminare un piccolo prodotto sostitutivo è stato avviato così.
 - **Come un prodotto apre i propri campi cifrati**: una questione dell'ADR 0005.
-- **TLS verso OpenBao**, una condizione per il primo tenant.
-- **Due residui che nulla segnala.** Uno spostamento di un tenant che dura più di un giorno non genera alcun alert, quindi uno spostamento dimenticato conserva i suoi file nell'hub. Dopo un arrivo rifiutato la chiave del tenant resta nell'OpenBao di destinazione, e nessun elenco la nomina. Una persona deve cercare entrambi.
+- **Il certificato di OpenBao.** TLS con un certificato verificato, la condizione per il primo tenant, è costruito dal 2026-12-27. Ciò che un'installazione richiede ancora è un rinnovo a una data e un avviso: il certificato scade dopo 90 giorni, e qui nulla fa né l'una né l'altra cosa. cert-manager come emittente, un cambio di CA e la conversione di un'installazione senza TLS non sono mai stati provati ([i dettagli](/01-multi-tenant/control-plane.mdx#sicurezza-del-control-plane)).
+- **Che cosa lascia uno spostamento.** *Uno spostamento che qualcuno ha dimenticato* conserva i suoi file nell'hub. Entrambi gli hub lo segnalano una volta quando è in corso da più di un giorno (un'impostazione): un evento, un allarme nel log e due campi nella API. Il tempo si conta dalla firma di `arrival`, quindi un riavvio non lo azzera. Nulla viene annullato per questo. *La chiave di un arrivo rifiutato* resta nell'OpenBao di destinazione. Solo [il confronto dopo un disastro](/04-business-continuity/platform-recovery.mdx#chiavi-transit) elenca chiavi così. **Perciò nel lavoro ordinario una persona annota ancora l'id del tenant**, e il team della piattaforma cancella la chiave se il tenant non arriva.
 - **I tenant su SQL Server e MongoDB non possono spostarsi**: non hanno un Job che copi, carichi o confronti. Anche chi possa caricare lì è aperto, perché un restore è un diritto del server.
 - **Una seconda persona alla partenza, rilasci trattenuti, immagini, evidenza e backup**: [nessun servizio li controlla](#che-cosa-nessun-servizio-controlla). Lo script chiede tutto tranne i rilasci trattenuti.
 - **Sforzo**: quali passi ha fatto uno script, quali richiedono una persona, quante righe differiscono tra due target. Questi numeri arrivano con la prova completa, e oggi non se ne conosce nessuno. Non si sa neppure se cinque persone riescano a gestirlo.
@@ -704,7 +704,7 @@ cd reference/provider-migration
 
 **Da cambiare prima dell'uso:**
 
-- **Raggiungere OpenBao via TLS**, con un certificato verificato, in entrambi gli hub.
+- **Rinnovare il certificato di OpenBao a una data, e avere un avviso prima che scada**, in entrambi gli hub. Gli script e i Job raggiungono OpenBao solo con TLS; nulla si rinnova da sé.
 - **Dare al record store un posto reale**: fuori dall'hub, sotto altri amministratori, con un lock. Nella prova è un container.
 - **Dire allo script come chiedere**: nel file degli hub, il programma che stampa il record di evidenza di una build, e quello che chiede al registry le sue immagini. Senza il secondo, un nome è tutto ciò che ha.
 - **Spostare nei servizi i controlli di [questo elenco](#che-cosa-nessun-servizio-controlla)**, anzitutto la seconda persona alla partenza. Fino ad allora nessuno chiama i servizi se non tramite lo script (proposto).
@@ -721,7 +721,7 @@ cd reference/provider-migration
 **Prima del primo tenant**
 
 - [ ] Costruisci l'hub di destinazione da Git, con un nuovo OpenBao, un nuovo repository dei tenant e chiavi proprie.
-- [ ] Metti TLS con un certificato verificato tra OpenBao e tutto ciò che lo chiama, in entrambi gli hub.
+- [ ] Metti TLS con un certificato verificato tra OpenBao e tutto ciò che lo chiama, in entrambi gli hub, con un rinnovo pianificato e un allarme sulla data.
 - [ ] Scambia le chiavi pubbliche degli hub, e leggi le fingerprint ad alta voce con due persone.
 - [ ] Copia le immagini per digest, e verifica ogni firma e attestazione a destinazione.
 - [ ] Decidi chi copia le immagini di ogni rilascio che l'origine fa durante le ondate.
@@ -766,6 +766,9 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
     | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
 
+  - TODO-RUN: task ref:provider-migration-jobs
+  - TODO-RUN: task ref:provider-migration-source
+  - TODO-RUN: task ref:provider-migration-target
   - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`, con due Application per ogni tenant: **exit 0, 15 casi**, 2.279 s con il nuovo profilo. Il sostituto è quello dell'esecuzione qui sotto. Novità: con un Pod del tenant rimasto il Job ha aspettato una volta, 120 s come impostato per la prova, ha nominato il Pod ed è terminato con 12, senza un secondo tentativo e con il login intatto (S1); con un Pod che stava ancora lavorando ha aspettato, e ha chiuso il login quando il Pod se n'è andato (S4). Una sospensione durante una prova generale era in vigore dopo 61 s.
   - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`, con due Application: **exit 0, 12 casi**, 2.264 s con il nuovo profilo. Il prodotto è partito solo dopo l'accettazione; account, Job e il Pod dello spostamento non c'erano più prima che il tenant fosse `ready`, e la cartella se ne è andata dopo.
   - In queste due esecuzioni un tenant rimasto ha scritto 8.252 e 7.235 volte: nessuna scrittura rifiutata, nessuna persa.
@@ -795,14 +798,14 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - Nei due task in container account, diritti, Pod e stato del cluster venivano da sostituti, e nel secondo i file erano byte casuali. Nei due sul cluster l'altro lato era un sostituto, come detto sopra.
   - Sul cluster è stato lo script della prova a chiamare i servizi e a trasportare i file, **non `move.sh`**, e lo ha fatto un amministratore, senza il diritto limitato a entrare in un solo Pod.
   - Un solo script ha interpretato ogni persona. Che siano persone diverse non è mostrato.
-  - OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
+  - Nelle esecuzioni fino al commit `a08799e` OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
 - **Non provato:**
   - **Uno spostamento tra due cluster reali: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
   - `move.sh` su un cluster, con una persona o due. Un primo backup a destinazione: quell'hub non ha uno store per i backup, e la domanda del passo 8 non ne ha trovato alcuno, come deve.
   - Su un cluster: un Job di un fermo o di un caricamento che arriva troppo tardi, e ciò che dice allora il log del server di database. Entrambi si sono visti in container.
   - **Ogni servizio cloud**, e ogni riga di [Servizio per servizio](#servizio-per-servizio) che ne nomina uno.
   - `reference/infra/` su un cluster: `apply.sh` non è stato eseguito con lo script reale.
-  - TLS verso OpenBao; il lock e il custode di un record store reale.
+  - Il lock e il custode di un record store reale.
   - Tenant premium, switchover, replica logica, ogni replica inversa.
   - SQL Server e MongoDB, salvo le prove preliminari qui sotto.
   - DNS, certificati, Keycloak, oggetti, un'outbox con un broker, RKE2, Rancher, Ceph.

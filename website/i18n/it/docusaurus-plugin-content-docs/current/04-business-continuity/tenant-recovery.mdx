@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: cfe930b978c94984faf9d11ed74551f7a9dffd03a4183eb363298f5710917d48
+source_sha256: 409ffe9511bde32df450190f3b6e5f59808af2fdbe29170ef2a362bbdb2f5cc6
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -669,6 +669,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s. Queste esecuzioni sono precedenti all'introduzione nel chart del tenant dell'account, dei marcatori e del secondo blocco del 2026-12-26.
+  - TODO-RUN: task ref:tenant-recovery
   - `task ref:tenant-recovery`, 2026-12-27, commit `a08799e`, con quel chart e con l'impersonation imposta: **exit 0** in 1.067 s, da R1 a R10. I tenant del pezzo hanno ancora una sola Application e nessun prodotto.
   - `task ref:tenant-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 1.137 s, da F1 a F4; il server condiviso è stato ricostruito in 103 s.
 
