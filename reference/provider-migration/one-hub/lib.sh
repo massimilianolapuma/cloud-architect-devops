@@ -117,7 +117,7 @@ as_tenant() { # as_tenant <id>: SQL on standard input, as the tenant itself
 # The product of these proofs works as the owner, so every list keeps `owner`, and the releases are numbers that no build has.
 login_role() { echo "tenant_$(tr - _ <<<"$1")__r_$(tr . _ <<<"$2")"; }       # <id> <release>
 login_object() { echo "tenant-$1--r-$(tr . - <<<"$2")"; }                     # <id> <release>
-logins_of() { api GET "/tenants/$1" "$T_READER"; jq -c '.logins' <<<"$BODY"; } # <id>
+logins_of() { api GET "/tenants/$1" "$T_READER"; [ "$CODE" = 200 ] && jq -ec 'if has("logins") then [.logins] else error("this service does not say the logins") end' <<<"$BODY" | jq -c '.[0]'; } # <id>
 give_logins() { # give_logins <id> <list as JSON>: asked for by an operator, and seen applied
   request 202 PUT "/tenants/$1/logins" "$T_OPERATOR" "{\"logins\":$2}"
   wait_field "$1" .loginsWait false 900 "the logins of $1"
@@ -129,7 +129,12 @@ as_release() {
 }
 release_sessions() { shared postgres "SELECT count(*) FROM pg_stat_activity WHERE usename = '$(login_role "$1" "$2")'"; }
 # What is left of a login: its role, and its objects beside the database.
-left_of_login() { echo "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$(login_role "$1" "$2")'") $(kc -n data get databaseroles.postgresql.cnpg.io,passwords.generators.external-secrets.io,externalsecrets.external-secrets.io,secrets -o name | grep -cE "/$(login_object "$1" "$2")(-db)?\$" || true)"; }
+left_of_login() { # <id> <release>. A cluster or a server that does not answer is not one without it
+  local roles all
+  roles="$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$(login_role "$1" "$2")'")" && [ -n "$roles" ] || { echo "the server does not answer"; return 1; }
+  all="$(kc -n data get databaseroles.postgresql.cnpg.io,passwords.generators.external-secrets.io,externalsecrets.external-secrets.io,secrets -o name)" && [ -n "$all" ] || { echo "the cluster does not answer"; return 1; }
+  echo "${roles} $(grep -cE "/$(login_object "$1" "$2")(-db)?\$" <<<"$all" || true)"
+}
 
 carry_pod() { echo "carry-${ID}--$1"; }
 # in_folder <run> <command...>, through the Pod that carries the files

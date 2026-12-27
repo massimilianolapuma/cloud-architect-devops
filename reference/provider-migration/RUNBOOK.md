@@ -56,7 +56,7 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 - **From step 2 until the tenant is back or gone nobody should change its list at the source.** The service refuses it from the stop on, not before.
 - The target makes each login with a password of its own, closed from `arriving` on and opened with the tenant, so this adds nothing to the stop. The files of the move carry no rights: the first run of the migrator at the target gives them.
 - **A tenant that comes back to a hub that still has its old copy**: the logins of the life before go with that copy, whatever the new list says, and the key pair is made only when they are gone. If a login does not go, step 2 stands still: `kubectl -n data get databaserole tenant-<id>--r-<a>-<b> -o yaml` says why. If the return is given up, the copy and its logins are gone all the same.
-- If the target has forgotten the list in a recovery (`arriving`, and `GET /tenants/<id>` shows no `logins`), run step 2 again with the same move: it hands the list over once more, with the encrypted columns.
+- **Step 2 again, and step 5, ask both hubs for the list.** If `arrival` is there already and the two lists differ, or one hub does not say its list, the step does not go on: refuse the arrival at the target and open another move. After a recovery of the target its list may be gone while `arrival` is still in the store. Then an operator gives the target the same arrival once more, with `encryptedColumns` and `logins` (`POST /tenants/<id>/move/arrival` there, the fields of step 2), and runs step 2 again.
 
 ## The way back
 
