@@ -569,7 +569,7 @@ The offboardings now suspend first, so they take longer: `deleted` 229 s after t
 Every product statement in this chapter was read from documentation on 2026-11-20 by the research lanes of this topic and, for Kubernetes API audit logging, by those of the topic `01-multi-tenant/operator-access`. Runtime evidence counts only as recorded in `reference/control-plane/RESULTS.md` and `reference/gitops/bootstrap/RESULTS.md`, or as run while this chapter was written.
 
 - **Exercised live locally.** The runs up to commit `edcf920` had one Application for each tenant:
-  - **The logins of the releases, without a cluster**: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 tests of the service and 64 of the provisioner, with PostgreSQL in a container. With one of nine rules taken out at a time, the tests of the logins failed.
+  - **The logins of the releases, without a cluster**: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 tests of the service and 64 of the provisioner, with PostgreSQL in a container. With one of eleven rules of the provisioner taken out at a time, the tests of that rule failed (`reference/control-plane/RESULTS.md`).
   - TODO-RUN: `task ref:gitops-bootstrap` (L1, a tenant reads its own entry `logins` and no other's)
   - TODO-RUN: `task ref:control-plane` (L2, every case as before for a tenant without a list; L3 in A13; L4 in A14 and A7b; L5 in A8)
   - TODO-RUN: `task ref:control-plane-failures` (L6 as C12, a list that the Job refuses, and suspensions at bad moments)
