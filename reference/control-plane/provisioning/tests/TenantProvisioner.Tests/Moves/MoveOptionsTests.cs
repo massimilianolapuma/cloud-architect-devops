@@ -17,7 +17,7 @@ public class MoveOptionsTests
     [Fact]
     public void EveryJobOfTheChart_IsUnderstood()
     {
-        Assert.Equal(35, Jobs.Length);
+        Assert.Equal(50, Jobs.Length);
         Assert.Equal(["deprovision", "end-move", "end-sessions", "erasures", "freeze", "in", "out", "pair", "provision", "rehearsal"], Jobs.Select(j => j[3]).Distinct().Order(StringComparer.Ordinal));
         Assert.All(Jobs, j => Assert.NotNull(Parse(j[2..])));
     }
