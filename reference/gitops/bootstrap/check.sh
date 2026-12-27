@@ -110,7 +110,11 @@ cap() { # cap <path>: the provisioner's capabilities on a path
 }
 expect_eq "$(cap sys/policies/acl/tenant-acme)" "deny" "provisioner on a policy named after a tenant"
 expect_eq "$(cap auth/kubernetes/role/tenant-acme)" "deny" "provisioner on a role named after a tenant"
-expect_eq "$(cap secret/data/tenants/tenant-acme/db)" "create,read,update" "provisioner on tenant credential"
+for entry in db logins; do
+  expect_eq "$(cap "secret/data/tenants/tenant-acme/${entry}")" "create,read,update" "provisioner on the entry ${entry} of a tenant"
+  expect_eq "$(cap "secret/metadata/tenants/tenant-acme/${entry}")" "delete,read" "provisioner on the end of the entry ${entry}"
+done
+expect_eq "$(cap secret/data/tenants/tenant-acme/logins/x) $(cap secret/data/tenants/logins) $(cap secret/delete/tenants/tenant-acme/logins)" "deny deny deny" "provisioner beside the entry logins"
 expect_eq "$(cap secret/data/tenants/tenant-acme/x)" "deny" "provisioner on another entry of a tenant"
 expect_eq "$(cap secret/data/moves/tenant-acme)" "create,read" "provisioner on the entry of a stop"
 expect_eq "$(cap secret/metadata/moves/tenant-acme)" "delete,read" "provisioner on the end of that entry"
@@ -390,7 +394,7 @@ expect_eq "$(echo '{"type":"userpass"}' | write_code "$oa_token" POST sys/auth/o
 expect_eq "$(echo '{"type":"kv"}' | write_code "$oa_token" POST sys/mounts/oa-other)" "403" "operator-access-admin enables a secrets engine"
 for p in sys/policies/acl/oa-admin sys/policies/acl/provisioner sys/policies/acl/tenant-acme \
          auth/kubernetes/role/provisioner auth/kubernetes/role/operator-access-admin auth/kubernetes/config \
-         secret/data/tenants/tenant-acme/db secret/metadata/tenants/tenant-acme/db transit/keys/tenant-acme transit/encrypt/tenant-acme \
+         secret/data/tenants/tenant-acme/db secret/metadata/tenants/tenant-acme/db secret/data/tenants/tenant-acme/logins secret/metadata/tenants/tenant-acme/logins transit/keys/tenant-acme transit/encrypt/tenant-acme \
          sys/mounts/secret sys/mounts/oa-db sys/auth/kubernetes sys/auth/oa-userpass sys/audit sys/audit/to-file \
          oa-db/creds/oa-a-l1 oa-k8s/creds/oa-a-l1 auth/oa-userpass/users/oa-req-1 identity/entity-alias; do
   c="$(cap_of "$oa_token" "$p")"
@@ -507,7 +511,7 @@ pass "both release repositories refuse seven other files and two other reference
 step "B17 the service's signing key comes from OpenBao, through a role that reads nothing else"
 key_token="$(login control-plane platform-secrets platform-tenant-manager-gpg)"
 expect_eq "$(cap_of "$key_token" secret/data/platform/tenant-manager-gpg)" "read" "the role on the service's key"
-for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/tenant-acme/db transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
+for p in secret/metadata/platform/tenant-manager-gpg secret/data/platform/x secret/data/tenants/tenant-acme/db secret/data/tenants/tenant-acme/logins transit/keys/tenant-acme sys/policies/acl/provisioner auth/kubernetes/role/provisioner; do
   expect_eq "$(cap_of "$key_token" "$p")" "deny" "the role of the service's key on ${p}"
 done
 same="$(bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$key_token") "${B_BAO}/v1/secret/data/platform/tenant-manager-gpg" \
@@ -521,14 +525,14 @@ for who in "provisioning provisioner provisioner" "operator-access operator-acce
 done
 arch_token="$(login control-plane platform-archiver platform-archiver)"
 expect_eq "$(cap_of "$arch_token" transit/keys/tenant-acme)" "read" "the archiver on a Transit key's entry"
-for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/tenant-acme/db; do
+for p in transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/platform/tenant-manager-gpg secret/data/tenants/tenant-acme/db secret/data/tenants/tenant-acme/logins; do
   expect_eq "$(cap_of "$arch_token" "$p")" "deny" "the archiver on ${p}"
 done
 # The names only: no entry of a key, which the archiver may read.
 names_token="$(login control-plane platform-key-names platform-key-names)"
 expect_eq "$(cap_of "$names_token" transit/keys)" "list" "the role of the names on the list of keys"
 expect_eq "$(bao_curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "${B_BAO}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
-for p in transit/keys/tenant-acme transit/keys/tenant-acme/config transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/tenants/tenant-acme/db secret/data/platform/tenant-manager-gpg sys/mounts; do
+for p in transit/keys/tenant-acme transit/keys/tenant-acme/config transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/tenants/tenant-acme/db secret/data/tenants/tenant-acme/logins secret/data/platform/tenant-manager-gpg sys/mounts; do
   expect_eq "$(cap_of "$names_token" "$p")" "deny" "the role of the names on ${p}"
 done
 unset key_token other arch_token names_token
@@ -543,7 +547,7 @@ kc -n tenant-b18-one create serviceaccount somebody >/dev/null
 prov="$(login provisioning provisioner provisioner)"
 read_code() { bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${B_BAO}/v1/$2"; }
 for t in one two; do
-  expect_eq "$(echo '{"data":{"password":"b18"}}' | write_code "$prov" POST "secret/data/tenants/tenant-b18-${t}/db")" "200" "control: the provisioner writes a credential"
+  for entry in db logins; do expect_eq "$(echo '{"data":{"password":"b18"}}' | write_code "$prov" POST "secret/data/tenants/tenant-b18-${t}/${entry}")" "200" "control: the provisioner writes the entry ${entry}"; done
 done
 expect_eq "$(echo '{"type":"aes256-gcm96"}' | write_code "$prov" POST transit/keys/tenant-b18-one)" "200" "control: the provisioner makes a tenant's key"
 expect_eq "$(printf '{"policy":"path \\"secret/data/platform/*\\" { capabilities = [\\"read\\"] }"}' | write_code "$prov" PUT sys/policies/acl/tenant-b18-one)" "403" "the provisioner writes a policy tenant-*"
@@ -555,11 +559,11 @@ expect_eq "$(read_code "$prov" secret/data/platform/tenant-manager-gpg)" "403" "
 expect_eq "$(echo '{"exportable":true}' | write_code "$prov" POST transit/keys/tenant-b18-one/config)" "403" "the provisioner makes a key exportable"
 expect_eq "$(echo '{"type":"aes256-gcm96"}' | write_code "$prov" POST transit/keys/b18)" "403" "the provisioner makes a key that is no tenant's"
 mine="$(login tenant-b18-one tenant-secrets tenant-credential)"
-expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db)" "200" "control: a tenant reads its own credential"
-for p in secret/data/tenants/tenant-b18-two/db secret/data/platform/tenant-manager-gpg secret/metadata/tenants/tenant-b18-one/db transit/keys/tenant-b18-one; do
+expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db) $(read_code "$mine" secret/data/tenants/tenant-b18-one/logins)" "200 200" "control: a tenant reads its own credential and its own logins"
+for p in secret/data/tenants/tenant-b18-two/logins secret/metadata/tenants/tenant-b18-one/logins secret/data/tenants/tenant-b18-one/x secret/data/tenants/tenant-b18-two/db secret/data/platform/tenant-manager-gpg secret/metadata/tenants/tenant-b18-one/db transit/keys/tenant-b18-one; do
   expect_eq "$(read_code "$mine" "$p")" "403" "a tenant reads ${p}"
 done
-expect_eq "$(echo '{"data":{"password":"x"}}' | write_code "$mine" POST secret/data/tenants/tenant-b18-one/db)" "403" "a tenant writes its credential"
+for entry in db logins; do expect_eq "$(echo '{"data":{"password":"x"}}' | write_code "$mine" POST "secret/data/tenants/tenant-b18-one/${entry}")" "403" "a tenant writes its entry ${entry}"; done
 refused_login() { printf '{"role":"%s","jwt":"%s"}' "$3" "$(kc -n "$1" create token "$2" --duration=10m)" | bao_curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @- "${B_BAO}/v1/auth/kubernetes/login"; }
 expect_eq "$(refused_login tenant-b18-one tenant-secrets tenant-credential)" "200" "control: the sign-in of a tenant"
 expect_eq "$(refused_login b18-other tenant-secrets tenant-credential)" "403" "a sign-in from a namespace that is no tenant's"
@@ -568,8 +572,8 @@ expect_eq "$(refused_login tenant-b18-one somebody tenant-credential)" "403" "a 
 for sa in provisioning:provisioner control-plane:tenant-manager openbao:openbao control-plane:platform-secrets; do
   expect_eq "$(sa_may "$sa" tenant-b18-one namespaces) $(sa_may "$sa" tenant-b18-one serviceaccounts token) $(sa_may "$sa" tenant-b18-one pods) $(sa_may "$sa" tenant-b18-one serviceaccounts)" "no no no no" "${sa} in a tenant's namespace: the namespace, a token, a Pod, a service account"
 done
-for t in one two; do expect_eq "$(write_code "$prov" DELETE "secret/metadata/tenants/tenant-b18-${t}/db" </dev/null)" "204" "the purge of a credential"; done
-expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db)" "404" "a tenant after its purge"
+for t in one two; do for entry in db logins; do expect_eq "$(write_code "$prov" DELETE "secret/metadata/tenants/tenant-b18-${t}/${entry}" </dev/null)" "204" "the purge of the entry ${entry}"; done; done
+expect_eq "$(read_code "$mine" secret/data/tenants/tenant-b18-one/db) $(read_code "$mine" secret/data/tenants/tenant-b18-one/logins)" "404 404" "a tenant after its purge"
 echo '{"deletion_allowed":true}' | write_code "$prov" POST transit/keys/tenant-b18-one/config >/dev/null
 expect_eq "$(write_code "$prov" DELETE transit/keys/tenant-b18-one </dev/null)" "204" "the purge of a key"
 unset prov mine
