@@ -74,6 +74,12 @@ whole_dump openbao openbao-db "$WORK/dump" >/dev/null || rc=$?; [ ! -e "$WORK/un
   assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA'), 'ended 0');
   assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA; exit 1'), 'ended 1'); assert.equal(look('head -c 100 >/dev/null; echo nothing'), 'ended 1');
 });
+// The list says at its beginning from what it was made, since 2026-12-27 also "keys in OpenBao": that is no tenant's line.
+test('T2 reads the dates and the old keys of tenants from a list, and not its beginning', () => {
+  const t2 = readFileSync(join(here, 't2.sh'), 'utf8'), one = (name) => t2.split('\n').find((l) => l.startsWith(`${name}() {`));
+  const list = 'Made from\n  registry of now\n  keys in OpenBao: 10 names, sha256:b8\n\nt2-held  HELD  1 x\n  date    not before 2027\nt2-reuse  OPEN  2 x\n  keys    those of generation 1\n  data    there\n';
+  const r = bash(`${one('dates')}\nprintf '%s' '${list}' > "$WORK/list"; dates "$WORK/list"`); assert.equal(r.out, 't2-held   date    not before 2027\nt2-reuse   keys    those of generation 1');
+});
 test('an archive that cannot be signed has no name', () => {
   const r = bash('gpg() { cat >/dev/null; return 2; }\nmkdir "$WORK/d"; n="$(archive_seal "$WORK/d" 2026-12-24T03:00:00Z)" || { echo "refused:$n"; exit 0; }; echo "named $n"'); assert.equal(r.out, 'refused:');
 });

@@ -253,7 +253,7 @@ compare() { # compare <expected verdicts>: a new list in LIST
   expect_eq "$(verdicts "$LIST")" "$1" "verdicts of ${LIST##*/}"
 }
 verdicts() { awk '/^t2-/ { v = v (v ? " " : "") substr($1, 4) ":" $4 "/" $3 } END { print v }' "$1"; }
-dates() { awk '/^t2-/ { id = $1 } /^  (date|keys) / { print id, $0 }' "$1"; }
+dates() { awk '/^t2-/ { id = $1 } id && /^  (date|keys) / { print id, $0 }' "$1"; }
 data_says() { # data_says <id> <pattern> <what>: what the list says of the tenant's data
   local line; line="$(awk -v id="$1" '/^t2-/ { at = $1 } /^  data / && at == id' "$LIST")"
   [[ "$line" == "  data    $2"* ]] || fail "$3: the list says of $1: '${line}'"
