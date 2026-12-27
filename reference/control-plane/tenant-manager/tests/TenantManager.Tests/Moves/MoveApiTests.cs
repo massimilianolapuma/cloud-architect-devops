@@ -1292,7 +1292,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
     private static object PlanWith(string from, int generation, params string[] logins) =>
         new { from, sourceGeneration = generation, build = Records.Build, displayName = "Acme test", env = "prod", tier = "standard", @class = "customer", ring = "standard", encryptedColumns = Columns, logins };
 
-    private static string LoginsIn(Site at) => string.Join('|', GitCliWriter.Render(OutboxProcessor.SpecOf(at.Row()!)).Split('\n').Where(l => l.StartsWith("move:") || l.StartsWith("logins") || l == "oldCopy: true"));
+    private static string LoginsIn(Site at) => string.Join('|', GitCliWriter.Render(OutboxProcessor.SpecOf(at.Row()!)).Split('\n').Where(l => l.StartsWith("move:") || (l.StartsWith("logins") && !l.StartsWith("loginsRequest")) || l == "oldCopy: true"));
 
     /// <summary>The list of the source is in the row from the call on, and in the file from `arriving` on: the logins are made closed, so the stop is no longer.</summary>
     [Fact]
@@ -1303,6 +1303,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
 
         await Ok(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.7", "1.8")));
         Assert.Equal("1.8, 1.7", $"{_b.Row()!.Logins}");
+        Assert.Matches("^[0-9a-f]{8}$", _b.Row()!.LoginsRequest);
         Assert.Equal("move: \"prepared\"", LoginsIn(_b));
         await Ok(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8", "1.7"))); // the same preparation
         await Refused(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8")));

@@ -122,7 +122,7 @@ public static class MoveEndpoints
                 : TenantEndpoints.ToHttp(await moves.DepartAsync(id, body.To, body.Generation.Value, TenantEndpoints.AuditOf(http), ct), products)))
             .RequireAuthorization(AuthSetup.Operate);
 
-        app.MapPost("/tenants/{id}/move/arrival", (string id, ArrivalRequest body, HttpContext http, PlacementOptions placement, LoginsOptions logins, CancellationToken ct) =>
+        app.MapPost("/tenants/{id}/move/arrival", (string id, ArrivalRequest body, HttpContext http, PlacementOptions placement, LoginsOptions logins, LoginsRequests requests, CancellationToken ct) =>
             WithMoves(http, async moves =>
             {
                 var name = body.DisplayName?.Trim();
@@ -139,7 +139,7 @@ public static class MoveEndpoints
                     : body.Logins is not null && logins.WhyNoList is { } off
                     ? TenantEndpoints.ToHttp(RegistryResult.Conflict(off), products)
                     : TenantEndpoints.ToHttp(await moves.ArriveAsync(new ArrivalPlan(id, name!, body.Env!, body.Tier!, body.Class!, body.Ring!, placement.ClusterFor(body.Tier!, id),
-                        body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!) { Logins = body.Logins is null ? null : [.. body.Logins] }, TenantEndpoints.AuditOf(http), ct), products);
+                        body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!) { Logins = body.Logins is null ? null : [.. body.Logins], LoginsRequest = body.Logins is null ? null : requests.New() }, TenantEndpoints.AuditOf(http), ct), products);
             })).RequireAuthorization(AuthSetup.Operate);
 
         // The key comes from the Job that made the pair. One that the caller names is only compared with it.

@@ -750,7 +750,7 @@ public sealed class Comparison
         // A login that lives on the cluster and that no field names would stay open in every state, and hold its Application OutOfSync for ever.
         Tenant WithLogins(Tenant t)
         {
-            var (named, more) = NamingLogins(t, verdict, row?.Tenant, file, onOwn, settings);
+            var (named, more) = NamingLogins(t, verdict, row?.Tenant, file, onOwn, settings, incident.Incident);
             notes.AddRange(more.Where(m => !notes.Contains(m)));
             return named;
         }
@@ -786,7 +786,7 @@ public sealed class Comparison
 
         // In doubt the file that is there is closed, and changes in nothing else. Where there is none, one is written only if it starts no removal.
         var content = verdict.Kind == VerdictKind.Deleted && (doubt is null || before is null) || (doubt is not null && before is null && (wanted.State is TenantStates.Refused or TenantStates.Deleted || wanted.HubMove is { OldCopy: true })) ? null
-            : doubt is not null ? InDoubt(before, id, wanted, onOwn)
+            : doubt is not null ? InDoubt(before, id, wanted, onOwn, incident.Incident)
             : Rendered(OutboxProcessor.SpecOf(wanted), before);
         return new Entry(id, verdict, copies, row, kind is null ? null : new RowChange(wanted, kind, detail),
             before == content ? null : new FileChange(id, before, content), wanted, oldKeys, notes, null)
@@ -806,15 +806,17 @@ public sealed class Comparison
         }
         var kept = spec with { OfHubs = spec.OfHubs with { OldCopy = false, Stop = null } };
         // Without that and without a chart the file has nothing of the tenant, so no login either.
-        return GitCliWriter.Render(spec.OfHubs.ArrivalChart is null ? kept with { Logins = null, LoginsLeave = null } : kept);
+        return GitCliWriter.Render(spec.OfHubs.ArrivalChart is null ? kept with { Logins = null, LoginsLeave = null, LoginsRequest = null } : kept);
     }
 
     /// <summary>
     /// The logins of a row that this list writes. The file has the say, as for a product that waits; without one the row that was there.
     /// Then what the cluster shows and neither field names: it is closed with the others, and leaves. A file can be older than the
     /// cluster. <c>owner</c> is never added to a list. The row waits, also when nothing leaves: a list that only adds has no word in the file for that.
+    /// Every list gets the value of this incident, also where file and row agree: the cluster may have seen a later request that no copy knows, and the
+    /// completed Job of this one may still be there.
     /// </summary>
-    private static (Tenant Row, IReadOnlyList<string> Notes) NamingLogins(Tenant t, Verdict verdict, Tenant? row, TenantFile? file, ClusterTenant? cluster, TenantSettings settings)
+    private static (Tenant Row, IReadOnlyList<string> Notes) NamingLogins(Tenant t, Verdict verdict, Tenant? row, TenantFile? file, ClusterTenant? cluster, TenantSettings settings, string incident)
     {
         if (verdict.Kind == VerdictKind.Deleted || settings.Tier == Tiers.Premium)
         {
@@ -833,20 +835,20 @@ public sealed class Comparison
                 // Made anew from the records, which know no login: what a copy of that life says of them, the file first.
                 : file is { NamesTheLifeBefore: false, Logins: not null } && file.Voice.Generation == life.Generation ? life with { Logins = file.Logins, LoginsLeave = file.LoginsLeave }
                 : row?.Generation == life.Generation ? life with { Logins = row.Logins, LoginsLeave = row.LoginsLeave } : life;
-            t = t with { HubMove = move with { Before = life } };
+            t = t with { HubMove = move with { Before = life with { LoginsRequest = Request(life.Logins, life.LoginsLeave) } } };
         }
         if (!TenantRules.IsOfNobodyHere(t))
         {
             (logins, leave) = Living(logins, leave);
-            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [] };
+            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [], LoginsRequest = Request(logins, leave) };
         }
         else
         {
-            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [] };
+            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [], LoginsRequest = Request(logins, leave) };
             if (t.HubMove is { OldCopy: true, Before: { } gone } removes)
             {
                 (logins, leave) = Living(gone.Logins, gone.LoginsLeave);
-                t = t with { HubMove = removes with { Before = gone with { Logins = logins, LoginsLeave = leave } } };
+                t = t with { HubMove = removes with { Before = gone with { Logins = logins, LoginsLeave = leave, LoginsRequest = Request(logins, leave) } } };
             }
             else if (cluster?.Logins.Count > 0)
             {
@@ -854,6 +856,8 @@ public sealed class Comparison
             }
         }
         return (t, notes);
+
+        string? Request(LoginList? named, LoginList? going) => named is null ? null : LoginsRequests.OfIncident(incident, t.Id, named, going);
 
         (LoginList?, LoginList?) Living(LoginList? named, LoginList? going)
         {
@@ -876,22 +880,27 @@ public sealed class Comparison
         }
     }
 
-    /// <summary>Whether the logins of the row that is there need no writing: a settled list stays settled where nothing leaves.</summary>
-    private static bool SameLogins(Tenant wanted, Tenant now) => wanted.Logins == now.Logins
+    /// <summary>Whether the logins of the row that is there need no writing: one that is of this incident already, and was settled since, stays settled.</summary>
+    private static bool SameLogins(Tenant wanted, Tenant now) => wanted.Logins == now.Logins && wanted.LoginsRequest == now.LoginsRequest
         && (wanted.LoginsLeave == now.LoginsLeave || (now.LoginsLeave is null && wanted.LoginsLeave is null or { Count: 0 }));
 
     /// <summary>In doubt the file that is there is only closed. But a suspension closes no login that it does not name, so those that live are named.</summary>
-    private static string? InDoubt(string? before, string id, Tenant wanted, ClusterTenant? cluster)
+    private static string? InDoubt(string? before, string id, Tenant wanted, ClusterTenant? cluster, string incident)
     {
         var closed = GitCliWriter.Closed((before ?? GitCliWriter.Render(OutboxProcessor.SpecOf(wanted))).Replace("lifecycle: \"purge\"\n", "lifecycle: \"suspended\"\n", StringComparison.Ordinal), kept: true);
-        return before is null || closed is null ? closed : NamingLiving(closed, id, cluster);
+        return before is null || closed is null ? closed : NamingLiving(closed, id, cluster, incident);
     }
 
-    private static string NamingLiving(string file, string id, ClusterTenant? cluster)
+    private static string NamingLiving(string file, string id, ClusterTenant? cluster, string incident)
     {
         var read = TenantFile.Parse($"tenants/{id}.yaml", file);
-        return cluster is null || read.Settings.Tier == Tiers.Premium || LoginList.Of([.. cluster.Logins]).Without((read.Logins ?? []).Concat(read.LoginsLeave ?? [])) is not { Count: > 0 } unnamed ? file
-            : GitCliWriter.Naming(file, read.Logins ?? LoginList.OwnerAlone, [.. (read.LoginsLeave ?? []).With(unnamed).Take(LoginList.MostThatLeave)]);
+        var unnamed = cluster is null || read.Settings.Tier == Tiers.Premium ? [] : LoginList.Of([.. cluster.Logins]).Without((read.Logins ?? []).Concat(read.LoginsLeave ?? []));
+        if (read.Logins is null && unnamed.Count == 0)
+        {
+            return file;
+        }
+        LoginList logins = read.Logins ?? LoginList.OwnerAlone, leave = [.. (read.LoginsLeave ?? []).With(unnamed).Take(LoginList.MostThatLeave)];
+        return GitCliWriter.Naming(file, logins, leave.Count > 0 ? leave : null, LoginsRequests.OfIncident(incident, id, logins, leave));
     }
 
     private static string DataText(string? data, string evidence) => data switch
@@ -1248,7 +1257,7 @@ public sealed class Comparison
             if (e.Row is not null || e.File is not null)
             {
                 var w = e.Wanted!;
-                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}{(w.ProductWaits ? ", its product waits for the platform's part" : "")}{(TenantRules.LoginsInFile(w) is ({ } l, var v) ? $", logins {l}{(v is { Count: > 0 } ? $"; {v} leave" : "")}" : "")}");
+                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}{(w.ProductWaits ? ", its product waits for the platform's part" : "")}{(TenantRules.LoginsInFile(w) is ({ } l, var v, var q) ? $", logins {l}{(v is { Count: > 0 } ? $"; {v} leave" : "")}, loginsRequest {q}" : "")}");
             }
             if (e.Verdict.Kind == VerdictKind.Held && e.Wanted is { } waits)
             {

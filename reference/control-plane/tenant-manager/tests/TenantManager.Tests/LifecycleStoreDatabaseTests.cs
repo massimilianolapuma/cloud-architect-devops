@@ -287,6 +287,7 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         Assert.Equal(System.Net.HttpStatusCode.Accepted, (await _factory.ClientAs("operator").PutAsJsonAsync($"/tenants/{row.Id}/logins", new { logins = new[] { "1.8", "1.7" } })).StatusCode);
         var asked = await Now();
         Assert.Equal((TenantStates.Ready, "1.8, 1.7", "owner"), (asked.State, $"{asked.Logins}", $"{asked.LoginsLeave}"));
+        Assert.Matches("^[0-9a-f]{8}$", asked.LoginsRequest);
         Assert.Equal(asked, await Now()); // the lists are made anew at every read, and the row is the same
 
         await Suspend(row.Id);
@@ -298,7 +299,7 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         Assert.Equal(1, (await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => _store.SettleLoginsAsync(waits, [], CancellationToken.None)))).Count(done => done));
         Assert.Equal((TenantStates.Ready, "none"), ((await Now()).State, $"{(await Now()).LoginsLeave}"));
         Assert.True(await _store.SettleLoginsAsync(await Now(), [], CancellationToken.None));
-        Assert.Null((await Now()).LoginsLeave);
+        Assert.Equal((null, asked.LoginsRequest), ((await Now()).LoginsLeave, (await Now()).LoginsRequest));
         Assert.Equal(2, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-logins'", row.Id));
         Assert.Single(await _store.EventsAsync(row.Id, CancellationToken.None), e => e.Kind == EventKinds.LoginsSettled);
     }

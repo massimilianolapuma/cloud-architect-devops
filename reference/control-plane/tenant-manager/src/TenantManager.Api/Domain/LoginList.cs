@@ -49,7 +49,7 @@ public sealed partial class LoginList : IReadOnlyList<string>, IEquatable<LoginL
     public LoginList Without(IEnumerable<string> others) => new(_entries.Except(others, StringComparer.Ordinal));
 
     /// <summary>
-    /// What the labels <c>tenant.cad/logins</c> and <c>tenant.cad/logins-leave</c> say, each of its field: the first eight digits of the SHA-256 of the entries, sorted by byte and
+    /// What the label <c>tenant.cad/logins</c> says: the first eight digits of the SHA-256 of the entries, sorted by byte and
     /// joined with a comma. The tenant chart computes the same (<c>sortAlpha | join "," | sha256sum | trunc 8</c>).
     /// </summary>
     public string Digest => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(',', _entries.Order(StringComparer.Ordinal)))))[..8];

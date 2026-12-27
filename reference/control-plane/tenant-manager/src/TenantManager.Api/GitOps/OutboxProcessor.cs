@@ -80,8 +80,8 @@ public sealed class OutboxProcessor(
     public static TenantSpec SpecOf(Tenant tenant)
     {
         var spec = WithoutLogins(tenant);
-        var (logins, leave) = TenantRules.LoginsInFile(tenant);
-        return spec with { Logins = logins, LoginsLeave = leave is { Count: > 0 } ? leave : null };
+        var (logins, leave, request) = TenantRules.LoginsInFile(tenant);
+        return spec with { Logins = logins, LoginsLeave = leave is { Count: > 0 } ? leave : null, LoginsRequest = request };
     }
 
     private static TenantSpec WithoutLogins(Tenant tenant)

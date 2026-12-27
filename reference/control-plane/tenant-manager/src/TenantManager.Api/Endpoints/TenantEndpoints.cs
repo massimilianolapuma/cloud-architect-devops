@@ -246,7 +246,7 @@ public static partial class TenantEndpoints
 
         // The logins of the tenant's releases: the release writer asks before it promotes, an operator corrects. The answer is about the
         // request; that a login is there is told by `loginsWait` of the tenant.
-        tenants.MapPut("/{id}/logins", async (string id, PutLoginsRequest body, HttpContext http, ITenantRegistry registry, LoginsOptions logins, CancellationToken ct) =>
+        tenants.MapPut("/{id}/logins", async (string id, PutLoginsRequest body, HttpContext http, ITenantRegistry registry, LoginsOptions logins, LoginsRequests requests, CancellationToken ct) =>
         {
             if (LoginList.WhyNot(body.Logins) is { } unfit)
             {
@@ -259,7 +259,7 @@ public static partial class TenantEndpoints
             var isOperator = http.User.IsInRole(AuthSetup.Operator);
             // Only a releaser is asked whether nobody works as the owner. In doubt somebody does.
             var onPlaceholder = !isOperator && await IsOnThePlaceholderAsync(http.RequestServices, id, ct);
-            return ToHttp(await registry.MoveAsync(id, AuditOf(http), (t, _) => TenantRules.ChangeLogins(t, body.Logins!, isOperator, onPlaceholder), ct));
+            return ToHttp(await registry.MoveAsync(id, AuditOf(http), (t, _) => TenantRules.ChangeLogins(t, body.Logins!, isOperator, onPlaceholder, requests.New()), ct));
         }).RequireAuthorization(AuthSetup.Release);
 
         // Neither changes after creation; the answer says why, whatever the body holds.

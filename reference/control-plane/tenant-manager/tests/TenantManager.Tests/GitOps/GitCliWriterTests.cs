@@ -325,12 +325,15 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
         Assert.EndsWith("lifecycle: \"active\"\nproductWaits: true\nlogins: [\"1.8\", \"1.7\", \"owner\"]\nloginsLeave: [\"1.6\"]\n", GitCliWriter.Render(WithLogins(Logins, Leaving) with { ProductWaits = true }));
         Assert.EndsWith("move: \"prepared\"\nlogins: [\"1.6\"]\noldCopy: true\nstop: 3\n", GitCliWriter.Render(WithLogins(Leaving, move: "prepared") with { OfHubs = new HubFields(Stop: 3, OldCopy: true) }));
         Assert.DoesNotContain("logins", GitCliWriter.Render(WithLogins(null)));
+        Assert.EndsWith("loginsLeave: [\"1.6\"]\nloginsRequest: \"0a0a0a0a\"\noldCopy: true\nstop: 3\n",
+            GitCliWriter.Render(WithLogins(Logins, Leaving, move: "prepared") with { LoginsRequest = "0a0a0a0a", OfHubs = new HubFields(Stop: 3, OldCopy: true) }));
+        Assert.EndsWith("logins: [\"1.6\"]\nloginsRequest: \"0a0a0a0a\"\n", GitCliWriter.Render(WithLogins(Leaving) with { LoginsRequest = "0a0a0a0a" }));
     }
 
     [Fact]
     public void Render_ListsThatTheChartWouldRefuse_AreNotWritten()
     {
-        foreach (var spec in new[] { WithLogins([]), WithLogins(Logins, []), WithLogins(null, Leaving), WithLogins(Logins, ["1.7"]), WithLogins(["1.8", "1.7", "1.6", "1.5", "1.4"]) })
+        foreach (var spec in new[] { WithLogins([]), WithLogins(Logins, []), WithLogins(null, Leaving), WithLogins(Logins, ["1.7"]), WithLogins(["1.8", "1.7", "1.6", "1.5", "1.4"]), WithLogins(null) with { LoginsRequest = "0a0a0a0a" }, WithLogins(Logins) with { LoginsRequest = "0A0a0a0a" } })
         {
             Assert.Throws<ArgumentException>(() => GitCliWriter.Render(spec));
         }
@@ -342,8 +345,8 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
     [InlineData(true)]
     public void Closed_KeepsBothFieldsOfTheLogins(bool kept)
     {
-        var closed = GitCliWriter.Render(WithLogins(Logins, Leaving, Lifecycle.Suspended));
-        Assert.Equal(closed, GitCliWriter.Closed(GitCliWriter.Render(WithLogins(Logins, Leaving) with { ProductWaits = true }), kept));
+        var closed = GitCliWriter.Render(WithLogins(Logins, Leaving, Lifecycle.Suspended) with { LoginsRequest = "0a0a0a0a" });
+        Assert.Equal(closed, GitCliWriter.Closed(GitCliWriter.Render(WithLogins(Logins, Leaving) with { ProductWaits = true, LoginsRequest = "0a0a0a0a" }), kept));
         Assert.Equal(closed, GitCliWriter.Closed(closed, kept));
         Assert.Contains("logins: [\"1.6\"]\n", GitCliWriter.Closed(GitCliWriter.Render(WithLogins(Leaving, move: "prepared") with { OfHubs = new HubFields(Stop: 3, OldCopy: true) }), kept));
     }
@@ -354,6 +357,7 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
         string Says(TenantSpec now, TenantSpec was) => GitCliWriter.Message("acme", GitCliWriter.Render(now), GitCliWriter.Render(was));
         Assert.Equal("tenant(acme): change logins", Says(WithLogins(Logins, Leaving), WithLogins(null)));
         Assert.Equal("tenant(acme): change logins", Says(WithLogins(Logins), WithLogins(Logins, Leaving)));
+        Assert.Equal("tenant(acme): change logins", Says(WithLogins(Logins) with { LoginsRequest = "0a0a0a0b" }, WithLogins(Logins) with { LoginsRequest = "0a0a0a0a" }));
         Assert.Equal("tenant(acme): suspend", Says(WithLogins(Logins, Leaving, Lifecycle.Suspended), WithLogins(["owner"])));
         Assert.Equal("tenant(acme): open-product", Says(WithLogins(Logins), WithLogins(Logins, Leaving) with { ProductWaits = true }));
     }

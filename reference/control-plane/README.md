@@ -209,7 +209,7 @@ What a tenant looks like:
     whose signature is refused leaves `Synced` as it was), the tenant's file at the commit that it compared is exactly the
     expected one, and no operation is asked for, runs or has failed. None at all is fine: over living objects that are as Git says, a
     new Application has nothing to do. And the Job in `provisioning` rendered from the current tenant
-    file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move` and, with a list, `logins`; one Job per state,
+    file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move` and, with a list, `logins` and `logins-request`; one Job per state,
     `provision-<id>-<digest of the state>`) completed after the Application was created.
     While suspended no Job is rendered.
   - *A list of logins* that waits (`ready`): asked of the platform's part alone. Applied, the service writes the second file, which

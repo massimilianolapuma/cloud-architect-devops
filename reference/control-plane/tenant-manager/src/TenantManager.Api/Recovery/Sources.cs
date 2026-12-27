@@ -131,7 +131,7 @@ internal static class Read
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
     private static readonly string[] MoveFields = ["oldCopy", "stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
-    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", "productWaits", "logins", "loginsLeave", .. MoveFields];
+    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", "productWaits", "logins", "loginsLeave", "loginsRequest", .. MoveFields];
 
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
     public string? OfHubs { get; init; }
@@ -139,10 +139,13 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
     /// <summary>The product of an open tenant waits (<see cref="Tenant.ProductIsHeldBack"/>).</summary>
     public bool ProductWaits { get; init; }
 
-    /// <summary>The two fields of the logins (ADR 0014); null where the file does not have one. <c>loginsLeave</c> alone goes with the owner's list, which is then said here.</summary>
+    /// <summary>The lists of the logins (ADR 0014); null where the file does not have one. <c>loginsLeave</c> alone goes with the owner's list, which is then said here.</summary>
     public LoginList? Logins { get; init; }
 
     public LoginList? LoginsLeave { get; init; }
+
+    /// <summary>Of which request the lists are (<see cref="LoginsRequests"/>); null without a list, and for one from before this field.</summary>
+    public string? LoginsRequest { get; init; }
 
     /// <summary>What it names are the logins of an earlier life, whose copy is removed here (<see cref="TenantRules.LoginsInFile"/>).</summary>
     public bool NamesTheLifeBefore => OfHubs == TenantRules.Prepared || (OfHubs == TenantStates.Refused && !CameHere);
@@ -248,6 +251,11 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
         {
             throw Refused("loginsLeave names a login that is in logins, or the owner of a tenant without a list");
         }
+        // Without it the lists are of a request that nobody can tell. That is no reason not to read the file.
+        if (fields.TryGetValue("loginsRequest", out var request) && (logins is null || !LoginsRequests.IsOne(request)))
+        {
+            throw Refused("loginsRequest is not one that the service writes beside logins");
+        }
         return new TenantFile(match.Groups[1].Value, new Voice(Copies.File, generation, says), new TenantSettings(
             fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
             fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move))
@@ -255,6 +263,7 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
             ProductWaits = waits is not null,
             Logins = logins,
             LoginsLeave = leave,
+            LoginsRequest = request,
             Arrival = InMap("arrival", "generation"), CopiedStop = InMap("copied", "stop"), CameHere = fields.ContainsKey("arrivalChart") || fields.ContainsKey("copied"), OldCopy = fields.ContainsKey("oldCopy") || (fields.ContainsKey("stop") && fields.GetValueOrDefault("move") is TenantRules.Prepared or TenantStates.Refused),
             OfHubs = TenantRules.IsFileWord(fields.GetValueOrDefault("move")) ? fields["move"] : fields.Keys.Any(MoveFields.Contains) ? "of a move" : null,
         };

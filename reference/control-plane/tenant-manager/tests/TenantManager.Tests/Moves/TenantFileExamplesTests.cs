@@ -66,18 +66,18 @@ public class TenantFileExamplesTests
         made["accepted-suspended"] = Row(TenantStates.Suspended, 5, copied.HubMove.Rest()! with { Mark = ClosedMarks.Suspended });
 
         // The logins of the releases (ADR 0014). Every login that exists is named, in whatever state the tenant is.
-        static Tenant WithLogins(Tenant row, LoginList logins, LoginList? leave = null) => row with { Logins = logins, LoginsLeave = leave };
+        static Tenant WithLogins(Tenant row, LoginList logins, LoginList? leave = null, string request = "5f0c9a3e") => row with { Logins = logins, LoginsLeave = leave, LoginsRequest = request };
         LoginList three = ["1.8", "1.7", "1.6"], leaving = ["1.5"];
         made["logins"] = WithLogins(ready, three);
-        made["logins-first"] = WithLogins(ready, ["1.7", "owner"], []); // of a tenant that worked as the owner until now
+        made["logins-first"] = WithLogins(ready, ["1.7", "owner"], [], "0b7e21d4"); // of a tenant that worked as the owner until now
         var first = made["logins-leave"] = WithLogins(ready, three, leaving);
         made["logins-leave-suspended"] = Do(first, TenantRules.Suspend(first));
         made["logins-leave-purge"] = made["logins-leave-suspended"].MoveTo(TenantStates.Deleting, null, Now);
-        made["logins-owner-leaves"] = WithLogins(ready, ["1.8", "1.7"], ["owner"]);
+        made["logins-owner-leaves"] = WithLogins(ready, ["1.8", "1.7"], ["owner"], "c3a81f60");
         made["departing-logins"] = WithLogins(departing, three);
         made["departed-logins"] = WithLogins(departed, three);
         made["arriving-logins"] = WithLogins(arriving, three);
-        var backWithLogins = made["prepared-old-copy-logins"] = WithLogins(back, three) with { HubMove = back.HubMove! with { Before = back.HubMove.Before! with { Logins = ["1.5", "1.4"] } } };
+        var backWithLogins = made["prepared-old-copy-logins"] = WithLogins(back, three) with { HubMove = back.HubMove! with { Before = back.HubMove.Before! with { Logins = ["1.5", "1.4"], LoginsRequest = "9d42e6b7" } } };
         made["refused-old-copy-logins"] = Do(backWithLogins, TenantRules.Refuse(backWithLogins, null, Records.B));
         made["refused-logins"] = Do(made["arriving-logins"], TenantRules.Refuse(made["arriving-logins"], null, Records.B));
         return made;

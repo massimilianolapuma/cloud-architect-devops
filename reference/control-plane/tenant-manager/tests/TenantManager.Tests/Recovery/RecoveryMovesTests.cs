@@ -858,7 +858,7 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
 
         Assert.Equal((L("1.7"), L("1.8")), (Acme.Logins, Acme.LoginsLeave));
-        Assert.Contains("move: \"departed\"\nlogins: [\"1.7\"]\nloginsLeave: [\"1.8\"]\n", _s.FileOf("acme"));
+        Assert.Contains("move: \"departed\"\nlogins: [\"1.7\"]\nloginsLeave: [\"1.8\"]\nloginsRequest: ", _s.FileOf("acme"));
     }
 
     /// <summary>
@@ -894,6 +894,8 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
 
         Assert.Equal((VerdictKind.Arriving, 3), (entry.Verdict.Kind, entry.Verdict.Generation));
         Assert.Equal(L("1.5"), Acme.HubMove!.Before!.Logins);
+        Assert.Equal(LoginsRequests.OfIncident(_s.Incident, "acme", L("1.5"), Acme.HubMove.Before.LoginsLeave), Acme.HubMove.Before.LoginsRequest);
+        Assert.Equal(LoginsRequests.OfIncident(_s.Incident, "acme", Acme.Logins!, Acme.LoginsLeave), Acme.LoginsRequest);
         var spec = OutboxProcessor.SpecOf(Acme);
         if (rowIsOfNow)
         {
@@ -908,17 +910,34 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         }
     }
 
-    /// <summary>In doubt the file that is there changes in nothing else. But it closes no login that it does not name, so the one that lives is named.</summary>
-    [Fact]
-    public async Task ATenantInDoubt_IsClosed_WithEveryLoginThatLives()
+    private string RequestIn(string file) => TenantFile.Parse("tenants/acme.yaml", file).LoginsRequest ?? "none";
+
+    /// <summary>
+    /// In doubt the file that is there changes in nothing else. But it closes no login that it does not name, so the one that lives is named. Its lists
+    /// have a value then, whether they had one or not, and the one of the row: a file that is made of lines keeps none by itself.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("1.7", "0a0a0a0a")]
+    [InlineData("1.7", null)]
+    [InlineData("1.8", "0a0a0a0a")]
+    public async Task ATenantInDoubt_IsClosed_WithEveryLoginThatLives(string? named, string? request)
     {
         _s.Tenant("acme", "ready/1", "active/5", list: "ready/1", cluster: "active/1");
+        if (named is not null)
+        {
+            _s.Push("acme", RecoveryScenario.File("acme", "active", 5) + $"logins: [\"{named}\"]\n" + (request is null ? "" : $"loginsRequest: \"{request}\"\n"));
+        }
         _s.Login("acme", "1.8");
         Store(Records.Arrival(9), Records.Copied(generation: 9), Records.Departure(9));
 
         await InDoubt("acme/5/arrival is not in the store");
 
-        Assert.Contains("logins: [\"owner\"]\nloginsLeave: [\"1.8\"]\n", _s.FileOf("acme"));
-        Assert.Equal((L("owner"), L("1.8")), (Acme.Logins, Acme.LoginsLeave));
+        LoginList stay = L(named ?? "owner"), leave = named == "1.8" ? [] : L("1.8");
+        var file = _s.FileOf("acme")!;
+        Assert.Contains("lifecycle: \"suspended\"\n", file);
+        Assert.Contains($"logins: {stay.InFile}\n{(leave.Count > 0 ? $"loginsLeave: {leave.InFile}\n" : "")}loginsRequest: ", file);
+        Assert.Equal((stay, leave), (Acme.Logins, Acme.LoginsLeave));
+        Assert.Equal((LoginsRequests.OfIncident(_s.Incident, "acme", stay, leave), Acme.LoginsRequest), (RequestIn(file), RequestIn(file)));
     }
 }

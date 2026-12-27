@@ -191,7 +191,7 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
     {
         var acme = new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow)
         {
-            Logins = ["1.8", "1.7"], LoginsLeave = ["1.6"],
+            Logins = ["1.8", "1.7"], LoginsLeave = ["1.6"], LoginsRequest = "0a0a0a0a",
             HubMove = state != TenantStates.Arriving ? null : new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), Paper = "x", Stored = true, Before = new DepartedBefore(1, "site-b", 2, "x", 1, ClosedMarks.None, null) { Logins = ["1.4"] } },
         };
         _registry.Seed(acme);
@@ -206,7 +206,7 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         ReadAnew();
         Round();
 
-        Assert.Contains("logins: [\"1.8\", \"1.7\"]\nloginsLeave: [\"1.6\"]\n", _repo.FileAtHead("tenants/acme.yaml"));
+        Assert.Contains("logins: [\"1.8\", \"1.7\"]\nloginsLeave: [\"1.6\"]\nloginsRequest: \"0a0a0a0a\"\n", _repo.FileAtHead("tenants/acme.yaml"));
     }
 
     [Fact]

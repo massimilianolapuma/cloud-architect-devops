@@ -12,6 +12,9 @@ public sealed record ArrivalPlan(string Id, string DisplayName, string Env, stri
 {
     /// <summary>The logins as the tenant file of the source has them; null if it has none.</summary>
     public LoginList? Logins { get; init; }
+
+    /// <summary>The value that the list gets here (<see cref="LoginsRequests"/>): always there with a list, and never that of the source.</summary>
+    public string? LoginsRequest { get; init; }
 }
 
 /// <summary>
@@ -478,6 +481,7 @@ public static partial class TenantRules
             // Its logins went with the copy.
             Logins = copyGone ? null : before.Logins,
             LoginsLeave = copyGone ? null : before.LoginsLeave,
+            LoginsRequest = copyGone ? null : before.LoginsRequest,
             State = TenantStates.Departed,
             Generation = before.Generation,
             HubMove = new HubMove
@@ -501,12 +505,17 @@ public static partial class TenantRules
     /// </summary>
     public static Decision Arrive(Tenant? current, ArrivalPlan plan, string hub, DateTimeOffset now, int highestStored = 0)
     {
+        if (plan.Logins is not null)
+        {
+            MustBeOne(plan.LoginsRequest);
+        }
         // After a recovery the records say everything of an arrival but its columns and its logins. The Job compares the columns with the data.
         // The file of `arriving` may have made other logins meanwhile, the owner's without a list: those leave by the ordinary way.
         if (current is { State: TenantStates.Arriving, HubMove: { EncryptedColumns: null, Accepted: false } lost } && (lost.Hub, lost.Build) == (plan.From, plan.Build)
             && (lost.HubGeneration ?? plan.SourceGeneration) == plan.SourceGeneration && IsColumns(plan.EncryptedColumns))
         {
-            var leave = plan.Logins is null || plan.Logins == current.Logins ? current.LoginsLeave : LeavingFor(current, plan.Logins);
+            var stays = plan.Logins is null || plan.Logins == current.Logins;
+            var leave = stays ? current.LoginsLeave : LeavingFor(current, plan.Logins!);
             if (leave is not null && WhyTooManyLeave(leave) is { } tooMany)
             {
                 return Decision.Conflict($"{tooMany}. Ask again without `logins`: the tenant then keeps {current.Logins ?? LoginList.OwnerAlone}, and an operator asks for the right list once it is ready here and those that leave are gone");
@@ -515,7 +524,7 @@ public static partial class TenantRules
                 OnRow: t => t with
                 {
                     HubMove = lost with { EncryptedColumns = plan.EncryptedColumns },
-                    Logins = plan.Logins ?? t.Logins, LoginsLeave = leave,
+                    Logins = plan.Logins ?? t.Logins, LoginsLeave = leave, LoginsRequest = stays ? t.LoginsRequest : plan.LoginsRequest,
                 });
         }
         var own = Math.Max(current?.Generation ?? 0, highestStored);
@@ -551,13 +560,14 @@ public static partial class TenantRules
             Class = plan.Class,
             Ring = plan.Ring,
             Logins = plan.Logins,
+            LoginsRequest = plan.Logins is null ? null : plan.LoginsRequest,
             HubMove = new HubMove
             {
                 Hub = plan.From, HubGeneration = plan.SourceGeneration, Build = plan.Build, EncryptedColumns = plan.EncryptedColumns,
                 HasDeparted = current?.HubMove?.HasDeparted ?? false,
                 OldCopy = current is { State: TenantStates.Departed, HubMove.CopyGone: false },
                 Before = current is { State: TenantStates.Departed, HubMove: { } left }
-                    ? new DepartedBefore(current.Generation, left.Hub!, left.HubGeneration!.Value, left.Paper!, left.Stop, left.Mark, left.PurgeAfter) { Logins = current.Logins, LoginsLeave = current.LoginsLeave } : null,
+                    ? new DepartedBefore(current.Generation, left.Hub!, left.HubGeneration!.Value, left.Paper!, left.Stop, left.Mark, left.PurgeAfter) { Logins = current.Logins, LoginsLeave = current.LoginsLeave, LoginsRequest = current.LoginsRequest } : null,
             },
         };
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move,
