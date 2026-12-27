@@ -85,14 +85,18 @@ test('W1 everything that the tenant chart renders passes, made and changed, in e
   }
   assert.ok(count > 1000, `${count} objects`);
 });
+// Argo CD sends the bootstrap of a living Cluster back as it is (RespectIgnoreDifferences).
+function kept(o, old) {
+  const now = structuredClone(o); if (o.kind !== 'Cluster') return now;
+  now.spec.bootstrap = old.spec.bootstrap; if (old.spec.externalClusters) now.spec.externalClusters = old.spec.externalClusters; else delete now.spec.externalClusters; return now;
+}
 test('W1 from each state of a tenant to each other: what is there already passes too', () => {
   const all = Object.values({ ...states(), ...Object.fromEntries(Object.entries(listed()).filter(([k]) => /^(standard|arriving,|opening|departing,|departed,|prepared-old)/.test(k))) }).map((text) => tenant(text));
   const key = (o) => `${o.kind} ${o.metadata.namespace} ${o.metadata.name}`;
   const pairs = new Map();
   for (const a of all) for (const b of all) for (const o of b) {
     const old = a.find((x) => key(x) === key(o));
-    // Argo CD sends the bootstrap of a living Cluster back as it is (RespectIgnoreDifferences).
-    if (old) { const now = structuredClone(o); if (o.kind === 'Cluster') { now.spec.bootstrap = old.spec.bootstrap; if (old.spec.externalClusters) now.spec.externalClusters = old.spec.externalClusters; else delete now.spec.externalClusters; } pairs.set(JSON.stringify([now, old]), [now, old]); }
+    if (old) { const now = kept(o, old); pairs.set(JSON.stringify([now, old]), [now, old]); }
   }
   assert.deepEqual(ask([...pairs.values()], { both: false }).filter((a) => a.messages.length).map((a) => `${a.what}: ${a.messages}`), []);
 });
@@ -105,10 +109,10 @@ function steps(objects) {
     if (!by.has(name)) by.set(name, new Map());
     by.get(name).set(JSON.stringify([o.rules, o.roleRef, o.subjects, o.metadata.labels, o.metadata.annotations]), o);
   }
-  return [...by].flatMap(([name, all]) => [...all.values()].flatMap((living) => [...all.values()].map((now) => [name, reconciled(living, now), now, living])));
+  return [...by].flatMap(([name, all]) => [...all.values()].flatMap((living) => [...all.values()].map((now) => [name, reconciled(living, now) ?? living, now, living])));
 }
 const changing = (list, kind = 'Role') => [...new Set(list.filter(([, merged, now]) => now.kind === kind && JSON.stringify([merged.rules, merged.subjects]) !== JSON.stringify([now.rules, now.subjects])).map(([name]) => name))].sort();
-const refusedSteps = (list, more) => [...new Set(ask(list.flatMap(([, merged, now, living]) => [[merged, living], [now, merged]]), { both: false, ...more }).filter((a) => a.messages.length).map((a) => `${a.what}: ${a.messages}`))];
+const refusedSteps = (list, more) => [...new Set(ask(list.flatMap(([, merged, now, living]) => [...(merged === living ? [] : [[merged, living]]), [now, merged]]), { both: false, ...more }).filter((a) => a.messages.length).map((a) => `${a.what}: ${a.messages}`))];
 const elsewhere = () => ['active', 'suspended', 'purge'].map((lifecycle) => file({ tier: 'premium', lifecycle, databaseServer: 'tenant-acme--inc44' })); // another recovery
 test('W1 from each state of a tenant to each other: what Argo CD adds to a living Role or RoleBinding passes, and the apply after it', () => {
   const list = steps([...Object.values({ ...states(), ...listed() }), ...Object.values(listed('acme', ['2.0', '1.9', '1.8', '1.7'])), ...elsewhere()].flatMap((text) => tenant(text)));
@@ -122,7 +126,30 @@ const MERGED = ['tenant-acme-db', 'tenant-acme--owner-db', 'tenant-acme--r-1-5-d
 test('W1 the stand-in for `kubectl auth reconcile` makes what was seen on the cluster', () => {
   const role = (text) => pick(tenant(text), 'Role', 'provision-tenant-acme'); const living = role(file()); const now = role(file({ logins: ['1.5'], loginsLeave: ['owner'] }));
   const merged = reconciled(living, now); assert.deepEqual(merged.rules, MERGED);
-  assert.deepEqual(reconciled(merged, now).rules, MERGED, 'what is there is not added again'); assert.deepEqual(reconciled(merged, living).rules, MERGED, 'and nothing is taken away');
+  assert.equal(reconciled(merged, now), undefined, 'what is there is not added again'); assert.equal(reconciled(merged, living), undefined, 'and nothing is taken away');
+});
+// An installation runs the chart of the published branch, and gets this one with a tenant in any state. That chart binds the account
+// of a move in the provisioner's RoleBinding too. published-chart/ is the one of commit e7e647c, whole.
+const PUBLISHED = at('./published-chart');
+test('W1 from each state under the published chart to each state under this one: every object, what Argo CD adds and the apply after it', () => {
+  // of(texts): each object, by its name, in every form that it has in these states.
+  const of = (texts, chart) => { const all = {}; for (const o of Object.values(texts).flatMap((text) => tenant(text, { chart }))) (all[`${o.kind} ${o.metadata.namespace} ${o.metadata.name}`] ??= new Map()).set(JSON.stringify(o), o); return all; };
+  const before_ = of(states(), PUBLISHED); const now_ = of({ ...states(), ...listed() }); let fewer = 0;
+  const pairs = Object.keys(now_).filter((k) => before_[k]).flatMap((k) => [...before_[k].values()].flatMap((living) => [...now_[k].values()].map((o) => [kept(o, living), living])));
+  const steps_ = pairs.flatMap(([now, living]) => {
+    if (!['Role', 'RoleBinding'].includes(now.kind)) return [[now, living]];
+    if (now.subjects?.length < living.subjects?.length) fewer += 1;
+    const sent = reconciled(living, now); return sent ? [[sent, living], [now, sent]] : [[now, living]];
+  });
+  assert.ok(fewer > 0, 'the binding with two accounts becomes one with the provisioner alone');
+  assert.deepEqual([...new Set(ask(steps_, { both: false }).filter((x) => x.messages.length).map((x) => `${x.what}: ${x.messages}`))], []);
+});
+test('W3 the published binding with two accounts is not taken from anybody', () => {
+  const two = pick(tenant(examples.departing, { chart: PUBLISHED }), 'RoleBinding', 'provision-tenant-acme'); const one = pick(tenant(examples.departing), 'RoleBinding', 'provision-tenant-acme');
+  assert.deepEqual([two.subjects.length, one.subjects.length], [2, 1]);
+  const other = structuredClone(two); other.subjects[1].name = 'tenant-globex';
+  for (const [what, x] of [['made', two], ['one becomes two', [two, one]], ['two stay', [two, two]], ['another account', other], ['another account for the one', [other, two]]]) assert.match(ask([x])[0].messages.join(), /a RoleBinding in data is not one/, what);
+  assert.deepEqual(ask([[one, two]])[0].messages, []);
 });
 // Changes of a Role that are refused, `name` being a Secret that it may have.
 const beyond = (name) => {
