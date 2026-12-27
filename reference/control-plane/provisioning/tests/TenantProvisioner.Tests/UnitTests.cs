@@ -58,7 +58,7 @@ public class UnitTests
             "--mode", "provision", "--tenant", "acme", "--tier", "standard",
             "--credential-secret", "data/tenant-acme-db", "--db-host", "shared-rw.data.svc.cluster.local.",
             "--db-name", "tenant_acme", "--tenant-namespace", "tenant-acme",
-            "--openbao-address", "http://openbao:8200", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
+            "--openbao-address", "https://openbao:8200", "--openbao-ca-file", "/openbao-ca", "--openbao-auth-mount", "kubernetes", "--openbao-role", "provisioner",
             "--kv-mount", "secret", "--transit-mount", "transit", "--db-ca-file", "/db-ca/ca.crt",
         ]);
         Assert.Equal(JobMode.Provision, o.Mode);
