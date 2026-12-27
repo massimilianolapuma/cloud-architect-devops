@@ -89,6 +89,22 @@ test('F6 the placeholder fails beside the release file of this very tenant, so t
 test('F6 the placeholder has a version of its own: a hub that holds the older one, which never fails, gets the new one', () => {
   assert.match(execFileSync('helm', ['show', 'chart', PLACEHOLDER], { encoding: 'utf8' }), /^version: 0\.0\.1$/m);
 });
+// The logins of the releases are the platform's part (ADR 0014): the product chart accepts the two fields, one by one and
+// together, and renders the same. A chart whose schema does not know them would refuse also the file that closes a tenant.
+test('F6 a file with both fields of the logins renders what it renders without', () => {
+  const LOGINS = 'logins: ["1.8","1.7","owner"]\n'; const LEAVE = 'loginsLeave: ["1.5"]\n';
+  for (const tenant of [{}, { lifecycle: 'suspended' }, { lifecycle: 'purge' }, { move: 'departing', ...MOVE }]) {
+    const as = render({ tenant });
+    for (const extraTenant of [LOGINS + LEAVE, LOGINS, LEAVE]) assert.equal(render({ tenant, extraTenant }), as, `${JSON.stringify(tenant)} ${extraTenant}`);
+    assert.equal(placeholder(null, { tenant: { ...tenant, logins: ['1.8'], loginsLeave: ['owner'] } }), '');
+  }
+});
+test('F6 the two fields: numbers as a release has them, or owner; each once, never empty, four and eight at most', () => {
+  const ok = (extraTenant) => render({ extraTenant }); const no = (extraTenant) => assert.throws(() => ok(extraTenant), /logins/, extraTenant);
+  for (const list of ['["0.1"]', '["9999.9999"]', '["owner"]', '["1.8","1.7","1.6","owner"]']) for (const field of ['logins', 'loginsLeave']) ok(`${field}: ${list}\n`);
+  for (const list of ['[]', '["1.8","1.8"]', '["1.6.1"]', '["01.6"]', '["12345.1"]', '["1"]', '["1_6"]', '["Owner"]', '["owner "]', '["1.6\\n"]', '[1.6]', '"1.6"', 'null']) for (const field of ['logins', 'loginsLeave']) no(`${field}: ${list}\n`);
+  const many = (n) => JSON.stringify(Array.from({ length: n }, (_, i) => `1.${i}`)); no(`logins: ${many(5)}\n`); ok(`loginsLeave: ${many(8)}\n`); no(`loginsLeave: ${many(9)}\n`);
+});
 test('F6 refuses values that differ from the parameters', () => {
   for (const [k, v, why] of [['expectedId', 'beta', /id/], ['expectedEnv', 'test', /env/], ['expectedGeneration', '2', /generation/], ['expectedChart', `sha256:${'0'.repeat(64)}`, /another chart/]])
     assert.throws(() => render({ expected: { [k]: v } }), why, k);

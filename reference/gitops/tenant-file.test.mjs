@@ -52,9 +52,13 @@ test('control: without the ring, which is how it was until 2026-12-23, productio
 });
 
 // The files of a move to another hub: one form, which tenant-manager writes byte for byte (tenants/README.md).
-const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'productWaits', 'oldCopy', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
-const written = (v) => (v !== null && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')}}` : JSON.stringify(v));
+const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave', 'oldCopy', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
+const written = (v) => (Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : v !== null && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')}}` : JSON.stringify(v));
 const moves = readdirSync(new URL('./tenants/examples/', import.meta.url)).map((f) => [f.replace('.yaml', ''), text(new URL(`./tenants/examples/${f}`, import.meta.url))]);
+test('a list is written on one line, as tenant-manager writes the logins, and is read back', () => {
+  assert.equal(written(['1.8', 'owner']), '["1.8", "owner"]');
+  assert.deepEqual(parseYaml(`logins: ${written(['1.8', 'owner'])}\nloginsLeave: ${written(['1.5'])}\n`), { logins: ['1.8', 'owner'], loginsLeave: ['1.5'] });
+});
 test('the examples of a move are in the written form: the fields in their order, a map on one line', () => {
   assert.ok(moves.length > 0);
   for (const [name, file] of moves) {
