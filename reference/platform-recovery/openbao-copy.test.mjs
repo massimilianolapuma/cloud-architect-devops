@@ -36,7 +36,7 @@ function server(change = () => {}) {
 }
 const outside = async () => transit(server().bao);
 
-const T = (id, state = 'ready', generation = 1, more = {}) => ({ id, state, generation, ...more });
+const T = (id, state = 'ready', generation = 1, more = {}) => ({ id, state, generation, logins: null, loginsLeave: null, ...more });
 /** What the registry of the same moment says, and what the archive kept outside. */
 const world = async (more = {}) => ({ versionsStored: 4, transit: await outside(), known: [T('acme'), T('globex')], registry: [T('acme'), T('globex')], ...more });
 test('a whole copy: everything read, nothing wrong', async () => {
@@ -209,4 +209,7 @@ test('an entry of logins that is left is a leftover, or a copy that should be go
   assert.match(await verdict(entry('list'), withRow(listed('refused', { oldCopy: false }), { versionsStored: 5 })), /list: refused in the registry without a copy here/);
   // The purge of a tenant of the archive took everything: with its logins left it is not counted as whole.
   assert.equal((await check(server(all(without('globex'), entry('globex'))).bao, await world({ versionsStored: 4, registry: [T('acme'), T('globex', 'deleted')] }))).purgedSince, 0);
+});
+test('a row that does not say its logins is not a tenant without a list', async () => {
+  for (const missing of ['logins', 'loginsLeave']) { const row = listed(); delete row[missing]; await assert.rejects(world(withRow(row)).then((w) => check(server(key('list')).bao, w)), /list: the registry does not say its logins/, missing); }
 });

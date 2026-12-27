@@ -64,7 +64,9 @@ for n in 1 2; do
 done
 wait_field pr-acme .loginsWait false 900 "L13: the logins of pr-acme"
 expect_eq "$(field pr-acme '.logins | tojson') $(owner_secret pr-acme)" '["1.8"] tenant-pr-acme--owner-db' "L13: the list of pr-acme, and the Secret of its owner"
-expect_eq "$(kc -n data get secret tenant-pr-acme-db -o name --ignore-not-found)" "" "L13: the owner's Secret of before the list"
+secrets_of_data="$(kc -n data get secrets -o name)" || fail "the Secrets of data cannot be read"
+grep -x secret/tenant-pr-acme--owner-db <<<"$secrets_of_data" >/dev/null || fail "L13: the look does not find even the Secret that the owner has now"
+if grep -x secret/tenant-pr-acme-db <<<"$secrets_of_data" >/dev/null; then fail "L13: the owner's Secret of before the list was made again"; fi
 secret_field data tenant-pr-acme--r-1-8-db password > "${WORK}/release"
 release_opens "${WORK}/release" || fail "L13: release 1.8 does not sign in after the rebuild"
 if release_opens "${E}/pr-acme.release-1"; then fail "L13: the password of release 1.8 from before the loss still opens"; fi

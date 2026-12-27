@@ -9,7 +9,7 @@ const part = (name) => new RegExp(`^${name}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)
 /** Runs it; the servers answer from `answers`, in order, and everything that they are asked is printed. */
 function run({ owned = '0', databases = 'tenant_acme__damaged_inc41\ntenant_acme__damaged_inc42' } = {}) {
   return spawnSync('bash', ['-c', `set -euo pipefail
-DB=tenant_acme; fail() { echo "FAIL: $*"; exit 1; }
+DB=tenant_acme DAMAGED=tenant_acme__damaged_inc42; fail() { echo "FAIL: $*"; exit 1; }
 sql() { local q; q="$(cat)"; echo "sql $* <- $q" >&2; printf '%s\\n' "$DATABASES"; }
 admin() { local q; q="$(cat)"; echo "admin $* <- $q" >&2; case "$q" in *"count(*)"*) echo "$OWNED" ;; esac; }
 ${part('take_release_rights')}
@@ -26,6 +26,9 @@ test('step 9 takes the rights of the releases\' logins out of every damaged data
 test('a login that owns something stops the step before anything is dropped: DROP OWNED would delete it', () => {
   const r = run({ owned: '1' });
   assert.equal(r.status, 1); assert.match(r.stdout, /^FAIL: .*owns/); assert.doesNotMatch(r.stderr, /DROP OWNED/);
+});
+test('a list of databases without the damaged one was not read right: it is not nothing to do', () => {
+  for (const databases of ['', 'tenant_acme__damaged_inc41']) { const r = run({ databases }); assert.equal(r.status, 1, databases); assert.match(r.stdout, /^FAIL: .*tenant_acme__damaged_inc42/); }
 });
 test('step 9 does it while the damaged database is the administrator\'s, and not on the way back', () => {
   const nine = part('step_9'), at = (s) => { const i = nine.indexOf(s); assert.ok(i > 0, s); return i; };

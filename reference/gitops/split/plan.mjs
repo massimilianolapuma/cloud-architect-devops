@@ -164,7 +164,8 @@ export function preconditions(w, direction) {
   // closed. So also before `apply`, which would have no way back if it stopped halfway.
   const cannot = 'with one Application for each tenant nobody can make the logins of the releases, nor close a tenant that has them';
   for (const { tenant: t } of files) for (const field of ['logins', 'loginsLeave']) if (Object.hasOwn(t, field)) why.push(`${t.id}: its file has ${field}: ${cannot}`);
-  for (const r of w.rows) if (r.logins) why.push(`${r.id}: its row has logins: ${cannot}`);
+  for (const r of w.rows) if (typeof r.logins !== 'boolean') why.push(`${r.id}: nobody can tell whether it has logins: its row does not say`);
+    else if (r.logins) why.push(`${r.id}: its row has logins: ${cannot}`);
   // The fence knows by a variable whether a product may be in the tenant's Application, and by another the marks of the new tenant chart.
   const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
   if (!fence.includes('product')) why.push(`the policy tenant-fence is not there, or refuses a product in the tenant's Application: ${FENCE}`);

@@ -32,7 +32,9 @@ rows pr-acme 5000; rows pr-initech 1000
 api PUT /tenants/pr-acme/logins "$T_OPERATOR" '{"logins":["1.8"]}'; expect_eq "$CODE" 202 "the logins of pr-acme"
 wait_field pr-acme .loginsWait false 900 "the logins of pr-acme"
 expect_eq "$(field pr-acme .state) $(owner_secret pr-acme)" "ready tenant-pr-acme--owner-db" "pr-acme with its list: state, and the Secret of its owner"
-expect_eq "$(kc -n data get secret tenant-pr-acme-db -o name --ignore-not-found)" "" "the owner's Secret of before"
+secrets_of_data="$(kc -n data get secrets -o name)" || fail "the Secrets of data cannot be read"
+grep -x secret/tenant-pr-acme--owner-db <<<"$secrets_of_data" >/dev/null || fail "the look does not find even the Secret that the owner has now"
+if grep -x secret/tenant-pr-acme-db <<<"$secrets_of_data" >/dev/null; then fail "the owner's Secret of before is still there"; fi
 secret_field data tenant-pr-acme--r-1-8-db password > "${E}/pr-acme.release-1"
 # An archive from before the third tenant: P2 tears a copy with it.
 known_list "${WORK}/list-1.json"

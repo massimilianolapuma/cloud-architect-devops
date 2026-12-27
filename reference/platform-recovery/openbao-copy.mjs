@@ -113,6 +113,7 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
   const tenants = new Set(Object.values(has).flatMap((s) => [...s])); r.tenants = tenants.size;
   for (const t of [...new Set([...tenants, ...owners.map((o) => o.id)])].sort()) if (!rows.has(t)) r.tenantsWrong.push(`${t}: in OpenBao and not in the registry of the same moment`);
   for (const row of registry) {
+    if (row.logins === undefined || row.loginsLeave === undefined) throw new Error(`${row.id}: the registry does not say its logins`); // null is none, and a backup from before the columns says null
     if (!Object.hasOwn(PARTS, row.state)) r.tenantsWrong.push(`${row.id}: the registry calls it '${row.state}'`);
     // A purge takes both parts out of OpenBao before the registry says deleted. The judge decides what one that is left means.
     const left = Object.entries(has).filter(([, ids]) => ids.has(row.id)).map(([part]) => part), want = parts(row);

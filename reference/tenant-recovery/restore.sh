@@ -275,6 +275,7 @@ late_erasures() {
 take_release_rights() {
   local d names logins="rolname ~ '^${DB}__r_[0-9]+_[0-9]+\$'"
   names="$(sql "$1" "$2" postgres <<<"SELECT datname FROM pg_database WHERE datname ~ '^${DB}__damaged_inc[0-9]+\$' ORDER BY datname")" || fail "the damaged databases cannot be listed"
+  grep -qxF -- "$DAMAGED" <<<"$names" || fail "${DAMAGED} is not among the damaged databases that the server names: their rights were not looked at"
   for d in $names; do
     [ "$(admin "$1" "$2" "$d" <<<"SELECT count(*) FROM pg_shdepend s JOIN pg_roles r ON r.oid = s.refobjid WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype = 'o' AND s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND ${logins}")" = 0 ] \
       || fail "a release's login owns something in ${d}: DROP OWNED would delete it. A person gives it to another owner first"

@@ -57,7 +57,7 @@ function cluster() {
   const project = (name) => ({ metadata: { name }, spec: { ...JSON.parse(readFileSync(at('./one-application/appproject.json'), 'utf8')).spec, ...(name === 'tenants' && { syncWindows: undefined }) } });
   const state = {
     clock: 1, port, heads, placeholder: NEW, tenants: [{ id: 'acme', env: 'prod', chart: builds['1.6.1'].chart }, { id: 'beta', env: 'test' }],
-    rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }))),
+    rows: JSON.stringify(['acme', 'beta'].map((id) => ({ id, state: 'ready', movePhase: null, applied: false, purge: false, waits: false, logins: false, pending: false }))),
     sets: Object.fromEntries(['tenants-nonprod', 'tenants-prod'].map((x) => [x, { ...set(x, NEW), status: {} }])), applications: {}, projects: { tenants: project('tenants'), products: project('products') },
     replicas: { 'argocd/argocd-applicationset-controller': 1, 'control-plane/tenant-manager': 1 }, release: { argocd: { project: 'tenants', productsProject: '' } },
     policies: [{ metadata: { name: 'tenant-fence' }, spec: { variables: ['product', 'outlives'].map((name) => ({ name })) } }, { metadata: { name: 'product-fence' }, spec: {} }],

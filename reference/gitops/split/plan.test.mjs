@@ -141,7 +141,7 @@ test('the Pods of a workload count with uid and restarts, the Jobs with their ui
 const PLACEHOLDER = `sha256:${'5'.repeat(64)}`;
 const policy = (name, variables) => ({ metadata: { name }, spec: { variables: variables.map((v) => ({ name: v })) } });
 const world = () => ({
-  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false }],
+  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, logins: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false, logins: false }],
   files: [{ path: 'tenants/acme.yaml', text: tenantFile({ id: 'acme', env: 'prod' }) }],
   applications: [{ ...application('tenant-acme', [res(SECRETS)]), spec: { ...application('tenant-acme', []).spec, sources: [source('tenant'), { repoURL: 'oci://charts', helm: { releaseName: 'product' } }] } }],
   projects: ['tenants', 'products', 'default'].map((name) => ({ metadata: { name }, spec: {
@@ -233,6 +233,7 @@ test('nothing begins, there or back, while a tenant has logins of its releases: 
   }
   for (const w of [world(), world()]) { file({})(w); w.rows[0].logins = false; assert.deepEqual(preconditions(w, 'apply'), []); } // control
   assert.doesNotMatch(preconditions(world(), 'back-halfway').join(), /logins/);
+  for (const direction of ['apply', 'back', 'back-halfway']) refuses((w) => { delete w.rows[0].logins; }, /acme: nobody can tell whether it has logins/, direction); // not the same as none
 });
 test('the rows say that a list was asked for, and any commit that waits, also one that changes the logins', () => {
   const sql = readFileSync(new URL('./changeover.sh', import.meta.url), 'utf8');
