@@ -36,7 +36,9 @@ before(async () => {
   });
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); }); port = server.address().port;
   tool('podman', 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; *) exit 1 ;; esac');
-  tool('minikube', 'exit 1'); tool('sleep', 'exec /bin/sleep 0.02');
+  tool('minikube', 'exit 1'); 
+  // Half a second is the wait for a port-forward, 60 times (lib.sh): made too short, a busy computer has not answered by then.
+  tool('sleep', 'case "$1" in 0.5) exec /bin/sleep 0.15 ;; *) exec /bin/sleep 0.02 ;; esac');
   const ask = (as) => `code="$({ printf '%s\\0' ${as} "$FAKE" "$#" "$@"; case "$*" in (*"-f -"*) cat ;; esac; } | curl -s -o "$FAKE/answer.$$" -w '%{http_code}' --data-binary @- "http://127.0.0.1:${port}/call")"
 if [ "$code" = 200 ]; then printf '%s\\n' "$(<"$FAKE/answer.$$")"; else printf '%s\\n' "$(<"$FAKE/answer.$$")" >&2; exit 1; fi`;
   tool('kubectl', ask('kubectl')); tool('helm', `[ "$1" = --kube-context ] || exec "${REAL_HELM}" "$@"\n${ask('helm')}`);
