@@ -67,6 +67,7 @@ process.stdout.write(`${body}.${createHmac("sha256", key).update(body).digest("b
 }
 T_READER="$(mint reader reader-1)"
 T_OPERATOR="$(mint operator operator-1)"
+T_RELEASER="$(mint releaser releaser-1)"
 T_OFF1="$(mint offboarder offboarder-1)"
 T_OFF2="$(mint offboarder offboarder-2)"
 unset SIGNING_KEY
@@ -268,17 +269,19 @@ next_build() {
   last="$(g -C "${RELEASE}/releases" show origin/main:test/waves.yaml | sed -n 's/.*"build":"1\.6\.\([0-9]*\)".*/\1/p' | tail -n 1)"
   echo "1.6.$(( ${last:-0} + 1 ))"
 }
-# publish_build <version>: packages the sample product, stores it, writes its evidence; prints the digest
+# publish_build <version> [<release before it>] [own]: packages the sample product, stores it, writes its evidence; prints the
+# digest. own: the workload signs in as its release, as every one after the owner has left the list (ADR 0014). The release
+# before is what the writer compares when a tenant goes to another release; the patches of 1.6 need none.
 publish_build() {
   node --input-type=module -e '
 import { writeFileSync } from "node:fs";
-const [piece, out, url, image, version] = process.argv.slice(1);
+const [piece, out, url, image, version, previous, own] = process.argv.slice(1);
 const { packageProduct } = await import(`${piece}/charts/build.mjs`);
 const { packChart, pushChart } = await import(`${piece}/writer/oci.mjs`);
 const commit = version.replace(/[^0-9]/g, "").padEnd(40, "0"); // invented: there is no product repository here
-const chart = await pushChart(url, packChart(packageProduct({ version, commit, imageDigest: image, out: `${out}/tgz` })));
-writeFileSync(`${out}/evidence/${version}.json`, JSON.stringify({ build: version, commit, chart, images: { app: image }, checks: "passed", cutBy: "rita", authors: ["ugo"], passed: { dev: { chart } } }));
-process.stdout.write(chart);' "$PROMOTION" "$RELEASE" "$CHARTS_URL" "$PRODUCT_IMAGE_DIGEST" "$1"
+const chart = await pushChart(url, packChart(packageProduct({ version, commit, imageDigest: image, out: `${out}/tgz`, ownLogin: own === "own" })));
+writeFileSync(`${out}/evidence/${version}.json`, JSON.stringify({ build: version, previous: previous || null, commit, chart, images: { app: image }, checks: "passed", cutBy: "rita", authors: ["ugo"], passed: { dev: { chart }, test: { chart } } }));
+process.stdout.write(chart);' "$PROMOTION" "$RELEASE" "$CHARTS_URL" "$PRODUCT_IMAGE_DIGEST" "$1" "${2:-}" "${3:-}"
 }
 # promote_test <version>: the writer puts the build in environment test, for every tenant there
 promote_test() {
@@ -306,3 +309,71 @@ drain() {
 }
 role_login() { shared postgres "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tenant_$(echo "$1" | tr - _)'"; }
 sessions() { shared postgres "SELECT count(*) FROM pg_stat_activity WHERE usename = 'tenant_$(echo "$1" | tr - _)'"; }
+
+# ------------------------------------------------------------------ the logins of the releases (ADR 0014)
+# A login is named by its release, `1.7`, or `owner`. In what follows <id> is a standard tenant.
+db_of() { echo "tenant_$(tr - _ <<<"$1")"; }
+login_role() { if [ "$2" = owner ]; then db_of "$1"; else echo "$(db_of "$1")__r_$(tr . _ <<<"$2")"; fi; }
+login_object() { if [ "$2" = owner ]; then echo "tenant-$1"; else echo "tenant-$1--r-$(tr . - <<<"$2")"; fi; }
+# The Secret that the role has its password from: for the owner it is another one once `owner` has left the list.
+login_secret() { kc -n data get databaserole "$(login_object "$1" "$2")" -o jsonpath='{.spec.passwordSecret.name}' --ignore-not-found; }
+# login_says <id> <login>: what the server says to it, over TCP, with the password of its Secret: `in`, `closed` (the password
+# is right and the role may not log in), `wrong password`, `no database` (no CONNECT), `no Secret`, or the words themselves. By
+# its words and not by an exit code. The password goes through standard input.
+login_says() {
+  local secret out
+  secret="$(login_secret "$1" "$2")" || { echo "unread"; return 0; }
+  if [ -z "$secret" ] || ! secret_exists data "$secret"; then echo "no Secret"; return 0; fi
+  out="$({ secret_field data "$secret" password; echo; } | kc -n data exec -i shared-1 -c postgres -- sh -c \
+    "read -r PGPASSWORD; export PGPASSWORD; psql -X -qtA -h 127.0.0.1 -U $(login_role "$1" "$2") -d $(db_of "$1") -c \"SELECT 'in'\"" 2>&1)" || true
+  case "$out" in
+    in) echo in ;;
+    *"is not permitted to log in"*) echo closed ;;
+    *"password authentication failed"*) echo "wrong password" ;;
+    *"permission denied for database"*) echo "no database" ;;
+    *) printf 'unclear: %s\n' "$(tr '\n' ' ' <<<"$out" | cut -c1-200)" ;;
+  esac
+}
+all_say() { local id="$1" word="$2" l; shift 2; for l in "$@"; do [ "$(login_says "$id" "$l")" = "$word" ] || return 1; done; } # all_say <id> <word> <login>...
+# expect_logins <id> <word> <what> <login>...: waits up to a minute, then each has to say it, and the first that does not is named
+expect_logins() {
+  local id="$1" word="$2" what="$3" l; shift 3
+  wait_for 60 "${what}: every login of ${id} to say '${word}'" all_say "$id" "$word" "$@" || true
+  for l in "$@"; do expect_eq "$(login_says "$id" "$l")" "$word" "${what}: the login ${l} of ${id}"; done
+}
+login_sums() { local id="$1" l; shift; for l in "$@"; do printf '%s ' "$(secret_field data "$(login_secret "$id" "$l")" password | shasum -a 256 | cut -c1-12)"; done; } # tells two passwords apart, and shows none
+login_roles() { shared postgres "SELECT coalesce(string_agg(rolname, ' ' ORDER BY rolname), '') FROM pg_roles WHERE rolname ~ '^$(db_of "$1")(__r_[0-9]+_[0-9]+)?\$'"; } # the owner and every login that lives
+# Every object in `data` of a login or of a password, also one that is about to go.
+login_objects() { kc -n data get databaseroles.postgresql.cnpg.io,externalsecrets.external-secrets.io,passwords.generators.external-secrets.io,secrets -o json | jq -r --arg t "tenant-$1" '[.items[] | select(.metadata.name == $t or .metadata.name == $t + "-db" or (.metadata.name | startswith($t + "--"))) | "\(.kind)/\(.metadata.name)\(if .metadata.deletionTimestamp then " deleting" else "" end)"] | sort | join(" ")'; }
+file_lists() { fresh_clone; yq -o=json -I=0 '[.logins, .loginsLeave]' "${WORK}/tenants/tenants/$1.yaml"; } # [who stays, who leaves] in the tenant file
+put_logins() { # put_logins <id> <token> <list as JSON> <expected status>
+  api PUT "/tenants/$1/logins" "$2" "{\"logins\": $3}"; expect_eq "$CODE" "$4" "PUT /tenants/$1/logins $3 ($(printf '%s' "$BODY" | jq -r '.detail // ""' 2>/dev/null || true))"
+}
+# wait_logins <id> <list as JSON> <what>: until the service has seen the list applied, with every file of it. The tenant is
+# `ready` at every look: a list is no state of its own.
+wait_logins() {
+  local id="$1" list="$2" what="$3" end=$((SECONDS + 900)) got
+  while :; do
+    guard; got="$(field "$id" '"\(.state) \(.loginsWait) \(.logins | tojson) \(.loginsLate // "")"')"
+    [ "${got%% *}" = ready ] || fail "${what}: ${id} is not ready while its logins change: ${got}"
+    [ "$got" = "ready false ${list} " ] && return 0
+    [ "$SECONDS" -lt "$end" ] || fail "${what}: the logins of ${id} are not settled as ${list} after 900 s: ${got}"
+    sleep 5
+  done
+}
+# What the pipeline does in an environment where tenants have lists: it saves the hub's answer, and works with that. Both
+# commands are called in this shell, not in a subshell: a way to the service that was cut is opened again there.
+save_hub() { api GET /tenants "$T_READER"; [ "$CODE" = 200 ] || setup_fail "GET /tenants answered ${CODE}"; printf '%s' "$BODY" > "${WORK}/hub.json"; }
+pipeline() { # pipeline <environment> <release-writer|logins> <arguments>...
+  local env="$1" script="$2"; shift 2
+  GNUPGHOME="$GNUPG_DIR" node "${PROMOTION}/writer/${script}.mjs" "$@" --env "$env" --releases "${RELEASE}/releases" --key "$WRITER_FPR" --emergency-key "$EMERGENCY_FPR" \
+    --tenants "local=${RELEASE}/tenants" --tenants-key "local=${FPR}" --environments "${RELEASE}/environments" --evidence "${RELEASE}/evidence" --charts "$CHARTS_URL" --state "local=${WORK}/hub.json"
+}
+ask_login() { # ask_login <environment> <id> <build>: the login of its release, asked for with the token of a releaser
+  save_hub; (umask 077; printf '%s' "$T_RELEASER" > "${WORK}/releaser")
+  pipeline "$1" logins logins --build "$3" --tenant "$2" --api "local=http://127.0.0.1:${TM_PORT}/" --token "local=${WORK}/releaser" | sed 's/^/  /'
+}
+promote_in() { # promote_in <environment> <build>: with what save_hub saved; prints what the writer says, and its status is the writer's
+  jq -n --arg e "$1" --arg b "$2" '{action: "promote", env: $e, build: $b, step: "all", startedBy: "sara", approvedBy: "piero", url: "https://ci.example.invalid/approval"}' > "${RELEASE}/approval.json"
+  pipeline "$1" release-writer promote --build "$2" --step all --actor sara --approval "${RELEASE}/approval.json"
+}

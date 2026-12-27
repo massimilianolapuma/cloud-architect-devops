@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The slow and the failure cases of the tenant control plane with two Applications for each tenant (ADR 0012), on the
 # bootstrap of reference/gitops/bootstrap/ (task ref:control-plane-failures). Not part of `task e2e`. C1 and C7 take
-# half an hour each; the whole took 2 h 35 min on 2026-12-26.
+# half an hour each; the whole took 2 h 35 min on 2026-12-26, without C12, which has not run yet.
 #
 #   C1  a tenant that waits for a closed window is held past the 30 minutes, not failed; it becomes ready
 #       once the window opens; a ready tenant without a product is reported after 30 minutes
@@ -19,21 +19,25 @@
 #       part is
 #   C9  a window on the project of the products alone: held, reported, not applied, no purge
 #   C11 a Pod that does not end: no purge, an event and the names in the API; it ends, and the purge begins by itself
+#   C12 a list of logins and a suspension (ADR 0014): (a) a login that has a right is asked to leave, the Job refuses, and a
+#       suspension closes every login all the same; an operator corrects the list. (b) the suspension comes while the Job of
+#       the list runs: it waits for that. (c) it comes right after the second file. Control: the same requests without the
+#       right, without the hold, without the suspension
 #
 # It works beside the tenants of task ref:control-plane, with ids that begin with `cpf-`, and offboards
 # them at the end. It changes shared things and puts them back, also when it fails: the sync windows of both
 # AppProjects, a quota in `provisioning`, the ApplicationSet controller, and settings of tenant-manager.
-# `check-failures.sh C4` starts at C4, `C7` at C7: C1 to C3 take most of an hour, and the later ones do not need them.
+# `check-failures.sh C4` starts at C4, `C7` at C7, `C12` at C12: C1 to C3 take most of an hour, and the later ones do not need them.
 # Every wait has a limit and looks every few seconds. FAIL and SETUP FAILURE as in check.sh.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 FROM="${1:-C1}"
-case "$FROM" in C1 | C4 | C7) ;; *) echo "usage: check-failures.sh [C4|C7]" >&2; exit 2 ;; esac
+case "$FROM" in C1 | C4 | C7 | C12) ;; *) echo "usage: check-failures.sh [C4|C7|C12]" >&2; exit 2 ;; esac
 RUN_START=$SECONDS
 DEADLINE=$((30 * 60))
-PLACED="" LATE_SET="" QUOTA="" GENERATOR=""
+PLACED="" LATE_SET="" QUOTA="" GENERATOR="" HELD_JOB=""
 windows_of() { kc -n argocd patch appproject "$1" --type merge -p "{\"spec\":{\"syncWindows\":$2}}" >/dev/null; } # windows_of <project> <JSON list>
 windows() { # windows <JSON list>: replaces the sync windows of both projects, which have to be the same
   local p rc=0
@@ -59,6 +63,7 @@ restore() {
   windows null || true
   if [ -n "$PLACED" ]; then kc -n control-plane set env deployment/tenant-manager "Placement__StandardCluster=${PLACED}" "Placement__PremiumCluster=${PLACED}" >/dev/null || true; fi
   if [ -n "$LATE_SET" ]; then kc -n control-plane set env deployment/tenant-manager "Observer__PurgePodsLateMinutes=${LATE_SET}" >/dev/null || true; fi
+  if [ -n "$HELD_JOB" ]; then kc -n provisioning patch job "$HELD_JOB" --type merge -p '{"spec":{"suspend":false}}' >/dev/null || true; fi
   if [ -n "$QUOTA" ]; then kc -n provisioning delete resourcequota "$QUOTA" --ignore-not-found >/dev/null || true; fi
   if [ -n "$GENERATOR" ]; then kc -n argocd scale deployment/argocd-applicationset-controller --replicas=1 >/dev/null || true; fi
   finish
@@ -161,7 +166,7 @@ elif [ "$FROM" = C4 ]; then
   onboard cpf-idle standard prod
 fi
 
-if [ "$FROM" != C7 ]; then
+if [ "$FROM" = C1 ] || [ "$FROM" = C4 ]; then
 # ================================================================== C4
 step "C4 a statement that outlives its Pod does not block the purge"
 BUILD="$(next_build)"
@@ -304,6 +309,7 @@ offboard cpf-idle
 wait_field cpf-idle .state deleted 1800 "C6, the end"
 fi
 
+if [ "$FROM" != C12 ]; then
 # ================================================================== C7
 step "C7 a resume whose provisioning Job is held for longer than a migration may take"
 onboard cpf-wait standard test; onboard cpf-side standard test
@@ -396,10 +402,118 @@ purge_order cpf-pods 1
 service_env "Observer__PurgePodsLateMinutes=${LATE_SET}"; LATE_SET=""
 pass "C11: no purge while the Pod lived, one event and one alert after 2 minutes, the name in the API; the purge began by itself (its control, without a Pod, is C9)"
 
+offboard cpf-wait
+wait_field cpf-wait .state deleted 1800 "C11, the end"
+fi
+
+# ================================================================== C12
+# No product: the logins are the platform's part. In `prod`, where this script promotes nothing.
+step "C12 a list of logins, before anything goes wrong"
+db_right() { # db_right <give|take> <release>: what a migrator would leave: a right on a schema of the tenant
+  local role; role="$(login_role cpf-list "$2")"
+  if [ "$1" = give ]; then shared tenant_cpf_list "CREATE SCHEMA IF NOT EXISTS app; GRANT USAGE ON SCHEMA app TO ${role}" >/dev/null
+  else shared tenant_cpf_list "REVOKE ALL ON SCHEMA app FROM ${role}" >/dev/null; fi
+}
+# rights_of <release>: its right on the schema and on the database, as `t t`
+rights_of() { shared tenant_cpf_list "SELECT has_schema_privilege('$(login_role cpf-list "$1")', 'app', 'USAGE') || ' ' || has_database_privilege('$(login_role cpf-list "$1")', 'tenant_cpf_list', 'CONNECT')" | sed 's/true/t/g; s/false/f/g'; }
+kept() { kc -n data get databaserole "$(login_object cpf-list "$1")" -o json --ignore-not-found | jq -r 'if .metadata.deletionTimestamp then "being deleted" else "there" end'; } # kept <release>: nothing if the object is gone
+# list_job <list as JSON>: the provisioning Job of an open tenant with that list, by its labels. Its name is not computed here.
+list_job() { kc -n provisioning get jobs -l "tenant.cad/id=cpf-list,app.kubernetes.io/component=provision,tenant.cad/lifecycle=active,tenant.cad/logins=$(jq -j 'sort | join(",")' <<<"$1" | shasum -a 256 | cut -c1-8)" -o json | jq -r '.items[0].metadata.name // empty'; }
+list_job_there() { [ -n "$(list_job "$1")" ]; }
+roles_are() { [ "$(login_roles cpf-list)" = "$1" ]; }
+back_to_ready() { resume cpf-list; wait_field cpf-list .state ready 1200 "$1"; }
+O=tenant_cpf_list
+onboard cpf-list standard prod; wait_field cpf-list .state ready 1200 "C12"
+C12=$SECONDS
+put_logins cpf-list "$T_RELEASER" '["1.7","1.6"]' 202
+wait_logins cpf-list '["1.7","1.6"]' "C12"
+measure "C12 a first list asked for to settled, two files: $((SECONDS - C12)) s"
+expect_logins cpf-list in "C12, control" owner 1.7 1.6
+C12_SUMS="$(login_sums cpf-list owner 1.7 1.6)"
+db_right give 1.6
+expect_eq "$(rights_of 1.6) $(rights_of 1.7)" "t t f t" "rights of 1.6 and of 1.7 on the schema and on the database"
+
+step "C12a a login that has a right is asked to leave; its Job refuses; then a suspension"
+put_logins cpf-list "$T_RELEASER" '["1.7"]' 202
+C12=$SECONDS
+# The Job tries four times before it has failed: 98 s in the trial, with a Job of five seconds.
+wait_field cpf-list '(.loginsLate // "") != ""' true 600 "C12a, the refusal"
+measure "C12a list asked for to refused and reported: $((SECONDS - C12)) s"
+note "reported: $(field cpf-list .loginsLate | cut -c1-300)"
+JOB="$(list_job '["1.7"]')"; [ -n "$JOB" ] || fail "C12a: the Job of the refused list is not there"
+expect_eq "$(kc -n provisioning get job "$JOB" -o json | jq -r '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length')" 1 "has the Job of the list failed"
+grep -F "$(login_role cpf-list 1.6)" <<<"$(kc -n provisioning logs "job/${JOB}" 2>&1 || true)" >/dev/null || fail "C12a: the Job does not name the login that it refuses"
+expect_eq "$(field cpf-list '"\(.state) \(.loginsWait) \(.logins | tojson)"') $(count_events cpf-list logins-late)" 'ready true ["1.7"] 1' "state, list, and how often it was reported"
+expect_eq "$(rights_of 1.6) $(kept 1.6) $(file_lists cpf-list)" 't t there [["1.7"],["1.6"]]' "1.6 after the refusal: rights, object, lists in the file"
+expect_logins cpf-list in "C12a, refused: nobody is shut out" owner 1.7 1.6
+suspend cpf-list; C12=$SECONDS
+wait_field cpf-list .suspension applied 900 "C12a"
+measure "C12a suspension asked to applied, behind a refused list: $((SECONDS - C12)) s"
+expect_logins cpf-list closed "C12a, suspended" owner 1.7 1.6
+expect_eq "$(rights_of 1.6) $(kept 1.6) $(file_lists cpf-list) $(file_lifecycle cpf-list)" 't t there [["1.7"],["1.6"]] suspended' "1.6 under the suspension: rights, object, lists and lifecycle in the file"
+put_logins cpf-list "$T_RELEASER" '["1.7","1.6"]' 403
+put_logins cpf-list "$T_OPERATOR" '["1.7","1.6"]' 202
+back_to_ready "C12a, the resume"
+wait_logins cpf-list '["1.7","1.6"]' "C12a, the corrected list"
+expect_logins cpf-list in "C12a, corrected and resumed" owner 1.7 1.6
+expect_eq "$(login_sums cpf-list owner 1.7 1.6)" "$C12_SUMS" "passwords of cpf-list, compared by digest"
+expect_eq "$(rights_of 1.6)" "t t" "rights of 1.6 at the end"
+pass "C12a: refused and reported once, with nothing changed; the suspension was applied and closed the owner, 1.7 and 1.6, which kept its rights; only an operator corrected the list of the closed tenant; afterwards all three sign in with the same passwords"
+
+step "C12b the suspension comes while the Job of the list runs"
+db_right take 1.6
+expect_eq "$(rights_of 1.6)" "f t" "rights of 1.6, which may go now"
+# Held as in C7: nothing starts in `provisioning` until the Job is suspended.
+QUOTA=cpf-hold; kc -n provisioning create quota "$QUOTA" --hard=pods=0 >/dev/null
+put_logins cpf-list "$T_RELEASER" '["1.7"]' 202
+wait_for 420 "the Job of the list" list_job_there '["1.7"]' || fail "C12b: no provisioning Job for the list"
+JOB="$(list_job '["1.7"]')"
+kc -n provisioning patch job "$JOB" --type merge -p '{"spec":{"suspend":true}}' >/dev/null; HELD_JOB="$JOB"
+kc -n provisioning delete resourcequota "$QUOTA" >/dev/null; QUOTA=""
+[ "$(kc -n provisioning get job "$JOB" -o json | jq '.status.succeeded // 0')" = 0 ] || setup_fail "the Job had ended before it was held"
+suspend cpf-list
+still_open() { [ "$(field cpf-list .suspension)" = asked ] && [ "$(role_login cpf-list)" = t ]; }
+stays 120 "C12b: the suspension did not wait for the Job of the list" still_open
+expect_logins cpf-list in "C12b, while the Job is held (what the design says and accepts)" owner 1.7 1.6
+expect_eq "$(kept 1.6) $(file_lists cpf-list) $(file_lifecycle cpf-list)" 'there [["1.7"],["1.6"]] suspended' "1.6 meanwhile: object, lists and lifecycle in the file"
+kc -n provisioning patch job "$JOB" --type merge -p '{"spec":{"suspend":false}}' >/dev/null; HELD_JOB=""
+C12=$SECONDS
+wait_field cpf-list .suspension applied 900 "C12b, once the Job runs"
+measure "C12b Job let go to suspension applied: $((SECONDS - C12)) s"
+# The Job has taken the CONNECT of 1.6 before the closing file closed it: with either it does not get in.
+expect_logins cpf-list closed "C12b, suspended" owner 1.7 1.6
+expect_eq "$(rights_of 1.6) $(kept 1.6) $(file_lists cpf-list)" 'f f there [["1.7"],["1.6"]]' "1.6, cleared by the Job: rights, object, lists in the file"
+back_to_ready "C12b, the resume"
+wait_logins cpf-list '["1.7"]' "C12b, the list that waited"
+wait_for 60 "1.6 to be gone" roles_are "${O} ${O}__r_1_7" || fail "C12b: roles of cpf-list: $(login_roles cpf-list)"
+expect_eq "$(kept 1.6) $(file_lists cpf-list)" ' [["1.7"],null]' "1.6 at the end: object, lists in the file"
+expect_logins cpf-list in "C12b, resumed" owner 1.7
+pass "C12b: the suspension waited for the held Job, for 120 s, and was applied once that had run; the file named the leaving login throughout; after the resume it left without a hand, as it did not in C12a, where it had a right"
+
+step "C12c the suspension comes right after the second file"
+put_logins cpf-list "$T_RELEASER" '["1.8"]' 202
+C12=$SECONDS
+second_file() { [ "$(file_lists cpf-list)" = '[["1.8"],null]' ]; }
+until second_file; do guard; [ $((SECONDS - C12)) -lt 900 ] || fail "C12c: no second file: $(file_lists cpf-list)"; sleep 1; done
+SECOND="$(head_sha)"
+suspend cpf-list
+# Either way is right: Argo CD may take the second file first, or only the closing one (trial 1 f).
+note "the second file is $(cut -c1-12 <<<"$SECOND"); Argo CD had compared $(app_json tenant-cpf-list | jq -r '[.status.sync.revisions[]?[0:12]] | join(" ")') when the suspension was asked for; lists of the tenant then: $(field cpf-list '"\(.logins | tojson), waits \(.loginsWait)"')"
+wait_field cpf-list .suspension applied 900 "C12c"
+wait_for 60 "1.7 to be gone" roles_are "${O} ${O}__r_1_8" || fail "C12c: roles of cpf-list: $(login_roles cpf-list)"
+expect_logins cpf-list closed "C12c, suspended" owner 1.8
+expect_eq "$(kept 1.7) $(kc -n data get secret "$(login_object cpf-list 1.7)-db" --ignore-not-found -o name) $(file_lists cpf-list)" '  [["1.8"],null]' "1.7: object, Secret, lists in the file"
+back_to_ready "C12c, the resume"
+wait_logins cpf-list '["1.8"]' "C12c, the list after the resume"
+expect_logins cpf-list in "C12c, resumed" owner 1.8
+expect_eq "$(count_events cpf-list logins-late)" 1 "lists that were reported as late, in all of C12: the refused one"
+pass "C12c: suspended right after the second file: 1.7 was dropped although the tenant was closed, every login that is left is closed, and opens again with the resume"
+
 # ================================================================== end
 step "clean up"
-offboard cpf-wait
-wait_field cpf-wait .state deleted 1800 "clean up"
+offboard cpf-list
+wait_field cpf-list .state deleted 1800 "clean up"
+expect_eq "$(login_roles cpf-list) $(login_objects cpf-list)" " " "roles of cpf-list, and its objects in data"
 echo
 echo "Measured:"
 printf '  %s\n' "${MEASURE[@]}"
