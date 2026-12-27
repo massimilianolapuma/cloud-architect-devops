@@ -22,8 +22,8 @@ export class Repo {
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
     });
   }
-  fetch() {
-    this.git('fetch', '--quiet', '--prune', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  fetch(ms) {
+    this.gitWithin(ms, 'fetch', '--quiet', '--prune', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main');
     this.git('checkout', '--quiet', '--force', '--detach', HEAD);
     this.git('clean', '-qfdx');
     this.head = this.git('rev-parse', 'HEAD').trim();

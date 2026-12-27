@@ -6,25 +6,28 @@
 //             that arrived from another hub, with the digest that it had there
 //   snapshot  puts a build of main in dev, for the tenant kept for snapshots
 //   approve   records the later approval, or refusal, of an emergency promotion
+//   return    a refused tenant gets the build before back, without an emergency; with --build a tenant that was restored
+//             gets the build of the moment that it was restored to
 //   seal      after an untrusted commit: restores the last trusted content, with the emergency key
 //   adopt     after the emergency key was used: the writer takes over again
 //
 // Every command starts from the remote head, checks everything, writes one signed commit and pushes
 // it; if somebody else pushed first, or a tenants repository moved on meanwhile, it starts again. Not
-// checked here: the slot, the waits, the gate on the hub's state, holds, the train. The output of `promote` says so.
+// checked here: the slot, the waits, holds, the train. Of the hub it knows what --state shows: the answer of
+// tenant-manager's GET /tenants. The output of `promote` says so.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DIGEST, RELEASE_BUILD, SNAPSHOT_BUILD, RELEASE_PATH, checkTree, numberOf, parseRelease, parseWaves, parseYaml, renderRelease, renderWaves } from './format.mjs';
-import { checkIdentity, checkRender, checkTemplates } from './chart.mjs';
+import { checkIdentity, checkRender, checkTemplates, usesOwner } from './chart.mjs';
 import { readChart } from './oci.mjs';
 import { Repo } from './repo.mjs';
 
 const RULES = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'));
 const stop = (message) => { throw new Error(message); };
 const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
-const compare = (a, b) => {
+export const compare = (a, b) => {
   const [x, y] = [a, b].map((v) => v.split(/[.-]/).map(Number));
   for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i];
   return 0;
@@ -32,11 +35,22 @@ const compare = (a, b) => {
 
 // --- inputs ------------------------------------------------------------------------------------
 
-function context(o) {
+export function context(o) {
   const rules = o.rules ?? RULES;
   if (!rules.environments[o.env]) stop(`${o.env}: no such environment`);
   const releases = new Repo(o.releases).fetch();
-  return { o, rules, releases, log: o.log ?? console.log, steps: rules.environments[o.env].steps };
+  return { o, rules, releases, log: o.log ?? console.log, steps: rules.environments[o.env].steps, group: rules.group ?? 10, state: hubState(o) };
+}
+// --state: for each hub the answer of GET /tenants, as a file. A saved one is enough: what it shows is asked together with
+// the tenant file at the head. (t) => what the hub says of a tenant, or null; null without --state.
+function hubState({ state, tenants }) {
+  if (!state) return null;
+  const by = Object.fromEntries(Object.entries(state).map(([target, from]) => {
+    if (!tenants[target]) stop(`--state for ${target}, which is no hub here`);
+    const list = typeof from === 'string' ? JSON.parse(readFileSync(from, 'utf8')) : from;
+    return [target, Array.isArray(list) ? list : stop(`the state of ${target} is not a list of tenants`)];
+  }));
+  return (t) => (by[t.target] ?? []).find((x) => x.id === t.id && x.env === t.env && x.generation === t.generation) ?? null;
 }
 
 // The writer goes on only from its own commits. After the emergency key only `adopt` is accepted.
@@ -47,7 +61,7 @@ function requireOwnHead({ o, releases }) {
 }
 
 // The live tenants of the environment, from the signed tenants repository of each hub, and the head that was read.
-function liveTenants({ o }) {
+export function liveTenants({ o }) {
   const live = []; const heads = {};
   for (const [target, { dir, key }] of Object.entries(o.tenants)) {
     const repo = new Repo(dir).fetch();
@@ -62,18 +76,22 @@ function liveTenants({ o }) {
   }
   return { live, heads };
 }
-// The second look, right before the push: the tenants repositories are where they were when this run decided, or the
-// round starts again. From this look on the writer has 20 s to publish, then it gives up: tenant-manager, which has
+// The second look, right before the push: the files of the tenants that are written are what they were when this run
+// decided, or the round starts again. A commit about another tenant is no reason: a wave of logins is a row of them. From this look on the writer has 20 s to publish, then it gives up: tenant-manager, which has
 // shut a tenant with productWaits, waits longer than that before it believes that no release is on its way.
 const PUBLISH_WITHIN_MS = 20_000;
-const secondLook = ({ o, log }, heads) => () => {
+const secondLook = ({ o, log }, heads, written, gone = []) => () => {
   if (o.beforePush?.() === false) return false;
   const until = Date.now() + (o.publishWithinMs ?? PUBLISH_WITHIN_MS);
-  for (const [target, { dir }] of Object.entries(o.tenants)) {
-    const left = until - Date.now();
-    if (left <= 0) stop('no time left to publish: the writer gives up');
-    if (new Repo(dir).remoteHead(left) === heads[target]) continue;
-    log(`  the tenants repository of ${target} has moved on since it was read`);
+  const left = () => { const ms = until - Date.now(); return ms > 0 ? ms : stop('no time left to publish: the writer gives up'); };
+  for (const [target, { dir, key }] of Object.entries(o.tenants)) {
+    const repo = new Repo(dir);
+    if (repo.remoteHead(left()) === heads[target]) continue;
+    if (!repo.fetch(left()).trust(key).trusted) stop(`the tenants repository of ${target} has a commit not signed by tenant-manager: nothing is written`);
+    const mine = [...written.filter((t) => t.target === target).map((t) => [t.id, t.text]), ...gone.filter((t) => t.target === target).map((t) => [t.id, null])];
+    const changed = mine.find(([id, text]) => repo.read(`tenants/${id}.yaml`) !== text);
+    if (!changed) continue;
+    log(`  the tenant file of ${changed[0]} has changed since it was read`);
     return false;
   }
   return { until };
@@ -81,9 +99,9 @@ const secondLook = ({ o, log }, heads) => () => {
 // Why nothing is written for a tenant: it moves to another hub (departing, departed, prepared, arriving, refused), its
 // tier changes, also when it is suspended in the middle of that, or its product waits until the platform's part is seen
 // applied. It keeps the build that it has. A word that is not known here counts too.
-const moving = (t) => t.move || (Object.hasOwn(t, 'productWaits') ? 'waiting' : null);
+export const moving = (t) => t.move || (Object.hasOwn(t, 'productWaits') ? 'waiting' : null);
 const HELD = 'nothing is written during a move or a tier change, or while the product waits';
-const fileOf = (t) => `${t.env}/releases/${t.target}/${t.id}.yaml`;
+export const fileOf = (t) => `${t.env}/releases/${t.target}/${t.id}.yaml`;
 
 export function assertLive(live, f, target) {
   const t = live.find((x) => x.id === f.id && x.env === f.env && x.generation === f.generation && (target === undefined || x.target === target));
@@ -94,7 +112,7 @@ export function assertLive(live, f, target) {
 
 // Configuration is copied from the environments repository at one commit: <env>/values.yaml, then
 // <env>/tenants/<id>.yaml. That repository is written by people and is not verified.
-function configuration({ o }, at) {
+export function configuration({ o }, at) {
   const repo = new Repo(o.environments).fetch();
   const commit = at ?? repo.head;
   const file = (path) => { const text = repo.read(path, commit); return text === null ? {} : parseYaml(text); };
@@ -103,7 +121,7 @@ function configuration({ o }, at) {
 }
 
 // The step that a tenant belongs to; null: no step, `follow` moves it (premium) or `snapshot` does.
-function stepOf({ steps }, t, clusters) {
+export function stepOf({ steps }, t, clusters) {
   if (t.ring === 'snapshot' || t.ring === 'premium') return null;
   if (steps.length === 1) return steps[0];
   const step = t.ring === 'standard' ? clusters[t.cluster] : t.ring;
@@ -112,7 +130,7 @@ function stepOf({ steps }, t, clusters) {
 }
 
 // The pipeline's record of a build, and the chart it names, checked against each other.
-async function buildOf({ o }, version) {
+export async function buildOf({ o }, version) {
   const path = join(o.evidence, `${version}.json`);
   if (!existsSync(path)) stop(`build ${version}: no record of it in the evidence`);
   const record = JSON.parse(readFileSync(path, 'utf8'));
@@ -136,7 +154,7 @@ function checkArrival(ctx, t, chart) {
   if (chart !== t.arrivalChart && ![...history(ctx, t)].some(({ f }) => f.release.chart === t.arrivalChart)) stop(`${t.id}: it arrived with ${t.arrivalChart}, its first file cannot have ${chart}: run follow first`);
 }
 
-function releaseText({ rules }, live, t, { record, tgz }, config, attempt) {
+export function releaseText({ rules }, live, t, { record, tgz }, config, attempt) {
   if (moving(t)) stop(`${t.id} is ${moving(t)}: ${HELD}`);
   const f = {
     env: t.env, id: t.id, generation: t.generation,
@@ -144,15 +162,48 @@ function releaseText({ rules }, live, t, { record, tgz }, config, attempt) {
   };
   return checkedText(rules, live, t, tgz, renderRelease(f));
 }
+const filesOf = (t, text, chart) => ({ tenantText: t.text, releaseText: text, expected: { expectedId: t.id, expectedEnv: t.env, expectedGeneration: String(t.generation), expectedChart: chart } });
 function checkedText(rules, live, t, tgz, text) {
   const f = parseRelease(fileOf(t), text);
   assertLive(live, f, t.target);
-  checkRender(tgz, {
-    tenantText: t.text, releaseText: text, allowHooks: rules.allowHooks,
-    expected: { expectedId: t.id, expectedEnv: t.env, expectedGeneration: String(t.generation), expectedChart: f.release.chart },
-  });
+  checkRender(tgz, { ...filesOf(t, text, f.release.chart), allowHooks: rules.allowHooks });
+  // Every command passes here, and no key and no emergency opens it. The owner's Secret holds its present password: such a
+  // build would come up with every right, and the database says that no release works as the owner any more.
+  if (ownerHasLeft(t) && worksAsOwner(t, tgz, text)) throw Object.assign(new Error(`${t.id}: ${f.release.build} works as the owner of the database, which has left this tenant (logins ${t.logins.join(', ')}): it is never written again`), { shutOut: true });
   return text;
 }
+
+// --- the logins of the releases (ADR 0014) -------------------------------------------------------
+
+const ownerHasLeft = (t) => Boolean(t.logins) && !t.logins.includes('owner');
+export const worksAsOwner = (t, tgz, text) => usesOwner(tgz, filesOf(t, text, parseRelease(fileOf(t), text).release.chart));
+// Why a release may not start yet: its login has to be there. The hub has seen it, and the tenant file still names it: a
+// saved state can be older than a request that took it out.
+function whyNoLogin(t, s, number) {
+  if (!t.logins?.includes(number)) return `its tenant file does not name the login of ${number}`;
+  if (s.loginsWait !== false || !s.logins?.includes(number)) return `the login of ${number} is not seen made yet`;
+  return null;
+}
+export const shows = (s, chart) => s?.product?.applied === true && s.product.chart === chart;
+const hubSays = (ctx, t) => ctx.state?.(t) ?? null;
+/** Why a build is not written for a tenant that has `file` now (null: none); null if it may be. Not asked of a way back. */
+function whyNot(ctx, t, file, { record, tgz }, text) {
+  const next = numberOf(record.build); const now = file?.release; const s = hubSays(ctx, t);
+  if (now?.number === next) return null; // a patch: its login is there
+  if (now) {
+    if (record.previous === undefined) return `the record of ${record.build} does not say which release is before it`;
+    if (record.previous !== now.number) return `it has ${now.number}, and before ${record.build} comes ${record.previous ?? 'none'}: one release at a time`;
+  }
+  const asOwner = worksAsOwner(t, tgz, text);
+  if (!now && asOwner) return null;
+  if (!ctx.state) return 'the state of the hub is not given (--state)';
+  if (!s) return 'the state of the hub does not have it';
+  if (s.state !== 'ready') return `it is ${s.state}`;
+  const why = asOwner ? null : whyNoLogin(t, s, next); if (why) return why;
+  if (now && !ctx.o.emergency && !shows(s, now.chart)) return `${now.build} is not seen applied`;
+  return null;
+}
+const presentFile = ({ releases }, t) => { const text = releases.read(fileOf(t)); const f = text === null ? null : parseRelease(fileOf(t), text); return f?.generation === t.generation ? f : null; };
 
 // --- approvals ---------------------------------------------------------------------------------
 
@@ -210,16 +261,22 @@ async function again(o, attempt) {
 const readWaves = ({ o, releases }) => parseWaves(o.env, releases.read(`${o.env}/waves.yaml`) ?? stop(`${o.env}/waves.yaml is missing`));
 
 // The trusted versions of a tenant's release file, for its present generation, newest first.
-function* history({ o, releases }, t) {
+export function* history({ o, releases }, t) {
   for (const c of releases.log('HEAD', '--', fileOf(t))) {
     if (![o.key, o.emergencyKey].includes(c.signer)) continue;
     const text = releases.read(fileOf(t), c.sha);
     if (text === null) continue;
     let f;
     try { f = parseRelease(fileOf(t), text); } catch { continue; } // signed, but not a file of this writer
-    if (f.generation === t.generation) yield { text, f };
+    if (f.generation === t.generation) yield { text, f, subject: c.subject };
   }
 }
+// The same back to the newest restore, which is the last one that comes: what the tenant had before is of another life. It
+// had the later builds, and has to get them again.
+export function* life(ctx, t) {
+  for (const x of history(ctx, t)) { yield x; if (x.subject === `release(${ctx.o.env}): restore ${t.id}`) return; }
+}
+const had = (ctx, t, build) => [...life(ctx, t)].some(({ f }) => f.release.build === build);
 // Build and attempt name one deployment of a tenant, its migration Job and its event: a build that the
 // tenant had before gets the next attempt.
 const nextAttempt = (ctx, t, build) => 1 + Math.max(0, ...[...history(ctx, t)].filter(({ f }) => f.release.build === build).map(({ f }) => f.release.attempt));
@@ -256,25 +313,39 @@ export const promote = (o) => again(o, async () => {
   const config = configuration(ctx, order.first?.config);
   const { live, heads } = liveTenants(ctx);
   const atStep = live.filter((t) => t.lifecycle !== 'purge' && stepOf(ctx, t, config.clusters) === o.step && (!o.again || t.id === o.again));
-  const wave = atStep.filter((t) => !moving(t));
-  if (o.again && atStep.length && !wave.length) stop(`${o.again} is ${moving(atStep[0])}: ${HELD}`);
+  const wave = atStep.filter((t) => !moving(t) && t.lifecycle === 'active');
+  if (o.again && atStep.length && !wave.length) stop(moving(atStep[0]) ? `${o.again} is ${moving(atStep[0])}: ${HELD}` : `${o.again} is ${atStep[0].lifecycle}: nothing is written for a tenant that is closed, see return`);
   for (const t of atStep.filter(moving)) log(`  ${t.id}: ${moving(t)}, passed over: ${HELD}`);
+  for (const t of atStep.filter((x) => !moving(x) && x.lifecycle !== 'active')) log(`  ${t.id}: ${t.lifecycle}, passed over: follow brings it forward once it is open`);
   if (o.again && !wave.length) stop(`${o.again}: no such tenant at step ${o.step}`);
-  const changes = {};
+  const ready = []; const held = [];
   for (const t of wave) {
-    const old = releases.read(fileOf(t));
-    const now = old && parseRelease(fileOf(t), old).release;
-    if (now && RELEASE_BUILD.test(now.build) && compare(now.build, o.build) > 0 && !o.emergency) stop(`${t.id} runs ${now.build}: going back to ${o.build} is an emergency`);
-    if (o.again && now?.build !== o.build) stop(`${t.id} does not run ${o.build}`);
+    const file = presentFile(ctx, t); const now = file?.release;
+    const back = now && RELEASE_BUILD.test(now.build) && compare(now.build, o.build) > 0;
+    if (back && !o.emergency) stop(`${t.id} runs ${now.build}: going back to ${o.build} is an emergency`);
+    if (back && now.number !== numberOf(o.build)) {
+      const { previous } = (await buildOf(ctx, now.build)).record;
+      if (previous !== numberOf(o.build)) stop(`${t.id} has ${now.build}, and before it comes ${previous ?? 'none that its record names'}: an emergency goes back one release at most`);
+    }
+    if (o.again && now?.build !== o.build && !had(ctx, t, o.build)) stop(`${t.id} does not run ${o.build}, and never had it`);
     checkArrival(ctx, t, built.record.chart);
-    changes[fileOf(t)] = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+    const text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+    const why = back ? null : whyNot(ctx, t, file, built, text);
+    if (why && o.again) stop(`${t.id}: ${why}`);
+    if (why) { held.push(t); log(`  ${t.id}: passed over: ${why}`); } else ready.push({ t, text, back });
   }
+  // A step that nobody took is no step: the next one would go on from it.
+  if (held.length && !ready.length) stop(`nobody at step ${o.step} can take ${o.build}`);
+  // Ten forward at most: `follow` brings the rest, when these are seen to run. A way back waits for nobody.
+  const forward = ready.filter((x) => !x.back); const written = [...ready.filter((x) => x.back), ...forward.slice(0, ctx.group)];
+  if (forward.length > ctx.group) log(`  ${forward.length - ctx.group} more at this step: follow brings them, ${ctx.group} at a time`);
+  const changes = Object.fromEntries(written.map(({ t, text }) => [fileOf(t), text]));
   waves.steps.push({ step: o.step, build: o.build, commit: built.record.commit, chart: built.record.chart, config: config.commit, at: new Date(o.now ?? Date.now()).toISOString(), again: o.again ?? null, approval });
   for (const p of Object.keys(changes)) log(`  ${p}: ${o.build} ${built.record.chart}`);
   changes[`${o.env}/waves.yaml`] = renderWaves(waves);
-  log('  not checked by this writer: slot, wait, gate on the state of the hub, holds');
+  log('  not checked by this writer: slot, wait, holds');
   const message = `release(${o.env}): ${o.build} to ${o.step}${o.again ? `, ${o.again} again` : ''}\n\nStep: ${o.step}\nStarted-by: ${o.actor}\nApproval: ${approval.state}\n${approval.approvedBy ? `Approved-by: ${approval.approvedBy}\nEvidence: ${approval.url}\n` : ''}${o.emergency ? `Reason: ${o.reason}\n` : ''}`;
-  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads)) && { files: Object.keys(changes), commit: releases.git('rev-parse', 'HEAD').trim() };
+  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads, written.map(({ t }) => t))) && { files: Object.keys(changes), commit: releases.git('rev-parse', 'HEAD').trim() };
 });
 
 export const follow = (o) => again(o, async () => {
@@ -291,39 +362,70 @@ export const follow = (o) => again(o, async () => {
   const undecided = builds((a) => a.state === 'pending');
   const good = waves.steps.filter((s) => !barred.has(s.build) && s.again === null);
   const completed = good.filter((s) => s.step === steps.at(-1) && !undecided.has(s.build));
-  const changes = {}; const allowed = new Set();
-  const write = async (t, entry) => {
-    changes[fileOf(t)] = releaseText(ctx, live, t, await buildOf(ctx, entry.build), configuration(ctx, entry.config), nextAttempt(ctx, t, entry.build));
-    allowed.add(entry.step);
+  const changes = {}; const allowed = new Set(); const written = []; const gone = []; let moved = 0;
+  const pass = (t, why) => log(`  ${t.id}: passed over: ${why}`);
+  // One release forward, a first file, or none with the reason: at most a group in a run. A lost file comes back at once.
+  const write = async (t, file, entry) => {
+    if (moved >= ctx.group) return pass(t, `${ctx.group} in this run already`);
+    try {
+      const built = await buildOf(ctx, entry.build);
+      const text = releaseText(ctx, live, t, built, configuration(ctx, entry.config), nextAttempt(ctx, t, entry.build));
+      const why = entry.asToday ? null : whyNot(ctx, t, file, built, text); if (why) return pass(t, why);
+      changes[fileOf(t)] = text; allowed.add(entry.step); written.push(t); moved += 1; return undefined;
+    } catch (e) { if (!e.shutOut) throw e; return pass(t, e.message); }
+  };
+  const followed = live.filter((x) => x.lifecycle !== 'purge' && !moving(x));
+  // How a step stands, asked once: who has its newest build and does not show it, and who had to give it back.
+  const standing = {};
+  const whyStands = (step) => (standing[step] ??= [(() => {
+    const entry = good.filter((s) => s.step === step).at(-1); if (!entry) return null;
+    const members = followed.filter((t) => t.ring !== 'premium' && stepOf(ctx, t, clusters) === step).map((t) => ({ t, now: presentFile(ctx, t)?.release })).filter((x) => x.now);
+    const have = members.filter((x) => x.now.build === entry.build); const gaveBack = members.filter((x) => compare(x.now.build, entry.build) < 0 && had(ctx, x.t, entry.build));
+    if (gaveBack.length * 10 > have.length + gaveBack.length) return `step ${step} stands: ${gaveBack.map((x) => x.t.id).join(', ')} had to give ${entry.build} back`;
+    const waits = have.filter((x) => x.t.lifecycle === 'active' && !shows(hubSays(ctx, x.t), x.now.chart));
+    return waits.length ? `step ${step} waits: ${waits.map((x) => x.t.id).join(', ')} is not seen on ${entry.build}` : null;
+  })()])[0];
+  // One release at a time: the newest build of the nearest release ahead, and never one that the tenant had to give back.
+  const nearest = (t, file, steps_) => {
+    const ahead = steps_.filter((s) => compare(s.build, file.release.build) > 0 && !had(ctx, t, s.build)).sort((a, b) => compare(a.build, b.build));
+    return ahead.filter((s) => numberOf(s.build) === numberOf(ahead[0].build)).at(-1);
   };
 
-  for (const t of live.filter((x) => x.lifecycle !== 'purge' && !moving(x))) {
-    const text = releases.read(fileOf(t));
-    const file = text === null ? null : parseRelease(fileOf(t), text);
-    const present = file?.generation === t.generation;
+  for (const t of followed) {
+    const file = presentFile(ctx, t); const active = t.lifecycle === 'active';
     const step = stepOf(ctx, t, clusters);
-    if (present) {
-      if (t.ring !== 'premium' || !(o.openWindows ?? []).includes(t.id)) continue;
-      // One release at a time: the newest complete build of the nearest release ahead.
-      const ahead = completed.filter((s) => compare(s.build, file.release.build) > 0).sort((a, b) => compare(a.build, b.build));
-      const target = ahead.filter((s) => numberOf(s.build) === numberOf(ahead[0].build)).at(-1);
-      if (target) await write(t, target);
+    if (file) {
+      if (!active) continue;
+      if (t.ring === 'premium') {
+        if (!(o.openWindows ?? []).includes(t.id)) continue;
+        const target = nearest(t, file, completed);
+        if (target) await write(t, file, { ...target, asToday: !ctx.state });
+        continue;
+      }
+      // Without the state of the hub nobody is brought forward: that is a promotion's.
+      if (!ctx.state || step === null || !RELEASE_BUILD.test(file.release.build)) continue;
+      const target = nearest(t, file, good.filter((s) => s.step === step)); if (!target) continue;
+      const stands = whyStands(step);
+      if (stands) pass(t, stands); else await write(t, file, target);
       continue;
     }
     const entry = t.ring === 'premium' ? completed.at(-1) : good.filter((s) => s.step === step).at(-1);
     const old = history(ctx, t).next().value;
-    if (t.arrivalChart && !old) {
-      const build = buildWith(ctx, t.arrivalChart, t.id);
-      if (barred.has(build)) stop(`${t.id}: it arrived with ${build}, which was refused here or whose approval is overdue`);
-      await write(t, { build, step: 'arrival', config: waves.steps.filter((s) => s.build === build).at(-1)?.config ?? headConfig });
+    if (old) {
+      // A lost file comes back as it was. Only a newer build may take its place, by the same rules as for any tenant.
+      if (active && entry && step !== null && compare(entry.build, old.f.release.build) > 0 && !had(ctx, t, entry.build)) await write(t, old.f, entry);
+      if (changes[fileOf(t)]) continue;
+      const { tgz } = await buildOf(ctx, old.f.release.build);
+      try { changes[fileOf(t)] = checkedText(rules, live, t, tgz, old.text); } catch (e) { if (!e.shutOut) throw e; pass(t, e.message); continue; }
+      allowed.add(entry?.step ?? 'an earlier commit'); written.push(t);
       continue;
     }
-    // A lost file comes back as it was. Only a newer build may take its place: never an earlier one.
-    if (old && (!entry || step === null || compare(entry.build, old.f.release.build) <= 0)) {
-      const { tgz } = await buildOf(ctx, old.f.release.build);
-      changes[fileOf(t)] = checkedText(rules, live, t, tgz, old.text);
-      allowed.add(entry?.step ?? 'an earlier commit');
-    } else if (entry) await write(t, entry);
+    if (!active) continue;
+    if (t.arrivalChart) {
+      const build = buildWith(ctx, t.arrivalChart, t.id);
+      if (barred.has(build)) stop(`${t.id}: it arrived with ${build}, which was refused here or whose approval is overdue`);
+      await write(t, null, { build, step: 'arrival', config: waves.steps.filter((s) => s.build === build).at(-1)?.config ?? headConfig });
+    } else if (entry) await write(t, null, entry);
   }
 
   // A release file without its tenant goes only after the signed commit that ended the tenant.
@@ -332,12 +434,12 @@ export const follow = (o) => again(o, async () => {
     const hub = o.tenants[target];
     if (!hub || live.some((t) => t.target === target && t.id === id)) continue;
     const [end] = new Repo(hub.dir).log('HEAD', '--', `tenants/${id}.yaml`);
-    if (end?.subject === `tenant(${id}): offboard`) { changes[path] = null; allowed.add('offboard'); } else log(`  ${path}: its tenant file is missing without an offboard: left as it is`);
+    if (end?.subject === `tenant(${id}): offboard`) { changes[path] = null; gone.push({ target, id }); allowed.add('offboard'); } else log(`  ${path}: its tenant file is missing without an offboard: left as it is`);
   }
 
   if (!Object.keys(changes).length) { log('  nothing to do'); return { files: [] }; }
   for (const [p, t] of Object.entries(changes)) log(`  ${p}: ${t === null ? 'removed' : parseRelease(p, t).release.build}`);
-  return releases.commit(changes, `release(${o.env}): follow\n\nAllowed-by-step: ${[...allowed].join(', ')}\n`, o.key, secondLook(ctx, heads)) && { files: Object.keys(changes) };
+  return releases.commit(changes, `release(${o.env}): follow\n\nAllowed-by-step: ${[...allowed].join(', ')}\n`, o.key, secondLook(ctx, heads, written, gone)) && { files: Object.keys(changes) };
 });
 
 export const snapshot = (o) => again(o, async () => {
@@ -350,14 +452,51 @@ export const snapshot = (o) => again(o, async () => {
   const product = new Repo(o.product).fetch();
   try { product.git('merge-base', '--is-ancestor', built.record.commit, 'HEAD'); } catch { stop(`build ${o.build}: commit ${built.record.commit} is not on main`); }
   const { live, heads } = liveTenants(ctx); const config = configuration(ctx);
-  const changes = {};
-  for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle !== 'purge' && !moving(x))) {
+  const changes = {}; const written = [];
+  for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle === 'active' && !moving(x))) {
     checkArrival(ctx, t, built.record.chart);
-    changes[fileOf(t)] = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+    const text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
+    const why = whyNot(ctx, t, presentFile(ctx, t), built, text);
+    if (why) { log(`  ${t.id}: passed over: ${why}`); continue; }
+    changes[fileOf(t)] = text; written.push(t);
   }
-  if (!Object.keys(changes).length) stop('dev has no tenant kept for snapshots');
+  if (!Object.keys(changes).length) stop('dev has no tenant kept for snapshots that can take it');
   log(`  ${Object.keys(changes).join(', ')}: ${o.build}`);
-  return releases.commit(changes, `release(dev): snapshot ${o.build}\n`, o.key, secondLook(ctx, heads)) && { files: Object.keys(changes) };
+  return releases.commit(changes, `release(dev): snapshot ${o.build}\n`, o.key, secondLook(ctx, heads, written)) && { files: Object.keys(changes) };
+});
+
+/**
+ * A refused tenant gets the build before back, with the next attempt: no emergency, because it never left that build. The
+ * state of the hub has to say so. With --build, for a tenant that was restored and is still suspended: the build that ran at
+ * that moment, whatever came since; a person approves it.
+ */
+export const giveBack = (o) => again(o, async () => {
+  const ctx = context(o); const { releases, rules, log } = ctx;
+  requireOwnHead(ctx);
+  const { live, heads } = liveTenants(ctx);
+  const t = live.find((x) => x.id === o.tenant) ?? stop(`${o.tenant}: no such tenant in ${o.env}`);
+  if (moving(t)) stop(`${t.id} is ${moving(t)}: ${HELD}`);
+  const file = presentFile(ctx, t) ?? stop(`${t.id} has no release file: there is nothing to go back from`);
+  let to; let approval = '';
+  if (o.build) {
+    if (t.lifecycle !== 'suspended') stop(`${t.id} is ${t.lifecycle}: return --build is for a tenant that was restored and is still suspended`);
+    to = [...history(ctx, t)].find(({ f }) => f.release.build === o.build)?.f ?? stop(`${t.id} never had ${o.build}`);
+    const a = checkApproval(o, { action: 'return', env: o.env, build: o.build, tenant: t.id }, await buildOf(ctx, o.build));
+    approval = `Approved-by: ${a.approvedBy}\nEvidence: ${a.url}\n`;
+  } else {
+    if (t.lifecycle !== 'active') stop(`${t.id} is ${t.lifecycle}: only an open tenant is returned; one that was restored needs --build`);
+    const s = (ctx.state ?? stop('the state of the hub is not given (--state)'))(t) ?? stop(`${t.id}: the state of the hub does not have it`);
+    to = [...life(ctx, t)].find(({ f }) => f.release.build !== file.release.build)?.f ?? stop(`${t.id} had no build before ${file.release.build}`);
+    if (compare(file.release.build, to.release.build) <= 0) stop(`${t.id} has ${file.release.build}, which is no step forward from ${to.release.build}`);
+    if (s.product?.chart !== to.release.chart) stop(`${t.id}: the hub does not show that it still runs ${to.release.build}: a way back from ${file.release.build} is an emergency`);
+  }
+  const { record, tgz } = await buildOf(ctx, to.release.build);
+  if (record.chart !== to.release.chart) stop(`${t.id}: the record of ${to.release.build} names another chart than its file did`);
+  const text = checkedText(rules, live, t, tgz, renderRelease({ ...to, release: { ...to.release, attempt: nextAttempt(ctx, t, to.release.build) } }));
+  if (o.build && t.logins && !worksAsOwner(t, tgz, text) && !t.logins.includes(to.release.number)) stop(`${t.id}: its tenant file does not name the login of ${to.release.number}: an operator asks for it first`);
+  log(`  ${fileOf(t)}: ${file.release.build} back to ${to.release.build}`);
+  const message = `release(${o.env}): ${o.build ? 'restore' : 'return'} ${t.id}\n\nBuild: ${to.release.build}\nBefore: ${file.release.build}\nStarted-by: ${o.actor}\n${approval}`;
+  return releases.commit({ [fileOf(t)]: text }, message, o.key, secondLook(ctx, heads, [t])) && { files: [fileOf(t)] };
 });
 
 export const approve = (o) => again(o, async () => {
@@ -414,19 +553,20 @@ export const adopt = (o) => again(o, async () => {
 
 // --- command line ------------------------------------------------------------------------------
 
-const USAGE = `release-writer.mjs promote|follow|snapshot|approve|seal|adopt --env E --releases DIR --key FPR --emergency-key FPR
+const USAGE = `release-writer.mjs promote|follow|snapshot|return|approve|seal|adopt --env E --releases DIR --key FPR --emergency-key FPR
   --tenants TARGET=DIR --tenants-key TARGET=FPR   (one pair per hub)   --environments DIR --evidence DIR --charts DIR|URL
   --actor NAME [--second NAME] [--approval FILE] [--build V] [--step S] [--again ID] [--emergency --reason TEXT [--offline]]
+  [--state TARGET=FILE] (the answer of GET /tenants)   return: --tenant ID [--build V]
   [--decision approved|refused] [--open-windows ID,ID] [--product DIR] [--rules FILE]
 Repositories are clones; their remote is read and written. The keys are those of GNUPGHOME.`;
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const commands = { promote, follow, snapshot, approve, seal, adopt };
+  const commands = { promote, follow, snapshot, return: giveBack, approve, seal, adopt };
   try {
     const s = { type: 'string' }; const b = { type: 'boolean' }; const many = { type: 'string', multiple: true };
     const { values: v, positionals: [name, ...rest] } = parseArgs({
       allowPositionals: true,
-      options: { env: s, releases: s, key: s, 'emergency-key': s, tenants: many, 'tenants-key': many, environments: s, evidence: s, charts: s, actor: s, second: s, approval: s, build: s, step: s, again: s, emergency: b, offline: b, reason: s, decision: s, 'open-windows': s, product: s, rules: s },
+      options: { env: s, releases: s, key: s, 'emergency-key': s, tenants: many, 'tenants-key': many, environments: s, evidence: s, charts: s, actor: s, second: s, approval: s, build: s, step: s, again: s, emergency: b, offline: b, reason: s, decision: s, 'open-windows': s, product: s, rules: s, state: many, tenant: s },
     });
     if (!commands[name] || rest.length) stop(USAGE);
     for (const k of ['env', 'releases', 'key', 'emergency-key', 'actor']) if (!v[k]) stop(`--${k} is missing\n${USAGE}`);
@@ -434,7 +574,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const keys = pairs(v['tenants-key']);
     const tenants = Object.fromEntries(Object.entries(pairs(v.tenants)).map(([t, dir]) => [t, { dir, key: keys[t] ?? stop(`no --tenants-key for ${t}`) }]));
     const json = (path) => (path ? JSON.parse(readFileSync(path, 'utf8')) : undefined);
-    await commands[name]({ ...v, emergencyKey: v['emergency-key'], openWindows: v['open-windows']?.split(','), tenants, approval: json(v.approval), rules: json(v.rules) });
+    if (name === 'return' && !v.tenant) stop('--tenant is missing');
+    await commands[name]({ ...v, state: v.state && pairs(v.state), emergencyKey: v['emergency-key'], openWindows: v['open-windows']?.split(','), tenants, approval: json(v.approval), rules: json(v.rules) });
     console.log(`${name}: done`);
   } catch (e) {
     console.error(`${process.argv[2] ?? 'release-writer'}: refused: ${e.message}`);

@@ -50,8 +50,15 @@ export function objects(rendered) {
 // The accounts of the platform in a tenant's namespace: that of the product's Application, that of its secrets, and
 // that of the tenant's own database server. Whoever makes a Pod can use any account of the namespace.
 const PLATFORM_ACCOUNT = /^(product-deployer|tenant-secrets|tenant-.*)$/;
+// Whether an object names a Secret, in any place where a Pod can take one: the same text elsewhere counts too.
+const names = (o, test) => (typeof o === 'string' ? test(o) : o !== null && typeof o === 'object' && Object.values(o).some((x) => names(x, test)));
+const OWNER = 'db-credentials'; // the credential of the database's owner, for the migration (ADR 0014)
+const isOwner = (text) => text === OWNER; const isLogin = (text) => /^db-\d+-\d+$/.test(text);
+const ownerInWorkload = (all) => all.some(({ kind, spec }) => kind === 'Deployment' && names(spec, isOwner));
+const MIGRATION_SECONDS = 1800; // the most that a suspension waits for a migration
 export function checkObjects(rendered, { suspended, allowHooks }) {
-  for (const { kind, metadata, spec } of objects(rendered)) {
+  const all = objects(rendered);
+  for (const { kind, metadata, spec } of all) {
     const job = kind === 'CronJob' ? spec?.jobTemplate : null; // the Jobs that a CronJob makes
     const pod = (kind === 'CronJob' ? job?.spec : spec)?.template;
     // An object that waits for a finalizer nobody removes, or that goes with an owner, is not Argo CD's to delete.
@@ -68,7 +75,20 @@ export function checkObjects(rendered, { suspended, allowHooks }) {
     if (option) throw new Error(`the chart gives a ${kind} the annotation ${option}: of Argo CD's own a product has the wave only`);
     if (kind === 'Service' && ((spec?.type ?? 'ClusterIP') !== 'ClusterIP' || ['externalIPs', 'externalName', 'loadBalancerIP'].some((k) => Object.hasOwn(spec ?? {}, k)))) throw new Error('the chart renders a Service that is reached from outside the cluster');
     if (suspended && (OFF_WHEN_SUSPENDED.has(kind) || (kind === 'Deployment' && spec?.replicas !== 0))) throw new Error(`the chart leaves a ${kind} on when the tenant is suspended`);
+    // The API server counts it from the start of the Job. Without it a migration that waits would hold up every later file.
+    const limit = kind === 'Job' ? spec?.activeDeadlineSeconds : kind === 'CronJob' ? job?.spec?.activeDeadlineSeconds : 1;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MIGRATION_SECONDS) throw new Error(`the chart gives a ${kind} no activeDeadlineSeconds between 1 and ${MIGRATION_SECONDS}`);
   }
+  // Once the workload has a login of its release, the owner's would give it every right again, and no engine would refuse it.
+  if (ownerInWorkload(all) && all.some(({ kind, spec }) => ['Deployment', 'Job', 'CronJob'].includes(kind) && names(spec, isLogin))) throw new Error(`the chart gives a Deployment the credential of the owner, ${OWNER}, beside a login of the release`);
+}
+/**
+ * Whether the release works as the owner of the database: its workload has the owner's credential. Asked of the chart as it
+ * is for a tenant that is open, whatever the file says now: some states render no workload.
+ */
+export function usesOwner(tgz, { tenantText, releaseText, expected }) {
+  const open = `${tenantText.replace(/^(lifecycle|move|productWaits|oldCopy):.*\n/gm, '')}lifecycle: "active"\n`;
+  return ownerInWorkload(objects(renderChart(tgz, { tenantText: open, releaseText, expected })));
 }
 
 // Version, commit and image digests against the pipeline's record of the build.
@@ -130,11 +150,11 @@ const WAITING = [
 // A chart from before the field refuses such a file whole: nothing is rendered, so nothing starts, and it can still be
 // promoted or come back. So a render with the field may fail if the schema says so; what a failure says does not count,
 // because a chart can say anything. The render is made in any case, and what comes out is checked like any other.
-function refusesTheField(tgz) {
+function refusesTheField(tgz, field) {
   let schema;
   try { schema = JSON.parse(chartFile(tgz, 'product/values.schema.json')); } catch { return false; }
   // `$ref` makes the rest of a schema void (draft 7), and a pattern lets a name through that is not listed.
-  return schema?.additionalProperties === false && !Object.hasOwn(schema.properties ?? {}, 'productWaits') && !Object.hasOwn(schema, 'patternProperties') && !Object.hasOwn(schema, '$ref');
+  return schema?.additionalProperties === false && !Object.hasOwn(schema.properties ?? {}, field) && !Object.hasOwn(schema, 'patternProperties') && !Object.hasOwn(schema, '$ref');
 }
 const swept = new Set();
 export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks = false }) {
@@ -154,7 +174,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
     `${without(['lifecycle', 'move', 'productWaits'])}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`,
     // A word that is not known here has to close the tenant.
     (LIFECYCLES[lifecycle] ?? true) || (MOVES[move] ?? true));
-  const closed = refusesTheField(tgz);
+  const closed = refusesTheField(tgz, 'productWaits');
   // The file as it is. The writer writes nothing for a tenant that waits, but `adopt` checks what is there already.
   if (!/^productWaits:/m.test(tenantText)) check(now('lifecycle', 'active'), now('move', ''));
   else look('productWaits', tenantText, true, closed);
@@ -168,5 +188,10 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const ring = now('tier') === 'standard' ? now('ring', 'standard') : 'standard';
   for (const { tier, move, left } of WAITING) look(`productWaits, tier ${tier}${move && `, move ${move}`}${left.length ? `, ${left.join(', ')}` : ''}`,
     `${rest}tier: "${tier}"\nring: "${tier === 'premium' ? 'premium' : ring}"\nlifecycle: "active"\n${move && `move: "${move}"\n`}productWaits: true\n${left.map((f) => LEFT[f]).join('')}`, true, closed);
+  // The logins of the releases can be in any file but those of a tier change. The writer renders the tenant's own file above;
+  // these are for the tenant that gets its first list later. A chart from before the fields may refuse them, see logins.mjs.
+  const bare = without(['lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave']); const unread = refusesTheField(tgz, 'logins');
+  for (const [what, words, suspended] of [['active', 'lifecycle: "active"\n', false], ['suspended', 'lifecycle: "suspended"\n', true], ['purge', 'lifecycle: "purge"\n', true], ['productWaits', 'lifecycle: "active"\nproductWaits: true\n', true]])
+    for (const leave of ['', 'loginsLeave: ["9999.9998"]\n']) look(`logins, ${what}${leave && ', loginsLeave'}`, `${bare}${words}logins: ["9999.9999", "owner"]\n${leave}`, suspended, unread || (what === 'productWaits' && closed));
   swept.add(chart);
 }

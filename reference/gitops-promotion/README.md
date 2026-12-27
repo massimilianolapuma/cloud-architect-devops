@@ -6,8 +6,8 @@ file and gives each tenant its own chart. Names are invented.
 
 | Folder | Holds |
 |---|---|
-| `writer/` | The release writer (Node, no packages): `release-writer.mjs` is the command, `format.mjs` the file formats, `chart.mjs` the checks on a chart, `repo.mjs` Git and the chain of trust, `oci.mjs` charts by digest, `rules.json` the environments and their steps |
-| `charts/product/`, `charts/build.mjs` | A small product chart, and the packaging that writes version, commit and image digest into it |
+| `writer/` | The release writer (Node, no packages): `release-writer.mjs` is the command, `logins.mjs` the one that asks `tenant-manager` for the login of a release, `format.mjs` the file formats, `chart.mjs` the checks on a chart, `repo.mjs` Git and the chain of trust, `oci.mjs` charts by digest, `rules.json` the environments and their steps |
+| `charts/product/`, `charts/build.mjs` | A small product chart, and the packaging that writes version, commit and image digest into it. With `ownLogin` its workload signs in as its release and not as the owner of the database |
 | `charts/placeholder/` | The chart of a tenant without a release file. It renders nothing, and **fails while a release file of this environment and generation is there**, so a release that waits shows as an error and not as `Synced`. Since version `0.0.1`: `0.0.0` never fails, and a hub that holds it needs the new one |
 | `charts/tenant/` | **Stand-in** for the platform's tenant chart `reference/charts/tenant`, which has the field `env` and the check on `cluster` since 2026-12-23 but needs OpenBao and the provisioning Job |
 | `git-server/releases-pre-receive` | The server-side rule: only release files and `waves.yaml`, only on `main` |
@@ -18,11 +18,13 @@ file and gives each tenant its own chart. Names are invented.
 
 | Command | Does | Needs a person |
 |---|---|---|
-| `promote` | Opens the next step of a build: writes the files of that wave and `waves.yaml` in one signed commit | Yes: an approval record, or `--emergency` with a reason |
-| `promote --again <id>` | Raises `attempt` for one tenant whose migration failed. Build and attempt name one deployment: a build that a tenant had before gets the next attempt too. Refused for a premium tenant, which belongs to no step, and for any tenant once a later build has started in that environment | Yes |
-| `follow` | Writes the first file of a tenant, restores a lost one, moves a premium tenant in an open window, removes a file after a signed `offboard` | No: only what a step already allows |
+| `promote` | Opens the next step of a build: writes the files of at most ten tenants of that wave and `waves.yaml` in one signed commit. An emergency goes back one release at most, and then for the whole wave | Yes: an approval record, or `--emergency` with a reason |
+| `promote --again <id>` | Raises `attempt` for one tenant whose migration failed, or sends a build again that the tenant had to give back. Build and attempt name one deployment: a build that a tenant had before gets the next attempt too. Refused for a premium tenant, which belongs to no step, and for any tenant once a later build has started in that environment | Yes |
+| `follow` | Writes the first file of a tenant, restores a lost one, with `--state` brings every open tenant of an open step forward (see below), moves a premium tenant in an open window, removes a file after a signed `offboard` | No: only what a step already allows |
 | `follow`, for a tenant that arrived from another hub | Writes its first file with the chart digest in the tenant file's `arrivalChart`, whatever the step of its ring says, or refuses the run: no record of that digest, or a build refused here. A promotion that would write another first file is refused too | No |
 | `snapshot` | Puts a build of `main` in `dev`, for the tenant kept for snapshots | No |
+| `return --tenant <id>` | A refused tenant gets the build before back, with the next attempt. Only if the state of the hub shows that it still runs that build | No: it never left it |
+| `return --tenant <id> --build <build>` | For a tenant that was restored and is still suspended: the build that ran at that moment, whatever came since | Yes |
 | `approve` | Records the later approval, or refusal, of an emergency. Not among the modes that the design names: it is how "the writer records it in a signed commit" is done | Yes |
 | `seal` | After an untrusted commit: the last trusted content, signed with the emergency key | Two people |
 | `adopt` | After the emergency key was used, the writer takes over again | Yes |
@@ -32,17 +34,37 @@ file and gives each tenant its own chart. Names are invented.
 **What a pipeline has to give it**
 
 - *Clones* of the release repository, of each hub's tenants repository and of the environments repository, with a remote it may push to.
-- *Evidence*, `<build>.json`: `build`, `commit`, `chart` (digest), `images.app` (digest), `checks`, `cutBy`, `authors`, and `passed.<environment>.chart`.
+- *The state of each hub*, `--state <hub>=<file>`: the answer of `tenant-manager`'s `GET /tenants`. A file from an earlier run is enough, if it shows what is asked.
+- *Evidence*, `<build>.json`: `build`, `previous` (the release before it, `1.6`, or null for the first), `commit`, `chart` (digest), `images.app` (digest), `checks`, `cutBy`, `authors`, and `passed.<environment>.chart`.
 - *An approval record*, JSON: `action`, `env`, `build`, `step`, `startedBy`, `approvedBy`, `url`. The writer trusts it: that a forge hands it over, and that nobody can forge it, is for the pipeline to ensure.
 - *Which premium windows are open*: `--open-windows <id>,<id>`. The writer does not know windows.
 
-**What it does not check**: the weekly slot, the waits, the gate on the state of the hub, holds, the train, a tenant's own approval, public holidays in the deadline of an emergency. `promote` prints the first four at each run. Nor images other than `images.app`: with several images in a build the others are neither compared nor reported. Extend `checkIdentity` in `writer/chart.mjs` and `charts/build.mjs` first.
+**What it does not check**: the weekly slot, the waits, holds, the train, a tenant's own approval, public holidays in the deadline of an emergency. `promote` prints the first three at each run. Nor images other than `images.app`: with several images in a build the others are neither compared nor reported. Extend `checkIdentity` in `writer/chart.mjs` and `charts/build.mjs` first.
 
 **A tenant for which nothing is written**, by no command: its file has a `move`, or `productWaits`. It moves to another hub (`departing`, `departed`, `prepared`, `arriving`, `refused`, or a word that the writer does not know), changes its tier (`standard-to-premium`, `standard-to-premium-retire`, also when it is suspended in the middle), or its product waits until the platform's part is seen applied. A promotion passes it over and says so. Nobody brings it forward afterwards: a standard tenant that comes back, or arrives behind the others, keeps its build until the next promotion. A tenant without a release file gets its first one from the next `follow` after the field has gone.
 
-**The second look.** The tenants repositories and the release repository have no commit in common. So `promote`, `follow` and `snapshot` ask each tenants repository for its head again right before the push. If one has moved on, the round starts again, five times at most. From that look on the run has 20 seconds to publish, then it gives up with an error. A push that is cut off can still arrive, because the server may have it all already; the next run starts from what is there. `tenant-manager` waits longer than these 20 seconds before it believes that no release is on its way.
+**The second look.** The tenants repositories and the release repository have no commit in common. So `promote`, `follow`, `snapshot` and `return` ask each tenants repository for its head again right before the push. If one has moved on and **the file of a tenant that is written has changed**, the round starts again, five times at most. A commit about another tenant is no reason. From that look on the run has 20 seconds to publish, then it gives up with an error. A push that is cut off can still arrive, because the server may have it all already; the next run starts from what is there. `tenant-manager` waits longer than these 20 seconds before it believes that no release is on its way.
 
-**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move`, then in the 26 forms of a file with `productWaits` that `tenant-manager` can write, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`. A chart from before `productWaits` refuses such a file whole, so nothing of it starts while the field is there. It can still be promoted, and a lost file of it still comes back; the writer renders these forms all the same, and takes a failure only if the chart's `values.schema.json` is closed and without the property, whatever the message says. An archive with a `.helmignore`, a member twice, a member outside `product/`, a link or a name that is not plain is refused: Argo CD, which unpacks it, could read it otherwise. A product chart has no subcharts: anything under `charts/`, and any packed file, is refused, because its templates are not read here.
+**What a chart could render later.** The writer renders it for each tenant as it is and as suspended, once in a run at every other word of `lifecycle` and `move`, then in the 26 forms of a file with `productWaits` that `tenant-manager` can write and in eight with logins, and refuses templates that use the clock, `lookup`, random values, `tpl` or `.Capabilities`. **This is weak**: a chart can depend on any other value. The first line is the policy at the cluster, `reference/gitops/fence`. A chart from before `productWaits` refuses such a file whole, so nothing of it starts while the field is there. It can still be promoted, and a lost file of it still comes back; the writer renders these forms all the same, and takes a failure only if the chart's `values.schema.json` is closed and without the property, whatever the message says. An archive with a `.helmignore`, a member twice, a member outside `product/`, a link or a name that is not plain is refused: Argo CD, which unpacks it, could read it otherwise. A product chart has no subcharts: anything under `charts/`, and any packed file, is refused, because its templates are not read here.
+
+**One release at a time** (ADR 0014). When a build may be written for a tenant that is open:
+
+| The build is | Asked |
+|---|---|
+| Of the release that the tenant has (a patch) | Nothing more |
+| Of the next release: the record's `previous` is the release that the tenant has | In `--state` the tenant is `ready`, the login of the release is there and no list waits, and its present chart is applied; in an emergency not the last. The tenant file at the head names the login too |
+| The tenant's first | The login, in the same way |
+| Of a later release | Passed over: one release at a time |
+| Of an earlier one | `return`, or `--emergency` for one release back |
+
+- A chart that works as the owner of the database (`ownLogin` off: its workload has `db-credentials`) needs no login; the rest holds for it too. **Once the owner has left a tenant** (`logins` without `owner`) **no command writes such a build for it, with no emergency and no key**: it would come up with the owner's present password.
+- A tenant that does not pass is passed over and named. If nobody at the step can take the build, nothing is written: a step that nobody took would let the next one go on.
+- `follow --state` brings ten tenants forward in a run, each by one release, to the newest build of the nearest one ahead. A step waits while a tenant with its newest build is not seen applied, and stands when more than one in ten had to give that build back.
+- **It never writes a build that the tenant had and no longer has.** The signed history of the release file says so, read back to the newest `restore`.
+
+**The logins of a release.** `node writer/logins.mjs logins --build <build>` asks `tenant-manager`, when a release is cut, for the login of that release: for each tenant the list that it needs, which is the new one, the release that runs, the one before, after a way back the one that was left, and `owner` while it is there. It has no signing key; its token has the role `releaser`. `logins --owner-leaves` takes the owner out, with the token of an operator. **There is no way back from that.** It refuses while the running release, or the one before it, works as the owner. Before it asks, it renders the chart that the tenant runs with both fields: a chart from before them would refuse the file, also one that closes the tenant, so a patch build that accepts them comes first. The service that answers is part of another step: until then `logins.mjs` is shown against a stand-in only.
+
+**What a chart may not do** is in `checkObjects`: besides other kinds, hooks and accounts of the platform, a `Deployment` with `db-credentials` beside a login of a release, and a Job without `activeDeadlineSeconds` or with more than 1,800.
 
 **What it does not show**: `promote` has no preview. It needs the approval record to run and lists the files it writes only afterwards, so the pipeline has to show the approver the difference and the evidence itself.
 
@@ -50,7 +72,7 @@ file and gives each tenant its own chart. Names are invented.
 
 ## Run it
 
-    task release-files:check      # F1 to F10; Git, GnuPG, Helm, yq, Node; no network, no cluster; about four minutes
+    task release-files:check      # F1 to F12; Git, GnuPG, Helm, yq, Node; no network, no cluster; about five minutes
     task ref:gitops-promotion     # G1 to G11 on minikube profile cad; a little over an hour
     task ref:gitops-promotion-failures   # on request: the slow cases of G5, mostly waiting for the retries of Argo CD
 
