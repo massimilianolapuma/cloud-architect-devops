@@ -88,7 +88,7 @@ test('down.sh removes what has the label and our name, by name', (t) => {
 // one-hub/lib.sh on a stand-in for kubectl: the tenants repository is a Git repository here, Argo CD is files.
 const HUB = `set -euo pipefail
 PM="$1"; ID=mv-acme; WORK="$FAKE/work"; mkdir -p "$WORK"
-finish() { :; }; pf_start() { PF_PORT=1; }; setup_fail() { echo "SETUP: $*"; exit 1; }
+finish() { :; }; pf_start() { PF_PORT=1; }; bao_forward() { BAO=https://bao; }; setup_fail() { echo "SETUP: $*"; exit 1; }
 kc() {
   case "$*" in
     "-n argocd get applicationsets"*) [ ! -e "$FAKE/no-answer" ] && cat "$FAKE/sets" ;;

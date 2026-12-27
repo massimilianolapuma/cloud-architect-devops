@@ -121,12 +121,12 @@ give_erasures() { # give_erasures <run>: the Job waits for this list, which a pe
   jq -nc '{since: "2026-01-01T00:00:00Z", lines: [{at: "2026-02-01T00:00:00Z", table: "persons", column: "id", value: "of-the-proof"}]}' | in_folder "$1" sh -c 'cat > /move/erasures.json.new && mv /move/erasures.json.new /move/erasures.json'
 }
 # OpenBao, as the account of the move: `kubectl create token` stands for the Job's own token.
-pf_start openbao svc/openbao 8200; BAO="http://127.0.0.1:${PF_PORT}"
+bao_forward svc/openbao
 sign_in() { # sign_in <token of an account>: the HTTP status; the OpenBao token in ${WORK}/bao.token
-  curl -sS -o "${WORK}/bao.out" -w '%{http_code}' -X POST --data-binary @<(jq -n --rawfile j "$1" '{role: "tenant-move", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" && { jq -r '.auth.client_token // empty' "${WORK}/bao.out" > "${WORK}/bao.token"; rm -f "${WORK}/bao.out"; }
+  bao_curl -sS -o "${WORK}/bao.out" -w '%{http_code}' -X POST --data-binary @<(jq -n --rawfile j "$1" '{role: "tenant-move", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" && { jq -r '.auth.client_token // empty' "${WORK}/bao.out" > "${WORK}/bao.token"; rm -f "${WORK}/bao.out"; }
 }
 bao_may() { # bao_may <method> <path> [body]: the HTTP status with that token
-  curl -sS -o "${WORK}/bao.said" -w '%{http_code}' -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$(cat "${WORK}/bao.token")") --data-binary "${3:-}" "${BAO}/v1/$2"
+  bao_curl -sS -o "${WORK}/bao.said" -w '%{http_code}' -X "$1" -H @<(printf 'X-Vault-Token: %s\n' "$(cat "${WORK}/bao.token")") --data-binary "${3:-}" "${BAO}/v1/$2"
 }
 account_token() { kc -n provisioning create token "$1" --duration=10m > "${WORK}/sa.token"; }
 entry_stop() { bao_may GET "secret/data/moves/tenant-${ID}" >/dev/null; jq -r '.data.data.stop // "none"' "${WORK}/bao.said"; }

@@ -64,8 +64,8 @@ SAME="SELECT (SELECT count(*) || ' ' || md5(string_agg(id || who || body || amou
 archiver() { # archiver <path>: the HTTP status
   local t
   kc -n control-plane create token platform-archiver --duration=10m > "${WORK}/sa.arch"
-  t="$(curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.arch" '{role: "platform-archiver", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r '.auth.client_token // empty')"
-  curl -sS -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$t") "${BAO}/v1/$1"
+  t="$(bao_curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.arch" '{role: "platform-archiver", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r '.auth.client_token // empty')"
+  bao_curl -sS -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$t") "${BAO}/v1/$1"
 }
 
 load_right() { # load_right <folder of files>: of the stop STOP at the other hub, already said by `copied`; sets OF_SOURCE
@@ -270,10 +270,10 @@ for what in url address fingerprint password root ca field; do
 done
 expect_eq "$(shared "$(db_of "$ID")" "SELECT (SELECT count(*) FROM pg_foreign_server) || ' ' || (SELECT count(*) FROM pg_subscription) || ' ' || (SELECT count(*) FROM orders WHERE card = '$(jq -r .field "${PEER}/traces.json")')")" "0 0 0" "foreign servers, subscriptions, and fields still as the source had them"
 kc -n control-plane create token platform-archiver --duration=10m > "${WORK}/sa.arch"
-KEYS="$(curl -sS -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$(curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.arch" '{role: "platform-archiver", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)") "${BAO}/v1/transit/keys" | jq -r --arg k "tenant-${ID}" '[.data.keys[] | select(. == $k or startswith($k + "--"))] | join(" ")')"
+KEYS="$(bao_curl -sS -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$(bao_curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.arch" '{role: "platform-archiver", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token)") "${BAO}/v1/transit/keys" | jq -r --arg k "tenant-${ID}" '[.data.keys[] | select(. == $k or startswith($k + "--"))] | join(" ")')"
 expect_eq "$KEYS" "tenant-${ID}" "the keys of the tenant in OpenBao"
 kc -n provisioning create token provisioner --duration=10m > "${WORK}/sa.prov"
-curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.prov" '{role: "provisioner", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token > "${WORK}/bao.token"
+bao_curl -sS -X POST --data-binary @<(jq -n --rawfile j "${WORK}/sa.prov" '{role: "provisioner", jwt: ($j | rtrimstr("\n"))}') "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token > "${WORK}/bao.token"
 expect_eq "$(bao_may GET "secret/metadata/moves/tenant-${ID}")" 404 "an entry of a stop in OpenBao"
 expect_eq "$(bao_may GET "secret/data/tenants/tenant-${ID}/db")" 200 "its credential in OpenBao"
 expect_eq "$(jq -j .data.data.password "${WORK}/bao.said" | shasum -a 256)" "$(password_of "$ID" | tr -d '\n' | shasum -a 256)" "the credential in OpenBao is the one that cad made"
@@ -284,5 +284,5 @@ echo
 echo "OK C2, cad as the target: ${N} cases in $((SECONDS - STARTED)) s."
 echo "NOT SHOWN: a chart, Argo CD and a fence at the source; a late out or in on a cluster, and what the server's log says"
 echo "  (T3.5, T3.8, T3.9: K3 and K4 show them on containers); move.sh with two persons;"
-echo "  a first backup at the target (no store for backups here: step 8 found none, as it should); TLS to OpenBao (X10); two clusters."
+echo "  a first backup at the target (no store for backups here: step 8 found none, as it should); two clusters."
 echo "The profile is used up: task testbed:down."
