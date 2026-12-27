@@ -185,6 +185,13 @@ test('step 9 tells the check of OpenBao what a move left: the copy, the one that
   const row = readFileSync(join(here, '../control-plane/tenant-manager/src/TenantManager.Api/Domain/HubMove.cs'), 'utf8');
   for (const p of [/public bool CopyGone /, /public bool OldCopy /, /public DepartedBefore\? Before /, /record DepartedBefore\(int Generation,/]) assert.match(row, p);
 });
+test('step 9 tells it the list of logins too, also out of a registry from before the columns', () => {
+  const sql = /^registry_rows\(\).*$/m.exec(readFileSync(join(here, 'rebuild.sh'), 'utf8'))[0];
+  // Read through to_jsonb: the registry comes back from a backup, and a column that it does not have would stop step 9.
+  assert.ok(sql.includes("'logins', to_jsonb(t)->'logins'"), sql); assert.ok(sql.includes("'loginsLeave', to_jsonb(t)->'logins_leave'"), sql); assert.match(sql, /FROM tenants t"/);
+  const schema = readFileSync(join(here, '../control-plane/tenant-manager/src/TenantManager.Api/Registry/schema.sql'), 'utf8');
+  for (const c of ['logins', 'logins_leave']) assert.match(schema, new RegExp(`ADD COLUMN IF NOT EXISTS ${c} jsonb`));
+});
 test('the names of the keys in OpenBao: a list, or nothing and a failure, never an empty list in its place', () => {
   const run = (login, status, body) => bash(`. "${here}/read-transit-keys.sh"; BAO=http://b
 kc() { echo "$*" >> "$TMPDIR/asked"; echo a.jwt; }

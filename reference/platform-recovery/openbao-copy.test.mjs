@@ -185,3 +185,28 @@ test('the archive beside a tenant that moves: its key may have gone only if it w
   assert.match(await verdict(both, { registry: [T('acme'), T('globex'), T('mv', 'departed')], known: [T('acme'), T('globex'), T('mv', 'departed')], versionsStored: 5 }), /tenant-mv: the tenant is on the archive's list, and its key is not/);
   assert.equal(await verdict(() => {}, { registry: [T('acme'), T('globex'), T('mv', 'arriving', 5)], known: [T('acme'), T('globex'), T('mv', 'arriving', 5)] }), '');
 });
+
+// --- the logins of the releases (ADR 0014) ---------------------------------------------------------------------
+// A row has the two columns of the list: `logins`, or null, and `loginsLeave`, null once it is settled. The Job writes one entry, `logins`, beside `db`.
+const entry = (id) => (s) => { s.kv[`tenants/tenant-${id}/logins`] = { 1: 'l' }; };
+const listed = (state = 'ready', more = {}) => T('list', state, 1, { logins: ['1.8', '1.7'], loginsLeave: null, ...more });
+test('`db` and `logins` are two things: neither stands for the other', async () => {
+  for (const state of ['ready', 'suspended', 'departing', 'departed']) {
+    assert.equal(await verdict(all(key('list'), credential('list'), entry('list')), withRow(listed(state), { versionsStored: 6 })), '', state);
+    assert.match(await verdict(all(key('list'), entry('list')), withRow(listed(state), { versionsStored: 5 })), /list: no credential$/, state);
+    assert.match(await verdict(all(key('list'), credential('list')), withRow(listed(state), { versionsStored: 5 })), /list: no entry of logins$/, state);
+  }
+});
+test('an entry of logins has to be there only when the registry has seen the list applied, with a release in it', async () => {
+  const both = all(key('list'), credential('list'));
+  for (const row of [listed('ready', { loginsLeave: [] }), listed('ready', { loginsLeave: ['1.6'] }), listed('ready', { logins: ['owner'] }), listed('ready', { logins: null }), T('list'), listed('provisioning'), listed('failed'), listed('ready', { dataGone: 'gone' })])
+    for (const [change, versionsStored] of [[both, 5], [all(both, entry('list')), 6]]) assert.equal(await verdict(change, withRow(row, { versionsStored })), '', JSON.stringify(row));
+});
+test('an entry of logins that is left is a leftover, or a copy that should be gone', async () => {
+  const r = await check(server(entry('list')).bao, await world(withRow(listed('deleted'), { versionsStored: 5 })));
+  assert.deepEqual(r.leftovers, [{ tenant: 'list', generation: 1, parts: ['logins'] }]);
+  assert.match(await verdict(all(key('list'), entry('list')), withRow(listed('departed', { copyGone: true }), { versionsStored: 5 })), /list: departed in the registry without a copy here, and its entry of logins is still in OpenBao/);
+  assert.match(await verdict(entry('list'), withRow(listed('refused', { oldCopy: false }), { versionsStored: 5 })), /list: refused in the registry without a copy here/);
+  // The purge of a tenant of the archive took everything: with its logins left it is not counted as whole.
+  assert.equal((await check(server(all(without('globex'), entry('globex'))).bao, await world({ versionsStored: 4, registry: [T('acme'), T('globex', 'deleted')] }))).purgedSince, 0);
+});

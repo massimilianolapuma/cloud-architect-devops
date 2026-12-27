@@ -272,3 +272,17 @@ test('who knows of the moves between hubs is said, in one of three forms', () =>
   for (const o of ['no-move', 'never-here']) assert.equal(order(until(11), 'acme', 2, o, 'Cleo', at).orders[0].order, o);
   assert.throws(() => order(until(11), 'acme', 2, 'no-move', 'Cleo', at, 'file'), /from where/);
 });
+
+test('the logins of a living tenant\'s releases are no strangers, and one that its row does not name is', () => {
+  const role = (...names) => names.map((name) => ({ kind: 'role', name })), found = (...names) => [{ kind: 'database', name: 'tenant_acme' }, ...role('tenant_acme', ...names)];
+  const row = (more = {}) => [{ id: 'acme', state: 'suspended', tier: 'standard', movePhase: null, logins: ['1.8', 'owner'], loginsLeave: ['1.7'], ...more }], file = { incident: 'INC-1' };
+  assert.deepEqual(extras(file, found('tenant_acme__r_1_8', 'tenant_acme__r_1_7'), row()), { remove: [], stay: [], missing: [] });
+  // Nobody would manage it: it has the password and the rights of before the loss.
+  for (const [name, more] of [['tenant_acme__r_1_6', {}], ['tenant_acme__r_1_8', { logins: null, loginsLeave: null }], ['tenant_acme__r_1_8', { state: 'deleted' }], ['tenant_acme__r_1_8_x', {}], ['tenant_acme_x__r_1_8', {}]])
+    assert.throws(() => extras(file, found(name).slice(more.state === 'deleted' ? 2 : 0), row(more)), new RegExp(`${name} \\(role\\)`), name);
+  assert.deepEqual(extras({ ...file, extras: [{ name: 'tenant_acme__r_1_6', say: 'stay' }] }, found('tenant_acme__r_1_6'), row()).stay, ['tenant_acme__r_1_6']);
+  // The copy of an earlier life goes with its own logins, which the row names elsewhere.
+  assert.deepEqual(extras(file, found('tenant_acme__r_1_4'), row({ state: 'arriving', oldCopy: true })).remove, []);
+  // Asked for and not made yet, or lost: the operator makes it. It is not said to be missing.
+  assert.deepEqual(extras(file, found(), row()).missing, []);
+});

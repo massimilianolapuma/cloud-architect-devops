@@ -58,6 +58,10 @@ export async function transit(bao) {
  *  | refused                        | may: nothing deletes it but a person; | may while the removal goes on; not once that |
  *  |                                | must if it had lived here before      | was seen gone                                |
  *
+ *  `tenants/tenant-<id>/logins`, the logins of the releases (ADR 0014), is a third part. It must be there where the credential must, if the
+ *  registry's list names a release and is settled; it is not there where the credential is not. Otherwise it may: a list that
+ *  waits has no entry yet, or an old one, and a tenant without a list may have one that a recovery left.
+ *
  *  Without its data (`gone`, `unknown`) a purge had begun: what must be there may then be missing. The pair of a move,
  *  `tenant-<id>--move-<generation>`, belongs to its tenant and is there from the preparation to the end of the move. */
 const always = (key, credential) => () => ({ key, credential }), lived = (r) => (Number.isInteger(r.livedAs) ? 'must' : 'may');
@@ -69,9 +73,13 @@ export const PARTS = {
   arriving: (r) => ({ key: lived(r), credential: 'may' }), refused: (r) => ({ key: lived(r), credential: r.oldCopy === false ? 'not' : 'may' }),
 };
 const parts = (row) => {
-  const p = PARTS[row.state]?.(row) ?? { key: 'may', credential: 'may' }, lost = ['gone', 'unknown'].includes(row.dataGone ?? row.data);
+  const p = { ...(PARTS[row.state]?.(row) ?? { key: 'may', credential: 'may' }) };
+  const settled = (row.logins ?? []).some((l) => l !== 'owner') && (row.loginsLeave ?? null) === null;
+  p.logins = p.credential === 'must' && !settled ? 'may' : p.credential;
+  const lost = ['gone', 'unknown'].includes(row.dataGone ?? row.data);
   return Object.fromEntries(Object.entries(p).map(([k, v]) => [k, lost && v === 'must' ? 'may' : v]));
 };
+const NAMES = { key: 'key', credential: 'credential', logins: 'entry of logins' };
 /** Whose a Transit key is: the tenant's own, or the pair of one of its moves; null for a key of the platform. */
 const owner = (name) => { const m = /^tenant-([^]*?)(--move-[1-9]\d*)?$/.exec(name); return m && { id: m[1], pair: Boolean(m[2]) }; };
 export async function check(bao, { versionsStored, transit: outside, known, registry }) {
@@ -99,7 +107,8 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
   const owners = Object.keys(now).map((n) => owner(n.split('/').at(-1))).filter(Boolean);
   const has = {
     key: new Set(owners.filter((o) => !o.pair).map((o) => o.id)),
-    credential: new Set(paths.map(([, p]) => p.match(/^tenants\/tenant-([^/]+)\//)?.[1]).filter(Boolean)),
+    credential: new Set(paths.map(([, p]) => p.match(/^tenants\/tenant-([^/]+)\/db$/)?.[1]).filter(Boolean)),
+    logins: new Set(paths.map(([, p]) => p.match(/^tenants\/tenant-([^/]+)\/logins$/)?.[1]).filter(Boolean)),
   };
   const tenants = new Set(Object.values(has).flatMap((s) => [...s])); r.tenants = tenants.size;
   for (const t of [...new Set([...tenants, ...owners.map((o) => o.id)])].sort()) if (!rows.has(t)) r.tenantsWrong.push(`${t}: in OpenBao and not in the registry of the same moment`);
@@ -108,9 +117,9 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
     // A purge takes both parts out of OpenBao before the registry says deleted. The judge decides what one that is left means.
     const left = Object.entries(has).filter(([, ids]) => ids.has(row.id)).map(([part]) => part), want = parts(row);
     if (row.state === 'deleted' && left.length) r.leftovers.push({ tenant: row.id, generation: row.generation, parts: left });
-    else for (const part of left) if (want[part] === 'not') r.tenantsWrong.push(`${row.id}: ${row.state} in the registry without a copy here, and its ${part} is still in OpenBao`);
+    else for (const part of left) if (want[part] === 'not') r.tenantsWrong.push(`${row.id}: ${row.state} in the registry without a copy here, and its ${NAMES[part]} is still in OpenBao`);
     if (want.key === 'must' && want.credential === 'must') r.living++;
-    const missing = Object.entries(has).filter(([part, ids]) => want[part] === 'must' && !ids.has(row.id)).map(([part]) => `no ${part}`);
+    const missing = Object.entries(has).filter(([part, ids]) => want[part] === 'must' && !ids.has(row.id)).map(([part]) => `no ${NAMES[part]}`);
     if (missing.length) r.tenantsWrong.push(`${row.id}: ${missing.join(', ')}`);
   }
   // Who may read it hangs on one policy and one role, the same for all.
@@ -127,7 +136,7 @@ export async function check(bao, { versionsStored, transit: outside, known, regi
       if (!row) { r.transit.push(`${key}: in the archive, and the tenant is not in the registry. If the archive is younger than the moment, name a later moment or an older archive`); continue; }
       // The pair of a move: deleted when that ended. Its name has the generation, so it is never made again.
       if (of.pair && now[name] === undefined) continue;
-      if (!of.pair && row.state === 'deleted') { if (!has.key.has(id) && !has.credential.has(id)) r.purgedSince++; continue; }
+      if (!of.pair && row.state === 'deleted') { if (!Object.values(has).some((ids) => ids.has(id))) r.purgedSince++; continue; }
       // Being purged; or of an arrival, whose key a person deletes after a refusal.
       if (row.state === 'deleting' && now[name] === undefined) continue;
       if (['arriving', 'refused'].includes(row.state) && parts(row).key !== 'must' && now[name] === undefined) continue;
