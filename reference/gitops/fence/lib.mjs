@@ -69,6 +69,24 @@ export function made(x) {
   return o;
 }
 
+// --- Argo CD ----------------------------------------------------------------------------------------
+// What `kubectl auth reconcile` stores for a Role or a RoleBinding that is there already. Argo CD runs it before every apply of
+// one (gitops-engine/pkg/utils/kube/resource_ops.go, ApplyResource): it adds what is missing, each right as a rule of its own,
+// and takes nothing away. The apply after it makes the object what the chart says. By k8s.io/component-helpers v0.37.0,
+// auth/rbac/reconciliation and auth/rbac/validation; without `*`, which no Role of this chart has.
+export function reconciled(living, wanted) {
+  const o = structuredClone(living);
+  for (const k of ['labels', 'annotations']) o.metadata[k] = { ...wanted.metadata[k], ...living.metadata[k] };
+  if (o.kind === 'RoleBinding') {
+    if (JSON.stringify(living.roleRef) !== JSON.stringify(wanted.roleRef)) return structuredClone(wanted); // deleted and made again
+    const same = (a, b) => ['kind', 'name', 'namespace'].every((k) => a[k] === b[k]);
+    o.subjects.push(...wanted.subjects.filter((s) => !living.subjects.some((x) => same(s, x)))); return o;
+  }
+  const single = wanted.rules.flatMap((r) => r.apiGroups.flatMap((g) => r.resources.flatMap((s) => r.verbs.flatMap((v) => (r.resourceNames ?? [undefined]).map((n) => ({ apiGroups: [g], resources: [s], ...(n && { resourceNames: [n] }), verbs: [v] }))))));
+  const covers = (r, x) => ['apiGroups', 'resources', 'verbs'].every((k) => r[k].includes(x[k][0])) && (!r.resourceNames?.length || (x.resourceNames && r.resourceNames.includes(x.resourceNames[0])));
+  o.rules.push(...single.filter((x) => !living.rules.some((r) => covers(r, x)))); return o;
+}
+
 // --- the tenant chart -----------------------------------------------------------------------------
 export const CHART = at('../../charts/tenant');
 const EXAMPLES = at('../tenants/examples/');

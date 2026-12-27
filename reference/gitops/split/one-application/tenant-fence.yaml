@@ -108,11 +108,25 @@ spec:
     # A premium tenant's server: tenant-<id>, or one that a recovery made, tenant-<id>--<incident>. Where an
     # object names one, it is taken from there, and only if it has that form.
     - {name: serverForm, expression: "variables.tenant + '(--[a-z0-9]{1,11})?'"}
+    # The Secrets that a Role may open whose content changes under its name, as a pattern. Argo CD runs `kubectl auth reconcile`
+    # before it applies a Role: that writes the old names and the new ones, in several rules. So the policy asks here what a
+    # Role may hold, and not for its one form. A Role that is not named here has the one form that the chart gives it.
+    - name: secretForm
+      expression: >-
+        !variables.here || variables.kind != 'rbac.authorization.k8s.io/Role' ? ''
+        : variables.name == 'provision-' + variables.tenant ? variables.serverForm + '-app'
+        : variables.name == 'ca-reader-' + variables.id ? variables.serverForm + '-ca' : ''
+    # To read one or more of them by name, and nothing else. A rule without names would open every Secret.
+    - name: ownSecrets
+      expression: >-
+        variables.secretForm != '' && object.?rules.orValue(null) != null && size(object.rules) > 0
+        && object.rules.all(r, r.all(k, k in ['apiGroups', 'resources', 'resourceNames', 'verbs'])
+          && r.?apiGroups.orValue([]) == [''] && r.?resources.orValue([]) == ['secrets'] && r.?verbs.orValue([]) == ['get']
+          && size(r.?resourceNames.orValue([])) > 0 && r.resourceNames.all(n, n.matches('^' + variables.secretForm + '$')))
     - name: serverNamed
       expression: >-
         variables.kind == 'postgresql.cnpg.io/Cluster' ? variables.name
         : variables.kind == 'networking.k8s.io/NetworkPolicy' ? object.?spec.?podSelector.?matchLabels[?'cnpg.io/cluster'].orValue('')
-        : variables.kind == 'rbac.authorization.k8s.io/Role' ? object.?rules[?0].?resourceNames[?0].orValue('').replace('-ca', '').replace('-app', '')
         : variables.kind == 'external-secrets.io/ExternalSecret' && variables.name.startsWith('ca-') ? variables.name.substring(3) : ''
     - {name: server, expression: "variables.serverNamed.matches('^' + variables.serverForm + '$') ? variables.serverNamed : variables.tenant"}
     # The kinds that a product may have. Every other kind is the platform's.
@@ -346,11 +360,9 @@ spec:
       message: "tenant-fence: a field of a premium tenant's server is neither the tenant chart's nor what it was"
     - expression: >-
         variables.skipped || !(variables.here && variables.kind == 'rbac.authorization.k8s.io/Role') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'rules'])
-          && ((variables.name == 'ca-reader-' + variables.id && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.server + '-ca')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
-          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-ca')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))
+          && ((variables.name == 'ca-reader-' + variables.id && variables.ownSecrets)
           || (variables.name == 'move-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resources': dyn([dyn('pods')]), 'verbs': dyn([dyn('list')])})])))))
-          || (variables.name == 'provision-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.server + '-app')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
-          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-app')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))))
+          || (variables.name == 'provision-' + variables.tenant && variables.ownSecrets)))
       reason: Forbidden
       message: "tenant-fence: a Role in the tenant's namespace is not one that the tenant chart makes"
     - expression: >-
