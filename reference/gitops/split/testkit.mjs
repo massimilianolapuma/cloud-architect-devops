@@ -5,7 +5,7 @@
 // forbids it. What it leaves out the real test shows (check.sh changeover).
 //   testkit.mjs kubectl|helm <folder with state.json> <arguments>
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { KINDS, MARK } from './plan.mjs';
@@ -106,4 +106,7 @@ function helm() {
 }
 const was = structuredClone(s);
 if (as === 'helm') helm(); else kubectl();
-if (process.exitCode !== 1 || s.failOn !== was.failOn) { controllers(); writeFileSync(file, JSON.stringify(s)); } else if (!isDeepStrictEqual(s.touched, was.touched)) { writeFileSync(file, JSON.stringify(s)); }
+// Whole or not at all: a port-forward runs beside the next call, and one of them read a file that was half written (seen in CI on
+// 2026-12-27). The port-forward changes nothing, so it writes nothing: it would undo what the other call wrote meanwhile.
+const save = () => { writeFileSync(`${file}.${process.pid}`, JSON.stringify(s)); renameSync(`${file}.${process.pid}`, file); };
+if (args.includes('port-forward') && s.failOn === was.failOn) { /* nothing to keep */ } else if (process.exitCode !== 1 || s.failOn !== was.failOn) { controllers(); save(); } else if (!isDeepStrictEqual(s.touched, was.touched)) { save(); }
