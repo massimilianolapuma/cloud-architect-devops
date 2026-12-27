@@ -66,6 +66,14 @@ test('living Secrets: nothing read is not nothing to do', () => {
 test('an archive is not made where a failure would not be seen', () => {
   const r = bash('x="$(archive_make /dev/null)"; echo "made $x"'); assert.notEqual(r.code, 0); assert.match(r.err, /where a failure is not seen/);
 });
+// Above 64 KiB `kubectl exec` never came back when the program had ended with a part of its input unread (2026-12-27: 8 of 8).
+test('the look at a dump leaves nothing of it unread, and still says when it is not whole', () => {
+  const look = (restore) => bash(`kc() { while [ "$1" != -- ]; do shift; done; shift; local rc=0; PATH="$WORK/bin:$PATH" "$@" || rc=$?; [ "$(cat | wc -c | tr -d ' ')" = 0 ] || echo UNREAD >> "$WORK/unread"; return $rc; }
+mkdir "$WORK/bin"; printf '#!/bin/bash\\n${restore}\\n' > "$WORK/bin/pg_restore"; chmod +x "$WORK/bin/pg_restore"; head -c 200000 /dev/zero > "$WORK/dump"; rc=0
+whole_dump openbao openbao-db "$WORK/dump" >/dev/null || rc=$?; [ ! -e "$WORK/unread" ] || echo unread; echo "ended $((rc > 0))"`).out;
+  assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA'), 'ended 0');
+  assert.equal(look('head -c 100 >/dev/null; echo TABLE DATA; exit 1'), 'ended 1'); assert.equal(look('head -c 100 >/dev/null; echo nothing'), 'ended 1');
+});
 test('an archive that cannot be signed has no name', () => {
   const r = bash('gpg() { cat >/dev/null; return 2; }\nmkdir "$WORK/d"; n="$(archive_seal "$WORK/d" 2026-12-24T03:00:00Z)" || { echo "refused:$n"; exit 0; }; echo "named $n"'); assert.equal(r.out, 'refused:');
 });
