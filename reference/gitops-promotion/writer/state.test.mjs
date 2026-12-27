@@ -62,6 +62,14 @@ test('F12 a patch, an emergency one release back and a return ask for no login; 
   await go(w, '1.7.0', { ...urgent, state: undefined }); assert.deepEqual([file(w, 'acme').build, file(w, 'acme').attempt], ['1.7.0', 2]);
   const v = start({ id: 'acme' }); await go(v, '1.7.0'); await go(v, '1.8.0', { ...urgent, state: v.state('test', { acme: { product: { applied: false } } }) }); assert.equal(buildOf(v, 'acme'), '1.8.0', 'an emergency does not wait for the release before');
 });
+test('F12 a second way back waits until the first is seen to run', async () => {
+  const w = start({ id: 'acme' }); for (const v of ['1.6.0', '1.7.0', '1.8.0']) await go(w, v);
+  await go(w, '1.7.0', urgent); const waits = w.state('test', { acme: { product: { applied: false } } });
+  await writesNothing(w, 'test', () => go(w, '1.6.0', { ...urgent, state: waits }), /way back to 1\.7\.0 is not seen applied/);
+  await writesNothing(w, 'test', () => go(w, '1.6.0', { ...urgent, state: undefined }), /--state/);
+  await go(w, '1.7.1', { ...urgent, state: waits }); assert.equal(buildOf(w, 'acme'), '1.7.1', 'control: a patch is no way back');
+  await go(w, '1.6.0', { ...urgent, state: w.state('test') }); assert.equal(buildOf(w, 'acme'), '1.6.0');
+});
 test('F12 a build that works as the owner is never written once the owner has left: by no command, no emergency and no key', async () => {
   const shut = /works as the owner of the database, which has left/; const LEFT = ['1.7', '1.6'];
   const w = start({ id: 'acme', logins: ['1.7', 'owner'] }); await go(w, '1.6.2'); await go(w, '1.7.0');

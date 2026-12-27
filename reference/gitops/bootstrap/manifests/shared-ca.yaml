@@ -3,8 +3,6 @@
 # Secret covers all its keys. So the certificate is copied alone inside `data` first, and what works in
 # `provisioning`, where the tenants' Jobs run, can read that copy only. Both copies follow a renewal of the CA
 # within the hour. Applied by part_shared_ca (parts.sh), first `data`, then `provisioning`.
-#
-# reference/database-releases/cluster makes and deletes data/shared-ca-cert of its own: hence the other names.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: shared-ca-copier, namespace: data}

@@ -20,14 +20,15 @@ public static class Rights
         ];
     }
 
-    public static List<string> Take(bool pg, string login, IEnumerable<string> app, IEnumerable<string> release)
+    public static List<string> Take(bool pg, string login, IReadOnlyCollection<string> app, IEnumerable<string> release)
     {
         var n = Q(pg, login);
         return
         [
             .. app.Select(table => $"app.{Q(pg, table)}").Concat(release.Select(table => $"release.{Q(pg, table)}")).Select(table => $"REVOKE ALL {(pg ? "" : "PRIVILEGES ")}ON {table} FROM {n}"),
             // The schemas too: PostgreSQL does not drop a role that still has a right on one. SQL Server gives none on a schema.
-            .. pg ? [$"REVOKE ALL (build) ON release.started FROM {n}", $"REVOKE ALL ON SCHEMA app, release FROM {n}"] : Array.Empty<string>(),
+            // On a new database `app` comes with the first table.
+            .. pg ? [$"REVOKE ALL (build) ON release.started FROM {n}", $"REVOKE ALL ON SCHEMA {(app.Count > 0 ? "app, " : "")}release FROM {n}"] : Array.Empty<string>(),
         ];
     }
 }

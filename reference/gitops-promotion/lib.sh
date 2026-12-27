@@ -12,7 +12,7 @@ ROOT="$(cd "${GP}/../.." && pwd)"
 . "${GP}/versions.sh"
 
 NS=gitops-promotion
-FENCE=tenant-gp- # the piece's Applications, reference/database-releases/cluster included
+FENCE=tenant-gp- # the piece's Applications
 # Test keys, clones and packaged charts of one run, between up.sh, check.sh and down.sh.
 STATE="${TMPDIR:-/tmp}/cad-gitops-promotion"
 export GNUPGHOME="${STATE}/gpg"
