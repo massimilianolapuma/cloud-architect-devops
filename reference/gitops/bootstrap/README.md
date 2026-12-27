@@ -160,7 +160,7 @@ It also records the memory of node and machine (**B13**), and asserts:
 - **B23:** a run of a move signs in as its tenant and has the table of `openbao/tenant-move.hcl`, and nothing of a tenant whose name begins the same.
 - **B24:** the account of a product has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product passes the fence; a Pod with an account of the platform, a Service that is reached from outside, a finalizer, an owner, and a change or deletion of `tenant-secrets` are refused by the policy itself; `tenant-manager` lists Pods only where the tenant chart lets it.
 
-B1 to B23 passed on 2026-12-25 (`RESULTS.md`), before the products had Applications of their own. **B6, B7, B12, B20 and B24 as they are now have not run yet.**
+B1 to B24 passed on 2026-12-26 and 27, with Applications of their own for the products (`RESULTS.md`).
 
 **A profile made before this layout** has the ApplicationSet `tenants`. `up.sh` stops there and asks for `task testbed:down`: taking over its Applications was never tried. **A hub with `tenants-*` but no `products-*`** has the product inside the tenant's Application. If it has tenants, `up.sh` stops too: new ApplicationSets alone would make every product anew. The way over is `../split/README.md`.
 

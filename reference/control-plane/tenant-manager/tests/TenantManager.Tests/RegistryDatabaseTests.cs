@@ -138,8 +138,9 @@ public sealed class RegistryDatabaseTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
         Assert.Equal(1, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'suspend'", id));
         Assert.Equal(0, await Scalar("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'purge'", id));
+        // Both times are the service's: the server's now() is another machine's clock, some milliseconds behind now and then.
         Assert.Equal(1, await Scalar(
-            "SELECT count(*) FROM tenants WHERE id = @id AND state = 'suspended' AND purge_after <= now() AND suspension_applied_at IS NULL", id));
+            "SELECT count(*) FROM tenants WHERE id = @id AND state = 'suspended' AND purge_after <= updated_at AND purge_after > updated_at - interval '1 minute' AND suspension_applied_at IS NULL", id));
     }
 
     [Theory]

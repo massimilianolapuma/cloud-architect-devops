@@ -1,5 +1,9 @@
 # gitops-promotion: results
 
+## With two Applications for each tenant
+
+`task ref:gitops-promotion`, commit `a08799e`, 2026-12-26 22:09 to 23:09 local time, **exit 0**: `G1 to G11 passed, in 3538 s`, 26 assertions. Lowest free disk 4,789 MiB. This piece keeps its own chart, with product and tenant in one Application. New is that its syncs run under enforced impersonation. As before, the fence let `tenant-gp-*` through.
+
 ## On a hub with the fence
 
 The latest run is on commit `a2cc505`, after the moves between hubs came into the provisioner, the tenant chart and the fence: `task ref:gitops-promotion`, 2026-12-26 00:47 to 01:48 local time, **exit 0**, `G1 to G11 passed, in 3534 s`, 26 assertions. As in the run below, the fence let `tenant-gp-*` through.

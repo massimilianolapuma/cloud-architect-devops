@@ -4,7 +4,19 @@ Everything here ran on the Podman machine `cad`, minikube profile `cad`, on one 
 
 The trial T2, the comparison with living tenants in four disasters, has its own part below ("Trial T2").
 
-## The latest runs, on one commit
+## 2026-12-27: with two Applications for each tenant
+
+Commit `a08799e`, local times, each on a profile made new for it, nobody helped.
+
+| What | Time | Result | Lowest free disk |
+|---|---|---|---|
+| `task ref:platform-recovery` | 02:09 to 02:56 | **Exit 0**, 2,807 s; P1 to P3 and T3 in 2,052 s | 5,239 MiB |
+| `task ref:platform-recovery-failures` | 02:56 to 03:36 | **Exit 0**, 2,426 s; F1 to F3 in 1,687 s | 5,403 MiB |
+| `t2.sh` (trial T2) | 03:40 to 04:31 | **Exit 0**, 3,079 s, 15 assertions; the watcher looked 1,130 times, and each time it could read the cluster | 5,713 MiB |
+
+As in the runs below, no tenant of a move was in them.
+
+## 2026-12-25: with one Application for each tenant, on one commit
 
 Commit `edcf920`, on 2026-12-25, after the moves between hubs came into the service and the scripts. Each on a profile made new for it, one after the other, nobody helped. The parts below describe earlier runs of the same assertions, and what they found.
 

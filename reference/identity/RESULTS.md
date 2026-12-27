@@ -4,6 +4,10 @@ Only facts seen in the runs of **2026-12-21** and in the two reruns of **2026-12
 
 **The runs that passed used the tenant ids `idr-acme` and `idr-globex`, not the design's `acme` and `globex`.** With `acme` and `globex` the task stopped at its guard (exit 2, IR-D9), because `tenant-acme` and `tenant-globex` on the profile belong to `ref:control-plane`. They were not touched, and the profile was not deleted. The tenant id is the only variable of the templates, but a run with `acme` and `globex` has not been made.
 
+## 2026-12-26: under enforced impersonation
+
+`task ref:identity`, commit `a08799e`, 23:41 to 23:44 local time: **exit 0**, `All 26 assertions passed in 73 s (tenants acme and globex).`. Lowest free disk 2,164 MiB. For the first time with the ids of the design: `ref:control-plane` had not run on this profile, so they were free.
+
 ## Environment
 
 - **Machine:** Podman machine `cad` (applehv, 6 CPUs, 16 GiB), active, running without Rosetta (no image of this piece needs it).
