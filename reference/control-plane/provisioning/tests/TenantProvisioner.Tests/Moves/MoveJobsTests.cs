@@ -495,7 +495,10 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         Assert.False(run.IsCompleted);
         Assert.Equal((FakeStop.Old, 0), (_stop.Password, _stop.Effects.Count));
 
-        await File.WriteAllTextAsync(Path.Combine(folder, MoveFolder.OwnErasures), NoErasures);
+        // Whole or not at all, as move.sh puts it there: a half list is refused (seen in CI on 2026-12-27).
+        var list = Path.Combine(folder, MoveFolder.OwnErasures);
+        await File.WriteAllTextAsync(list + ".new", NoErasures);
+        File.Move(list + ".new", list);
 
         await run;
         Assert.NotEqual(FakeStop.Old, _stop.Password);
