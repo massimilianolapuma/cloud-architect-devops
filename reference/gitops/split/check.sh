@@ -14,7 +14,9 @@
 #     X1  a standard tenant with a product, a premium one on the placeholder and a suspended one are changed over: the
 #         same Pods, restarts and rows. Controls: a foreign object stops `plan`; a sync without the marks fails
 #     X2  back after the service has run in the new layout, a suspension there, and forward again. `back` is refused
-#         while a tenant is being opened
+#         while a tenant is being opened. Lists of logins (ADR 0014) are off; `changeover.sh logins` turns them on, not before
+#         the fence of the end is there; `back` turns them off before it changes anything else. Control: `back` without a list
+#     X3  the last act for good: a list is refused before and taken after; with it there is no way back, and nothing changes
 #
 # It needs task controlplane:up with the split in place, a hub without a living tenant, and nothing else beside it.
 # S1 to S3 run last and with the fence off, so that RBAC refuses and not the policy; the project `products` is widened
@@ -65,6 +67,7 @@ fence_on() {
   for f in $FENCES; do if [ -s "${SAVED}/${f}.json" ]; then kc apply -f - < "${SAVED}/${f}.json" >/dev/null || rc=1; fi; done
   return "$rc"
 }
+takes_lists() { kc -n control-plane get deployment tenant-manager -o json | jq -r '[.spec.template.spec.containers[0].env[] | select(.name == "Logins__Enabled") | .value][0] // "not said"'; } # what tenant-manager was given
 put_back() {
   local rc=$?
   fence_on || echo "NOT PUT BACK: the bindings ${FENCES}" >&2
@@ -75,6 +78,12 @@ put_back() {
     kc -n argocd delete appproject spl-none --ignore-not-found >/dev/null || true
     kc delete namespace spl-none --ignore-not-found --wait=false >/dev/null || true
   elif [ -s "${SAVED}/tenants" ]; then
+    # The bootstrap turns it on. A run that ends well has turned it on again itself, by the last act of the change-over.
+    case "$(takes_lists 2>/dev/null)" in
+      true) ;;
+      false) echo "NOT PUT BACK: logins.enabled is off, so tenant-manager answers every list of logins with 409. In the layout with two Applications and under the fence of the end: changeover.sh logins <folder>, or task controlplane:up" >&2 ;;
+      *) echo "NOT PUT BACK, as far as can be told: whether tenant-manager takes lists of logins (logins.enabled) cannot be read" >&2 ;;
+    esac
     fence_of "${HERE}/../fence/tenant-fence.yaml" || { rc=1; echo "NOT PUT BACK: the policy tenant-fence" >&2; }
     if [ "$rc" -ne 0 ]; then echo "the layout may be the old one, or in between: run task testbed:down before anything else" >&2
     else set_spec tenants "$(cat "${SAVED}/tenants")" || echo "NOT PUT BACK: the project tenants" >&2; fi
@@ -348,13 +357,16 @@ kc -n argocd get appproject tenants -o json | jq -c .spec > "${SAVED}/tenants"
 PLACEHOLDER="$(kc -n control-plane get deployment tenant-manager -o json | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value')"
 kc -n argocd delete applicationset products-nonprod products-prod >/dev/null
 # The keys are those of this hub.
-set_spec tenants "$(jq -c --argjson keys "$(kc -n argocd get appproject products -o json | jq -c .spec.sourceIntegrity)" '.spec | .sourceIntegrity = $keys' "${HERE}/one-application/appproject.json")"
+jq -c --argjson keys "$(kc -n argocd get appproject products -o json | jq -c .spec.sourceIntegrity)" '.spec | .sourceIntegrity = $keys' "${HERE}/one-application/appproject.json" > "${SAVED}/old-tenants"
 # The policy of now knows no product in the tenant's Application any more. This is the one of a hub that is changed over.
-fence_of "${HERE}/one-application/tenant-fence.yaml"
+during() { fence_of "${HERE}/one-application/tenant-fence.yaml" && set_spec tenants "$(cat "${SAVED}/old-tenants")"; } # step 0 of README.md: fence and project while a hub may go either way
+days_later() { set_spec tenants "$(cat "${SAVED}/tenants")" && fence_of "${HERE}/../fence/tenant-fence.yaml"; }    # the kinds of a product leave the project, and the fence of the end comes
+during || fail "the fence and the project of a change-over are not on the hub"
 for s in tenants-nonprod tenants-prod; do sed "s|__PLACEHOLDER__|${PLACEHOLDER}|g" "${HERE}/one-application/${s}.json" | kc apply -f - >/dev/null; done
 force=""; case "$(hc upgrade --help)" in *--force-conflicts*) force=--force-conflicts ;; esac
-hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= >/dev/null
+hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set argocd.productsProject= --set logins.enabled=false >/dev/null
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null; tm_forward
+expect_eq "$(takes_lists)" false "the setting of the lists of logins in the old layout"
 
 step "three tenants: standard with a product, premium on the placeholder, one suspended"
 onboard spx-std standard test; onboard spx-prem premium prod; onboard spx-susp standard test
@@ -371,6 +383,25 @@ refusal() { # refusal <what> <pattern> <arguments>...: changeover.sh has to refu
   local what="$1" why="$2" out; shift 2
   if out="$(changeover "$@" 2>&1)"; then fail "${what}: it was not refused"; fi
   grep -E "$why" <<<"$out" || fail "${what}: refused for another reason: ${out}"
+  REFUSED="$out"
+}
+also_said() { grep -F "$2" <<<"$REFUSED" >/dev/null || fail "$1: it does not say '$2': ${REFUSED}"; }
+# around: what the change-over changes on a hub, but for the setting of the lists: windows, sets, Applications, the number of
+# Pods of both controllers, the layout of tenant-manager, and the phase of the folder.
+around() {
+  local p
+  for p in tenants products; do kc -n argocd get appproject "$p" -o json | jq -c '[.metadata.name, .spec.syncWindows // null]'; done
+  kc -n argocd get applicationsets.argoproj.io -o json | jq -c '[.items[].metadata | [.name, .uid]] | sort'
+  kc -n argocd get applications.argoproj.io -o json | jq -c '[.items[].metadata | [.name, .uid]] | sort'
+  kc -n argocd get deployment argocd-applicationset-controller -o json | jq -c '["generator", .spec.replicas]'
+  kc -n control-plane get deployment tenant-manager -o json | jq -c '["service", .spec.replicas, [.spec.template.spec.containers[0].env[] | select(.name | test("ProductsProject")) | .value]]'
+  cat "${KEPT}/phase"
+}
+revision() { hc history tenant-manager -n control-plane --max 1 -o json | jq -r '.[-1].revision'; } # each change of a setting is one more
+no_list() { # no_list <id> <when>: a list is refused, for the setting and nothing else
+  put_logins "$1" "$T_RELEASER" '["1.7","owner"]' 409
+  grep -F "the setting Logins:Enabled is off" <<<"$BODY" >/dev/null || fail "$2: the list is refused for another reason: ${BODY}"
+  expect_eq "$(field "$1" '"\(.logins) \(.loginsWait)"')" "null false" "$2: the list of $1"
 }
 
 # ================================================================== X1
@@ -392,6 +423,7 @@ changeover plan "$KEPT"; changeover apply "$KEPT" --writer-stopped
 expect_eq "$(pods)" "$P0" "Pods and restarts after the change-over"; expect_eq "$(rows)" "$R0" "rows after the change-over"
 kc -n control-plane rollout status deployment/tenant-manager --timeout=300s >/dev/null; tm_forward
 for id in spx-std spx-prem spx-susp; do until_true 300 "tenant-${id}--product is at rest" app_says "tenant-${id}--product" "$CALM"; done
+expect_eq "$(takes_lists)" false "the setting of the lists after the change-over"
 pass "X1: three tenants changed over with the same Pods, restarts and rows; a foreign object and missing marks stop it"
 
 # ================================================================== X2
@@ -403,9 +435,29 @@ waits() { fresh_clone; grep -q '^productWaits: true$' "${WORK}/tenants/tenants/s
 until_true 120 "the file of spx-new has productWaits" waits
 refusal "back while spx-new is being opened" "spx-new: its file has productWaits" back "$KEPT"
 wait_field spx-new .state ready 1200 "spx-new"
+step "X2 lists of logins: on under the fence of the end only, and off as the first change of the way back"
+no_list spx-std "X2, before the last act"
+B="$(around)"; N0="$(revision)"
+refusal "the last act under the fence of step 0" "tenant-fence is not the one of the end" logins "$KEPT"
+expect_eq "$(takes_lists) $(revision)" "false ${N0}" "setting and revision of tenant-manager after a last act that was refused"
+expect_eq "$(around)" "$B" "the hub after a last act that was refused"
+days_later || fail "the project and the fence of the end are not on the hub"
+changeover logins "$KEPT"; tm_forward
+expect_eq "$(takes_lists)" true "the setting after the last act"
+# Under this fence `back` cannot go on. What it has done by then is its first change, and the only one.
+B="$(around)"; N0="$(revision)"
+refusal "back under the fence of the end" "logins\.enabled is off now, and stays off" back "$KEPT"
+also_said "back under the fence of the end" "the policy tenant-fence is not there, or refuses a product"
+expect_eq "$(takes_lists) $(revision)" "false $((N0 + 1))" "setting and revision of tenant-manager: one change"
+expect_eq "$(around)" "$B" "everything else on the hub after a way back that was refused"
+tm_forward; no_list spx-std "X2, after back has turned the setting off"
+changeover logins "$KEPT"; tm_forward
+expect_eq "$(takes_lists)" true "the setting after the last act was made again"
+during || fail "X2: the fence and the project of a change-over are not on the hub" # and now a whole way back, from a hub that takes lists while nobody has one
 step "X2 back, a suspension there, and forward again"
 P1="$(pods)"; R1="$(rows)"
 changeover back "$KEPT"
+expect_eq "$(takes_lists)" false "the setting after a whole way back"
 expect_eq "$(pods)" "$P1" "Pods and restarts after the way back"; expect_eq "$(rows)" "$R1" "rows after the way back"
 expect_eq "$(kc -n argocd get applications.argoproj.io -o json | jq '[.items[] | select(.metadata.name | endswith("--product"))] | length')" 0 "second Applications after the way back"
 tm_forward
@@ -415,7 +467,26 @@ P2="$(pods)"
 changeover plan "$KEPT"; changeover apply "$KEPT" --writer-stopped
 expect_eq "$(pods)" "$P2" "Pods and restarts after the second change-over"
 tm_forward
-pass "X2: back and forward again with the same Pods; a suspension is applied in each layout; back refused while a tenant is being opened"
+pass "X2: back and forward again with the same Pods; a suspension is applied in each layout; back refused while a tenant is being opened; lists of logins turned on under the fence of the end only, and off by back before anything else"
+
+# ================================================================== X3
+step "X3 the last act for good: a list is taken, and with it there is no way back"
+no_list spx-std "X3, before the last act"
+days_later || fail "the project and the fence of the end are not on the hub"
+changeover logins "$KEPT"; tm_forward
+expect_eq "$(takes_lists)" true "the setting at the end"
+# The same request as before. Its tenant has a product that works as the owner, who stays in the list.
+put_logins spx-std "$T_RELEASER" '["1.7","owner"]' 202
+wait_logins spx-std '["1.7","owner"]' "X3, the first list on a hub that was changed over"
+expect_logins spx-std in "X3" owner 1.7
+B="$(around)"; N0="$(revision)"
+refusal "back while a tenant has a list" "spx-std: its (file|row) has logins" back "$KEPT"
+also_said "back while a tenant has a list" "there is no way back: see above. Nothing was changed"
+expect_eq "$(takes_lists) $(revision)" "true ${N0}" "setting and revision of tenant-manager: no change"
+expect_eq "$(around)" "$B" "the hub after a way back that was refused for a list"
+suspend spx-std; wait_field spx-std .suspension applied 900 "X3, a suspension with a list, under the fence of the end"
+expect_logins spx-std closed "X3, suspended" owner 1.7
+pass "X3: the list refused before the last act was taken after it, and its tenant can be closed; back stopped for it with nothing changed (control: X2, without a list)"
 step "the end of the tenants"
 for id in spx-std spx-prem spx-susp spx-new; do offboard "$id"; done
 # A premium tenant's volume is kept until a person removes it (PC16): only then the tenant is deleted.
