@@ -76,4 +76,4 @@ Do not run `task controlplane:up`, or whatever installs Argo CD here, between 1 
 
 **Why step 9 starts the service, and not step 8**: its signing key is in OpenBao.
 
-**A stamp that lives** (not the case of this piece; the order is shown by `failures.sh`, F2): before it may reach the recovered OpenBao, stop its External Secrets, compare each living Secret, write the value that opens the database back, then start External Secrets again. Otherwise the old password is written over the good one, without an error.
+**A stamp that lives** (not the case of this piece; the order is shown by `failures.sh`, F2): before it may reach the recovered OpenBao, stop its External Secrets, compare each living Secret, `db-credentials` and the `db-<a>-<b>` of every release's login (ADR 0014), write the value that opens the database back, then start External Secrets again. Otherwise the old password is written over the good one, without an error.
