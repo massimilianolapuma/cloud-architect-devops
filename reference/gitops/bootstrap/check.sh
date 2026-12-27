@@ -527,7 +527,7 @@ done
 # The names only: no entry of a key, which the archiver may read.
 names_token="$(login control-plane platform-key-names platform-key-names)"
 expect_eq "$(cap_of "$names_token" transit/keys)" "list" "the role of the names on the list of keys"
-expect_eq "$(curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "http://127.0.0.1:${BAO_PF_PORT}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
+expect_eq "$(bao_curl -s -o /dev/null -w '%{http_code}' -X LIST -H @<(printf 'X-Vault-Token: %s\n' "$names_token") "${B_BAO}/v1/transit/keys" | sed 's/404/200/')" "200" "the list itself (404: Transit has no key yet)"
 for p in transit/keys/tenant-acme transit/keys/tenant-acme/config transit/export/encryption-key/tenant-acme transit/decrypt/tenant-acme secret/data/tenants/tenant-acme/db secret/data/platform/tenant-manager-gpg sys/mounts; do
   expect_eq "$(cap_of "$names_token" "$p")" "deny" "the role of the names on ${p}"
 done

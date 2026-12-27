@@ -34,6 +34,14 @@ const made = await bash('bao_certificate "$KEYS"'); assert.equal(made.status, 0,
 const served = secret(made.dir, 'openbao', 'openbao-tls'); const ca = secret(made.dir, 'openbao', 'openbao-ca-cert');
 const other = await bash('bao_certificate "$KEYS"'); assert.equal(other.status, 0, other.err); // another platform
 
+// All that waits comes before the first test: the clean-up runs when the tests that are there have ended.
+const asked = [];
+const answer = (q, a) => { asked.push(q.headers['x-vault-token']); if (q.url === '/v1/away') { a.writeHead(307, { location: 'https://elsewhere.example/' }); return a.end(); } a.writeHead(200, { 'content-type': 'application/json' }); a.end('{"data":{"ok":true}}'); };
+const listen = async (server) => { open.push(server); await new Promise((r) => { server.listen(0, '127.0.0.1', r); }); return server.address().port; };
+const tls = (s) => https.createServer({ cert: s['tls.crt'], key: s['tls.key'] }, answer);
+const wrongName = await bash('mkdir -p "$OUT/keys"; cp "$MADE"/keys/* "$KEYS/"; bao_issue "$KEYS" 90 openbao.elsewhere.svc.cluster.local'.replaceAll('$MADE', made.dir)); assert.equal(wrongName.status, 0, wrongName.err);
+const ports = { right: await listen(tls(served)), 'another CA': await listen(tls(secret(other.dir, 'openbao', 'openbao-tls'))), 'another name': await listen(tls(secret(wrongName.dir, 'openbao', 'openbao-tls'))), 'no TLS': await listen(http.createServer(answer)) };
+
 test('the server\'s certificate: its names, no other use, 90 days, signed by a CA that signs no CA', () => {
   const [cert, issuer] = [new X509Certificate(served['tls.crt']), new X509Certificate(ca['ca.crt'])];
   assert.equal(cert.subjectAltName, `DNS:${NAME}, DNS:openbao.openbao.svc, DNS:openbao.openbao`);
@@ -71,12 +79,6 @@ test('a cluster that cannot be read gets no new certificate, and half a CA is no
 });
 
 // --- who asks -------------------------------------------------------------------------------------------------------
-const asked = [];
-const answer = (q, a) => { asked.push(q.headers['x-vault-token']); if (q.url === '/v1/away') { a.writeHead(307, { location: 'https://elsewhere.example/' }); return a.end(); } a.writeHead(200, { 'content-type': 'application/json' }); a.end('{"data":{"ok":true}}'); };
-const listen = async (server) => { open.push(server); await new Promise((r) => { server.listen(0, '127.0.0.1', r); }); return server.address().port; };
-const tls = (s) => https.createServer({ cert: s['tls.crt'], key: s['tls.key'] }, answer);
-const wrongName = await bash('mkdir -p "$OUT/keys"; cp "$MADE"/keys/* "$KEYS/"; bao_issue "$KEYS" 90 openbao.elsewhere.svc.cluster.local'.replaceAll('$MADE', made.dir)); assert.equal(wrongName.status, 0, wrongName.err);
-const ports = { right: await listen(tls(served)), 'another CA': await listen(tls(secret(other.dir, 'openbao', 'openbao-tls'))), 'another name': await listen(tls(secret(wrongName.dir, 'openbao', 'openbao-tls'))), 'no TLS': await listen(http.createServer(answer)) };
 const bad = Object.entries(ports).filter(([what]) => what !== 'right');
 const bySh = (port, path = 'secret/data/x', before = '') => bash(`pf_start() { PF_PORT=${port}; }\n${before}\nbao_forward pod/openbao-0\nbao_curl -fsS -m 10 -H @<(printf 'X-Vault-Token: %s\\n' the-token) "\${BAO}/v1/${path}"`, made.dir);
 
@@ -102,12 +104,16 @@ test('Node, for the archive and the checks of a copy: the same', async () => {
 
 // --- what is in the repository ----------------------------------------------------------------------------------------
 test('no script and no manifest of the pieces reaches OpenBao without TLS, or leaves the check out', () => {
-  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'reference', 'Taskfile.yml'], { cwd: root, encoding: 'utf8' }).split('\n').filter((f) => f && existsSync(join(root, f)) && !/\.(md|svg|drawio)$|\/tests?\/|\.test\.mjs$|\/testdata\/|fence\.check\.mjs$|tests\.sh$|reference\/gitops\/split\/one-application\//.test(f));
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'reference', 'Taskfile.yml'], { cwd: root, encoding: 'utf8' }).split('\n').filter((f) => f && existsSync(join(root, f)) && !/\.(md|svg|drawio|cs)$|\.test\.mjs$|fence\.check\.mjs$|charts\/tenant\/tests\.sh$|reference\/gitops\/split\/one-application\//.test(f));
   const found = [];
   for (const f of files) readFileSync(join(root, f), 'utf8').replaceAll('\\\n', ' ').split('\n').forEach((line, i) => {
     if (line.includes('# tls-only: this has to fail')) return; // B25 of the bootstrap asks once without TLS, and wants the refusal
     if (/http:\/\/[^\s"']*(openbao|bao\b|:8200)|BAO(_ADDR)?=["']?http:|BAO_SKIP_VERIFY|VAULT_SKIP_VERIFY|tls-skip-verify|tls_disable\s*=\s*(1|true|"true")/i.test(line)) found.push(`${f}:${i + 1}`);
-    if (/\$\{?(B_)?BAO\}?\/v1|\$\{at\}\/|PF_PORT\}\/v1/.test(line) && /(^|[^_\w])curl\s/.test(line)) found.push(`${f}:${i + 1}: curl without the CA`);
+    // Whatever the variable is called: a curl to an API below /v1 that is not Kubernetes', or to a name that says OpenBao.
+    if (/(^|[^_\w])curl\s[^\n]*(\$\{?\w*bao\w*\}?\/|\$\{at\}\/|PF_PORT\}\/v1)/i.test(line)) found.push(`${f}:${i + 1}: curl without the CA`);
+    if (/PF_PORT\}?\/v1/.test(line)) found.push(`${f}:${i + 1}: an address of its own`);
+    // The way to OpenBao is bao_forward, which brings the CA and the name with it.
+    if (/pf_start\s+openbao\s/.test(line) && f !== 'reference/gitops/bootstrap/lib.sh') found.push(`${f}:${i + 1}: a port-forward of its own`);
   });
   assert.ok(files.length > 300); assert.deepEqual(found, []);
 });

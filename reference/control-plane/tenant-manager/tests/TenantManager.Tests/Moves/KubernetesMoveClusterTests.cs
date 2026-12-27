@@ -16,7 +16,7 @@ namespace TenantManager.Tests.Moves;
 
 /// <summary>
 /// The Jobs of a move out of the answers of the API. `Cluster/jobs.json` has the Jobs that the tenant chart renders
-/// from the example files (metadata and arguments, chart at 6b0d1a6); uid, tracking id, status and Pods are put on here
+/// from the example files (metadata and arguments, rendered again on 2026-12-27, with OpenBao over TLS); uid, tracking id, status and Pods are put on here
 /// in the form of the API. **Nothing was recorded from a cluster.**
 /// </summary>
 public sealed class KubernetesMoveClusterTests
