@@ -8,6 +8,7 @@ ring: "standard"
 lifecycle: "active"
 move: "departing"
 logins: ["1.8", "1.7", "1.6"]
+loginsRequest: "5f0c9a3e"
 stop: 123456789
 arrival: {"generation": 5, "publicKey": "TUlJQ0lqQU4="}
 encryptedColumns: "public.orders.card,public.orders.note"

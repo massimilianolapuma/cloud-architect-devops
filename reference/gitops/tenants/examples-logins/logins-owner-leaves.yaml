@@ -8,3 +8,4 @@ ring: "standard"
 lifecycle: "active"
 logins: ["1.8", "1.7"]
 loginsLeave: ["owner"]
+loginsRequest: "c3a81f60"

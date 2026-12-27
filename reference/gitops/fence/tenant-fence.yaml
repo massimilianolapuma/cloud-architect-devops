@@ -186,7 +186,7 @@ spec:
               'tenant.cad/move', 'tenant.cad/stop', 'tenant.cad/mode', 'tenant.cad/rehearsal', 'app.kubernetes.io/part-of', 'app.kubernetes.io/component']
             || (k == 'tenant.cad/logins' && (variables.isJob || (variables.here && variables.kind == 'external-secrets.io/ExternalSecret' && variables.name == 'db-credentials'))
               && object.metadata.labels[k].matches('^[0-9a-f]{8}$'))
-            || (k == 'tenant.cad/logins-leave' && variables.isJob && object.metadata.labels[k].matches('^[0-9a-f]{8}$'))
+            || (k == 'tenant.cad/logins-request' && variables.isJob && object.metadata.labels[k].matches('^[0-9a-f]{8}$'))
             || (variables.kind == '/Pod' && k in ['app.kubernetes.io/name', 'tenant.cad/claim', 'tenant.cad/network'])
             || (variables.kind == '/Namespace' && ((k == 'kubernetes.io/metadata.name' && object.metadata.labels[k] == variables.name)
               || (k in ['pod-security.kubernetes.io/enforce', 'pod-security.kubernetes.io/warn'] && object.metadata.labels[k] == 'restricted')))

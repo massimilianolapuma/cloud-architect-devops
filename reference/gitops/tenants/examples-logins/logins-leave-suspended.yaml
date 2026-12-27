@@ -8,3 +8,4 @@ ring: "standard"
 lifecycle: "suspended"
 logins: ["1.8", "1.7", "1.6"]
 loginsLeave: ["1.5"]
+loginsRequest: "5f0c9a3e"

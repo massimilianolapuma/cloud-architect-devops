@@ -52,7 +52,7 @@ test('control: without the ring, which is how it was until 2026-12-23, productio
 });
 
 // The files of a move to another hub: one form, which tenant-manager writes byte for byte (tenants/README.md).
-const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave', 'oldCopy', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
+const FIELDS = ['id', 'env', 'generation', 'tier', 'class', 'cluster', 'ring', 'lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave', 'loginsRequest', 'oldCopy', 'stop', 'arrival', 'arrivalChart', 'copied', 'accepting', 'rehearsal', 'encryptedColumns'];
 const written = (v) => (Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : v !== null && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')}}` : JSON.stringify(v));
 const moves = readdirSync(new URL('./tenants/examples/', import.meta.url)).map((f) => [f.replace('.yaml', ''), text(new URL(`./tenants/examples/${f}`, import.meta.url))]);
 test('a list is written on one line, as tenant-manager writes the logins, and is read back', () => {

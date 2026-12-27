@@ -27,7 +27,7 @@ fence_file() { printf 'id: "fenceprobe"\nenv: "test"\ngeneration: 1\ntier: "%s"\
 # The chart as the platform repository has it for this cluster, as JSON objects with Argo CD's tracking id.
 fence_file standard > "${fence_tmp}/standard.yaml"; fence_file premium > "${fence_tmp}/premium.yaml"
 # A tenant with the logins of its releases (ADR 0014): one stays, one leaves, and the owner has left.
-{ fence_file standard; printf 'logins: ["1.8"]\nloginsLeave: ["1.7", "owner"]\n'; } > "${fence_tmp}/logins.yaml"
+{ fence_file standard; printf 'logins: ["1.8"]\nloginsLeave: ["1.7", "owner"]\nloginsRequest: "5f0c9a3e"\n'; } > "${fence_tmp}/logins.yaml"
 pf_start gitops svc/git 8080
 git clone --quiet "http://127.0.0.1:${PF_PORT}/git/platform.git" "${fence_tmp}/platform"
 fence_objects() { # fence_objects <standard|premium|logins>
