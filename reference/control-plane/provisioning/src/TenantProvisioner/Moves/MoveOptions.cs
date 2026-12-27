@@ -62,6 +62,9 @@ public sealed partial record MoveOptions
     /// <summary>In <c>out</c>: how long it waits for the tenant's Pods to end. Zero without the argument: it looks once.</summary>
     public TimeSpan PodsWait { get; init; }
 
+    /// <summary>In <c>out</c>: the logins of the releases, whose sessions end with the owner's. Null for a tenant without a list.</summary>
+    public LoginList? Logins { get; init; }
+
     public static bool Knows(string mode) => mode is "pair" or "out" or "in" or "rehearsal" or "end-move" or "erasures";
 
     public static MoveOptions Parse(IReadOnlyList<string> args)
@@ -71,7 +74,7 @@ public sealed partial record MoveOptions
         {
             "pair" => ["--move-key"],
             "end-move" => ["--move-state"],
-            "out" => [.. Database, "--stop", "--pods-wait-seconds", "--move-entry", "--move-key", "--move-public-key", .. Optional],
+            "out" => [.. Database, "--stop", "--pods-wait-seconds", LoginList.Flag, "--move-entry", "--move-key", "--move-public-key", .. Optional],
             "rehearsal" => [.. Database, "--rehearsal", "--move-key", "--move-public-key", .. Optional],
             "in" => [.. Database, "--stop", "--rehearsal", "--source-generation", "--source-result", "--move-key", .. Optional],
             "erasures" => ["--stop", "--source-generation", "--source-result", "--move-folder"],
@@ -151,6 +154,7 @@ public sealed partial record MoveOptions
             Mark = mode == "in" ? new LoadMark(values.ContainsKey("--rehearsal"), JobOptions.Number("the number", values.GetValueOrDefault("--stop") ?? Get("--rehearsal")), ResultHash(Get("--source-result"))) : null,
             PublicKey = mode == "in" ? null : Get("--move-public-key"),
             Encrypted = values.ContainsKey("--encrypted-columns") ? Columns(Get("--encrypted-columns")) : [],
+            Logins = values.ContainsKey(LoginList.Flag) ? LoginList.Parse(Get(LoginList.Flag)) : null,
             PodsWait = values.ContainsKey("--pods-wait-seconds") ? TimeSpan.FromSeconds(JobOptions.Number("--pods-wait-seconds", Get("--pods-wait-seconds"))) : TimeSpan.Zero,
             Folder = values.ContainsKey("--move-folder") ? Get("--move-folder") : null,
         };

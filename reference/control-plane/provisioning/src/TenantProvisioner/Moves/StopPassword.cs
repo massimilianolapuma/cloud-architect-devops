@@ -40,7 +40,7 @@ public interface ILoginSession : IAsyncDisposable
 
     Task SetPasswordAsync(string password, CancellationToken ct);
 
-    /// <summary>Asks the server to end the other sessions of this role.</summary>
+    /// <summary>Asks the server to end the other sessions of this role, and those of the tenant's releases.</summary>
     Task<long> EndOwnSessionsAsync(CancellationToken ct);
 
     /// <summary>How many other sessions, of any role, are open in this database.</summary>

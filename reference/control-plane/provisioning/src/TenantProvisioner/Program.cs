@@ -53,13 +53,16 @@ try
         var database = job.Database;
         report = mode == "freeze"
             ? await Provisioner.FreezeAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct)
-            : await Provisioner.EndSessionsAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct);
+            : await Provisioner.EndSessionsAsync(database, owner, job.DbName, TimeSpan.FromMinutes(3), ct, logins: job.Logins);
     }
     else
     {
         var options = JobOptions.Parse(args);
         Console.WriteLine($"tenant-provisioner: {options}");
         var credential = await KubernetesSecrets.ReadCredentialAsync(options.SecretNamespace, options.SecretName, ct);
+        // At a purge only the names are needed: their entry goes, and with the file the roles.
+        var logins = await TenantLogins.ReadAsync(options.Mode == JobMode.Provision ? options.Logins : null, options.Target,
+            name => KubernetesSecrets.ReadCredentialAsync(options.SecretNamespace, name, ct));
         using var http = BaoTls.Client(options.OpenBaoAddress, options.OpenBaoCaFile);
         var bao = new OpenBaoClient(http);
         await bao.LoginKubernetesAsync(options.OpenBaoAuthMount, options.OpenBaoRole, KubernetesSecrets.ServiceAccountToken(), ct);
@@ -79,8 +82,8 @@ try
                 connect, credential, options.Target.DbName, ct, TimeSpan.FromMinutes(5));
         }
         Task<Report> OrdinaryAsync() => options.Mode == JobMode.Provision
-            ? provisioner.ProvisionAsync(options.Target, credential, connect, ct)
-            : provisioner.DeprovisionAsync(options.Target, credential, connect, ct, options.KeepKey);
+            ? provisioner.ProvisionAsync(options.Target, credential, connect, ct, logins)
+            : provisioner.DeprovisionAsync(options.Target, credential, connect, ct, options.KeepKey, options.Logins);
         report = options.MoveState is null && options.Stop is null
             ? await OrdinaryAsync()
             : await MoveProgram.ProvisionAsync(options, bao, credential, OrdinaryAsync, ct);
