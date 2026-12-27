@@ -24,6 +24,19 @@ memory, a container `OOMKilled`) prints `SETUP FAILURE:`. Both exit 1. The only 
 limit asserted is the 30-minute `failed` deadline; every other duration is
 measured and printed under `Measured:` at the end. Results: `RESULTS.md`.
 
+**The logins of the releases** (ADR 0014) have cases of their own in the same assertions, with two tenants beside the
+others. Every other tenant has no list, and its cases are as before: they are the control. **These parts have not run on a cluster yet.**
+
+| In | Shown | Control |
+|---|---|---|
+| A13 | `hooli`, alone in `preprod`: a login asked for as the pipeline does it, seen after two files, there before any release, `ready` at every look; the owner's old password gone; 1.7 and then 1.8 work as their own release | The same promotion while the list waits: passed over, nothing written. `umbrella` has one role |
+| A14 | A suspension refuses the owner and both releases, each with the right password; after the resume the same passwords sign in | All three sign in before |
+| A7b | The purge leaves no role, object, Secret or OpenBao entry | Roles and entry are there before; `ops-hq` keeps its own |
+| A8 | `ops-hq` loses its file: login, password and a right on a table stay, and the file comes back with the same list | `initech`, without a list |
+
+`login_says` in `lib.sh` signs in at the shared server and tells the answer by the server's words: `in`, `closed` (the
+password is right, the role may not log in), `wrong password`. An exit code would say the same for all but the first.
+
 Prerequisites: the machine `cad` running (`task machine:status`), the bootstrap's
 tools (`reference/gitops/bootstrap/README.md`), `node`, `shasum`, and network access
 for the images `nginxinc/nginx-unprivileged:1.31-alpine` and `curlimages/curl:8.23.0`
@@ -35,11 +48,19 @@ ref:control-plane-failures`, which `task e2e` does not run: a tenant held by a c
 window past the 30 minutes (C1), the syncs that the service may start (C2), no purge
 before an applied suspension (C3), a statement that outlives its Pod and does not block
 the purge (C4), a tier change that is refused or called off because of a product, and one without a product beside a Pod that keeps connecting (C5), another placement setting that moves nobody (C6),
-a provisioning Job held for longer than a migration may take (C7), a suspension during a migration (C8), one of the two Applications that hangs (C9), a Pod that does not end before a purge (C11). Run it after
-`ref:control-plane` or after `controlplane:up`. All of them passed in one run on 2026-12-26, in
-9299 s (`RESULTS.md`). `check-failures.sh C4` and `C7` start there. It
+a provisioning Job held for longer than a migration may take (C7), a suspension during a migration (C8), one of the two Applications that hangs (C9), a Pod that does not end before a purge (C11), a list of logins and a suspension (C12). Run it after
+`ref:control-plane` or after `controlplane:up`. C1 to C11 passed in one run on 2026-12-26, in
+9299 s (`RESULTS.md`). **C12 has not run on a cluster yet.** `check-failures.sh C4`, `C7` and `C12` start there. It
 offboards its own tenants (`cpf-*`) and puts back the shared things it changes. `lib.sh`
 holds what both scripts use.
+
+C12 is about a login that leaves, on the tenant `cpf-list`, which has no product:
+
+| | Shown | Control |
+|---|---|---|
+| a | The login has a right, so the Job refuses and says which; nothing has changed. A suspension is applied all the same and closes the owner and both releases. A `releaser` may not correct the list of the closed tenant, an operator may; afterwards the same passwords sign in | All three sign in before, and after the refusal. In b the same request goes through, without the right |
+| b | The suspension comes while the Job of the list is held: it waits, as the design accepts, and is applied once the Job has run. The file names the leaving login throughout. After the resume the login leaves | Until the Job is let go everybody still signs in |
+| c | The suspension comes right after the second file: the login is dropped although the tenant is closed. Whether Argo CD had seen that file is printed; either is right | The logins that stay open again with the resume |
 
 `purge-volumes.sh <id>` is the explicit volume purge of a premium tenant (design
 D9, PC16, CP-D17), run by `check.sh` in A7 once the tenant's namespace is gone: it

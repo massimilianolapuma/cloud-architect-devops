@@ -70,3 +70,5 @@ In a commit of its own the kinds that only a product has, the registry and the r
 ## State of the proof
 
 Both parts of `check.sh` passed on 2026-12-26 (`RESULTS.md`, with what was not exercised). They need a hub without a living tenant: `task testbed:down` and `task controlplane:up`, then `task ref:product-application` or `task ref:product-changeover`.
+
+**New in O6 and not run on a cluster yet**: the tenant has the login of its next release beside the owner's (ADR 0014). Under the unsigned release commit both sign in; the suspension closes both, although no release file is read; after the seal and the resume both sign in again with the same passwords.
