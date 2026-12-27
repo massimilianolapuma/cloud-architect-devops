@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 57a00a80599a01efa9e75d0c4c3d25bb49c9097ed1f10190509df874b41cd3c7
+source_sha256: b3e3693c133d50fe6f20fb61c60402ea29735c2bd88122b5a66102643b41d56c
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -35,7 +35,7 @@ import releasePromotion from '@site/src/data/flows/release-promotion.json';
 
 **Che cosa dà e che cosa costa.** Sul cluster di prova la modifica firmata di un file ha spostato un tenant in 44 secondi senza toccare gli altri, e una modifica non firmata non ha spostato nessuno. Il prezzo: **una sola modifica non firmata tra i file di release di produzione ferma ogni release per i tenant che essi servono**, su tutte e tre le piattaforme, finché due persone non la riparano. Anche i nuovi clienti aspettano, e una sospensione chiude solo il login: il software in sé non si ferma. I sistemi in esecuzione continuano.
 
-**Che cosa non è pronto.** Il meccanismo è stato dimostrato su un solo cluster locale, con un piccolo prodotto fittizio. Dal 2026-12-26 il prodotto di un tenant è installato separatamente dalla parte della piattaforma, con diritti propri; [che cosa è stato eseguito](#stato-di-verifica) dice quali esecuzioni sono precedenti. **Un tenant che ha un prodotto non può ancora passare dal livello standard a premium.** Il [registro della decisione](#registro-della-decisione) è ancora `proposed`.
+**Che cosa non è pronto.** Il meccanismo è stato dimostrato su un solo cluster locale, con un piccolo prodotto fittizio. Dal 2026-12-26 il prodotto di un tenant è installato separatamente dalla parte della piattaforma, con diritti propri; questo è stato eseguito sullo stesso cluster, e così l'andata e il ritorno per un sistema con tenant ([che cosa è stato eseguito](#stato-di-verifica)). **Un tenant che ha un prodotto non può ancora passare dal livello standard a premium.** Il [registro della decisione](#registro-della-decisione) è ancora `proposed`.
 
 ### Le parole usate qui
 
@@ -418,6 +418,8 @@ Un hub di prima del 2026-12-26 ha il prodotto dentro la Application del tenant. 
 
 **Giorni dopo**, in un commit proprio, i tipi di un prodotto, il registry e i repository delle release lasciano il progetto `tenants`, e il recinto finale prende il posto di quello del punto 1. Non prima: Argo CD non mostra un oggetto di un tipo che il suo progetto non ha.
 
+È stato eseguito sul cluster locale con tre piccoli tenant, andata, ritorno e di nuovo andata: l'hub è stato chiuso per circa 160 s ogni volta, e i Pod sono rimasti gli stessi. **Non provato**: un hub con molti tenant, un `apply` che si ferma a metà, e il passo "giorni dopo".
+
 L'elenco completo è in `reference/gitops/split/README.md`. Se i tenant sono in un cluster diverso da quello di Argo CD, lo script lì non li legge.
 
 #### Il chart proprio della piattaforma
@@ -436,10 +438,10 @@ L'elenco completo è in `reference/gitops/split/README.md`. Se i tenant sono in 
 
 | Caso | Che cosa succede | Visto nella dimostrazione |
 |---|---|---|
-| **Nuovo tenant** | Prima il segnaposto; poi il writer aggiunge il primo file, con la build del passo del tenant, quando il file del tenant non ha più `productWaits` | Sì, senza `productWaits` |
+| **Nuovo tenant** | Prima il segnaposto; poi il writer aggiunge il primo file, con la build del passo del tenant, quando il file del tenant non ha più `productWaits` | Sì |
 | **Tenant rimosso** | Dopo una purge verificata, `tenant-manager` rimuove il file del tenant con un commit `offboard` firmato. Solo quel commit permette al writer di rimuovere il file di release | La prima metà, il 2026-12-24 con il vero servizio. Quella del writer solo nei test senza cluster (F5) |
 | **Identificatore riutilizzato** | Il vecchio file di release ha la vecchia generazione: segnaposto, mai la vecchia build | Sì (G6) |
-| **File del tenant perso** | Entrambe le Application se ne vanno: **un'interruzione, nessuna perdita di isolamento**. La negazione della rete, la quota, i limiti e l'account del prodotto restano finché non se ne va il namespace, così che un Pod che sta ancora terminando non abbia rete invece di averne una aperta. La Application del prodotto aspetta prima una sync in corso o che viene ritentata. Il database rimane | Con una sola Application: sparita in 19 s; 60 s dopo il ripristino era in esecuzione la stessa build, e la sua migrazione è stata eseguita ancora una volta (G7) |
+| **File del tenant perso** | Entrambe le Application se ne vanno: **un'interruzione, nessuna perdita di isolamento**. La negazione della rete, la quota, i limiti e l'account del prodotto restano finché non se ne va il namespace, così che un Pod che sta ancora terminando non abbia rete invece di averne una aperta. La Application del prodotto aspetta prima una sync in corso o che viene ritentata. Il database rimane | Sì. Durante una migrazione la Application del prodotto se ne è andata solo quando i suoi tentativi erano esauriti, circa 20 minuti dopo la perdita, e nessun Pod vivo è rimasto senza le sue protezioni (A8, 2026-12-26). Nell'esempio con una sola Application: sparita in 19 s; 60 s dopo il ripristino era in esecuzione la stessa build, e la sua migrazione è stata eseguita ancora una volta (G7) |
 | **File di release perso, o di un'altra generazione o di un altro ambiente** | Il tenant ricade sul segnaposto e **il suo prodotto viene rimosso**: un'interruzione | Sì: lo ha riparato il `follow` del writer, 41 s (G1d) |
 
 L'ultimo caso è quello pericoloso, perché nulla in Argo CD lo ferma. Il writer rifiuta di scrivere un file che non corrisponde a un file del tenant attivo e firmato (F9). Chi ne possiede la chiave potrebbe comunque farlo.
@@ -471,6 +473,8 @@ Quindi, per ogni database di tenant:
 - **Dopo 30 minuti il servizio lo segnala**, una volta: un evento, un `ALERT` nel suo log, e i nomi dei Pod nella sua API. Se l'elenco dei Pod non si può leggere, non parte nulla, e anche questo è segnalato allo stesso modo.
 - Nel frattempo può passare una data di legge per la cancellazione. È a questo che serve la segnalazione.
 
+*Visto il 2026-12-26*: nessuna purge è iniziata finché restava un Pod, ed è iniziata da sé quando il Pod è terminato; la segnalazione è arrivata dopo due minuti, l'impostazione della prova (C11, `reference/control-plane/RESULTS.md`).
+
 *Visto con una sola Application*: il 2026-12-24 entrambi gli offboarding della sua dimostrazione hanno prima sospeso, e la purge ha seguito la sospensione applicata (`reference/control-plane/RESULTS.md`). Lo stesso tipo di istruzione blocca anche l'eliminazione del database: in esecuzioni precedenti dell'esempio è stato necessario terminarla a mano. Il chart del tenant della piattaforma ora ha un Job per questo, che usa la credenziale del ruolo del tenant stesso, quindi nessun diritto sugli altri tenant. Una purge intera con un'istruzione ancora in esecuzione è riuscita il 2026-12-24 e 25: da 143 a 153 s dall'approvazione a `deleted` in tre esecuzioni (C4).
 
 #### Quanto può aspettare una sospensione
@@ -479,7 +483,7 @@ Ogni Application esegue una sync alla volta, quindi **il workload aspetta la syn
 
 **Una sync che viene ritentata conserva i commit con cui è partita**, e un commit più recente aspetta finché i tentativi non sono esauriti.
 
-Questi tempi sono stati misurati con una sola Application, dove aspettava anche il login. Ora valgono per il workload:
+Questi tempi sono stati misurati con una sola Application, dove aspettava anche il login. Ora valgono per il workload. In un'esecuzione con due, il 2026-12-26, una sospensione durante una migrazione ha chiuso il login e tolto la credenziale dopo 92 s, mentre la migrazione continuava; è stata applicata dopo 455 s (C8).
 
 | La sospensione arriva | È stata applicata dopo |
 |---|---|
@@ -504,7 +508,7 @@ La [sync window](https://argo-cd.readthedocs.io/en/stable/user-guide/sync_window
 - **Una sospensione o una purge possono passare.** `tenant-manager` può avviare una sync manuale solo per queste due (PG-D11), al massimo una in ciascuna Application. Una admission policy restringe il diritto.
 - **Un'apertura aspetta, ed è di due commit.** Se la finestra si chiude tra l'uno e l'altro, il tenant è trattenuto con il prodotto spento fino alla successiva.
 
-*Visto con una sola Application*, il 2026-12-24 per un tenant standard: la sospensione è stata applicata dopo 61 s in una finestra chiusa, e la ripresa è rimasta trattenuta fino all'apertura della finestra (`reference/control-plane/RESULTS.md`, C2). In G8 la sync l'ha avviata uno script. La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
+*Visto* per un tenant standard (`reference/control-plane/RESULTS.md`, C2): in una finestra chiusa il servizio ha avviato una sync in ciascuna Application, la sospensione è stata applicata dopo 91 s, e la ripresa è rimasta trattenuta fino all'apertura della finestra (2026-12-26; 61 s con una sola Application, 2026-12-24). Con una finestra sui soli prodotti il login si è chiuso, e la sospensione non è contata come applicata finché quella finestra non si è aperta (C9). In G8 la sync l'ha avviata uno script. La ragione del limite si è vista in G8: una sync applica tutto ciò che è in attesa. Per una sospensione è stato innocuo, senza workload e senza migrazione; dopo la ripresa, una sync nella finestra chiusa ha eseguito la release in attesa con la sua migrazione.
 
 ### Commit non firmati, e come si riprende il lavoro
 
@@ -762,12 +766,22 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. Le cifre per i pesi spostati sono state calcolate con uno script che non è stato conservato.
 
 - **Provato dal vivo in locale** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 con PostgreSQL 17.12, Helm v4.3.3; un cluster, un prodotto fittizio, chiavi di test). **Le esecuzioni fino al commit `a2cc505` avevano una sola Application per ogni tenant:**
-  - TODO-RUN: task ref:gitops-bootstrap
-  - TODO-RUN: task ref:product-application
-  - TODO-RUN: task ref:product-changeover
-  - TODO-RUN: task ref:control-plane
-  - TODO-RUN: task ref:control-plane-failures
-  - TODO-RUN: task ref:gitops-promotion
+  - Con due Application per ogni tenant:
+    - `task ref:gitops-bootstrap`, tre esecuzioni: il 2026-12-26 al commit `0c1b77e`, su un profilo nuovo, **exit 0** in 397 s, e a `a08799e`, dopo `task ref:isolation`, **exit 0** in 337 s; il 2026-12-27 a `a08799e`, su un profilo nuovo, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` ogni volta, e i sei test su cluster del Job di provisioning. L'account di un prodotto ha cinque verbi su otto tipi nel proprio namespace e nulla altrove; il prodotto di esempio passa il recinto, altre tredici richieste no (B24).
+    - `task ref:product-application`, 2026-12-26, commit `e73f3c7`: **exit 0** in 1.807 s, 6 casi superati (`reference/gitops/split/RESULTS.md`).
+
+      | Id | Che cosa si è visto |
+      |---|---|
+      | S1 | Con i recinti spenti, cinque oggetti fuori dai suoi diritti rifiutati all'account del prodotto dall'API server; tutti e cinque creati dall'account del controller, il controllo |
+      | S2 | Replace con Force sul server di database condiviso, e un hook su un account in `provisioning`: rifiutati. Il ConfigMap del prodotto stesso è stato sostituito, il controllo |
+      | S3 | Un chart che crea un Role solo sotto una sospensione: sincronizzato mentre era attivo, poi rifiutato. Il login si è chiuso comunque; la sospensione è stata applicata solo quando il chart è stato corretto |
+      | S4 | Un progetto che non nomina alcun account: nessuna sync. Con la voce: sincronizzato |
+      | S6 | Con l'impersonation spenta, rifiutato dal recinto; con essa accesa, sincronizzato come `product-deployer` del tenant |
+      | O6 | Un commit di release non firmato accanto a una sospensione: il login chiuso, la sospensione non applicata per 180 s, e applicata dopo il sigillo. Prima della sospensione la Application diceva `Synced` e `Healthy` accanto all'errore |
+
+    - `task ref:product-changeover`, 2026-12-26, commit `2a4756f`: **exit 0** in 1.570 s, 2 casi superati (stesso file). X1: un tenant standard, uno premium e uno sospeso con gli stessi Pod, riavvii e righe dopo; un oggetto estraneo, e una seconda Application senza le marcature, lo fermano. X2: ritorno e di nuovo avanti con gli stessi Pod, una sospensione applicata in ciascuna disposizione, e `back` rifiutato mentre un tenant veniva aperto. **L'hub è stato chiuso per 157 s, 157 s e 159 s**, con tre piccoli tenant: nessuna cifra per un hub con molti.
+    - `task ref:control-plane`, 2026-12-26, commit `a08799e`: **exit 0** in 4.166 s, `All 16 control-plane assertions passed.` `task ref:control-plane-failures`, 2026-12-26, commit `2a4756f`: **exit 0** in 9.299 s, `All 13 assertions of the slow and failure cases passed`, da C1 a C9 e C11 in una sola esecuzione. [Che cosa hanno mostrato](/01-multi-tenant/control-plane.mdx#stato-di-verifica).
+    - `task ref:gitops-promotion`, 2026-12-26, commit `a08799e`: **exit 0** in 3.647 s, da G1 a G11. L'esempio mantiene una sola Application per ogni tenant; la novità è che le sue sync sono girate con l'impersonation imposta.
   - `task ref:gitops-promotion`, 2026-12-23, registrato in `reference/gitops-promotion/RESULTS.md`: **exit 0, da G1 a G11 superati**, in 10.154 s. Tutti i tempi di questo capitolo sono singole osservazioni; sono di questa esecuzione, salvo dove il testo nomina la seconda. L'ultima esecuzione, 2026-12-26 al commit `a2cc505`: **exit 0**, da G1 a G11, in 3.534 s.
 
     | Id | Che cosa è stato superato |
@@ -792,7 +806,8 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
 - **Non provato:**
   - **Con il vero `tenant-manager`, su un cluster:** la finestra chiusa di un tenant premium (ne è stato usato uno standard), un tenant premium il cui prodotto lavora sul proprio database, e una release in `prod`. In `task ref:gitops-promotion` la parte del servizio la fanno uno script e un chart fittizio.
   - Qualsiasi forge: le approvazioni e il loro passaggio al job, il rifiuto dei push non firmati, le regole sui percorsi dei file. Le registrazioni di approvazione della dimostrazione sono state scritte dallo script.
-  - L'impersonation da un hub verso un altro cluster; quanto costa il doppio delle Application; il passaggio di un hub i cui tenant sono in un altro cluster, o degli ApplicationSet propri di un'installazione.
+  - L'impersonation da un hub verso un altro cluster; quanto costa il doppio delle Application; il passaggio degli ApplicationSet propri di un'installazione.
+  - Del passaggio: un hub con molti tenant, o con i tenant in un cluster diverso da quello di Argo CD; un `apply` che si ferma a metà, coperto solo dai test senza cluster; "giorni dopo", quando i tipi del prodotto lasciano il progetto `tenants`.
   - Diversi hub o cluster, un hub letto dall'esterno, un tenant che cambia cluster. Un solo Argo CD ha fatto le veci di due hub.
   - Un prodotto con più di un'immagine: quello fittizio ne ha una, e il writer ne confronta una.
   - Una migrazione fallita di un tenant premium, o di una build che non è più l'ultima: `--again` rifiuta entrambe, stando alla lettura del codice. La dimostrazione ha usato un tenant del ring `early`.

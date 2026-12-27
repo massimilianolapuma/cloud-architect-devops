@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 257f71238815b841494f84d0bcb01b2c89f89d95a02f7c77582423a9dce7b3b9
+source_sha256: a0066fd438b8034e55eb23ac11057c6ab10ba7b12aad2b7155055322c66434d6
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -750,12 +750,12 @@ cd reference/provider-migration
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24 e 25. I totali delle due matrici e dei pesi modificati sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo. **Queste esecuzioni avevano una sola Application per ogni tenant**, e il Job del fermo non aspettava ancora i Pod.
+**Stato al 2026-12-25: un tenant ha lasciato un hub reale, un altro vi è entrato e uno è tornato, ma nessun tenant si è spostato tra due cluster, e nessuno su un cloud.** Un cluster locale interpretava un lato alla volta. In quelle esecuzioni il servizio reale ha letto i risultati di Job reali, con Argo CD e il recinto in mezzo. Quelle esecuzioni avevano una sola Application per ogni tenant. **Il 2026-12-27 entrambe le metà sono passate di nuovo con due**, e con un Job del fermo che aspetta i Pod. Resta vero che nessun tenant si è spostato tra due cluster reali.
 
 - **Provato dal vivo in locale** (un Mac). Per i task `ref:` qui nominati che sono passati, `services:test`, `services:test:db` e il modello completo i resoconti sono in `reference/provider-migration/RESULTS.md` e in `model/RESULTS.md` accanto a esso. Per la prima riga qui sotto, che è offline, questo capitolo è l'unico resoconto:
   - `task provider-migration:check`, `task provider-migration:model` e `task infra:check`, 2026-12-25, commit `fbf9582`: **exit 0**, con 30, 8 e 15 test superati. Il primo e il terzo di nuovo il 2026-12-26 a `ae74ad2`: exit 0, 31 e 15 test. Offline; il cluster sotto il modulo di infrastruttura era un sostituto.
-  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 casi**, 374 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732`, `64b0685` e `7572f9a`.
-  - `task ref:provider-migration-records`, nella notte tra il 2026-12-25 e il 26, commit `da3f684`: **exit 0, 15 casi**, 378 s. In precedenza anche su `2fe9732` e `64b0685`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono comprese in questa esecuzione. Gli stessi casi con registri in memoria, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 superati e uno saltato perché richiede PostgreSQL.
+  - `task ref:provider-migration-jobs`, 2026-12-26, commit `da3f684`: **exit 0, 15 casi**, 374 s; di nuovo il 2026-12-27 a `a08799e`, in 378 s. In container della macchina Podman `cad`, in precedenza anche su `2fe9732`, `64b0685` e `7572f9a`.
+  - `task ref:provider-migration-records`, nella notte tra il 2026-12-25 e il 26, commit `da3f684`: **exit 0, 15 casi**, 378 s; di nuovo il 2026-12-27 a `a08799e`, in 369 s. In precedenza anche su `2fe9732` e `64b0685`. Le domande che `move.sh` pone ai passi 2, 5 e 8 sono comprese in questa esecuzione. Gli stessi casi con registri in memoria, `task provider-migration:records`, 2026-12-26, commit `ae74ad2`: exit 0, 14 superati e uno saltato perché richiede PostgreSQL.
 
     | Parte | Che cosa si è visto |
     |---|---|
@@ -766,8 +766,9 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
     | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
 
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`, con due Application per ogni tenant: **exit 0, 15 casi**, 2.279 s con il nuovo profilo. Il sostituto è quello dell'esecuzione qui sotto. Novità: con un Pod del tenant rimasto il Job ha aspettato una volta, 120 s come impostato per la prova, ha nominato il Pod ed è terminato con 12, senza un secondo tentativo e con il login intatto (S1); con un Pod che stava ancora lavorando ha aspettato, e ha chiuso il login quando il Pod se n'è andato (S4). Una sospensione durante una prova generale era in vigore dopo 61 s.
+  - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`, con due Application: **exit 0, 12 casi**, 2.264 s con il nuovo profilo. Il prodotto è partito solo dopo l'accettazione; account, Job e il Pod dello spostamento non c'erano più prima che il tenant fosse `ready`, e la cartella se ne è andata dopo.
+  - In queste due esecuzioni un tenant rimasto ha scritto 8.252 e 7.235 volte: nessuna scrittura rifiutata, nessuna persa.
   - `task ref:provider-migration-source`, 2026-12-25, commit `edcf920`: **exit 0, 14 casi**, 1.846 s con il nuovo profilo. L'hub `cad` è reale: servizio, chart, Argo CD, recinto, operator del database, OpenBao, Job. *Sostituto*: l'altro hub è un servizio reale senza cluster, e ciò che hanno fatto i suoi Job è soltanto dichiarato. Quindi nessuno ha visto lì il tenant al lavoro.
   - `task ref:provider-migration-target`, 2026-12-25, commit `edcf920`: **exit 0, 12 casi**, 2.022 s con il nuovo profilo. L'hub `cad` è di nuovo reale. *Sostituto*: l'altro lato è un servizio reale, un record store, un PostgreSQL e un OpenBao in container sulla stessa macchina, **non un cluster**: lì nessun chart, nessun Argo CD e nessun recinto.
 
@@ -796,7 +797,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - Un solo script ha interpretato ogni persona. Che siano persone diverse non è mostrato.
   - OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
 - **Non provato:**
-  - **Un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
+  - **Uno spostamento tra due cluster reali: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
   - `move.sh` su un cluster, con una persona o due. Un primo backup a destinazione: quell'hub non ha uno store per i backup, e la domanda del passo 8 non ne ha trovato alcuno, come deve.
   - Su un cluster: un Job di un fermo o di un caricamento che arriva troppo tardi, e ciò che dice allora il log del server di database. Entrambi si sono visti in container.
   - **Ogni servizio cloud**, e ogni riga di [Servizio per servizio](#servizio-per-servizio) che ne nomina uno.

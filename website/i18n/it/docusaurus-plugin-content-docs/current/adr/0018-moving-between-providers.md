@@ -4,7 +4,7 @@ title: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e c
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 566e6984e61f0aa9d1fa6eed432c2247e8d7d10d038e44e25b2410c798db500d
+source_sha256: 12289818eb964aa19d61b2c6581a3a1a4bc00c1ed19663cceafe183316d784fa
 ---
 
 # ADR 0018: Spostarsi tra provider a ondate di tenant, con due hub vivi, un fermo e copia per tenant e un'unica interfaccia di infrastruttura
@@ -99,8 +99,10 @@ Opzione scelta: "Fermo e copia, un tenant alla volta, tra due hub vivi, con modu
 - `task ref:provider-migration-source`, sull'hub reale `cad`, 2026-12-25, commit `edcf920`, exit 0, 14 casi, con una Application per ogni tenant e senza l'attesa dell'ultimo Pod: un tenant viene provato in anticipo, fermato, richiamato indietro, fermato di nuovo con il suo Job interrotto due volte, e parte; due persone fanno fare il purge della sua copia. *Sostituto*: l'altro hub, un servizio reale senza cluster i cui Job sono soltanto dichiarati.
 - `task ref:provider-migration-target`, sullo stesso hub, 2026-12-25, commit `edcf920`, exit 0, 12 casi, con una Application per ogni tenant: file reali sono caricati accanto a tenant vivi, confrontati e accettati; un tenant che era partito torna ed è accettato; l'altro lato viene rimosso, e il tenant continua a funzionare senza alcun suo indirizzo, chiave o credenziale. *Sostituto*: l'altro lato, un servizio reale, un record store, un PostgreSQL e un OpenBao in container, non un cluster. Un nome host rimasto indietro non si vedrebbe, perché è lo stesso sui due lati. Ciascuna metà era fallita due volte prima; il capitolo dice su che cosa.
 - Con due Application per ogni tenant:
-  - TODO-RUN: task ref:provider-migration-source
-  - TODO-RUN: task ref:provider-migration-target
+  - `task ref:provider-migration-source`, 2026-12-27, commit `a08799e`: exit 0 in 2279 s, 15 casi. Con un Pod rimasto il Job del fermo ha aspettato una volta, qui 120 s, è terminato con 12 e non ha mai toccato il login; con un Pod terminato in tempo è andato avanti.
+  - `task ref:provider-migration-target`, 2026-12-27, commit `a08799e`: exit 0 in 2264 s, 12 casi. Il prodotto è partito solo dopo l'accettazione, quando l'account, i Job e il Pod dello spostamento non c'erano più.
+  - `task ref:provider-migration-records` e `task ref:provider-migration-jobs`, in container, 2026-12-27, commit `a08799e`: exit 0 in 369 s e 378 s, 15 casi ciascuno.
+  - I sostituti sono quelli nominati sopra: **nessun tenant si è spostato tra due cluster reali.**
 - Un modello delle regole: 29.737.418 stati in 19 scenari, nessuna violazione, e nessun tenant che nessuno possa aprire; di 56 regole tolte una alla volta, la perdita di 53 è stata notata. Mette alla prova le regole, non il codice, e non perde mai un record store.
 - **Non confermato**: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine, e lo sforzo di un cambio di provider; `move.sh` che guida i passi su un cluster; un primo backup reale a destinazione; TLS verso OpenBao. Il 2026-12-24 due hub non stavano sulla macchina del progetto. Il task `ref:provider-migration` relativo non è costruito.
 - Una volta l'anno si fa la prova generale di un tenant per ogni progetto, e si compila la colonna "misurato" del suo registro.

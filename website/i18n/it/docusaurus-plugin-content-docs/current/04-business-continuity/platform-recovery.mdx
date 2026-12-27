@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 1a96a06a384fcfeecd04c2736cd188653af4f5dba1af6a3c57747d9c844ba550
+source_sha256: 975ebb6c2452efd2074035e90153de18adec11cea0c7efafa946815ae6a322eb
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -775,12 +775,12 @@ export REBUILD_BY=ada
 
 Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-12-24. I totali delle tre matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo il 2026-12-25.
 
-**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Tutte queste esecuzioni avevano una sola Application per ogni tenant.** Dal 2026-12-26 sono due, e gli script chiudono e aprono due progetti.
+**Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
-  - TODO-RUN: task ref:platform-recovery
-  - TODO-RUN: task ref:platform-recovery-failures
-  - TODO-RUN: reference/platform-recovery/t2.sh
+  - `task ref:platform-recovery`, 2026-12-27, commit `a08799e`, con due Application per ogni tenant: **exit 0** in 2807 s, di cui la prova 2052 s. Da P1 a P3 come nella tabella qui sotto. Il sync è stato spento in entrambi i progetti dal passo 7 in poi; dopo il passo 14 tre tenant e tre prodotti erano `Synced`, e tutti chiusi finché ogni ripristino non è stato registrato.
+  - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 2426 s, di cui F1-F3 1687 s, con gli stessi esiti.
+  - `t2.sh`, 2026-12-27, commit `a08799e`: **exit 0**, 15 asserzioni in 3079 s. L'osservatore ha guardato 1130 volte, ogni volta ha potuto leggere il cluster, e non ha visto aprirsi alcun tenant chiuso né tornare alcuno sottoposto a purge. Un purge ritirato da due persone ha lasciato il suo tenant chiuso.
   - `task platform-recovery:check`, 2026-12-25, commit `5e87465`: **exit 0, 103 test superati**, e 105 a `ad84fe2`. Offline.
   - `task platform-recovery:model`, 2026-12-25, commit `38298b4`: **exit 0, 34 test superati**. Offline. Le ricerche più ampie del 2026-12-24, con un nome usato fino a tre volte, hanno attraversato 14.959.400 stati e sono tutte terminate. Dei 37 difetti inseriti di proposito nelle regole ne sono stati trovati 27. **Gli altri dieci non sono stati notati**: secondo le note di quelle esecuzioni richiedono una persona che sbaglia o un evento che il modello non ha, finiscono in un limite già elencato, oppure non fanno differenza. Perciò il modello non dice nulla a favore o contro quelle dieci regole.
   - `tsort` sull'elenco delle necessità qui sopra, con il file dell'incidente per primo, 2026-12-25: exit 0, nessun cerchio.
@@ -811,6 +811,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - **Ogni servizio cloud**: l'identità del cluster (passo 5), il secret store di un provider e il suo log, uno store presso un provider, una seconda regione.
   - **Una ricostruzione dopo un'intrusione**: l'OpenBao nuovo e vuoto non è costruito, quindi il passo 9 è rifiutato; un istante precedente per i dati dei tenant è stato provato come regola, non su un cluster.
   - **Una ricostruzione dai soli archivio e buste**, come dopo la perdita improvvisa di un provider: i database sono sempre venuti dai backup. Un archivio orario.
+  - Un tenant la cui Application non diventa `Synced` al passo 14, su un cluster; un archivio precedente alla separazione. Il primo è provato offline.
   - Il passo 3, il vecchio hub chiuso fuori, e il passo 13, Keycloak.
   - Un secondo cluster; una ricostruzione mentre uno stamp resta vivo per tutti i passi. F2 mostra l'ordine solo per i suoi segreti.
   - OpenBao aperto da quote *in una ricostruzione*; più server di OpenBao; un cambio della sua chiave.

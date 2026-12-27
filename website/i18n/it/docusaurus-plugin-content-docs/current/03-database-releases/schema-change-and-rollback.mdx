@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 02d7a528b0c6043a3f236fa5dbd65aa4567c8376cb478fcf3142d0aa42148d06
+source_sha256: f36aa7cf740dc183b7036168d4a8890cb23fe297d1dd1ae461033781370ff8fe
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -674,7 +674,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
     | E6 | Nessuna rimozione senza una copia confrontata della stessa esecuzione |
     | E7 | Interrotto in tre punti: la seconda esecuzione si è completata. Un secondo migrator esce con 12. Il limite sul lock regge |
 
-  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s.
+  - `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL attraverso Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, con `gp-dr` e `gp-dr-1-5` fianco a fianco. Ogni client ha controllato il certificato del server; un'altra autorità e un nome sbagliato sono stati rifiutati. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0, 12 PASS**, in 1.137 s, e a `a08799e`, dalle 23:48 alle 00:08 del 2026-12-27, con l'impersonation imposta: **exit 0, 12 PASS**, in 1.178 s. **Tutte queste esecuzioni hanno usato l'immagine dello stack Python**: migrator, backfill e applicazione.
 
     | Id | Che cosa è passato | Tempo, un'esecuzione locale ciascuno |
     |---|---|---|
@@ -691,6 +691,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 - **Non provato:**
   - **Il chart del tenant, il Job di provisioning e le notifiche della piattaforma stessa.** Al 2026-12-24 erano invariati: il pezzo sovrappone i propri file ai chart di `reference/gitops-promotion/`.
   - **Ogni servizio cloud o gestito**, quindi ogni affermazione su di essi viene dalla documentazione. Anche RKE2.
+  - **L'immagine dello stack .NET sul cluster**: da K1 a K3 si sono visti solo con l'immagine Python. EF Core è stato eseguito in E0-E7, contro motori in container. TypeScript, che qui serve MongoDB, non ha alcun caso sul cluster.
   - `task ref:database-releases-cluster-failures` come task. La sua unica misura, 16 minuti, è stata presa a mano.
   - OpenBao come via per le credenziali dei login; un cambio di livello; R3, R4 e il gate sul cluster; una purge con copie registrate.
   - Una migrazione riparata dopo un fallimento con questi chart. Nell'esempio dell'ADR 0012 ha richiesto [42 s con `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#quanto-può-aspettare-una-sospensione).
