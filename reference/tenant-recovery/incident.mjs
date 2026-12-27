@@ -138,10 +138,14 @@ export function purgedSince(list, moment) {
 }
 
 // ---- the tenant file (reference/gitops/tenants/README.md) ----
-// One field a line: a text, a number, `true`, or a map of texts and numbers as JSON on that line, in the one written form.
+// One field a line: a text, a number, `true`, or as JSON on that line, in the one written form, a map of texts and numbers or a list of texts.
 const written = (map) => `{${Object.entries(map).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}}`;
 function valueOf(text) {
   if (/^("[^"\\]*"|0|[1-9][0-9]{0,14}|true)$/.test(text)) return JSON.parse(text);
+  if (text.startsWith('[')) {
+    let list; try { list = JSON.parse(text); } catch { return undefined; }
+    return list.length && list.every((v) => typeof v === 'string' && !/["\\]/.test(v)) && `[${list.map((v) => JSON.stringify(v)).join(', ')}]` === text ? list : undefined;
+  }
   if (!text.startsWith('{')) return undefined;
   let map; try { map = JSON.parse(text); } catch { return undefined; }
   const flat = Object.values(map).every((v) => (typeof v === 'string' ? !/["\\]/.test(v) : Number.isSafeInteger(v)));

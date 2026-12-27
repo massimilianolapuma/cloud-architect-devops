@@ -1,19 +1,20 @@
-#!/usr/bin/env node
-// A cluster that is a file, for the test of changeover.sh: this program stands for kubectl and for the parts of helm that
+// A cluster that is a file, for the test of changeover.sh: `call` stands for kubectl and for the parts of helm that
 // reach a cluster. It holds what the script reads and writes, and does at every call what the ApplicationSet controller,
 // Argo CD and Kubernetes would: Applications from the sets, comparisons by mark, a sync that prunes where no window
 // forbids it. What it leaves out the real test shows (check.sh changeover).
-//   testkit.mjs kubectl|helm <folder with state.json> <arguments>
+// The test's own server answers for it: a program started for each call of kubectl would be most of the test's time.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { KINDS, MARK } from './plan.mjs';
 
-const [as, dir, ...args] = process.argv.slice(2);
+/** One call. `as`: kubectl or helm; `dir`: the folder with state.json. {ok, text}: standard output, or standard error. */
+export function call(as, dir, args, stdin = '') {
+let said = ''; let ok = true;
 const file = join(dir, 'state.json'); const s = JSON.parse(readFileSync(file, 'utf8'));
-const out = (x) => { process.stdout.write(typeof x === 'string' ? x : JSON.stringify(x)); };
-const bad = (why) => { process.stderr.write(`${why}\n`); process.exitCode = 1; };
+const out = (x) => { said = x === undefined ? '' : typeof x === 'string' ? x : JSON.stringify(x); };
+const bad = (why) => { said = `${why}\n`; ok = false; };
 const list = (items) => ({ kind: 'List', items });
 const keyOf = (o) => `${o.apiVersion.includes('/') ? o.apiVersion.split('/')[0] : ''}/${o.kind}:${o.metadata.namespace}/${o.metadata.name}`;
 const did = (line) => appendFileSync(join(dir, 'did'), `${line}\n`);
@@ -60,7 +61,7 @@ function kubectl() {
   if (verb === 'rollout') return undefined;
   if (verb === 'scale') { const d = what.split('/')[1]; const n = Number(/--replicas=(\d+)/.exec(rest.join(' '))[1]); s.replicas[`${ns}/${d}`] = n; if (d === 'tenant-manager' && n === 0 && s.late) { s.rows = s.late; delete s.late; } return did(`scale ${d} ${n}${d === 'tenant-manager' ? ` productsProject=${s.release.argocd.productsProject}` : ''}`); }
   if (verb === 'apply') {
-    const docs = execFileSync('yq', ['-p=yaml', '-o=json', '-I=0', '.'], { input: readFileSync(0, 'utf8'), encoding: 'utf8' }).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean).flatMap((d) => d.items ?? [d]);
+    const docs = execFileSync('yq', ['-p=yaml', '-o=json', '-I=0', '.'], { input: stdin, encoding: 'utf8' }).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean).flatMap((d) => d.items ?? [d]);
     for (const d of docs) { if (d.kind !== 'ApplicationSet' || d.status || d.metadata.uid) return bad(`not to be applied: ${d.kind} ${Object.keys(d.metadata)}`); s.sets[d.metadata.name] = { ...d, metadata: { ...d.metadata, uid: `set-${s.clock += 1}`, resourceVersion: '1' }, status: {} }; }
     return did(`apply sets ${docs.map((d) => d.metadata.name).sort().join(' ')}`);
   }
@@ -101,9 +102,18 @@ function helm() {
   const rest = args.slice(2);
   if (rest[0] === 'get') return out(s.release);
   if (rest.includes('--help')) return out('--force-conflicts');
-  if (rest[0] === 'upgrade') { s.release.argocd.productsProject = /argocd\.productsProject=(\S*)/.exec(rest.join(' '))[1]; return did(`helm productsProject=${s.release.argocd.productsProject}`); }
+  if (rest[0] === 'upgrade') {
+    if (s.failOn && rest.join(' ').includes(s.failOn)) { s.failOn = null; return bad('the connection was lost'); }
+    const set = (name) => new RegExp(`${name.replace('.', '\\.')}=([^\\s,]*)`).exec(rest.join(' '))?.[1]; const line = []; const [project, logins] = [set('argocd.productsProject'), set('logins.enabled')];
+    if (project !== undefined) { s.release.argocd.productsProject = project; line.push(`productsProject=${project}`); }
+    if (logins !== undefined && String(s.release.logins?.enabled) !== logins) { s.release.logins = { enabled: logins === 'true' }; line.push(`logins=${logins}`); }
+    if (s.release.logins?.enabled && !s.release.argocd.productsProject) return bad('logins.enabled needs argocd.productsProject');
+    return did(`helm ${line.join(' ')}`);
+  }
   return bad(`not known here: helm ${rest.join(' ')}`);
 }
 const was = structuredClone(s);
 if (as === 'helm') helm(); else kubectl();
-if (process.exitCode !== 1 || s.failOn !== was.failOn) { controllers(); writeFileSync(file, JSON.stringify(s)); } else if (!isDeepStrictEqual(s.touched, was.touched)) { writeFileSync(file, JSON.stringify(s)); }
+if (ok || s.failOn !== was.failOn) { controllers(); writeFileSync(file, JSON.stringify(s)); } else if (!isDeepStrictEqual(s.touched, was.touched)) { writeFileSync(file, JSON.stringify(s)); }
+return { ok, text: said };
+}

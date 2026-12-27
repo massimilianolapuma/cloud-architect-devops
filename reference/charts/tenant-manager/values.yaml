@@ -45,6 +45,13 @@ argocd:
   # `productWaits`: the service then refuses to start, and names the tenants.
   productsProject: ""
 
+# Whether the service takes a list of logins for a tenant's releases (ADR 0014): `PUT /tenants/{id}/logins`, and an arrival with one.
+# Off: both are refused with 409. A tenant that has a list is closed, opened and purged all the same. To be turned on last of all,
+# once two Applications for each tenant, the tenant chart, the fence and the policies of OpenBao know the logins
+# (reference/gitops/split/README.md): before that nobody could close a tenant that has one. Without `argocd.productsProject` it is refused.
+logins:
+  enabled: false
+
 # The observer (design D7, D9, D10; ADR 0012): reads Applications, the projects' sync windows, the
 # provisioning Jobs, the Pods of a tenant before its purge, namespaces and PersistentVolumes, and moves tenants to ready, failed or deleted. It
 # starts a sync for a suspension or a purge in a closed window, and for nothing else.

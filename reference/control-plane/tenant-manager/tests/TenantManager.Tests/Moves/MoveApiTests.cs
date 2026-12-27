@@ -76,7 +76,7 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
     // ---- the tools of the tests
 
     /// <summary>One hub: the whole service, its registry, its store and what its cluster says.</summary>
-    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false, TimeProvider? clock = null) : WebApplicationFactory<Program>
+    internal sealed class Site(HubKeys keys, string name, string? gitStore = null, bool cluster = true, bool configured = true, bool unknownHead = false, TimeProvider? clock = null, bool logins = true) : WebApplicationFactory<Program>
     {
         private readonly TestTokens _tokens = new();
 
@@ -96,6 +96,8 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
             builder.UseSetting("Auth:Issuer", TestTokens.Issuer);
             builder.UseSetting("Auth:Audience", TestTokens.Audience);
             builder.UseSetting("Placement:StandardCluster", "pool-" + name[^1]);
+            builder.UseSetting("Observer:ProductsProject", "products");
+            builder.UseSetting("Logins:Enabled", logins ? "true" : "false");
             if (configured)
             {
                 builder.UseSetting("Moves:Hub", name);
@@ -1316,6 +1318,21 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Ok(_b.Post("/tenants/acme/move/acceptance"));
         Assert.Equal("logins: [\"1.8\", \"1.7\"]", LoginsIn(_b));
         Assert.Null(_b.Row()!.LoginsLeave); // the opening is seen applied with the Job of this list: nothing waits besides
+    }
+
+    /// <summary>`Logins:Enabled` off at a hub: no arrival brings a list there, one without a list is as before, and a tenant that has one can still leave.</summary>
+    [Fact]
+    public async Task AHubWithoutLogins_TakesNoArrivalWithAList_AndLetsATenantWithOneGo()
+    {
+        using var off = new Site(_keys, Records.B, logins: false);
+        Assert.Contains("Logins:Enabled", await Refused(off.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8", "owner"))));
+        Assert.Null(off.Row());
+        await Ok(off.Post("/tenants/acme/move/arrival", Plan(Records.A, 1)));
+
+        using var source = new Site(_keys, Records.A, logins: false);
+        source.Registry.Seed(Ready() with { Logins = ["1.8"] });
+        await Move(source, _b);
+        Assert.Equal("move: \"departed\"|logins: [\"1.8\"]", LoginsIn(source));
     }
 
     /// <summary>A return over a copy that is still here: it goes with the logins of its own life, and only then the new list has a file.</summary>

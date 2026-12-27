@@ -94,6 +94,11 @@ secret_field() {
   kc -n "$1" get secret "$2" -o "jsonpath={.data.${3}}" | base64 -d
 }
 
+# The Secret in `data` that opens the role of a tenant's owner, and its password: the one that the role's object names. A
+# tenant whose list of logins has lost `owner` has another one than before (ADR 0014).
+owner_secret() { kc -n data get databaseroles.postgresql.cnpg.io "tenant-$1" -o json | jq -er '.spec.passwordSecret.name'; }
+owner_password() { local s; s="$(owner_secret "$1")" && secret_field data "$s" password; }
+
 secret_exists() { kc -n "$1" get secret "$2" >/dev/null 2>&1; }
 
 cluster_ready() { # cluster_ready <namespace> <name>: CloudNativePG cluster healthy

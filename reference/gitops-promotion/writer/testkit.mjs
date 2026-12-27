@@ -1,7 +1,7 @@
 // Throwaway keys, repositories and charts for the tests of the release writer. All names invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { packageProduct } from '../charts/build.mjs';
@@ -14,6 +14,8 @@ export const root = mkdtempSync(join(tmpdir(), 'gp-'));
 const gnupg = join(root, 'gpg');
 mkdirSync(gnupg, { mode: 0o700 });
 process.env.GNUPGHOME = gnupg;
+// The program itself. What macOS has at /usr/bin/git looks for it at every start, and the tests start it thousands of times.
+process.env.PATH = `${execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim()}:${process.env.PATH}`;
 
 export function cleanup() {
   try { execFileSync('gpgconf', ['--homedir', gnupg, '--kill', 'all'], { stdio: 'ignore' }); } catch { /* no agent */ }
@@ -44,13 +46,26 @@ export function put(dir, files) {
 }
 // Commits whatever is in the clone and pushes it. signer null: unsigned.
 export function commit(dir, signer, message, files = {}) {
-  git(dir, 'fetch', '-q', 'origin');
+  // A fetch is four programs: only if the remote has moved since this clone last heard of it.
+  const ref = (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
+  const there = ref(`${dir}.git/refs/heads/main`); if (!there || ref(join(dir, '.git/refs/remotes/origin/main')) !== there) git(dir, 'fetch', '-q', 'origin');
   try { git(dir, 'reset', '-q', '--hard', 'origin/main'); } catch { /* still empty */ }
   put(dir, files);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '--allow-empty', ...(signer ? [`-S${signer}`] : []), '-m', message);
   git(dir, 'push', '-q', 'origin', 'HEAD:main');
   return git(dir, 'rev-parse', 'HEAD');
+}
+
+// The files of a bare repository's main, in one process: the text, or null where there is none.
+function filesAt(dir, paths) {
+  if (!paths.length) return [];
+  const out = execFileSync('git', ['cat-file', '--batch'], { cwd: dir, input: paths.map((p) => `main:${p}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 28 }); let from = 0;
+  return paths.map((p) => {
+    const end = out.indexOf(10, from); const head = out.toString('utf8', from, end); from = end + 1;
+    if (head === `main:${p} missing`) return null;
+    const size = Number(/^[0-9a-f]{40} blob (\d+)$/.exec(head)[1]); const text = out.toString('utf8', from, from + size); from += size + 1; return text;
+  });
 }
 
 // --- charts, once for the whole test process ---------------------------------------------------
@@ -82,25 +97,38 @@ export const TENANTS = [
   { id: 'prime', env: 'prod', tier: 'premium', ring: 'premium', cluster: 'prem-1' },
 ];
 
-export function world() {
-  const dir = join(root, `w${(n += 1)}`);
-  mkdirSync(dir);
-  const repo = (name) => {
-    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(dir, `${name}.git`)]);
-    const clone = join(dir, name);
-    execFileSync('git', ['clone', '-q', join(dir, `${name}.git`), clone], { stdio: 'ignore' });
-    return clone;
-  };
-  const w = { dir, nonprod: repo('releases'), prod: repo('releases-prod'), tenants: repo('tenants'), environments: repo('environments'), product: repo('product'), evidence: join(dir, 'evidence') };
-  mkdirSync(w.evidence);
-  commit(w.nonprod, keys.writer, 'start', Object.fromEntries(['dev', 'test', 'preprod'].map((e) => [`${e}/waves.yaml`, WAVES(e)])));
-  commit(w.prod, keys['writer-prod'], 'start', { 'prod/waves.yaml': WAVES('prod') });
-  commit(w.tenants, keys['tenant-manager'], 'tenants', Object.fromEntries(TENANTS.map((t) => [`tenants/${t.id}.yaml`, tenantFile(t)])));
+// Five repositories with a clone of each, made once in a process and copied for each world: nothing is shared but the text.
+// Each clone names its remote by a relative path, so a copy has its own.
+const NAMES = ['releases', 'releases-prod', 'tenants', 'environments', 'product'];
+let first;
+function prepared() {
+  if (first) return first;
+  const dir = join(root, 'w0'); mkdirSync(dir);
+  for (const name of NAMES) {
+    const bare = join(dir, `${name}.git`); const clone = join(dir, name); mkdirSync(clone);
+    // No upkeep in the background, neither after a fetch nor after a push.
+    git(dir, 'init', '-q', '--bare', '-b', 'main', '--template=', bare); mkdirSync(join(bare, 'hooks'));
+    git(clone, 'init', '-q', '-b', 'main', '--template='); git(clone, 'remote', 'add', 'origin', `../${name}.git`);
+    for (const at of [bare, clone]) for (const [k, v] of [['gc.auto', '0'], ['maintenance.auto', 'false'], ['receive.autogc', 'false']]) git(at, 'config', k, v);
+  }
+  const at = (name) => join(dir, name);
+  commit(at('releases'), keys.writer, 'start', Object.fromEntries(['dev', 'test', 'preprod'].map((e) => [`${e}/waves.yaml`, WAVES(e)])));
+  commit(at('releases-prod'), keys['writer-prod'], 'start', { 'prod/waves.yaml': WAVES('prod') });
+  commit(at('tenants'), keys['tenant-manager'], 'tenants', Object.fromEntries(TENANTS.map((t) => [`tenants/${t.id}.yaml`, tenantFile(t)])));
   const config = { 'clusters.yaml': 'clusters:\n  std-1: "standard-1"\n  std-2: "standard-2"\n' };
   for (const e of ['dev', 'test', 'preprod', 'prod']) config[`${e}/values.yaml`] = `message: "hello from ${e}"\n`;
-  w.config = commit(w.environments, null, 'config', config);
-
+  first = { dir, config: commit(at('environments'), null, 'config', config) };
+  return first;
+}
+export const world = () => { const { dir, config } = prepared(); return copied(dir, config); };
+/** A world of its own that begins where another one is: for a beginning that several tests share. */
+export const copyOf = (w) => copied(w.dir, w.config);
+function copied(from, config) {
+  const dir = join(root, `w${(n += 1)}`); cpSync(from, dir, { recursive: true });
+  const w = { dir, config, nonprod: join(dir, 'releases'), prod: join(dir, 'releases-prod'), tenants: join(dir, 'tenants'), environments: join(dir, 'environments'), product: join(dir, 'product'), evidence: join(dir, 'evidence') };
+  mkdirSync(w.evidence, { recursive: true });
   w.repoOf = (env) => (env === 'prod' ? w.prod : w.nonprod);
+  const bare = (env) => `${w.repoOf(env)}.git`; // what was pushed, asked where it was pushed to
   w.keyOf = (env) => (env === 'prod' ? keys['writer-prod'] : keys.writer);
   w.opts = (env, more = {}) => ({
     env, releases: w.repoOf(env), key: w.keyOf(env), emergencyKey: keys.emergency,
@@ -119,10 +147,10 @@ export function world() {
   // The answer of tenant-manager as if all went well: every tenant ready, its product applied at the chart of its file, its
   // logins seen. `more`: by id, what is otherwise.
   w.state = (env, more = {}) => {
-    git(w.tenants, 'fetch', '-q', 'origin'); w.head(env);
-    const list = git(w.tenants, 'ls-tree', '--name-only', 'origin/main', 'tenants/').split('\n').filter(Boolean).map((path) => parseYaml(git(w.tenants, 'show', `origin/main:${path}`))).filter((t) => t.env === env);
-    return { local: list.map((t) => {
-      const text = w.read(env, `${env}/releases/local/${t.id}.yaml`); const f = text && parseRelease(`${env}/releases/local/${t.id}.yaml`, text);
+    const tenants = `${w.tenants}.git`; const list = filesAt(tenants, git(tenants, 'ls-tree', '--name-only', 'main', 'tenants/').split('\n').filter(Boolean)).map(parseYaml).filter((t) => t.env === env);
+    const paths = list.map((t) => `${env}/releases/local/${t.id}.yaml`); const files = filesAt(bare(env), paths);
+    return { local: list.map((t, i) => {
+      const f = files[i] && parseRelease(paths[i], files[i]);
       const chart = f?.generation === t.generation ? f.release.chart : `sha256:${'0'.repeat(64)}`;
       const { product, ...rest } = more[t.id] ?? {};
       return { id: t.id, env, generation: t.generation, state: t.lifecycle === 'active' ? 'ready' : t.lifecycle, logins: t.logins ?? null, loginsWait: Boolean(t.loginsLeave), product: { chart, placeholder: f?.generation !== t.generation, applied: t.lifecycle === 'active', ...product }, ...rest };
@@ -131,13 +159,10 @@ export function world() {
   w.approval = (env, buildVersion, step, more = {}) => ({
     action: 'promote', env, build: buildVersion, step, startedBy: 'sara', approvedBy: 'piero', url: 'https://ci.example.invalid/approval/1', ...more,
   });
-  w.read = (env, path) => {
-    git(w.repoOf(env), 'fetch', '-q');
-    try { return git(w.repoOf(env), 'show', `origin/main:${path}`) + '\n'; } catch { return null; }
-  };
-  w.head = (env) => { git(w.repoOf(env), 'fetch', '-q'); return git(w.repoOf(env), 'rev-parse', 'origin/main'); };
-  w.changed = (env, from) => { const to = w.head(env); return git(w.repoOf(env), 'diff', '--name-only', from, to).split('\n').filter(Boolean).sort(); };
-  w.signer = (env) => { w.head(env); return git(w.repoOf(env), 'log', '-1', '--format=%GP', 'origin/main'); };
+  w.read = (env, path) => filesAt(bare(env), [path])[0];
+  w.head = (env) => git(bare(env), 'rev-parse', 'main');
+  w.changed = (env, from) => git(bare(env), 'diff', '--name-only', from, 'main').split('\n').filter(Boolean).sort();
+  w.signer = (env) => git(bare(env), 'log', '-1', '--format=%GP', 'main');
   return w;
 }
 export const text = (path) => readFileSync(path, 'utf8');

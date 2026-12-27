@@ -176,6 +176,8 @@ test('the tenant file: read, and one field changed', () => {
 });
 
 const EXAMPLES = new URL('../gitops/tenants/examples/', import.meta.url);
+const LISTED = new URL('../gitops/tenants/examples-logins/', import.meta.url);
+const listed = Object.fromEntries(readdirSync(LISTED).map((f) => [f.replace('.yaml', ''), readFileSync(new URL(f, LISTED), 'utf8')]));
 const files = Object.fromEntries(readdirSync(EXAMPLES).map((f) => [f.replace('.yaml', ''), readFileSync(new URL(f, EXAMPLES), 'utf8')]));
 test('the tenant file of a move: every example of the format is read, maps as maps', () => {
   for (const [name, text] of Object.entries(files)) assert.equal(tenantFile(text).id, 'acme', name);
@@ -204,8 +206,19 @@ test('no restore while the tenant moves, changes its tier or is being accepted, 
   const at = tenantFile(files.accepted);
   refused(() => decideAct({ ...at, move: 'arriving' }, at), /had not arrived/); assert.equal(decideAct({ ...at, accepting: true }, at), 'copy');
 });
+test('a tenant whose releases have logins (ADR 0014) is restored as any other, and both lists stay in its file', () => {
+  assert.deepEqual([tenantFile(listed['logins-leave']).logins, tenantFile(listed['logins-leave']).loginsLeave], [['1.8', '1.7', '1.6'], ['1.5']]);
+  for (const [name, text] of Object.entries(listed)) {
+    const file = tenantFile(text); assert.equal(file.id, 'acme', name);
+    if (file.move || file.lifecycle === 'purge') continue;
+    assert.equal(decideAct(file, file), 'copy', name);
+    for (const value of ['suspended', 'active']) assert.equal(setField(text, 'lifecycle', value), text.replace(/^lifecycle: .*$/m, `lifecycle: "${value}"`), name);
+  }
+  // At that moment it may have had another list, or none: that is the operator's to ask for, and no reason to refuse.
+  assert.equal(decideAct(tenantFile(FILE), { ...tenantFile(FILE), logins: ['1.8'] }), 'switch');
+});
 test('another spelling of a line is refused, and not lost', () => {
-  for (const line of ['copied: {"stop":1}', 'copied: {"stop": 1, "stop": 2}', 'copied: {"stop": 1.0}', 'copied: {"a": {"b": 1}}', 'copied: {"a": [1]}', 'copied: {"a": null}', 'copied: {', 'copied: {"a": "x\\"y"}', 'accepting: false', 'accepting: yes', 'accepting: "true" # x', 'stop: 01', 'stop: -1', 'stop: 1e3', 'x: |', 'id: "again"', ' stop: 1', 'stop:1'])
+  for (const line of ['copied: {"stop":1}', 'copied: {"stop": 1, "stop": 2}', 'copied: {"stop": 1.0}', 'copied: {"a": {"b": 1}}', 'copied: {"a": [1]}', 'copied: {"a": null}', 'copied: {', 'copied: {"a": "x\\"y"}', 'logins: []', 'logins: ["1.8","1.7"]', 'logins: [1.8]', 'logins: ["1.8"', 'logins: [null]', 'logins: ["a\\"b"]', 'accepting: false', 'accepting: yes', 'accepting: "true" # x', 'stop: 01', 'stop: -1', 'stop: 1e3', 'x: |', 'id: "again"', ' stop: 1', 'stop:1'])
     for (const read of [tenantFile, (t) => setField(t, 'lifecycle', 'suspended')]) refused(() => read(`${FILE}${line}\n`), /not a line/);
   refused(() => setField(FILE.trimEnd(), 'lifecycle', 'suspended'), /line feed/); refused(() => setField(FILE.replace(/^lifecycle.*\n/m, ''), 'lifecycle', 'suspended'), /no lifecycle/); refused(() => setField(FILE, 'lifecycle', ''), /value/);
 });

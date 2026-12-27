@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { COMMIT, build, builds, cleanup, layout, root, tenantFile } from '../../gitops-promotion/writer/testkit.mjs';
 import { KINDS as PRODUCT_KINDS } from '../../gitops-promotion/writer/chart.mjs';
 import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
-import { KINDS, MARK, back, compared, differs, patchOf, plan, preconditions, renderedView, running, settled, view } from './plan.mjs';
+import { KINDS, MARK, back, compared, differs, patchOf, plan, preconditions, renderedView, running, settled, view, mayTakeLogins, withLists } from './plan.mjs';
 
 after(cleanup);
 const key = (o) => `${o.group ?? ''}/${o.kind}:${o.namespace}/${o.name}`;
@@ -141,7 +141,7 @@ test('the Pods of a workload count with uid and restarts, the Jobs with their ui
 const PLACEHOLDER = `sha256:${'5'.repeat(64)}`;
 const policy = (name, variables) => ({ metadata: { name }, spec: { variables: variables.map((v) => ({ name: v })) } });
 const world = () => ({
-  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false }],
+  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, logins: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false, logins: false }],
   files: [{ path: 'tenants/acme.yaml', text: tenantFile({ id: 'acme', env: 'prod' }) }],
   applications: [{ ...application('tenant-acme', [res(SECRETS)]), spec: { ...application('tenant-acme', []).spec, sources: [source('tenant'), { repoURL: 'oci://charts', helm: { releaseName: 'product' } }] } }],
   projects: ['tenants', 'products', 'default'].map((name) => ({ metadata: { name }, spec: {
@@ -151,7 +151,7 @@ const world = () => ({
   settings: { 'application.sync.impersonation.enabled': 'true', 'application.sync.impersonation.enforced': 'true' },
   accounts: [{ kind: 'ServiceAccount', metadata: { name: 'product-deployer', namespace: 'tenant-acme', annotations: { 'argocd.argoproj.io/sync-options': 'Prune=false,Delete=false' } } },
     { kind: 'RoleBinding', metadata: { name: 'product-deployer', namespace: 'tenant-acme', annotations: { 'argocd.argoproj.io/sync-options': 'Prune=false,Delete=false' } } }],
-  service: { placeholder: PLACEHOLDER, productsProject: '' }, registry: PLACEHOLDER,
+  service: { placeholder: PLACEHOLDER, productsProject: '', logins: false }, registry: PLACEHOLDER,
   policies: [policy('tenant-fence', ['kind', 'product', 'outlives']), policy('product-fence', ['tenant'])],
 });
 const refuses = (change, why, direction = 'apply') => { const w = world(); change(w); assert.match(preconditions(w, direction).join('\n'), why); };
@@ -222,6 +222,39 @@ test('a row that waits, or a commit that is still to be written, is no rest: no 
 test('back is refused while a tenant file has productWaits, and names it; also halfway', () => {
   const waits = (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', productWaits: true }); };
   for (const direction of ['back', 'back-halfway']) refuses(waits, /acme.*productWaits/, direction);
+});
+test('nothing begins, there or back, while a tenant has logins of its releases: with one Application nobody can make them, nor close the tenant', () => {
+  const file = (more) => (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', ...more }); };
+  for (const direction of ['apply', 'back', 'back-halfway']) {
+    refuses(file({ logins: ['1.8', 'owner'] }), /acme: its file has logins: .*one Application/, direction);
+    refuses(file({ logins: ['owner'], loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses(file({ loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses((w) => { w.rows[0].logins = true; }, /acme: its row has logins/, direction); // asked for, and no file shows it yet
+  }
+  for (const w of [world(), world()]) { file({})(w); w.rows[0].logins = false; assert.deepEqual(preconditions(w, 'apply'), []); } // control
+  assert.doesNotMatch(preconditions(world(), 'back-halfway').join(), /logins/);
+  for (const direction of ['apply', 'back', 'back-halfway']) refuses((w) => { delete w.rows[0].logins; }, /acme: nobody can tell whether it has logins/, direction); // not the same as none
+});
+test('the rows say that a list was asked for, and any commit that waits, also one that changes the logins', () => {
+  const sql = readFileSync(new URL('./changeover.sh', import.meta.url), 'utf8');
+  assert.match(sql, /'logins', state <> 'deleted' AND to_jsonb\(t\) ->> 'logins' IS NOT NULL/); // a registry from before the column says no
+  assert.match(sql, /'pending', EXISTS \(SELECT 1 FROM outbox o WHERE o\.tenant_id = t\.id AND o\.processed_at IS NULL\)/); // of whatever kind
+});
+test('a hub that takes lists of logins is neither changed over nor taken back, and one that does not say so is not one that takes none', () => {
+  for (const direction of ['apply', 'back']) {
+    refuses((w) => { w.service.logins = true; }, /tenant-manager takes logins of releases.*logins\.enabled/, direction);
+    for (const missing of [null, undefined]) refuses((w) => { w.service.logins = missing; }, /tenant-manager does not know logins\.enabled/, direction);
+  }
+  assert.deepEqual(withLists(world()), []); const w = world(); w.rows[0].logins = true; assert.match(withLists(w).join(), /acme: its row has logins/); // whatever else is not at rest
+});
+test('logins are taken only by a hub with two Applications for each tenant and the fence of the end', () => {
+  const end = (change = () => {}) => { const w = world(); w.service.productsProject = 'products'; w.policies[0] = policy('tenant-fence', ['kind', 'loginNames']); change(w); return mayTakeLogins(w).join('\n'); };
+  assert.equal(end(), '');
+  assert.equal(end((w) => { w.service.logins = true; w.rows[0].logins = true; }), ''); // again, on a hub that has it on
+  for (const project of ['', null, undefined]) assert.match(end((w) => { w.service.productsProject = project; }), /argocd\.productsProject/);
+  assert.match(end((w) => { w.policies[0] = policy('tenant-fence', ['kind', 'product', 'outlives']); }), /tenant-fence.*fence\/tenant-fence\.yaml/); // that of the change-over
+  assert.match(end((w) => { w.policies[0] = policy('tenant-fence', ['kind']); }), /tenant-fence/); // one from before the logins
+  assert.match(end((w) => { w.policies.shift(); }), /tenant-fence/);
 });
 test('back asks after a change-over what apply asks; from halfway it asks only what it needs', () => {
   const both = (w) => { const [main] = w.applications; main.spec.sources = [source('tenant')]; w.applications.push(application('tenant-acme--product', [])); w.service.productsProject = 'products'; return w; };

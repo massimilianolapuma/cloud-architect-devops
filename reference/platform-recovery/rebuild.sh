@@ -166,9 +166,10 @@ step_8() {
 }
 
 copy() { printf '%s\n' "$BAO_ROOT_TOKEN" | BAO="$BAO" BAO_CA_FILE="$BAO_CA_FILE" node "${PR}/openbao-copy.mjs" "$@"; }
-# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone, copyGone, oldCopy, livedAs}]; the last three
-# are what a move between hubs left here (openbao-copy.mjs, PARTS)
-registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone, 'copyGone', coalesce((hub_move->>'CopyGone')::boolean, false), 'oldCopy', coalesce((hub_move->>'OldCopy')::boolean, false), 'livedAs', (hub_move->'Before'->>'Generation')::int) ORDER BY id), '[]') FROM tenants"; }
+# the registry's tenants, as JSON: [{id, state, tier, movePhase, generation, dataGone, copyGone, oldCopy, livedAs, logins, loginsLeave}];
+# copyGone, oldCopy and livedAs are what a move between hubs left here (openbao-copy.mjs, PARTS). The last two are the logins of the releases,
+# through to_jsonb: a backup from before ADR 0014 does not have the columns, and says null
+registry_rows() { sql control-plane registry registry <<<"SELECT coalesce(json_agg(json_build_object('id', id, 'state', state, 'tier', tier, 'movePhase', move_phase, 'generation', generation, 'dataGone', data_gone, 'copyGone', coalesce((hub_move->>'CopyGone')::boolean, false), 'oldCopy', coalesce((hub_move->>'OldCopy')::boolean, false), 'livedAs', (hub_move->'Before'->>'Generation')::int, 'logins', to_jsonb(t)->'logins', 'loginsLeave', to_jsonb(t)->'logins_leave') ORDER BY id), '[]') FROM tenants t"; }
 step_9() {
   local report wrong stored code revoked
   healthy openbao openbao-db || refuse "step 8 has not brought OpenBao's database back"
@@ -325,6 +326,8 @@ strangers() {
   # The names have passed the rule: tenant_, letters, digits, underscores.
   for n in $(jq -r '.remove[]' <<<"$said"); do
     still
+    # The login of a release has rights in its tenant's database, and PostgreSQL drops no role that has any.
+    case "$n" in *__r_*) if jq -e --arg n "${n%__r_*}" 'any(.[]; .kind == "database" and .name == $n)' <<<"$found" >/dev/null; then sql data shared "${n%__r_*}" <<<"DROP OWNED BY \"${n}\""; fi ;; esac
     sql data shared postgres <<<"DROP DATABASE IF EXISTS \"${n}\" WITH (FORCE)"; sql data shared postgres <<<"DROP ROLE IF EXISTS \"${n}\""
     note "removed, by order: ${n}"
   done

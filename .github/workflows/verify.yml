@@ -86,7 +86,7 @@ jobs:
         run: task multirepo:check:ci
 
       # Git, GnuPG and Helm; the runner image brings the first two.
-      - name: 'Gate: release writer and release files (F1 to F10)'
+      - name: 'Gate: release writer and release files (F1 to F12)'
         run: task release-files:check
 
       - name: 'Gate: pipelines of the sample product (C1 to C8)'

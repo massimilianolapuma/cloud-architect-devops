@@ -4,6 +4,7 @@
 #
 #   changeover.sh plan  <folder>                    the list of what changes, for a person to read; changes nothing
 #   changeover.sh apply <folder> --writer-stopped   shuts the hub, changes the marks of exactly that list, opens it
+#   changeover.sh logins <folder>                   the last act, days later under the fence of the end: tenant-manager takes lists of logins
 #   changeover.sh back  <folder>                    one Application per tenant again; also after an apply that stopped
 #
 # <folder> is kept from plan to back: the list, the ApplicationSets and the windows from before. No secret is in it.
@@ -18,9 +19,9 @@ ROOT="$(cd "${HERE}/../../.." && pwd)"
 # shellcheck source=reference/gitops/bootstrap/lib.sh
 . "${ROOT}/reference/gitops/bootstrap/lib.sh"
 
-usage() { echo "usage: changeover.sh plan|apply|back <folder> [--writer-stopped]" >&2; exit 2; }
+usage() { echo "usage: changeover.sh plan|apply|logins|back <folder> [--writer-stopped]" >&2; exit 2; }
 MODE="${1:-}"; KEPT="${2:-}"; WRITER="${3:-}"
-case "$MODE" in plan | apply | back) ;; *) usage ;; esac
+case "$MODE" in plan | apply | logins | back) ;; *) usage ;; esac
 [ -n "$KEPT" ] || usage
 LIMIT=$((${SPLIT_LIMIT_MINUTES:-30} * 60))
 LOOK="${SPLIT_LOOK_SECONDS:-60}"
@@ -64,10 +65,11 @@ collect() {
   kc -n argocd get configmap argocd-cm -o json > "${NOW}/settings.json"
   kc get serviceaccounts,rolebindings.rbac.authorization.k8s.io -A -o json > "${NOW}/accounts.json"
   kc get validatingadmissionpolicies.admissionregistration.k8s.io -o json > "${NOW}/policies.json"
-  # Read through to_jsonb, product_waits may be missing: a registry from before the new service.
+  # Read through to_jsonb, product_waits and logins may be missing: a registry from before the new service.
   kc -n control-plane exec registry-1 -c postgres -- psql -X -v ON_ERROR_STOP=1 -tA -d registry -c "SELECT coalesce(json_agg(json_build_object(
     'id', id, 'state', state, 'movePhase', move_phase, 'applied', suspension_applied_at IS NOT NULL, 'purge', purge_after IS NOT NULL OR purge_held_generation IS NOT NULL,
     'waits', coalesce((to_jsonb(t) ->> 'product_waits')::boolean, false),
+    'logins', state <> 'deleted' AND to_jsonb(t) ->> 'logins' IS NOT NULL,
     'pending', EXISTS (SELECT 1 FROM outbox o WHERE o.tenant_id = t.id AND o.processed_at IS NULL)) ORDER BY id), '[]') FROM tenants t" > "${NOW}/rows.json"
   service_says > "${NOW}/service.json"
   clone tenants
@@ -80,7 +82,8 @@ service_says() { # what tenant-manager was given, and what the registry holds
   values="$(hc get values tenant-manager -n control-plane --all -o json)"
   kc -n control-plane get deployment tenant-manager -o json | jq --argjson v "$values" --arg r "$(placeholder)" '{
     placeholder: ([.spec.template.spec.containers[0].env[] | select(.name == "Observer__PlaceholderChart") | .value][0] // ""),
-    productsProject: (if ($v.argocd | has("productsProject")) then $v.argocd.productsProject else null end), registry: (if $r == "" then null else $r end)}'
+    productsProject: (if ($v.argocd | has("productsProject")) then $v.argocd.productsProject else null end),
+    logins: (if ($v.logins | type) == "object" and ($v.logins.enabled | type) == "boolean" then $v.logins.enabled else null end), registry: (if $r == "" then null else $r end)}'
 }
 placeholder() {
   curl -sS -o /dev/null -D - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:${CHARTS_PORT}/v2/charts/product/manifests/${PLACEHOLDER_VERSION}" \
@@ -152,17 +155,25 @@ reopen() { # reopen <phase>
   for p in tenants products; do windows "$p" "$(jq -c --arg p "$p" '.[$p]' "${KEPT}/windows.json")"; done
   generator; scale control-plane tenant-manager "$(kept service-replicas)"; set_phase "$1"
 }
+# logins true|false: whether tenant-manager takes lists of logins (ADR 0014), while the hub is open. Helm writes the number of Pods too.
+logins() {
+  local n; n="$(kc -n control-plane get deployment tenant-manager -o json | jq -er .spec.replicas)" && [ "$n" -gt 0 ] || return 1
+  release --set "logins.enabled=$1" && scale control-plane tenant-manager "$n"
+}
 generator() { scale argocd argocd-applicationset-controller "$(kept generator-replicas)"; }
 open_project() {
   windows "$1" "$(jq -c --arg p "$1" '.[$p]' "${KEPT}/windows.json")"
   echo "  ${1} is open; a look for ${LOOK} s"
   sleep "$LOOK"; compare_anew; same_pods
 }
-service() { # service <value of argocd.productsProject>: its setting first, then its Pod
+release() { # release <Helm arguments>: the settings of tenant-manager; the others stay
   # Helm 4 applies on the server, where the replicas are kubectl's since `scale`.
   local force=""
   case "$(hc upgrade --help 2>/dev/null)" in *--force-conflicts*) force=--force-conflicts ;; esac
-  hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force --set "argocd.productsProject=$1" >/dev/null || return 1
+  hc upgrade tenant-manager "${ROOT}/reference/charts/tenant-manager" -n control-plane --reset-then-reuse-values $force "$@" >/dev/null || return 1
+}
+service() { # service <value of argocd.productsProject>: its setting first, then its Pod. Lists of logins are off on both ways
+  release --set "argocd.productsProject=$1,logins.enabled=false" || return 1
   scale control-plane tenant-manager "$(kept service-replicas)"
 }
 
@@ -241,22 +252,42 @@ apply)
   step "tenant-manager, with two Applications for each tenant"
   set_phase "done" # the layout is there: from here on back finds it whole
   service products || fail "tenant-manager did not start with argocd.productsProject=products. Put that right, or run changeover.sh back ${KEPT}"
-  echo; echo "changed over; the hub was shut for $((SECONDS - SHUT)) s. Keep ${KEPT}: back needs it. The kinds of a product leave the project tenants days later, never now."
+  echo; echo "changed over; the hub was shut for $((SECONDS - SHUT)) s. Keep ${KEPT}: back needs it. The kinds of a product leave the project tenants days later, never now, and the fence of the end comes with it. Only then: changeover.sh logins ${KEPT}."
+  ;;
+
+logins)
+  [ "$(phase)" = "done" ] || setup_fail "only a hub that was changed over with this folder takes logins of releases"
+  connect
+  step "the fence of the end, and two Applications for each tenant"
+  collect
+  rule preconditions logins "$NOW" || fail "not yet: see above. Nothing was changed"
+  logins true || fail "logins.enabled was not turned on: look at tenant-manager, then run this again"
+  echo; echo "tenant-manager takes lists of logins. There is no way back to one Application for this hub once a tenant has one."
   ;;
 
 back)
+  OFF=""
   case "$(phase)" in "done") from=back ;; shut) from=back-halfway ;; *) setup_fail "nothing to take back: no apply was made with this folder" ;; esac
   connect
   step "what has to be there and at rest"
   collect_back
-  rule preconditions "$from" "$NOW" || fail "not yet: see above. Nothing was changed"
+  if [ "$from" = back ]; then
+    rule preconditions lists "$NOW" || fail "there is no way back: see above. Nothing was changed"
+    # Before anything else, also before the fence of step 0 is there: under that one nobody can close a tenant with a list.
+    if [ "$(jq .logins "${NOW}/service.json")" != false ]; then
+      logins false || fail "the lists of logins were not turned off: nothing else was changed. Look at tenant-manager, then again"
+      OFF=" logins.enabled is off now, and stays off: changeover.sh logins turns it on again"
+      collect_back
+    fi
+  fi
+  rule preconditions "$from" "$NOW" || fail "not yet: see above. Nothing ${OFF:+else }was changed.${OFF}"
   if [ "$from" = back ]; then keep_before; fi
 
   shut
   # The service has stopped: no row and no file can change any more. With the old setting it would not start on a row that waits.
   collect_back
   if ! rule preconditions "$from" "$NOW"; then
-    if [ "$from" = back ]; then reopen "done"; fail "a tenant began something before the service stopped: the hub is as it was. Wait, then again"; fi
+    if [ "$from" = back ]; then reopen "done"; fail "a tenant began something before the service stopped: the hub is as it was. Wait, then again.${OFF}"; fi
     fail "a tenant is being opened"
   fi
   step "the second Applications go, their objects stay"

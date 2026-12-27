@@ -152,6 +152,25 @@ function windowsDiffer(app, tenants, products) {
   } catch (e) { return [`${id}: ${e.message}`]; }
 }
 const FENCE = 'the one of the change-over goes on the hub first (step 0): reference/gitops/split/one-application/tenant-fence.yaml';
+/**
+ * The logins of the releases (ADR 0014) need two Applications. The old tenant chart does not know the fields and renders no file with
+ * them, and the fence of the change-over refuses the objects of a login, and the owner's role with it: such a tenant could not even be
+ * closed. So also before `apply`, which would have no way back if it stopped halfway.
+ */
+export function withLists({ files, rows }) {
+  const cannot = 'with one Application for each tenant nobody can make the logins of the releases, nor close a tenant that has them'; const why = [];
+  for (const t of files.map((f) => parseYaml(f.text))) for (const field of ['logins', 'loginsLeave']) if (Object.hasOwn(t, field)) why.push(`${t.id}: its file has ${field}: ${cannot}`);
+  for (const r of rows) if (typeof r.logins !== 'boolean') why.push(`${r.id}: nobody can tell whether it has logins: its row does not say`);
+    else if (r.logins) why.push(`${r.id}: its row has logins: ${cannot}`);
+  return why;
+}
+/** The last act of a change-over: tenant-manager may take lists of logins, because a tenant that has one can be closed on this hub. */
+export function mayTakeLogins(w) {
+  const why = []; const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
+  if (!w.service.productsProject) why.push('tenant-manager has no argocd.productsProject: this hub has one Application for each tenant');
+  if (!fence.includes('loginNames') || fence.includes('product')) why.push('the policy tenant-fence is not the one of the end, which knows the logins: reference/gitops/fence/tenant-fence.yaml goes on the hub first');
+  return why;
+}
 /** `back`: after a whole change-over. `back-halfway`: after one that stopped, when nothing is at rest. */
 export function preconditions(w, direction) {
   const why = []; const files = w.files.map((f) => ({ ...f, tenant: parseYaml(f.text) }));
@@ -159,6 +178,9 @@ export function preconditions(w, direction) {
   for (const { tenant: t } of files) if (Object.hasOwn(t, 'productWaits')) why.push(`${t.id}: its file has productWaits: it is being opened, wait until it is ready`);
   // A service with one Application for each tenant does not start on such a row. No file has to show it.
   for (const r of w.rows) if (r.waits) why.push(`${r.id}: its row has product_waits: its product is being opened, or its tier changes; wait until it is ready`);
+  why.push(...withLists(w));
+  // A service that takes lists would take one while nobody can close its tenant. From halfway it does not run, and starts without them.
+  if (direction !== 'back-halfway' && w.service.logins !== false) why.push(w.service.logins === true ? 'tenant-manager takes logins of releases: turn logins.enabled off first' : 'tenant-manager does not know logins.enabled: its new chart and image go first, with the setting off');
   // The fence knows by a variable whether a product may be in the tenant's Application, and by another the marks of the new tenant chart.
   const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
   if (!fence.includes('product')) why.push(`the policy tenant-fence is not there, or refuses a product in the tenant's Application: ${FENCE}`);
@@ -250,8 +272,8 @@ async function main([command, ...args]) {
   const write = (dir, name, { changes, stops }) => { if (stops.length) return no(stops); writeFileSync(join(dir, name), `${JSON.stringify(changes, null, 2)}\n`); return undefined; };
   switch (command) {
     case 'preconditions': {
-      const get = of(args[1]); const folder = join(args[1], 'tenants', 'tenants');
-      return no(preconditions({ ...Object.fromEntries(['rows', 'applications', 'projects', 'sets', 'accounts', 'service', 'policies'].map((k) => [k, get(k)])), settings: get('settings').data ?? {}, registry: get('service').registry,
+      const get = of(args[1]); const folder = join(args[1], 'tenants', 'tenants'); const rule = { lists: withLists, logins: mayTakeLogins }[args[0]] ?? preconditions;
+      return no(rule({ ...Object.fromEntries(['rows', 'applications', 'projects', 'sets', 'accounts', 'service', 'policies'].map((k) => [k, get(k)])), settings: get('settings').data ?? {}, registry: get('service').registry,
         files: readdirSync(folder).filter((f) => f.endsWith('.yaml')).map((f) => ({ path: `tenants/${f}`, text: readFileSync(join(folder, f), 'utf8') })) }, args[0]));
     }
     case 'offline': {

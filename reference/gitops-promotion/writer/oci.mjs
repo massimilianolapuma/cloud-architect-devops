@@ -11,7 +11,13 @@ const CONFIG = 'application/vnd.cncf.helm.config.v1+json';
 const LAYER = 'application/vnd.cncf.helm.chart.content.v1.tar+gzip';
 const digestOf = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-export const chartFile = (tgz, path) => execFileSync('tar', ['-xzOf', '-', path], { input: tgz, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+// One member of an archive, read once in a run: the digest names the content.
+const members = new Map();
+export function chartFile(tgz, path) {
+  const key = `${digestOf(tgz)} ${path}`;
+  if (!members.has(key)) members.set(key, execFileSync('tar', ['-xzOf', '-', path], { input: tgz, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }));
+  return members.get(key);
+}
 
 export function packChart(path) {
   const layer = readFileSync(path);

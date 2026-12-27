@@ -39,10 +39,10 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 | | Command | What it does |
 |---|---|---|
 | 1 | `1 --tenant --from --to --accepts "<longest stop>" --columns <schema.table.column,...\|none> --by --and --looked [--build]` | Opens the move. Every encrypted column is named here |
-| 2 | `2`, with `--images-seen-by <name>` where the script cannot ask the registry | Before anything is made: are the images of the build at the target, by digest? Then the target makes the key pair and `arrival`; the source gets it. For a tenant that comes back, `agree-return` twice before |
+| 2 | `2`, with `--images-seen-by <name>` where the script cannot ask the registry | Before anything is made: are the images of the build at the target, by digest? Then the target makes the key pair and `arrival`; the source gets it. For a tenant that comes back, `agree-return` twice before. **The logins of the releases** go along: the script reads the list of the source and hands it to the target. `NOT YET` if the source is changing it just now |
 | 3 | `3` | Rehearsal, while the tenant works. Its three times are the best estimate of the stop. As often as needed |
 | 4 | `4 --approver --at <moment with offset>` | The tenant agreed. **A person has the tenant's releases held until step 5**; no service does it |
-| 5 | `5 --unsent 0 --seen-by` | **The stop begins.** Before it, somebody sees that no event is unsent, and the script compares the build that the tenant runs with the one that `arrival` names. After a release in between it says `NOT YET`: take the release back, or refuse the arrival at the target and open another move |
+| 5 | `5 --unsent 0 --seen-by` | **The stop begins.** Before it, somebody sees that no event is unsent, and the script compares the build that the tenant runs with the one that `arrival` names. After a release in between it says `NOT YET`: take the release back, or refuse the arrival at the target and open another move. The same if `owner` has left the logins since. Any other change of the logins does not hold up the stop: the line says `THE LOGINS HAVE CHANGED`, and somebody asks at the target for the missing one after step 10 |
 | 6 | `6` | Waits until the tenant has no Pod, 45 minutes at most; closes the login, makes the files, brings them here |
 | 7 | `7` | Loads and compares them, and brings the source's erasures into the target's list |
 | 8 | `8 --go --by`, or `8 --back --by` | A person decides. `--go` needs two things at the target, else `NOT YET`: **a completed base backup of the tenant's server, begun after the load ended**, and **the signed evidence record of the tenant's build**; the line names who brings it. An installation that backs up otherwise says `--no-backup "<reason>"`, which is written down with the name |
@@ -50,6 +50,13 @@ The names after `--by`, `--and`, `--looked`, `--approver`, `--seen-by` and `--tr
 | 10 | `10` | The target accepts, if step 8 has a backup or a reason for none. **No way back from here** |
 | 11 | `11 --url --changed-by` | After the change of the DNS: the first request. The stop ends |
 | 12 | `12 --taken --tried-by`, `12 --ask`, `12 --approve` | The source is told; two offboarders fix the day on which its copy goes |
+
+## The logins of the releases (ADR 0014)
+
+- **From step 2 until the tenant is back or gone nobody should change its list at the source.** The service refuses it from the stop on, not before.
+- The target makes each login with a password of its own, closed from `arriving` on and opened with the tenant, so this adds nothing to the stop. The files of the move carry no rights: the first run of the migrator at the target gives them.
+- **A tenant that comes back to a hub that still has its old copy**: the logins of the life before go with that copy, whatever the new list says, and the key pair is made only when they are gone. If a login does not go, step 2 stands still: `kubectl -n data get databaserole tenant-<id>--r-<a>-<b> -o yaml` says why. If the return is given up, the copy and its logins are gone all the same.
+- **Step 2 again, and step 5, ask both hubs for the list.** If `arrival` is there already and the two lists differ, or one hub does not say its list, the step does not go on: refuse the arrival at the target and open another move. After a recovery of the target its list may be gone while `arrival` is still in the store. Then an operator gives the target the same arrival once more, with `encryptedColumns` and `logins` (`POST /tenants/<id>/move/arrival` there, the fields of step 2), and runs step 2 again.
 
 ## The way back
 

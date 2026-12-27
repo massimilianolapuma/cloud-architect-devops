@@ -64,7 +64,13 @@ helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof
 expect "two Applications: the service knows the second project, and the limits that were given" "$(env Observer__ProductsProject) $(env Observer__CloseSettleSeconds) $(env Observer__DeletionLateMinutes) $(env Observer__PurgePodsLateMinutes)" "products 60 5 6"
 expect "two Applications: the Role reads both projects, by name" "$(rules tenant-manager-read-applications)" "argoproj.io applications get,list,watch;argoproj.io appprojects tenants,products get;"
 expect "two Applications: a sync is started in these two projects and in no other" "$(project_rule)" "object.spec.project in ['tenants', 'products'] | tenant-manager may start a sync in projects tenants and products only"
+expect "two Applications: a list of logins is taken only if a value says so" "$(env Logins__Enabled)" "false"
 expect "two Applications: still one write verb in all" "$(q 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[].verbs[]' | grep -vE '^(get|list|watch)$' || true)" "patch"
+helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" > "$OUT"
+expect "one Application: no list of logins, and the service is told so" "$(env Logins__Enabled)" "false"
+logins_with() { helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" --set "$1" > "$OUT" 2>&1 && env Logins__Enabled || grep -o 'logins.enabled needs argocd.productsProject' "$OUT" | head -n 1; }
+expect "logins of releases, turned on beside two Applications" "$(logins_with logins.enabled=true,argocd.productsProject=products)" "true"
+expect "logins of releases with one Application: refused before anything is changed" "$(logins_with logins.enabled=true)" "logins.enabled needs argocd.productsProject"
 helm template tenant-manager "$HERE" -n control-plane -f "${HERE}/examples/proof.yaml" > "$OUT"
 expect "no placeholder is known unless it is given" "$(env Observer__PlaceholderChart)" ""
 expect "a ready tenant without a product is reported after 30 minutes" "$(env Observer__PlaceholderAfterMinutes)" "30"

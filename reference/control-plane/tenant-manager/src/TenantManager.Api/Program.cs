@@ -28,6 +28,12 @@ builder.Services.AddSingleton(builder.Configuration.GetSection("Placement").Get<
 
 var observer = builder.Configuration.GetSection("Observer").Get<ObserverOptions>() ?? new ObserverOptions();
 builder.Services.AddSingleton(new ProductLayout(observer.ProductApart));
+var logins = builder.Configuration.GetSection("Logins").Get<LoginsOptions>() ?? new LoginsOptions();
+if (logins.WhyNotStart(observer.ProductsProject) is { } whyNotStart)
+{
+    throw new InvalidOperationException(whyNotStart);
+}
+builder.Services.AddSingleton(logins);
 
 var recovery = RecoveryOptions.From(builder.Configuration);
 

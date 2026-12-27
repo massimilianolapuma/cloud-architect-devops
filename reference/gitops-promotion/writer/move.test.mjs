@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
+import { STEPS, build, builds, cleanup, commit, copyOf, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
 import { parseRelease } from './format.mjs';
 import { adopt, approve, follow, snapshot } from './release-writer.mjs';
 
@@ -16,9 +16,15 @@ before(() => { for (const v of ['1.6.1', '1.6.2', '1.7.0']) build(v); });
 const pathOf = (id) => `prod/releases/local/${id}.yaml`;
 const releaseOf = (w, id) => { const t = w.read('prod', pathOf(id)); return t && parseRelease(pathOf(id), t).release; };
 const rollout = async (w, version, steps = STEPS) => { for (const s of steps) await step(w, 'prod', version, s); };
-const put = (w, t) => commit(w.tenants, keys['tenant-manager'], `tenant(${t.id})`, { [`tenants/${t.id}.yaml`]: tenantFile({ env: 'prod', ...t }) });
+const put = (w, ...ts) => commit(w.tenants, keys['tenant-manager'], `tenant(${ts.map((t) => t.id).join(', ')})`, Object.fromEntries(ts.map((t) => [`tenants/${t.id}.yaml`, tenantFile({ env: 'prod', ...t })])));
 const chart = (v) => builds[v].chart;
-const ready = async (...versions) => { const w = world(); for (const v of ['1.6.1', '1.6.2', '1.7.0']) w.record(v); for (const v of versions) await rollout(w, v); return w; };
+// Made once for each list of builds, and copied: what a test does to its world, no other one sees.
+const begun = new Map();
+const ready = async (...versions) => {
+  const key = versions.join(' ');
+  if (!begun.has(key)) begun.set(key, (async () => { const w = world(); for (const v of ['1.6.1', '1.6.2', '1.7.0']) w.record(v); for (const v of versions) await rollout(w, v); return w; })());
+  return copyOf(await begun.get(key));
+};
 const STATES = { departing: { move: 'departing', stop: 1 }, departed: { move: 'departed' }, prepared: { move: 'prepared' }, arriving: { move: 'arriving' }, refused: { move: 'refused' },
   'standard-to-premium': { move: 'standard-to-premium' }, 'standard-to-premium-retire': { move: 'standard-to-premium-retire' }, 'cut-short': { move: 'standard-to-premium', lifecycle: 'suspended' }, waiting: { productWaits: true } };
 const says = (state) => STATES[state].move ?? 'waiting';
@@ -28,9 +34,9 @@ const ringOf = { ring: 'internal' };
 
 test('F10 follow writes no first file and restores no lost one in these states, and goes on with the others', async () => {
   const w = await ready();
-  for (const [state] of states) put(w, { id: state, ...ringOf });
+  put(w, ...states.map(([id]) => ({ id, ...ringOf })));
   await rollout(w, '1.6.1', ['internal']);
-  for (const [state, fields] of states) for (const id of [state, `new-${state}`]) put(w, { id, ...ringOf, ...fields, arrivalChart: chart('1.6.1') });
+  put(w, ...states.flatMap(([state, fields]) => [state, `new-${state}`].map((id) => ({ id, ...ringOf, ...fields, arrivalChart: chart('1.6.1') }))));
   commit(w.prod, keys['writer-prod'], 'lost', Object.fromEntries(['hq', ...Object.keys(STATES)].map((id) => [pathOf(id), null])));
   const from = w.head('prod');
   await follow(w.opts('prod'));
@@ -38,9 +44,9 @@ test('F10 follow writes no first file and restores no lost one in these states, 
 });
 test('F10 a promotion passes over a tenant in one of these states, and says so', async () => {
   const w = await ready();
-  for (const [state] of states) put(w, { id: state });
+  put(w, ...states.map(([id]) => ({ id })));
   await rollout(w, '1.6.1');
-  for (const [state, fields] of states) put(w, { id: state, ...fields, arrivalChart: chart('1.6.1') });
+  put(w, ...states.map(([id, fields]) => ({ id, ...fields, arrivalChart: chart('1.6.1') })));
   await rollout(w, '1.6.2', STEPS.slice(0, 2));
   const said = [];
   await step(w, 'prod', '1.6.2', 'standard-1', { log: (l) => said.push(l) });
@@ -54,7 +60,7 @@ test('F10 a promotion passes over a tenant in one of these states, and says so',
 test('F10 an emergency passes over them too', async () => {
   const w = await ready('1.6.1');
   const urgent = { approval: undefined, emergency: true, reason: 'critical fix' };
-  for (const [state, fields] of states) put(w, { id: state, ...ringOf, ...fields });
+  put(w, ...states.map(([id, fields]) => ({ id, ...ringOf, ...fields })));
   const from = w.head('prod');
   await step(w, 'prod', '1.6.2', 'internal', urgent);
   assert.deepEqual(w.changed('prod', from), [pathOf('hq'), 'prod/waves.yaml']);
@@ -63,10 +69,10 @@ test('F10 an emergency passes over them too', async () => {
 test('F10 a premium tenant in one of these states is not moved, although its window is open', async () => {
   const w = await ready('1.6.1');
   const premium = (id) => ({ id, tier: 'premium', ring: 'premium', cluster: 'prem-1' });
-  for (const [state] of states) put(w, premium(state));
+  put(w, ...states.map(([id]) => premium(id)));
   await follow(w.opts('prod'));
   await rollout(w, '1.7.0');
-  for (const [state, fields] of states) put(w, { ...premium(state), ...fields, arrivalChart: chart('1.6.1') });
+  put(w, ...states.map(([id, fields]) => ({ ...premium(id), ...fields, arrivalChart: chart('1.6.1') })));
   await follow(w.opts('prod', { openWindows: ['prime', ...Object.keys(STATES)] }));
   assert.equal(releaseOf(w, 'prime').build, '1.7.0', 'control');
   for (const [state] of states) assert.equal(releaseOf(w, state).build, '1.6.1');

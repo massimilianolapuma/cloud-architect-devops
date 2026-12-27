@@ -62,13 +62,13 @@ pass "F1b two people confirmed the head without a comparison, and the closed ten
 
 step "F2 OpenBao comes back older, and a living stamp is let in at once"
 moment openbao/openbao-db; M2="$AT"
-OLD_SUM="$(secret_field data "tenant-${B}-db" password | shasum)"
-kc -n data delete secret "tenant-${B}-db" >/dev/null
-new_password() { [ "$(secret_field data "tenant-${B}-db" password | shasum)" != "$OLD_SUM" ] && echo "SELECT 1" | tenant_sql "$B"; }
+OLD_SUM="$(owner_password "$B" | shasum)"
+kc -n data delete secret "$(owner_secret "$B")" >/dev/null
+new_password() { [ "$(owner_password "$B" | shasum)" != "$OLD_SUM" ] && echo "SELECT 1" | tenant_sql "$B"; }
 wait_for 300 "a new password for ${B}" new_password || fail "F2: no new password"
 kc -n provisioning delete job -l "tenant.cad/id=${B}" --wait=true >/dev/null
 living_sum() { secret_field "tenant-${B}" db-credentials password | shasum; }
-is_good() { same "$(secret_field "tenant-${B}" db-credentials password)" "$(secret_field data "tenant-${B}-db" password)"; }
+is_good() { same "$(secret_field "tenant-${B}" db-credentials password)" "$(owner_password "$B")"; }
 wait_for 420 "the new password at the tenant" is_good || fail "F2: the new password did not arrive"
 beat openbao/openbao-db; close_log openbao/openbao-db
 older_openbao() { kc -n openbao scale statefulset openbao --replicas=0 >/dev/null; kc -n openbao wait --for=delete pod/openbao-0 --timeout=120s >/dev/null 2>&1 || true; }
@@ -82,7 +82,7 @@ pass "F2a let in too early: the living Secret of ${B} went back to the password 
 # The right order: External Secrets stopped, each living Secret compared, the value that opens the database written
 # back, then External Secrets again. The old value is what OpenBao holds now, so this is the same situation.
 kc -n external-secrets scale deployment/external-secrets --replicas=0 >/dev/null
-secret_field data "tenant-${B}-db" password | jq -R '{data: {password: (. | @base64)}}' > "${WORK}/living" # the living stamp still has the good one
+owner_password "$B" | jq -R '{data: {password: (. | @base64)}}' > "${WORK}/living" # the living stamp still has the good one
 kc -n "tenant-${B}" patch secret db-credentials --type merge --patch-file "${WORK}/living" >/dev/null; rm -f "${WORK}/living"
 is_good || setup_fail "F2: the living Secret could not be set for the second half"
 living_secrets; expect_eq "$LIVING_SAID" "2 living values compared, 1 newer than OpenBao and written back, 0 left" "step 14 on a living stamp"
