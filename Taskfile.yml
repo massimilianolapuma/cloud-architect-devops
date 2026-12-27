@@ -76,7 +76,7 @@ tasks:
       - bash reference/pipelines/checks/check.sh
 
   db-releases:check:
-    desc: Check the rules of database releases offline (model in quick mode, class check, charts, release writer; L1-L8; Node, Helm, Python and the .NET SDK, no network, no machine); about 10 s
+    desc: Check the rules of database releases offline (model in quick mode, class check, charts, the way of the cluster proof with the platform's release writer; L1-L9; Node, Helm, yq, Git, GnuPG, Python and the .NET SDK, no network, no machine); about 1 minute
     cmds:
       - node --test "reference/database-releases/**/*.test.mjs"
       - node reference/database-releases/model/run.mjs quick
@@ -216,14 +216,14 @@ tasks:
       - task: ref:gitops-promotion
       - task: ref:pipelines
       - task: ref:database-releases
-      - task: ref:database-releases-cluster
       - task: ref:service-contracts
       - task: ref:tenant-recovery
       - task: ref:provider-migration-records
       - task: ref:provider-migration-jobs
-      # Both want a hub without a living tenant. The second leaves a hub that was changed over and back: the next one deletes it.
+      # These want a hub without a living tenant. The last of them leaves a hub that was changed over and back: the next one deletes it.
       - task: testbed:down
       - task: controlplane:up
+      - task: ref:database-releases-cluster
       - task: ref:product-application
       - task: ref:product-changeover
       # Each deletes the profile and makes it again.
@@ -391,13 +391,13 @@ tasks:
       - bash reference/database-releases/check.sh {{.CLI_ARGS}}
 
   ref:database-releases-cluster:
-    desc: Prove one login per release through Argo CD on minikube cad, PostgreSQL only (move forward and back, a refused build, a suspension during a backfill, a purge; K1-K3), with the Python image and then the .NET one; needs ref:gitops-bootstrap; name python or dotnet after -- to run one
+    desc: Prove the releases of a product on the platform of minikube cad, PostgreSQL only, through tenant-manager and the release writer (one login per release, forward, back, a refused build, a suspension during a backfill, a purge, L8, with the Python image and then the .NET one; a tenant that worked as the owner, L9, on the last); needs controlplane:up and a hub without a living tenant; name python or dotnet after -- to run one; about 2 hours, estimated
     cmds:
       - task: machine:status
       - bash reference/database-releases/cluster/run.sh {{.CLI_ARGS}}
 
   ref:database-releases-cluster-failures:
-    desc: On request, not in e2e. Measure on minikube cad how long a returned release file waits behind the retries of a refused build when nobody ends its sync; about 25 minutes
+    desc: On request, not in e2e. Measure on minikube cad how long a returned release file waits behind the retries of a refused build when nobody ends its sync (L10); needs what ref:database-releases-cluster needs; about 40 minutes
     cmds:
       - task: machine:status
       - bash reference/database-releases/cluster/down.sh

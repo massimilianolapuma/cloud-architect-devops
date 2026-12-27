@@ -17,7 +17,7 @@ public class MoveOptionsTests
     [Fact]
     public void EveryJobOfTheChart_IsUnderstood()
     {
-        Assert.Equal(35, Jobs.Length);
+        Assert.Equal(50, Jobs.Length);
         Assert.Equal(["deprovision", "end-move", "end-sessions", "erasures", "freeze", "in", "out", "pair", "provision", "rehearsal"], Jobs.Select(j => j[3]).Distinct().Order(StringComparer.Ordinal));
         Assert.All(Jobs, j => Assert.NotNull(Parse(j[2..])));
     }
@@ -52,6 +52,19 @@ public class MoveOptionsTests
         string[][] others = [Args("copied", "move-acme--in-"), Args("copied", "move-acme--erasures-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-"), Args("refused-prepared", "provision-")];
         Assert.All(others, args => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, Flag, "60"])));
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("departing", "provision-"), Flag, "60"]));
+    }
+
+    /// <summary>The sessions of the releases' logins end in a stop, and only there: a rehearsal ends none, and at the target there are none.</summary>
+    [Fact]
+    public void TheLogins_AreAnArgumentOfOutOnly_AndCanBeMissing()
+    {
+        string[] args = [.. Args("departing", "move-").Chunk(2).Where(a => a[0] != "--logins").SelectMany(a => a)];
+
+        Assert.Null(MoveOptions.Parse(args).Logins);
+        Assert.Equal(["tenant_acme__r_1_8", "tenant_acme__r_1_7"], MoveOptions.Parse([.. args, "--logins", "1.8,1.7,owner"]).Logins!.Roles("tenant_acme"));
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--logins", "1.8,"]));
+        string[][] others = [Args("copied", "move-acme--in-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-")];
+        Assert.All(others, other => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. other, "--logins", "1.8"])));
     }
 
     /// <summary>The lists have the generation of the source at both hubs, or they could not be compared.</summary>

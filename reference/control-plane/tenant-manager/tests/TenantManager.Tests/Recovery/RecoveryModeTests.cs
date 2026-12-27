@@ -109,6 +109,7 @@ public sealed class RecoveryModeTests
         { "POST", "/tenants", "operator" },
         { "PUT", "/tenants/acme/tier", "operator" },
         { "PUT", "/tenants/acme/ring", "operator" },
+        { "PUT", "/tenants/acme/logins", "releaser" },
         { "PUT", "/tenants/acme/cluster", "operator" },
         { "PUT", "/tenants/acme/env", "operator" },
         { "POST", "/tenants/acme/suspension", "operator" },

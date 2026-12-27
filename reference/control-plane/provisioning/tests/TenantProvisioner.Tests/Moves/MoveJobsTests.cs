@@ -238,10 +238,10 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
 
     private readonly List<string> _said = [];
 
-    private Task<SourceResult> RunOutAsync(string folder, ListHeader? header = null, int podsWaitMs = 0, int sayEveryMs = 60_000) =>
+    private Task<SourceResult> RunOutAsync(string folder, ListHeader? header = null, int podsWaitMs = 0, int sayEveryMs = 60_000, int waitMs = 30) =>
         new OutJob(new StopPassword(_stop, _stop, FakeStop.Old) { Pause = TimeSpan.Zero }, _source, _source, new Cipher(_sourceBao.Fields(), _calls), Files(folder))
         {
-            Wait = TimeSpan.FromMilliseconds(30), Pause = TimeSpan.FromMilliseconds(1),
+            Wait = TimeSpan.FromMilliseconds(waitMs), Pause = TimeSpan.FromMilliseconds(1),
             PodsWait = TimeSpan.FromMilliseconds(podsWaitMs), PodsPause = TimeSpan.FromMilliseconds(1), SayEvery = TimeSpan.FromMilliseconds(sayEveryMs), Say = _said.Add,
         }.RunAsync(new MoveTask(header ?? Stop, Declared), Key, CancellationToken.None);
 
@@ -381,6 +381,64 @@ public sealed class MoveJobsTests : IClassFixture<KeyPairs>, IDisposable
         _source.PodsAtCall = call => call < 12 ? 3 : 0; // the count goes on from the run before
         await RunOutAsync(NewFolder(), podsWaitMs: 60_000, sayEveryMs: 0);
         Assert.InRange(_said.Count, 2, 12);
+    }
+
+    /// <summary>A login that is still open would open the next session at once: no session is ended before all are closed (S13).</summary>
+    [Fact]
+    public async Task Out_WaitsUntilTheLoginsOfTheReleasesAreClosed_AndOnlyThenEndsSessions()
+    {
+        _stop.OpenAtLook = look => look < 3 ? ["tenant_acme__r_1_8"] : [];
+        var folder = NewFolder();
+
+        await RunOutAsync(folder, waitMs: 60_000);
+
+        Assert.Equal(["look", "look", "look", "look", "end"], _stop.Asked.Take(5));
+        Assert.Equal("look", _stop.Asked[^1]); // the last thing before the files are finished
+        Assert.True(File.Exists(Path.Combine(folder, "result")));
+    }
+
+    [Fact]
+    public async Task Out_WithALoginThatStaysOpen_NamesIt_AndMakesNoResult()
+    {
+        _stop.OpenAtLook = _ => ["tenant_acme__r_1_8", "tenant_acme__r_1_7"];
+        var folder = NewFolder();
+
+        var e = await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(folder));
+
+        Assert.Contains("tenant_acme__r_1_8, tenant_acme__r_1_7", e.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("end", _stop.Asked);
+        Assert.Empty(_sourceBao.Requests); // nothing was read
+        Assert.False(File.Exists(Path.Combine(folder, "result")));
+    }
+
+    /// <summary>It may have written behind the files, so nobody waits until it is closed again.</summary>
+    [Theory]
+    [InlineData(1)] // seen before the sessions are asked for again
+    [InlineData(2)] // opened while the last sessions ended
+    public async Task Out_WhenALoginWasOpenedMeanwhile_FailsAtOnce(int at)
+    {
+        _stop.OpenAtLook = look => look == at ? ["tenant_acme__r_1_8"] : [];
+        var folder = NewFolder();
+
+        var e = await Assert.ThrowsAsync<PostconditionException>(() => RunOutAsync(folder, waitMs: 60_000));
+
+        Assert.Contains("tenant_acme__r_1_8", e.Message, StringComparison.Ordinal);
+        Assert.Equal(at + 1, _stop.Asked.Count(a => a == "look"));
+        Assert.NotEmpty(_sourceBao.Requests); // the files were made, and are not finished
+        Assert.False(File.Exists(Path.Combine(folder, "result")));
+    }
+
+    [Fact]
+    public async Task Out_AfterAKill_LooksAtTheLoginsAgain()
+    {
+        var folder = NewFolder();
+        await KillAsync(4, () => RunOutAsync(folder)); // in the dump: the first look was good
+        Assert.Equal(["look", "end"], _stop.Asked);
+        _stop.Asked.Clear();
+
+        await RunOutAsync(folder);
+
+        Assert.Equal(["look", "end", "look", "end", "look"], _stop.Asked);
     }
 
     /// <summary>A Pod that came while the lists were made may have written; so may somebody with the old password.</summary>

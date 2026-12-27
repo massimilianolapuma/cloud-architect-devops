@@ -66,7 +66,8 @@
         "database": { "type": "object", "additionalProperties": false, "properties": { "host": { "type": "string" }, "port": { "type": "integer" } } },
         "replicas": { "type": "integer" },
         "migrationDeadlineSeconds": { "type": "integer" },
-        "migrationAsHook": { "type": "boolean" }
+        "migrationAsHook": { "type": "boolean" },
+        "ownLogin": { "type": "boolean" }
       }
     }
   }

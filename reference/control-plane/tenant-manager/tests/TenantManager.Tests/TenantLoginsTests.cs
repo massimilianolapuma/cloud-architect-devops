@@ -1,0 +1,427 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
+using TenantManager.Api.Moves;
+using TenantManager.Api.Recovery;
+using TenantManager.Api.Registry;
+using TenantManager.Tests.Moves;
+using TenantManager.Tests.Support;
+
+namespace TenantManager.Tests;
+
+/// <summary>
+/// The logins of a tenant's releases (ADR 0014): who may ask for which list and when, and that no login that exists is
+/// ever missing in a file, whatever comes in between.
+/// </summary>
+public sealed class TenantLoginsTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+    private static readonly Audit Olga = new("olga", "r");
+    private static readonly LoginList Owner = ["owner"];
+
+    private static LoginList L(params string[] entries) => [.. entries];
+
+    private readonly InMemoryTenantRegistry _registry = new();
+
+    private static Tenant Row(string state = TenantStates.Ready, LoginList? logins = null, LoginList? leave = null, string? phase = null, string tier = Tiers.Standard) =>
+        new("acme", "Acme", TenantEnvironments.Prod, tier, "pool-a", state, 1, Now.AddHours(-1), phase)
+        {
+            Logins = logins, LoginsLeave = leave,
+            HubMove = TenantStates.IsOfMove(state) ? new HubMove { Stop = 1, Hub = "site-b", HubGeneration = 2, Paper = "x", Stored = true, ArrivalGeneration = 2, ArrivalKey = "TUlJ", Build = Records.Build } : null,
+        };
+
+    private Tenant Saved => _registry.GetAsync("acme", default).Result!;
+
+    private Task<RegistryResult> Ask(params string[] logins) => _registry.MoveAsync("acme", Olga, (t, _) => TenantRules.ChangeLogins(t, logins, operator_: true, onPlaceholder: false), default);
+
+    /// <summary>What the file names, whichever of the two fields.</summary>
+    private static string[] Named(Tenant t) => OutboxProcessor.SpecOf(t) is var spec ? [.. (spec.Logins ?? Owner).Concat(spec.LoginsLeave ?? [])] : [];
+
+    private static Decision Asks(Tenant? row, string role, string[] logins, bool placeholder = false) => TenantRules.ChangeLogins(row, logins, role == "operator", placeholder);
+
+    // ---- R1: whatever closes a tenant names every login that exists
+
+    /// <summary>
+    /// 1.5 is asked to leave. A suspension, or an approved offboarding, comes before Argo CD read that file or while its Job
+    /// runs, after the Job refused, or after the second file. 1.5 is in the file until a Job has cleared it.
+    /// </summary>
+    [Theory]
+    [InlineData("before the Job", "suspension")]
+    [InlineData("before the Job", "offboarding")]
+    [InlineData("after its refusal", "suspension")]
+    [InlineData("after its refusal", "offboarding")]
+    [InlineData("after file 2", "suspension")]
+    [InlineData("after file 2", "offboarding")]
+    public async Task R1_AFileThatCloses_NamesEveryLoginThatExists(string when, string how)
+    {
+        _registry.Seed(Row(logins: ["1.7", "1.6", "1.5"]));
+        Assert.Equal(ResultKind.Accepted, (await Ask("1.8", "1.7", "1.6")).Kind);
+        string[] exist = ["1.8", "1.7", "1.6", "1.5"];
+        Assert.Equal(exist, Named(Saved));
+        if (when == "after its refusal")
+        {
+            // At a tenant that was being opened the refusal shows in the state too.
+            _registry.Seed(Saved with { State = TenantStates.Failed });
+        }
+        if (when == "after file 2")
+        {
+            Assert.True(await _registry.SettleLoginsAsync(Saved, [], default));
+            exist = ["1.8", "1.7", "1.6"]; // a Job took what 1.5 had: nothing is in the way of its removal, also in the closed state
+        }
+
+        var result = how == "suspension" ? await _registry.SuspendAsync("acme", Olga, default) : await Offboarded();
+
+        Assert.Equal((ResultKind.Accepted, TenantStates.Suspended), (result.Kind, Saved.State));
+        Assert.Equal(exist, Named(Saved));
+        Assert.Equal(exist, Named(Saved with { State = TenantStates.Deleting }));
+        Assert.Contains("lifecycle: \"suspended\"\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Saved)));
+
+        async Task<RegistryResult> Offboarded()
+        {
+            await _registry.RequestOffboardingAsync("acme", new Audit("ann", "r"), default);
+            return await _registry.ApproveOffboardingAsync("acme", new Audit("bob", "r"), 0, default);
+        }
+    }
+
+    [Theory]
+    [InlineData(TenantStates.Provisioning)]
+    [InlineData(TenantStates.Ready)]
+    [InlineData(TenantStates.Failed)]
+    [InlineData(TenantStates.Suspended)]
+    [InlineData(TenantStates.Deleting)]
+    [InlineData(TenantStates.Departing)]
+    [InlineData(TenantStates.Departed)]
+    [InlineData(TenantStates.Arriving)]
+    public void InEveryStateOfATenantThatIsHere_TheFileHasBothFields(string state)
+    {
+        var file = GitCliWriter.Render(OutboxProcessor.SpecOf(Row(state, ["1.8", "1.7"], ["1.6", "owner"])));
+
+        Assert.Contains("logins: [\"1.8\", \"1.7\"]\nloginsLeave: [\"1.6\", \"owner\"]\n", file);
+        Assert.Equal(file.Split('\n').Where(l => l.StartsWith("logins")), GitCliWriter.Closed(file.Replace("\"purge\"", "\"active\""))!.Split('\n').Where(l => l.StartsWith("logins")));
+    }
+
+    // ---- the list itself
+
+    /// <summary>The text of the interface, section 7.1: the tenant chart computes the same.</summary>
+    [Fact]
+    public void TheDigest_IsOfTheEntries_SortedByByte()
+    {
+        LoginList list = ["1.8", "1.7", "owner"];
+        Assert.Equal("16da37d7", list.Digest);
+        Assert.Equal("16da37d7", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("1.7,1.8,owner")))[..8]);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("1.10,1.9")))[..8], L("1.9", "1.10").Digest);
+    }
+
+    [Fact]
+    public void AList_IsNewestFirst_TheOwnerLast_AndComparedByWhatItHolds()
+    {
+        LoginList list = ["owner", "1.9", "2.0", "1.10"];
+        Assert.Equal(["2.0", "1.10", "1.9", "owner"], list);
+        Assert.Equal(list, L("1.10", "2.0", "1.9", "owner"));
+        Assert.Equal(new HubMove { Before = Left(list) }, new HubMove { Before = Left([.. list]) });
+        Assert.Equal(list, JsonSerializer.Deserialize<LoginList>(JsonSerializer.Serialize(list)));
+        Assert.Null(JsonSerializer.Deserialize<DepartedBefore>(JsonSerializer.Serialize(Left(null)))!.Unknown);
+        Assert.Throws<ArgumentException>(() => L("1.8.1"));
+    }
+
+    private static DepartedBefore Left(LoginList? logins, LoginList? leave = null) => new(3, Records.B, 4, "departure", 7, ClosedMarks.None, null) { Logins = logins, LoginsLeave = leave };
+
+    [Theory]
+    [InlineData("1.8", "1.8")]
+    [InlineData("01.8")]
+    [InlineData("1.8.1")]
+    [InlineData("v1.8")]
+    [InlineData("1.10000")]
+    [InlineData("1.8\n")]
+    [InlineData("Owner")]
+    [InlineData("")]
+    [InlineData]
+    [InlineData("1.9", "1.8", "1.7", "1.6", "owner")]
+    public void WhatIsNoList_IsRefused(params string[] logins)
+    {
+        Assert.NotNull(LoginList.WhyNot(logins));
+        Assert.Equal(ResultKind.Conflict, Asks(Row(), "operator", logins).Kind);
+    }
+
+    // ---- who may ask, in which state (the table of section 4)
+
+    public static TheoryData<string, bool, string, ResultKind> Answers => new()
+    {
+        { TenantStates.Ready, false, "releaser", ResultKind.Accepted },
+        { TenantStates.Ready, false, "operator", ResultKind.Accepted },
+        { TenantStates.Ready, true, "releaser", ResultKind.Conflict },
+        { TenantStates.Ready, true, "operator", ResultKind.Accepted },
+        { TenantStates.Failed, false, "releaser", ResultKind.Forbidden },
+        { TenantStates.Failed, false, "operator", ResultKind.Accepted },
+        { TenantStates.Failed, true, "releaser", ResultKind.Forbidden },
+        { TenantStates.Failed, true, "operator", ResultKind.Accepted },
+        { TenantStates.Suspended, false, "releaser", ResultKind.Forbidden },
+        { TenantStates.Suspended, false, "operator", ResultKind.Accepted },
+        { TenantStates.Suspended, true, "releaser", ResultKind.Forbidden },
+        { TenantStates.Suspended, true, "operator", ResultKind.Accepted },
+    };
+
+    [Theory]
+    [MemberData(nameof(Answers))]
+    public void InTheseStates_TheAnswerIsThatOfTheTable(string state, bool waits, string role, ResultKind answer)
+    {
+        var row = Row(state, ["1.8", "1.7"], waits ? [] : null);
+        Assert.Equal(answer, Asks(row, role, ["1.9", "1.8", "1.7"]).Kind);
+        Assert.Equal(answer, Asks(row with { LoginsLeave = waits ? ["1.6"] : null }, role, ["1.9", "1.8", "1.7"]).Kind);
+    }
+
+    [Theory]
+    [InlineData("releaser")]
+    [InlineData("operator")]
+    public void InAnyOtherState_AndForTheListThatIsThere_NobodyGetsOne(string role)
+    {
+        foreach (var state in new[] { TenantStates.Provisioning, TenantStates.Migrating, TenantStates.Deleting, TenantStates.Deleted, TenantStates.Departing, TenantStates.Departed, TenantStates.Arriving, TenantStates.Refused })
+        {
+            Assert.Equal((state, ResultKind.Conflict), (state, Asks(Row(state, ["1.7"]), role, ["1.8", "1.7"]).Kind));
+        }
+        Assert.Equal(ResultKind.NotFound, Asks(null, role, ["1.8"]).Kind);
+        Assert.Contains("already", Asks(Row(logins: ["1.8", "1.7"]), role, ["1.7", "1.8"]).Reason);
+        Assert.Contains("already", Asks(Row(), role, ["owner"]).Reason); // no list is the same as that
+        Assert.Contains("rehearsal", Asks(Row() with { HubMove = new HubMove { Rehearsal = 3, Rehearsing = true } }, role, ["1.8", "owner"]).Reason);
+        foreach (var state in new[] { TenantStates.Ready, TenantStates.Failed, TenantStates.Suspended })
+        {
+            Assert.Contains("premium", Asks(Row(state, tier: Tiers.Premium), role, ["1.8", "owner"]).Reason);
+        }
+        Assert.Contains("in doubt", Asks(Row(TenantStates.Suspended) with { HubMove = new HubMove { Doubt = "a record" } }, "operator", ["1.8", "owner"]).Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The names of the Jobs carry the list as the file has it. Asked for in another order it is the same list, and no Job starts for nothing.</summary>
+    [Fact]
+    public async Task TheFile_HasOneOrder_WhateverTheRequestHad()
+    {
+        string File() => GitCliWriter.Render(OutboxProcessor.SpecOf(Saved));
+        _registry.Seed(Row(logins: ["1.7", "1.6", "1.5", "1.4"]));
+        await Ask("1.6", "1.8");
+        var one = File();
+        _registry.Seed(Row(logins: ["1.4", "1.5", "1.6", "1.7"]));
+        await Ask("1.8", "1.6");
+        Assert.Equal(one, File());
+        Assert.EndsWith("logins: [\"1.8\", \"1.6\"]\nloginsLeave: [\"1.7\", \"1.5\", \"1.4\"]\n", one);
+        Assert.Equal(ResultKind.Conflict, (await Ask("1.6", "1.8")).Kind);
+    }
+
+    // ---- the owner (the table of section 3.4)
+
+    [Theory]
+    [InlineData("releaser", false, ResultKind.Forbidden)]
+    [InlineData("releaser", true, ResultKind.Accepted)]
+    [InlineData("operator", false, ResultKind.Accepted)]
+    [InlineData("operator", true, ResultKind.Accepted)]
+    public void TheOwner_IsTakenOut_ByAnOperator_OrOnThePlaceholder(string role, bool placeholder, ResultKind answer)
+    {
+        foreach (var row in new[] { Row(), Row(logins: ["1.7", "owner"]) }) // no list is the owner's
+        {
+            var decision = Asks(row, role, ["1.8", "1.7"], placeholder);
+            Assert.Equal(answer, decision.Kind);
+            if (answer == ResultKind.Accepted)
+            {
+                var next = TenantRules.Apply(row, decision, Now);
+                Assert.Equal(L("1.8", "1.7"), next.Logins);
+                Assert.Equal(Owner, next.LoginsLeave);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("releaser")]
+    [InlineData("operator")]
+    public void TheOwner_IsPutInByNobody_AlsoWhileItLeaves(string role)
+    {
+        foreach (var placeholder in new[] { false, true })
+        {
+            Assert.False(Asks(Row(logins: ["1.8", "1.7"]), role, ["1.8", "1.7", "owner"], placeholder).Writes);
+            Assert.False(Asks(Row(logins: ["1.8", "1.7"], leave: ["owner"]), role, ["1.8", "1.7", "owner"], placeholder).Writes);
+        }
+    }
+
+    // ---- what the row says afterwards
+
+    [Fact]
+    public async Task AChange_LeavesTheStateAlone_AndSaysFromAndTo()
+    {
+        _registry.Seed(Row());
+        var before = Saved;
+
+        var after = (await Ask("1.8", "owner")).Tenant!;
+
+        Assert.Equal((TenantStates.Ready, 0), (after.State, after.LoginsLeave!.Count)); // nothing leaves, and it waits
+        Assert.True(after.UpdatedAt > before.UpdatedAt);
+        Assert.Equal(new OutboxEntry("acme", 1, OutboxKinds.ChangeLogins), Assert.Single(_registry.Outbox));
+        var said = Assert.Single(_registry.Events);
+        Assert.Equal(EventKinds.ChangeLogins, said.Kind);
+        Assert.Equal("""{"from":null,"to":["1.8","owner"],"leave":[]}""", said.Detail!.ToJsonString());
+        Assert.Equal("olga", said.Subject);
+    }
+
+    /// <summary>One over the other: whatever stood in either field and is not in the new list still leaves.</summary>
+    [Fact]
+    public async Task TwoRequestsOfAnOperator_LoseNoLogin()
+    {
+        _registry.Seed(Row(logins: ["1.7", "1.6", "1.5"]));
+
+        await Ask("1.8", "1.7");
+        await Ask("1.9", "1.6");
+
+        Assert.Equal(L("1.9", "1.6"), Saved.Logins);
+        Assert.Equal(L("1.8", "1.7", "1.5"), Saved.LoginsLeave);
+    }
+
+    /// <summary>The tenant chart takes eight. More would be a file that nobody can render, also one that closes the tenant.</summary>
+    [Fact]
+    public void MoreThanEightThatLeave_AreRefused()
+    {
+        var row = Row(logins: ["1.9", "1.8", "1.7", "1.6"], leave: ["1.5", "1.4", "1.3", "1.2", "1.1"]);
+        Assert.Contains("eight", Asks(row, "operator", ["2.0"]).Reason);
+        Assert.Equal(ResultKind.Accepted, Asks(row, "operator", ["2.0", "1.9"]).Kind);
+    }
+
+    /// <summary>S7: null only when the file without `loginsLeave` is applied too. In between nobody asks for a list, and no stop begins.</summary>
+    [Fact]
+    public async Task AListThatIsSettled_GoesThroughASecondFile()
+    {
+        _registry.Seed(Row(logins: ["1.8", "1.7"], leave: ["1.6"]));
+
+        Assert.True(await _registry.SettleLoginsAsync(Saved, [], default));
+        Assert.Equal((TenantStates.Ready, 0), (Saved.State, Saved.LoginsLeave!.Count));
+        Assert.Equal(["1.8", "1.7"], Named(Saved));
+        Assert.Equal(OutboxKinds.ChangeLogins, Assert.Single(_registry.Outbox).Kind);
+        Assert.DoesNotContain(_registry.Events, e => e.Kind == EventKinds.LoginsSettled);
+        Assert.Equal(ResultKind.Conflict, Asks(Saved, "releaser", ["1.9", "1.8", "1.7"]).Kind);
+        IsHeldBack(Saved);
+
+        Assert.True(await _registry.SettleLoginsAsync(Saved, [], default));
+        Assert.Null(Saved.LoginsLeave);
+        Assert.Single(_registry.Outbox); // the file is the same
+        Assert.Single(_registry.Events, e => e.Kind == EventKinds.LoginsSettled);
+        Assert.Throws<InvalidOperationException>(() => TenantRules.LoginsSettled(Saved));
+    }
+
+    private static void IsHeldBack(Tenant row)
+    {
+        var arrival = Records.Arrival(2);
+        Assert.Contains("logins", TenantRules.StopForMove(row, [], arrival, "", Records.A).Reason);
+        Assert.Contains("logins", TenantRules.StartRehearsal(row, arrival, "", Records.A).Reason);
+        Assert.Equal(ResultKind.Accepted, TenantRules.StopForMove(row with { LoginsLeave = null }, [], arrival, "", Records.A).Kind);
+        Assert.Equal(ResultKind.Accepted, TenantRules.StartRehearsal(row with { LoginsLeave = null }, arrival, "", Records.A).Kind);
+    }
+
+    /// <summary>A tier change takes the data to another server, where no login of a release is made yet.</summary>
+    [Fact]
+    public void ATierChange_IsRefused_WhileTheTenantHasAList()
+    {
+        Assert.Equal(ResultKind.Accepted, TenantRules.ChangeTier(Row(), Tiers.Premium, "pool-a").Kind);
+        foreach (var leave in new LoginList?[] { null, [], ["1.7"] })
+        {
+            Assert.Contains("logins", TenantRules.ChangeTier(Row(logins: ["1.8", "owner"], leave: leave), Tiers.Premium, "pool-a").Reason);
+        }
+    }
+
+    [Fact]
+    public async Task ATenantOnboardedAgain_BeginsWithoutAList()
+    {
+        _registry.Seed(Row(TenantStates.Deleted, ["1.8"], []));
+        var again = (await _registry.OnboardAsync(new NewTenant("acme", "Acme", "prod", "standard", "pool-a", "customer", "standard"), Olga, default)).Tenant!;
+        Assert.Equal((null, null), (again.Logins, again.LoginsLeave));
+    }
+
+    // ---- a return to a hub that still has the old copy (S3, the table of section 4)
+
+    private static readonly LoginList OfThen = ["1.4", "1.3"], ThatLeft = ["1.2"], OfNow = ["1.8", "1.7"];
+
+    private static Tenant Returning() => Do(Row(TenantStates.Departed, OfThen, ThatLeft) with
+    {
+        HubMove = new HubMove { Stop = 3, Hub = Records.B, HubGeneration = 2, Paper = Records.Departure().Render(), Stored = true, Taken = true, HasDeparted = true, ReturnFrom = Records.B, ReturnGeneration = 2, ReturnAskedBy = "x", ReturnAgreedBy = "y" },
+    }, row => TenantRules.Arrive(row, new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build, "") { Logins = OfNow }, Records.A, Now));
+
+    private static Tenant Do(Tenant row, Func<Tenant, Decision> rule)
+    {
+        var decision = rule(row);
+        Assert.True(decision.Kind == ResultKind.Accepted, decision.Reason);
+        return decision.NewRow ?? TenantRules.Apply(row, decision, Now);
+    }
+
+    private static (string? Word, LoginList? Logins, LoginList? Leave) InFile(Tenant t) => OutboxProcessor.SpecOf(t) is var s ? (s.Move, s.Logins, s.LoginsLeave) : default;
+
+    [Fact]
+    public void AReturn_NamesTheLoginsOfTheLifeBefore_UntilThatCopyIsGone()
+    {
+        var prepared = Returning();
+        Assert.Equal(OfNow, prepared.Logins);
+        Assert.Equal((TenantRules.Prepared, OfThen, ThatLeft), InFile(prepared));
+
+        var gone = Do(prepared, r => TenantRules.OldCopySeenGone(r, true));
+        Assert.Equal((TenantRules.Prepared, null, null), InFile(gone));
+
+        var arriving = gone with { HubMove = gone.HubMove! with { Paper = "arrival", Stored = true } };
+        Assert.Equal((TenantStates.Arriving, OfNow, null), InFile(arriving));
+        var refused = Do(arriving, r => TenantRules.Refuse(r, null, Records.A)); // its own database goes: the logins of that
+        Assert.Equal((TenantStates.Refused, OfNow, null), InFile(refused));
+        Assert.Equal((TenantStates.Refused, null, null), InFile(Do(refused, r => TenantRules.OldCopySeenGone(r, true))));
+
+        // Given up before the old copy was gone: it goes on going, with its own logins.
+        Assert.Equal((TenantStates.Refused, OfThen, ThatLeft), InFile(Do(prepared, r => TenantRules.Refuse(r, null, Records.A))));
+    }
+
+    /// <summary>Departed again. The copy is gone by then, and its logins with it; where it is not, they are those of that life.</summary>
+    [Fact]
+    public void AReturnThatIsRefused_PutsTheLoginsOfTheLifeBeforeBack_OrNoneIfTheCopyIsGone()
+    {
+        var refused = Do(Returning(), r => TenantRules.Refuse(r, null, Records.A));
+        var stored = refused with { HubMove = refused.HubMove! with { Stored = true } };
+        var seen = Do(stored, r => TenantRules.OldCopySeenGone(r, true));
+        var departed = Do(seen, r => TenantRules.ArrivalSeenGone(r, true));
+        Assert.Equal((TenantStates.Departed, true, null, null), (departed.State, departed.HubMove!.CopyGone, departed.Logins, departed.LoginsLeave));
+
+        var still = Do(stored with { HubMove = stored.HubMove! with { Stored = false, ArrivalGone = true } }, r => TenantRules.RecordStored(r, r.HubMove!.Paper!, Now));
+        Assert.Equal((TenantStates.Departed, false, OfThen, ThatLeft), (still.State, still.HubMove!.CopyGone, still.Logins, still.LoginsLeave));
+    }
+
+    /// <summary>The list is part of the plan: another one is another preparation.</summary>
+    [Fact]
+    public void AnArrivalWithAnotherList_IsNotTheOneThatWasPrepared()
+    {
+        var plan = new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build, "") { Logins = OfNow };
+        var row = Returning();
+        Assert.True(TenantRules.IsPrepared(row, plan with { Logins = [.. OfNow] }));
+        Assert.False(TenantRules.IsPrepared(row, plan with { Logins = ["1.8"] }));
+        Assert.False(TenantRules.IsPrepared(row, plan with { Logins = null }));
+    }
+
+    /// <summary>After a recovery the records do not know the list, as they do not know the columns: the same call brings both back, and no login that is known is lost.</summary>
+    [Fact]
+    public void AnArrivalThatLostItsColumns_GetsItsListBackWithThem()
+    {
+        var plan = new ArrivalPlan("acme", "Acme", "prod", "standard", "customer", "standard", "pool-a", Records.B, 2, Records.Build, "") { Logins = OfNow };
+        var lost = Row(TenantStates.Arriving) with { HubMove = new HubMove { Hub = Records.B, HubGeneration = 2, Build = Records.Build, Paper = "arrival", Stored = true } };
+
+        Assert.Equal((OfNow, Owner), Lists(lost)); // its file had none, so the pair of the owner was made
+        Assert.Equal((OfNow, L("1.6", "owner")), Lists(lost with { Logins = ["owner"], LoginsLeave = ["1.8", "1.6"] }));
+        Assert.Equal((OfNow, []), Lists(lost with { Logins = OfNow, LoginsLeave = [] }));
+        plan = plan with { Logins = null };
+        Assert.Equal((OfNow, []), Lists(lost with { Logins = OfNow, LoginsLeave = [] }));
+
+        (LoginList?, LoginList?) Lists(Tenant row) => Do(row, r => TenantRules.Arrive(r, plan, Records.A, Now)) is var next ? (next.Logins, next.LoginsLeave) : default;
+    }
+
+    /// <summary>The comparison reads what the writer writes, and takes no other spelling for it.</summary>
+    [Fact]
+    public void TheComparison_ReadsBothFields_AndOnlyAsTheyAreWritten()
+    {
+        var file = GitCliWriter.Render(OutboxProcessor.SpecOf(Row(logins: ["1.8", "owner"], leave: ["1.7"])));
+        var read = TenantFile.Parse("tenants/acme.yaml", file);
+        Assert.Equal((L("1.8", "owner"), L("1.7")), (read.Logins, read.LoginsLeave));
+        Assert.Null(TenantFile.Parse("tenants/acme.yaml", GitCliWriter.Render(OutboxProcessor.SpecOf(Row()))).Logins);
+        foreach (var (was, now) in new[] { ("[\"1.8\", \"owner\"]", "[\"owner\", \"1.8\"]"), ("[\"1.8\", \"owner\"]", "[]"), ("[\"1.8\", \"owner\"]", "[\"1.8\",\"owner\"]"), ("[\"1.8\", \"owner\"]", "\"1.8\""),
+            ("[\"1.8\", \"owner\"]", "[1.8]"), ("[\"1.7\"]", "[\"1.8\"]"), ("[\"1.7\"]", "[\"1.7\", \"1.7\"]"), ("logins: [\"1.8\", \"owner\"]\nloginsLeave: [\"1.7\"]\n", "loginsLeave: [\"owner\"]\n") })
+        {
+            Assert.Throws<RecoveryRefusedException>(() => TenantFile.Parse("tenants/acme.yaml", file.Replace(was, now)));
+        }
+    }
+}

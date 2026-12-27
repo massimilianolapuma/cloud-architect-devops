@@ -29,7 +29,7 @@ spec:
           {{- include "product.drImage" . | nindent 10 }}
           args: [serve]
           env:
-            {{- include "product.drEnv" (dict "root" . "secret" (include "product.appSecret" .)) | nindent 12 }}
+            {{- include "product.drEnv" (dict "root" . "secret" (include "product.loginSecret" .)) | nindent 12 }}
           readinessProbe:
             exec: {command: [test, -f, /tmp/ready]}
             periodSeconds: 3

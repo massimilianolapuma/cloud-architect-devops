@@ -55,7 +55,8 @@ public sealed record JobOptions(
     Moves.LoadMark? Accepted = null,
     long? SourceGeneration = null,
     string? MoveFolder = null,
-    bool KeepKey = false)
+    bool KeepKey = false,
+    LoginList? Logins = null)
 {
     /// <summary>The tenant's server, with its CA.</summary>
     public DbEndpoint Database => new(Target.DbHost, Target.DbPort, CaFile: DbCaFile);
@@ -75,7 +76,7 @@ public sealed record JobOptions(
         "--openbao-address", "--openbao-ca-file", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount",
         "--move-phase", "--source-credential-secret", "--source-db-host",
         "--db-ca-file", "--source-db-ca-file", "--move-state", "--generation", "--stop",
-        "--source-result", "--source-stop", "--source-generation", "--move-folder", "--keep-key",
+        "--source-result", "--source-stop", "--source-generation", "--move-folder", "--keep-key", LoginList.Flag,
     ];
 
     public static JobOptions Parse(IReadOnlyList<string> args)
@@ -136,6 +137,12 @@ public sealed record JobOptions(
         {
             throw new ArgumentException("--keep-key true is for --mode deprovision of a standard tenant, without a tier change");
         }
+        // A premium tenant has no list yet, and none during a tier change (ADR 0014).
+        var logins = values.ContainsKey(LoginList.Flag) ? LoginList.Parse(Get(LoginList.Flag)) : null;
+        if (logins is not null && (Get("--tier") != "standard" || move is not null))
+        {
+            throw new ArgumentException($"{LoginList.Flag} is for a standard tenant, without a tier change");
+        }
         var host = Get("--db-host");
         var target = TenantTarget.Create(
             Get("--tenant"), Get("--tier"), Get("--db-name"), Get("--tenant-namespace"), host, 5432);
@@ -147,7 +154,7 @@ public sealed record JobOptions(
             state, generation, stop,
             values.ContainsKey("--source-result") ? new Moves.LoadMark(false, Number("--source-stop", Get("--source-stop")), Moves.MoveOptions.ResultHash(Get("--source-result"))) : null,
             values.ContainsKey("--source-generation") ? Number("--source-generation", Get("--source-generation")) : null,
-            values.ContainsKey("--move-folder") ? Get("--move-folder") : null, keep is not null);
+            values.ContainsKey("--move-folder") ? Get("--move-folder") : null, keep is not null, logins);
     }
 
     /// <summary>A generation or the number of a stop: from 1 up, written in one way only.</summary>
@@ -186,7 +193,7 @@ public sealed record JobOptions(
     public override string ToString() =>
         string.Create(CultureInfo.InvariantCulture, $"{Mode} tenant {Target.Id} ({Target.Tier}), credential {SecretNamespace}/{SecretName}")
         + (Move is { } m ? $", move phase {m}, source {Source!.SecretNamespace}/{Source.SecretName}" : "")
-        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "") + (KeepKey ? ", the transit key stays" : "");
+        + (MoveState is { } s ? $", {s} with generation {Generation}" : "") + (Stop is { } n ? $", stop {n}" : "") + (KeepKey ? ", the transit key stays" : "") + (Logins is { } l ? $", logins {l}" : "");
 }
 
 /// <summary>
@@ -194,11 +201,11 @@ public sealed record JobOptions(
 /// OpenBao login: <c>freeze</c>, in the copy phase of a tier change, and <c>end-sessions</c>, before a
 /// purge drops the database.
 /// </summary>
-public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName, string DbCaFile)
+public sealed record DatabaseJobOptions(string Mode, string TenantId, string SecretNamespace, string SecretName, string DbHost, string DbName, string DbCaFile, LoginList? Logins = null)
 {
     public DbEndpoint Database => new(DbHost, 5432, CaFile: DbCaFile);
 
-    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name", "--db-ca-file"];
+    private static readonly string[] Flags = ["--mode", "--tenant", "--credential-secret", "--db-host", "--db-name", "--db-ca-file", LoginList.Flag];
 
     public static DatabaseJobOptions Parse(IReadOnlyList<string> args)
     {
@@ -211,6 +218,10 @@ public sealed record DatabaseJobOptions(string Mode, string TenantId, string Sec
         {
             throw new ArgumentException("--mode must be freeze or end-sessions");
         }
+        if (mode == "freeze" && values.ContainsKey(LoginList.Flag))
+        {
+            throw new ArgumentException($"--mode freeze takes no {LoginList.Flag}: a tenant with a list does not change its tier");
+        }
         var id = Get("--tenant");
         if (!TenantIds.IsValid(id))
         {
@@ -222,8 +233,9 @@ public sealed record DatabaseJobOptions(string Mode, string TenantId, string Sec
             throw new ArgumentException($"database {db} is not tenant {id}'s");
         }
         var secret = JobOptions.SecretRef(Get("--credential-secret"), "--credential-secret");
-        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db, Get("--db-ca-file"));
+        return new DatabaseJobOptions(mode, id, secret[0], secret[1], Get("--db-host"), db, Get("--db-ca-file"),
+            values.ContainsKey(LoginList.Flag) ? LoginList.Parse(Get(LoginList.Flag)) : null);
     }
 
-    public override string ToString() => $"{Mode} tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}";
+    public override string ToString() => $"{Mode} tenant {TenantId}, database {DbName}, credential {SecretNamespace}/{SecretName}" + (Logins is { } l ? $", logins {l}" : "");
 }

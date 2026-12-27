@@ -1,6 +1,7 @@
-// L6 to L8 of `task db-releases:check`, alone and with no driver. L6 and L7 are rules that the three languages share.
+// L6 to L9 of `task db-releases:check`, alone and with no driver. L6, L7 and L9 are rules that the three languages share.
 // L6: when a client may skip the check of the server's certificate; what the drivers do with it is in tls-wire.mjs.
 // L7: the name of a release's login, which no other tenant can have.
+// L9: who gets rights at the end of a run: nobody while the login of the run's own release is missing.
 // L8: the .NET migrator takes a right on every object on which it gives one. It reads the SQL and does not run it:
 // that the login can then be dropped is a case of E2 in cases.mjs, on the engines.
 import { after, test } from 'node:test';
@@ -93,5 +94,28 @@ for (const [engine, contract] of [['postgres', 'postgres.sql'], ['sqlserver', 's
     const [{ give, take }] = dotnet('rights', [[engine, 'tenant_acme__r_1_5', ...new Set([...tables, 'applied'])]]); // on .NET EF Core makes the list itself
     const [given, taken] = [objects(give, 'GRANT', 'TO'), objects(take, 'REVOKE ALL', 'FROM')]; assert.ok(given.has('app.item') && given.has('release.started'));
     assert.deepEqual([...given].filter((o) => !taken.has(o)), []);
+  });
+}
+
+test('L8 dotnet, postgres: on a new database, before the first table, the schema app is not named: it is not there', () => {
+  const [{ take }] = dotnet('rights-before', [['postgres', 'tenant_acme__r_1_5', 'state', 'started']]); assert.ok(take.some((s) => / ON SCHEMA release FROM /.test(s)));
+  assert.deepEqual(take.filter((s) => /\bapp\b/.test(s)), []);
+});
+
+const receiving = {
+  python: (q) => python('import names; print(json.dumps([names.receivers(*x) for x in json.load(sys.stdin)]))', q),
+  typescript: async (q) => { const n = await import('../typescript/names.ts'); return q.map((x) => n.receivers(...x)); },
+  dotnet: (q) => dotnet('receivers', q.map(([owner, own, releases, there]) => [owner, own, releases.map((r) => r ?? '').join(','), there.join(',')])),
+};
+for (const [language, ask] of Object.entries(receiving)) {
+  test(`L9 ${language}: without the login of the own release nobody gets rights; another release without a login is passed over`, async () => {
+    const login = (r, owner = 'tenant_acme') => `${owner}__r_${r.replace('.', '_')}`; const run = (own, releases, there) => ['tenant_acme', own, releases, there];
+    const [l5, l6] = [login('1.5'), login('1.6')];
+    assert.deepEqual(await ask([
+      run('1.6', ['1.6', '1.5'], [l5]), run('1.6', ['1.6', null], []), run('1.5', ['1.6', '1.5'], [l6]), // its own is missing: a move forward, a new tenant, a way back
+      run('1.6', ['1.6', '1.5'], [l5, login('1.6', 'tenant_acme_corp'), 'tenant_acme_1_6']), // the names of others are not its own
+      run('1.6', ['1.6', '1.5'], [l6, l5]), run('1.6', ['1.6', null], [l6]), run('1.6', ['1.6', '1.5'], [l6]), // the one before is missing: no error
+      run('1.6', ['1.6'], [l5, l6]), // 1.5 is shut out
+    ]), [null, null, null, null, { give: [l6, l5], lacking: [] }, { give: [l6], lacking: [] }, { give: [l6], lacking: ['1.5'] }, { give: [l6], lacking: [] }]);
   });
 }

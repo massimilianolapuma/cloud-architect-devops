@@ -174,6 +174,13 @@ public sealed record HubMove
 /// <summary>The row of a departed tenant, as far as a return that is refused needs it again.</summary>
 public sealed record DepartedBefore(int Generation, string Hub, int HubGeneration, string Paper, int Stop, string Mark, DateTimeOffset? PurgeAfter)
 {
+    /// <summary>The logins of that life, which the file names until its copy is gone (<see cref="TenantRules.LoginsInFile"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LoginList? Logins { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LoginList? LoginsLeave { get; init; }
+
     /// <summary>As in <see cref="HubMove.Unknown"/>.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Unknown { get; init; }

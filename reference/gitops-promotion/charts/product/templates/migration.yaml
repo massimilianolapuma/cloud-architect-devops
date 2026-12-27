@@ -17,8 +17,13 @@ metadata:
     argocd.argoproj.io/sync-wave: "10"
     {{- end }}
 spec:
-  backoffLimit: 0
+  backoffLimit: 2
+  podReplacementPolicy: Failed
   activeDeadlineSeconds: {{ .Values.product.migrationDeadlineSeconds }}
+  # 10: the migration is wrong. 11: refused, and no data was changed. Neither gets better by itself; the rest is tried again.
+  podFailurePolicy:
+    rules:
+      - {action: FailJob, onExitCodes: {operator: In, values: [10, 11]}}
   template:
     metadata:
       labels:
@@ -27,6 +32,9 @@ spec:
     spec:
       restartPolicy: Never
       {{- include "product.podSecurity" . | nindent 6 }}
+      {{- with include "product.databaseDns" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
       containers:
         - name: migrate
           image: {{ include "product.image" . }}
@@ -34,21 +42,29 @@ spec:
             - bash
             - -euc
             - |
+              {{ include "product.databaseHost" . }}
               sql() { psql -X -qAt -v ON_ERROR_STOP=1 -c "$1"; }
               export PGOPTIONS="-c client_min_messages=warning"
               for _ in $(seq 10); do sql "select 1" >/dev/null && break; sleep 2; done
               echo "migrating to ${BUILD}, attempt ${ATTEMPT}"
               sql "create table if not exists builds (build text primary key, runs int not null)"
               if [ "$(sql "select to_regclass('proof_slow') is not null")" = t ]; then sql "select pg_sleep(seconds) from proof_slow" >/dev/null; fi
-              if [ "$(sql "select to_regclass('proof_blocked') is not null")" = t ]; then echo "blocked by the data"; exit 1; fi
+              if [ "$(sql "select to_regclass('proof_blocked') is not null")" = t ]; then echo "blocked by the data"; exit 10; fi
               sql "insert into builds values ('${BUILD}', 1) on conflict (build) do update set runs = builds.runs + 1"
               echo "migrated"
           env:
             - {name: BUILD, value: {{ .Values.release.build | quote }}}
             - {name: ATTEMPT, value: {{ .Values.release.attempt | quote }}}
-            {{- include "product.databaseEnv" . | nindent 12 }}
+            {{- include "product.databaseEnv" (dict "root" . "as" "db-credentials") | nindent 12 }}
           resources:
             requests: {cpu: 5m, memory: 16Mi}
             limits: {cpu: 200m, memory: 64Mi}
           {{- include "product.containerSecurity" . | nindent 10 }}
+          {{- if .Values.product.ownLogin }}
+          volumeMounts:
+            - {name: db-ca, mountPath: /db-ca, readOnly: true}
+      volumes:
+        - name: db-ca
+          secret: {secretName: db-ca, items: [{key: ca.crt, path: ca.crt}]}
+          {{- end }}
 {{- end }}

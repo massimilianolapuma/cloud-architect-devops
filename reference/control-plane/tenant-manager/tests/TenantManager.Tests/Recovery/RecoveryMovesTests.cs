@@ -840,4 +840,85 @@ public sealed class RecoveryMovesTests : IClassFixture<SignersFixture>, IDisposa
         Store(Records.Arrival());
         Assert.Equal(VerdictKind.Arriving, (await Recovered()).Verdict.Kind);
     }
+
+    // ---- the logins of the releases (ADR 0014, S2 and S3)
+
+    private static LoginList L(params string[] entries) => [.. entries];
+
+    /// <summary>A departed tenant whose copy is here: its logins are named by its closed file, with the one that only the cluster knows.</summary>
+    [Fact]
+    public async Task ADepartedTenant_KeepsTheLoginsOfItsCopy()
+    {
+        _s.Tenant("acme", "ready/1", cluster: "suspended/1");
+        _s.Registry.Seed(Acme with { Logins = L("1.7") });
+        _s.Login("acme", "1.7");
+        _s.Login("acme", "1.8");
+        Store(Records.Arrival(), Records.Copied(), Records.Departure());
+
+        Assert.Equal(VerdictKind.Departed, (await Recovered()).Verdict.Kind);
+
+        Assert.Equal((L("1.7"), L("1.8")), (Acme.Logins, Acme.LoginsLeave));
+        Assert.Contains("move: \"departed\"\nlogins: [\"1.7\"]\nloginsLeave: [\"1.8\"]\n", _s.FileOf("acme"));
+    }
+
+    /// <summary>
+    /// A return whose `arrival` is not stored: the old copy goes with its own logins, one of which only the cluster knows. The list that the
+    /// arrival brought stays in the row. The registry is of then, or it is from before the return, and only the records know of that.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReturn_KeepsTheLoginsOfBothLives(bool rowIsOfNow)
+    {
+        if (rowIsOfNow)
+        {
+            _hub = Records.B;
+            Store(FromHere(Records.Arrival()), FromHere(Records.Departure()));
+            _s.Tenant("acme", "arriving/3", cluster: "suspended/1");
+            _s.Registry.Seed(Acme with
+            {
+                Logins = L("1.8", "1.7"),
+                HubMove = new HubMove { Hub = Records.A, HubGeneration = 2, Build = Records.Build, EncryptedColumns = "", Paper = Records.Arrival(3).Render(), OldCopy = true, Before = new DepartedBefore(1, Records.A, 2, "departure", 3, ClosedMarks.None, null) { Logins = L("1.5") } },
+            });
+        }
+        else
+        {
+            _s.Tenant("acme", "ready/1", "active/1", list: "ready/1", cluster: "active/1");
+            _s.Registry.Seed(Acme with { Logins = L("1.5") });
+            Store(Records.Arrival(), Records.Departure(), Records.Taken(), Records.Arrival(3, Records.B, Records.A));
+        }
+        _s.Login("acme", "1.5");
+        _s.Login("acme", "1.4");
+
+        var entry = await Recovered();
+
+        Assert.Equal((VerdictKind.Arriving, 3), (entry.Verdict.Kind, entry.Verdict.Generation));
+        Assert.Equal(L("1.5"), Acme.HubMove!.Before!.Logins);
+        var spec = OutboxProcessor.SpecOf(Acme);
+        if (rowIsOfNow)
+        {
+            Assert.Equal(L("1.8", "1.7"), Acme.Logins);
+            Assert.Equal((TenantRules.Prepared, L("1.5"), L("1.4")), (spec.Move!, spec.Logins, spec.LoginsLeave));
+            Assert.DoesNotContain("logins", _s.FileOf("acme")); // the service itself begins the removal, not a list, and so nothing of that copy is in the file yet
+        }
+        else
+        {
+            // Its `arrival` is stored, so the copy of before was seen gone once. What the cluster has is named all the same.
+            Assert.Equal((TenantStates.Arriving, L("owner"), L("1.5", "1.4")), (spec.Move!, spec.Logins, spec.LoginsLeave));
+        }
+    }
+
+    /// <summary>In doubt the file that is there changes in nothing else. But it closes no login that it does not name, so the one that lives is named.</summary>
+    [Fact]
+    public async Task ATenantInDoubt_IsClosed_WithEveryLoginThatLives()
+    {
+        _s.Tenant("acme", "ready/1", "active/5", list: "ready/1", cluster: "active/1");
+        _s.Login("acme", "1.8");
+        Store(Records.Arrival(9), Records.Copied(generation: 9), Records.Departure(9));
+
+        await InDoubt("acme/5/arrival is not in the store");
+
+        Assert.Contains("logins: [\"owner\"]\nloginsLeave: [\"1.8\"]\n", _s.FileOf("acme"));
+        Assert.Equal((L("owner"), L("1.8")), (Acme.Logins, Acme.LoginsLeave));
+    }
 }

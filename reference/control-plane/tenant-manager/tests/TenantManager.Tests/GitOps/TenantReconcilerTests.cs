@@ -182,6 +182,33 @@ public sealed class TenantReconcilerTests : IClassFixture<SigningKeyFixture>, ID
         Assert.Equal(waits, (await _registry.GetAsync("acme", CancellationToken.None))!.ProductWaits);
     }
 
+    /// <summary>With both fields of its row (ADR 0014): a login that no file names would stay open at the next suspension. A row that is only read again is no change.</summary>
+    [Theory]
+    [InlineData(TenantStates.Ready)]
+    [InlineData(TenantStates.Suspended)]
+    [InlineData(TenantStates.Arriving)]
+    public async Task ALostFile_ComesBackWithTheLoginsOfItsRow(string state)
+    {
+        var acme = new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow)
+        {
+            Logins = ["1.8", "1.7"], LoginsLeave = ["1.6"],
+            HubMove = state != TenantStates.Arriving ? null : new HubMove { Hub = "site-b", HubGeneration = 2, Build = "sha256:" + new string('a', 64), Paper = "x", Stored = true, Before = new DepartedBefore(1, "site-b", 2, "x", 1, ClosedMarks.None, null) { Logins = ["1.4"] } },
+        };
+        _registry.Seed(acme);
+        await Write(acme);
+        await Write(Seed("globex", TenantStates.Ready));
+        RemoveOutsideTheService("tenants/acme.yaml");
+        // PostgreSQL makes the lists anew at every read.
+        void ReadAnew() => _registry.Seed(acme with { Logins = [.. acme.Logins!], LoginsLeave = [.. acme.LoginsLeave!], HubMove = acme.HubMove is null ? null : acme.HubMove with { Before = acme.HubMove.Before! with { Logins = ["1.4"] } } });
+
+        ReadAnew();
+        Round();
+        ReadAnew();
+        Round();
+
+        Assert.Contains("logins: [\"1.8\", \"1.7\"]\nloginsLeave: [\"1.6\"]\n", _repo.FileAtHead("tenants/acme.yaml"));
+    }
+
     [Fact]
     public async Task MissingFileOfAReadyTenant_IsRestoredOnTheSecondRound_AndTheTenantIsProvisioningAgain()
     {

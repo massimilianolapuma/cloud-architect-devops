@@ -28,6 +28,8 @@ expect "two ApplicationSets for the platform's part, two for the products', by e
   "tenants-nonprod:dev,test,preprod tenants-prod:prod products-nonprod:dev,test,preprod products-prod:prod"
 expect "nothing of the templates is left" "$(grep -v '^ *#' "$SETS" | grep -c '__[A-Z]*__' || true)" "0"
 expect "a retry takes the newest commit, in all of them" "$(s '.spec.template.spec.syncPolicy.retry.refresh')" "true true true true"
+expect "a refused build is given up after five tries: a returned file waits for their end; the platform's part tries ten times" "$(s '.metadata.name + ":" + (.spec.template.spec.syncPolicy.retry | (.limit | tostring) + " " + .backoff.duration + " " + (.backoff.factor | tostring) + " " + .backoff.maxDuration)')" \
+  "tenants-nonprod:10 10s 2 2m tenants-prod:10 10s 2 2m products-nonprod:5 10s 2 2m products-prod:5 10s 2 2m"
 expect "each has the finalizer: with it goes what it made" "$(s '.spec.template.metadata.finalizers | join(",")' | tr ' ' '\n' | sort -u)" "resources-finalizer.argocd.argoproj.io"
 for set in tenants-nonprod tenants-prod; do
   expect "${set}: project, name and label" "$(of "$set" '.spec.template | .spec.project + " " + .metadata.name + " " + (.metadata.labels | to_entries | .[] | .key + "=" + .value)')" "tenants tenant-{{ .id }} tenant.cad/id={{ .id }}"

@@ -21,6 +21,12 @@ internal sealed class FakeStop : IMoveEntryStore, ITenantLogin
     public int OpenSessions { get; set; }
     public int LocksTaken { get; set; }
 
+    /// <summary>The logins of the tenant's releases that are open, at each look from 0 on.</summary>
+    public Func<int, string[]>? OpenAtLook { get; set; }
+
+    /// <summary>What the Job of a stop asks of the server, in its order: "look" and "end".</summary>
+    public List<string> Asked { get; } = [];
+
     /// <summary>Runs before every effect of a Job: where another Job can come in between.</summary>
     public Func<string, Task>? Before { get; set; }
 
@@ -77,7 +83,17 @@ internal sealed class FakeStop : IMoveEntryStore, ITenantLogin
         public Task SetPasswordAsync(string password, CancellationToken ct) =>
             stop.EffectAsync("set password", () => stop.Password = _locked ? password : throw new InvalidOperationException("without the lock"));
 
-        public Task<long> EndOwnSessionsAsync(CancellationToken ct) => Task.FromResult(0L);
+        public Task<long> EndOwnSessionsAsync(CancellationToken ct)
+        {
+            stop.Asked.Add("end");
+            return Task.FromResult(0L);
+        }
+
+        public Task<IReadOnlyList<string>> OpenLoginsAsync(CancellationToken ct)
+        {
+            stop.Asked.Add("look");
+            return Task.FromResult<IReadOnlyList<string>>(stop.OpenAtLook?.Invoke(stop.Asked.Count(a => a == "look") - 1) ?? []);
+        }
 
         public Task<long> OtherSessionsAsync(CancellationToken ct) => Task.FromResult((long)stop.OpenSessions - 1);
 

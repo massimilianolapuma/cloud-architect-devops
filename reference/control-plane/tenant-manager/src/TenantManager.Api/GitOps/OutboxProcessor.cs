@@ -79,6 +79,13 @@ public sealed class OutboxProcessor(
     /// <summary>The tenant file as a function of the registry row and of nothing else (ADR 0006). A deleted tenant has none.</summary>
     public static TenantSpec SpecOf(Tenant tenant)
     {
+        var spec = WithoutLogins(tenant);
+        var (logins, leave) = TenantRules.LoginsInFile(tenant);
+        return spec with { Logins = logins, LoginsLeave = leave is { Count: > 0 } ? leave : null };
+    }
+
+    private static TenantSpec WithoutLogins(Tenant tenant)
+    {
         if (TenantStates.IsOfMove(tenant.State))
         {
             var move = tenant.HubMove ?? throw new ArgumentException($"the row of {tenant.Id} says nothing of its move", nameof(tenant));
