@@ -42,5 +42,7 @@ released() {
 }
 roles() { sql postgres "select string_agg(rolname, ' ' order by rolname) from pg_roles where $(own_roles)"; }
 rights() { q "select coalesce(string_agg(distinct r.rolname, ' '), '') from pg_class t, aclexplode(t.relacl) a join pg_roles r on r.oid = a.grantee where t.oid = 'app.item'::regclass and r.rolname <> '${TDB}'"; }
+# EF Core keeps the list of migrations in a table of its own shape.
+applied() { local c=id; [ "$DR_STACK" = python ] || c='"MigrationId"'; q "select string_agg(${c}, ' ' order by ${c}) from release.applied"; }
 backfill() { q "select status from release.backfill"; }
 backfill_is() { [ "$(backfill)" = "$2" ]; } # <id> <status>

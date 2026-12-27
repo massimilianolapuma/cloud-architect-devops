@@ -92,14 +92,14 @@ step "K2 a build that is refused"
 commit_file advance 1.6.2 || true
 r="$(run_id)"; [ "${r%-*}" = 1.6.2 ] || fail "the writer went to ${r}"; released
 pod() { kc -n "$TNS" get pods -l app.kubernetes.io/name=app -o jsonpath='{.items[*].metadata.uid}'; }
-before="$(pod)"; list="$(q "select string_agg(id, ' ' order by id) from release.applied")"; pair="$(q "select newest, previous from release.state")"
+before="$(pod)"; list="$(applied)"; pair="$(q "select newest, previous from release.state")"
 commit_file advance 1.7.0; r="$(run_id)"
 expect 300 "Job ${r} has ended" "$T" ended "$r"
 code="$(exit_code "$r")"; [ "$code" = 11 ] || fail "K2: exit ${code}, 11 expected"
 [ "$(kc -n "$TNS" get pods -l "batch.kubernetes.io/job-name=$(job_name "$r")" -o name | wc -l | tr -d ' ')" = 1 ] || fail "K2: a refused run was tried again"
 note "$(kc -n "$TNS" logs "job/$(job_name "$r")" | tail -1)"
 [ "$(pod)" = "$before" ] && [ "$(running "$T")" = 1.6.2 ] || fail "K2: the Pod of 1.6.2 has changed"
-[ "$list|$pair" = "$(q "select string_agg(id, ' ' order by id) from release.applied")|$(q "select newest, previous from release.state")" ] || fail "K2: the database has changed"
+[ "$list|$pair" = "$(applied)|$(q "select newest, previous from release.state")" ] || fail "K2: the database has changed"
 kc -n "$TNS" delete pod -l app.kubernetes.io/name=app --wait=true >/dev/null
 again() { [ "$(running "$1")" = 1.6.2 ] && [ "$(pod)" != "$before" ]; }
 expect 120 "after a restart the Pod is of 1.6.2 again" "$T" again "$T"
