@@ -52,12 +52,13 @@ export const QUICK = {
   'q-withdrawn': { suspensions: 1, withdrawals: 1 },
   'q-hand': { hand: true, inexact: true, inexactWrites: true, badCopy: true },
   'q-adoption': { zombies: 1, start: 'adoption' },
+  'q-late': { loginLate: true, inexactWrites: true },
   'q-new': { zombies: 1, start: 'new', newAt: 3 },
 };
 export const QUICK_WHERE = { shutKept: 'q-tx', ownerMark: 'q-adoption', tierRerun: 'q-life', suspendedNotAdvanced: 'q-life', backInPair: 'q-hand', factsInDatabase: 'q-life', narrowValues: 'q-hand',
-  ownerPassword: 'q-adoption', exactConversion: 'q-hand' };
+  ownerPassword: 'q-adoption', ownerSessions: 'q-adoption', exactConversion: 'q-hand' };
 export const QUICK_FAULTS = ['shutKept', 'ownerMark', 'tierRerun', 'suspendedNotAdvanced', 'backInPair', 'factsInDatabase', 'narrowValues', 'rightsTaken',
-  'sessionsEnded', 'reopenOnReturn', 'exactConversion', 'copyMade', 'copyAfterShutout', 'twoReleases', 'ownerPassword'];
+  'sessionsEnded', 'reopenOnReturn', 'exactConversion', 'copyMade', 'copyAfterShutout', 'twoReleases', 'ownerPassword', 'ownerSessions'];
 // The other answer to an OPEN point, each alone.
 export const VARIANTS = {
   'OPEN 2, "since the last run" instead of "since the last change of release"': { startedSince: 'run', dropChange: ['startedEver'] },
