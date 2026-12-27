@@ -170,10 +170,10 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
 
     // ---- the Job
 
-    private async Task<Report> JobAsync(string list, Action<string>? done = null)
+    private async Task<Report> JobAsync(string? list, Action<string>? done = null)
     {
         var target = TenantTarget.Create(_id, "standard", Db, $"tenant-{_id}", "h.", 5432);
-        var logins = await TenantLogins.ReadAsync(LoginList.Parse(list), target, secret =>
+        var logins = await TenantLogins.ReadAsync(list is null ? null : LoginList.Parse(list), target, secret =>
             Task.FromResult(new DbCredential(Releases.Select(L).Single(l => secret == LoginNames.Secret(_id, LoginNames.Release(Db, l)!)), Password)));
         return await new Provisioner(_kv.Client(), new BaoSettings(), Wait) { Done = done ?? (_ => { }) }
             .ProvisionAsync(target, new DbCredential(Db, Password), _endpoint, CancellationToken.None, logins);
@@ -188,7 +188,8 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
         await AskAsync<string>("SELECT CASE WHEN to_regclass('release.state') IS NULL THEN 'no table' ELSE (SELECT query_to_xml('SELECT * FROM release.state', true, true, '')::text) END"),
         await SessionsAsync(Db), string.Join(',', _kv.Written));
 
-    private async Task RefusedAsync(string list, string says)
+    /// <param name="unmarked">The one thing that a refused list may change: the mark, if the owner is in the list (S14).</param>
+    private async Task RefusedAsync(string list, string says, bool unmarked = false)
     {
         await LeftAsync(0);
         await OldProcessAsync();
@@ -198,7 +199,15 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
 
         Assert.Contains(says, e.Message, StringComparison.Ordinal);
         await LeftAsync(1);
-        Assert.Equal(before, await EverythingAsync());
+        Assert.Equal(unmarked, await UnmarkedAsync(before));
+
+        async Task<bool> UnmarkedAsync(string was)
+        {
+            const string Mark = "<owner_mark>true</owner_mark>";
+            var now = await EverythingAsync();
+            Assert.Equal(unmarked ? was.Replace(Mark, "<owner_mark>false</owner_mark>", StringComparison.Ordinal) : was, now);
+            return was != now;
+        }
     }
 
     // ---- who may connect, and what is handed over
@@ -290,19 +299,27 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
     /// The Job is killed after each of its steps in turn, with a process of before that holds a session of the owner. At no
     /// moment is the mark there beside the session, and the next run makes everything good (R2).
     /// </summary>
-    [Fact]
-    public async Task KilledAfterAnyStep_TheMarkIsNeverBesideAnOldSession_AndTheNextRunFinishes()
+    /// <param name="cameBack">The owner had left, came back into the list, and leaves once more (S14).</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KilledAfterAnyStep_TheMarkIsNeverBesideAnOldSession_AndTheNextRunFinishes(bool cameBack)
     {
         await PrepareAsync();
         var steps = new List<string>();
         await JobAsync("1.8", steps.Add);
-        Assert.Equal(["public", "looked", "key", "credential", "connect", "entry", "sessions", "mark"], steps);
+        Assert.Equal(["public", "unmarked", "looked", "key", "credential", "connect", "entry", "sessions", "mark"], steps);
 
         foreach (var last in steps)
         {
             _kv.Paths.Clear();
             await LeftAsync(0);
-            await OwnerAsync("UPDATE release.state SET owner_mark = false; DELETE FROM app.item");
+            await OwnerAsync($"UPDATE release.state SET owner_mark = {cameBack}; DELETE FROM app.item");
+            if (cameBack)
+            {
+                await JobAsync("1.8,owner");
+                await LeftAsync(0);
+            }
             await AdminAsync($"REVOKE CONNECT ON DATABASE {Db} FROM {L("1.8")}; GRANT CONNECT ON DATABASE {Db} TO PUBLIC, {L("1.6")}");
             await OldProcessAsync();
 
@@ -341,16 +358,45 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
         Assert.False(await AskAsync<bool>("SELECT to_regnamespace('release') IS NOT NULL"));
     }
 
-    [Fact]
-    public async Task WhileTheOwnerIsInTheList_ItsSessionsAndTheMarkAreLeftAlone()
+    /// <summary>Somebody may work as the owner, so the mark is false, whatever it was. A migration may be running (S14).</summary>
+    [Theory]
+    [InlineData("1.8,owner", true)]
+    [InlineData("1.8,owner", false)]
+    [InlineData(null, true)] // without a list
+    [InlineData(null, false)]
+    public async Task WhileTheOwnerMayBeUsed_ItsSessionsAreLeftAlone_AndTheMarkIsFalse(string? list, bool mark)
     {
         await PrepareAsync();
+        await OwnerAsync($"UPDATE release.state SET owner_mark = {mark}");
         await OldProcessAsync();
 
-        await JobAsync("1.8,owner");
+        await JobAsync(list);
 
         Assert.False(await MarkAsync());
         Assert.Equal(1, await AskAsync<long>("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' AND query LIKE '%4711%' AND pid <> pg_backend_pid()"));
+    }
+
+    [Fact]
+    public async Task ARefusedListWithTheOwner_SetsTheMarkToFalse_AndNothingElse()
+    {
+        await PrepareAsync();
+        await PairAsync("1.8", "1.7");
+        await OwnerAsync("UPDATE release.state SET owner_mark = true");
+        await GiveAsync("1.7");
+
+        await RefusedAsync("1.8,owner", $"{L("1.7")} is of a release", unmarked: true);
+        Assert.False(await MarkAsync());
+    }
+
+    /// <summary>A tenant without a list may have a table of that name for something else. The Job leaves it alone.</summary>
+    [Fact]
+    public async Task ATableOfTheProductWithThatName_IsNoneOfTheJobs()
+    {
+        await OwnerAsync("CREATE SCHEMA release; CREATE TABLE release.state (owner_mark text); INSERT INTO release.state VALUES ('ours')");
+
+        await JobAsync(null);
+
+        Assert.Equal("ours", await AskAsync<string>("SELECT owner_mark FROM release.state"));
     }
 
     /// <summary>With the mark, a session of the owner is one of the migrator with the new password: a list may not end it.</summary>
@@ -410,6 +456,29 @@ public sealed class LoginsDatabaseTests : IAsyncLifetime
         Assert.Equal((0, 0), (await SessionsAsync(L("1.8")), await SessionsAsync(L("1.7"))));
         Assert.Equal(1, await new NpgsqlCommand("SELECT 1", neighbour).ExecuteScalarAsync());
         await AdminAsync($"DROP DATABASE {Db}");
+    }
+
+    /// <summary>Every open login of this tenant, listed or not, and no role whose name only looks like one (S13).</summary>
+    [Fact]
+    public async Task InAStop_TheOpenLoginsAreFound_ByTheirWholeNames()
+    {
+        await AdminAsync($"CREATE ROLE {Db}_1_6 LOGIN PASSWORD '{Password}'"); // of the tenant <id>-1-6
+        try
+        {
+            await using var session = await new PostgresLogin(_endpoint, Db, Db, Wait, LoginList.Parse("1.8").Roles(Db)).OpenAsync(Password, CancellationToken.None);
+            Assert.Equal([L("1.6"), L("1.7"), L("1.8")], await session!.OpenLoginsAsync(CancellationToken.None));
+
+            await AdminAsync($"ALTER ROLE {L("1.8")} NOLOGIN; ALTER ROLE {L("1.7")} NOLOGIN");
+            Assert.Equal([L("1.6")], await session.OpenLoginsAsync(CancellationToken.None)); // in no list
+            await AdminAsync($"DROP ROLE {L("1.6")}");
+            Assert.Empty(await session.OpenLoginsAsync(CancellationToken.None));
+            await AdminAsync($"DROP ROLE {L("1.8")}; DROP ROLE {L("1.7")}");
+            Assert.Empty(await session.OpenLoginsAsync(CancellationToken.None)); // a tenant without any
+        }
+        finally
+        {
+            await AdminAsync($"DROP ROLE IF EXISTS {Db}_1_6");
+        }
     }
 
     [Fact]

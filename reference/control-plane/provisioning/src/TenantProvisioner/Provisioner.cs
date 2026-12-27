@@ -43,7 +43,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
 
     /// <param name="logins">
     /// Null for a tenant without a list. A list that would lock out a release with rights is refused before anything
-    /// but PUBLIC's CONNECT is changed.
+    /// but PUBLIC's CONNECT and the mark of the owner is changed.
     /// </param>
     public async Task<Report> ProvisionAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, CancellationToken ct, TenantLogins? logins = null)
     {
@@ -52,7 +52,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
 
         // 1. REVOKE CONNECT ... FROM PUBLIC, as the database's owner. The statement is
         //    built by the server with format('%I'): the name is never concatenated.
-        await using (var c = await WaitForDatabaseAsync(connect, credential, t.DbName, ct))
+        await using (var c = await OpenWhenReadyAsync(connect, credential, t.DbName, databaseWait, ct, OwnSession))
         {
             if (await ScalarAsync<bool>(c, PublicCanConnectSql, ct))
             {
@@ -61,6 +61,14 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 report.Changes.Add($"database {t.DbName}: REVOKE CONNECT FROM PUBLIC");
             }
             Done("public");
+            // Whoever gets the owner's credential below may work as the owner. A mark that stayed true would keep the next
+            // leaving from ending that session. It holds also if the list is refused, and no session is ended here.
+            if (logins is not { List.Owner: false } && await LoginsInDatabase.OwnerMarkAsync(c, ct) == true)
+            {
+                await LoginsInDatabase.MarkOwnerAsync(c, false, ct);
+                report.Changes.Add($"database {t.DbName}: the mark is gone, somebody may work as the owner");
+            }
+            Done("unmarked");
             if (logins is not null)
             {
                 leaving = await LoginsInDatabase.LeavingAsync(c, t.DbName, logins.List, ct);
@@ -140,7 +148,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         {
             return; // no release yet: the migrator makes the table, and the mark with it
         }
-        await LoginsInDatabase.MarkOwnerAsync(c, ct);
+        await LoginsInDatabase.MarkOwnerAsync(c, true, ct);
         report.Changes.Add($"database {t.DbName}: the mark that nobody works as the owner");
         Done("mark");
     }

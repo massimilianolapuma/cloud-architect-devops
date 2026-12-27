@@ -43,6 +43,12 @@ public interface ILoginSession : IAsyncDisposable
     /// <summary>Asks the server to end the other sessions of this role, and those of the tenant's releases.</summary>
     Task<long> EndOwnSessionsAsync(CancellationToken ct);
 
+    /// <summary>
+    /// The logins of this tenant's releases that may log in, listed or not. Every role with the whole name of one is asked:
+    /// one that an administrator opened, or that no tenant file names, writes as well as any other.
+    /// </summary>
+    Task<IReadOnlyList<string>> OpenLoginsAsync(CancellationToken ct);
+
     /// <summary>How many other sessions, of any role, are open in this database.</summary>
     Task<long> OtherSessionsAsync(CancellationToken ct);
 }

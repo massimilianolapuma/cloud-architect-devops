@@ -87,14 +87,23 @@ internal static class LoginsInDatabase
         report.Verified.Add($"database {db}: CONNECT for {(listed.Length == 0 ? "no login of a release" : string.Join(", ", listed))}" + (leaving.Length == 0 ? "" : $", and not for {string.Join(", ", leaving)}"));
     }
 
-    /// <summary>Null when the migrator has not made its table yet: then it writes the mark itself.</summary>
+    /// <summary>
+    /// Null when the migrator has not made its table yet: then it writes the mark itself. This is asked of every tenant, also
+    /// of one without a list, whose product may have a table of that name for something else: only one with the mark counts.
+    /// </summary>
     public static async Task<bool?> OwnerMarkAsync(NpgsqlConnection c, CancellationToken ct) =>
-        await HasStateAsync(c, ct) ? (await RowsAsync(c, "SELECT owner_mark FROM release.state WHERE one = 1", [], ct)).Any(r => r[0] is true) : null;
+        (await RowsAsync(c, """
+            SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('release.state') AND attname = 'owner_mark' AND atttypid = 'boolean'::regtype AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('release.state') AND attname = 'one' AND atttypid = 'integer'::regtype AND NOT attisdropped)
+            """, [], ct))[0][0] is true ? (await RowsAsync(c, "SELECT owner_mark FROM release.state WHERE one = 1", [], ct)).Any(r => r[0] is true) : null;
 
-    /// <summary>The mark says that nobody works as the owner any more. Only after its sessions were seen gone.</summary>
-    public static async Task MarkOwnerAsync(NpgsqlConnection c, CancellationToken ct)
+    /// <summary>
+    /// The mark says that nobody works as the owner any more: true only after its sessions were seen gone, and false from the
+    /// moment on when somebody may work as the owner again.
+    /// </summary>
+    public static async Task MarkOwnerAsync(NpgsqlConnection c, bool mark, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("UPDATE release.state SET owner_mark = true WHERE one = 1", c);
+        await using var command = new NpgsqlCommand($"UPDATE release.state SET owner_mark = {(mark ? "true" : "false")} WHERE one = 1", c);
         if (await command.ExecuteNonQueryAsync(ct) != 1)
         {
             throw new PostconditionException("release.state has no row for the mark of the owner");

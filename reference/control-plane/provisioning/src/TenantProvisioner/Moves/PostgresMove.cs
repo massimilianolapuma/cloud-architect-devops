@@ -88,7 +88,7 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
         {
             try
             {
-                return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct), logins ?? []);
+                return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct), role, logins ?? []);
             }
             catch (PostgresException e) when (DbTls.Says(server, e, PostgresErrorCodes.InvalidPassword))
             {
@@ -110,7 +110,7 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
         }
     }
 
-    private sealed class Session(NpgsqlConnection c, string[] logins) : ILoginSession
+    private sealed class Session(NpgsqlConnection c, string role, string[] logins) : ILoginSession
     {
         public Task LockAsync(CancellationToken ct) => TakeLockAsync(c, ct);
 
@@ -119,6 +119,21 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
             MoveSession.ExecuteAsync(c, $"ALTER ROLE CURRENT_USER PASSWORD '{ScramVerifier.Of(password)}'", ct);
 
         public Task<long> EndOwnSessionsAsync(CancellationToken ct) => MoveSession.EndOthersAsync(c, logins, ct);
+
+        public async Task<IReadOnlyList<string>> OpenLoginsAsync(CancellationToken ct)
+        {
+            var open = new List<string>();
+            await using var command = MoveSession.Command(c, "SELECT rolname::text FROM pg_roles WHERE rolcanlogin AND starts_with(rolname::text, current_user::text) ORDER BY 1");
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.GetString(0) is var name && LoginNames.Release(role, name) is not null)
+                {
+                    open.Add(name);
+                }
+            }
+            return open;
+        }
 
         /// <summary>Sessions of other roles show no backend_type to this one, so a process of the server is told by its missing role.</summary>
         public Task<long> OtherSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c,
