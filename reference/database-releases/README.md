@@ -45,7 +45,7 @@ SQL Server and MongoDB have no case on the cluster.
 
 ## A login that leaves
 
-The platform drops the login of an old release after the migrator has shut it out. PostgreSQL refuses to drop a role that still has a right in a database, on a schema too, so the migrator takes back **everything** that it gave: tables, the one column and the schemas. The platform takes back only the right to connect, which it gave itself. SQL Server and MongoDB drop a login together with its rights, so a right left behind would not show there; the case of E2 also asks each engine what the login still holds.
+The platform drops the login of an old release after the migrator has shut it out. PostgreSQL refuses to drop a role that still has a right in a database, on a schema too, so the migrator takes back **everything** that it gave: tables, the one column and the schemas. The platform takes back only the right to connect, which it gave itself. SQL Server, once the login has no open session, and MongoDB drop a login together with its rights, so a right left behind would not show there; the case of E2 also asks each engine what the login still holds.
 
 ## The releases
 

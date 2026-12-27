@@ -109,11 +109,12 @@ export const cases = {
     assert.ok('ok' in out, `the login of 1.5 was not dropped: ${out.error}; it still holds: ${left.join(', ')}`);
     eq(left, []); eq(await w.do('names'), names('1.6', '1.7'));
     // The control: 1.6 has its rights. Only PostgreSQL refuses to drop it, so elsewhere what the login holds is the proof, not the drop.
-    assert.ok((await holds('1.6')).length > 0, 'the control has to see the rights of 1.6'); const kept = await drop('1.6');
-    if (w.s.keepsHolder) { error(kept, w.s.keepsHolder); eq(await w.do('names'), names('1.6', '1.7')); eq((await w.facts()).rights, ['1.6', '1.7']); } else { eq(Object.keys(kept), ['ok']); eq(await w.do('names'), names('1.7')); w.note('this engine drops a login that still has its rights too'); }
+    assert.ok((await holds('1.6')).length > 0, 'the control has to see the rights of 1.6');
+    await w.stopApps(); // SQL Server refuses to drop a login with an open session, which would say nothing about rights
+    const kept = await drop('1.6');
+    if (w.s.keepsHolder) { error(kept, w.s.keepsHolder); eq(await w.do('names'), names('1.6', '1.7')); eq((await w.facts()).rights, ['1.6', '1.7']); } else { assert.ok('ok' in kept, `the login of 1.6 was not dropped: ${kept.error}`); eq(await w.do('names'), names('1.7')); w.note('this engine drops a login that still has its rights too'); }
   },
   'E2 the application as a Pod runs it: ready after its start row, a write every second, and a good end on SIGTERM': async (w) => {
-    if (!w.s.serves) { w.note('not run: this stack has no Pod on the cluster, so its program has no such command'); return; }
     const ready = '/tmp/ready'; rmSync(ready, { force: true }); await w.fresh(); const run = w.s.start('serve', { DR_BUILD: '1.5.1', DR_USER: w.s.login('1.5') });
     try {
       await run.until(/1\.5\.1 started as /); const code = async () => (await w.rows())[1005]?.code; const end = Date.now() + 20000; const seen = new Set();
@@ -297,3 +298,5 @@ export const cases = {
     assert.equal(r.code === 0, w.s.toolBackIsQuiet, r.out); eq((await w.facts()).columns, before.columns); await w.exit(0, '1.7.0');
   },
 };
+// Only the stacks with an image for the cluster have the command `serve`.
+cases[Object.keys(cases).find((n) => n.includes('as a Pod runs it'))].needs = 'serves';
