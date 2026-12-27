@@ -64,10 +64,11 @@ collect() {
   kc -n argocd get configmap argocd-cm -o json > "${NOW}/settings.json"
   kc get serviceaccounts,rolebindings.rbac.authorization.k8s.io -A -o json > "${NOW}/accounts.json"
   kc get validatingadmissionpolicies.admissionregistration.k8s.io -o json > "${NOW}/policies.json"
-  # Read through to_jsonb, product_waits may be missing: a registry from before the new service.
+  # Read through to_jsonb, product_waits and logins may be missing: a registry from before the new service.
   kc -n control-plane exec registry-1 -c postgres -- psql -X -v ON_ERROR_STOP=1 -tA -d registry -c "SELECT coalesce(json_agg(json_build_object(
     'id', id, 'state', state, 'movePhase', move_phase, 'applied', suspension_applied_at IS NOT NULL, 'purge', purge_after IS NOT NULL OR purge_held_generation IS NOT NULL,
     'waits', coalesce((to_jsonb(t) ->> 'product_waits')::boolean, false),
+    'logins', state <> 'deleted' AND to_jsonb(t) ->> 'logins' IS NOT NULL,
     'pending', EXISTS (SELECT 1 FROM outbox o WHERE o.tenant_id = t.id AND o.processed_at IS NULL)) ORDER BY id), '[]') FROM tenants t" > "${NOW}/rows.json"
   service_says > "${NOW}/service.json"
   clone tenants

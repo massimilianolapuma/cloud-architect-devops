@@ -141,7 +141,7 @@ test('the Pods of a workload count with uid and restarts, the Jobs with their ui
 const PLACEHOLDER = `sha256:${'5'.repeat(64)}`;
 const policy = (name, variables) => ({ metadata: { name }, spec: { variables: variables.map((v) => ({ name: v })) } });
 const world = () => ({
-  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false }],
+  rows: [{ id: 'acme', state: 'ready', movePhase: null, applied: false, purge: false, waits: false, logins: false, pending: false }, { id: 'old', state: 'deleted', movePhase: null, applied: false, purge: false, logins: false }],
   files: [{ path: 'tenants/acme.yaml', text: tenantFile({ id: 'acme', env: 'prod' }) }],
   applications: [{ ...application('tenant-acme', [res(SECRETS)]), spec: { ...application('tenant-acme', []).spec, sources: [source('tenant'), { repoURL: 'oci://charts', helm: { releaseName: 'product' } }] } }],
   projects: ['tenants', 'products', 'default'].map((name) => ({ metadata: { name }, spec: {
@@ -222,6 +222,23 @@ test('a row that waits, or a commit that is still to be written, is no rest: no 
 test('back is refused while a tenant file has productWaits, and names it; also halfway', () => {
   const waits = (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', productWaits: true }); };
   for (const direction of ['back', 'back-halfway']) refuses(waits, /acme.*productWaits/, direction);
+});
+test('nothing begins, there or back, while a tenant has logins of its releases: with one Application nobody can make them, nor close the tenant', () => {
+  const file = (more) => (w) => { w.files[0].text = tenantFile({ id: 'acme', env: 'prod', ...more }); };
+  for (const direction of ['apply', 'back', 'back-halfway']) {
+    refuses(file({ logins: ['1.8', 'owner'] }), /acme: its file has logins: .*one Application/, direction);
+    refuses(file({ logins: ['owner'], loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses(file({ loginsLeave: ['1.7'] }), /acme: its file has loginsLeave/, direction);
+    refuses((w) => { w.rows[0].logins = true; }, /acme: its row has logins/, direction); // asked for, and no file shows it yet
+  }
+  for (const w of [world(), world()]) { file({})(w); w.rows[0].logins = false; assert.deepEqual(preconditions(w, 'apply'), []); } // control
+  assert.doesNotMatch(preconditions(world(), 'back-halfway').join(), /logins/);
+  for (const direction of ['apply', 'back', 'back-halfway']) refuses((w) => { delete w.rows[0].logins; }, /acme: nobody can tell whether it has logins/, direction); // not the same as none
+});
+test('the rows say that a list was asked for, and any commit that waits, also one that changes the logins', () => {
+  const sql = readFileSync(new URL('./changeover.sh', import.meta.url), 'utf8');
+  assert.match(sql, /'logins', state <> 'deleted' AND to_jsonb\(t\) ->> 'logins' IS NOT NULL/); // a registry from before the column says no
+  assert.match(sql, /'pending', EXISTS \(SELECT 1 FROM outbox o WHERE o\.tenant_id = t\.id AND o\.processed_at IS NULL\)/); // of whatever kind
 });
 test('back asks after a change-over what apply asks; from halfway it asks only what it needs', () => {
   const both = (w) => { const [main] = w.applications; main.spec.sources = [source('tenant')]; w.applications.push(application('tenant-acme--product', [])); w.service.productsProject = 'products'; return w; };

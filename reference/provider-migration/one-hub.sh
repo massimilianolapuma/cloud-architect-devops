@@ -37,6 +37,12 @@ step "four tenants with a product and data; ${STAY} writes from now on"
 tenants_up "$ID" "$NEAR" "$BACK"
 shown M2 "four tenants with product and data" "service, chart, writer of releases, Argo CD, fence" "none"
 
+# L12, added on 2026-12-27, NOT RUN YET: here and where it is named below.
+step "two of them get a login of a release"
+give_logins "$ID" '["9.1","owner"]'; give_logins "$BACK" '["9.2","owner"]'
+expect_eq "$(as_release "$ID" 9.1 'SELECT 1')" 1 "a sign-in as release 9.1"
+shown L12a "a list of logins, applied while the product runs; the arrival takes it along" "service, chart, operator, Job" "none"
+
 # ================================================================== the arrival
 step "the other hub prepares the arrival"
 arrive_there
@@ -148,6 +154,10 @@ shown S2 "called off after the wait, and in the middle: password, product and da
 
 step "stopped while a migration runs: the login stays open until it has ended (T2)"
 probe_pod "tenant-${ID}" migration db-credentials # in the place of the product's migration: a Pod with the tenant's own login
+# L12: a process of release 9.1 that hangs has a session from before the stop. Its login is off from the stop on, which ends no session.
+as_release "$ID" 9.1 'SELECT pg_sleep(3600)' >/dev/null 2>&1 & RELEASE=$!
+release_in() { [ "$(release_sessions "$ID" 9.1)" = 1 ]; }
+wait_for 60 "the session of release 9.1" release_in || setup_fail "no session of release 9.1 was opened"
 order_stop; hold_session; give_erasures "out-${STOP}"
 wait_for 300 "the Job to say that it waits" said_of_out 'waits for 1 Pod(s)' || fail "the Job does not wait for the Pod: $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"
 expect_eq "$(probe "tenant-${ID}" migration exec --db tenant_mv_acme --sql "CREATE TABLE migrated (step int); INSERT INTO migrated VALUES (1); SELECT count(*) FROM migrated")" 1 "what the migration writes with a new sign-in while the Job waits"
@@ -167,11 +177,15 @@ done
 operator_looks
 shut "$ID" || fail "after the kills and the operator the old password opens"
 end_session
+wait "$RELEASE" 2>/dev/null || true
 # The session of a killed Pod, and the lock with it, is given up by the server after 30 s. Nobody helps.
 if ! wait_for 300 "the Job out" job_done "$OUT"; then fail "the Job out: failed $(job_failed "$OUT" && echo yes || echo no); $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"; fi
 operator_looks
 stays 60 "the operator put the old password back in a stop" shut "$ID"
 expect_eq "$(sessions "$ID") $(app_pods "$ID")" "0 0" "sessions and Pods in the stop"
+expect_eq "$(release_sessions "$ID" 9.1)" 0 "L12: sessions of release 9.1 after the Job"
+case "$(as_release "$ID" 9.1 'SELECT 1' || true)" in *"not permitted to log in"*) ;; *) fail "L12: release 9.1 still signs in during the stop" ;; esac
+shown L12b "in a stop the session of a release's login is ended by the Job, and its login is off" "chart, operator, Job" "none"
 LINE="$(in_folder "out-${STOP}" cat /move/result)"
 for f in lists sealed dump; do expect_eq "$(in_folder "out-${STOP}" sha256sum "/move/${f}" | cut -d' ' -f1)" "$(grep -oE "${f}-sha256=[0-9a-f]{64}" <<<"$LINE" | cut -d= -f2)" "${f} against the signed line"; done
 grep -F migrated <<<"$(in_folder "out-${STOP}" cat /move/lists)" >/dev/null || fail "what the migration wrote is not in the lists"
@@ -205,16 +219,19 @@ arrive_there; order_stop; give_erasures "out-${STOP}"
 wait_for 900 "the Job out" job_done "$OUT" || fail "the Job out of ${ID}"
 LINE="$(in_folder "out-${STOP}" cat /move/result)"; depart
 b_api 200 GET "/tenants/${ID}/move/highest-generation"; FROM="$(jq .highestGeneration <<<"$B_BODY")"
-home() { jq -nc --arg from "$B" --argjson g "$FROM" --arg c "$CHART" '{from: $from, sourceGeneration: $g, build: $c, displayName: "Comes back", env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: []}'; }
+home() { jq -nc --arg from "$B" --argjson g "$FROM" --arg c "$CHART" '{from: $from, sourceGeneration: $g, build: $c, displayName: "Comes back", env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: [], logins: ["9.3", "owner"]}'; } # L12: another list than that of the copy
 request 409 POST "/tenants/${ID}/move/arrival" "$T_OPERATOR" "$(home)" # nobody agreed that the copy goes
 request 202 POST "/tenants/${ID}/move/arrival/agreement" "$T_OFF1" "{\"from\":\"${B}\",\"sourceGeneration\":${FROM}}"
 request 403 POST "/tenants/${ID}/move/arrival/agreement" "$T_OFF1" "{\"from\":\"${B}\",\"sourceGeneration\":${FROM}}"
 request 202 POST "/tenants/${ID}/move/arrival/agreement" "$T_OFF2" "{\"from\":\"${B}\",\"sourceGeneration\":${FROM}}"
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_mv_back'")" 1 "the copy before the return"
+expect_eq "$(left_of_login "$ID" 9.2)" "1 4" "L12: the login of the old copy: role, and its objects"
 request 202 POST "/tenants/${ID}/move/arrival" "$T_OPERATOR" "$(home)"; NEW="$(jq .generation <<<"$BODY")"
 old_gone() { [ "$(shared postgres "SELECT (SELECT count(*) FROM pg_database WHERE datname = 'tenant_mv_back') || ' ' || (SELECT count(*) FROM pg_roles WHERE rolname = 'tenant_mv_back')")" = "0 0" ]; }
 wait_for 900 "the old copy to go" old_gone || fail "the old copy stays: $(why_not "tenant-${ID}")"
 wait_for 900 "the pair, once the old copy was seen gone" job_done "move-${ID}--pair-${NEW}" || fail "no pair: $(why_not "tenant-${ID}")"
+expect_eq "$(left_of_login "$ID" 9.2) $(left_of_login "$ID" 9.3)" "0 0 0 0" "L12: the login of the old copy, and one that the arrival names and nobody has made"
+fresh_clone; if grep -q '^logins' "${WORK}/tenants/tenants/${ID}.yaml"; then fail "L12: the file of a prepared arrival without an old copy names logins"; fi
 file_has "oldCopy: true" && fail "the pair was made while the file still said oldCopy"
 expect_eq "$(kc -n provisioning get jobs -l "tenant.cad/id=${ID}" -o json | jq -r '[.items[] | select(.metadata.name | startswith("provision-"))] | length')" 0 "Jobs of the removal after it"
 end=$((SECONDS + 900))
@@ -222,6 +239,8 @@ until api POST "/tenants/${ID}/move/refusal" "$T_OPERATOR" '{}'; [ "$CODE" = 202
 wait_field "$ID" .state departed 300 "the tenant after a return that was given up"
 wait_for 600 "the file departed applied" applied departed || fail "departed again: $(why_not "tenant-${ID}")"
 expect_eq "$(field "$ID" .generation) $(role_login "$ID" || true)" "1 f" "its generation, and its login"
+expect_eq "$(logins_of "$ID")" null "L12: the logins of a tenant that departed again and has no copy here"
+shown L12c "the logins of the old copy go with it, and only then the key pair is made; given up, the tenant has none" "service, chart, operator, Jobs" "$STAND_IN"
 shown D3 "a return needs two offboarders; the old copy is dropped with its own password before a key pair is made; given up, the tenant is departed again (D5, D5c)" "service, chart, operator, Jobs, OpenBao" "$STAND_IN"
 ID=mv-acme
 

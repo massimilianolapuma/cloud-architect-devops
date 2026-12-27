@@ -187,7 +187,7 @@ step_7() {
   set_field "$ID" lifecycle suspended suspend
   wait_applied "$ID" 780
   if [ "$LIVE_NS" = rec-data ]; then
-    # A release's logins: in an installation the product's chart closes them (ADR 0014).
+    # A release's logins: the tenant chart closes those that the tenant file names (ADR 0014). This piece makes its own by hand.
     sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"SELECT format('ALTER ROLE %I NOLOGIN', rolname) FROM pg_roles WHERE rolname ~ '^${DB}__r_[0-9_]+\$' \\gexec"
     until_ok 60 no_login || fail "a login of ${DB} is still open"
     sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '${DB}'" >/dev/null
@@ -269,6 +269,19 @@ late_erasures() {
   note "the erasure list has changed since step 8: ${rows} rows erased, tables rewritten, log file ${how} closed"
   set_ cleanedList "$(j "$list")"
 }
+# take_release_rights <namespace> <server>: the damaged databases stay for 30 days, and so would the rights of the releases' logins in
+# them. PostgreSQL drops no role with a right in any database, and the provisioning Job refuses to let such a login leave. DROP OWNED takes
+# CONNECT on the living database too: the Job gives it again at the resume, and the migrator the rest.
+take_release_rights() {
+  local d names logins="rolname ~ '^${DB}__r_[0-9]+_[0-9]+\$'"
+  names="$(sql "$1" "$2" postgres <<<"SELECT datname FROM pg_database WHERE datname ~ '^${DB}__damaged_inc[0-9]+\$' ORDER BY datname")" || fail "the damaged databases cannot be listed"
+  grep -qxF -- "$DAMAGED" <<<"$names" || fail "${DAMAGED} is not among the damaged databases that the server names: their rights were not looked at"
+  for d in $names; do
+    [ "$(admin "$1" "$2" "$d" <<<"SELECT count(*) FROM pg_shdepend s JOIN pg_roles r ON r.oid = s.refobjid WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype = 'o' AND s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND ${logins}")" = 0 ] \
+      || fail "a release's login owns something in ${d}: DROP OWNED would delete it. A person gives it to another owner first"
+    admin "$1" "$2" "$d" <<<"SELECT format('DROP OWNED BY %I', rolname) FROM pg_roles WHERE ${logins} \\gexec"
+  done
+}
 step_9() {
   local until old list; until="$(utc_in $((DAMAGED_DAYS * 24)))"
   if [ "$ACT" = switch ]; then
@@ -310,6 +323,7 @@ EOF_SQL
   # What people had erased must not stay in it either, nor go to the store from it.
   clean "$LIVE_NS" "$LIVE_SERVER" "$DAMAGED" "$ID" "$AT" >/dev/null
   sql "$LIVE_NS" "$LIVE_SERVER" postgres <<<"REVOKE ALL ON DATABASE \"${DAMAGED}\" FROM \"${DB}\"; ALTER DATABASE \"${DAMAGED}\" CONNECTION LIMIT 0"
+  take_release_rights "$LIVE_NS" "$LIVE_SERVER"
   old="$(rewrite "$LIVE_NS" "$LIVE_SERVER" "$DAMAGED" "$ID")"
   until_ok 180 archived "$LIVE_NS" "$LIVE_SERVER" "$old" || fail "log file ${old} did not reach the store within 180 s"
   sleep 2 # what the store takes from here on is later than this step, by the second

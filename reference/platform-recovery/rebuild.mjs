@@ -156,14 +156,16 @@ export function chooseExtra(file, name, say, reason, by, at) {
   if (!reason?.trim()) refuse('say the reason');
   return { ...file, extras: [...(file.extras ?? []).filter((e) => e.name !== name), { name, say, reason: reason.trim(), by: who(by), at }], steps: takeBack(file, 14) };
 }
+/** The role of a release (ADR 0014) belongs to its tenant if the row names that release, staying or leaving. While the copy of an earlier life is removed its own go with it. */
+const isListed = (name, r) => { const [, a, b] = /__r_(\d+)_(\d+)$/.exec(name) ?? []; return a !== undefined && name === `tenant_${r.id.replaceAll('-', '_')}__r_${a}_${b}` && (r.oldCopy === true || [...(r.logins ?? []), ...(r.loginsLeave ?? [])].includes(`${a}.${b}`)); };
 /** `found` are the databases and roles tenant_* of the shared server, `rows` those of the registry. */
 export function extras(file, found, rows) {
   for (const [what, list] of Object.entries({ 'the databases': found, 'the registry': rows })) if (!Array.isArray(list)) refuse(`${what}: not a list, so nothing was compared`);
   for (const r of rows) if (!['standard', 'premium'].includes(r.tier)) refuse(`the registry does not say the tier of ${r.id}`);
   // A premium tenant has a server of its own. Only while it moves its data is on the shared one too.
-  const wanted = rows.filter((r) => r.state !== 'deleted' && (r.tier === 'standard' || r.state === 'migrating' || r.movePhase)).map((r) => `tenant_${r.id.replaceAll('-', '_')}`);
+  const there = rows.filter((r) => r.state !== 'deleted' && (r.tier === 'standard' || r.state === 'migrating' || r.movePhase)), wanted = there.map((r) => `tenant_${r.id.replaceAll('-', '_')}`);
   const names = [...new Set(found.map((f) => f.name))], said = (n) => (file.extras ?? []).find((e) => e.name === n)?.say;
-  const extra = names.filter((n) => !wanted.includes(n)).sort(), open = extra.filter((n) => !said(n));
+  const extra = names.filter((n) => !wanted.includes(n) && !there.some((r) => isListed(n, r))).sort(), open = extra.filter((n) => !said(n));
   if (open.length) refuse(`no living tenant of the registry has ${open.map((n) => `${n} (${found.filter((f) => f.name === n).map((f) => f.kind).sort().join(', ')})`).join('; ')}. A person looks at each and says: rebuild.sh ${file.incident} extra <name> remove|stay <reason>`);
   return { remove: extra.filter((n) => said(n) === 'remove'), stay: extra.filter((n) => said(n) === 'stay'), missing: wanted.filter((n) => !names.includes(n)).sort() };
 }

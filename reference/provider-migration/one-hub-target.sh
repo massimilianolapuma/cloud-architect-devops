@@ -31,10 +31,11 @@ STARTED=$SECONDS
 . "${PM}/one-hub/lib.sh"
 
 # ------------------------------------------------------------------ an arrival at cad
+LIST='["9.1","owner"]' # L12, added on 2026-12-27, NOT RUN YET: the logins that every arrival brings along
 arrive() { # arrive [what a former life left here]: ID is prepared here, its pair is made, `arrival` is in both stores; sets TO and KEY
   local from
   b_api 200 GET "/tenants/${ID}/move/highest-generation"; from="$(jq .highestGeneration <<<"$B_BODY")"
-  request 202 POST "/tenants/${ID}/move/arrival" "$T_OPERATOR" "$(jq -n --arg from "$B" --argjson g "$from" --arg c "$CHART" --arg n "Test ${ID}" '{from: $from, sourceGeneration: $g, build: $c, displayName: $n, env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: ["public.orders.card"]}')"
+  request 202 POST "/tenants/${ID}/move/arrival" "$T_OPERATOR" "$(jq -n --arg from "$B" --argjson g "$from" --arg c "$CHART" --arg n "Test ${ID}" --argjson l "$LIST" '{logins: $l, from: $from, sourceGeneration: $g, build: $c, displayName: $n, env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: ["public.orders.card"]}')"
   TO="$(jq .generation <<<"$BODY")"
   wait_for 900 "the Job that makes the pair" job_done "move-${ID}--pair-${TO}" || fail "no key pair: $(why_not "tenant-${ID}")"
   expect_eq "$(kc get namespace "tenant-${ID}" -o name --ignore-not-found)$(kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io "tenant-${ID}" -o name --ignore-not-found 2>/dev/null)" "${1:-}" "what is there of a tenant that is only prepared"
@@ -42,6 +43,7 @@ arrive() { # arrive [what a former life left here]: ID is prepared here, its pai
   carry_to_b "${TO}/arrival"
   KEY="$(sed -n 's/^key: //p' <<<"$BODY")"; [ -n "$KEY" ] || setup_fail "the record \`arrival\` has no key"
   wait_for 600 "the file arriving applied" applied arriving || fail "arriving: $(why_not "tenant-${ID}")"
+  expect_eq "$(shared postgres "SELECT rolcanlogin FROM pg_roles WHERE rolname = '$(login_role "$ID" 9.1)'")" f "L12: the login of release 9.1 while ${ID} arrives: made, and closed"
 }
 db_of() { echo "tenant_$(tr - _ <<<"$1")"; }
 no_product_yet() { expect_eq "$(app_pods "$ID") $(kc -n "tenant-${ID}" get secret db-credentials -o name --ignore-not-found)" "0 " "${ID}, $1: Pods and a delivered credential"; }
@@ -104,6 +106,10 @@ accept_here() { # from the departure at the other hub to a tenant at work here
   if [ "$(apps_of "tenant-${ID}" | wc -l | tr -d ' ')" = 2 ]; then
     expect_eq "$(events_of "$ID" | jq --argjson g "$TO" '[.[] | select(.generation == $g and .kind == "product-opened")] | length')" 1 "commits that let the product go"
   fi
+  # L12: opened with the opening file, so nothing is waited for besides, and the sign-in works.
+  expect_eq "$(logins_of "$ID") $(field "$ID" .loginsWait)" "${LIST} false" "L12: the logins of ${ID}"
+  expect_eq "$(as_release "$ID" 9.1 'SELECT 1')" 1 "L12: a sign-in as release 9.1"
+  note "L12: ready $(node -e 'console.log(Math.round((Date.now() - Date.parse(process.argv[1])) / 1000))' "$ACCEPTED") s after the acceptance was asked for, with a list"
   promote_test "$BUILD"
   wait_field "$ID" .product.chart "$CHART" 900 "the product at the target"
   wait_for 300 "a Pod of the product" kc -n "tenant-${ID}" wait --for=condition=Available deployment/app --timeout=5s || fail "no product at the target: $(why_not "tenant-${ID}")"
@@ -223,7 +229,9 @@ shown A5 "accepted: the product starts only then, with the data; account, Jobs a
 # ================================================================== a return that is accepted
 step "${HOME_ID} leaves cad, and comes back for good"
 ID="$HOME_ID"
-CHART="$(field "$ID" .product.chart)"; arrive_there; order_stop; give_erasures "out-${STOP}"
+CHART="$(field "$ID" .product.chart)"
+give_logins "$ID" '["9.2","owner"]' # L12: the copy that it leaves here has a login that the arrival back does not name
+arrive_there; order_stop; give_erasures "out-${STOP}"
 wait_for 900 "the Job out" job_done "$OUT" || fail "the Job out of ${ID}: $(logs_of "$OUT")"
 LINE="$(in_folder "out-${STOP}" cat /move/result)"; depart
 peer "{\"do\":\"ready\",\"id\":\"${ID}\"}" 120
@@ -232,6 +240,7 @@ FROM="$TO"
 for who in "$T_OFF1" "$T_OFF2"; do request 202 POST "/tenants/${ID}/move/arrival/agreement" "$who" "{\"from\":\"${B}\",\"sourceGeneration\":${FROM}}"; done
 arrive "namespace/tenant-${ID}"
 expect_eq "$(objects_in)" "0 0" "objects in the new database: nothing of the old copy"
+expect_eq "$(left_of_login "$ID" 9.2)" "0 0" "L12: the login of the old copy, and its objects"
 b_api 202 POST "/tenants/${ID}/move/stop" "{\"generation\":${TO},\"encryptedColumns\":[\"public.orders.card\"]}"; STOP="$(jq .move.stop <<<"$B_BODY")"
 peer "$(jq -nc --arg id "$ID" --argjson f "$FROM" --argjson t "$TO" --argjson n "$STOP" --arg k "$KEY" '{do: "out", id: $id, generation: $f, to: $t, number: $n, publicKey: $k, name: "home"}')" 900
 b_api 202 POST "/tenants/${ID}/move/copied" "{\"to\":\"${A}\",\"generation\":${TO},\"stop\":${STOP}}"
@@ -279,8 +288,8 @@ fresh_clone
 { cat "${WORK}/tenants/tenants/${ID}.yaml"
   kc -n "tenant-${ID}" get secrets,configmaps,externalsecrets.external-secrets.io,secretstores.external-secrets.io,networkpolicies,deployments,jobs,pods -o yaml
   for ns in data provisioning; do kc -n "$ns" get secrets,jobs,externalsecrets.external-secrets.io -l "tenant.cad/id=${ID}" -o yaml; done
-  kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,secrets "tenant-${ID}" "tenant-${ID}-db" --ignore-not-found -o yaml
-  { kc -n "tenant-${ID}" get secrets -o json; kc -n data get secrets "tenant-${ID}-db" -o json; } | jq -r '(.items // [.])[] | .data // {} | .[] | @base64d'
+  kc -n data get databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,secrets "tenant-${ID}" "$(owner_secret "$ID")" --ignore-not-found -o yaml
+  { kc -n "tenant-${ID}" get secrets -o json; kc -n data get secrets "$(owner_secret "$ID")" -o json; } | jq -r '(.items // [.])[] | .data // {} | .[] | @base64d'
   shared postgres "SELECT array_to_string(setconfig, ' ') FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = setdatabase LEFT JOIN pg_roles r ON r.oid = setrole WHERE '$(db_of "$ID")' IN (d.datname, r.rolname)"
   shared "$(db_of "$ID")" "SELECT srvname || ' ' || coalesce(array_to_string(srvoptions, ' '), '') FROM pg_foreign_server UNION ALL SELECT array_to_string(umoptions, ' ') FROM pg_user_mapping"
 } > "${WORK}/holds"

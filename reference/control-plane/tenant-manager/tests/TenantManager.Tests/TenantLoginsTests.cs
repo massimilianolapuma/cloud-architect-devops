@@ -260,6 +260,22 @@ public sealed class TenantLoginsTests
         Assert.Equal("olga", said.Subject);
     }
 
+    /// <summary>
+    /// A new list for a suspended tenant does not take back that the suspension was seen applied: its file closes every login that it makes or
+    /// keeps, those that leave too. So an approved purge does not wait again either.
+    /// </summary>
+    [Fact]
+    public async Task ANewListOfASuspendedTenant_LeavesItsSuspensionApplied()
+    {
+        var purge = Now.AddDays(30);
+        _registry.Seed(Row(TenantStates.Suspended, ["1.8", "1.7"]) with { SuspensionAppliedAt = Now.AddMinutes(-30), PurgeAfter = purge });
+
+        await Ask("1.5", "1.4");
+
+        Assert.Equal((TenantStates.Suspended, Now.AddMinutes(-30), purge), (Saved.State, Saved.SuspensionAppliedAt, Saved.PurgeAfter));
+        Assert.EndsWith("lifecycle: \"suspended\"\nlogins: [\"1.5\", \"1.4\"]\nloginsLeave: [\"1.8\", \"1.7\"]\n", GitCliWriter.Render(OutboxProcessor.SpecOf(Saved)));
+    }
+
     /// <summary>One over the other: whatever stood in either field and is not in the new list still leaves.</summary>
     [Fact]
     public async Task TwoRequestsOfAnOperator_LoseNoLogin()

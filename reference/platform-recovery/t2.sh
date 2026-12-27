@@ -118,7 +118,7 @@ file_says() { fresh_clone; file_of "$1" | sed -n 's/^lifecycle: "\(.*\)"$/\1/p';
 is() { [ "$(file_says "$1")" = "$2" ]; }
 # A user who tries: the role's own password, from inside the database Pod, over TCP.
 login() { # login <id>: 0 when it gets in
-  secret_field data "tenant-$1-db" password | kc -n data exec -i shared-1 -c postgres -- sh -c \
+  owner_password "$1" | kc -n data exec -i shared-1 -c postgres -- sh -c \
     "read -r PGPASSWORD || true; export PGPASSWORD; psql -X -tA 'host=127.0.0.1 user=$(role_of "$1") dbname=$(role_of "$1") connect_timeout=5' -c 'SELECT 1'" >/dev/null 2>&1
 }
 closed_in_fact() { # closed_in_fact <id>: no login, no Pod, no session

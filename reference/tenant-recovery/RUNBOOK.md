@@ -20,9 +20,21 @@ Two people. One acts, one reads aloud and checks. Print this page.
 | **9** Give the name | `9 --by anna` | `the name opens: restored`, or for a switch `Argo CD runs it` |
 | **10** Objects | `10 --by anna --decided-by <name> --decision-file d.txt` | The decision, with a name |
 | **11** Events | `11 --by anna --decided-by <name> --decision-file d.txt` | The decision, with a name |
-| **12** Open | `12 --by anna` | `ready`. Then the release and its login, by the control plane |
+| **12, before** The logins | **Only a tenant with `logins` in its file (ADR 0014). See below** | The list names the two releases of the restored database |
+| **12** Open | `12 --by anna` | `ready`. Then the release, by the control plane |
 | **13** Try | `13 --by anna --accepted-by <name>` | The tenant says yes; the time |
 | **14** Clean up | `14 --by anna` | A base backup and a log file of today, by name |
+
+**The logins of the releases (ADR 0014), between step 9 and step 12**, while the tenant is suspended. The database came back with an older pair of releases, 1.5 and 1.4 for example, and without the rights of any login.
+
+1. Which two? As the administrator, in the restored database: `SELECT newest, previous FROM release.state`.
+2. **No such table: the database is from before the adoption**, and its release worked as the owner. A person adopts the database first, and the tenant starts with **the first release under the rules**, not with the one before: that build would sign in with the owner's new password, and the writer refuses it. If `owner` is still in the list, nothing of this holds: the old build may come back.
+3. An `operator` asks for the list of those two: `PUT /tenants/<id>/logins` with `{"logins": ["1.5", "1.4"]}`, and `owner` last if the tenant still has it. The other logins only stay closed, and leave after the resume.
+4. The release writer writes the build of that moment: `return --tenant <id> --build <build>`. It is for a suspended tenant.
+5. Step 12. The provisioning Job makes the logins fit, and the migrator gives the rights. **If nobody did 3 and 4, the migrator refuses with exit code 11 and nothing starts**: suspend, do them, resume.
+6. Later `follow` brings the tenant forward again, one release at a time, each after its login was asked for.
+
+Step 9 takes the rights of the releases' logins out of the damaged databases. Without that no login of them could leave for 30 days. After `9 --back` the logins have no rights in the database that opens again: the migrator of the same release gives them at the resume.
 
 **The way back**, for a copy, only until step 10 is started: `9 --by anna --back`. Nothing is lost. Be sure of the data before step 10: after that the script refuses it, and opening the damaged database again is work by hand. After step 12 what the tenant wrote since is lost.
 

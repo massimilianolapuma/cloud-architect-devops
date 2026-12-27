@@ -251,7 +251,7 @@ stand_alone() {
 # from the Secret beside the database. Never as an administrator: triggers and views there are the tenant's.
 tenant_sql() {
   local role; role="tenant_$(tr - _ <<<"$1")"
-  { secret_field data "tenant-$1-db" password; echo; cat; } | kc -n data exec -i shared-1 -c postgres -- sh -c \
+  { owner_password "$1"; echo; cat; } | kc -n data exec -i shared-1 -c postgres -- sh -c \
     'read -r PGPASSWORD; export PGPASSWORD; exec psql -X -v ON_ERROR_STOP=1 -qtA "host=127.0.0.1 sslmode=require user=$1 dbname=$1 connect_timeout=5"' _ "$role"
 }
 
@@ -339,7 +339,7 @@ living_secrets() {
       [ "$round" = look ] || compared=$((compared + 1))
       if [ "$now" = "$there" ]; then continue; fi
       if [ "$round" = look ]; then left=$((left + 1)); continue; fi
-      own="$(secret_field data "tenant-${id}-db" password)" && same "$there" "$own" && [ "$(echo "SELECT 1" | tenant_sql "$id")" = 1 ] || fail "${id}: neither value is known to open its database: a person decides"
+      own="$(owner_password "$id")" && same "$there" "$own" && [ "$(echo "SELECT 1" | tenant_sql "$id")" = 1 ] || fail "${id}: neither value is known to open its database: a person decides"
       held "$id" | jq --rawfile p <(printf '%s' "$there") '{data: (.data.data + {password: $p})}' | bao_curl -fsS -X POST -H @<(printf 'X-Vault-Token: %s\n' "$token") --data-binary @- "${BAO}/v1/secret/data/tenants/tenant-${id}/db" >/dev/null || fail "${id}: the living value was not written back"
       newer=$((newer + 1))
     done

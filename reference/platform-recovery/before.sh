@@ -27,6 +27,15 @@ known_list() { api GET /known-list "$T_READER"; expect_eq "$CODE" 200 "GET /know
 for id in pr-acme pr-initech gone-pr; do onboard "$id"; done
 for id in pr-acme pr-initech gone-pr; do wait_state "$id" ready $(($(date +%s) + 900)) "onboarding"; done
 rows pr-acme 5000; rows pr-initech 1000
+# L13 of ADR 0014, added on 2026-12-27, NOT RUN YET: pr-acme has the login of a release, and its owner has left the list. It has no
+# product, so nobody works there as the owner.
+api PUT /tenants/pr-acme/logins "$T_OPERATOR" '{"logins":["1.8"]}'; expect_eq "$CODE" 202 "the logins of pr-acme"
+wait_field pr-acme .loginsWait false 900 "the logins of pr-acme"
+expect_eq "$(field pr-acme .state) $(owner_secret pr-acme)" "ready tenant-pr-acme--owner-db" "pr-acme with its list: state, and the Secret of its owner"
+secrets_of_data="$(kc -n data get secrets -o name)" || fail "the Secrets of data cannot be read"
+grep -x secret/tenant-pr-acme--owner-db <<<"$secrets_of_data" >/dev/null || fail "the look does not find even the Secret that the owner has now"
+if grep -x secret/tenant-pr-acme-db <<<"$secrets_of_data" >/dev/null; then fail "the owner's Secret of before is still there"; fi
+secret_field data tenant-pr-acme--r-1-8-db password > "${E}/pr-acme.release-1"
 # An archive from before the third tenant: P2 tears a copy with it.
 known_list "${WORK}/list-1.json"
 archive_make "${WORK}/list-1.json"; echo "$ARCHIVE_NAME" > "${E}/archive-old"
@@ -49,11 +58,11 @@ applied() { [ "$(field pr-initech .suspension)" = applied ]; }
 wait_for 600 "the suspension of pr-initech" applied || fail "the suspension of pr-initech was not applied"
 # After it, a new password for pr-acme. The Secret is immutable, so it is deleted and made again; the
 # provisioning Job, made again too, brings the new value to OpenBao.
-secret_field data tenant-pr-acme-db password > "${E}/pr-acme.password-1"
-kc -n data delete secret tenant-pr-acme-db >/dev/null
-changed() { [ "$(secret_field data tenant-pr-acme-db password)" != "$(cat "${E}/pr-acme.password-1")" ] && echo "SELECT 1" | tenant_sql pr-acme; }
+owner_password pr-acme > "${E}/pr-acme.password-1"
+kc -n data delete secret "$(owner_secret pr-acme)" >/dev/null
+changed() { [ "$(owner_password pr-acme)" != "$(cat "${E}/pr-acme.password-1")" ] && echo "SELECT 1" | tenant_sql pr-acme; }
 wait_for 300 "the new password of pr-acme" changed || fail "pr-acme got no new password"
-secret_field data tenant-pr-acme-db password > "${E}/pr-acme.password-2"
+owner_password pr-acme > "${E}/pr-acme.password-2"
 kc -n provisioning delete job -l tenant.cad/id=pr-acme --wait=true >/dev/null
 delivered() { [ "$(secret_field tenant-pr-acme db-credentials password)" = "$(cat "${E}/pr-acme.password-2")" ]; }
 wait_for 420 "the new password in OpenBao" delivered || fail "the new password of pr-acme did not reach the tenant through OpenBao"

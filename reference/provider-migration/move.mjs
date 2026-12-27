@@ -80,6 +80,16 @@ export function hashesOf(line) {
   return found;
 }
 
+/** The logins of the releases as a hub says them (ADR 0014): a settled list, or null for none. A hub that does not say is never one that has none. */
+function loginsOf(hub, row) {
+  if (row?.logins === undefined || typeof row.loginsWait !== 'boolean') throw new NotYet(`${hub.name} does not say which logins the releases of this tenant have: its tenant-manager is of a version before them`);
+  // A list that waits: the source would not stop with it. At the target it settles after the opening.
+  if (row.loginsWait && row.state !== 'arriving') throw new NotYet(`${hub.name}: the logins of this tenant are being changed, and that is not settled: it would not stop either`);
+  return row.logins;
+}
+const saidOf = (logins) => (logins ? logins.join(', ') : 'none');
+const same = (a, b) => saidOf(a ?? ['owner']) === saidOf(b ?? ['owner']); // no list is the owner alone
+
 const o_ = (o) => o.tenant && o.from && o.to; // the rest of step 1 is checked by the step itself
 
 export class Move {
@@ -210,7 +220,11 @@ export class Move {
     // Once `arrival` is said the target waits for the tenant, and the first call has nothing to go on with.
     const there = await target.tenant(tenant);
     const waits = there?.state === 'arriving' && there.generation === this.m.generation && there.move?.record && there.move.hub === from;
-    const row = waits ? there : await target.post(tenant, 'arrival', { from, sourceGeneration: this.m.sourceGeneration, build, displayName, env, tier, class: kind, ring, encryptedColumns: columns });
+    const logins = loginsOf(source, await source.tenant(tenant));
+    if (waits && !same(loginsOf(target, there), logins)) {
+      throw new Refused(`\`arrival\` is there already, with other logins of releases: ${from} has ${saidOf(logins)}, and ${target.name} was given ${saidOf(there.logins)}. Refuse this arrival at ${target.name} (POST /tenants/${tenant}/move/refusal) and open another move`);
+    }
+    const row = waits ? there : await target.post(tenant, 'arrival', { from, sourceGeneration: this.m.sourceGeneration, build, displayName, env, tier, class: kind, ring, encryptedColumns: columns, ...(logins && { logins }) });
     this.m.generation = row.generation;
     await this.state.save();
     if (!(await target.record(tenant, row.generation, 'arrival'))) {
@@ -218,7 +232,7 @@ export class Move {
       await target.post(tenant, 'arrival/record');
     }
     await this.record('arrival', target, source);
-    return `arriving at ${target.name}, generation ${row.generation}, build ${build}; \`arrival\` is in both stores`;
+    return `arriving at ${target.name}, generation ${row.generation}, build ${build}, ${logins ? `logins ${saidOf(logins)}` : 'no logins of releases'}; \`arrival\` is in both stores`;
   }
 
   /** From the run at the source into the folder of the move. `erasures.json` goes first: the Job waits for it. */
@@ -283,6 +297,19 @@ export class Move {
     return `${this.m.agreed.by} agreed to the stop of ${this.m.tenant} on ${this.m.agreed.at}. A person has the tenant's releases held until step 5: no service does it, and step 5 looks at the build`;
   }
 
+  /** What the target has to make up for after the acceptance, in words; nothing when it has the list that the source has now. Both are asked, and nobody's word from before is taken. */
+  async otherLogins(row) {
+    const { from, to, tenant, generation } = this.m;
+    const now = loginsOf(this.source, row);
+    const there = await this.target.tenant(tenant);
+    if (there?.state !== 'arriving' || there.generation !== generation || there.move?.hub !== from) throw new NotYet(`${to} does not wait for ${tenant} as generation ${generation}: step 2 first`);
+    const given = loginsOf(this.target, there);
+    if (same(now, given)) return '';
+    // The mark that the owner was shut out travels with the data. With `owner` in the list there, the writer would take a build that works as the owner.
+    if (now && !now.includes('owner') && (!given || given.includes('owner'))) throw new NotYet(`\`owner\` has left the logins of ${tenant} at ${from}, and ${to} was given ${saidOf(given)}: it would make the owner's login again. Refuse this arrival at ${to} (POST /tenants/${tenant}/move/refusal) and open another move`);
+    return `. THE LOGINS HAVE CHANGED: ${from} has ${saidOf(now)}, and ${to} was given ${saidOf(given)}. After the acceptance somebody asks at ${to} for what is missing, before the next release`;
+  }
+
   /** 5. */
   async stop(o) {
     if (!this.m.agreed) throw new Usage('nobody has agreed to a moment: step 4');
@@ -294,13 +321,14 @@ export class Move {
       // The target accepts only the build that `arrival` names, and would say so after the stop.
       const runs = row?.product?.chart;
       if (runs && runs !== this.m.build) throw new NotYet(`${tenant} runs ${runs} at ${from}, and \`arrival\` names ${this.m.build}: a release changed it. Take that release back and run step 5 again, or refuse this arrival at ${this.m.to} (POST /tenants/${tenant}/move/refusal) and open another move`);
+      this.m.loginsAtTheStop = await this.otherLogins(row);
       this.m.buildAtTheStop = runs ? { build: runs } : { nobodyKnows: `${from} shows no product` };
       if (o.unsent !== '0') throw new Usage('--unsent 0 --seen-by <name>: the relay has emptied the outbox of the product');
       this.m.unsent = { events: 0, by: person(o, 'seen-by') };
       this.m.stoppedAt = this.now().toISOString();
       this.m.stop = (await this.source.post(tenant, 'stop', { generation, encryptedColumns: columns })).move.stop;
     }
-    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}${this.m.buildAtTheStop?.nobodyKnows ? `. NOT COMPARED: ${this.m.buildAtTheStop.nobodyKnows}, so nobody knows whether it still ran the build of \`arrival\`` : ''}`;
+    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}${this.m.buildAtTheStop?.nobodyKnows ? `. NOT COMPARED: ${this.m.buildAtTheStop.nobodyKnows}, so nobody knows whether it still ran the build of \`arrival\`` : ''}${this.m.loginsAtTheStop ?? '. THE LOGINS WERE NOT COMPARED: this move does not know what was seen before the stop. Somebody looks at both hubs before step 10'}`;
   }
 
   /** 6. */

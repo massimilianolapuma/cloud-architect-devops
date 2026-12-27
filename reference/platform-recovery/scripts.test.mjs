@@ -43,13 +43,13 @@ test('an OpenBao whose configuration did not come to its end is refused', () => 
 
 const secrets = (ids, { bao = {}, living = {}, own = {}, opens = true }) => `
 bao_connect() { BAO=http://x; }
-kc() { case "$*" in *"create token"*) echo jwt ;; *"get secrets -A"*) printf '%s' '${JSON.stringify({ items: ids.map((i) => ({ metadata: { namespace: `tenant-${i}` } })) })}' ;; *) return 1 ;; esac; }
+kc() { case "$*" in *"get databaseroles"*) sed -E 's/.* tenant-([a-z]+) .*/{"spec":{"passwordSecret":{"name":"tenant-\\1--owner-db"}}}/' <<<"$*" ;; *"create token"*) echo jwt ;; *"get secrets -A"*) printf '%s' '${JSON.stringify({ items: ids.map((i) => ({ metadata: { namespace: `tenant-${i}` } })) })}' ;; *) return 1 ;; esac; }
 secret_field() { local f="$TMPDIR/$1.$2"; [ -s "$f" ] && cat "$f"; }
 tenant_sql() { cat >/dev/null; ${opens ? 'echo 1' : 'return 1'}; }
 curl() { local url="\${!#}" id; case "$url" in *login) cat >/dev/null; echo '{"auth":{"client_token":"t"}}' ;; *) id="\${url##*tenants/tenant-}"; id="\${id%/db}"; case "$*" in *POST*) jq -r .data.password > "$TMPDIR/new"; mv "$TMPDIR/new" "$TMPDIR/bao.$id" ;; *) [ -s "$TMPDIR/bao.$id" ] && jq -Rn '{data: {data: {password: input}}}' < "$TMPDIR/bao.$id" ;; esac ;; esac; }
 ${Object.entries(bao).map(([i, v]) => `echo '${v}' > "$TMPDIR/bao.${i}"`).join('\n')}
 ${Object.entries(living).map(([i, v]) => `printf '%s' '${v}' > "$TMPDIR/tenant-${i}.db-credentials"`).join('\n')}
-${Object.entries(own).map(([i, v]) => `printf '%s' '${v}' > "$TMPDIR/data.tenant-${i}-db"`).join('\n')}
+${Object.entries(own).map(([i, v]) => `printf '%s' '${v}' > "$TMPDIR/data.tenant-${i}--owner-db"`).join('\n')}
 living_secrets; echo "$LIVING_SAID"`;
 test('living Secrets: what is newer is written back, and the number compared is said', () => {
   const r = bash(secrets(['a', 'b'], { bao: { a: 'old', b: 'same' }, living: { a: 'new', b: 'same' }, own: { a: 'new', b: 'same' } }));
@@ -178,12 +178,33 @@ test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparis
   assert.match(r.out, /\[x\nFOR THE OTHER HUB: \/f\]/, 'what goes on the screen and into the incident file');
   assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
 });
+test('the Secret that opens the owner\'s role is the one that its object names, before and after `owner` left the logins (ADR 0014)', () => {
+  const ask = (answer) => bash(`kc() { echo "$*" >&2; ${answer}; }\nowner_secret acme; echo "[$(owner_password acme)]"`);
+  for (const name of ['tenant-acme-db', 'tenant-acme--owner-db']) {
+    const r = ask(`case "$*" in *"get databaseroles.postgresql.cnpg.io tenant-acme "*) echo '{"spec":{"passwordSecret":{"name":"${name}"}}}' ;; *"get secret ${name} "*) printf %s ${Buffer.from('pw').toString('base64')} ;; *) return 1 ;; esac`);
+    assert.equal(r.code, 0, r.err); assert.equal(r.out, `${name}\n[pw]`);
+  }
+  for (const answer of ['return 1', `echo '{"spec":{}}'`]) assert.notEqual(ask(answer).code, 0, answer);
+});
+test('no proof names the owner\'s Secret by itself', () => {
+  for (const f of ['lib.sh', 'before.sh', 'after.sh', 'failures.sh', 't2.sh', '../provider-migration/one-hub/lib.sh', '../provider-migration/one-hub-target.sh']) {
+    const named = readFileSync(join(here, f), 'utf8').split('\n').filter((l) => /tenant-(\$\{?\w+\}?|pr-\w+)-db\b/.test(l) && !/^\s*#|grep -x secret\/tenant-/.test(l)); // but where it looks that the one of before is gone
+    assert.deepEqual(named, [], f);
+  }
+});
 test('step 9 tells the check of OpenBao what a move left: the copy, the one that is being removed, the life before', () => {
   const sql = /^registry_rows\(\).*$/m.exec(readFileSync(join(here, 'rebuild.sh'), 'utf8'))[0];
   for (const [name, from] of [['copyGone', "hub_move->>'CopyGone'"], ['oldCopy', "hub_move->>'OldCopy'"], ['livedAs', "hub_move->'Before'->>'Generation'"]]) { assert.ok(sql.includes(`'${name}'`), name); assert.ok(sql.includes(from), from); }
   // The names are those that the service writes.
   const row = readFileSync(join(here, '../control-plane/tenant-manager/src/TenantManager.Api/Domain/HubMove.cs'), 'utf8');
   for (const p of [/public bool CopyGone /, /public bool OldCopy /, /public DepartedBefore\? Before /, /record DepartedBefore\(int Generation,/]) assert.match(row, p);
+});
+test('step 9 tells it the list of logins too, also out of a registry from before the columns', () => {
+  const sql = /^registry_rows\(\).*$/m.exec(readFileSync(join(here, 'rebuild.sh'), 'utf8'))[0];
+  // Read through to_jsonb: the registry comes back from a backup, and a column that it does not have would stop step 9.
+  assert.ok(sql.includes("'logins', to_jsonb(t)->'logins'"), sql); assert.ok(sql.includes("'loginsLeave', to_jsonb(t)->'logins_leave'"), sql); assert.match(sql, /FROM tenants t"/);
+  const schema = readFileSync(join(here, '../control-plane/tenant-manager/src/TenantManager.Api/Registry/schema.sql'), 'utf8');
+  for (const c of ['logins', 'logins_leave']) assert.match(schema, new RegExp(`ADD COLUMN IF NOT EXISTS ${c} jsonb`));
 });
 test('the names of the keys in OpenBao: a list, or nothing and a failure, never an empty list in its place', () => {
   const run = (login, status, body) => bash(`. "${here}/read-transit-keys.sh"; BAO=http://b

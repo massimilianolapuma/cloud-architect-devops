@@ -159,6 +159,13 @@ export function preconditions(w, direction) {
   for (const { tenant: t } of files) if (Object.hasOwn(t, 'productWaits')) why.push(`${t.id}: its file has productWaits: it is being opened, wait until it is ready`);
   // A service with one Application for each tenant does not start on such a row. No file has to show it.
   for (const r of w.rows) if (r.waits) why.push(`${r.id}: its row has product_waits: its product is being opened, or its tier changes; wait until it is ready`);
+  // The logins of the releases (ADR 0014) need two Applications. The old tenant chart does not know the fields and renders no file with
+  // them, and the fence of the change-over refuses the objects of a login, and the owner's role with it: such a tenant could not even be
+  // closed. So also before `apply`, which would have no way back if it stopped halfway.
+  const cannot = 'with one Application for each tenant nobody can make the logins of the releases, nor close a tenant that has them';
+  for (const { tenant: t } of files) for (const field of ['logins', 'loginsLeave']) if (Object.hasOwn(t, field)) why.push(`${t.id}: its file has ${field}: ${cannot}`);
+  for (const r of w.rows) if (typeof r.logins !== 'boolean') why.push(`${r.id}: nobody can tell whether it has logins: its row does not say`);
+    else if (r.logins) why.push(`${r.id}: its row has logins: ${cannot}`);
   // The fence knows by a variable whether a product may be in the tenant's Application, and by another the marks of the new tenant chart.
   const fence = w.policies.find((p) => p.metadata.name === 'tenant-fence')?.spec.variables?.map((v) => v.name) ?? [];
   if (!fence.includes('product')) why.push(`the policy tenant-fence is not there, or refuses a product in the tenant's Application: ${FENCE}`);

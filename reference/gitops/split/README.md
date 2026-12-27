@@ -15,7 +15,7 @@ For a hub that runs already, with one Application `tenant-<id>` that holds the p
 
 ## Beforehand, by ordinary syncs
 
-Nothing of this changes anything for a tenant. `plan` and `apply` refuse while one of the points 0 to 7 is missing, and name it.
+Nothing of this changes anything for a tenant. `plan` and `apply` refuse while one of the points 0 to 8 is missing, and name it.
 
 0. **Before everything else, the fence of the change-over**, on the cluster of the tenants. The hub's own fence refuses the new tenant chart (point 1), and the one in `../fence/tenant-fence.yaml` refuses the product in the tenant's Application. This one lets both tenant charts pass, with the product beside them, and still refuses a bad object of a product. The ConfigMap `argocd/tenant-fence` stays as it is: it has this cluster's values.
 
@@ -29,7 +29,8 @@ Nothing of this changes anything for a tenant. `plan` and `apply` refuse while o
 5. The project `tenants` **keeps** the kinds of a product, the registry and the release repositories. An object of a kind that its project does not have is invisible, not reported.
 6. **The sync windows of `tenants` in the project `products` too.** A window by name does not hold the second Application, which has another name: beside `tenant-<id>` in `tenants` there has to be the same window for `tenant-<id>--product` in `products`, with the same kind, schedule, duration, time zone and `manualSync`. Otherwise a release would reach the product outside its window. `plan` names the window that is missing. It looks at the tenants that are there: a window for one that comes later is a person's to write twice.
 7. Every tenant `ready` or `suspended` and applied. No move, tier change, purge, rehearsal or opening under way, and no commit of `tenant-manager` still to be written. Every Application `Synced` and `Healthy`, with no operation and no error.
-8. Not checked by the script: that the release writer stands still. A person says it with `--writer-stopped`.
+8. **No tenant has a list of logins** (`logins`, `loginsLeave`; ADR 0014), in its file or in its row, for the same reason as on the way back. `plan` and `apply` refuse, `apply` once more after `tenant-manager` has stopped. The API of `tenant-manager` takes such a request already before the change-over: nobody makes one until the fence of the end is on the hub ("Days later").
+9. Not checked by the script: that the release writer stands still. A person says it with `--writer-stopped`.
 
 ## Run it
 
@@ -50,6 +51,7 @@ Non-production first, one hub at a time.
 ## The way back
 
 - `back` is refused while a tenant file or a row of the registry has `productWaits`: that tenant is being opened, and with the old setting `tenant-manager` would not start. Wait until it is `ready`.
+- `back` is refused while a tenant has `logins` or `loginsLeave`, in its file or in its row (ADR 0014): the old tenant chart renders no file with them, not even one that closes the tenant, and the fence of the change-over refuses the objects of a login. No list goes back to none, so a hub on which a release has a login of its own stays with two Applications.
 - `apply` and `back` look at the tenants again after `tenant-manager` has stopped. If one began something in between, they open the hub as it was, and nothing was changed.
 - It takes the marks from what lives now, not from the list: a release may have made objects since.
 - `tenant-manager` is stopped first and started last, **with `argocd.productsProject` empty**. With the old value it would wait for Applications that are gone, and no suspension would ever count as applied.
@@ -57,7 +59,7 @@ Non-production first, one hub at a time.
 
 ## Days later
 
-In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`, and `../fence/tenant-fence.yaml` takes the place of the fence of step 0. **`../bootstrap/manifests/appproject.yaml` and `../fence/tenant-fence.yaml` are at that state already.** So a hub that is still to be changed over keeps its own project `tenants`, and the fence of step 0, until then: with the new ones Argo CD would not see the objects of a product, or refuse them. After that, `back` refuses until the kinds are in the project and the fence of step 0 is on the hub again.
+In a commit of its own the kinds that only a product has, the registry and the release repositories leave the project `tenants`, and `../fence/tenant-fence.yaml` takes the place of the fence of step 0. **`../bootstrap/manifests/appproject.yaml` and `../fence/tenant-fence.yaml` are at that state already.** So a hub that is still to be changed over keeps its own project `tenants`, and the fence of step 0, until then: with the new ones Argo CD would not see the objects of a product, or refuse them. **Only then the first list of logins may be asked for** (ADR 0014): the fence of step 0 refuses their objects. After that, `back` refuses until the kinds are in the project and the fence of step 0 is on the hub again.
 
 `check.sh changeover` makes the old layout on a hub of today, with the project and the fence from `one-application/`. It begins with the present tenant chart: the older one under this fence is shown offline only (W9).
 

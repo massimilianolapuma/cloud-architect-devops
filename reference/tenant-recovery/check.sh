@@ -136,6 +136,13 @@ pass "R4 no Pod of a tenant, nor one with no rule of its own, reaches the copy; 
 erase rec-acme rec-data shared 9002
 sums_without rec-data shared "$A" > "${STATE}/acme.damaged"
 
+# L11 of ADR 0014, added on 2026-12-27, NOT RUN YET: a login of a release of now, which the restored database will not know. This
+# stage has no list of logins and no writer: that the tenant then goes forward again, one release at a time, is not shown here.
+LATER=tenant_rec_acme__r_1_9
+sql rec-data shared postgres <<<"CREATE ROLE ${LATER} LOGIN; GRANT CONNECT ON DATABASE ${A} TO ${LATER}"
+tsql rec-data shared "$A" "$A" <<<"GRANT SELECT, INSERT, UPDATE ON orders TO ${LATER}"
+drop_later() { sql rec-data shared postgres <<<"DROP ROLE ${LATER}" 2>&1; }
+
 step "R5: copy, with steps 8 and 9 killed"
 run inc42 7 --by anna
 case "$(as "$RELEASE_LOGIN" "${STATE}/release.pw" "$A" 'select 1')" in *"not permitted to log in"*) ;; *) fail "the release's login is still open" ;; esac
@@ -151,6 +158,7 @@ listed rec-acme 9003 # and one whose line comes when the data are loaded already
 # Killed before the commit: the switch waits for a lock that another session holds.
 { echo "BEGIN; COMMENT ON DATABASE ${A} IS NULL; SELECT pg_sleep(60); ROLLBACK;" | sql rec-data shared postgres >/dev/null 2>&1 || true; } &
 waiting() { [ "$(sql rec-data shared postgres <<<"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'DO %'")" = 1 ]; }
+case "$(drop_later || true)" in *"cannot be dropped"*) ;; *) fail "L11, control: before step 9 the login could go, or was refused for another reason" ;; esac
 killed waiting -- inc42 9 --by anna
 sql rec-data shared postgres <<<"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND (query LIKE 'DO %' OR query LIKE '%pg_sleep(60)%')" >/dev/null
 wait_names() { sql rec-data shared postgres <<<"SELECT string_agg(datname || '=' || coalesce(shobj_description(oid, 'pg_database'), 'no mark'), ' ' ORDER BY datname) FROM pg_database WHERE datname LIKE '${A}%'"; }
@@ -184,6 +192,9 @@ case "$(as "$A" tenant-rec-acme-db "${A}__damaged_inc42" 'select 1')" in *"too m
 case "$(as "$U" tenant-rec-umbrella-db "$A" 'select 1')" in *"permission denied for database"*) ;; *) fail "umbrella opens acme's database" ;; esac
 [ "$(as "$U" tenant-rec-umbrella-db "$U" 'select 1')" = 1 ] || fail "control: umbrella's credential does not open its own"
 sums rec-data shared "${A}__damaged_inc42" | cmp - "${STATE}/acme.damaged" || fail "the damaged database is not whole"
+said="$(drop_later)" || fail "L11: the login of a later release cannot go: ${said}"
+[ "$(sql rec-data shared postgres <<<"SELECT count(*) FROM pg_roles WHERE rolname = '${LATER}'")" = 0 ] || fail "L11: the login of a later release is still there"
+pass "L11 a login that has rights in the damaged database only can leave after step 9; before it PostgreSQL refused"
 UID_AFTER="$(kc get namespace tenant-rec-acme -o jsonpath='{.metadata.uid}')"
 [ "$UID_BEFORE" != "$UID_AFTER" ] || fail "the namespace is the old one"
 kc -n tenant-rec-acme get secret db-credentials >/dev/null || fail "no credential in the new namespace"
