@@ -290,6 +290,11 @@ export function everHad({ releases }, t) {
   return clear ? false : null;
 }
 const had = (ctx, t, build) => [...life(ctx, t)].some(({ f }) => f.release.build === build);
+// Whether the last change of release was a way back.
+function cameBack(ctx, t) {
+  const [now, ...earlier] = [...life(ctx, t)].map(({ f }) => f.release); const before = earlier.find((r) => r.number !== now.number);
+  return Boolean(before) && compare(before.build, now.build) > 0;
+}
 // Build and attempt name one deployment of a tenant, its migration Job and its event: a build that the
 // tenant had before gets the next attempt.
 const nextAttempt = (ctx, t, build) => 1 + Math.max(0, ...[...history(ctx, t)].filter(({ f }) => f.release.build === build).map(({ f }) => f.release.attempt));
@@ -339,6 +344,8 @@ export const promote = (o) => again(o, async () => {
     if (back && now.number !== numberOf(o.build)) {
       const { previous } = (await buildOf(ctx, now.build)).record;
       if (previous !== numberOf(o.build)) stop(`${t.id} has ${now.build}, and before it comes ${previous ?? 'none that its record names'}: an emergency goes back one release at most`);
+      // The release before this one was left by a way back: nobody goes on back before that one has run.
+      if (cameBack(ctx, t) && !shows((ctx.state ?? stop(`${t.id}: whether the way back to ${now.build} has run, only the state of the hub says (--state)`))(t), now.chart)) stop(`${t.id}: the way back to ${now.build} is not seen applied: a second one waits for it`);
     }
     if (o.again && now?.build !== o.build && !had(ctx, t, o.build)) stop(`${t.id} does not run ${o.build}, and never had it`);
     checkArrival(ctx, t, built.record.chart);
