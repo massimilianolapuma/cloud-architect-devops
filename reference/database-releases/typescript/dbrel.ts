@@ -255,6 +255,7 @@ async function admin() {
     'drop-login': (q) => db.command({ dropUser: login(q.release), writeConcern: WC }).then(() => 'dropped'),
     async remove() { await db.dropDatabase(); await db.command({ dropAllUsersFromDatabase: 1 }); await db.command({ dropAllRolesFromDatabase: 1 }); return 'gone'; },
     async logins(q) { for (const r of q.releases) { if ((await db.command({ usersInfo: login(r) })).users.length) await db.command({ updateUser: login(r), pwd: env('DR_PASSWORD') }); else await make(login(r), []); } return 'made'; },
+    unmark: () => db.collection<any>('release_state').updateOne({ _id: 1 }, { $set: { ownerMark: false } }), // as in a database that a person has adopted
     mark: () => db.collection<any>('release_state').updateOne({ _id: 1 }, { $set: { ownerMark: true } }),
     async facts() {
       if (!(await db.collection<any>('release_state').findOne({ _id: 1 }))) return null; const f = await read(db); const [b] = await db.collection('release_backfill').find().toArray(); const there = (await collections(db)).includes('item');

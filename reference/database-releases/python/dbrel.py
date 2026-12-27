@@ -561,6 +561,9 @@ class Admin:
     def mark(self, q):
         return self.sql({"sql": "UPDATE release.state SET owner_mark = true"})
 
+    def unmark(self, q):  # as in a database that a person has adopted
+        return self.sql({"sql": "UPDATE release.state SET owner_mark = false"})
+
     def settle(self, q):
         with self.conn() as c, c.transaction():
             c.execute("UPDATE app.item SET code = %s WHERE id = %s", (q["code"], q["id"]))
