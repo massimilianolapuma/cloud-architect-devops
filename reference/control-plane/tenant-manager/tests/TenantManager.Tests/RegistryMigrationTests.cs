@@ -367,4 +367,30 @@ public sealed class RegistryMigrationDatabaseTests : IAsyncLifetime
 
         Assert.NotNull(await WhyNot("a"));
     }
+
+    /// <summary>A registry from before the logins of the releases (ADR 0014): no tenant has a list, and the columns take nothing that is not one.</summary>
+    [Fact]
+    public async Task ARegistryFromBeforeTheLogins_IsUpgraded()
+    {
+        await RegistrySchema.ApplyAsync(_db, Settings, CancellationToken.None);
+        await Run("""
+            ALTER TABLE tenants DROP CONSTRAINT tenants_logins, DROP COLUMN logins, DROP COLUMN logins_leave;
+            ALTER TABLE outbox DROP CONSTRAINT outbox_kind_check;
+            ALTER TABLE outbox ADD CONSTRAINT outbox_kind_check CHECK (kind IN ('onboard', 'change-tier', 'change-ring', 'suspend', 'resume', 'purge', 'open-product', 'move'))
+            """);
+
+        await RegistrySchema.ApplyAsync(_db, new RegistryMigrationOptions(), CancellationToken.None);
+
+        var registry = new PostgresTenantRegistry(_db, TimeProvider.System);
+        Assert.All(await registry.ListAsync(CancellationToken.None), t => Assert.Equal((null, null), (t.Logins, t.LoginsLeave)));
+        await Run("INSERT INTO outbox (tenant_id, generation, kind) VALUES ('acme', 1, 'change-logins')");
+        foreach (var good in new[] { "logins = '[\"1.8\"]', logins_leave = '[]'", "logins = '[\"1.8\"]', logins_leave = NULL", "logins = NULL, logins_leave = NULL" })
+        {
+            await Run($"UPDATE tenants SET {good} WHERE id = 'acme'");
+        }
+        foreach (var bad in new[] { "logins = '[]'", "logins = '\"1.8\"'", "logins = 'null'", "logins = NULL, logins_leave = '[]'", "logins = '[\"1.8\"]', logins_leave = '{}'", "logins = '[1, 2, 3, 4, 5]'" })
+        {
+            Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => Run($"UPDATE tenants SET {bad} WHERE id = 'acme'"))).SqlState);
+        }
+    }
 }

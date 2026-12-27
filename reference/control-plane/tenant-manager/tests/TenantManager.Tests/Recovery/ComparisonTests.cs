@@ -1,4 +1,5 @@
 using TenantManager.Api.Domain;
+using TenantManager.Api.GitOps;
 using TenantManager.Api.Recovery;
 using TenantManager.Api.Registry;
 
@@ -1131,5 +1132,170 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Contains("\ninitech  generation 1  OPEN\n", text);
         Assert.DoesNotContain("\nglobex", text);
         Assert.Contains("1 rows to write, 0 files to write, 0 files to remove, 0 purges held, 0 without their data, 0 old keys", text);
+    }
+
+    // ---- the logins of the releases (ADR 0014)
+
+    private static LoginList L(params string[] entries) => [.. entries];
+
+    /// <summary>The tenant with its two lists in the row and in the file; null: that copy is not there.</summary>
+    private void Lists((LoginList? Logins, LoginList? Leave)? row, (LoginList? Logins, LoginList? Leave)? file, string state = TenantStates.Ready)
+    {
+        _s.Tenant("acme", cluster: "active/1", list: "ready/1");
+        if (row is var (logins, leave))
+        {
+            _s.Registry.Seed(RecoveryScenario.Row("acme", state, 1) with { Logins = logins, LoginsLeave = leave });
+        }
+        if (file is var (named, leaving))
+        {
+            _s.Push("acme", GitCliWriter.Render(new TenantSpec("acme", "prod", 1, "standard", "customer", "pool-a", "standard", Lifecycle.Active) { Logins = named, LoginsLeave = leaving }));
+        }
+    }
+
+    /// <summary>Row and file say the same afterwards, and a second comparison finds nothing to write.</summary>
+    private async Task<Entry> RecoveredWith(LoginList? logins, LoginList? leave)
+    {
+        var entry = Of(await Recover());
+        Assert.Null(entry.Undecided);
+        Assert.Equal((logins, leave), (_s.RowOf("acme")!.Logins, _s.RowOf("acme")!.LoginsLeave));
+        var file = TenantFile.Parse("tenants/acme.yaml", _s.FileOf("acme")!);
+        Assert.Equal((logins, leave is { Count: 0 } ? null : leave), (file.Logins, file.LoginsLeave));
+        var again = Of(await _s.Compare());
+        Assert.True(again.Row is null && again.File is null, $"{again.Row} {again.File}");
+        return entry;
+    }
+
+    /// <summary>The file has the say. A row that is written waits, also when nothing leaves: a list that only adds has no word in the file for that (S8).</summary>
+    [Fact]
+    public async Task TheLogins_AreThoseOfTheFile_AndTheRowWaits()
+    {
+        Lists((L("1.7"), null), (L("1.8", "1.7"), null));
+        Assert.Contains("logins 1.8, 1.7", (await _s.Compare()).Text);
+        await RecoveredWith(L("1.8", "1.7"), []);
+        Assert.Equal(TenantStates.Provisioning, _s.RowOf("acme")!.State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheLogins_BothFieldsOfTheFile_OrOfTheRowWhereThereIsNoFile(bool file)
+    {
+        (LoginList?, LoginList?) wanted = (L("1.8", "1.7"), L("1.6"));
+        Lists(file ? null : wanted, file ? wanted : null);
+        Assert.Contains("logins 1.8, 1.7; 1.6 leave", (await _s.Compare()).Text);
+        await RecoveredWith(L("1.8", "1.7"), L("1.6"));
+    }
+
+    [Fact]
+    public async Task WithoutAnyList_NothingChanges_AndARowThatIsSettledIsNotWritten()
+    {
+        Lists((null, null), (null, null));
+        Assert.Null((await RecoveredWith(null, null)).Row);
+        Assert.DoesNotContain("logins", (await _s.Compare()).Text);
+
+        Lists((L("1.8"), null), (L("1.8"), null));
+        Assert.Null((await RecoveredWith(L("1.8"), null)).Row);
+        // Neither is one that waits.
+        Lists((L("1.8"), []), null);
+        Assert.Null((await RecoveredWith(L("1.8"), [])).Row);
+    }
+
+    /// <summary>S2: the file is older than the cluster. The login of 1.8 lives, so it is named, or no suspension would close it and no file ever count as applied.</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ALoginThatOnlyTheClusterKnows_Leaves(bool file, bool row)
+    {
+        Lists(row ? (L("1.7", "1.6"), null) : null, file ? (L("1.7", "1.6"), null) : null);
+        foreach (var release in new[] { "1.8", "1.7", "1.6" })
+        {
+            _s.Login("acme", release);
+        }
+        _s.Login("acme", "1.5", ending: true); // it is there until it is gone
+        _s.Login("initech", "1.9"); // another tenant's
+        _s.Vanish("initech");
+
+        var entry = await RecoveredWith(L("1.7", "1.6"), L("1.8", "1.5"));
+
+        Assert.Contains(entry.Notes, n => n.Contains("1.8, 1.5") && n.Contains("operator"));
+    }
+
+    /// <summary>All copies are from before the first list. No list is the same as the owner alone, so that is what the file says.</summary>
+    [Fact]
+    public async Task ALoginOfATenantWithoutAList_Leaves_AndTheOwnerStays()
+    {
+        Lists((null, null), (null, null));
+        _s.Login("acme", "1.8");
+        await RecoveredWith(L("owner"), L("1.8"));
+    }
+
+    /// <summary>A person orders the tenant closed: the list is written into the closing file with it.</summary>
+    [Fact]
+    public async Task ATenantThatIsClosedByTheComparison_NamesEveryLoginThatLives()
+    {
+        Lists((L("1.7"), null), (L("1.7"), null));
+        _s.Login("acme", "1.8");
+        _s.Order("acme", 1, "suspend");
+
+        await RecoveredWith(L("1.7"), L("1.8"));
+
+        Assert.Equal("suspended/1 | suspended/1", _s.Now("acme"));
+    }
+
+    /// <summary>`owner` is never added. Which Secret opens its role is told to a person when the logins do not lead there.</summary>
+    [Theory]
+    [InlineData("tenant-acme--owner-db", false, false)]
+    [InlineData("tenant-acme-db", false, true)]
+    [InlineData("tenant-acme-db", true, false)]
+    [InlineData("tenant-acme--owner-db", true, true)]
+    public async Task TheOwnersSecret_ThatTheLoginsDoNotLeadTo_GivesANote(string secret, bool owner, bool note)
+    {
+        var logins = owner ? L("1.8", "owner") : L("1.8", "1.7");
+        Lists((logins, null), (logins, null));
+        _s.OwnerRole("acme", secret);
+
+        var entry = await RecoveredWith(logins, null);
+
+        Assert.Equal(note, entry.Notes.Any(n => n.Contains(secret) && n.Contains("a person looks")));
+    }
+
+    /// <summary>The chart takes eight that leave. One more would be a file that nobody can render, not even to close the tenant.</summary>
+    [Fact]
+    public async Task MoreLoginsThanTheFileTakes_AreLeftToAPerson()
+    {
+        Lists((L("2.0"), null), (L("2.0"), null));
+        foreach (var n in Enumerable.Range(0, 10))
+        {
+            _s.Login("acme", $"1.{n}");
+        }
+        var entry = await RecoveredWith(L("2.0"), L("1.9", "1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2"));
+        Assert.Contains(entry.Notes, n => n.Contains("1.1, 1.0 stay unnamed"));
+    }
+
+    /// <summary>A deleted tenant has none, whatever its row said.</summary>
+    [Fact]
+    public async Task ADeletedTenant_HasNoLogins()
+    {
+        _s.Tenant("acme", "ready/1", offboard: 1);
+        _s.Registry.Seed(_s.RowOf("acme")! with { Logins = L("1.8"), LoginsLeave = [] });
+        await Recover();
+        Assert.Equal((TenantStates.Deleted, null, null), (_s.RowOf("acme")!.State, _s.RowOf("acme")!.Logins, _s.RowOf("acme")!.LoginsLeave));
+    }
+
+    /// <summary>
+    /// `loginsLeave` alone, which the service never writes: the tenant chart takes it for the list of the owner, but gives its Jobs no label, so
+    /// nobody could tell when it is applied. The comparison reads the same, and says it: afterwards both fields are in the file.
+    /// </summary>
+    [Fact]
+    public async Task AFileWithOnlyWhatLeaves_IsTheListOfTheOwner_AndSaysSoAfterwards()
+    {
+        _s.Tenant("acme", "ready/1", cluster: "active/1", list: "ready/1");
+        _s.Push("acme", RecoveryScenario.File("acme", "active", 1) + "loginsLeave: [\"1.7\"]\n");
+        _s.Login("acme", "1.7");
+
+        await RecoveredWith(L("owner"), L("1.7"));
+
+        Assert.EndsWith("logins: [\"owner\"]\nloginsLeave: [\"1.7\"]\n", _s.FileOf("acme"));
     }
 }

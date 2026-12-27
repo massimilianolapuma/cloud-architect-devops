@@ -454,4 +454,30 @@ public sealed class KubernetesMoveClusterTests
         Assert.Contains(typeof(OutboxWorker), started);
         Assert.Equal(new ProductLayout(Apart: true), app.Services.GetRequiredService<ProductLayout>());
     }
+
+    /// <summary>
+    /// With the logins of the releases (ADR 0014) too: the Job that removes them stands last, so Synced, Healthy and Succeeded say nothing of it.
+    /// Of a return, prepared or given up, and of a refused arrival with a database of its own. Afterwards the file names no login any more.
+    /// </summary>
+    [Theory]
+    [InlineData("prepared")]
+    [InlineData("given up")]
+    [InlineData("refused")]
+    public async Task ACopyWithLogins_IsGone_OnlyWhenItsJobSucceeded(string what)
+    {
+        var row = Return(prepared: what == "prepared") with { Logins = ["1.8"] };
+        var before = row.HubMove!.Before! with { Logins = ["1.5"], LoginsLeave = ["1.4"] };
+        row = row with { HubMove = row.HubMove with { OldCopy = true, Before = before, Build = what == "given up" ? null : Records.Build } };
+        _files.Text = GitCliWriter.Render(OutboxProcessor.SpecOf(row));
+        Assert.Contains(what == "refused" ? "logins: [\"1.8\"]\n" : "logins: [\"1.5\"]\nloginsLeave: [\"1.4\"]\n", _files.Text);
+
+        Assert.False(await _cluster.OldCopyIsGoneAsync(row, CancellationToken.None));
+        RemovalJob(succeeded: false);
+        Assert.False(await _cluster.OldCopyIsGoneAsync(row, CancellationToken.None));
+        RemovalJob();
+        Assert.True(await _cluster.OldCopyIsGoneAsync(row, CancellationToken.None));
+
+        var gone = TenantRules.Apply(row, TenantRules.OldCopySeenGone(row, true), DateTimeOffset.UtcNow);
+        Assert.DoesNotContain("logins", GitCliWriter.Render(OutboxProcessor.SpecOf(gone)));
+    }
 }

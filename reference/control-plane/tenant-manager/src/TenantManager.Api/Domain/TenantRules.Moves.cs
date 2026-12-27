@@ -8,7 +8,11 @@ namespace TenantManager.Api.Domain;
 
 /// <summary>What the target is told of a tenant before it comes. Nothing has a default: the source knows every value.</summary>
 public sealed record ArrivalPlan(string Id, string DisplayName, string Env, string Tier, string Class, string Ring, string Cluster,
-    string From, int SourceGeneration, string Build, string EncryptedColumns);
+    string From, int SourceGeneration, string Build, string EncryptedColumns)
+{
+    /// <summary>The logins as the tenant file of the source has them; null if it has none.</summary>
+    public LoginList? Logins { get; init; }
+}
 
 /// <summary>
 /// The rules of a move between two hubs that never talk (ADR 0018), pure like the others. They hold for whoever
@@ -71,6 +75,10 @@ public static partial class TenantRules
         {
             return Decision.Conflict("the tenant is being offboarded: it does not move");
         }
+        if (tenant.LoginsLeave is not null)
+        {
+            return Decision.Conflict(LoginsWaitText(tenant));
+        }
         if (tenant.HubMove is { Accepting: true })
         {
             return Decision.Conflict("the Job of its acceptance here has not succeeded yet; for a tenant accepted while it was closed, its acceptance ends at its first resume: resume it once, then it moves");
@@ -121,11 +129,15 @@ public static partial class TenantRules
         {
             return refused;
         }
-        if (WhyNotWith(arrival, encryptedColumns, tenant!, hub) is { } unfit)
+        if (tenant!.LoginsLeave is not null)
+        {
+            return Decision.Conflict(LoginsWaitText(tenant));
+        }
+        if (WhyNotWith(arrival, encryptedColumns, tenant, hub) is { } unfit)
         {
             return Decision.Conflict(unfit);
         }
-        var number = Math.Max((tenant!.HubMove?.Rehearsal ?? 0) + 1, atLeast);
+        var number = Math.Max((tenant.HubMove?.Rehearsal ?? 0) + 1, atLeast);
         if (number > MoveText.MadeInLimit)
         {
             return Decision.Conflict(NoNumberLeft);
@@ -460,14 +472,18 @@ public static partial class TenantRules
     private static Decision DepartedAgain(Tenant tenant, DepartedBefore before, JsonObject detail)
     {
         detail["purgeAfter"] = before.PurgeAfter?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        var copyGone = !MoveOf(tenant).OldCopy;
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ReturnRefused, OutboxKind: OutboxKinds.Move, Detail: detail, NewRow: tenant with
         {
+            // Its logins went with the copy.
+            Logins = copyGone ? null : before.Logins,
+            LoginsLeave = copyGone ? null : before.LoginsLeave,
             State = TenantStates.Departed,
             Generation = before.Generation,
             HubMove = new HubMove
             {
                 Stop = before.Stop, Mark = before.Mark, Hub = before.Hub, HubGeneration = before.HubGeneration, Paper = before.Paper, Stored = true, Taken = true, HasDeparted = true,
-                PurgeAfter = before.PurgeAfter, CopyGone = !MoveOf(tenant).OldCopy,
+                PurgeAfter = before.PurgeAfter, CopyGone = copyGone,
             },
         });
     }
@@ -485,12 +501,17 @@ public static partial class TenantRules
     /// </summary>
     public static Decision Arrive(Tenant? current, ArrivalPlan plan, string hub, DateTimeOffset now, int highestStored = 0)
     {
-        // After a recovery the records say everything of an arrival but its columns. The Job compares them with the data.
+        // After a recovery the records say everything of an arrival but its columns and its logins. The Job compares the columns with the data.
+        // The file of `arriving` may have made other logins meanwhile, the owner's without a list: those leave by the ordinary way.
         if (current is { State: TenantStates.Arriving, HubMove: { EncryptedColumns: null, Accepted: false } lost } && (lost.Hub, lost.Build) == (plan.From, plan.Build)
             && (lost.HubGeneration ?? plan.SourceGeneration) == plan.SourceGeneration && IsColumns(plan.EncryptedColumns))
         {
             return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move, Detail: new JsonObject { ["encryptedColumns"] = plan.EncryptedColumns },
-                OnRow: t => t with { HubMove = lost with { EncryptedColumns = plan.EncryptedColumns } });
+                OnRow: t => t with
+                {
+                    HubMove = lost with { EncryptedColumns = plan.EncryptedColumns },
+                    Logins = plan.Logins ?? t.Logins, LoginsLeave = plan.Logins is null || plan.Logins == t.Logins ? t.LoginsLeave : LeavingFor(t, plan.Logins),
+                });
         }
         var own = Math.Max(current?.Generation ?? 0, highestStored);
         var why = plan.From == hub ? "a tenant does not arrive from its own hub"
@@ -524,13 +545,14 @@ public static partial class TenantRules
         {
             Class = plan.Class,
             Ring = plan.Ring,
+            Logins = plan.Logins,
             HubMove = new HubMove
             {
                 Hub = plan.From, HubGeneration = plan.SourceGeneration, Build = plan.Build, EncryptedColumns = plan.EncryptedColumns,
                 HasDeparted = current?.HubMove?.HasDeparted ?? false,
                 OldCopy = current is { State: TenantStates.Departed, HubMove.CopyGone: false },
                 Before = current is { State: TenantStates.Departed, HubMove: { } left }
-                    ? new DepartedBefore(current.Generation, left.Hub!, left.HubGeneration!.Value, left.Paper!, left.Stop, left.Mark, left.PurgeAfter) : null,
+                    ? new DepartedBefore(current.Generation, left.Hub!, left.HubGeneration!.Value, left.Paper!, left.Stop, left.Mark, left.PurgeAfter) { Logins = current.Logins, LoginsLeave = current.LoginsLeave } : null,
             },
         };
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ArrivalPrepared, OutboxKind: OutboxKinds.Move,
@@ -543,7 +565,7 @@ public static partial class TenantRules
     /// <summary>Whether the row is this very preparation, still without its record: then the same call goes on with it, with the same generation and the same pair.</summary>
     public static bool IsPrepared(Tenant? row, ArrivalPlan plan) =>
         row is { State: TenantStates.Arriving, HubMove: { Paper: null } move } && move.Hub == plan.From && move.HubGeneration == plan.SourceGeneration && move.Build == plan.Build && move.EncryptedColumns == plan.EncryptedColumns
-        && row.DisplayName == plan.DisplayName && row.Env == plan.Env && row.Tier == plan.Tier && row.Class == plan.Class && row.Ring == plan.Ring && row.Cluster == plan.Cluster;
+        && row.DisplayName == plan.DisplayName && row.Env == plan.Env && row.Tier == plan.Tier && row.Class == plan.Class && row.Ring == plan.Ring && row.Cluster == plan.Cluster && row.Logins == plan.Logins;
 
     /// <summary>
     /// The public half of the pair of this move, which <c>arrival</c> carries to the source: the one that the Job

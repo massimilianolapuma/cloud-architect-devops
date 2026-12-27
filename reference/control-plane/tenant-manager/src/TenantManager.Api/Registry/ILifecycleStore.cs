@@ -33,6 +33,12 @@ public interface ILifecycleStore
     Task<bool> CallOffTierChangeAsync(Tenant asRead, string reason, CancellationToken ct);
 
     /// <summary>
+    /// The file with the tenant's logins is seen applied (<see cref="TenantRules.LoginsSettled"/>): the second file is asked for, or the
+    /// list is settled. The state stays. Same rule on the row as read.
+    /// </summary>
+    Task<bool> SettleLoginsAsync(Tenant asRead, JsonObject detail, CancellationToken ct);
+
+    /// <summary>
     /// Records that the suspension of the row as it was read is applied. False, and nothing
     /// written, when the row changed in between: a tenant resumed and suspended again is another
     /// suspension.

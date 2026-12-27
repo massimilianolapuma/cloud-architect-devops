@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes chart-jobs.txt again: the arguments of every Job that the tenant chart renders for the example files.
-#   render-jobs.sh <folder reference/ with charts/tenant and gitops/tenants/examples>
+#   render-jobs.sh <folder reference/ with charts/tenant, gitops/tenants/examples and examples-logins>
 # Needs helm and yq; no cluster.
 set -euo pipefail
 R="${1:?usage: render-jobs.sh <reference folder>}"; C="${R}/charts/tenant"
@@ -13,7 +13,7 @@ jobs_of() { # jobs_of <name of the example> <tenant file> [helm arguments]
 }
 {
   echo "# <example> <Job> <arguments>: every Job that the tenant chart renders for its example files. Made by render-jobs.sh."
-  for f in "$R"/gitops/tenants/examples/*.yaml; do jobs_of "$(basename "$f" .yaml)" "$f"; done
+  for f in "$R"/gitops/tenants/examples/*.yaml "$R"/gitops/tenants/examples-logins/*.yaml; do jobs_of "$(basename "$f" .yaml)" "$f"; done
   jobs_of rehearsal-source--rehearsal "$R/gitops/tenants/examples/rehearsal-source.yaml" --set platform.part=rehearsal
   for f in "$C"/examples/*.yaml; do jobs_of "chart-$(basename "$f" .yaml)" "$f"; done
 } > "$OUT"

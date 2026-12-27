@@ -268,6 +268,21 @@ public sealed class SourcesTests
     [InlineData("tenants/Acme.yaml", "id: \"Acme\"\ngeneration: 1\nlifecycle: \"active\"\n")]
     public void AFileThatIsNotATenants_IsRefused(string path, string text) =>
         Assert.Throws<RecoveryRefusedException>(() => TenantFile.Parse(path, text));
+
+    /// <summary>The logins of the releases, by the whole name of their objects: no tenant ever has another's (ADR 0014).</summary>
+    [Fact]
+    public void TheCluster_SaysWhichLoginsATenantHas_AndFromWhichSecretItsOwnerSignsIn()
+    {
+        static string Role(string id, string name, string? secret = "s") => $$$"""{"kind":"DatabaseRole","metadata":{"name":"{{{name}}}","namespace":"data","labels":{"tenant.cad/id":"{{{id}}}"}},"spec":{{{(secret is null ? "{}" : $$"""{"passwordSecret":{"name":"{{secret}}"} }""")}}}}""";
+        var read = Cluster(Namespace("acme"), Namespace("acme-1-6"), Role("acme", "tenant-acme", "tenant-acme--owner-db"), Role("acme", "tenant-acme--r-1-8"), Role("acme", "tenant-acme--r-1-10"),
+            Role("acme-1-6", "tenant-acme-1-6--r-2-0"), Role("acme-1-6", "tenant-acme-1-6", null), Role("acme", "tenant-globex--r-1-9"), Role("acme", "tenant-acme--r-01-9"), Role("acme", "tenant-acme--r-1-9-db"));
+
+        Assert.Equal(("1.8 1.10", "tenant-acme--owner-db"), (string.Join(' ', read.Tenants["acme"].Logins), read.Tenants["acme"].OwnerSecret));
+        Assert.Equal(("2.0", null), (string.Join(' ', read.Tenants["acme-1-6"].Logins), read.Tenants["acme-1-6"].OwnerSecret));
+        // The list that two people sign was made with the one or with the other.
+        Assert.NotEqual(Cluster(Role("acme", "tenant-acme", "tenant-acme-db")).Digest, Cluster(Role("acme", "tenant-acme", "tenant-acme--owner-db")).Digest);
+        Assert.NotEqual(Cluster(Namespace("acme")).Digest, Cluster(Namespace("acme"), Role("acme", "tenant-acme--r-1-8")).Digest);
+    }
 }
 
 /// <summary>The files that the history removed, and which of the removals are offboardings.</summary>

@@ -747,13 +747,21 @@ public sealed class Comparison
             : t.SuspensionAppliedAt is null || (Stays(t) && onCluster is { Says: Closedness.Suspended } && onCluster.Generation == generation);
         var knewOfThePurge = voices.Concat(closings).Where(v => v.Generation == generation && v.Says >= Closedness.Purge).Select(Judgement.Text)
             .DefaultIfEmpty(Judgement.Text(new Voice(Copies.Cluster, generation, Closedness.Purge)));
-        var wanted = Wanted(id, displayName, verdict, settings, waits, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", doubt is null ? HubMoveOf(verdict, unsaid, standing, row?.Tenant, sources.Moves?.Hub) : InDoubt(row?.Tenant, generation, standing.Lacks));
+        // A login that lives on the cluster and that no field names would stay open in every state, and hold its Application OutOfSync for ever.
+        Tenant WithLogins(Tenant t)
+        {
+            var (named, more) = NamingLogins(t, verdict, row?.Tenant, file, onOwn, settings);
+            notes.AddRange(more.Where(m => !notes.Contains(m)));
+            return named;
+        }
+        var wanted = Wanted(id, displayName, verdict, settings, waits, WithLogins, same, applied, date, data, madeAt, $"{incident.Incident}: {string.Join(", ", knewOfThePurge)}", doubt is null ? HubMoveOf(verdict, unsaid, standing, row?.Tenant, sources.Moves?.Hub) : InDoubt(row?.Tenant, generation, standing.Lacks));
         // The loss is recorded also where the row has the mark already: a restore is the answer to a recorded loss.
         if (doubt is not null && same?.Tenant is { } closed && (TenantStates.IsOfMove(closed.State) || (closed.State, verdict.Kind) is (TenantStates.Suspended, VerdictKind.Suspended) or (TenantStates.Deleted, _)))
         {
             // It is closed as it is. What it says of its move stays: the next comparison reads it again.
             var kept = closed with { HubMove = InDoubt(closed, generation, standing.Lacks), DataGone = data ?? closed.DataGone };
-            wanted = kept == closed ? closed : kept;
+            var named = WithLogins(kept);
+            wanted = SameLogins(named, closed) ? kept == closed ? closed : kept : named;
         }
         var kind = EventOf(verdict, same, wanted)
             ?? (lostWith is not null && !answered && !same!.Data.MarkedIn.Contains(incident.Incident) ? EventKinds.DataLost : null)
@@ -778,7 +786,7 @@ public sealed class Comparison
 
         // In doubt the file that is there is closed, and changes in nothing else. Where there is none, one is written only if it starts no removal.
         var content = verdict.Kind == VerdictKind.Deleted && (doubt is null || before is null) || (doubt is not null && before is null && (wanted.State is TenantStates.Refused or TenantStates.Deleted || wanted.HubMove is { OldCopy: true })) ? null
-            : doubt is not null ? GitCliWriter.Closed((before ?? GitCliWriter.Render(OutboxProcessor.SpecOf(wanted))).Replace("lifecycle: \"purge\"\n", "lifecycle: \"suspended\"\n", StringComparison.Ordinal), kept: true)
+            : doubt is not null ? InDoubt(before, id, wanted, onOwn)
             : Rendered(OutboxProcessor.SpecOf(wanted), before);
         return new Entry(id, verdict, copies, row, kind is null ? null : new RowChange(wanted, kind, detail),
             before == content ? null : new FileChange(id, before, content), wanted, oldKeys, notes, null)
@@ -792,7 +800,98 @@ public sealed class Comparison
     private static string Rendered(TenantSpec spec, string? before)
     {
         var whole = GitCliWriter.Render(spec);
-        return whole == before || spec.OfHubs is not { OldCopy: true } ? whole : GitCliWriter.Render(spec with { OfHubs = spec.OfHubs with { OldCopy = false, Stop = null } });
+        if (whole == before || spec.OfHubs is not { OldCopy: true })
+        {
+            return whole;
+        }
+        var kept = spec with { OfHubs = spec.OfHubs with { OldCopy = false, Stop = null } };
+        // Without that and without a chart the file has nothing of the tenant, so no login either.
+        return GitCliWriter.Render(spec.OfHubs.ArrivalChart is null ? kept with { Logins = null, LoginsLeave = null } : kept);
+    }
+
+    /// <summary>
+    /// The logins of a row that this list writes. The file has the say, as for a product that waits; without one the row that was there.
+    /// Then what the cluster shows and neither field names: it is closed with the others, and leaves. A file can be older than the
+    /// cluster. <c>owner</c> is never added to a list. The row waits, also when nothing leaves: a list that only adds has no word in the file for that.
+    /// </summary>
+    private static (Tenant Row, IReadOnlyList<string> Notes) NamingLogins(Tenant t, Verdict verdict, Tenant? row, TenantFile? file, ClusterTenant? cluster, TenantSettings settings)
+    {
+        if (verdict.Kind == VerdictKind.Deleted || settings.Tier == Tiers.Premium)
+        {
+            return (t, []);
+        }
+        var notes = new List<string>();
+        var ofIt = file?.Voice.Generation == t.Generation ? file : null;
+        var before = row?.HubMove?.Before is { } b && b.Generation == t.Generation ? b : null;
+        var (logins, leave) = ofIt is { NamesTheLifeBefore: false } ? (ofIt.Logins, ofIt.LoginsLeave)
+            : row?.Generation == t.Generation ? (row.Logins, row.LoginsLeave)
+            : (before?.Logins, before?.LoginsLeave);
+        if (t.HubMove is { Before: { } life } move)
+        {
+            life = ofIt is { NamesTheLifeBefore: true, Logins: not null } ? life with { Logins = ofIt.Logins, LoginsLeave = ofIt.LoginsLeave }
+                : life.Logins is not null ? life
+                // Made anew from the records, which know no login: what a copy of that life says of them, the file first.
+                : file is { NamesTheLifeBefore: false, Logins: not null } && file.Voice.Generation == life.Generation ? life with { Logins = file.Logins, LoginsLeave = file.LoginsLeave }
+                : row?.Generation == life.Generation ? life with { Logins = row.Logins, LoginsLeave = row.LoginsLeave } : life;
+            t = t with { HubMove = move with { Before = life } };
+        }
+        if (!TenantRules.IsOfNobodyHere(t))
+        {
+            (logins, leave) = Living(logins, leave);
+            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [] };
+        }
+        else
+        {
+            t = t with { Logins = logins, LoginsLeave = logins is null ? null : leave ?? [] };
+            if (t.HubMove is { OldCopy: true, Before: { } gone } removes)
+            {
+                (logins, leave) = Living(gone.Logins, gone.LoginsLeave);
+                t = t with { HubMove = removes with { Before = gone with { Logins = logins, LoginsLeave = leave } } };
+            }
+            else if (cluster?.Logins.Count > 0)
+            {
+                notes.Add($"its cluster has the logins of {LoginList.Of([.. cluster.Logins])}, and nothing of the tenant is to be here: a person looks, and removes them by hand");
+            }
+        }
+        return (t, notes);
+
+        (LoginList?, LoginList?) Living(LoginList? named, LoginList? going)
+        {
+            if (cluster?.OwnerSecret is { } secret && $"tenant-{t.Id}{(named is null || named.Contains(LoginList.Owner) ? "" : "--owner")}-db" is var expected && secret != expected)
+            {
+                notes.Add($"on its cluster the owner of the database takes its password from {secret}, and the logins of this list lead to {expected}: a person looks which is right. `owner` is never added to a list, and only an operator takes it out");
+            }
+            if (cluster is null || LoginList.Of([.. cluster.Logins]).Without((named ?? []).Concat(going ?? [])) is not { Count: > 0 } unnamed)
+            {
+                return (named, going);
+            }
+            notes.Add($"its cluster has the logins of {unnamed}, which neither its file nor its row names: they are closed with the tenant and leave (`loginsLeave`). If one of them is in use, an operator asks for a list that has it");
+            var all = (going ?? []).With(unnamed);
+            if (all.Count > LoginList.MostThatLeave)
+            {
+                notes.Add($"the file has room for eight that leave: {LoginList.Of([.. all.Skip(LoginList.MostThatLeave)])} stay unnamed, and a person closes them by hand");
+                all = [.. all.Take(LoginList.MostThatLeave)];
+            }
+            return (named ?? LoginList.OwnerAlone, all);
+        }
+    }
+
+    /// <summary>Whether the logins of the row that is there need no writing: a settled list stays settled where nothing leaves.</summary>
+    private static bool SameLogins(Tenant wanted, Tenant now) => wanted.Logins == now.Logins
+        && (wanted.LoginsLeave == now.LoginsLeave || (now.LoginsLeave is null && wanted.LoginsLeave is null or { Count: 0 }));
+
+    /// <summary>In doubt the file that is there is only closed. But a suspension closes no login that it does not name, so those that live are named.</summary>
+    private static string? InDoubt(string? before, string id, Tenant wanted, ClusterTenant? cluster)
+    {
+        var closed = GitCliWriter.Closed((before ?? GitCliWriter.Render(OutboxProcessor.SpecOf(wanted))).Replace("lifecycle: \"purge\"\n", "lifecycle: \"suspended\"\n", StringComparison.Ordinal), kept: true);
+        return before is null || closed is null ? closed : NamingLiving(closed, id, cluster);
+    }
+
+    private static string NamingLiving(string file, string id, ClusterTenant? cluster)
+    {
+        var read = TenantFile.Parse($"tenants/{id}.yaml", file);
+        return cluster is null || read.Settings.Tier == Tiers.Premium || LoginList.Of([.. cluster.Logins]).Without((read.Logins ?? []).Concat(read.LoginsLeave ?? [])) is not { Count: > 0 } unnamed ? file
+            : GitCliWriter.Naming(file, read.Logins ?? LoginList.OwnerAlone, [.. (read.LoginsLeave ?? []).With(unnamed).Take(LoginList.MostThatLeave)]);
     }
 
     private static string DataText(string? data, string evidence) => data switch
@@ -965,7 +1064,7 @@ public sealed class Comparison
     }
 
     /// <summary>The row as it has to be; the one that was read, the same object, if that is as wanted already.</summary>
-    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, bool productWaits, RegistryRow? same, Func<Tenant, bool> applied, DateTimeOffset? purgeNotBefore, string? data, DateTimeOffset madeAt, string purgeReason, HubMove? hubMove)
+    private static Tenant Wanted(string id, string displayName, Verdict verdict, TenantSettings s, bool productWaits, Func<Tenant, Tenant> withLogins, RegistryRow? same, Func<Tenant, bool> applied, DateTimeOffset? purgeNotBefore, string? data, DateTimeOffset madeAt, string purgeReason, HubMove? hubMove)
     {
         var held = verdict.Kind == VerdictKind.Held;
         var state = verdict.Kind switch
@@ -989,6 +1088,7 @@ public sealed class Comparison
             HubMove = hubMove,
             ProductWaits = productWaits,
         };
+        wanted = withLogins(wanted);
         if (same?.Tenant is not { } now)
         {
             return wanted;
@@ -999,7 +1099,7 @@ public sealed class Comparison
         var asWanted = sameMove && now.ProductWaits == wanted.ProductWaits && Read.Of(now.State) == Read.Of(state) && (verdict.Kind == VerdictKind.Deleted || applied(now)) && now.PurgeAfter is null && now.HeldPurge == wanted.HeldPurge
             && now.PurgeNotBefore == wanted.PurgeNotBefore && now.PurgeWithdrawalBy == wanted.PurgeWithdrawalBy
             && (verdict.Kind == VerdictKind.Deleted
-                || (now.DataGone == wanted.DataGone && (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase)));
+                || (SameLogins(wanted, now) && now.DataGone == wanted.DataGone && (now.Env, now.Tier, now.Class, now.Cluster, now.Ring, now.MovePhase) == (wanted.Env, wanted.Tier, wanted.Class, wanted.Cluster, wanted.Ring, wanted.MovePhase)));
         return asWanted ? now : wanted;
     }
 
@@ -1148,7 +1248,7 @@ public sealed class Comparison
             if (e.Row is not null || e.File is not null)
             {
                 var w = e.Wanted!;
-                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}{(w.ProductWaits ? ", its product waits for the platform's part" : "")}");
+                Field("with", $"name {w.DisplayName}, env {w.Env}, tier {w.Tier}, class {w.Class}, cluster {w.Cluster}, ring {w.Ring}, move {w.MovePhase ?? "none"}{(w.ProductWaits ? ", its product waits for the platform's part" : "")}{(TenantRules.LoginsInFile(w) is ({ } l, var v) ? $", logins {l}{(v is { Count: > 0 } ? $"; {v} leave" : "")}" : "")}");
             }
             if (e.Verdict.Kind == VerdictKind.Held && e.Wanted is { } waits)
             {

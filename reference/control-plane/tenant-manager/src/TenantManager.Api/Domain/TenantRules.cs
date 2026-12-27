@@ -11,6 +11,9 @@ public enum ResultKind
     Conflict,
     SameSubject,
 
+    /// <summary>The caller's role may not do this to a tenant that is as this one is; another role may.</summary>
+    Forbidden,
+
     /// <summary>
     /// Written down here, and not in force where the tenant is now: a hub that was left, or that gave the
     /// tenant back. The caller is told to give the order at the other one.
@@ -36,6 +39,8 @@ public sealed record Decision(
     public bool Writes => Kind is ResultKind.Accepted or ResultKind.NotInForce;
 
     public static Decision NotFound() => new(ResultKind.NotFound, Reason: "tenant not found");
+
+    public static Decision Forbidden(string reason) => new(ResultKind.Forbidden, Reason: reason);
 
     public static Decision Conflict(string reason) => new(ResultKind.Conflict, Reason: reason);
 }
@@ -74,6 +79,10 @@ public static partial class TenantRules
         if (TenantClasses.Refusal(tenant.Class, tier) is { } refusal)
         {
             return Decision.Conflict(refusal);
+        }
+        if (tenant.Logins is not null)
+        {
+            return Decision.Conflict($"it has logins of its releases ({tenant.Logins}), so a release is there or on its way: a tier change with a product is not built");
         }
         if (tenant.Cluster != targetCluster)
         {

@@ -15,7 +15,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
 {
     private const string ServiceSubject = "tenant-manager";
     internal const string Columns = "id, display_name, env, tier, cluster, state, generation, updated_at, move_phase, "
-        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by, version, data_gone, hub_move, product_waits";
+        + "suspension_applied_at, purge_after, held_since, held_reason, ring, class, purge_held_generation, purge_held_since, purge_held_reason, purge_not_before, purge_withdrawal_by, version, data_gone, hub_move, product_waits, logins, logins_leave";
 
     private bool ProductApart => layout is { Apart: true };
 
@@ -49,7 +49,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using var upsert = new NpgsqlCommand(
             $"""
             INSERT INTO tenants ({Columns})
-            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL, 1, NULL, NULL, @product_waits)
+            VALUES (@id, @display_name, @env, @tier, @cluster, 'provisioning', 1, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class, NULL, NULL, NULL, NULL, NULL, 1, NULL, NULL, @product_waits, NULL, NULL)
             ON CONFLICT (id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    env          = EXCLUDED.env,
@@ -62,7 +62,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
                    updated_at   = EXCLUDED.updated_at,
                    move_phase   = NULL,
                    suspension_applied_at = NULL, purge_after = NULL, held_since = NULL, held_reason = NULL, purge_not_before = NULL, purge_withdrawal_by = NULL,
-                   data_gone = NULL, hub_move = @hub_move, product_waits = EXCLUDED.product_waits
+                   data_gone = NULL, hub_move = @hub_move, product_waits = EXCLUDED.product_waits, logins = NULL, logins_leave = NULL
              WHERE tenants.state = 'deleted' AND NOT COALESCE((tenants.hub_move->>'HasDeparted')::boolean, false)
             RETURNING {Columns}
             """, connection, tx);
@@ -248,7 +248,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             UPDATE tenants SET tier = @tier, ring = @ring, state = @state, updated_at = @now, move_phase = @phase, product_waits = @product_waits,
                    suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL,
                    purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason,
-                   purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone, hub_move = @hub_move
+                   purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone, hub_move = @hub_move, logins = @logins, logins_leave = @logins_leave
              WHERE id = @id
             """, connection, tx))
         {
@@ -280,13 +280,13 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
               UPDATE tenants SET display_name = @display_name, env = @env, tier = @tier, cluster = @cluster, state = @state, generation = @generation,
                      updated_at = @now, move_phase = NULL, product_waits = @product_waits, suspension_applied_at = NULL, purge_after = NULL, held_since = NULL, held_reason = NULL,
                      ring = @ring, class = @class, purge_held_generation = @mark, purge_held_since = @mark_since, purge_held_reason = @mark_reason,
-                     purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone, hub_move = @hub_move
+                     purge_not_before = @not_before, purge_withdrawal_by = @withdrawal_by, data_gone = @data_gone, hub_move = @hub_move, logins = @logins, logins_leave = @logins_leave
                WHERE id = @id
               """
             : $"""
               INSERT INTO tenants ({Columns})
               VALUES (@id, @display_name, @env, @tier, @cluster, @state, @generation, @now, NULL, NULL, NULL, NULL, NULL, @ring, @class,
-                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1, @data_gone, @hub_move, @product_waits)
+                      @mark, @mark_since, @mark_reason, @not_before, @withdrawal_by, 1, @data_gone, @hub_move, @product_waits, @logins, @logins_leave)
               ON CONFLICT (id) DO NOTHING
               """, connection, tx);
         write.Parameters.AddWithValue("id", t.Id);
@@ -435,6 +435,9 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         ChangeAsync(asRead, TenantRules.TierChangeCalledOff(asRead, clock.GetUtcNow()), EventKinds.TierChangeCalledOff, OutboxKinds.OpenProduct, null,
             new JsonObject { ["reason"] = reason }, ct);
 
+    public Task<bool> SettleLoginsAsync(Tenant asRead, JsonObject detail, CancellationToken ct) => TenantRules.OfSettling(asRead) is var (eventKind, outboxKind)
+        ? ChangeAsync(asRead, TenantRules.LoginsSettled(asRead) with { UpdatedAt = clock.GetUtcNow() }, eventKind, outboxKind, null, detail, ct) : Task.FromResult(false);
+
     /// <summary>Writes the next row, its event and its outbox entry, only over the row as it was read.</summary>
     private async Task<bool> ChangeAsync(Tenant from, Tenant next, string eventKind, string? outboxKind, string? commitSha, JsonObject? detail, CancellationToken ct)
     {
@@ -447,7 +450,8 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         await using (var update = new NpgsqlCommand(
             """
             UPDATE tenants SET state = @to, tier = @tier, ring = @ring, move_phase = @to_phase, product_waits = @product_waits, updated_at = @now,
-                   suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL, hub_move = @hub_move
+                   suspension_applied_at = @applied, purge_after = @purge, held_since = NULL, held_reason = NULL, hub_move = @hub_move,
+                   logins = @logins, logins_leave = @logins_leave
              WHERE id = @id AND version = @version
             """, connection, tx))
         {
@@ -462,6 +466,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
             update.Parameters.Add(Time("applied", next.SuspensionAppliedAt));
             update.Parameters.Add(Time("purge", next.PurgeAfter));
             update.Parameters.Add(MoveOf(next));
+            AddLogins(update, next);
             if (await update.ExecuteNonQueryAsync(ct) == 0)
             {
                 await tx.RollbackAsync(ct);
@@ -524,10 +529,19 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         command.Parameters.Add(Time("not_before", tenant.PurgeNotBefore));
         command.Parameters.Add(Text("data_gone", tenant.DataGone));
         command.Parameters.Add(MoveOf(tenant));
+        AddLogins(command, tenant);
         command.Parameters.Add(new NpgsqlParameter<string?>("withdrawal_by", tenant.PurgeWithdrawalBy) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         command.Parameters.Add(new NpgsqlParameter<int?>("mark", held?.Generation) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer });
         command.Parameters.Add(Time("mark_since", held?.Since));
         command.Parameters.Add(new NpgsqlParameter<string?>("mark_reason", held?.Reason) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+    }
+
+    private static void AddLogins(NpgsqlCommand command, Tenant tenant)
+    {
+        foreach (var (name, list) in new[] { ("logins", tenant.Logins), ("logins_leave", tenant.LoginsLeave) })
+        {
+            command.Parameters.Add(new NpgsqlParameter<string?>(name, list is null ? null : JsonSerializer.Serialize(list)) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb });
+        }
     }
 
     private static NpgsqlParameter MoveOf(Tenant tenant) => MoveOf(tenant.HubMove);
@@ -614,5 +628,7 @@ public sealed class PostgresTenantRegistry(NpgsqlDataSource dataSource, TimeProv
         DataGone = r.IsDBNull(21) ? null : r.GetString(21),
         HubMove = r.IsDBNull(22) ? null : JsonSerializer.Deserialize<HubMove>(r.GetString(22)),
         ProductWaits = r.GetBoolean(23),
+        Logins = r.IsDBNull(24) ? null : JsonSerializer.Deserialize<LoginList>(r.GetString(24)),
+        LoginsLeave = r.IsDBNull(25) ? null : JsonSerializer.Deserialize<LoginList>(r.GetString(25)),
     };
 }

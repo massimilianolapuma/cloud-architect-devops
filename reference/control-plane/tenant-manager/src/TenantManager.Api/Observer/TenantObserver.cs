@@ -26,7 +26,7 @@ public sealed record Observation(ObservationKind Kind, string Reason)
 /// <b>Applied</b>: the Application is synced and healthy, Argo CD shows no error of its comparison or of its spec, no
 /// operation is asked for, runs or has failed, and the tenant file at the commit that it compared is exactly the
 /// expected one: that tells the state before a quick change from the new one. Of the platform's part, besides: the
-/// provisioning Job rendered from that file (labels: generation, tier, lifecycle, move; one Job per state) completed
+/// provisioning Job rendered from that file (labels: generation, tier, lifecycle, move, logins; one Job per state) completed
 /// after the Application was created. The Job exits 0 only when every postcondition it checks holds, so its completion
 /// is the verification result, read by the service without the Job holding a registry credential. While the tenant is
 /// closed no such Job is rendered.
@@ -99,6 +99,12 @@ public static class ObserverRules
                 : null;
 
     private static string? WhyNotApplied(TenantSpec expected, ApplicationState? app, string? comparedFile) =>
+        WhyNotSettled(app) is { } why ? why
+        : comparedFile != GitCliWriter.Render(expected) ? "Argo CD has not compared this tenant file yet"
+        : null;
+
+    /// <summary>Why the Application is not at rest on what it compared, whatever that is; null when it is.</summary>
+    public static string? WhyNotSettled(ApplicationState? app) =>
         app is null ? "no Application yet"
         : app.Deleting ? "the Application is being deleted"
         : app.Error is { } error ? error
@@ -106,7 +112,6 @@ public static class ObserverRules
         // that renders nothing, has nothing to do (seen in T2 on 2026-12-24). What was applied is told by the file.
         : app.SyncStatus != "Synced" || app.Health != "Healthy" || app.OperationRunning || app.OperationPhase is not (null or "Succeeded")
             ? $"Application {app.SyncStatus}/{app.Health}/{(app.OperationRequested ? "requested" : app.OperationPhase ?? "no operation")}"
-        : comparedFile != GitCliWriter.Render(expected) ? "Argo CD has not compared this tenant file yet"
         : null;
 
     /// <summary>The Job of the current state; if a state recurs (a file removed and restored), the newest.</summary>
@@ -117,7 +122,9 @@ public static class ObserverRules
         Label(job, "generation") == expected.Generation.ToString(CultureInfo.InvariantCulture)
         && Label(job, "tier") == expected.Tier
         && Label(job, "lifecycle") == LifecycleNames.Of(expected.Lifecycle)
-        && Label(job, "move") == (expected.Move ?? "none");
+        && Label(job, "move") == (expected.Move ?? "none")
+        // Without it a failed Job of the last list would speak for the new one. No list, no label.
+        && Label(job, "logins") == expected.Logins?.Digest;
 
     private static string? Label(JobState job, string name) => job.Labels.GetValueOrDefault($"tenant.cad/{name}");
 }
@@ -131,6 +138,8 @@ public static class ObserverRules
 /// or after the deadline (D7, CP-D18).</item>
 /// <item>an opening whose product waits: lets it start once the platform's part, and that alone, is applied (one more commit).</item>
 /// <item>the first phase of a tier change: goes on to the copy once it is known that the tenant has no product, or calls the change off.</item>
+/// <item><c>ready</c>, while a list of logins waits: writes the second file, or settles the list, once the platform's part is
+/// applied (ADR 0014). Whatever else shows is reported once, and the tenant stays ready: its product runs.</item>
 /// <item><c>suspended</c>: records when the suspension is applied; for an approved offboarding,
 /// starts the purge once it is applied, the grace period is over (ADR 0006) and no Pod of the tenant is left.</item>
 /// <item>any of these, while a closed sync window is what they wait for: held, without a deadline
@@ -181,6 +190,7 @@ public sealed class TenantObserver(
         var tenants = await registry.ListAsync(ct);
         // What the purges of this round wait for. It is of this round alone: once published, requests read it.
         var pods = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var loginsLate = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var tenant in tenants)
         {
             if (doubts?.TryGetValue(tenant.Id, out var doubt) == true)
@@ -194,6 +204,9 @@ public sealed class TenantObserver(
                 {
                     case TenantStates.Provisioning or TenantStates.Migrating or TenantStates.Failed:
                         await ObserveApplyAsync(tenant, ct);
+                        break;
+                    case TenantStates.Ready when tenant.LoginsLeave is not null:
+                        await ObserveLoginsAsync(tenant, loginsLate, ct);
                         break;
                     case TenantStates.Suspended:
                         await ObserveSuspensionAsync(tenant, pods, ct);
@@ -215,9 +228,52 @@ public sealed class TenantObserver(
             }
         }
         products.PublishPods(pods);
+        products.PublishLoginsLate(loginsLate);
         await ObserveMovesAsync(tenants.Where(t => doubts?.ContainsKey(t.Id) != true), ct);
         await ObserveProductsAsync(tenants, ct);
         await CompareWindowsAsync(ct);
+    }
+
+    private const string LoginsWaysOut = "If the list is wrong, an operator asks for the right one. If it is right and a person has taken by hand what stood in its way, "
+        + "the failed Job stays failed under its name: name the login again, wait until that is settled, then ask again without it";
+
+    /// <summary>
+    /// A list of logins that waits (ADR 0014). It is of the platform's part alone, so the product is not looked at. Nobody can tell from
+    /// here whether a list that a Job refuses is wrong, so nothing is taken back.
+    /// </summary>
+    private async Task ObserveLoginsAsync(Tenant tenant, Dictionary<string, string> late, CancellationToken ct)
+    {
+        var spec = OutboxProcessor.SpecOf(tenant);
+        var parts = await PartsAsync(tenant, ct);
+        var jobs = await cluster.ProvisioningJobsAsync(tenant.Id, ct);
+        var seen = ObserverRules.EvaluatePlatform(tenant, spec, parts.Platform, jobs, parts.PlatformFile);
+        if (seen.Kind == ObservationKind.Applied)
+        {
+            var detail = Detail(seen, parts, ObserverRules.JobOf(spec, jobs));
+            detail["logins"] = TenantRules.Json(tenant.Logins);
+            detail["left"] = TenantRules.Json(tenant.LoginsLeave);
+            if (await store.SettleLoginsAsync(tenant, detail, ct))
+            {
+                logger.LogInformation("observer: the logins of {Tenant} are applied: {Logins}; {Left}", tenant.Id, tenant.Logins,
+                    tenant.LoginsLeave!.Count > 0 ? $"the next file names {tenant.LoginsLeave} no more" : "settled");
+            }
+            return;
+        }
+        if (seen.Kind == ObservationKind.Pending && clock.GetUtcNow() - tenant.UpdatedAt < Deadline)
+        {
+            return;
+        }
+        var reason = seen.Kind == ObservationKind.Failed ? seen.Reason
+            : $"not applied {options.FailedAfterMinutes} minutes after the change: {(await ClosedWindowAsync(parts.Platform, ct))?.Reason ?? seen.Reason}";
+        late[tenant.Id] = $"{reason}. {LoginsWaysOut}";
+        if (!await WasSaidAsync(tenant, EventKinds.LoginsLate, [EventKinds.ChangeLogins, EventKinds.Ready], ct))
+        {
+            await store.RecordEventAsync(tenant.Id, tenant.Generation, EventKinds.LoginsLate, null, new JsonObject
+            {
+                ["reason"] = reason, ["logins"] = TenantRules.Json(tenant.Logins), ["leave"] = TenantRules.Json(tenant.LoginsLeave), ["wayOut"] = LoginsWaysOut,
+            }, ct);
+            logger.LogWarning("observer: the logins of {Tenant} are still not {Logins}: {Reason}. {WaysOut}", tenant.Id, tenant.Logins, reason, LoginsWaysOut);
+        }
     }
 
     /// <summary>
@@ -478,7 +534,7 @@ public sealed class TenantObserver(
         var seen = new Dictionary<string, ProductView>(StringComparer.Ordinal);
         foreach (var tenant in tenants)
         {
-            if (tenant.State == TenantStates.Deleted || apps.GetValueOrDefault(options.ProductApart ? ArgoOwner.ProductOf(tenant.Id) : ArgoOwner.ApplicationOf(tenant.Id))?.Product is not { } product)
+            if (tenant.State == TenantStates.Deleted || apps.GetValueOrDefault(options.ProductApart ? ArgoOwner.ProductOf(tenant.Id) : ArgoOwner.ApplicationOf(tenant.Id)) is not { Product: { } product } app)
             {
                 continue;
             }
@@ -486,7 +542,7 @@ public sealed class TenantObserver(
             var since = tenant.UpdatedAt > product.DeployedAt ? tenant.UpdatedAt : product.DeployedAt;
             var overdue = placeholder && tenant.State == TenantStates.Ready
                 && clock.GetUtcNow() - since >= TimeSpan.FromMinutes(options.PlaceholderAfterMinutes);
-            seen[tenant.Id] = new ProductView(product.Chart, placeholder, product.DeployedAt, overdue);
+            seen[tenant.Id] = new ProductView(product.Chart, placeholder, product.DeployedAt, overdue) { Applied = ObserverRules.WhyNotSettled(app) is null && app.WantedChart == product.Chart };
             if (!overdue)
             {
                 _withoutProduct.Remove((tenant.Id, tenant.Generation));
