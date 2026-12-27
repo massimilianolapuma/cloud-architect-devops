@@ -139,13 +139,14 @@ public static class Db
         }
     }
 
-    public static void GiveRights(DbConnection c, DbTransaction t, IEnumerable<string?> releases, Action<string> say)
+    public static void GiveRights(DbConnection c, DbTransaction t, string own, IEnumerable<string?> releases, Action<string> say)
     {
         var there = RowsIn(c, t, Pg ? "SELECT rolname::text FROM pg_roles" : "SELECT name FROM sys.database_principals").Select(r => (string)r[0]!).ToHashSet();
-        foreach (var r in releases.OfType<string>())
+        // Without its own login the run is tried again, and the caller's transaction is undone.
+        var (give, lacking) = Names.Receivers(Owner, own, releases.OfType<string>(), there) ?? throw new Stop(12, $"busy: the login of {own} does not exist yet: no rights given");
+        foreach (var r in lacking) { say($"login of {r} does not exist: no rights given"); }
+        foreach (var n in give)
         {
-            var n = Login(r);
-            if (!there.Contains(n)) { say($"login of {r} does not exist: no rights given"); continue; }
             foreach (var q in Rights.Give(Pg, n, Tables(c, t, "app"))) { RunIn(c, t, q); }
         }
     }

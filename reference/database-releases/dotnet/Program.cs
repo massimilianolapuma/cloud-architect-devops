@@ -329,6 +329,7 @@ internal sealed class Admin
             case "holds": return new JsonArray([.. Holds(Db.Login((string)q["release"]!)).Select(x => (JsonNode)x)]);
             case "drop-login": return Leave(Db.Login((string)q["release"]!));
             case "mark": return With(c => Db.Run(c, $"UPDATE release.state SET owner_mark = {(Db.Pg ? "true" : "1")}"));
+            case "unmark": return With(c => Db.Run(c, $"UPDATE release.state SET owner_mark = {(Db.Pg ? "false" : "0")}")); // as in a database that a person has adopted
             case "facts": return View();
             case "rows": return Rows();
             case "sql": return With(c => Db.Run(c, (string)q["sql"]!));

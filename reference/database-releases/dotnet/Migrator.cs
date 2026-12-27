@@ -51,7 +51,8 @@ public static class Migrator
         // EF Core keeps the list itself, in a table of its own shape.
         var facts = File.ReadAllLines(Path.Combine(Root, "contract", Db.Pg ? "postgres.sql" : "sqlserver.sql")).Where(l => !l.Contains("release.applied", StringComparison.Ordinal));
         foreach (var line in facts.Where(l => !l.StartsWith("--", StringComparison.Ordinal))) { Db.RunIn(c, t, line); }
-        Db.RunIn(c, t, $"INSERT INTO release.state (one, is_new) VALUES (1, {(Db.Pg ? "true" : "1")})");
+        // Nobody has worked in an empty database as the owner. One that a person adopts keeps the default, false.
+        Db.RunIn(c, t, $"INSERT INTO release.state (one, is_new, owner_mark) VALUES (1, {(Db.Pg ? "true, true" : "1, 1")})");
         t.Commit();
     }
 
@@ -71,7 +72,7 @@ public static class Migrator
         }
         Db.RunIn(c, t, "DELETE FROM release.shut WHERE release = @p0", Me.Release);
         var shut = Read(c, t).Shut;
-        Db.GiveRights(c, t, new[] { f.Newest, f.Previous }.Where(x => x is not null && !shut.Contains(x)), Say);
+        Db.GiveRights(c, t, Me.Release, new[] { f.Newest, f.Previous }.Where(x => x is not null && !shut.Contains(x)), Say);
         Log(c, t, "back", 0);
         t.Commit();
         Say($"back to {Name}: rights given, the tool is not called");
@@ -185,7 +186,7 @@ public static class Migrator
                 Db.RunIn(c, t, "INSERT INTO release.backfill (name, release, status) SELECT @p0, @p1, @p2 WHERE NOT EXISTS (SELECT 1 FROM release.backfill WHERE name = @p0)", b, release, status);
             }
             var now = Read(c, t);
-            Db.GiveRights(c, t, new[] { now.Newest, now.Previous }.Where(x => x is not null && !now.Shut.Contains(x)), Say);
+            Db.GiveRights(c, t, Me.Release, new[] { now.Newest, now.Previous }.Where(x => x is not null && !now.Shut.Contains(x)), Say);
             Db.RunIn(c, t, $"UPDATE release.state SET is_new = {(Db.Pg ? "false" : "0")}");
             Log(c, t, "forward", 0);
             t.Commit();
