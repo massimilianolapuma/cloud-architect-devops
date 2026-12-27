@@ -64,9 +64,13 @@ async function takeLock(db: Db, seconds: number) {
   const renew = setInterval(() => { lock.updateOne({ _id: 'migrator', owner }, [{ $set: { until } }], MAJORITY).then((r) => { if (!r.matchedCount) { say('busy: the lease was lost'); process.exit(12); } }, () => process.exit(12)); }, lease / 3);
   return async () => { clearInterval(renew); await lock.updateOne({ _id: 'migrator', owner }, { $set: { until: new Date(0) } }, MAJORITY); };
 }
+// Asked before the first of the steps that end with the rights: here no transaction undoes them.
+async function receivers(db: Db, releases: (string | null)[]) {
+  return names.receivers(DB, me.release, releases, (await users(db)).map((u) => u.user)) ?? (() => { throw new Stop(12, `busy: the login of ${me.release} does not exist yet: no rights given`); })();
+}
 async function giveRights(db: Db, releases: (string | null)[]) {
-  const there = new Set((await users(db)).map((u) => u.user));
-  for (const r of releases) if (r) { if (there.has(login(r))) await db.command({ grantRolesToUser: login(r), roles: ['app_rw'], writeConcern: WC }); else say(`login of ${r} does not exist: no rights given`); }
+  const { give, lacking } = await receivers(db, releases); for (const r of lacking) say(`login of ${r} does not exist: no rights given`);
+  for (const n of give) await db.command({ grantRolesToUser: n, roles: ['app_rw'], writeConcern: WC });
 }
 async function takeRights(db: Db, names: string[]) { for (const n of names) await db.command({ revokeRolesFromUser: n, roles: ['app_rw'], writeConcern: WC }); }
 
@@ -98,6 +102,7 @@ async function tool(client: Client, db: Db) {
 async function back(db: Db, f: Facts) {
   if (me.release !== f.newest && me.release !== f.previous) refuse(`${me.release} is not one of the two releases of this database (${f.newest}, ${f.previous})`);
   const lacks = me.migrations.filter((m) => !f.list.has(m)); if (lacks.length) refuse(`the database lacks ${set(lacks)}`);
+  await receivers(db, []);
   // Several steps here. A backfill that this release would make stale starts again before it gets its rights.
   for (const b of await db.collection<any>('release_backfill').find({}, M).toArray()) if (compare(b.release, me.release) > 0) await db.collection<any>('release_backfill').updateOne({ _id: b._id }, { $set: { status: 'open', position: 0, differences: 0 } }, MAJORITY);
   await db.collection<any>('release_shut').deleteOne({ _id: me.release }, MAJORITY); f.shut.delete(me.release);
@@ -117,7 +122,7 @@ async function migrate(untilShut: boolean) {
   const client = await connect(); const db = client.db(DB); const state = db.collection<any>('release_state');
   const free = await takeLock(db, Number(env('DR_LOCK_WAIT', '5')));
   try {
-    if (!(await state.findOne({ _id: 1 }, M))) { if ((await collections(db)).length) refuse('collections and no record of releases: a person adopts this database, once'); await state.insertOne({ _id: 1, newest: null, previous: null, newestBuild: null, isNew: true, ownerMark: false }, MAJORITY); }
+    if (!(await state.findOne({ _id: 1 }, M))) { if ((await collections(db)).length) refuse('collections and no record of releases: a person adopts this database, once'); await state.insertOne({ _id: 1, newest: null, previous: null, newestBuild: null, isNew: true, ownerMark: true }, MAJORITY); } // nobody has worked in an empty database as the owner
     const f = await read(db);
     if (f.newestBuild && compare(BUILD, f.newestBuild) < 0) return await back(db, f);
     checkForward(f);
@@ -139,7 +144,7 @@ async function migrate(untilShut: boolean) {
       await log(db, 'forward', 10); throw new Stop(10, `the migration is wrong: ${e.message}`);
     }
     const now = await read(db); const missing = me.migrations.filter((m) => !now.list.has(m)); if (missing.length) throw new Stop(10, `the tool ended well and ${set(missing)} is not in the list`);
-    await pause('before-rights');
+    await pause('before-rights'); await receivers(db, []);
     for (const [b, r, status] of [...(me.backfill ? [[me.backfill, me.release, f.isNew ? 'complete' : 'open']] : []), ...(f.isNew ? (me.needs_backfill ?? []).map((x) => [x, '1.6', 'complete']) : [])])
       await db.collection<any>('release_backfill').updateOne({ _id: b }, { $setOnInsert: { release: r, status, position: 0, differences: 0 } }, { upsert: true, ...MAJORITY });
     await giveRights(db, [now.newest, now.previous].filter((r) => r && !now.shut.has(r)));
