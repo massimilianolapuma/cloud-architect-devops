@@ -67,4 +67,4 @@ In a commit of its own the kinds that only a product has, the registry and the r
 
 ## State of the proof
 
-`plan.test.mjs` and `changeover.test.mjs` pass. **`check.sh` has not run yet**, neither part: it needs a cluster (`task ref:product-application`, `task ref:product-changeover`; a hub without a living tenant, so after `task testbed:down` and `task controlplane:up`). Its results go into `RESULTS.md` when it has.
+Both parts of `check.sh` passed on 2026-12-26 (`RESULTS.md`, with what was not exercised). They need a hub without a living tenant: `task testbed:down` and `task controlplane:up`, then `task ref:product-application` or `task ref:product-changeover`.

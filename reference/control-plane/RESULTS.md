@@ -2,6 +2,53 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-26: two Applications for each tenant
+
+Local times, each task on a profile made new for it (`task testbed:down`, `task controlplane:up`), nobody helped. The commits differ only in `reference/control-plane/check.sh` and `reference/gitops/split/check.sh`. The logs are on this Mac only.
+
+| Task | Commit | Time | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:control-plane-failures` | `2a4756f` | 17:57 to 20:32 | **Exit 0**, 9,299 s, 13 assertions, C1 to C9 and C11 in one run | 4,822 MiB |
+| `task ref:control-plane` | `a08799e` | 20:48 to 21:58 | **Exit 0**, 4,166 s, all 16 assertions | 5,007 MiB |
+| `task services:test:db` | `a08799e` | 2026-12-27, 04:44 to 04:45 | **Exit 0**, 31 s, 36 tests | 5,632 MiB |
+
+Single observations, for the order of size only. The column before is the run of 2026-12-25, with one Application.
+
+| What | Seconds | Before |
+|---|---|---|
+| `202` to `ready`: `acme`, `umbrella`, `initech` (standard); `globex` (premium) | 259, 228, 197; 228 | 197, 197, 166; 176 |
+| `202` to `ready` of a second generation: `globex`; `umbrella` | 97; 148 | 51; 51 |
+| A release commit to the product's digest in the API (A13) | 16 | 56 |
+| A suspension asked to applied, with a product (A14); in a closed window (C2) | 71; 91 | 51; 61 |
+| A tier change of 26 MB under load: no write accepted (A6) | 85 | 150 |
+| Files removed without a purge: confirmed to restored; then to `ready` (A8) | 270; 41 | 151; 52 |
+| A closed window: held; opened to `ready` (C1) | 2,089; 86 | 2,028; 46 |
+| Approval to `deleted`, with a statement running (C4) | 138 | 143 |
+| A tier change beside a Pod that keeps connecting, `PUT` to `ready` (C5c) | 326 | |
+| A suspension during a migration: login closed and credential gone; applied (C8) | 92; 455 | |
+
+An opening has two commits now, one for the tenant and one that lets its product start.
+
+**Seen for the first time:**
+
+- **C5b:** a tier change that met a first release in Git was called off, with a build that knows `productWaits` and with one that does not. Nothing was frozen.
+- **C7:** the provisioning Job was held for 960 s, longer than the 900 s of a migration. Meanwhile no migration, no Pod and no release file; then the migration ran once.
+- **C9:** a window on the products alone. The login was closed by the tenant's own part, and there was no purge for 180 s.
+- **C11:** no purge while a Pod lived; an event and an alert after two minutes.
+- **A8, a tenant's file is lost during a migration.** The product's Application goes only when the retries of its sync are used up: 1,159 s and 1,219 s in two runs before this one. Meanwhile the migration is cut off from the network by `default-deny`. In 1,130 looks no living Pod was without `default-deny`, quota and limits.
+
+**Runs that failed before, all on mistakes of the proofs:**
+
+| Task, commit | What was wrong |
+|---|---|
+| `services:test:db`, `96b368c` | A test compared the clock of the Mac with the clock of the database |
+| `ref:control-plane`, `ee6f1e8` | A8 expected a tenant without its file to be open; it is closed. And a clone that the release writer leaves detached was not read |
+| `ref:control-plane`, `0c1b77e` | A7 looked once for Applications that come some seconds later |
+| `ref:control-plane`, `670db80` | A8 read the exit code of a probe that always ends with 0; it reads the answer now, with a control |
+| `ref:control-plane`, `2a4756f` | A13 looked for the Pod as soon as the chart was in the API; the Pod is ready some seconds later |
+
+**Read in the code, not exercised:** a release that is refused before it wrote anything, and then taken back, leaves the product's Application `Synced` beside a failed operation (seen in `../gitops/split/RESULTS.md`). For `tenant-manager` that is not applied. If the next change of the tenant gives the product nothing to sync, the tenant would wait until its deadline. It is so on purpose, because a failed operation beside `Synced` can also be a hook that failed. A new release or a sync by hand should end it.
+
 ## 2026-12-25: every proof of the control plane on one commit
 
 Commit `edcf920`, local times, each task on a profile made new for it, one after the other, nobody helped. The logs are on this Mac only.

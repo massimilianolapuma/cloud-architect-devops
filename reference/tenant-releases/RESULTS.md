@@ -2,6 +2,10 @@
 
 Run on 2026-12-10, `task ref:tenant-releases`, from 08:37:51Z to 08:59:48Z, **exit 0**. `check.sh` took 1278 s. Everything below is from that run's output unless a section says otherwise.
 
+## 2026-12-26: under enforced impersonation
+
+`task ref:tenant-releases`, commit `a08799e`, 23:09 to 23:30 local time: **exit 0**, `preflight, E1-E5 passed, E6 recorded, in 1167 s`, 14 assertions. Lowest free disk 4,735 MiB. The hub enforces impersonation for every Application now; the sections below describe the run of 2026-12-10.
+
 ## Environment
 
 - Mac, Podman machine `cad` active (`task machine:status`: `project machine "cad" is active`).

@@ -2,6 +2,20 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-26 and 27: two Applications for each tenant
+
+`task ref:gitops-bootstrap`, each time from a deleted profile, local times. B6, B7, B12, B20 and B24 are as they are now for the first time.
+
+| Run | Commit | Result | Lowest free disk |
+|---|---|---|---|
+| 2026-12-26, before 032d3fc was merged | `ee6f1e8`, `99a643d` | Exit 0 twice, 24 assertions; 397 s and 428 s | 6,270 MiB |
+| 2026-12-26, with the corrections of both reviews | `0c1b77e` | **Exit 0**, 397 s: `All 24 bootstrap assertions passed.` | 6,283 MiB |
+| 2026-12-26, 22:03 to 22:09, after `task ref:isolation` | `a08799e` | **Exit 0**, 337 s, 24 assertions | 5,371 MiB |
+| 2026-12-27, 00:08 to 00:16 | `a08799e` | **Exit 0**, 478 s, 24 assertions | 6,494 MiB |
+
+- **B20:** no living object of a tenant was there, so that the living ones pass was not shown here. `task ref:control-plane` shows it: its tenants were synced under the same fence.
+- **B24:** five verbs on eight kinds in the tenant's own namespace and nothing elsewhere; the sample product passes, thirteen other requests do not.
+
 ## 2026-12-25: the fence, the CA of the shared server, and what a move to another hub needs
 
 `task ref:gitops-bootstrap` from a deleted profile, local times.
