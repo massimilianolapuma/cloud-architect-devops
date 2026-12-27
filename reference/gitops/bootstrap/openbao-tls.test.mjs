@@ -94,6 +94,10 @@ test('curl: an address without TLS, or no CA, or one with a key beside it, is re
   const key = await bash('kc -n x apply < <(jq -n --arg c "$(cat "$KEYS/openbao-ca.crt" "$KEYS/openbao-ca.key")" \'{kind: "Secret", metadata: {name: "openbao-ca-cert", namespace: "openbao"}, stringData: {"ca.crt": $c}}\')\npf_start() { PF_PORT=1; }\nbao_forward pod/openbao-0; echo WENT ON', dir);
   assert.notEqual(key.status, 0); assert.match(key.err, /private key/); assert.doesNotMatch(key.out, /WENT ON/); assert.deepEqual(asked, []);
 });
+// With --cacert the curl of macOS also takes a CA of the system: on 2026-12-27 a public site passed that our CA had not signed.
+test('curl on a Mac believes our CA only, not those of the system', async () => {
+  const r = await bash('curl() { echo "[${OPENSSL_X509_TEA_DISABLE:-}]"; }\nbao_curl x'); assert.equal(r.out, '[1]');
+});
 test('Node, for the archive and the checks of a copy: the same', async () => {
   const file = join(tmp, 'ca.crt'); writeFileSync(file, ca['ca.crt']); const at = (port) => `https://${NAME}:${port}`;
   asked.length = 0; assert.deepEqual(await client(at(ports.right), file, 'the-token')('GET', 'x'), { status: 200, body: { data: { ok: true } } }); assert.deepEqual(asked, ['the-token']);
