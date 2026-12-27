@@ -332,8 +332,13 @@ test('W3 the logins of the releases: what the Job may read and is told, what the
   for (const [text, job] of [[LISTED, /^provision-/], [file({ logins: ['1.8'], lifecycle: 'purge' }), /^end-sessions-/], [`${examples.departing}logins: ["1.8"]\n`, /--out-/]]) refuses(pick(tenant(text), 'Job', job), [
     ...['', '1', '1.8,', ',1.8', '1.8 1.7', '1.8;1.7', 'tenant_globex__r_1_8', '1.8,postgres', '01.8', '1.10000', '1.8,owner,', 'OWNER', Array(13).fill('1.8').join()].map((v) => [`the list '${v}'`, arg('--logins', v), what]), ['two lists', pod((_, c) => c.args.push('--logins', '1.8')), what],
     ['a login\'s Secret for the owner\'s', arg('--credential-secret', 'data/tenant-acme--r-1-8-db'), what], ['the second Secret of another tenant', arg('--credential-secret', 'data/tenant-acme-1-6--owner-db'), what]]);
-  refuses(pick(objects, 'Job', /^provision-/), ['16DA37D7', '16da37d', '16da37d70', 'x', ''].map((v) => [`the digest '${v}'`, (o) => { o.metadata.labels['tenant.cad/logins'] = v; }, label]));
-  refuses(pick(objects, 'Role', 'provision-tenant-acme'), [['the digest where it says nothing', (o) => { o.metadata.labels['tenant.cad/logins'] = '16da37d7'; }, label]]);
+  for (const key of ['tenant.cad/logins', 'tenant.cad/logins-leave']) {
+    refuses(pick(objects, 'Job', /^provision-/), ['16DA37D7', '16da37d', '16da37d70', 'x', ''].map((v) => [`${key}: '${v}'`, (o) => { o.metadata.labels[key] = v; }, label]));
+    refuses(pick(objects, 'Role', 'provision-tenant-acme'), [[`${key} where it says nothing`, (o) => { o.metadata.labels[key] = '16da37d7'; }, label]]);
+  }
+  const leaves = pick(objects, 'Job', /^provision-/); assert.match(leaves.metadata.labels['tenant.cad/logins-leave'], /^[0-9a-f]{8}$/);
+  assert.deepEqual(ask([leaves])[0].messages, [], 'the digest of those that leave, as the chart makes it');
+  refuses(pick(objects, 'ExternalSecret', 'db-credentials'), [['those that leave, on the credential', (o) => { o.metadata.labels['tenant.cad/logins-leave'] = '16da37d7'; }, label]]);
   const change = (f) => (o) => f(o.spec);
   refuses(pick(objects, 'ExternalSecret', 'db-1-8'), [['another tenant\'s entry', change((s) => { s.dataFrom[0].extract.key = 'tenants/tenant-globex/logins'; }), why], ['the whole entry', change((s) => { delete s.dataFrom[0].extract.property; }), why], ['another release\'s', change((s) => { s.dataFrom[0].extract.property = 'r-1-7'; }), why],
     ['over the owner\'s credential', change((s) => { s.target.name = 'db-credentials'; }), why], ['from another store', change((s) => { s.secretStoreRef.name = 'database-ca'; }), why], ['another name', (o) => { o.metadata.name = 'db-1-8-x'; track(o, 'tenant-acme'); }, why]]);
@@ -641,7 +646,7 @@ const PASSES = [
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
-  [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
+  [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins(-leave)? gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
   // The number of logins is free: one of its own less, or one twice.
   [/^DatabaseRole$/, /^\/spec\/inRoles\/-?$/, 'the owner is a member of one of its own logins less, or of one twice: no right of another tenant'],
   [/^Role$/, /^\/rules\/0\/resourceNames\/-$/, 'the same Secret of this tenant named twice', (o) => /--r-/.test(o.rules[0].resourceNames.at(-1))],

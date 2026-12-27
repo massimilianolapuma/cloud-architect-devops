@@ -285,8 +285,11 @@ writes that file only when a provisioning Job has seen that the login has no rig
 would wait for it, with a suspension behind it (trial 1 g of the design).
   loginLists     the two lists, a name that is in both in the first only; without any list, both empty
   listsDigest    the label tenant.cad/logins: tenant-manager computes the same, over the names sorted by byte
-  loginWord      in the name of the Jobs, because it is in their arguments: in the order of the file, and with those that
-                 leave where the arguments have them too
+  leavesDigest   the label tenant.cad/logins-leave of the Jobs, made in the same way from `loginsLeave`
+  loginWord      in the name of the Jobs: both lists in the order of the file, because a Job cannot change its arguments. Those
+                 that leave are in it in every state, also where the arguments have only the others. A list that failed may be
+                 taken back to the one before it, whose Job has run and is still there, because a sync that fails prunes
+                 nothing. Under the same name that Job would vouch for a login that it never saw
   loginArgument  `--logins`: at a purge, and in the run `out`, also those that leave, whose sessions have to end
 A file that closes a tenant always renders: with another tier the fields are left out (tenant.check refuses an active one).
 */}}
@@ -302,9 +305,12 @@ A file that closes a tenant always renders: with another tier the fields are lef
 {{- define "tenant.listsDigest" -}}
 {{- if and .Values.logins (eq .Values.tier "standard") }}{{ .Values.logins | sortAlpha | join "," | sha256sum | trunc 8 }}{{ end -}}
 {{- end -}}
+{{- define "tenant.leavesDigest" -}}
+{{- if and .Values.loginsLeave (eq .Values.tier "standard") }}{{ .Values.loginsLeave | sortAlpha | join "," | sha256sum | trunc 8 }}{{ end -}}
+{{- end -}}
 {{- define "tenant.loginWord" -}}
 {{- $lists := include "tenant.loginLists" . | fromJson -}}
-{{- if $lists.stay }}/logins-{{ join "," $lists.stay }}{{ if and $lists.leave (include "tenant.removes" .) }}/leave-{{ join "," $lists.leave }}{{ end }}{{ end -}}
+{{- if $lists.stay }}/logins-{{ join "," $lists.stay }}{{ if $lists.leave }}/leave-{{ join "," $lists.leave }}{{ end }}{{ end -}}
 {{- end -}}
 {{- define "tenant.loginArgument" -}}
 {{- $lists := include "tenant.loginLists" .root | fromJson -}}
@@ -421,6 +427,9 @@ tenant.cad/stop: {{ include "tenant.int" . | quote }}
 {{- end }}
 {{- with include "tenant.listsDigest" . }}
 tenant.cad/logins: {{ . | quote }}
+{{- end }}
+{{- with include "tenant.leavesDigest" . }}
+tenant.cad/logins-leave: {{ . | quote }}
 {{- end }}
 {{- end -}}
 

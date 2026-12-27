@@ -782,7 +782,10 @@ expect "in a tier change too" "$([ "$(cat "$OUT")" = "$was" ] && echo same || ec
 # --------------------------------------------------- the logins of the releases (ADR 0014)
 # Without the fields `logins` and `loginsLeave` a tenant gets, to the letter, what it got before they were there:
 # the chart goes to every tenant at once, and a Job whose template changes under its name makes the sync fail.
-# testdata/without-logins.sha256 has the SHA-256 of the text of each state, made with the chart before that change.
+# testdata/without-logins.sha256 has the SHA-256 of the text of each state. 53 of the 60 were made with the chart before that
+# change. The other seven were made again after it, with commit 5b4ff11, which gave the account of a move a Role of its own for
+# the owner's Secret, `move-tenant-<id>--owner`: departing, departing-suspended, arriving, arriving-suspended, copied,
+# rehearsal-source and rehearsal-target. So those seven do not prove that nothing else changed in them.
 # After another, wanted change of the chart: `tests.sh <tmpdir> --record` writes it again. Read first which states
 # change, and whether a Job among them has a new name (tenant.stateDigest).
 CASE="without a list"
@@ -879,12 +882,28 @@ listed "$(base active)" '["owner"]' -
 expect "not for a tenant that has only the owner" "$(delivery acme)$(q 'select(.kind == "RoleBinding" and .metadata.namespace == "data") | .metadata.name')" "ExternalSecret/db-credentials SecretStore/openbao provision-tenant-acme"
 expect "and the owner is in no role" "$(q "$(sel DatabaseRole tenant-acme) | .spec | has(\"inRoles\")")" "false"
 
-# File 1 names the login that leaves; file 2 does not, and has the same Job: nothing runs again.
+# File 1 names the login that leaves, file 2 does not. The name of the Job says so, although its arguments are the same: a
+# list that is taken back may be the one before the last again, and its old Job, which has run, would vouch for the new file.
 CASE="a login leaves in two files"
 job_of() { q "$PJOB"; }
+name_and_labels() { yq -r '.metadata | .name + " " + (.labels["tenant.cad/logins"] // "none") + " " + (.labels["tenant.cad/logins-leave"] // "none")' <<<"$1"; }
+said() { yq 'del(.metadata.name) | del(.. | select(tag == "!!map") | .["tenant.cad/logins-leave"])' <<<"$1"; } # said <job>: all but the name and the label
+digest() { printf '%s' "$1" | shasum -a 256 | cut -c1-8; }
+listed "$(base active)" '["1.8", "1.7"]' -; settled="$(job_of)"
+listed "$(base active)" '["1.8", "1.7"]' '["1.9"]'; back="$(job_of)"
+expect "a list, and the way back to it: another name" "$([ "$(yq .metadata.name <<<"$settled")" != "$(yq .metadata.name <<<"$back")" ] && echo differs)" "differs"
+expect "and another label beside the same one" "$(name_and_labels "$settled" | cut -d' ' -f2-) $(name_and_labels "$back" | cut -d' ' -f2-)" "$(digest 1.7,1.8) none $(digest 1.7,1.8) $(digest 1.9)"
+expect "and what the Job is told does not change" "$([ -n "$settled" ] && [ "$(said "$settled")" = "$(said "$back")" ] && echo same)" "same"
+# Not the Job of a move: that has the number of the stop, and no move begins while a list waits.
+jobs_named() { q 'select(.kind == "Job" and (.metadata.name | test("^move-") | not)) | .metadata.name' | sort; }
+for s in active purge departing departed-purge; do
+  listed "$(base "$s")" '["1.8", "1.7"]' -; one="$(jobs_named)"
+  listed "$(base "$s")" '["1.8", "1.7"]' '["1.9"]'; two="$(jobs_named)"
+  expect "${s}: no Job of the one has the name of a Job of the other" "$(comm -12 <(echo "$one") <(echo "$two"))$([ -n "$one" ] && echo some)" "some"
+done
 listed "$(base active)" '["1.8", "1.7"]' '["1.5"]'; one="$(job_of)"
 listed "$(base active)" '["1.8", "1.7"]' -; two="$(job_of)"
-expect "file 2 has the Job of file 1, name and template" "$([ -n "$one" ] && [ "$one" = "$two" ] && echo same || echo changed)" "same"
+expect "file 2 has a Job of its own, that is told the same" "$([ "$(yq .metadata.name <<<"$one")" != "$(yq .metadata.name <<<"$two")" ] && echo differs) $([ "$(said "$one")" = "$(said "$two")" ] && echo same)" "differs same"
 expect "and the login is not in it any more" "$(in_data '1-5')$(members)" "tenant_acme__r_1_8,tenant_acme__r_1_7"
 listed "$(base active)" '["1.9", "1.8", "1.7"]' -
 expect "another list, another Job" "$([ "$(q "${PJOB} | .metadata.name")" != "$(yq -r .metadata.name <<<"$one")" ] && echo differs)" "differs"
@@ -906,6 +925,23 @@ listed "$(base active)" '["1.8", "1.7", "owner"]' '["1.5"]'
 expect "on the Job, and on the owner's credential, which External Secrets then reads again" "$(job_label acme logins) $(q "$(sel ExternalSecret db-credentials) | .metadata.labels[\"tenant.cad/logins\"]")" "16da37d7 16da37d7"
 listed "$(base purge)" '["1.8", "1.7", "owner"]' -
 expect "on every Job that names its state" "$(q 'select(.kind == "Job") | .metadata.labels["tenant.cad/logins"]' | sorted)" "16da37d7 16da37d7 "
+listed "$(base active)" '["1.8"]' '["owner", "1.10", "1.9"]'
+expect "of those that leave: a label of its own, by byte too" "$(job_label acme logins-leave)" "$(digest 1.10,1.9,owner)"
+# The value that the tests of tenant-manager hold for LoginList.Digest, of a list that is not sorted.
+KNOWN="$(sed -n 's/.*Assert.Equal("\([0-9a-f]\{8\}\)", list.Digest).*/\1/p' "${HERE}/../../control-plane/tenant-manager/tests/TenantManager.Tests/TenantLoginsTests.cs")"
+expect "the value of tenant-manager's tests" "$KNOWN" "16da37d7"
+for s in $STATES; do
+  listed "$(base "$s")" '["1.9"]' '["1.8", "1.7", "owner"]'
+  expect "${s}: those that leave, as LoginList.Digest has them, on each Job that names its state" "$(q 'select(.kind == "Job" and (.metadata.name | test("^move-") | not)) | .metadata.labels["tenant.cad/logins-leave"]' | sort -u)" "$([ -z "$(jobs_named)" ] || echo "$KNOWN")"
+done
+listed "$(base active)" '["1.8"]' '["owner", "1.10", "1.9"]'
+expect "which only Jobs have" "$(q 'select(.metadata.labels | has("tenant.cad/logins-leave")) | .kind' | sort -u)" "Job"
+listed "$(base active)" - '["1.5"]'
+expect "also where nothing else is listed" "$(job_label acme logins) $(job_label acme logins-leave)" "null $(digest 1.5)"
+listed "$(base active)" '["1.8"]' -
+expect "nothing leaves: no label" "$(job_label acme logins-leave)" "null"
+listed "$(base purge)" '["1.8", "1.7"]' '["1.5"]'
+expect "on every Job that names its state, of those that leave" "$(q 'select(.kind == "Job") | .metadata.labels["tenant.cad/logins-leave"]' | sorted)" "$(digest 1.5) $(digest 1.5) "
 listed "$(base active)" '["1.10", "1.9"]' -
 expect "by byte, not by number" "$(job_label acme logins)" "$(printf '1.10,1.9' | shasum -a 256 | cut -c1-8)"
 
