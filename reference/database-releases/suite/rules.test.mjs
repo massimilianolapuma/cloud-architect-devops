@@ -95,3 +95,8 @@ for (const [engine, contract] of [['postgres', 'postgres.sql'], ['sqlserver', 's
     assert.deepEqual([...given].filter((o) => !taken.has(o)), []);
   });
 }
+
+test('L8 dotnet, postgres: on a new database, before the first table, the schema app is not named: it is not there', () => {
+  const [{ take }] = dotnet('rights-before', [['postgres', 'tenant_acme__r_1_5', 'state', 'started']]); assert.ok(take.some((s) => / ON SCHEMA release FROM /.test(s)));
+  assert.deepEqual(take.filter((s) => /\bapp\b/.test(s)), []);
+});

@@ -145,6 +145,9 @@ export const cases = {
   'E3 R1 is refused until the owner\'s password was changed': async (w) => {
     await w.fresh(); await w.logins('1.6'); await w.unchanged('1.6.1', /owner's password/); await w.go('1.6.1');
   },
+  'E3 a new tenant whose list names a second release already: the first run gives rights to its own login only': async (w) => {
+    await w.empty('1.5', '1.6'); await w.exit(0, '1.5.1'); eq((await w.facts()).rights, ['1.5']); eq(await w.do('holds', { release: '1.6' }), []);
+  },
   'E3 E4 a tenant on a withdrawn release: to its previous, then to the release after; the rows it wrote are read': async (w) => {
     await w.fresh(); const { '1.7.1': r2 } = await w.upTo('1.6.1', '1.7.1'); await r2.ok({ op: 'put', id: 1, label: 'by 1.7', number: 11 });
     const r1 = await w.go('1.6.2'); eq(await r1.ok({ op: 'rows' }), { 1: R('by 1.7', 11) }); await r1.ok({ op: 'put', id: 2, label: 'by 1.6', number: 12 });
