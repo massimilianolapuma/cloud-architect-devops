@@ -61,6 +61,7 @@ C12 is about a login that leaves, on the tenant `cpf-list`, which has no product
 | a | The login has a right, so the Job refuses and says which; nothing has changed. A suspension is applied all the same and closes the owner and both releases. A `releaser` may not correct the list of the closed tenant, an operator may; afterwards the same passwords sign in | All three sign in before, and after the refusal. In b the same request goes through, without the right |
 | b | The suspension comes while the Job of the list is held: it waits, as the design accepts, and is applied once the Job has run. The file names the leaving login throughout. After the resume the login leaves | Until the Job is let go everybody still signs in |
 | c | The suspension comes right after the second file: the login is dropped although the tenant is closed. Whether Argo CD had seen that file is printed; either is right | The logins that stay open again with the resume |
+| d | A list with one login more: its Job gives that login CONNECT and then fails, at its last act. An operator takes the list back. A Job of its own takes the CONNECT before the second file is written, the role goes, and a suspension closes the tenant | Before the list is taken back the new login has its CONNECT, and the completed Job of the list before is still there |
 
 `purge-volumes.sh <id>` is the explicit volume purge of a premium tenant (design
 D9, PC16, CP-D17), run by `check.sh` in A7 once the tenant's namespace is gone: it
