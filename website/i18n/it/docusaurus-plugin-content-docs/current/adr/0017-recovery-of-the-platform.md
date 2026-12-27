@@ -4,7 +4,7 @@ title: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato 
 status: proposed
 date: 2026-12-24
 deciders: Massimiliano La Puma
-source_sha256: 4cf1ae93baf9d30a7b1f9b8be21657adf406e9d2e12b08425f9f990b7776f9b2
+source_sha256: f6172d59155906d085b14fd91ee090606402c4f16fa135aca58cda067ad7f53c
 ---
 
 # ADR 0017: Ripristino della piattaforma, ricostruita da Git con un archivio cifrato e buste sigillate tenuti fuori
@@ -141,7 +141,7 @@ Opzione scelta: "Backup e ripristino su terreno preparato" per il cluster di ges
   - `task ref:platform-recovery-failures`, 2026-12-27, commit `a08799e`: exit 0 in 2426 s, da F1 a F3, con gli stessi esiti.
   - `t2.sh`, 2026-12-27, commit `a08799e`: exit 0 in 3079 s, 15 asserzioni; l'osservatore ha guardato 1130 volte e non ha visto aprirsi alcun tenant chiuso né tornare alcuno sottoposto a purge.
 - **Con TLS verso OpenBao, con hub che hanno spostamenti, e con l'elenco delle chiavi**:
-  - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti: `pg_restore --list` legge solo l'inizio di un dump, e con più di 64 KiB rimasti non letti `kubectl exec` non è mai tornato. **L'archivio di un OpenBao o di un registro più grande si sarebbe bloccato.** Corretto in `2eadf28`: il resto viene letto.
+  - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti: `pg_restore --list` legge solo l'inizio di un dump, e con più di 64 KiB rimasti non letti `kubectl exec` non è mai tornato. **L'archivio di un OpenBao o di un registro più grande si sarebbe bloccato** (inferenza). Corretto in `2eadf28`: il resto viene letto.
   - Lo stesso, commit `2eadf28`: **exit 0** in 2923 s, da P1 a P3 e P2f in 2164 s. OpenBao è tornato con un certificato creato prima del suo avvio, con la CA della busta. Il passo 9 ha aperto l'OpenBao di un hub che un tenant aveva lasciato e verso cui un altro si stava spostando (P2f); le righe di questi due sono state scritte a mano, perché la prova non ha un secondo hub.
   - `task ref:platform-recovery-failures`, 2026-12-27, commit `2eadf28`: **exit 0** in 2394 s, da F1 a F3.
   - `t2.sh`, 2026-12-27, commit `bf13959`: **exit 0** in 2889 s, 16 asserzioni; l'osservatore ha guardato 1011 volte e ogni volta ha potuto leggere il cluster. Una chiave il cui tenant nessuno conosce era nell'elenco, e nessun'altra, e il confronto non ha cancellato nulla (K1). I nomi che nessuno aveva letto sono stati dichiarati non letti (K2). Un'esecuzione precedente, a `2eadf28`, si è fermata a F2 con **exit 1**: lo script ha preso una nuova riga in testa all'elenco per quella di un tenant. L'elenco era corretto.
