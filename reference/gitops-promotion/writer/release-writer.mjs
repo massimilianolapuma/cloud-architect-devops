@@ -209,13 +209,17 @@ function whyNot(ctx, t, file, { record, tgz }, text) {
   if (now && !ctx.o.emergency && !shows(s, now.chart)) return `${now.build} is not seen applied`;
   return null;
 }
-/** Why a tenant cannot go back to a build of the release before; null if it can. */
-function whyNoWayBack(ctx, live, t, built, config) {
-  const number = numberOf(built.record.build); let text;
-  // Asked first: the chart of the older release may not even read the file of a tenant that is newer than it.
-  if (![...life(ctx, t)].some(({ f }) => f.release.number === number)) return `it never had ${number}`;
-  try { text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, built.record.build)); } catch (e) { if (!e.shutOut) throw e; return e.message; }
-  return worksAsOwner(t, built.tgz, text) || t.logins?.includes(number) ? null : `its tenant file does not name the login of ${number}`;
+/** What an error says about one tenant alone: the owner has left it, or the chart refuses its file. null: it is about the build. */
+const aboutTheTenant = (e, build) => (e.shutOut ? e.message : e.refused ? `the chart of ${build} refuses its file (${e.message.split('\n').at(-1).trim()})` : null);
+/**
+ * Why a tenant cannot go back to a build of the release before; null if it can. With a login of its own the list says it: a
+ * new tenant's first list has its first release alone. A build that works as the owner: whether this generation ever had that
+ * release. A tenant that arrived had it at the other hub.
+ */
+function whyNoWayBack(ctx, t, { record, tgz }, text) {
+  const number = numberOf(record.build);
+  if (!worksAsOwner(t, tgz, text)) return t.logins?.includes(number) ? null : `its tenant file does not name the login of ${number}`;
+  return t.arrivalChart || [...history(ctx, t)].some(({ f }) => f.release.number === number) ? null : `it never had ${number}`;
 }
 const presentFile = ({ releases }, t) => { const text = releases.read(fileOf(t)); const f = text === null ? null : parseRelease(fileOf(t), text); return f?.generation === t.generation ? f : null; };
 
@@ -264,6 +268,8 @@ function checkOrder(ctx, waves) {
     return r;
   }
   if (r.open && !o.emergency) stop(`${r.build} is in rollout, its next step is ${r.next}: ${o.build} has to wait`);
+  // The last one is the newest that was not taken back. An older one after it would take it back, for everybody.
+  if (r.last && compare(o.build, r.last.build) < 0 && !o.emergency) stop(`${o.build} is older than ${r.last.build}, which is in place: going back to ${o.build} is an emergency`);
   if (o.step !== steps[0]) stop(`step ${o.step} is out of order: ${o.build} starts at ${steps[0]}`);
   return { first: undefined };
 }
@@ -357,16 +363,19 @@ export const promote = (o) => again(o, async () => {
     if (back && now.number !== numberOf(o.build)) {
       const { previous } = (await buildOf(ctx, now.build)).record;
       if (previous !== numberOf(o.build)) stop(`${t.id} has ${now.build}, and before it comes ${previous ?? 'none that its record names'}: an emergency goes back one release at most`);
-      // It cannot run that release: it stays on the one that is left, and holds up nobody else's way back.
-      const cannot = whyNoWayBack(ctx, live, t, built, config);
-      if (cannot && o.again) stop(`${t.id}: ${cannot}`);
-      if (cannot) { stays.push(t.id); held.push(`${t.id}: ${cannot}`); log(`  ${t.id}: STAYS ON ${now.build}, a person has to act: ${cannot}`); continue; }
-      // The release before this one was left by a way back: nobody goes on back before that one has run.
-      if (cameBack(ctx, t) && !shows((ctx.state ?? stop(`${t.id}: whether the way back to ${now.build} has run, only the state of the hub says (--state)`))(t), now.chart)) stop(`${t.id}: the way back to ${now.build} is not seen applied: a second one waits for it`);
     }
+    // In an emergency a tenant that cannot run the build stays where it is, and holds up nobody else.
+    let text; let cannot = null;
+    try { text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build)); } catch (e) { cannot = o.emergency ? aboutTheTenant(e, o.build) : null; if (!cannot) throw e; }
+    if (back && now.number !== numberOf(o.build)) {
+      cannot ??= whyNoWayBack(ctx, t, built, text);
+      // The release before this one was left by a way back: nobody goes on back before that one has run.
+      if (!cannot && cameBack(ctx, t) && !shows((ctx.state ?? stop(`${t.id}: whether the way back to ${now.build} has run, only the state of the hub says (--state)`))(t), now.chart)) stop(`${t.id}: the way back to ${now.build} is not seen applied: a second one waits for it`);
+    }
+    if (cannot && o.again) stop(`${t.id}: ${cannot}`);
+    if (cannot) { stays.push(t.id); held.push(`${t.id}: ${cannot}`); log(`  ${t.id}: STAYS ${now ? `ON ${now.build}` : 'WITHOUT A RELEASE'}, a person has to act: ${cannot}`); continue; }
     if (o.again && now?.build !== o.build && !had(ctx, t, o.build)) stop(`${t.id} does not run ${o.build}, and never had it`);
     checkArrival(ctx, t, built.record.chart);
-    const text = releaseText(ctx, live, t, built, config, nextAttempt(ctx, t, o.build));
     const why = back ? null : whyNot(ctx, t, file, built, text);
     if (why && o.again) stop(`${t.id}: ${why}`);
     if (why) { held.push(`${t.id}: ${why}`); log(`  ${t.id}: passed over: ${why}`); } else ready.push({ t, text, back });
@@ -400,10 +409,21 @@ export const follow = (o) => again(o, async () => {
   const promoted = waves.steps.filter((s) => s.again === null);
   // A build with an older one after it, at any step, was taken back by an emergency: it begins at the first step, while the
   // later ones still show the build that it takes back. Nobody gets that one from here, unless it is promoted again.
-  const takenBack = (s, i) => promoted.slice(i + 1).some((later) => compare(later.build, s.build) < 0);
+  const takenBack = (s, i) => promoted.slice(i + 1).find((later) => compare(later.build, s.build) < 0);
   const good = promoted.filter((s, i) => !barred.has(s.build) && !takenBack(s, i));
   const completed = good.filter((s) => s.step === steps.at(-1) && !undecided.has(s.build));
   const changes = {}; const allowed = new Set(); const written = []; const gone = []; let moved = 0;
+  // Each build that nobody gets from here is named, while an open tenant is behind it.
+  const inWindow = (t) => t.ring === 'premium' && (o.openWindows ?? []).includes(t.id);
+  const sayWithheld = (tenants) => {
+    const behind = (build, who) => tenants.some((t) => { const b = lastFile(ctx, t)?.release.build; return who(t) && (!b || (RELEASE_BUILD.test(b) && compare(b, build) < 0)); });
+    for (const build of new Set(promoted.map((s) => s.build))) {
+      const mine = promoted.filter((s) => s.build === build); const by = takenBack(mine.at(-1), promoted.lastIndexOf(mine.at(-1)));
+      const why = by ? `${by.build} came after it, at step ${by.step}: that took it back` : !barred.has(build) ? null : mine.some((s) => s.approval.state === 'refused') ? 'it was refused after its emergency' : 'the approval of its emergency is overdue';
+      if (why && behind(build, (t) => t.ring !== 'premium' || inWindow(t))) log(`  ${build} is withheld: ${why}`);
+      if (!why && undecided.has(build) && behind(build, inWindow)) log(`  ${build} is withheld from premium tenants: its emergency waits for an approval`);
+    }
+  };
   const pass = (t, why) => log(`  ${t.id}: passed over: ${why}`);
   // One release forward, a first file, or none with the reason: at most a group in a run. A lost file comes back at once.
   const write = async (t, file, entry) => {
@@ -416,6 +436,7 @@ export const follow = (o) => again(o, async () => {
     } catch (e) { if (!e.shutOut) throw e; return pass(t, e.message); }
   };
   const followed = live.filter((x) => x.lifecycle !== 'purge' && !moving(x));
+  sayWithheld(followed.filter((t) => t.lifecycle === 'active' && t.ring !== 'snapshot'));
   // How a step stands, asked once: who has its newest build and does not show it, and who had to give it back.
   const standing = {};
   const whyStands = (step) => (standing[step] ??= [(() => {
@@ -438,7 +459,7 @@ export const follow = (o) => again(o, async () => {
     if (file) {
       if (!active) continue;
       if (t.ring === 'premium') {
-        if (!(o.openWindows ?? []).includes(t.id)) continue;
+        if (!inWindow(t)) continue;
         const target = nearest(t, file, completed);
         if (target) await write(t, file, { ...target, asToday: !ctx.state });
         continue;
