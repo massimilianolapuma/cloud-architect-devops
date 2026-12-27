@@ -175,6 +175,10 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException("a file that closes a tenant has no productWaits", nameof(spec));
         }
+        if (spec.Logins is { Count: 0 or > LoginList.Most } || (spec.LoginsLeave is { } leaving && (spec.Logins is null || leaving.Count is 0 or > LoginList.MostThatLeave || leaving.Any(spec.Logins.Contains))))
+        {
+            throw new ArgumentException($"no such lists of logins: {spec.Logins}; leaving {spec.LoginsLeave}", nameof(spec));
+        }
         if (WhyNotWritten(spec) is { } unfit)
         {
             throw new ArgumentException($"the fields of a move between hubs do not fit together: {unfit}", nameof(spec));
@@ -197,6 +201,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append("productWaits: true\n");
         }
+        sb.Append(LoginLines(spec.Logins, spec.LoginsLeave));
         if (spec.OfHubs is { } move)
         {
             static string Files(SourceFiles f) => f.Result is null ? $"{{\"stop\": {f.Stop}}}" : $"{{\"result\": \"{f.Result}\", \"generation\": {f.Generation}, \"stop\": {f.Stop}}}";
@@ -217,6 +222,16 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             Line("encryptedColumns", move.EncryptedColumns is null ? null : $"\"{move.EncryptedColumns}\"");
         }
         return sb.ToString();
+    }
+
+    private static string LoginLines(LoginList? logins, LoginList? leave) => (logins is null ? "" : $"logins: {logins.InFile}\n") + (leave is null ? "" : $"loginsLeave: {leave.InFile}\n");
+
+    /// <summary>The same file with these logins and no other change: for one that a comparison closes without knowing the rest.</summary>
+    internal static string Naming(string file, LoginList logins, LoginList? leave)
+    {
+        var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => !l.StartsWith("logins", StringComparison.Ordinal)).ToList();
+        var after = lines.FindLastIndex(l => l.StartsWith("lifecycle:", StringComparison.Ordinal) || l.StartsWith("move:", StringComparison.Ordinal) || l.StartsWith("productWaits:", StringComparison.Ordinal)) + 1;
+        return string.Concat(lines.Take(after).Select(l => l + "\n")) + LoginLines(logins, leave) + string.Concat(lines.Skip(after).Select(l => l + "\n"));
     }
 
     /// <summary>One line without the frame. Whether it is a key that may be used was looked at in the signed <c>arrival</c>.</summary>
@@ -256,13 +271,14 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
     /// <c>tenant(&lt;id&gt;): onboard|change tier to &lt;tier&gt;|change ring to &lt;ring&gt;|suspend|resume|purge</c>,
     /// from what changes against the file on the head; <c>offboard</c> is the
     /// removal; <c>move &lt;state&gt;</c> and <c>move ended</c> are those of a move between hubs;
-    /// <c>close-product</c> is the first commit of a tier change, <c>open-product</c> the last one of an opening. A change
+    /// <c>change logins</c> are both files of such a change; <c>close-product</c> is the first commit of a tier change, <c>open-product</c> the last one of an opening. A change
     /// outside these is <c>update</c>.
     /// </summary>
     internal static string Message(string id, string? content, string? old)
     {
         bool Becomes(string lifecycle) => Field(content!, "lifecycle") == lifecycle && Field(old!, "lifecycle") != lifecycle;
         static bool Waits(string yaml) => yaml.Contains("\nproductWaits: true\n", StringComparison.Ordinal);
+        static string Logins(string yaml) => string.Join('\n', yaml.Split('\n').Where(l => l.StartsWith("logins", StringComparison.Ordinal)));
         string? HubMoveIn(string yaml) => Field(yaml, "move") is { } move && TenantRules.IsFileWord(move) ? move : null;
         var verb = content is null ? "offboard"
             : HubMoveIn(content) is { } now && (old is null || now != HubMoveIn(old)) ? $"move {now}"
@@ -275,6 +291,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
             : Field(content, "tier") != Field(old, "tier") || Field(content, "move") != Field(old, "move") ? $"change tier to {Field(content, "tier")}"
             : Field(content, "ring") != Field(old, "ring") ? $"change ring to {Field(content, "ring")}"
             : Waits(content) != Waits(old) ? Waits(content) ? "close-product" : "open-product"
+            : Logins(content) != Logins(old) ? "change logins"
             : "update";
         return $"tenant({id}): {verb}";
     }
@@ -343,7 +360,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
     /// <summary>
     /// The same file, `suspended`, without `productWaits`, which only an open tenant has, and without what removes data: `oldCopy`, and a rehearsal with what only its Job needs. A tenant may live here all the
-    /// same: the file can be older than that. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
+    /// same: the file can be older than that. Both fields of logins stay: a login that no file names would stay open. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
     /// The rest stays, also `prepared` and `refused` and the stop of an old copy: the file may be the only witness of them. <paramref name="kept"/>: a comparison has
     /// written down what the file says, so these go too, and the tenant chart sees an ordinary tenant that is closed. Null for a file that is being purged: that one is closed.
     /// </summary>

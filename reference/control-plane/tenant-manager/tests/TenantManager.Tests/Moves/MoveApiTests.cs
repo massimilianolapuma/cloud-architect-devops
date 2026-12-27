@@ -1284,4 +1284,56 @@ public sealed class MoveApiTests : IClassFixture<HubKeys>, IDisposable
         await Ok(blind.Post("/tenants/acme/move/arrival", Plan(Records.A, 1)));
         Assert.Contains("no reader for the Jobs", await Says(HttpStatusCode.ServiceUnavailable, blind.Post("/tenants/acme/move/arrival/record")));
     }
+
+    // ---- the logins of the releases (ADR 0014, S3)
+
+    private static object PlanWith(string from, int generation, params string[] logins) =>
+        new { from, sourceGeneration = generation, build = Records.Build, displayName = "Acme test", env = "prod", tier = "standard", @class = "customer", ring = "standard", encryptedColumns = Columns, logins };
+
+    private static string LoginsIn(Site at) => string.Join('|', GitCliWriter.Render(OutboxProcessor.SpecOf(at.Row()!)).Split('\n').Where(l => l.StartsWith("move:") || l.StartsWith("logins") || l == "oldCopy: true"));
+
+    /// <summary>The list of the source is in the row from the call on, and in the file from `arriving` on: the logins are made closed, so the stop is no longer.</summary>
+    [Fact]
+    public async Task AnArrivalWithAList_HasItInTheFile_FromArrivingOn()
+    {
+        _a.Registry.Seed(Ready() with { Logins = ["1.8", "1.7"] });
+        await Says(HttpStatusCode.BadRequest, _b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8", "v7")));
+
+        await Ok(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.7", "1.8")));
+        Assert.Equal("1.8, 1.7", $"{_b.Row()!.Logins}");
+        Assert.Equal("move: \"prepared\"", LoginsIn(_b));
+        await Ok(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8", "1.7"))); // the same preparation
+        await Refused(_b.Post("/tenants/acme/move/arrival", PlanWith(Records.A, 1, "1.8")));
+
+        _b.Cluster.MadeThePair(_b.Row()!);
+        await Ok(_b.Post("/tenants/acme/move/arrival/record"));
+        Assert.Equal("move: \"arriving\"|logins: [\"1.8\", \"1.7\"]", LoginsIn(_b));
+        await Carry(_b, _a, 2, "arrival");
+        await StopAndCopy(_a, _b, 2);
+        Assert.Equal("move: \"departing\"|logins: [\"1.8\", \"1.7\"]", LoginsIn(_a));
+        await Refused(_a.As().PutAsJsonAsync("/tenants/acme/logins", new { logins = new[] { "1.9", "1.8", "1.7" } }));
+        await Depart(_a, _b, 2);
+        await Ok(_b.Post("/tenants/acme/move/acceptance"));
+        Assert.Equal("logins: [\"1.8\", \"1.7\"]", LoginsIn(_b));
+        Assert.Null(_b.Row()!.LoginsLeave); // the opening is seen applied with the Job of this list: nothing waits besides
+    }
+
+    /// <summary>A return over a copy that is still here: it goes with the logins of its own life, and only then the new list has a file.</summary>
+    [Fact]
+    public async Task AReturn_NamesTheLoginsOfTheOldCopy_UntilThatIsGone_AlsoWhenItIsRefused()
+    {
+        _a.Registry.Seed(Ready() with { Logins = ["1.6", "1.5"] });
+        await Move(_a, _b);
+        await AgreeToReturn(_a, _b);
+        _a.Cluster.OldCopyIsGone = false;
+
+        await Ok(_a.Post("/tenants/acme/move/arrival", PlanWith(Records.B, 2, "1.8", "1.7")));
+        Assert.Equal("move: \"prepared\"|logins: [\"1.6\", \"1.5\"]|oldCopy: true", LoginsIn(_a));
+
+        await Refused(_a.Post("/tenants/acme/move/refusal")); // it is refused, and waits until the copy is seen gone
+        Assert.Equal("move: \"refused\"|logins: [\"1.6\", \"1.5\"]|oldCopy: true", LoginsIn(_a));
+        _a.Cluster.OldCopyIsGone = true;
+        await Ok(_a.Post("/tenants/acme/move/refusal"));
+        Assert.Equal((TenantStates.Departed, null), (_a.Row()!.State, _a.Row()!.Logins));
+    }
 }

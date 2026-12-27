@@ -274,4 +274,32 @@ public sealed class LifecycleStoreDatabaseTests : IDisposable
         Assert.Contains(pending.Id, names);
         Assert.DoesNotContain(done.Id, names);
     }
+
+    /// <summary>The two columns of the logins (ADR 0014): written by every way that a row goes, read back the same, and settled once.</summary>
+    [Fact]
+    public async Task TheLogins_AreStored_SettledOnce_AndKeptByASuspension()
+    {
+        var row = await Onboard(NewId("log"));
+        await _store.TransitionAsync(row, TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
+        async Task<Tenant> Now() => (await _store.GetAsync(row.Id, CancellationToken.None))!;
+        Assert.Equal((null, null), ((await Now()).Logins, (await Now()).LoginsLeave));
+
+        Assert.Equal(System.Net.HttpStatusCode.Accepted, (await _factory.ClientAs("operator").PutAsJsonAsync($"/tenants/{row.Id}/logins", new { logins = new[] { "1.8", "1.7" } })).StatusCode);
+        var asked = await Now();
+        Assert.Equal((TenantStates.Ready, "1.8, 1.7", "owner"), (asked.State, $"{asked.Logins}", $"{asked.LoginsLeave}"));
+        Assert.Equal(asked, await Now()); // the lists are made anew at every read, and the row is the same
+
+        await Suspend(row.Id);
+        await _factory.ClientAs("operator").DeleteAsync($"/tenants/{row.Id}/suspension");
+        Assert.Equal(("1.8, 1.7", "owner"), ($"{(await Now()).Logins}", $"{(await Now()).LoginsLeave}"));
+        await _store.TransitionAsync(await Now(), TenantStates.Ready, null, EventKinds.Ready, null, null, null, CancellationToken.None);
+
+        var waits = await Now();
+        Assert.Equal(1, (await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => _store.SettleLoginsAsync(waits, [], CancellationToken.None)))).Count(done => done));
+        Assert.Equal((TenantStates.Ready, "none"), ((await Now()).State, $"{(await Now()).LoginsLeave}"));
+        Assert.True(await _store.SettleLoginsAsync(await Now(), [], CancellationToken.None));
+        Assert.Null((await Now()).LoginsLeave);
+        Assert.Equal(2, await Count("SELECT count(*) FROM outbox WHERE tenant_id = @id AND kind = 'change-logins'", row.Id));
+        Assert.Single(await _store.EventsAsync(row.Id, CancellationToken.None), e => e.Kind == EventKinds.LoginsSettled);
+    }
 }

@@ -58,17 +58,18 @@ ASP.NET Core minimal API, `net11.0`, registry on PostgreSQL through Npgsql.
 | Call | Role | Result |
 |---|---|---|
 | `POST /tenants` `{ id, displayName, env, tier, class?, ring? }` | `operator` | `202` state `provisioning`; `400` on an invalid id, environment, tier or display name, on a ring that the tenant may not have, and on any other field, `cluster` included; `409` if the id exists and is not `deleted` |
-| `GET /tenants`, `GET /tenants/{id}` | any of the three | `200` with the fields below; `404` |
-| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `close`, still with the old tier and ring; `409` if a product is seen, or nobody can tell (a tier change with a product is not built), if not `ready`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
+| `GET /tenants`, `GET /tenants/{id}` | any of the four | `200` with the fields below; `404` |
+| `PUT /tenants/{id}/tier` `{ tier }` | `operator` | `202` state `migrating`, phase `close`, still with the old tier and ring; `409` if a product is seen, or nobody can tell (a tier change with a product is not built), if not `ready`, if the tenant has `logins`, already on that tier, from `premium` to `standard` (not built), or if that tier is placed on another cluster than the tenant's |
 | `PUT /tenants/{id}/ring` `{ ring }` | `operator` | `202`, the state unchanged; `409` with the reason if the tenant may not have that ring, has it already, or is `migrating`, `deleting` or `deleted`; `400` for an unknown ring |
+| `PUT /tenants/{id}/logins` `{ logins }` | `releaser`, `operator` | `202`, the state unchanged: the logins that the tenant's releases are to have (ADR 0014; `reference/gitops/tenants/README.md`). A `releaser` reaches only a tenant that is `ready` and whose last list is settled: `403` if it is `failed` or `suspended`, `409` while a list waits. Both get `409` in any other state, in a rehearsal, for a premium tenant and for the list that is there. `owner` is put in by nobody (`409`), and taken out by a `releaser` only where the tenant is seen to have no product (`403`). `400` for what is no list |
 | `PUT /tenants/{id}/cluster`, `PUT /tenants/{id}/env` | `operator` | `409` with the reason: neither changes after creation; `404` |
 | `POST /tenants/{id}/suspension` | `operator`, alone | `202` state `suspended`, to cut access in an incident (CP-D24); `409` from `migrating`, `suspended`, `deleting` or `deleted` |
 | `DELETE /tenants/{id}/suspension` | `operator` | `202` state `provisioning`; `409` if not suspended, or if the suspension came from an approved offboarding |
 | `DELETE /tenants/{id}` | `offboarder` | `202`: records the offboarding request and changes nothing else |
 | `POST /tenants/{id}/offboarding/approval` | `offboarder`, another subject | `202` state `suspended`, also with a grace period of 0, with `purgeAfter`; `403` for the requester's own subject; `409` without an open request |
-| `GET /tenants/{id}/events` | any of the three | `200`: every event of the tenant, all generations, oldest first, with `detail` (the evidence of a deletion, the Job that verified a purge, the reason of a failure); `404` |
-| `GET /reconciliation` | any of the three | `200`: the reconciler's last report (head, whether the service signed it, files without a registry row, differing tenants, files written back, why nothing was written); `404` before the first round |
-| `GET /known-list` | any of the three | `200`: every tenant, the deleted ones too, with generation, state, settings and whether a purge of it `waits`: the last known list of a platform recovery. It carries the hour of now, so it is made only from a registry known to be of now. `503` during a recovery, and while the head of the tenants repository is not the recorded one or cannot be read: keep the list that you have |
+| `GET /tenants/{id}/events` | any of the four | `200`: every event of the tenant, all generations, oldest first, with `detail` (the evidence of a deletion, the Job that verified a purge, the reason of a failure); `404` |
+| `GET /reconciliation` | any of the four | `200`: the reconciler's last report (head, whether the service signed it, files without a registry row, differing tenants, files written back, why nothing was written); `404` before the first round |
+| `GET /known-list` | any of the four | `200`: every tenant, the deleted ones too, with generation, state, settings and whether a purge of it `waits`: the last known list of a platform recovery. It carries the hour of now, so it is made only from a registry known to be of now. `503` during a recovery, and while the head of the tenants repository is not the recorded one or cannot be read: keep the list that you have |
 | `POST /repository-head/confirmation` `{ head }` | `offboarder`, then another subject | `202` with `confirmed`: the head, by its full SHA, that the service may go on from; see "The recorded head". `409` for any other than the head that is there, for one that the service's key did not sign, and for one that is recorded already |
 | `POST /tenants/{id}/held-purge/confirmation` `{ generation }` | `offboarder` | `202`: a purge that waits after a recovery may run, at the later of now and the date that its approval had fixed, or after a whole grace period if no copy knew that date. `409` for another generation, or while a withdrawal is open |
 | `POST /tenants/{id}/data-restoration` `{ generation }` | `offboarder` | `202`: records that the data of a tenant marked `dataGone` was restored (ADR 0016). Until then its resume gives `409`, and afterwards too for the person who recorded it, until the tenant was `ready` again |
@@ -92,8 +93,10 @@ What a tenant looks like:
 | `purgeAfter` | When the purge of an approved offboarding may start, if the suspension is applied by then; null for a suspension by an operator |
 | `held` | `{ since, reason }` while a closed sync window is what the tenant waits for (TR-D25). The state does not change; `held` is not a failure |
 | `productWaits` | `true` while the platform's part of the tenant file has not been seen applied: the product's chart renders no Pod and no Job, and the release writer passes over the tenant. The service sets the field and takes it out by a second commit (`open-product`) |
+| `logins`, `loginsWait` | The logins that the tenant is to have, or null for a tenant without a list; `true` while they are asked for and not settled. A login is there when it is in `logins` and `loginsWait` is `false` |
+| `loginsLate` | Why the logins still wait, once that was reported; left out otherwise |
 | `waitsForPods` | The Pods for which a purge that could begin waits, or null |
-| `product` | `{ chart, placeholder, since, overdue }`: the digest of the product chart that Argo CD compared, or of the last sync if it is not `Synced`; null until the observer has seen one. `placeholder`: the tenant has no release file, so no product. `overdue`: it has been `ready` like that for more than 30 minutes; the log warns once |
+| `product` | `{ chart, placeholder, since, overdue, applied }`: the digest of the product chart that Argo CD compared, or of the last sync if it is not `Synced`; null until the observer has seen one. `placeholder`: the tenant has no release file, so no product. `overdue`: it has been `ready` like that for more than 30 minutes; the log warns once. `applied`: its Application is in sync and healthy, nothing runs or has failed, it shows no error, and the chart that it is to have is the one that was compared |
 
 - **Identifier:** 3 to 30 characters, `^[a-z][a-z0-9-]{1,28}[a-z0-9]$`, no two consecutive hyphens (CP-D13). The table's `CHECK` repeats the rule.
 - **Registry:** `tenants` keeps one row per id for ever. Onboarding is one `INSERT ... ON CONFLICT (id) DO UPDATE ... WHERE state = 'deleted'`. The `409` is the conflict that updates no row, never a read before the insert. Onboarding a deleted id again raises `generation`.
@@ -175,7 +178,7 @@ What a tenant looks like:
   - `Registry:Migration:Env`, `:StandardCluster` and `:PremiumCluster` (`{id}` replaced): the environment and the cluster of the rows of a registry made before these were stored. They have no default. With such rows and without them the service does not start, and names the setting; the schema change is rolled back. Give the cluster that the tenants' files name today: another one would move them. After the start every file differs from its row, because it gains `env` and `ring`: the reconciler writes them back and the tenants go through `provisioning` again.
   - `Offboarding:GraceDays` defaults to 30 (CP-D7). The proof sets it to 0. It counts from the approval, which fixes the date: a later change of the setting does not move it.
 - **Observer** (`Observer/`, design D7, D9, D10; ADR 0012). Every `Observer:PollSeconds` (10) it
-  looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, and at
+  looks at the tenants in `provisioning`, `migrating`, `failed`, `suspended` and `deleting`, at a `ready` one whose logins wait, and at
   the product of every tenant:
   - *Two Applications*, `tenant-<id>` for the platform's part and `tenant-<id>--product` for the product's
     (`Observer:ProductsProject`; empty, there is one for both). Every rule below asks for both, and one that is not there is
@@ -184,9 +187,11 @@ What a tenant looks like:
     whose signature is refused leaves `Synced` as it was), the tenant's file at the commit that it compared is exactly the
     expected one, and no operation is asked for, runs or has failed. None at all is fine: over living objects that are as Git says, a
     new Application has nothing to do. And the Job in `provisioning` rendered from the current tenant
-    file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move`; one Job per state,
+    file (labels `tenant.cad/generation`, `tier`, `lifecycle`, `move` and, with a list, `logins`; one Job per state,
     `provision-<id>-<digest of the state>`) completed after the Application was created.
     While suspended no Job is rendered.
+  - *A list of logins* that waits (`ready`): asked of the platform's part alone. Applied, the service writes the second file, which
+    names no login that leaves, and once that is applied too the event `logins-settled`. A failed Job, or 30 minutes, gives `logins-late` once.
   - *A suspension is applied* when both Applications are settled in the same way, **and** the tenant's file at the commit that Argo CD compared
     (`status.sync.revisions`, the source with `ref: tenants`) is the suspended one. Without the last
     part the state before the suspension would pass: the Application stays `Synced` until Argo CD

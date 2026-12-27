@@ -1,3 +1,5 @@
+using TenantManager.Api.Domain;
+
 namespace TenantManager.Api.GitOps;
 
 /// <summary>The tenant's lifecycle as written in <c>tenants/&lt;id&gt;.yaml</c>.</summary>
@@ -40,6 +42,12 @@ public sealed record TenantSpec(
 {
     /// <summary>The product chart renders no Pod and no Job; only of an active tenant. The tenant chart takes no notice.</summary>
     public bool ProductWaits { get; init; }
+
+    /// <summary>The logins of the tenant's releases (ADR 0014); null for no list. In every state, also of a tenant that is closed.</summary>
+    public LoginList? Logins { get; init; }
+
+    /// <summary>Those that still exist and leave; null where none does.</summary>
+    public LoginList? LoginsLeave { get; init; }
 }
 
 /// <summary>The fields of a move between hubs, in the order of the file.</summary>

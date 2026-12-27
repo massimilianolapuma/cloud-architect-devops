@@ -72,6 +72,15 @@ public sealed record Tenant(
     /// </summary>
     public bool ProductWaits { get; init; }
 
+    /// <summary>The logins that the tenant is to have (ADR 0014); null for no list, which is the same as the owner alone.</summary>
+    public LoginList? Logins { get; init; }
+
+    /// <summary>
+    /// Null: the list is settled. Otherwise it waits, and these leave; empty: nothing leaves, or what left is not in the file any more, and
+    /// that file is not seen applied yet. No change of state touches the two: whatever closes the tenant names every login that exists.
+    /// </summary>
+    public LoginList? LoginsLeave { get; init; }
+
     /// <summary>What the row holds of a move between hubs; null for a tenant that was never in one.</summary>
     public HubMove? HubMove { get; init; }
 
@@ -302,6 +311,15 @@ public static class EventKinds
     /// <summary>The tenant has a product, or the first phase of its tier change was not applied: the tenant is as it was.</summary>
     public const string TierChangeCalledOff = "tier-change-called-off";
 
+    /// <summary>The list of a tenant's logins changed: asked for, or the second file that names those that left no more.</summary>
+    public const string ChangeLogins = "change-logins";
+
+    /// <summary>The logins are as asked for: both files were seen applied.</summary>
+    public const string LoginsSettled = "logins-settled";
+
+    /// <summary>The logins cannot be applied, or are not for too long. The tenant stays as it is: its product runs.</summary>
+    public const string LoginsLate = "logins-late";
+
     /// <summary>A purge that could begin is held up by Pods of the tenant, or because nobody can tell whether there are any.</summary>
     public const string PurgeWaitsForPods = "purge-waits-for-pods";
 
@@ -428,6 +446,9 @@ public static class OutboxKinds
 
     /// <summary>The file lets the product start: the last commit of an opening, or of a tier change that is called off.</summary>
     public const string OpenProduct = "open-product";
+
+    /// <summary>The file names another list of logins, or those that left no more.</summary>
+    public const string ChangeLogins = "change-logins";
 
     /// <summary>A state of a move between hubs begins or ends.</summary>
     public const string Move = "move";

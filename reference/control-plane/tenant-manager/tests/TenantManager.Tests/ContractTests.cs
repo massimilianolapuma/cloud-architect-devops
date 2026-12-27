@@ -617,6 +617,119 @@ public sealed class ContractTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
+
+    // ---- the logins of the releases (ADR 0014)
+
+    private void Has(string state = TenantStates.Ready, LoginList? logins = null, LoginList? leave = null, bool waits = false)
+    {
+        _factory.Fake.Seed(new Tenant("acme", "Acme", TenantEnvironments.Prod, Tiers.Standard, "pool-a", state, 1, DateTimeOffset.UtcNow) { Logins = logins, LoginsLeave = leave, ProductWaits = waits });
+    }
+
+    private Task<HttpResponseMessage> PutLogins(string role, params string[] logins) => _factory.ClientAs(role, "rolf").PutAsJsonAsync("/tenants/acme/logins", new { logins });
+
+    [Fact]
+    public async Task PutLogins_OfAReleaser_IsAccepted_WaitsAndIsShown()
+    {
+        Has();
+
+        var response = await PutLogins("releaser", "1.8", "owner");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var json = await Json(await _factory.ClientAs("releaser").GetAsync("/tenants/acme"));
+        Assert.Equal(("ready", """["1.8","owner"]""", true), (json.GetProperty("state").GetString(), json.GetProperty("logins").GetRawText(), json.GetProperty("loginsWait").GetBoolean()));
+        Assert.Equal((EventKinds.ChangeLogins, "rolf"), (Assert.Single(_factory.Fake.Events).Kind, _factory.Fake.Events[0].Subject));
+        Assert.Equal(OutboxKinds.ChangeLogins, Assert.Single(_factory.Fake.Outbox).Kind);
+
+        // Without a list the two fields are there too.
+        Has();
+        json = await Json(await _factory.ClientAs("releaser").GetAsync("/tenants/acme"));
+        Assert.Equal((JsonValueKind.Null, false), (json.GetProperty("logins").ValueKind, json.GetProperty("loginsWait").GetBoolean()));
+    }
+
+    /// <summary>What a stolen token of `releaser` cannot do: S9 and the table of the answers. Nothing is written.</summary>
+    [Theory]
+    [InlineData(TenantStates.Ready, false, 403, "1.8", "1.7")] // takes the owner out: nobody saw that the tenant has no product
+    [InlineData(TenantStates.Ready, true, 409, "1.8", "1.7", "owner")]
+    [InlineData(TenantStates.Suspended, false, 403, "1.8", "owner")]
+    [InlineData(TenantStates.Failed, false, 403, "1.8", "owner")]
+    [InlineData(TenantStates.Provisioning, false, 409, "1.8", "owner")]
+    [InlineData(TenantStates.Ready, false, 409, "1.7", "owner")] // the list that is there
+    public async Task PutLogins_OfAReleaser_IsRefused(string state, bool waits, int status, params string[] logins)
+    {
+        Has(state, ["1.7", "owner"], waits ? [] : null);
+        Assert.Equal(status, (int)(await PutLogins("releaser", logins)).StatusCode);
+        Assert.Empty(_factory.Fake.Events);
+        Assert.Empty(_factory.Fake.Outbox);
+    }
+
+    [Theory]
+    [InlineData("releaser")]
+    [InlineData("operator")]
+    public async Task PutLogins_TheOwnerIsPutInByNobody(string role)
+    {
+        Has(logins: ["1.8", "1.7"]);
+        Assert.Equal(HttpStatusCode.Conflict, (await PutLogins(role, "1.8", "1.7", "owner")).StatusCode);
+        Assert.Empty(_factory.Fake.Events);
+    }
+
+    /// <summary>S9: a list that the Job of the opening refuses is corrected where the tenant stands.</summary>
+    [Theory]
+    [InlineData(TenantStates.Failed, true)]
+    [InlineData(TenantStates.Failed, false)]
+    [InlineData(TenantStates.Suspended, false)]
+    [InlineData(TenantStates.Ready, false)]
+    public async Task PutLogins_OfAnOperator_CorrectsAListThatWaits(string state, bool productWaits)
+    {
+        Has(state, ["1.8"], ["1.7"], productWaits);
+        Assert.Equal(HttpStatusCode.Accepted, (await PutLogins("operator", "1.8", "1.7")).StatusCode);
+        var row = (await _factory.Fake.GetAsync("acme", CancellationToken.None))!;
+        Assert.Equal((state, productWaits, "1.8, 1.7", "none"), (row.State, row.ProductWaits, $"{row.Logins}", $"{row.LoginsLeave}"));
+    }
+
+    [Fact]
+    public async Task PutLogins_NeedsOneOfTwoRoles_AndAListThatIsOne()
+    {
+        Has();
+        Assert.Equal(HttpStatusCode.Forbidden, (await PutLogins("reader", "1.8", "owner")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PutLogins("offboarder", "1.8", "owner")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateClient().PutAsJsonAsync("/tenants/acme/logins", new { logins = new[] { "1.8" } })).StatusCode);
+        foreach (var body in new object[] { new { }, new { logins = Array.Empty<string>() }, new { logins = new[] { "v1" } }, new { logins = new[] { "1.8", "1.8" } }, new { logins = new string?[] { null } }, new { logins = new[] { "1.8" }, force = true }, new { logins = "1.8" } })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/acme/logins", body)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await _factory.ClientAs("operator").PutAsJsonAsync("/tenants/nobody/logins", new { logins = new[] { "1.8" } })).StatusCode);
+        Assert.Empty(_factory.Fake.Events);
+    }
+
+    /// <summary>The new role reads, and does nothing else that the service has.</summary>
+    [Fact]
+    public async Task AReleaser_DoesNothingButThat()
+    {
+        Has();
+        var client = _factory.ClientAs("releaser");
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/tenants")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/tenants/acme/events")).StatusCode);
+        var refused = new[]
+        {
+            await client.PostAsJsonAsync("/tenants", Body("globex")), await client.PutAsJsonAsync("/tenants/acme/tier", new { tier = "premium" }), await client.PutAsJsonAsync("/tenants/acme/ring", new { ring = "early" }),
+            await client.PostAsync("/tenants/acme/suspension", null), await client.DeleteAsync("/tenants/acme/suspension"), await client.DeleteAsync("/tenants/acme"), await client.PostAsync("/tenants/acme/offboarding/approval", null),
+            await client.PostAsJsonAsync("/tenants/acme/move/stop", new { }), await client.PostAsJsonAsync("/tenants/acme/move/arrival", new { }), await client.PostAsJsonAsync("/move-records", new { record = "x" }),
+            await client.PostAsJsonAsync("/repository-head/confirmation", new { head = "x" }), await client.PostAsJsonAsync("/data-restorations", new { }),
+        };
+        Assert.All(refused, r => Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode));
+        Assert.Empty(_factory.Fake.Events);
+    }
+
+    [Fact]
+    public async Task GetTenant_SaysWhetherItsProductIsApplied_AndWhyItsLoginsAreLate()
+    {
+        Has(logins: ["1.8"], leave: ["1.7"]);
+        var seen = _factory.Services.GetRequiredService<ProductStatus>();
+        seen.Publish(new Dictionary<string, ProductView> { ["acme"] = new("sha256:build", false, DateTimeOffset.UtcNow, false) { Applied = true } });
+        seen.PublishLoginsLate(new Dictionary<string, string> { ["acme"] = "Job x failed" });
+        var json = await Json(await _factory.ClientAs("reader").GetAsync("/tenants/acme"));
+        Assert.Equal((true, "Job x failed"), (json.GetProperty("product").GetProperty("applied").GetBoolean(), json.GetProperty("loginsLate").GetString()));
+    }
 }
 
 /// <summary>With a grace period, an approved offboarding suspends; an operator cannot undo it.</summary>

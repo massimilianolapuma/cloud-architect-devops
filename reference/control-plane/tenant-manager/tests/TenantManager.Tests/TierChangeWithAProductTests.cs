@@ -102,4 +102,40 @@ public sealed class TierChangeWithAProductTests : IDisposable
         _factory.Fake.Seed((await _factory.Fake.GetAsync("acme", default))! with { State = TenantStates.Suspended });
         await IsRefused("only from state ready");
     }
+
+    /// <summary>With a list a release is on its way, also while the placeholder is all that anybody can see (ADR 0014).</summary>
+    [Fact]
+    public async Task ATenantWithLogins_IsRefused_AlsoOnThePlaceholder()
+    {
+        _cluster.App = App("tenant-acme", "tenants", "sha256:empty", "sha256:empty");
+        _factory.Fake.Seed((await _factory.Fake.GetAsync("acme", default))! with { Logins = ["1.8", "owner"] });
+        await IsRefused("a tier change with a product is not built");
+    }
+
+    /// <summary>The first list of a tenant takes the owner out, if nobody works there yet. Whoever cannot see that says no.</summary>
+    [Theory]
+    [InlineData("placeholder", HttpStatusCode.Accepted)]
+    [InlineData("product", HttpStatusCode.Forbidden)]
+    [InlineData("on its way", HttpStatusCode.Forbidden)]
+    [InlineData("missing", HttpStatusCode.Forbidden)]
+    [InlineData("unread", HttpStatusCode.Forbidden)]
+    [InlineData("not set", HttpStatusCode.Forbidden)]
+    public async Task AReleaserTakesTheOwnerOut_OnlyOnThePlaceholder(string seen, HttpStatusCode answer)
+    {
+        _options.ProductsProject = "products";
+        _cluster.App = App("tenant-acme", "tenants", "sha256:empty", "sha256:empty");
+        _cluster.ProductApp = seen == "missing" ? null : App("tenant-acme--product", "products", seen == "product" ? "sha256:build" : "sha256:empty", seen is "product" or "on its way" ? "sha256:build" : "sha256:empty");
+        _cluster.Down = seen == "unread";
+        _options.PlaceholderChart = seen == "not set" ? "" : "sha256:empty";
+        async Task<HttpStatusCode> Ask(string role)
+        {
+            var client = _service.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", _factory.Tokens.For(role, "olga"));
+            return (await client.PutAsJsonAsync("/tenants/acme/logins", new { logins = new[] { "1.8" } })).StatusCode;
+        }
+
+        Assert.Equal(answer, await Ask("releaser"));
+        _factory.Fake.Seed((await _factory.Fake.GetAsync("acme", default))! with { Logins = null, LoginsLeave = null });
+        Assert.Equal(HttpStatusCode.Accepted, await Ask("operator"));
+    }
 }

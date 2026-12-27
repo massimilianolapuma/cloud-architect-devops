@@ -294,4 +294,19 @@ public sealed class RecoveryDatabaseTests : IDisposable
         var tenant = Assert.Single(list.Tenants, t => t.Id == _id);
         Assert.Equal((Closedness.Purge, null), (tenant.Voice.Says, tenant.PurgeNotBefore));
     }
+
+    /// <summary>A new row and one that is there get both columns of the logins (ADR 0014), and `waits` is not `settled` in the fingerprint.</summary>
+    [Fact]
+    public async Task TheLogins_AreWrittenAndReadAsSuch()
+    {
+        var wanted = new Tenant(_id, "T", "prod", "standard", "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow) { Logins = ["1.8", "owner"], LoginsLeave = ["1.7"] };
+        Assert.True(await _store.WriteAsync(null, new RowChange(wanted, EventKinds.Restored, []), CancellationToken.None));
+        var read = await Read();
+        Assert.Equal((wanted.Logins, wanted.LoginsLeave), (read.Tenant.Logins, read.Tenant.LoginsLeave));
+
+        Assert.True(await _store.WriteAsync(read, new RowChange(read.Tenant with { Logins = ["1.8"], LoginsLeave = [] }, EventKinds.Restored, []), CancellationToken.None));
+        var after = await Read();
+        Assert.Equal(("1.8", 0), ($"{after.Tenant.Logins}", after.Tenant.LoginsLeave!.Count));
+        Assert.NotEqual(after.Fingerprint, (after with { Tenant = after.Tenant with { LoginsLeave = null } }).Fingerprint);
+    }
 }

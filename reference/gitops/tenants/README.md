@@ -18,6 +18,8 @@ ring: "standard"
 lifecycle: "active"
 move: "standard-to-premium"   # only during a tier change: copy, then retire phase
 productWaits: true            # only while the product of an active tenant is held back
+logins: ["1.8", "1.7"]        # only of a tenant whose releases have logins of their own
+loginsLeave: ["1.6"]          # only while one of them leaves
 ```
 
 The file holds these fields, in this order, and nothing else. Every string is
@@ -36,6 +38,8 @@ quoted.
 | `move` | `departing`, `departed`, `prepared`, `arriving`, `refused` | The state of a move to another hub: the next section |
 | `move` | `standard-to-premium` (copy phase), `standard-to-premium-retire` (retire phase) | Present only in the two middle ones of the four commits of a tier change (design D10; `reference/control-plane/README.md`). The move from `premium` to `standard` is not built: the API answers `409` |
 | `productWaits` | `true`, otherwise absent | Only with `lifecycle: "active"`: the product chart renders no Pod and no Job. The next section |
+| `logins` | 1 to 4 release numbers `<a>.<b>`, newest first, and last the word `owner`; absent for a tenant without a list, which is the same as `["owner"]` | The logins of the tenant's releases on the shared server (ADR 0014). See "The logins of the releases" |
+| `loginsLeave` | 1 to 8 of the same, none of which is in `logins`; otherwise absent | Logins that still exist and are leaving |
 
 ### `productWaits`: the product after the platform
 
@@ -56,10 +60,37 @@ accepted move and a stop that is called off. With one Application for each tenan
 
 Examples: `examples/opening.yaml`, `examples/accepting-waits.yaml`, `reference/charts/tenant/examples/premium-move.yaml`.
 
+### `logins` and `loginsLeave`: the logins of the releases
+
+Each release signs in with a login of its own (ADR 0014). The release writer, with the role `releaser`, or an operator asks for the
+list (`PUT /tenants/{id}/logins`); the service writes it. Standard tenants only.
+
+- **Whatever closes a tenant names every login that exists.** A login that no file names is closed by no suspension, and its object
+  keeps the Application `OutOfSync`, so that nothing counts as applied. Both ways in which the service writes a closing file keep both fields.
+- **So a login leaves in two files.** The first moves it to `loginsLeave`: it is still there, and the provisioning Job takes its
+  right to connect, or refuses because it still has other rights. Only when that file is seen applied, with the Job of this very list (label
+  `tenant.cad/logins`), the service writes the second one without `loginsLeave`, and Argo CD removes the login. The list is
+  settled once the second file is seen applied too. Until then `loginsWait` is `true` in the API, no other list is asked for by a `releaser`,
+  and no stop or rehearsal of a move begins. A list that only adds has one file, and waits in the same way.
+- **The state stays `ready`** all the time: the product runs.
+- **A list that cannot be applied** is reported once, by the event `logins-late` and by `loginsLate` in the API: at once if the Job failed, otherwise
+  after 30 minutes. It ends in one of two ways. The list is wrong: an operator asks for the right one, also of a tenant
+  that is `failed` or `suspended`. The list is right, and a person has taken by hand what stood in its way: the failed Job stays failed under its name,
+  so **name the login again, wait until that is settled, then ask again without it**.
+- **`owner` leaves once and never comes back.** Of a tenant with a product only an operator takes it out.
+- **A return to this hub.** While the old copy is removed (`oldCopy`), the fields are those of the life that left the copy; from
+  `arriving` on they are those of the arrival. With `prepared` or `refused` and nothing of the tenant here, there are none.
+- **`loginsLeave` alone** is never written: the chart takes it for the list of the owner, and gives its Jobs no label. A comparison after a
+  disaster reads the same, and writes both fields.
+- **After a disaster** the file has the say. A login that only the living cluster knows goes into `loginsLeave`; `owner` is never added to a list.
+
+They stand after `lifecycle`, `move` and `productWaits`, and before `oldCopy`, one line each, a space after every comma. Examples: `examples-logins/`, byte for byte
+what the service writes.
+
 ### Fields of a move to another hub
 
 The one written form, for the service that writes it, both charts and the release writer. Standard tenants only.
-The fields come after `lifecycle`, `move` and `productWaits`, in the order of this table; the maps are JSON on one line, with a space after
+The fields come after `lifecycle`, `move`, `productWaits`, `logins` and `loginsLeave`, in the order of this table; the maps are JSON on one line, with a space after
 `:` and `,`. `examples/` has one file for each state. **Both test suites read those files**: the service's, that
 it writes them byte for byte, and the charts', that they render what the state asks for.
 
@@ -106,6 +137,7 @@ Branch `main` holds these files and no other. The Git server of the proof refuse
 | `tenant(<id>): close-product` | `productWaits` appears alone: the first commit of a tier change |
 | `tenant(<id>): open-product` | `productWaits` goes alone: the second commit of an opening, or a tier change that is called off |
 | `tenant(<id>): change ring to <ring>` | `ring` changes alone; with a tier change it is part of that commit |
+| `tenant(<id>): change logins` | `logins` or `loginsLeave` changes alone: both files of a change of the logins |
 | `tenant(<id>): suspend` | `lifecycle` becomes `suspended` |
 | `tenant(<id>): resume` | `lifecycle` returns from `suspended` to `active` (an operator lifted the suspension) |
 | `tenant(<id>): purge` | `lifecycle` becomes `purge` |

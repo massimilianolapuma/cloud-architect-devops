@@ -89,6 +89,26 @@ internal sealed class RecoveryScenario : IDisposable
         ["metadata"] = new JsonObject { ["name"] = $"tenant-{id}", ["namespace"] = "data", ["labels"] = new JsonObject { ["tenant.cad/id"] = id } },
     };
 
+    /// <summary>The login of a release on the shared server, as the tenant chart declares it.</summary>
+    public void Login(string id, string release, bool ending = false)
+    {
+        var name = $"tenant-{id}--r-{release.Replace('.', '-')}";
+        _namespaces[$"login of {id} {release}"] = Role(id, name, name + "-db", ending);
+    }
+
+    /// <summary>The owner's role, with the Secret of its password.</summary>
+    public void OwnerRole(string id, string secret) => _namespaces["owner of " + id] = Role(id, $"tenant-{id}", secret);
+
+    private static JsonObject Role(string id, string name, string secret, bool ending = false)
+    {
+        var metadata = new JsonObject { ["name"] = name, ["namespace"] = "data", ["labels"] = new JsonObject { ["tenant.cad/id"] = id } };
+        if (ending)
+        {
+            metadata["deletionTimestamp"] = "2026-12-24T00:00:00Z";
+        }
+        return new JsonObject { ["kind"] = "DatabaseRole", ["metadata"] = metadata, ["spec"] = new JsonObject { ["passwordSecret"] = new JsonObject { ["name"] = secret } } };
+    }
+
     /// <summary>Who says that this hub has taken part in no move; null: its record store is read.</summary>
     public string? NoMovesBy { get; set; } = "Bruno";
 

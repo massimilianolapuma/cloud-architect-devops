@@ -131,13 +131,21 @@ internal static class Read
 public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings Settings)
 {
     private static readonly string[] MoveFields = ["oldCopy", "stop", "arrival", "arrivalChart", "copied", "accepting", "rehearsal", "encryptedColumns"];
-    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", "productWaits", .. MoveFields];
+    private static readonly string[] Fields = ["id", "env", "generation", "tier", "class", "cluster", "ring", "lifecycle", "move", "productWaits", "logins", "loginsLeave", .. MoveFields];
 
     /// <summary>The word of a move between hubs, or <c>rehearsal</c>; null for a file that shows none.</summary>
     public string? OfHubs { get; init; }
 
     /// <summary>The product of an open tenant waits (<see cref="Tenant.ProductIsHeldBack"/>).</summary>
     public bool ProductWaits { get; init; }
+
+    /// <summary>The two fields of the logins (ADR 0014); null where the file does not have one. <c>loginsLeave</c> alone goes with the owner's list, which is then said here.</summary>
+    public LoginList? Logins { get; init; }
+
+    public LoginList? LoginsLeave { get; init; }
+
+    /// <summary>What it names are the logins of an earlier life, whose copy is removed here (<see cref="TenantRules.LoginsInFile"/>).</summary>
+    public bool NamesTheLifeBefore => OfHubs == TenantRules.Prepared || (OfHubs == TenantStates.Refused && !CameHere);
 
     /// <summary>The generation of the `arrival` that a file of the source names.</summary>
     public int? Arrival { get; init; }
@@ -217,11 +225,36 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
                 throw Refused($"{field} cannot be read");
             }
         }
+        LoginList? ListIn(string field, int most)
+        {
+            if (!fields.TryGetValue(field, out var text))
+            {
+                return null;
+            }
+            try
+            {
+                // Only as the service writes it: every other spelling is somebody else's.
+                return JsonSerializer.Deserialize<LoginList>(text) is { Count: > 0 } list && list.Count <= most && list.InFile == text ? list : throw Refused($"{field} is not a list that the service writes");
+            }
+            catch (Exception e) when (e is JsonException or ArgumentException)
+            {
+                throw Refused($"{field} cannot be read");
+            }
+        }
+        var (logins, leave) = (ListIn("logins", LoginList.Most), ListIn("loginsLeave", LoginList.MostThatLeave));
+        // The service writes `logins` with it. A file that lacks it is read as the tenant chart reads it: no list is the owner alone.
+        logins ??= leave is null ? null : LoginList.OwnerAlone;
+        if (leave?.Any(logins!.Contains) == true)
+        {
+            throw Refused("loginsLeave names a login that is in logins, or the owner of a tenant without a list");
+        }
         return new TenantFile(match.Groups[1].Value, new Voice(Copies.File, generation, says), new TenantSettings(
             fields.GetValueOrDefault("env"), fields.GetValueOrDefault("tier"), fields.GetValueOrDefault("class"),
             fields.GetValueOrDefault("cluster"), fields.GetValueOrDefault("ring"), move))
         {
             ProductWaits = waits is not null,
+            Logins = logins,
+            LoginsLeave = leave,
             Arrival = InMap("arrival", "generation"), CopiedStop = InMap("copied", "stop"), CameHere = fields.ContainsKey("arrivalChart") || fields.ContainsKey("copied"), OldCopy = fields.ContainsKey("oldCopy") || (fields.ContainsKey("stop") && fields.GetValueOrDefault("move") is TenantRules.Prepared or TenantStates.Refused),
             OfHubs = TenantRules.IsFileWord(fields.GetValueOrDefault("move")) ? fields["move"] : fields.Keys.Any(MoveFields.Contains) ? "of a move" : null,
         };
@@ -230,7 +263,7 @@ public sealed partial record TenantFile(string Id, Voice Voice, TenantSettings S
     [GeneratedRegex("^tenants/([^/]+)\\.yaml\\z", RegexOptions.CultureInvariant)]
     private static partial Regex PathPattern();
 
-    [GeneratedRegex("^([a-zA-Z]+): (?:\"([^\"\\\\]*)\"|([0-9]+|true|\\{[^\\\\]*\\}))\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^([a-zA-Z]+): (?:\"([^\"\\\\]*)\"|([0-9]+|true|\\{[^\\\\]*\\}|\\[[^\\\\]*\\]))\\z", RegexOptions.CultureInvariant)]
     private static partial Regex LinePattern();
 }
 
@@ -475,6 +508,12 @@ public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier
     /// <summary>Without it only leftovers are there: the tenant is not.</summary>
     public bool HasNamespace { get; init; }
 
+    /// <summary>The releases that have a login on the shared server: the <c>DatabaseRole</c> objects of the tenant, by their whole name.</summary>
+    public IReadOnlyList<string> Logins { get; init; } = [];
+
+    /// <summary>The Secret from which the owner's role takes its password; null when that object is not there.</summary>
+    public string? OwnerSecret { get; init; }
+
     /// <summary>A premium tenant's own database cluster exists and is not being deleted.</summary>
     public bool OwnCluster { get; init; }
 }
@@ -484,7 +523,7 @@ public sealed record ClusterTenant(ClusterVoice Voice, string? Env, string? Tier
 /// tenants, and anything else that is left of one. A person takes it with the cluster's certificate, because the new hub holds no
 /// credential of any tenant's cluster before the list is signed (runbook, step 4).
 /// </summary>
-public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, ClusterTenant> Tenants, string Digest)
+public sealed partial record ClusterSnapshot(string Name, IReadOnlyDictionary<string, ClusterTenant> Tenants, string Digest)
 {
     /// <summary>What has to be asked of the cluster, for absence to mean absence.</summary>
     public static readonly string[] Asked = ["namespaces", "databases.postgresql.cnpg.io", "databaseroles.postgresql.cnpg.io", "clusters.postgresql.cnpg.io", "persistentvolumes"];
@@ -513,6 +552,8 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
         var tenants = new Dictionary<string, ClusterTenant>(StringComparer.Ordinal);
         var lines = new List<string>();
         var databases = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+        var logins = new List<(string Id, string Release)>();
+        var ownerSecrets = new Dictionary<string, string>(StringComparer.Ordinal);
         var ownClusters = new HashSet<string>(StringComparer.Ordinal);
         var withNamespace = new HashSet<string>(StringComparer.Ordinal);
         var ofList = Read.OptionalText(root, "kind") is { } k && k != "List" ? k[..^4] : null; // NamespaceList and the like
@@ -550,6 +591,19 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
                     data = ending ? null : DataOf(item, metadata);
                     (databases.TryGetValue(id, out var all) ? all : databases[id] = []).Add(data);
                 }
+                else if (kind == "DatabaseRole")
+                {
+                    // One that is being deleted too: until it is gone, the login is there.
+                    data = Read.Optional(item, "spec") is { } role && Read.Optional(role, "passwordSecret") is { } secret ? Read.OptionalText(secret, "name") : null;
+                    if (LoginPattern().Match(objectName) is { Success: true } login && login.Groups[1].Value == id)
+                    {
+                        logins.Add((id, $"{login.Groups[2].Value}.{login.Groups[3].Value}"));
+                    }
+                    else if (objectName == $"tenant-{id}" && data is not null)
+                    {
+                        ownerSecrets[id] = data;
+                    }
+                }
                 else if (kind == "Cluster" && objectName == $"tenant-{id}" && !ending)
                 {
                     ownClusters.Add(id);
@@ -567,6 +621,8 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
                 DatabaseDeclared = all.Count > 0,
                 OwnCluster = ownClusters.Contains(id),
                 HasNamespace = withNamespace.Contains(id),
+                Logins = logins.Where(l => l.Id == id).Select(l => l.Release).ToList(),
+                OwnerSecret = ownerSecrets.GetValueOrDefault(id),
             };
         }
         lines.Sort(StringComparer.Ordinal);
@@ -576,6 +632,10 @@ public sealed record ClusterSnapshot(string Name, IReadOnlyDictionary<string, Cl
                 .Select(k => $"{perKind.Where(p => string.Equals(p.Key + "s", k.Plural, StringComparison.OrdinalIgnoreCase)).Sum(p => p.Value)} {k.Plural}")),
         };
     }
+
+    /// <summary><c>tenant-&lt;id&gt;--r-&lt;a&gt;-&lt;b&gt;</c>. No id has two hyphens in a row, so a name is of one tenant only.</summary>
+    [GeneratedRegex(@"^tenant-([a-z0-9]+(?:-[a-z0-9]+)*)--r-(0|[1-9][0-9]{0,3})-(0|[1-9][0-9]{0,3})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex LoginPattern();
 
     /// <summary>What was applied, as CloudNativePG reports it. "There" needs a report on this very declaration: an older one speaks of another.</summary>
     private static string? DataOf(JsonElement database, JsonElement metadata)

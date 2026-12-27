@@ -23,6 +23,9 @@ public sealed record PutTierRequest(string? Tier);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PutRingRequest(string? Ring);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PutLoginsRequest(IReadOnlyList<string>? Logins);
+
 /// <summary>The generation is asked for on purpose: a purge is answered for one tenant and one generation.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HeldPurgeRequest(int? Generation);
@@ -74,6 +77,16 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
     /// <summary>What a purge that could begin waits for: the names of the tenant's Pods, or why nobody can tell; null when it waits for none.</summary>
     public IReadOnlyList<string>? WaitsForPods { get; init; }
 
+    /// <summary>The logins of its releases that the tenant is to have (ADR 0014); null for none, which means the owner's alone.</summary>
+    public LoginList? Logins { get; init; }
+
+    /// <summary>They were asked for and are not settled: nobody can tell yet that each of them is there, and that those which leave are gone.</summary>
+    public bool LoginsWait { get; init; }
+
+    /// <summary>Why they still wait, once that was reported; left out otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LoginsLate { get; init; }
+
     /// <summary>What an accepted answer has to add in words; left out when there is nothing.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Note { get; init; }
@@ -82,7 +95,8 @@ public sealed record TenantView(string Id, string DisplayName, string Env, strin
         t.State != TenantStates.Suspended ? null : t.SuspensionAppliedAt is null ? "asked" : "applied",
         t.PurgeAfter,
         t.HeldSince is { } since ? new HeldView(since, t.HeldReason ?? "") : null,
-        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t, products), ProductWaits = t.ProductIsHeldBack, WaitsForPods = products.PodsOf(t.Id) };
+        products.Of(t.Id)) { HeldPurge = t.HeldPurge, PurgeNotBefore = t.PurgeNotBefore, PurgeWithdrawalBy = t.PurgeWithdrawalBy, DataGone = t.DataGone, Move = MoveView.From(t, products), ProductWaits = t.ProductIsHeldBack, WaitsForPods = products.PodsOf(t.Id),
+            Logins = t.Logins, LoginsWait = t.LoginsLeave is not null, LoginsLate = t.LoginsLeave is null ? null : products.LoginsLateOf(t.Id) };
 }
 
 public static partial class TenantEndpoints
@@ -230,6 +244,20 @@ public static partial class TenantEndpoints
                 : BadRequest("ring must be internal, early, standard or premium"))
             .RequireAuthorization(AuthSetup.Operate);
 
+        // The logins of the tenant's releases: the release writer asks before it promotes, an operator corrects. The answer is about the
+        // request; that a login is there is told by `loginsWait` of the tenant.
+        tenants.MapPut("/{id}/logins", async (string id, PutLoginsRequest body, HttpContext http, ITenantRegistry registry, CancellationToken ct) =>
+        {
+            if (LoginList.WhyNot(body.Logins) is { } unfit)
+            {
+                return BadRequest(unfit);
+            }
+            var isOperator = http.User.IsInRole(AuthSetup.Operator);
+            // Only a releaser is asked whether nobody works as the owner. In doubt somebody does.
+            var onPlaceholder = !isOperator && await IsOnThePlaceholderAsync(http.RequestServices, id, ct);
+            return ToHttp(await registry.MoveAsync(id, AuditOf(http), (t, _) => TenantRules.ChangeLogins(t, body.Logins!, isOperator, onPlaceholder), ct));
+        }).RequireAuthorization(AuthSetup.Release);
+
         // Neither changes after creation; the answer says why, whatever the body holds.
         tenants.MapPut("/{id}/cluster", async (string id, ITenantRegistry registry, CancellationToken ct) =>
             Refused(TenantRules.ChangeCluster(await registry.GetAsync(id, ct))))
@@ -331,11 +359,31 @@ public static partial class TenantEndpoints
             return await TenantParts.ProductAsync(cluster, options, id, ct) is not { } holder ? unread
                 : TenantParts.WhyAProduct(holder, options.PlaceholderChart) is { } product ? $"{product}. A tier change with a product is not built" : null;
         }
-        catch (Exception e) when (e is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        catch (Exception e) when (IsUnread(e, ct))
         {
             return unread;
         }
     }
+
+    /// <summary>Whether the tenant is seen to have no product: the placeholder is what Argo CD compared, and what it is to have. False when nobody can tell.</summary>
+    private static async Task<bool> IsOnThePlaceholderAsync(IServiceProvider services, string id, CancellationToken ct)
+    {
+        if (services.GetService<IClusterReader>() is not { } cluster || services.GetService<ObserverOptions>() is not { } options)
+        {
+            return false;
+        }
+        try
+        {
+            return new TenantParts(options.ProductApart, null, null, await TenantParts.ProductAsync(cluster, options, id, ct), null).IsOnThePlaceholder(options.PlaceholderChart);
+        }
+        catch (Exception e) when (IsUnread(e, ct))
+        {
+            return false;
+        }
+    }
+
+    private static bool IsUnread(Exception e, CancellationToken ct) =>
+        e is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (e is OperationCanceledException && !ct.IsCancellationRequested);
 
     /// <summary>Why the registry may be older than the tenants repository, read now; null when its head is recorded, or none is configured.</summary>
     internal static async Task<string?> UnrecordedAsync(IServiceProvider services, CancellationToken ct)
@@ -368,7 +416,7 @@ public static partial class TenantEndpoints
         ResultKind.Accepted => Results.Accepted($"/tenants/{result.Tenant!.Id}", TenantView.From(result.Tenant, products) with { Note = result.Reason }),
         ResultKind.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: result.Reason),
         ResultKind.Conflict or ResultKind.NotInForce => Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: result.Reason),
-        ResultKind.SameSubject => Results.Problem(statusCode: StatusCodes.Status403Forbidden, detail: result.Reason),
+        ResultKind.SameSubject or ResultKind.Forbidden => Results.Problem(statusCode: StatusCodes.Status403Forbidden, detail: result.Reason),
         _ => throw new InvalidOperationException($"unknown result {result.Kind}"),
     };
 

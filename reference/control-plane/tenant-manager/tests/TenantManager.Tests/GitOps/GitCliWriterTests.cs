@@ -1,3 +1,4 @@
+using TenantManager.Api.Domain;
 using TenantManager.Api.GitOps;
 
 namespace TenantManager.Tests.GitOps;
@@ -308,6 +309,53 @@ public sealed class GitCliWriterTests : IClassFixture<SigningKeyFixture>, IDispo
         await Assert.ThrowsAsync<ArgumentException>(() =>
             Writer().WriteTenantAsync(new TenantSpec("acme", "prod", 1, "standard", "customer", "cad\nlifecycle: purge", "standard", Lifecycle.Active), CancellationToken.None));
         Assert.Empty(_repo.Log());
+    }
+
+    // ---- the logins of the releases (ADR 0014)
+
+    private static readonly LoginList Logins = ["1.8", "1.7", "owner"], Leaving = ["1.6"];
+
+    private static TenantSpec WithLogins(LoginList? logins, LoginList? leave = null, Lifecycle lifecycle = Lifecycle.Active, string? move = null) =>
+        new("acme", "prod", 1, "standard", "customer", "pool-a", "standard", lifecycle, move) { Logins = logins, LoginsLeave = leave };
+
+    /// <summary>After `lifecycle`, `move` and `productWaits`, before `oldCopy`: one line each.</summary>
+    [Fact]
+    public void Render_TheLogins_HaveTheirPlace()
+    {
+        Assert.EndsWith("lifecycle: \"active\"\nproductWaits: true\nlogins: [\"1.8\", \"1.7\", \"owner\"]\nloginsLeave: [\"1.6\"]\n", GitCliWriter.Render(WithLogins(Logins, Leaving) with { ProductWaits = true }));
+        Assert.EndsWith("move: \"prepared\"\nlogins: [\"1.6\"]\noldCopy: true\nstop: 3\n", GitCliWriter.Render(WithLogins(Leaving, move: "prepared") with { OfHubs = new HubFields(Stop: 3, OldCopy: true) }));
+        Assert.DoesNotContain("logins", GitCliWriter.Render(WithLogins(null)));
+    }
+
+    [Fact]
+    public void Render_ListsThatTheChartWouldRefuse_AreNotWritten()
+    {
+        foreach (var spec in new[] { WithLogins([]), WithLogins(Logins, []), WithLogins(null, Leaving), WithLogins(Logins, ["1.7"]), WithLogins(["1.8", "1.7", "1.6", "1.5", "1.4"]) })
+        {
+            Assert.Throws<ArgumentException>(() => GitCliWriter.Render(spec));
+        }
+    }
+
+    /// <summary>R1: the closing file that is made of the file, and not of the row, names every login that exists too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Closed_KeepsBothFieldsOfTheLogins(bool kept)
+    {
+        var closed = GitCliWriter.Render(WithLogins(Logins, Leaving, Lifecycle.Suspended));
+        Assert.Equal(closed, GitCliWriter.Closed(GitCliWriter.Render(WithLogins(Logins, Leaving) with { ProductWaits = true }), kept));
+        Assert.Equal(closed, GitCliWriter.Closed(closed, kept));
+        Assert.Contains("logins: [\"1.6\"]\n", GitCliWriter.Closed(GitCliWriter.Render(WithLogins(Leaving, move: "prepared") with { OfHubs = new HubFields(Stop: 3, OldCopy: true) }), kept));
+    }
+
+    [Fact]
+    public void Message_OfBothFilesOfAChange_AndOfWhatElseComesWithIt()
+    {
+        string Says(TenantSpec now, TenantSpec was) => GitCliWriter.Message("acme", GitCliWriter.Render(now), GitCliWriter.Render(was));
+        Assert.Equal("tenant(acme): change logins", Says(WithLogins(Logins, Leaving), WithLogins(null)));
+        Assert.Equal("tenant(acme): change logins", Says(WithLogins(Logins), WithLogins(Logins, Leaving)));
+        Assert.Equal("tenant(acme): suspend", Says(WithLogins(Logins, Leaving, Lifecycle.Suspended), WithLogins(["owner"])));
+        Assert.Equal("tenant(acme): open-product", Says(WithLogins(Logins), WithLogins(Logins, Leaving) with { ProductWaits = true }));
     }
 }
 

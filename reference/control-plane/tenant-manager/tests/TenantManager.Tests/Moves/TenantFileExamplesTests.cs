@@ -7,7 +7,8 @@ namespace TenantManager.Tests.Moves;
 
 /// <summary>
 /// `reference/gitops/tenants/examples/` has the tenant file of each state of a move. The tests of the tenant chart
-/// render the same files, so what the service writes is what the chart was tried with.
+/// render the same files, so what the service writes is what the chart was tried with. `examples-logins/` beside it has the files
+/// with the logins of the releases (ADR 0014): apart, because the generator of the fence takes every value of the first folder as it is.
 /// </summary>
 public class TenantFileExamplesTests
 {
@@ -18,6 +19,8 @@ public class TenantFileExamplesTests
     private static readonly DateTimeOffset Now = new(2026, 12, 25, 0, 0, 0, TimeSpan.Zero);
     private static readonly string Folder = Path.Combine(ProviderMigration.Folder, "..", "gitops", "tenants", "examples");
     private static readonly Dictionary<string, Tenant> Rows = Made();
+
+    private static string PathOf(string state) => Path.Combine(Rows[state] is { Logins: not null } or { HubMove.Before.Logins: not null } ? $"{Folder}-logins" : Folder, state + ".yaml");
 
     private static string Hash(char c) => "sha256:" + new string(c, 64);
 
@@ -61,6 +64,22 @@ public class TenantFileExamplesTests
         made["opening"] = Row(TenantStates.Provisioning, 3) with { ProductWaits = true };
         made["accepting-suspended"] = Row(TenantStates.Suspended, 5, accepting with { Mark = ClosedMarks.Suspended });
         made["accepted-suspended"] = Row(TenantStates.Suspended, 5, copied.HubMove.Rest()! with { Mark = ClosedMarks.Suspended });
+
+        // The logins of the releases (ADR 0014). Every login that exists is named, in whatever state the tenant is.
+        static Tenant WithLogins(Tenant row, LoginList logins, LoginList? leave = null) => row with { Logins = logins, LoginsLeave = leave };
+        LoginList three = ["1.8", "1.7", "1.6"], leaving = ["1.5"];
+        made["logins"] = WithLogins(ready, three);
+        made["logins-first"] = WithLogins(ready, ["1.7", "owner"], []); // of a tenant that worked as the owner until now
+        var first = made["logins-leave"] = WithLogins(ready, three, leaving);
+        made["logins-leave-suspended"] = Do(first, TenantRules.Suspend(first));
+        made["logins-leave-purge"] = made["logins-leave-suspended"].MoveTo(TenantStates.Deleting, null, Now);
+        made["logins-owner-leaves"] = WithLogins(ready, ["1.8", "1.7"], ["owner"]);
+        made["departing-logins"] = WithLogins(departing, three);
+        made["departed-logins"] = WithLogins(departed, three);
+        made["arriving-logins"] = WithLogins(arriving, three);
+        var backWithLogins = made["prepared-old-copy-logins"] = WithLogins(back, three) with { HubMove = back.HubMove! with { Before = back.HubMove.Before! with { Logins = ["1.5", "1.4"] } } };
+        made["refused-old-copy-logins"] = Do(backWithLogins, TenantRules.Refuse(backWithLogins, null, Records.B));
+        made["refused-logins"] = Do(made["arriving-logins"], TenantRules.Refuse(made["arriving-logins"], null, Records.B));
         return made;
     }
 
@@ -69,15 +88,15 @@ public class TenantFileExamplesTests
     [Theory]
     [MemberData(nameof(States))]
     public void TheWriter_GivesExactlyTheExample(string state) =>
-        Assert.Equal(File.ReadAllText(Path.Combine(Folder, state + ".yaml")), GitCliWriter.Render(OutboxProcessor.SpecOf(Rows[state])));
+        Assert.Equal(File.ReadAllText(PathOf(state)), GitCliWriter.Render(OutboxProcessor.SpecOf(Rows[state])));
 
     [Fact]
     public void EveryExampleIsWritten_AndTheComparisonReadsEachOne()
     {
-        Assert.Equal(Directory.GetFiles(Folder).Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal), Rows.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(Directory.GetFiles(Folder).Concat(Directory.GetFiles($"{Folder}-logins")).Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal), Rows.Keys.Order(StringComparer.Ordinal));
         foreach (var (state, row) in Rows)
         {
-            var voice = TenantFile.Parse("tenants/acme.yaml", File.ReadAllText(Path.Combine(Folder, state + ".yaml"))).Voice;
+            var voice = TenantFile.Parse("tenants/acme.yaml", File.ReadAllText(PathOf(state))).Voice;
             Assert.True((row.Generation, row.State is TenantStates.Ready or TenantStates.Provisioning) == (voice.Generation, voice.Says == Closedness.Active), $"{state}: {voice}");
         }
     }

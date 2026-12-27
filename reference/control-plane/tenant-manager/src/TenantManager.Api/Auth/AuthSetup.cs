@@ -1,11 +1,13 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
+using TenantManager.Api.Domain;
 
 namespace TenantManager.Api.Auth;
 
 /// <summary>
-/// Bearer tokens with one of three roles (ADR 0006, CP-D12): <c>reader</c>,
-/// <c>operator</c> (onboarding, tier change), <c>offboarder</c>. Two ways to
+/// Bearer tokens with one of four roles (ADR 0006, CP-D12): <c>reader</c>,
+/// <c>operator</c> (onboarding, tier change), <c>offboarder</c>, and <c>releaser</c> (ADR 0014), which the pipeline of the release
+/// writer has: it reads what a reader reads, and asks for the logins of a tenant's releases, within <see cref="TenantRules.ChangeLogins"/>. Two ways to
 /// trust a token: <c>Auth:Authority</c>, the platform's OIDC identity provider;
 /// or <c>Auth:SigningKey</c>, a symmetric key given at startup, which the proof
 /// generates for each run and never writes to disk.
@@ -15,6 +17,11 @@ public static class AuthSetup
     public const string Read = "read";
     public const string Operate = "operate";
     public const string Offboard = "offboard";
+
+    /// <summary>The logins of the releases. What the two roles of it may do differs: the rule decides, not this policy.</summary>
+    public const string Release = "release";
+
+    public const string Operator = "operator";
 
     public static IServiceCollection AddTenantManagerAuth(this IServiceCollection services, IConfiguration config)
     {
@@ -72,8 +79,9 @@ public static class AuthSetup
             });
 
         services.AddAuthorizationBuilder()
-            .AddPolicy(Read, p => p.RequireRole("reader", "operator", "offboarder"))
-            .AddPolicy(Operate, p => p.RequireRole("operator"))
+            .AddPolicy(Read, p => p.RequireRole("reader", Operator, "offboarder", "releaser"))
+            .AddPolicy(Release, p => p.RequireRole("releaser", Operator))
+            .AddPolicy(Operate, p => p.RequireRole(Operator))
             .AddPolicy(Offboard, p => p.RequireRole("offboarder"));
 
         return services;

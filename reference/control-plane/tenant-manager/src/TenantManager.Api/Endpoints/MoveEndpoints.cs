@@ -8,10 +8,10 @@ using TenantManager.Api.Registry;
 
 namespace TenantManager.Api.Endpoints;
 
-/// <summary>What the target is told of the tenant. Every field is asked for: the source knows them all.</summary>
+/// <summary>What the target is told of the tenant. Every field is asked for, because the source knows them all; only <paramref name="Logins"/>, as the tenant file there has them, is left out for a tenant without a list.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ArrivalRequest(string? From, int? SourceGeneration, string? Build, string? DisplayName, string? Env, string? Tier, string? Class, string? Ring,
-    IReadOnlyList<string>? EncryptedColumns);
+    IReadOnlyList<string>? EncryptedColumns, IReadOnlyList<string>? Logins = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ArrivalKeyRequest(string? PublicKey);
@@ -132,11 +132,12 @@ public static class MoveEndpoints
                     : !Tiers.IsKnown(body.Tier) ? "tier must be standard or premium"
                     : body.Class is null || !Rings.IsKnown(body.Ring) ? "class and ring are required: they are those of the source"
                     : Columns(body.EncryptedColumns) is null ? "encryptedColumns is required: a list of schema.table.column, empty if there are none"
+                    : body.Logins is not null && LoginList.WhyNot(body.Logins) is { } unfit ? unfit
                     : TenantEndpoints.IsDisplayName(name) ? null : "displayName is required, in printable characters";
                 return why is not null
                     ? TenantEndpoints.BadRequest(why)
                     : TenantEndpoints.ToHttp(await moves.ArriveAsync(new ArrivalPlan(id, name!, body.Env!, body.Tier!, body.Class!, body.Ring!, placement.ClusterFor(body.Tier!, id),
-                        body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!), TenantEndpoints.AuditOf(http), ct), products);
+                        body.From!, body.SourceGeneration!.Value, body.Build!, Columns(body.EncryptedColumns)!) { Logins = body.Logins is null ? null : [.. body.Logins] }, TenantEndpoints.AuditOf(http), ct), products);
             })).RequireAuthorization(AuthSetup.Operate);
 
         // The key comes from the Job that made the pair. One that the caller names is only compared with it.

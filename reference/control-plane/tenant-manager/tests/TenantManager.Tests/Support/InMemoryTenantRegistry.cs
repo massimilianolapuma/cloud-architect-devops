@@ -158,6 +158,12 @@ public sealed class InMemoryTenantRegistry : ITenantRegistry, ILifecycleStore, I
     public Task<bool> CallOffTierChangeAsync(Tenant asRead, string reason, CancellationToken ct) =>
         ChangeAsync(asRead, t => TenantRules.TierChangeCalledOff(t, DateTimeOffset.UtcNow), EventKinds.TierChangeCalledOff, OutboxKinds.OpenProduct, null, new JsonObject { ["reason"] = reason });
 
+    public Task<bool> SettleLoginsAsync(Tenant asRead, JsonObject detail, CancellationToken ct)
+    {
+        var (eventKind, outboxKind) = TenantRules.OfSettling(asRead);
+        return ChangeAsync(asRead, t => TenantRules.LoginsSettled(t) with { UpdatedAt = DateTimeOffset.UtcNow }, eventKind, outboxKind, null, detail);
+    }
+
     private async Task<bool> ChangeAsync(Tenant from, Func<Tenant, Tenant> change, string eventKind, string? outboxKind, string? commitSha, JsonObject? detail)
     {
         if (BeforeNextTransition is { } first)
