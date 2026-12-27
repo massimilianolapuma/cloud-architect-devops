@@ -15,13 +15,21 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 | Command | Result |
 |---|---|
 | `task db-releases:check` | 2026-12-24, exit 0 in 7.3 s: 85 tests, 31 of them of the model, 4 of the rule of the connection (L6) and 7 of the names (L7); its quick mode finds nothing in 8 scenarios and finds the 15 seeded faults |
+| The same, with L8 and the correction below | 2026-12-26, 14:05, exit 0 in 7.0 s: 88 tests |
 | `task ref:database-releases` | 2026-12-24, exit 0 in 16 min 31 s, builds included: 25 checks of the drivers' TLS and 134 cases, on PostgreSQL 62 (31 for each stack), SQL Server 36, MongoDB 36 |
+| `task ref:database-releases -- postgres`, commit `ee626e8` **with the correction taken out by hand** | 2026-12-27, 05:03 to 05:07, exit 201 in 254 s, as expected: 65 of 66 cases passed; the one that failed is .NET, "a login that was shut out can be dropped" |
+| `task ref:database-releases`, commit `ee626e8` | 2026-12-27, 05:07 to 05:20, exit 201 in 805 s: 139 passed, 1 failed, on SQL Server. (The log says 141: it still counted two cases that SQL Server and MongoDB do not run.) A fault of the new case, not of the migrator, see E2 |
+| The same, commit `03828ff` | 2026-12-27, 05:22 to 05:33, exit 0 in 692 s: 25 checks of the drivers' TLS and 140 cases, on PostgreSQL 66 (33 for each stack), SQL Server 37, MongoDB 37. Lowest free disk 5,055 MiB |
 | `task ref:database-releases-cluster` | 2026-12-24, exit 0 in 20 min 18 s, 12 PASS (K1 to K3), on a profile made new |
 | The same, commit `6295e5a` | 2026-12-25, 11:49 to 12:09, exit 0 in 1227 s, 12 PASS, on a hub with the fence, which let `tenant-gp-*` through while the piece ran; `down.sh` closed it |
 | The same, commit `a2cc505` | 2026-12-26, 02:00 to 02:19, exit 0 in 1137 s, 12 PASS; the fence let `tenant-gp-*` through again |
 | The same, commit `a08799e` | 2026-12-26 23:48 to 2026-12-27 00:08, exit 0 in 1178 s, 12 PASS, under enforced impersonation; the fence let `tenant-gp-*` through again. Lowest free disk 2,068 MiB |
+| The same, commit `03828ff`, Python and then .NET | 2026-12-27, 05:41 to 06:15, exit 201 in 2040 s: Python 12 PASS; .NET 5 PASS and then a fault of the check, which asked the list of EF Core for a column that it does not have |
+| `task ref:database-releases-cluster -- dotnet python`, commit `6c0b330` | 2026-12-27, 06:15 to 06:58, exit 0 in 2570 s: **.NET 12 PASS** (1096 s), Python 12 PASS (980 s). Lowest free disk 4,914 MiB |
 | `task ref:database-releases-cluster-failures` | **Not run as a task.** Its one measure was taken by hand, see K2 |
 | `task db-releases:model` | exit 0 in 313.7 s on 2026-12-24: 11 scenarios, each 'complete, nothing found' (5,549 to 6,302,385 states). With one rule off at a time, four show no violation: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone` |
+
+**The runs on the cluster before 2026-12-27 used the Python image only.** 201 is the exit code of `task` when one of its commands fails.
 
 The engines keep their data in memory, one engine at a time. The programs are processes of the Mac that reach the engine through a published port.
 
@@ -40,6 +48,11 @@ The engines keep their data in memory, one engine at a time. The programs are pr
 - *The engines, on every stack.* `tenant_acme` moved two releases, shut one out and was made again; `tenant_acme_corp` and `tenant_acme_1_6` kept rights and data, and an open session of each went on writing. The owner of `tenant_acme_1_6` is refused at the door of `tenant_acme`'s database.
 - *The same with the old names put back on purpose.* On SQL Server the owner of `tenant_acme_1_6` got into the database of `tenant_acme` and its migration tool ran there with exit 0. On PostgreSQL it got in and was stopped only at a table. MongoDB keeps the users of each database apart, so there the names did not meet; that run ended earlier, at a fault of the client that it uncovered and that is repaired.
 
+**L8, the rights that the .NET migrator gives and takes**, offline: it reads the SQL and runs none.
+
+- Until 2026-12-26 the migrator gave `USAGE` on the schemas `app` and `release` and did not take it back. The test failed on that code for PostgreSQL ("SCHEMA app", "SCHEMA release") and passed for SQL Server, which is given no right on a schema. After the correction in `dotnet/Rights.cs` both pass.
+- That PostgreSQL then drops the login is in E2 and K1.
+
 **E1, the barrier of a shared server** (the owner has no right on the server).
 
 | | SQL Server | MongoDB |
@@ -54,6 +67,8 @@ While the barrier waits, SQL Server also blocks whoever reads the pair.
 **E2 to E7**, the same cases on Alembic with PostgreSQL, EF Core with PostgreSQL, EF Core with SQL Server and migrate-mongo with MongoDB.
 
 - *E2.* An older release that was idle, frozen, in a statement, in a transaction, or connected again stored nothing. With the rights taken and the sessions left, one write got through. Every write of the application to a fact of the migrator was refused; its own start row was accepted. A process with the credential of another release stops (exit 3).
+- *E2, a login that leaves (2026-12-27).* Without the correction the .NET stack failed on PostgreSQL: `2BP01`, the role "cannot be dropped because some objects depend on it", and it still held "schema app, schema release"; Alembic passed. With it, the login of 1.5 held nothing and was dropped on all four stacks. The control, the login of 1.6 with its rights: PostgreSQL refused it; **SQL Server and MongoDB dropped it all the same**, so there only what the login holds is the proof. SQL Server refuses while the login has an open session (15434): that failed the first run, whose control had left the application of 1.6 connected.
+- *E2, the command `serve`, which the Pods run*, on the two PostgreSQL stacks: a write every second and exit 0 on SIGTERM.
 - *E3.* Refused with nothing changed: a build that lacks a migration of the database, a way back to a build with a migration of its own, a skipped release, R3 when R2 never started, R1 before the owner's password was changed. A withdrawn release: back to its `previous`, forward to the release after, every row read. A migration that breaks on the data ends with 10; the release before keeps working, and after a repair the next run completes.
 - *E4.* Every value was read by both neighbours over the four releases, with a way back, a deletion and a new status in between. The three broken variants fail as expected.
 - *E5.* Killed, resumed, met by a return to R0, with a frozen R0, with an inexact value, restored to its middle: no value missed. A backfill that only fills gaps leaves the older value.
@@ -62,7 +77,8 @@ While the barrier waits, SQL Server also blocks whoever reads the pair.
 
 **K1 to K3**, PostgreSQL through Argo CD, times from the commit to a healthy tenant.
 
-- *The connection.* The Jobs and the application verify the server's certificate with the CA of CloudNativePG, which the charts deliver; the application's session was encrypted. The same Pod with the CA of the cluster's other PostgreSQL server was refused ("certificate verify failed"), and so was the right CA with the server's address instead of its name ("does not match host name").
+- *The .NET image (2026-12-27).* The same cases, but for the probe with another CA and another name. The login of 1.5 left the server 63 s after the commit that took it out (Python in the same run: 37 s). Forward to 1.7: 44 s; one release back: 62 s; forward again: 46 s. The returned file: 58 s. The suspension during the backfill: 50 s. After the purge nothing was left 44 s after the tenant's file.
+- *The connection, on the Python image.* The Jobs and the application verify the server's certificate with the CA of CloudNativePG, which the charts deliver; the application's session was encrypted. The same Pod with the CA of the cluster's other PostgreSQL server was refused ("certificate verify failed"), and so was the right CA with the server's address instead of its name ("does not match host name").
 - *Two tenants side by side*, `gp-dr` and `gp-dr-1-5`. Each has its own roles and rights, and the Kubernetes API lets each read its own Secrets and none of the other's. After every move and the purge of the first, the second had the same Pod, password, roles and rights.
 - *K1.* Forward to 1.7: 44 s; one release back: 50 s; forward again: 47 s (one run; 44 to 70 s in the runs of the day). An open session of 1.5 was ended ("terminating connection due to administrator command"). Taken out of the file, the login of 1.5 left the server with no new run of the migrator.
 - *K2.* Exit 11 at once and in one Pod; the running Pod stayed, and came back on its build after a restart. **The returned file is not applied while the sync of the refused build is being tried again**: that sync keeps the refused build's chart and reads the newest files, which name another chart, so all ten retries fail, with `retry.refresh: true`. Left alone, the Job of the returned file appeared about 16 minutes after the commit (one observation, by hand). With that sync ended by hand it took 71 s (54 to 71 s in the runs of the day). The next release was then accepted without a new start.
@@ -117,6 +133,7 @@ Versions: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (Developer edition, under R
 
 ## Not exercised live
 
+- **On the .NET image**: another CA and another name of the server from a Pod, and the failures task. In containers Npgsql refused another CA (E0).
 - **A CA in the trust store of the system**, SqlClient with a CA on macOS or Windows, and a renewal of CloudNativePG's CA while a tenant runs.
 - **`gate/pg-copy.sh` with a server that is not loopback**: only what it hands to `psql` and `pg_dump` was looked at. Its container in the chart got the address of the server (`PGHOST` and the other names that these tools read) after the cluster run: a chart test covers it, no run does.
 - **OpenBao in K1**: the piece's chart delivers the Secrets with External Secrets from the database's namespace.

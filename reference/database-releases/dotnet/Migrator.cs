@@ -231,7 +231,7 @@ public static class Migrator
                 if (rows.Count > 0) { Db.RunIn(c, t, "UPDATE release.backfill SET position = @p0, differences = @p1 WHERE name = @p2", rows[^1][0], diff, name); }
                 t.Commit();
             }
-            if (rows.Count > 0) { Pause("after-batch"); continue; }
+            if (rows.Count > 0) { Pause("after-batch"); Thread.Sleep(TimeSpan.FromSeconds(Env.Seconds("DR_BATCH_PAUSE", "0"))); continue; }
             if (status == "open") { BeginFinal(c, name, state); continue; }
             using (var t = c.BeginTransaction())
             {

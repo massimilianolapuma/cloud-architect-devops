@@ -1,6 +1,8 @@
-// L6 and L7 of `task db-releases:check`, two rules that the three languages share, alone and with no driver.
+// L6 to L8 of `task db-releases:check`, alone and with no driver. L6 and L7 are rules that the three languages share.
 // L6: when a client may skip the check of the server's certificate; what the drivers do with it is in tls-wire.mjs.
 // L7: the name of a release's login, which no other tenant can have.
+// L8: the .NET migrator takes a right on every object on which it gives one. It reads the SQL and does not run it:
+// that the login can then be dropped is a case of E2 in cases.mjs, on the engines.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -77,5 +79,19 @@ for (const [language, { login, release }] of Object.entries(naming)) {
     const seen = OWNERS.flatMap((o) => [...names, ...OWNERS].map((n) => [o, n])); const own = new Map(names.map((n, i) => [n, pairs[i]]));
     assert.deepEqual(await release(seen), seen.map(([o, n]) => (own.get(n)?.[0] === o ? own.get(n)[1] : null)));
     const odd = ['tenant_acme_1_6', 'tenant_acme__r_1_6\n', 'tenant_acme__r_1_6_7', 'tenant_acme__r_1', 'tenant_acme__r_01_6', 'xtenant_acme__r_1_6', 'tenant_acme__r_1_6__r_1_7', 'TENANT_ACME__R_1_6']; assert.deepEqual(await release(odd.map((n) => ['tenant_acme', n])), odd.map(() => null));
+  });
+}
+
+// "SCHEMA app, release" is two objects; a right on a column goes with those on its table.
+const objects = (statements, verb, to) => new Set(statements.flatMap((s) => {
+  const m = new RegExp(`^${verb} (?:.+ )?ON (SCHEMA )?(.+) ${to} \\S+$`).exec(s); assert.ok(m, `not a ${verb}: ${s}`);
+  return m[2].replace(/["[\]]/g, '').split(', ').map((o) => `${m[1] ?? ''}${o}`);
+}));
+for (const [engine, contract] of [['postgres', 'postgres.sql'], ['sqlserver', 'sqlserver.sql']]) {
+  test(`L8 dotnet, ${engine}: a login that is shut out keeps no right on an object on which it was given one`, () => {
+    const tables = [...readFileSync(at(`../contract/${contract}`), 'utf8').matchAll(/^CREATE TABLE (?:IF NOT EXISTS )?release\.(\w+)/gm)].map((m) => m[1]);
+    const [{ give, take }] = dotnet('rights', [[engine, 'tenant_acme__r_1_5', ...new Set([...tables, 'applied'])]]); // on .NET EF Core makes the list itself
+    const [given, taken] = [objects(give, 'GRANT', 'TO'), objects(take, 'REVOKE ALL', 'FROM')]; assert.ok(given.has('app.item') && given.has('release.started'));
+    assert.deepEqual([...given].filter((o) => !taken.has(o)), []);
   });
 }
