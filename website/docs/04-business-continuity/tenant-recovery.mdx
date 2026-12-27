@@ -668,8 +668,8 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,077 s. These runs came before the tenant chart had the account, the marks and the second lock of 2026-12-26.
-  - TODO-RUN: task ref:tenant-recovery
-  - TODO-RUN: task ref:tenant-recovery-failures
+  - `task ref:tenant-recovery`, 2026-12-27, commit `a08799e`, with that chart and under enforced impersonation: **exit 0** in 1,067 s, R1 to R10. The tenants of the piece still have one Application and no product.
+  - `task ref:tenant-recovery-failures`, 2026-12-27, commit `a08799e`: **exit 0** in 1,137 s, F1 to F4; the shared server was rebuilt in 103 s.
 
     | Id | What passed |
     |---|---|
@@ -700,7 +700,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - **Ceph RGW. Every cloud service, its lock and its keys.** Statements about them come from documentation.
   - A lock of 32 days and its end; the store's lifecycle; the hold.
   - A recovery cluster; the automatic test; an exercise by two people.
-  - A tenant with two Applications, the platform's part and the product, in any step; step 12 done by `tenant-manager`.
+  - A tenant with two Applications, the platform's part and the product, in any step; `restore.sh` opening both at once at step 12; step 12 done by `tenant-manager`.
   - `tenant-manager` with `databaseServer`; the approvals; the migrator; the release of step 12; the comparison of objects; the list for each receiver.
   - The daily schedule of base backups; a row a minute in `recovery_check`; the alerts; the Jobs that delete copies and damaged databases; the weekly rewrite, its erasures in the damaged databases that are kept, and its lock on a table in use.
   - The way back of a switch; a refused restore from step 6 to step 14 on the cluster (the rule is tested offline); a tenant that changed tier since the moment; a tenant suspended before step 7.
