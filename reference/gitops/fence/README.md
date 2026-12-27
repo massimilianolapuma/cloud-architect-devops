@@ -32,6 +32,8 @@ only a product has are refused like any other: **if impersonation is ever switch
 **W6 looks from the other side.** It takes every field that the schema of a kind knows, sets it on the chart's object, changes it or takes it
 out, one at a time (26,743 changes), and expects a refusal, but for a short list with the reason beside each.
 
+**OpenBao.** The ConfigMap holds its address, the Secret with its CA and the CA itself (`openbaoAddress`, `openbaoCaSecret`, `openbaoCaBundle`). A tenant's store has exactly this address and this CA, and a Job that signs in names the CA and mounts that Secret. So no chart can send a sign-in elsewhere, or have the check done with another CA.
+
 **What outlives an Application.** Six objects of the tenant's namespace carry `Prune=false,Delete=false` and `IgnoreExtraneous`: `default-deny`, the quota, the limits, the account `product-deployer`, and the RoleBindings `product-deployer` and `tenant-manager-pods`. The policy knows them by name and gives the second mark to no other object but the Namespace. At a purge the first three lose both marks; the namespace takes the other three along.
 
 **The Job of a stop** (`move-<id>--out-<n>`) first waits until no Pod of the tenant is left. So its deadline is 17,100 s, 14,400 and the longest wait, 2,700; `--pods-wait-seconds` is a whole number from 0 to 2,700, the value of this cluster. And it has one `podFailurePolicy`, exit code 12 ends it. Beside that Kubernetes sets `podReplacementPolicy: Failed`, the only value it then allows, and the policy wants it there and `TerminatingOrFailed` for every other Job.

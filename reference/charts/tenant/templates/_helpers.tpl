@@ -13,6 +13,12 @@
 {{- if not .Values.platform.sharedDatabase.caSecret -}}
 {{- fail "platform.sharedDatabase.caSecret is required: every Job checks who its database server is" -}}
 {{- end -}}
+{{- if not (hasPrefix "https://" .Values.platform.openbao.address) -}}
+{{- fail "platform.openbao.address has to begin with https://: External Secrets would ignore the CA without it" -}}
+{{- end -}}
+{{- if not (and .Values.platform.openbao.caSecret .Values.platform.openbao.caBundle) -}}
+{{- fail "platform.openbao.caSecret and caBundle are required: every Job and every SecretStore checks that OpenBao answers" -}}
+{{- end -}}
 {{- if and (eq .Values.tier "premium") (not .Values.platform.apiServer.cidr) -}}
 {{- fail "platform.apiServer.cidr is required for a premium tenant" -}}
 {{- end -}}
@@ -286,14 +292,14 @@ During a move to another hub the lifecycle is left out: a suspension ordered dur
 the provisioning Job again, which would find the password changed. A new stop is a new state.
 A change of this chart is not in it by itself. A Job's Pod template cannot change, so a chart that renders another
 one for the same state makes the sync of every living tenant fail: such a change needs a new word in here (`/ca`
-came with the CA). A living platform of an earlier bootstrap has no way over (reference/gitops/bootstrap/README.md).
+came with the CA of the database, `/bao-ca` with that of OpenBao). A living platform of an earlier bootstrap has no way over (reference/gitops/bootstrap/README.md).
 */}}
 {{- define "tenant.stateDigest" -}}
 {{- $server := ternary (printf "/%s" (include "tenant.server" .)) "" (eq (include "tenant.recovered" .) "true") -}}
 {{- $moving := include "tenant.moveState" . -}}
 {{- $life := ternary "moving" .Values.lifecycle (ne $moving "") -}}
 {{- $accepted := and .Values.arrivalChart .Values.copied (not .Values.move) -}}
-{{- $step := printf "/ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
+{{- $step := printf "/ca/bao-ca%s%s" (ternary (printf "/stop-%s" (include "tenant.int" (.Values.stop | default 0))) "" (not (empty .Values.stop))) (ternary (printf "/accepted-%s" (dig "result" "" (.Values.copied | default dict))) "" (not (empty $accepted))) -}}
 {{- if include "tenant.accepting" . }}{{ $step = printf "%s/accepting" $step }}{{ end -}}
 {{- if include "tenant.oldCopy" . }}{{ $step = printf "%s/old-copy" $step }}{{ end -}}
 {{- printf "%s/%s/%s/%s%s%s" (include "tenant.int" .Values.generation) .Values.tier $life (.Values.move | default "none") $server $step | sha256sum | trunc 8 -}}

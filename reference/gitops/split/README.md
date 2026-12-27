@@ -22,7 +22,7 @@ Nothing of this changes anything for a tenant. `plan` and `apply` refuse while o
        yq 'select(.kind != "ConfigMap")' reference/gitops/split/one-application/tenant-fence.yaml | kubectl --context <hub> apply -f -
        kubectl --context <hub> apply -f reference/gitops/fence/product-fence.yaml
 
-1. The tenant chart with the account `product-deployer`, its RoleBinding, and the marks `Prune=false,Delete=false`.
+1. The tenant chart with the account `product-deployer`, its RoleBinding, and the marks `Prune=false,Delete=false`. It reaches OpenBao with TLS only: a hub whose OpenBao has none yet gets both at once, `../bootstrap/README.md`, "From OpenBao without TLS".
 2. The project `products`, and an entry in `destinationServiceAccounts` of **every** project that an Application uses. Then impersonation in `argocd-cm`: `enabled` and `enforced`, both `"true"`.
 3. **The new placeholder, version `0.0.1`: in the registry, its digest in the ApplicationSets, and in `observer.placeholderChart` of `tenant-manager`, all three together.** `0.0.0` never fails beside a waiting release. Then one of the two guards of a tier change is missing, and nothing says so.
 4. `tenant-manager` with its new chart and image, and `argocd.productsProject` empty.
