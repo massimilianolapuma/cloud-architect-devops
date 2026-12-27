@@ -13,7 +13,7 @@ import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
 import { objects as read, renderChart } from '../../gitops-promotion/writer/chart.mjs';
 import { packageProduct } from '../../gitops-promotion/charts/build.mjs';
 import { generated } from './generate.mjs';
-import { BACKUP, CHART, applied, at, examples, file, group, isCustom, listed, made, schemaOf, states, tenant, yaml } from './lib.mjs';
+import { BACKUP, CHART, REQUEST, applied, at, examples, file, group, isCustom, listed, made, schemaOf, states, tenant, yaml } from './lib.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'fence-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -329,11 +329,16 @@ test('W3 the logins of the releases: what the Job may read and is told, what the
   refuses(pick(objects, 'Role', 'provision-tenant-acme'), [...OTHERS.flatMap((id) => [[`a login of ${id}`, names([...own, `tenant-${id}--r-1-8-db`]), why], [`the owner ${id}`, names([`tenant-${id}-db`, own[1]]), why]]),
     ['the logins without the owner', names([own[1]]), why], ['both passwords of the owner', names(['tenant-acme-db', ...own]), why], ['the owner behind', names([own[1], own[0]]), why], ['the CA with its key', names([...own, 'shared-ca']), why], ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['none, which is every one', names([]), why]]);
   for (const n of [0, 1, 12]) assert.deepEqual(ask([(() => { const o = structuredClone(pick(objects, 'Role', 'provision-tenant-acme')); names([own[0], ...Array.from({ length: n }, (_, i) => `tenant-acme--r-1-${i}-db`)])(o); return o; })()])[0].messages, [], `${n} logins`);
-  for (const [text, job] of [[LISTED, /^provision-/], [file({ logins: ['1.8'], lifecycle: 'purge' }), /^end-sessions-/], [`${examples.departing}logins: ["1.8"]\n`, /--out-/]]) refuses(pick(tenant(text), 'Job', job), [
+  for (const [text, job] of [[LISTED, /^provision-/], [file({ logins: ['1.8'], lifecycle: 'purge' }), /^end-sessions-/], [`${examples.departing}logins: ["1.8"]\n${REQUEST}`, /--out-/]]) refuses(pick(tenant(text), 'Job', job), [
     ...['', '1', '1.8,', ',1.8', '1.8 1.7', '1.8;1.7', 'tenant_globex__r_1_8', '1.8,postgres', '01.8', '1.10000', '1.8,owner,', 'OWNER', Array(13).fill('1.8').join()].map((v) => [`the list '${v}'`, arg('--logins', v), what]), ['two lists', pod((_, c) => c.args.push('--logins', '1.8')), what],
     ['a login\'s Secret for the owner\'s', arg('--credential-secret', 'data/tenant-acme--r-1-8-db'), what], ['the second Secret of another tenant', arg('--credential-secret', 'data/tenant-acme-1-6--owner-db'), what]]);
-  refuses(pick(objects, 'Job', /^provision-/), ['16DA37D7', '16da37d', '16da37d70', 'x', ''].map((v) => [`the digest '${v}'`, (o) => { o.metadata.labels['tenant.cad/logins'] = v; }, label]));
-  refuses(pick(objects, 'Role', 'provision-tenant-acme'), [['the digest where it says nothing', (o) => { o.metadata.labels['tenant.cad/logins'] = '16da37d7'; }, label]]);
+  for (const key of ['tenant.cad/logins', 'tenant.cad/logins-request']) {
+    refuses(pick(objects, 'Job', /^provision-/), ['16DA37D7', '16da37d', '16da37d70', 'x', ''].map((v) => [`${key}: '${v}'`, (o) => { o.metadata.labels[key] = v; }, label]));
+    refuses(pick(objects, 'Role', 'provision-tenant-acme'), [[`${key} where it says nothing`, (o) => { o.metadata.labels[key] = '16da37d7'; }, label]]);
+  }
+  const changed = pick(objects, 'Job', /^provision-/); assert.match(changed.metadata.labels['tenant.cad/logins-request'], /^[0-9a-f]{8}$/);
+  assert.deepEqual(ask([changed])[0].messages, [], 'the change, as the chart writes it');
+  refuses(pick(objects, 'ExternalSecret', 'db-credentials'), [['the change, on the credential', (o) => { o.metadata.labels['tenant.cad/logins-request'] = '16da37d7'; }, label]]);
   const change = (f) => (o) => f(o.spec);
   refuses(pick(objects, 'ExternalSecret', 'db-1-8'), [['another tenant\'s entry', change((s) => { s.dataFrom[0].extract.key = 'tenants/tenant-globex/logins'; }), why], ['the whole entry', change((s) => { delete s.dataFrom[0].extract.property; }), why], ['another release\'s', change((s) => { s.dataFrom[0].extract.property = 'r-1-7'; }), why],
     ['over the owner\'s credential', change((s) => { s.target.name = 'db-credentials'; }), why], ['from another store', change((s) => { s.secretStoreRef.name = 'database-ca'; }), why], ['another name', (o) => { o.metadata.name = 'db-1-8-x'; track(o, 'tenant-acme'); }, why]]);
@@ -344,7 +349,7 @@ test('W3 the logins of the releases: what the Job may read and is told, what the
 });
 test('W3 the account of a move reads the owner\'s Secret, and no login of a release', () => {
   const why = /not one that the tenant chart makes/; const names = (list) => (o) => { o.rules[0].resourceNames = list; };
-  for (const [lists, owner] of [['', 'tenant-acme-db'], ['logins: ["1.8", "owner"]\n', 'tenant-acme-db'], ['logins: ["1.8"]\nloginsLeave: ["owner"]\n', 'tenant-acme--owner-db']]) for (const run of ['departing', 'arriving', 'copied', 'rehearsal-source']) {
+  for (const [lists, owner] of [['', 'tenant-acme-db'], [`logins: ["1.8", "owner"]\n${REQUEST}`, 'tenant-acme-db'], [`logins: ["1.8"]\nloginsLeave: ["owner"]\n${REQUEST}`, 'tenant-acme--owner-db']]) for (const run of ['departing', 'arriving', 'copied', 'rehearsal-source']) {
     const objects = tenant(examples[run] + lists); const role = pick(objects, 'Role', 'move-tenant-acme--owner');
     assert.deepEqual(role.rules, [{ apiGroups: [''], resources: ['secrets'], resourceNames: [owner], verbs: ['get'] }]);
     refuses(role, [['a login of a release', names(['tenant-acme--r-1-8-db']), why], ['the owner and a login', names([owner, 'tenant-acme--r-1-8-db']), why], ['both of the owner', names(['tenant-acme-db', 'tenant-acme--owner-db']), why], ['another tenant\'s owner', names(['tenant-acme-owner-db']), why],
@@ -641,7 +646,7 @@ const PASSES = [
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
-  [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
+  [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins(-request)? gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
   // The number of logins is free: one of its own less, or one twice.
   [/^DatabaseRole$/, /^\/spec\/inRoles\/-?$/, 'the owner is a member of one of its own logins less, or of one twice: no right of another tenant'],
   [/^Role$/, /^\/rules\/0\/resourceNames\/-$/, 'the same Secret of this tenant named twice', (o) => /--r-/.test(o.rules[0].resourceNames.at(-1))],

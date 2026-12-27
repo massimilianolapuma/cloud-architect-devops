@@ -34,6 +34,7 @@ if (logins.WhyNotStart(observer.ProductsProject) is { } whyNotStart)
     throw new InvalidOperationException(whyNotStart);
 }
 builder.Services.AddSingleton(logins);
+builder.Services.AddSingleton(new LoginsRequests());
 
 var recovery = RecoveryOptions.From(builder.Configuration);
 

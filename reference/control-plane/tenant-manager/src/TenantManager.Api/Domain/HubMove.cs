@@ -181,6 +181,10 @@ public sealed record DepartedBefore(int Generation, string Hub, int HubGeneratio
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LoginList? LoginsLeave { get; init; }
 
+    /// <summary>Of which request those lists are (<see cref="LoginsRequests"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LoginsRequest { get; init; }
+
     /// <summary>As in <see cref="HubMove.Unknown"/>.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Unknown { get; init; }

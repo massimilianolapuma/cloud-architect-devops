@@ -73,7 +73,9 @@ export function made(x) {
 export const CHART = at('../../charts/tenant');
 const EXAMPLES = at('../tenants/examples/');
 export const examples = Object.fromEntries(readdirSync(EXAMPLES).map((f) => [f.replace('.yaml', ''), readFileSync(join(EXAMPLES, f), 'utf8')]));
-export const file = (over = {}) => Object.entries({ id: 'acme', env: 'prod', generation: 3, tier: 'standard', class: 'customer', cluster: 'in-cluster', ring: 'standard', lifecycle: 'active', ...over }).map(([k, v]) => `${k}: ${JSON.stringify(v)}\n`).join('');
+// The change that the lists of logins are from: the service writes it with either list, and never without.
+export const REQUEST = 'loginsRequest: "5f0c9a3e"\n';
+export const file = (over = {}) => Object.entries({ id: 'acme', env: 'prod', generation: 3, tier: 'standard', class: 'customer', cluster: 'in-cluster', ring: 'standard', lifecycle: 'active', ...over }).map(([k, v]) => `${k}: ${JSON.stringify(v)}\n`).join('') + (over.logins || over.loginsLeave ? REQUEST : '');
 export const BACKUP = { objectStore: 'backup', storeNamespace: 'backup-store', storePort: 9000 };
 // values: more platform values. Argo CD's part is done here: the namespace of the destination, the tracking id.
 export function tenant(text, { part = 'tenant', platform, chart = CHART } = {}) {
@@ -108,5 +110,5 @@ export function listed(id = 'acme', releases = ['1.8', '1.7', '1.6', '1.5']) {
   const [a, b, c, d] = releases;
   const LISTS = { 'the first list': [[a, 'owner']], 'a login leaves': [[a, b, c], [d]], 'the owner leaves': [[a, b], ['owner', d]], 'only one that leaves': [undefined, [d]] };
   return Object.fromEntries(Object.entries(states(id)).filter(([, text]) => /^tier: "standard"/m.test(text)).flatMap(([name, text]) => Object.entries(LISTS).map(([what, [logins, leave]]) =>
-    [`${name}, ${what}`, `${text}${logins ? `logins: ${JSON.stringify(logins)}\n` : ''}${leave ? `loginsLeave: ${JSON.stringify(leave)}\n` : ''}`])));
+    [`${name}, ${what}`, `${text}${logins ? `logins: ${JSON.stringify(logins)}\n` : ''}${leave ? `loginsLeave: ${JSON.stringify(leave)}\n` : ''}${REQUEST}`])));
 }

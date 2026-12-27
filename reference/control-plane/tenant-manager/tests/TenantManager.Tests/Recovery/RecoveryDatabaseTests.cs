@@ -299,14 +299,15 @@ public sealed class RecoveryDatabaseTests : IDisposable
     [Fact]
     public async Task TheLogins_AreWrittenAndReadAsSuch()
     {
-        var wanted = new Tenant(_id, "T", "prod", "standard", "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow) { Logins = ["1.8", "owner"], LoginsLeave = ["1.7"] };
+        var wanted = new Tenant(_id, "T", "prod", "standard", "pool-a", TenantStates.Provisioning, 1, DateTimeOffset.UtcNow) { Logins = ["1.8", "owner"], LoginsLeave = ["1.7"], LoginsRequest = "0a0a0a0a" };
         Assert.True(await _store.WriteAsync(null, new RowChange(wanted, EventKinds.Restored, []), CancellationToken.None));
         var read = await Read();
-        Assert.Equal((wanted.Logins, wanted.LoginsLeave), (read.Tenant.Logins, read.Tenant.LoginsLeave));
+        Assert.Equal((wanted.Logins, wanted.LoginsLeave, wanted.LoginsRequest), (read.Tenant.Logins, read.Tenant.LoginsLeave, read.Tenant.LoginsRequest));
 
         Assert.True(await _store.WriteAsync(read, new RowChange(read.Tenant with { Logins = ["1.8"], LoginsLeave = [] }, EventKinds.Restored, []), CancellationToken.None));
         var after = await Read();
         Assert.Equal(("1.8", 0), ($"{after.Tenant.Logins}", after.Tenant.LoginsLeave!.Count));
         Assert.NotEqual(after.Fingerprint, (after with { Tenant = after.Tenant with { LoginsLeave = null } }).Fingerprint);
+        Assert.NotEqual(after.Fingerprint, (after with { Tenant = after.Tenant with { LoginsRequest = "0b0b0b0b" } }).Fingerprint);
     }
 }

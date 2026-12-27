@@ -124,7 +124,10 @@ public static class ObserverRules
         && Label(job, "lifecycle") == LifecycleNames.Of(expected.Lifecycle)
         && Label(job, "move") == (expected.Move ?? "none")
         // Without it a failed Job of the last list would speak for the new one. No list, no label.
-        && Label(job, "logins") == expected.Logins?.Digest;
+        && Label(job, "logins") == expected.Logins?.Digest
+        // Back to an earlier list, the completed Job of that list is still there if the one in between failed, after it gave or took a right.
+        // So it is asked for the Job of this very request. Both files of a request have the same.
+        && Label(job, "logins-request") == expected.LoginsRequest;
 
     private static string? Label(JobState job, string name) => job.Labels.GetValueOrDefault($"tenant.cad/{name}");
 }
@@ -168,8 +171,11 @@ public sealed class TenantObserver(
     ILogger<TenantObserver> logger,
     IRepositoryHeads? heads = null,
     MoveService? moves = null,
-    MoveGuard? guard = null)
+    MoveGuard? guard = null,
+    LoginsRequests? requests = null)
 {
+    private readonly LoginsRequests _requests = requests ?? new LoginsRequests();
+
     /// <summary>A window in the way of a sync that Argo CD would start now; <c>Manual</c>: a manual one may pass.</summary>
     private sealed record ClosedWindow(string Reason, bool Manual);
 
@@ -204,6 +210,9 @@ public sealed class TenantObserver(
                 {
                     case TenantStates.Provisioning or TenantStates.Migrating or TenantStates.Failed:
                         await ObserveApplyAsync(tenant, ct);
+                        break;
+                    case TenantStates.Ready when tenant is { Logins: not null, LoginsRequest: null }:
+                        await registry.MoveAsync(tenant.Id, new Audit("tenant-manager", "observer"), (t, _) => TenantRules.NameLoginsRequest(t, _requests.New()), ct);
                         break;
                     case TenantStates.Ready when tenant.LoginsLeave is not null:
                         await ObserveLoginsAsync(tenant, loginsLate, ct);

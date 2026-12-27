@@ -81,6 +81,9 @@ public sealed record Tenant(
     /// </summary>
     public LoginList? LoginsLeave { get; init; }
 
+    /// <summary>Of which request the lists are (<see cref="LoginsRequests"/>); null without a list, and for one from before this field.</summary>
+    public string? LoginsRequest { get; init; }
+
     /// <summary>What the row holds of a move between hubs; null for a tenant that was never in one.</summary>
     public HubMove? HubMove { get; init; }
 

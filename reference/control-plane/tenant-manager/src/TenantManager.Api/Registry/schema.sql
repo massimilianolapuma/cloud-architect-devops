@@ -37,12 +37,15 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS product_waits boolean NOT NULL DEFA
 
 -- The logins of the tenant's releases (ADR 0014, Domain/LoginList.cs). logins: NULL for a tenant that has only its owner's.
 -- logins_leave: NULL when the list is settled; otherwise it waits, and these leave, or none any more.
+-- logins_request: of which request they are (Domain/LoginsRequests.cs). NULL beside a list from before this column: the service gives it one.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS logins jsonb;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS logins_leave jsonb;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS logins_request text;
 ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_logins;
 ALTER TABLE tenants ADD CONSTRAINT tenants_logins CHECK (
     CASE WHEN jsonb_typeof(logins) = 'array' THEN jsonb_array_length(logins) BETWEEN 1 AND 4 ELSE logins IS NULL END
-    AND CASE WHEN jsonb_typeof(logins_leave) = 'array' THEN logins IS NOT NULL AND jsonb_array_length(logins_leave) <= 8 ELSE logins_leave IS NULL END);
+    AND CASE WHEN jsonb_typeof(logins_leave) = 'array' THEN logins IS NOT NULL AND jsonb_array_length(logins_leave) <= 8 ELSE logins_leave IS NULL END
+    AND (logins_request IS NULL OR (logins IS NOT NULL AND logins_request ~ '^[0-9a-f]{8}$')));
 
 -- Environment and cluster, both chosen at creation (ADR 0012). Added without a value: a row of an
 -- older registry gets one from RegistrySchema, which takes it from an explicit setting and refuses

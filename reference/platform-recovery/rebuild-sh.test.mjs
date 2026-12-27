@@ -35,6 +35,47 @@ case "$*" in *current-context*) echo none ;; *"get clusters"*) [ -e "$TMPDIR/hea
   })) { writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${text}\n`); chmodSync(join(dir, 'bin', name), 0o755); }
 });
 after(() => server.close());
+// The function `strangers` of rebuild.sh with the rule of rebuild.mjs and a server that is a list: { databases, roles, rights: { role: [databases] }, owns: { role: [databases] } }.
+// As PostgreSQL does it: no connection to a database that is gone, no role dropped that has a right anywhere, and the rights in a database go with it.
+function strangers(pg, say, rows = []) {
+  const at = mkdtempSync(join(dir, 'pg-')); writeFileSync(join(at, 'pg.json'), JSON.stringify(pg));
+  writeFileSync(join(at, 'sql.mjs'), String.raw`import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+const [f, db] = process.argv.slice(2), pg = JSON.parse(readFileSync(f)), q = readFileSync(0, 'utf8'), name = /"([^"]+)"|rolname = '([^']+)'/.exec(q)?.slice(1).find(Boolean);
+const no = (m) => { console.error('psql: ' + m); process.exit(2); };
+if (db !== 'postgres' && !pg.databases.includes(db)) no('FATAL: database "' + db + '" does not exist');
+if (q.includes('json_agg(x)')) console.log(JSON.stringify([...pg.databases.map((name) => ({ kind: 'database', name })), ...pg.roles.map((name) => ({ kind: 'role', name }))]));
+else if (q.includes('pg_shdepend')) console.log((pg.owns?.[name] ?? []).filter((d) => d === db).length);
+else { appendFileSync(f + '.did', db + ': ' + q.trim() + '\n');
+  const without = (list, x) => (list ?? []).filter((y) => y !== x);
+  if (q.startsWith('DROP OWNED')) { pg.rights[name] = without(pg.rights[name], db); if (pg.owns?.[name]) pg.owns[name] = without(pg.owns[name], db); }
+  if (q.startsWith('DROP DATABASE')) { pg.databases = without(pg.databases, name); for (const l of [pg.rights, pg.owns ?? {}]) for (const r of Object.keys(l)) l[r] = without(l[r], name); }
+  if (q.startsWith('DROP ROLE')) { if (pg.rights[name]?.length || pg.owns?.[name]?.length) no('ERROR: role "' + name + '" cannot be dropped because some objects depend on it'); pg.roles = without(pg.roles, name); }
+  writeFileSync(f, JSON.stringify(pg)); }`);
+  const file = { incident: 'I', extras: Object.entries(say).map(([name, say]) => ({ name, say })) };
+  const r = spawnSync('bash', ['-c', `set -euo pipefail
+fail() { echo "FAIL $*" >&2; exit 1; }; note() { :; }; still() { :; }
+sql() { node "$AT/sql.mjs" "$AT/pg.json" "$3"; }
+registry_rows() { printf '%s' "$ROWS"; }
+rules() { shift; node --input-type=module -e 'const { extras } = await import(process.env.RULES); console.log(JSON.stringify(extras(...process.argv.slice(1).map((x) => JSON.parse(x)))))' "$@"; }
+eval "$(awk '/^strangers\\(\\) \\{/ { p = 1 } p { print } p && /^\\}/ { exit }' "$REBUILD")"
+strangers; echo "$STRANGERS"`], { encoding: 'utf8', env: { ...process.env, AT: at, FILE: JSON.stringify(file), ROWS: JSON.stringify(rows), RULES: join(here, 'rebuild.mjs'), REBUILD: join(here, 'rebuild.sh') } });
+  return { code: r.status, out: r.stdout.trim(), err: r.stderr, pg: JSON.parse(readFileSync(join(at, 'pg.json'), 'utf8')), did: existsSync(join(at, 'pg.json.did')) ? readFileSync(join(at, 'pg.json.did'), 'utf8') : '' };
+}
+const all = (...names) => Object.fromEntries(names.map((n) => [n, 'remove']));
+test('two purged tenants that had logins are removed, databases, owners and logins', () => {
+  const names = ['tenant_gone', 'tenant_gone__r_1_7', 'tenant_gone__r_1_8', 'tenant_lost', 'tenant_lost__r_1_8'];
+  const r = strangers({ databases: ['tenant_gone', 'tenant_lost'], roles: names, rights: { tenant_gone__r_1_7: ['tenant_gone'], tenant_gone__r_1_8: ['tenant_gone'], tenant_lost__r_1_8: ['tenant_lost'] } }, all(...names));
+  assert.equal(r.code, 0, r.err); assert.deepEqual([r.pg.databases, r.pg.roles], [[], []]); assert.equal(r.out, '5 databases removed by order, 0 kept');
+});
+const living = [{ id: 'acme', state: 'ready', tier: 'standard', logins: ['1.8'], loginsLeave: null }], pg = (more) => ({ databases: ['tenant_acme'], roles: ['tenant_acme', 'tenant_acme__r_1_8', 'tenant_acme__r_1_6'], rights: { tenant_acme__r_1_8: ['tenant_acme'], tenant_acme__r_1_6: ['tenant_acme'] }, ...more });
+test('a login that stands beside a living database loses its rights there and goes', () => {
+  const r = strangers(pg(), all('tenant_acme__r_1_6'), living);
+  assert.equal(r.code, 0, r.err); assert.deepEqual([r.pg.databases, r.pg.roles], [['tenant_acme'], ['tenant_acme', 'tenant_acme__r_1_8']]); assert.match(r.did, /^tenant_acme: DROP OWNED BY "tenant_acme__r_1_6"/m);
+});
+test('a login that owns something in a living database is not removed: DROP OWNED would delete that', () => {
+  const r = strangers(pg({ owns: { tenant_acme__r_1_6: ['tenant_acme'] } }), all('tenant_acme__r_1_6'), living);
+  assert.notEqual(r.code, 0); assert.match(r.err, /FAIL .*tenant_acme__r_1_6 owns something in tenant_acme/); assert.equal(r.did, ''); assert.ok(r.pg.roles.includes('tenant_acme__r_1_6'));
+});
 const run = (by, ...args) => new Promise((done) => {
   const p = spawn('bash', [join(here, 'rebuild.sh'), ...args], { env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, TMPDIR: dir, REBUILD_BY: by, CAD_KEYS_DIR: join(dir, 'keys') } });
   let out = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; }); p.on('close', (code) => done({ code, out }));

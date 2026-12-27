@@ -20,6 +20,7 @@ move: "standard-to-premium"   # only during a tier change: copy, then retire pha
 productWaits: true            # only while the product of an active tenant is held back
 logins: ["1.8", "1.7"]        # only of a tenant whose releases have logins of their own
 loginsLeave: ["1.6"]          # only while one of them leaves
+loginsRequest: "5f0c9a3e"     # only with `logins`: of which request they are
 ```
 
 The file holds these fields, in this order, and nothing else. Every string is
@@ -40,6 +41,7 @@ quoted.
 | `productWaits` | `true`, otherwise absent | Only with `lifecycle: "active"`: the product chart renders no Pod and no Job. The next section |
 | `logins` | 1 to 4 release numbers `<a>.<b>`, newest first, and last the word `owner`; absent for a tenant without a list, which is the same as `["owner"]` | The logins of the tenant's releases on the shared server (ADR 0014). See "The logins of the releases" |
 | `loginsLeave` | 1 to 8 of the same, none of which is in `logins`; otherwise absent | Logins that still exist and are leaving |
+| `loginsRequest` | `^[0-9a-f]{8}$`; there exactly when `logins` is | Of which request the two lists are. The tenant chart has it in the name and in a label of the provisioning Job |
 
 ### `productWaits`: the product after the platform
 
@@ -60,7 +62,7 @@ accepted move and a stop that is called off. With one Application for each tenan
 
 Examples: `examples/opening.yaml`, `examples/accepting-waits.yaml`, `reference/charts/tenant/examples/premium-move.yaml`.
 
-### `logins` and `loginsLeave`: the logins of the releases
+### `logins`, `loginsLeave` and `loginsRequest`: the logins of the releases
 
 Each release signs in with a login of its own (ADR 0014). The release writer, with the role `releaser`, or an operator asks for the
 list (`PUT /tenants/{id}/logins`); the service writes it. Standard tenants only.
@@ -71,12 +73,17 @@ purged as any other, and a list that waits is settled. A new hub has it on from 
 over turns it on last of all: `reference/gitops/split/README.md`, "Days later".
 
 - **Whatever closes a tenant names every login that exists.** A login that no file names is closed by no suspension, and its object
-  keeps the Application `OutOfSync`, so that nothing counts as applied. Both ways in which the service writes a closing file keep both fields.
+  keeps the Application `OutOfSync`, so that nothing counts as applied. Both ways in which the service writes a closing file keep all three fields.
 - **So a login leaves in two files.** The first moves it to `loginsLeave`: it is still there, and the provisioning Job takes its
-  right to connect, or refuses because it still has other rights. Only when that file is seen applied, with the Job of this very list (label
-  `tenant.cad/logins`), the service writes the second one without `loginsLeave`, and Argo CD removes the login. The list is
+  right to connect, or refuses because it still has other rights. Only when that file is seen applied, with the Job of this very request (labels
+  `tenant.cad/logins` and `tenant.cad/logins-request`), the service writes the second one without `loginsLeave`, and Argo CD removes the login. The list is
   settled once the second file is seen applied too. Until then `loginsWait` is `true` in the API, no other list is asked for by a `releaser`,
   and no stop or rehearsal of a move begins. A list that only adds has one file, and waits in the same way.
+- **A Job speaks for one request, never for a list.** Take 1.6 out, let the Job fail after it took the right to connect, and go back: the lists are the old
+  ones, and their old completed Job is still there, but 1.6 cannot connect. So `loginsRequest` is new whenever either list changes, whoever
+  changes it: a request, an arrival, a comparison. Only the second file is of the same request as the first, and has the same Job. A list without the field, from an
+  older copy, is written as it is, because nothing may stand in the way of closing a tenant; once the tenant is `ready` the
+  service gives it a value, and the list waits.
 - **The state stays `ready`** all the time: the product runs.
 - **A list that cannot be applied** is reported once, by the event `logins-late` and by `loginsLate` in the API: at once if the Job failed, otherwise
   after 30 minutes. It ends in one of two ways. The list is wrong: an operator asks for the right one, also of a tenant
@@ -88,6 +95,8 @@ over turns it on last of all: `reference/gitops/split/README.md`, "Days later".
 - **`loginsLeave` alone** is never written: the chart takes it for the list of the owner, and gives its Jobs no label. A comparison after a
   disaster reads the same, and writes both fields.
 - **After a disaster** the file has the say. A login that only the living cluster knows goes into `loginsLeave`; `owner` is never added to a list.
+  **Every list gets a new `loginsRequest`, and waits, also where row and file agree**: a later request, and what its Job did, may be lost. The value comes from the name
+  of the incident, the tenant and the lists, so a comparison that is made again writes the same files. It costs one Job for each tenant with a list.
 
 They stand after `lifecycle`, `move` and `productWaits`, and before `oldCopy`, one line each, a space after every comma. Examples: `examples-logins/`, byte for byte
 what the service writes.
@@ -95,7 +104,7 @@ what the service writes.
 ### Fields of a move to another hub
 
 The one written form, for the service that writes it, both charts and the release writer. Standard tenants only.
-The fields come after `lifecycle`, `move`, `productWaits`, `logins` and `loginsLeave`, in the order of this table; the maps are JSON on one line, with a space after
+The fields come after `lifecycle`, `move`, `productWaits`, `logins`, `loginsLeave` and `loginsRequest`, in the order of this table; the maps are JSON on one line, with a space after
 `:` and `,`. `examples/` has one file for each state. **Both test suites read those files**: the service's, that
 it writes them byte for byte, and the charts', that they render what the state asks for.
 

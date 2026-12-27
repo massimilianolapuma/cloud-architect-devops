@@ -179,6 +179,11 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             throw new ArgumentException($"no such lists of logins: {spec.Logins}; leaving {spec.LoginsLeave}", nameof(spec));
         }
+        // A list without a value is written: it may be one that closes the tenant, and nothing may stand in the way of that.
+        if (spec.LoginsRequest is { } request && (spec.Logins is null || !LoginsRequests.IsOne(request)))
+        {
+            throw new ArgumentException($"no such loginsRequest beside the logins {spec.Logins}: {request}", nameof(spec));
+        }
         if (WhyNotWritten(spec) is { } unfit)
         {
             throw new ArgumentException($"the fields of a move between hubs do not fit together: {unfit}", nameof(spec));
@@ -201,7 +206,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         {
             sb.Append("productWaits: true\n");
         }
-        sb.Append(LoginLines(spec.Logins, spec.LoginsLeave));
+        sb.Append(LoginLines(spec.Logins, spec.LoginsLeave, spec.LoginsRequest));
         if (spec.OfHubs is { } move)
         {
             static string Files(SourceFiles f) => f.Result is null ? $"{{\"stop\": {f.Stop}}}" : $"{{\"result\": \"{f.Result}\", \"generation\": {f.Generation}, \"stop\": {f.Stop}}}";
@@ -224,14 +229,15 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
         return sb.ToString();
     }
 
-    private static string LoginLines(LoginList? logins, LoginList? leave) => (logins is null ? "" : $"logins: {logins.InFile}\n") + (leave is null ? "" : $"loginsLeave: {leave.InFile}\n");
+    private static string LoginLines(LoginList? logins, LoginList? leave, string? request) => (logins is null ? "" : $"logins: {logins.InFile}\n") + (leave is null ? "" : $"loginsLeave: {leave.InFile}\n")
+        + (request is null ? "" : $"loginsRequest: \"{request}\"\n");
 
-    /// <summary>The same file with these logins and no other change: for one that a comparison closes without knowing the rest.</summary>
-    internal static string Naming(string file, LoginList logins, LoginList? leave)
+    /// <summary>The same file with these logins, of this request, and no other change: for one that a comparison closes without knowing the rest.</summary>
+    internal static string Naming(string file, LoginList logins, LoginList? leave, string request)
     {
         var lines = file.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => !l.StartsWith("logins", StringComparison.Ordinal)).ToList();
         var after = lines.FindLastIndex(l => l.StartsWith("lifecycle:", StringComparison.Ordinal) || l.StartsWith("move:", StringComparison.Ordinal) || l.StartsWith("productWaits:", StringComparison.Ordinal)) + 1;
-        return string.Concat(lines.Take(after).Select(l => l + "\n")) + LoginLines(logins, leave) + string.Concat(lines.Skip(after).Select(l => l + "\n"));
+        return string.Concat(lines.Take(after).Select(l => l + "\n")) + LoginLines(logins, leave, request) + string.Concat(lines.Skip(after).Select(l => l + "\n"));
     }
 
     /// <summary>One line without the frame. Whether it is a key that may be used was looked at in the signed <c>arrival</c>.</summary>
@@ -360,7 +366,7 @@ public sealed partial class GitCliWriter(GitOpsOptions options, IPurgeVerificati
 
     /// <summary>
     /// The same file, `suspended`, without `productWaits`, which only an open tenant has, and without what removes data: `oldCopy`, and a rehearsal with what only its Job needs. A tenant may live here all the
-    /// same: the file can be older than that. Both fields of logins stay: a login that no file names would stay open. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
+    /// same: the file can be older than that. All fields of the logins stay: a login that no file names would stay open. It opens and deletes nothing, whatever the row says besides; the service writes a removal itself, for a tenant in no doubt.
     /// The rest stays, also `prepared` and `refused` and the stop of an old copy: the file may be the only witness of them. <paramref name="kept"/>: a comparison has
     /// written down what the file says, so these go too, and the tenant chart sees an ordinary tenant that is closed. Null for a file that is being purged: that one is closed.
     /// </summary>

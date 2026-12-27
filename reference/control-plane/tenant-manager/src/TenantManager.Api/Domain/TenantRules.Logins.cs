@@ -12,10 +12,12 @@ public static partial class TenantRules
     /// <summary>
     /// The release writer, or an operator, says which logins the tenant is to have. <paramref name="operator_"/>: the caller has that
     /// role; a <c>releaser</c> reaches only a tenant that is ready and settled. <paramref name="onPlaceholder"/>: somebody saw that
-    /// the tenant has no product, so that nobody works as the owner.
+    /// the tenant has no product, so that nobody works as the owner. That is not enough for a tenant that moved with its product
+    /// (<see cref="MovedWithAProduct"/>). <paramref name="request"/>: a new value (<see cref="LoginsRequests"/>).
     /// </summary>
-    public static Decision ChangeLogins(Tenant? tenant, IReadOnlyList<string> logins, bool operator_, bool onPlaceholder)
+    public static Decision ChangeLogins(Tenant? tenant, IReadOnlyList<string> logins, bool operator_, bool onPlaceholder, string request)
     {
+        MustBeOne(request);
         if (tenant is null)
         {
             return Decision.NotFound();
@@ -62,21 +64,59 @@ public static partial class TenantRules
         {
             return Decision.Forbidden("the tenant has a product, or nobody can tell that it has none: only an operator takes `owner` out");
         }
-        var leave = LeavingFor(tenant, wanted);
-        if (leave.Count > LoginList.MostThatLeave)
+        if (hadOwner && !hasOwner && !operator_ && MovedWithAProduct(tenant))
         {
-            return Decision.Conflict($"{leave.Count} logins would leave at once, and the tenant chart takes eight: wait until those that leave now are gone");
+            return Decision.Forbidden("the tenant moved from or to another hub with a product, and may work as the owner although none is seen here: only an operator takes `owner` out");
+        }
+        var leave = LeavingFor(tenant, wanted);
+        if (WhyTooManyLeave(leave) is { } tooMany)
+        {
+            return Decision.Conflict($"{tooMany}: wait until those that leave now are gone");
         }
         return new Decision(ResultKind.Accepted, EventKind: EventKinds.ChangeLogins, OutboxKind: OutboxKinds.ChangeLogins,
-            Detail: new JsonObject { ["from"] = Json(tenant.Logins), ["to"] = Json(wanted), ["leave"] = Json(leave) }, OnRow: t => t with { Logins = wanted, LoginsLeave = leave });
+            Detail: new JsonObject { ["from"] = Json(tenant.Logins), ["to"] = Json(wanted), ["leave"] = Json(leave) }, OnRow: t => t with { Logins = wanted, LoginsLeave = leave, LoginsRequest = request });
     }
+
+    /// <summary>
+    /// A ready tenant has a list, and nobody can tell which Job is its own (<see cref="Tenant.LoginsRequest"/>): the same list is asked for again and
+    /// waits, also one that was settled. A tenant that is closed gets it once it is ready.
+    /// </summary>
+    public static Decision NameLoginsRequest(Tenant? tenant, string request)
+    {
+        MustBeOne(request);
+        return tenant is null ? Decision.NotFound()
+            : tenant is not { State: TenantStates.Ready, MovePhase: null, Logins: { } logins, LoginsRequest: null } || tenant.HubMove is { Rehearsing: true } or { Doubt: not null }
+                ? Decision.Conflict($"the logins of a tenant that is {tenant.State} are not asked for again now")
+            : new Decision(ResultKind.Accepted, EventKind: EventKinds.ChangeLogins, OutboxKind: OutboxKinds.ChangeLogins,
+                Detail: new JsonObject { ["from"] = Json(logins), ["to"] = Json(logins), ["leave"] = Json(tenant.LoginsLeave ?? []), ["why"] = "the list had no loginsRequest: nobody could tell which Job is its own" },
+                OnRow: t => t with { LoginsLeave = t.LoginsLeave ?? [], LoginsRequest = request });
+    }
+
+    private static void MustBeOne(string? request)
+    {
+        if (!LoginsRequests.IsOne(request))
+        {
+            throw new ArgumentException($"not a value of loginsRequest: {request}", nameof(request));
+        }
+    }
+
+    /// <summary>
+    /// The row knows of a move of this life: an arrival, a stop or a rehearsal, and each is for the build that the tenant ran. The placeholder
+    /// is then what is seen before the first release file is written here, or after it was lost, and `owner` does not come back. Of a
+    /// tenant that never moved the registry does not know whether it ever had a product.
+    /// </summary>
+    private static bool MovedWithAProduct(Tenant tenant) => tenant.HubMove is { Build: not null } or { Stop: > 0 } or { Rehearsal: > 0 } or { HasDeparted: true };
+
+    /// <summary>The file has no room for them; null when it has. No name is left out: a login that no file names is closed by nobody.</summary>
+    private static string? WhyTooManyLeave(LoginList leave) =>
+        leave.Count > LoginList.MostThatLeave ? $"{leave.Count} logins would leave at once, and the tenant chart takes eight" : null;
 
     /// <summary>Whatever stood in either field and is not in the new list.</summary>
     private static LoginList LeavingFor(Tenant tenant, LoginList wanted) => (tenant.Logins ?? LoginList.OwnerAlone).With(tenant.LoginsLeave ?? []).Without(wanted);
 
     /// <summary>
     /// The file of the row was seen applied. If it had logins that leave, the next one names them no more, and is waited for
-    /// too; then the list is settled. Until that no other list is asked for, and no stop begins.
+    /// too, with the same Job, because it is of the same request; then the list is settled. Until that no other list is asked for, and no stop begins.
     /// </summary>
     public static Tenant LoginsSettled(Tenant asRead) => asRead.LoginsLeave is not { } leave
         ? throw new InvalidOperationException($"no logins of {asRead.Id} wait")
@@ -93,10 +133,10 @@ public static partial class TenantRules
     /// The logins that the tenant file names. While the copy of an earlier life is removed here they are those of that life:
     /// its login objects are still there, and nobody else would name them. Where nothing of the tenant is, there are none.
     /// </summary>
-    public static (LoginList? Logins, LoginList? Leave) LoginsInFile(Tenant tenant) =>
-        !IsOfNobodyHere(tenant) ? (tenant.Logins, tenant.LoginsLeave)
-        : tenant.HubMove is { OldCopy: true, Before: { } before } ? (before.Logins, before.LoginsLeave)
-        : (null, null);
+    public static (LoginList? Logins, LoginList? Leave, string? Request) LoginsInFile(Tenant tenant) =>
+        !IsOfNobodyHere(tenant) ? (tenant.Logins, tenant.LoginsLeave, tenant.LoginsRequest)
+        : tenant.HubMove is { OldCopy: true, Before: { } before } ? (before.Logins, before.LoginsLeave, before.LoginsRequest)
+        : (null, null, null);
 
     /// <summary>The file has nothing of the arrival itself: it was only prepared, or was given up before it was more, or after its database was seen gone.</summary>
     public static bool IsOfNobodyHere(Tenant tenant) =>

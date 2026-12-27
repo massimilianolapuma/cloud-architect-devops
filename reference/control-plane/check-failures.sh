@@ -21,8 +21,11 @@
 #   C11 a Pod that does not end: no purge, an event and the names in the API; it ends, and the purge begins by itself
 #   C12 a list of logins and a suspension (ADR 0014): (a) a login that has a right is asked to leave, the Job refuses, and a
 #       suspension closes every login all the same; an operator corrects the list. (b) the suspension comes while the Job of
-#       the list runs: it waits for that. (c) it comes right after the second file. Control: the same requests without the
-#       right, without the hold, without the suspension
+#       the list runs: it waits for that. (c) it comes right after the second file. (d) a list whose Job fails after it gave a
+#       new login its CONNECT is taken back to the one before, whose Job has run and is still there: a Job of its own takes the
+#       CONNECT again. (e) the other way round: the failed Job took the CONNECT and the entry in OpenBao of a login that leaves,
+#       and the list taken back gives both again. Control: the same requests without the right, without the hold, without the
+#       suspension; in (d) and (e) what the failed Job had left
 #
 # It works beside the tenants of task ref:control-plane, with ids that begin with `cpf-`, and offboards
 # them at the end. It changes shared things and puts them back, also when it fails: the sync windows of both
@@ -417,9 +420,13 @@ db_right() { # db_right <give|take> <release>: what a migrator would leave: a ri
 # rights_of <release>: its right on the schema and on the database, as `t t`
 rights_of() { shared tenant_cpf_list "SELECT has_schema_privilege('$(login_role cpf-list "$1")', 'app', 'USAGE') || ' ' || has_database_privilege('$(login_role cpf-list "$1")', 'tenant_cpf_list', 'CONNECT')" | sed 's/true/t/g; s/false/f/g'; }
 kept() { kc -n data get databaserole "$(login_object cpf-list "$1")" -o json --ignore-not-found | jq -r 'if .metadata.deletionTimestamp then "being deleted" else "there" end'; } # kept <release>: nothing if the object is gone
-# list_job <list as JSON>: the provisioning Job of an open tenant with that list, by its labels. Its name is not computed here.
-list_job() { kc -n provisioning get jobs -l "tenant.cad/id=cpf-list,app.kubernetes.io/component=provision,tenant.cad/lifecycle=active,tenant.cad/logins=$(jq -j 'sort | join(",")' <<<"$1" | shasum -a 256 | cut -c1-8)" -o json | jq -r '.items[0].metadata.name // empty'; }
-list_job_there() { [ -n "$(list_job "$1")" ]; }
+list_digest() { jq -j 'sort | join(",")' <<<"$1" | shasum -a 256 | cut -c1-8; }
+file_request() { fresh_clone; yq -r '.loginsRequest // ""' "${WORK}/tenants/tenants/$1.yaml"; } # the change that the lists in the tenant file are from
+# list_job <list as JSON> <change>: the provisioning Job of an open tenant for that change, by its labels. Its name is not computed here.
+list_job() { kc -n provisioning get jobs -l "tenant.cad/id=cpf-list,app.kubernetes.io/component=provision,tenant.cad/lifecycle=active,tenant.cad/logins=$(list_digest "$1"),tenant.cad/logins-request=$2" -o json | jq -r '.items[0].metadata.name // empty'; }
+# asked_request <change before>: the change of the request that was just accepted, once its file is there
+asked_request() { local r; for _ in $(seq 1 60); do r="$(file_request cpf-list)"; if [ -n "$r" ] && [ "$r" != "$1" ]; then echo "$r"; return; fi; sleep 2; done; fail "cpf-list: no new loginsRequest in its file after a request, still '${1}'"; }
+list_job_there() { [ -n "$(list_job "$@")" ]; }
 roles_are() { [ "$(login_roles cpf-list)" = "$1" ]; }
 back_to_ready() { resume cpf-list; wait_field cpf-list .state ready 1200 "$1"; }
 O=tenant_cpf_list
@@ -434,13 +441,15 @@ db_right give 1.6
 expect_eq "$(rights_of 1.6) $(rights_of 1.7)" "t t f t" "rights of 1.6 and of 1.7 on the schema and on the database"
 
 step "C12a a login that has a right is asked to leave; its Job refuses; then a suspension"
+WAS="$(file_request cpf-list)"
 put_logins cpf-list "$T_RELEASER" '["1.7"]' 202
 C12=$SECONDS
 # The Job tries four times before it has failed: 98 s in the trial, with a Job of five seconds.
 wait_field cpf-list '(.loginsLate // "") != ""' true 600 "C12a, the refusal"
 measure "C12a list asked for to refused and reported: $((SECONDS - C12)) s"
 note "reported: $(field cpf-list .loginsLate | cut -c1-300)"
-JOB="$(list_job '["1.7"]')"; [ -n "$JOB" ] || fail "C12a: the Job of the refused list is not there"
+NOW="$(asked_request "$WAS")"
+JOB="$(list_job '["1.7"]' "$NOW")"; [ -n "$JOB" ] || fail "C12a: the Job of the refused list is not there"
 expect_eq "$(kc -n provisioning get job "$JOB" -o json | jq -r '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length')" 1 "has the Job of the list failed"
 grep -F "$(login_role cpf-list 1.6)" <<<"$(kc -n provisioning logs "job/${JOB}" 2>&1 || true)" >/dev/null || fail "C12a: the Job does not name the login that it refuses"
 expect_eq "$(field cpf-list '"\(.state) \(.loginsWait) \(.logins | tojson)"') $(count_events cpf-list logins-late)" 'ready true ["1.7"] 1' "state, list, and how often it was reported"
@@ -465,9 +474,11 @@ db_right take 1.6
 expect_eq "$(rights_of 1.6)" "f t" "rights of 1.6, which may go now"
 # Held as in C7: nothing starts in `provisioning` until the Job is suspended.
 QUOTA=cpf-hold; kc -n provisioning create quota "$QUOTA" --hard=pods=0 >/dev/null
+WAS="$(file_request cpf-list)"
 put_logins cpf-list "$T_RELEASER" '["1.7"]' 202
-wait_for 420 "the Job of the list" list_job_there '["1.7"]' || fail "C12b: no provisioning Job for the list"
-JOB="$(list_job '["1.7"]')"
+NOW="$(asked_request "$WAS")"
+wait_for 420 "the Job of the list" list_job_there '["1.7"]' "$NOW" || fail "C12b: no provisioning Job for the list"
+JOB="$(list_job '["1.7"]' "$NOW")"
 kc -n provisioning patch job "$JOB" --type merge -p '{"spec":{"suspend":true}}' >/dev/null; HELD_JOB="$JOB"
 kc -n provisioning delete resourcequota "$QUOTA" >/dev/null; QUOTA=""
 [ "$(kc -n provisioning get job "$JOB" -o json | jq '.status.succeeded // 0')" = 0 ] || setup_fail "the Job had ended before it was held"
@@ -508,6 +519,78 @@ wait_logins cpf-list '["1.8"]' "C12c, the list after the resume"
 expect_logins cpf-list in "C12c, resumed" owner 1.8
 expect_eq "$(count_events cpf-list logins-late)" 1 "lists that were reported as late, in all of C12: the refused one"
 pass "C12c: suspended right after the second file: 1.7 was dropped although the tenant was closed, every login that is left is closed, and opens again with the resume"
+
+step "C12d a list fails after its Job gave a new login its CONNECT, and is taken back"
+job_word() { kc -n provisioning get job "$1" -o json | jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type] | join(" ")'; } # job_word <Job>
+# may_connect <release>: t if its role holds CONNECT by name. No error when the role is gone.
+may_connect() { shared postgres "SELECT EXISTS (SELECT 1 FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a JOIN pg_roles r ON r.oid = a.grantee WHERE d.datname = '${O}' AND a.privilege_type = 'CONNECT' AND r.rolname = '$(login_role cpf-list "$1")')"; }
+# The migrator's table without its row: the mark of the owner is the last act of a Job without `owner`, and it fails there.
+shared "$O" "CREATE SCHEMA release AUTHORIZATION ${O}; CREATE TABLE release.state (one integer PRIMARY KEY, newest text, previous text, owner_mark boolean NOT NULL); ALTER TABLE release.state OWNER TO ${O}" >/dev/null
+L1="$(file_request cpf-list)"
+put_logins cpf-list "$T_RELEASER" '["1.8","1.9"]' 202
+L2="$(asked_request "$L1")"
+C12=$SECONDS
+wait_field cpf-list '(.loginsLate // "") != ""' true 600 "C12d, the failure"
+measure "C12d list asked for to failed and reported: $((SECONDS - C12)) s"
+JOB="$(list_job '["1.8","1.9"]' "$L2")"; [ -n "$JOB" ] || fail "C12d: the Job of the failed list is not there"
+expect_eq "$(job_word "$JOB")" Failed "the Job of the list with 1.9"
+grep -F "release.state has no row" <<<"$(kc -n provisioning logs "job/${JOB}" 2>&1 || true)" >/dev/null || fail "C12d: the Job did not fail at its last act"
+# Without these two the case shows nothing.
+OLD_JOB="$(list_job '["1.8"]' "$L1")"; [ -n "$OLD_JOB" ] || setup_fail "the Job of the list before is gone: nothing could vouch for the list that is taken back"
+expect_eq "$(job_word "$OLD_JOB") $(may_connect 1.9)" "Complete t" "the Job of the list before, and the CONNECT that the failed one gave to 1.9"
+shared "$O" "DROP SCHEMA release CASCADE" >/dev/null
+put_logins cpf-list "$T_OPERATOR" '["1.8"]' 202
+C12=$SECONDS
+L3="$(asked_request "$L2")"
+[ "$L3" != "$L1" ] || fail "C12d: the list that was taken back has the change of its first time"
+until second_file; do guard; [ $((SECONDS - C12)) -lt 900 ] || fail "C12d: no second file: $(file_lists cpf-list)"; sleep 1; done
+expect_eq "$(may_connect 1.9)" f "CONNECT of 1.9 when the second file is there"
+expect_eq "$(file_request cpf-list)" "$L3" "the change in the second file, which is that of the first"
+wait_logins cpf-list '["1.8"]' "C12d, the list that was taken back"
+measure "C12d list taken back to settled, two files with one Job: $((SECONDS - C12)) s"
+wait_for 60 "1.9 to be gone" roles_are "${O} ${O}__r_1_8" || fail "C12d: roles of cpf-list: $(login_roles cpf-list)"
+expect_eq "$(kept 1.9) $(kc -n data get secret "$(login_object cpf-list 1.9)-db" --ignore-not-found -o name) $(file_lists cpf-list)" '  [["1.8"],null]' "1.9: object, Secret, lists in the file"
+expect_logins cpf-list in "C12d, taken back" owner 1.8
+suspend cpf-list
+wait_field cpf-list .suspension applied 900 "C12d"
+expect_logins cpf-list closed "C12d, suspended" owner 1.8
+back_to_ready "C12d, the resume"
+expect_logins cpf-list in "C12d, resumed" owner 1.8
+expect_eq "$(count_events cpf-list logins-late)" 2 "lists that were reported as late, in all of C12: the refused one and the failed one"
+pass "C12d: the Job of the list before had run and was still there, and did not vouch: a Job took the CONNECT of 1.9 before the second file, its role is gone, and a suspension closed the tenant"
+
+step "C12e a list fails after its Job took the CONNECT of a login that leaves, and is taken back"
+# To begin with: 1.8 and 1.6, settled. The Job of that list has run, and nothing in the lists tells it from the one that is needed later.
+put_logins cpf-list "$T_RELEASER" '["1.8","1.6"]' 202
+wait_logins cpf-list '["1.8","1.6"]' "C12e, the list to go back to"
+expect_logins cpf-list in "C12e, control" owner 1.8 1.6
+bao_forward svc/openbao
+# entry_of: the logins that have a credential in OpenBao, by name alone, read as the provisioner
+entry_of() {
+  local token; token="$(bao_login provisioning provisioner provisioner)"
+  bao_curl -fsS -H @<(printf 'X-Vault-Token: %s\n' "$token") "${BAO}/v1/secret/data/tenants/tenant-cpf-list/logins" | jq -r '.data.data | keys | join(" ")'
+}
+expect_eq "$(entry_of) $(may_connect 1.6)" "r-1-6 r-1-8 t" "entry in OpenBao, and CONNECT of 1.6"
+L1="$(file_request cpf-list)"
+shared "$O" "CREATE SCHEMA release AUTHORIZATION ${O}; CREATE TABLE release.state (one integer PRIMARY KEY, newest text, previous text, owner_mark boolean NOT NULL); ALTER TABLE release.state OWNER TO ${O}" >/dev/null
+put_logins cpf-list "$T_RELEASER" '["1.8"]' 202
+L2="$(asked_request "$L1")"
+wait_field cpf-list '(.loginsLate // "") != ""' true 600 "C12e, the failure"
+JOB="$(list_job '["1.8"]' "$L2")"; [ -n "$JOB" ] || fail "C12e: the Job of the failed list is not there"
+expect_eq "$(job_word "$JOB")" Failed "the Job of the list without 1.6"
+OLD_JOB="$(list_job '["1.8","1.6"]' "$L1")"; [ -n "$OLD_JOB" ] || setup_fail "the Job of the list before is gone: nothing could vouch for the list that is taken back"
+expect_eq "$(job_word "$OLD_JOB") $(may_connect 1.6) $(entry_of)" "Complete f r-1-8" "the Job of the list before; CONNECT of 1.6 and the entry in OpenBao, as the failed Job left them"
+expect_eq "$(login_says cpf-list 1.6)" "no database" "1.6, which the failed list has shut out"
+shared "$O" "DROP SCHEMA release CASCADE" >/dev/null
+put_logins cpf-list "$T_OPERATOR" '["1.8","1.6"]' 202
+L3="$(asked_request "$L2")"
+[ "$L3" != "$L1" ] || fail "C12e: the list that was taken back has the change of its first time"
+wait_logins cpf-list '["1.8","1.6"]' "C12e, the list that was taken back"
+JOB="$(list_job '["1.8","1.6"]' "$L3")"; [ -n "$JOB" ] || fail "C12e: settled without a Job of its own"
+expect_eq "$(job_word "$JOB") $(may_connect 1.6) $(entry_of) $(file_lists cpf-list)" 'Complete t r-1-6 r-1-8 [["1.8","1.6"],null]' "its own Job, CONNECT of 1.6, entry in OpenBao, lists in the file, once it is settled"
+expect_logins cpf-list in "C12e, taken back" owner 1.8 1.6
+expect_eq "$(count_events cpf-list logins-late)" 3 "lists that were reported as late, in all of C12"
+pass "C12e: settled only when a Job of its own had given 1.6 its CONNECT and its entry in OpenBao again; the Job of the first time was still there and did not vouch"
 
 # ================================================================== end
 step "clean up"

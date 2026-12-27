@@ -129,6 +129,13 @@ fresh_clone() { rm -rf "${WORK}/tenants"; g clone --quiet "$GIT_URL" "${WORK}/te
 # signed_log: "<sha> <signature status> <signing fingerprint> <subject>", oldest first
 signed_log() { fresh_clone; g -C "${WORK}/tenants" log --reverse --format='%H %G? %GF %s' main; }
 
+# ------------------------------------------------------------------ OpenBao, after bao_forward
+bao_login() { # bao_login <namespace> <service account> <role>: prints a token
+  local jwt
+  jwt="$(kc -n "$1" create token "$2" --duration=10m)"
+  printf '{"role":"%s","jwt":"%s"}' "$3" "$jwt" | bao_curl -fsS -X POST --data-binary @- "${BAO}/v1/auth/kubernetes/login" | jq -r .auth.client_token
+}
+
 # ------------------------------------------------------------------ databases and probes
 psql_in() { # psql_in <namespace> <pod> <database> <sql>: as postgres over the local socket
   kc -n "$1" exec "$2" -c postgres -- psql -X -v ON_ERROR_STOP=1 -tA -d "$3" -c "$4"

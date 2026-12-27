@@ -8,5 +8,6 @@ ring: "standard"
 lifecycle: "suspended"
 move: "refused"
 logins: ["1.5", "1.4"]
+loginsRequest: "9d42e6b7"
 oldCopy: true
 stop: 123456789

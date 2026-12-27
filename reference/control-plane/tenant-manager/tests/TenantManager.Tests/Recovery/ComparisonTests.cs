@@ -1139,18 +1139,20 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     private static LoginList L(params string[] entries) => [.. entries];
 
     /// <summary>The tenant with its two lists in the row and in the file; null: that copy is not there.</summary>
-    private void Lists((LoginList? Logins, LoginList? Leave)? row, (LoginList? Logins, LoginList? Leave)? file, string state = TenantStates.Ready)
+    private void Lists((LoginList? Logins, LoginList? Leave)? row, (LoginList? Logins, LoginList? Leave)? file, string state = TenantStates.Ready, string? request = "0a0a0a0a")
     {
         _s.Tenant("acme", cluster: "active/1", list: "ready/1");
         if (row is var (logins, leave))
         {
-            _s.Registry.Seed(RecoveryScenario.Row("acme", state, 1) with { Logins = logins, LoginsLeave = leave });
+            _s.Registry.Seed(RecoveryScenario.Row("acme", state, 1) with { Logins = logins, LoginsLeave = leave, LoginsRequest = logins is null ? null : request });
         }
         if (file is var (named, leaving))
         {
-            _s.Push("acme", GitCliWriter.Render(new TenantSpec("acme", "prod", 1, "standard", "customer", "pool-a", "standard", Lifecycle.Active) { Logins = named, LoginsLeave = leaving }));
+            _s.Push("acme", GitCliWriter.Render(new TenantSpec("acme", "prod", 1, "standard", "customer", "pool-a", "standard", Lifecycle.Active) { Logins = named, LoginsLeave = leaving, LoginsRequest = named is null ? null : request }));
         }
     }
+
+    private string Request(LoginList logins, LoginList? leave) => LoginsRequests.OfIncident(_s.Incident, "acme", logins, leave);
 
     /// <summary>Row and file say the same afterwards, and a second comparison finds nothing to write.</summary>
     private async Task<Entry> RecoveredWith(LoginList? logins, LoginList? leave)
@@ -1160,6 +1162,8 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Assert.Equal((logins, leave), (_s.RowOf("acme")!.Logins, _s.RowOf("acme")!.LoginsLeave));
         var file = TenantFile.Parse("tenants/acme.yaml", _s.FileOf("acme")!);
         Assert.Equal((logins, leave is { Count: 0 } ? null : leave), (file.Logins, file.LoginsLeave));
+        var request = logins is null ? null : Request(logins, leave);
+        Assert.Equal((request, request), (_s.RowOf("acme")!.LoginsRequest, file.LoginsRequest));
         var again = Of(await _s.Compare());
         Assert.True(again.Row is null && again.File is null, $"{again.Row} {again.File}");
         return entry;
@@ -1187,17 +1191,41 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
     }
 
     [Fact]
-    public async Task WithoutAnyList_NothingChanges_AndARowThatIsSettledIsNotWritten()
+    public async Task WithoutAnyList_NothingChanges()
     {
         Lists((null, null), (null, null));
         Assert.Null((await RecoveredWith(null, null)).Row);
         Assert.DoesNotContain("logins", (await _s.Compare()).Text);
+        Assert.DoesNotContain("logins", _s.FileOf("acme"));
+    }
 
-        Lists((L("1.8"), null), (L("1.8"), null));
-        Assert.Null((await RecoveredWith(L("1.8"), null)).Row);
-        // Neither is one that waits.
-        Lists((L("1.8"), []), null);
-        Assert.Null((await RecoveredWith(L("1.8"), [])).Row);
+    /// <summary>
+    /// [1.7, 1.6] was settled, and the backup made. [1.7] took CONNECT from 1.6 and failed, so the completed Job of before stayed. Then the platform
+    /// was lost, and the stamp lives: row and file agree, and nobody knows of that request. Every list gets a value of this incident and
+    /// waits, whatever it was. The same incident gives the same value, and nothing is written again; the next incident another.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "0a0a0a0a")]
+    [InlineData("", "0a0a0a0a")]
+    [InlineData("1.5", "0a0a0a0a")]
+    [InlineData(null, null)]
+    public async Task EveryList_GetsAValueOfTheIncident_AndWaits_AlsoWhereRowAndFileAgree(string? leaves, string? request)
+    {
+        LoginList? leave = leaves is null ? null : leaves == "" ? [] : [leaves];
+        Lists((L("1.7", "1.6"), leave), (L("1.7", "1.6"), leave is { Count: > 0 } ? leave : null), request: request);
+
+        await RecoveredWith(L("1.7", "1.6"), leave ?? []);
+        var (first, file) = (_s.RowOf("acme")!.LoginsRequest, _s.FileOf("acme"));
+        Assert.NotEqual(request, first);
+
+        // Again under the same incident, also from the copies as they were before it.
+        Lists((L("1.7", "1.6"), leave), (L("1.7", "1.6"), leave is { Count: > 0 } ? leave : null), request: request);
+        await RecoveredWith(L("1.7", "1.6"), leave ?? []);
+        Assert.Equal((first, file), (_s.RowOf("acme")!.LoginsRequest, _s.FileOf("acme")));
+
+        _s.Incident = "INC-2";
+        await RecoveredWith(L("1.7", "1.6"), leave ?? []);
+        Assert.NotEqual(first, _s.RowOf("acme")!.LoginsRequest);
     }
 
     /// <summary>S2: the file is older than the cluster. The login of 1.8 lives, so it is named, or no suspension would close it and no file ever count as applied.</summary>
@@ -1255,7 +1283,7 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
         Lists((logins, null), (logins, null));
         _s.OwnerRole("acme", secret);
 
-        var entry = await RecoveredWith(logins, null);
+        var entry = await RecoveredWith(logins, []);
 
         Assert.Equal(note, entry.Notes.Any(n => n.Contains(secret) && n.Contains("a person looks")));
     }
@@ -1296,6 +1324,6 @@ public sealed class ComparisonTests(SignersFixture people) : IClassFixture<Signe
 
         await RecoveredWith(L("owner"), L("1.7"));
 
-        Assert.EndsWith("logins: [\"owner\"]\nloginsLeave: [\"1.7\"]\n", _s.FileOf("acme"));
+        Assert.EndsWith($"logins: [\"owner\"]\nloginsLeave: [\"1.7\"]\nloginsRequest: \"{Request(L("owner"), L("1.7"))}\"\n", _s.FileOf("acme"));
     }
 }

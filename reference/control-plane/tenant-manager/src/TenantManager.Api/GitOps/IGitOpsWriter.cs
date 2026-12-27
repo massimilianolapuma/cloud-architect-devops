@@ -48,6 +48,9 @@ public sealed record TenantSpec(
 
     /// <summary>Those that still exist and leave; null where none does.</summary>
     public LoginList? LoginsLeave { get; init; }
+
+    /// <summary>Of which request the lists are (<see cref="LoginsRequests"/>); null without a list, and for one from before this field.</summary>
+    public string? LoginsRequest { get; init; }
 }
 
 /// <summary>The fields of a move between hubs, in the order of the file.</summary>

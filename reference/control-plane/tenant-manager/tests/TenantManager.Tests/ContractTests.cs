@@ -639,6 +639,7 @@ public sealed class ContractTests : IDisposable
         Assert.Equal(("ready", """["1.8","owner"]""", true), (json.GetProperty("state").GetString(), json.GetProperty("logins").GetRawText(), json.GetProperty("loginsWait").GetBoolean()));
         Assert.Equal((EventKinds.ChangeLogins, "rolf"), (Assert.Single(_factory.Fake.Events).Kind, _factory.Fake.Events[0].Subject));
         Assert.Equal(OutboxKinds.ChangeLogins, Assert.Single(_factory.Fake.Outbox).Kind);
+        Assert.Matches("^[0-9a-f]{8}$", (await _factory.Fake.GetAsync("acme", default))!.LoginsRequest);
 
         // Without a list the two fields are there too.
         Has();
