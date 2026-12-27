@@ -22,6 +22,7 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client. It has a network of its own and joins the profile's while the cluster needs it, because no packet passes between two Podman networks there |
 | `lib.sh` | Archives of the servers, recovery to a moment, living Secrets compared with OpenBao |
 | `read-cluster.sh` | What a living cluster has of its tenants, for the comparison |
+| `read-transit-keys.sh` | The names of the keys in OpenBao's Transit, for the same: which belong to nobody. Its cases on a cluster are K1 and K2 of `t2.sh`. **They have not run yet** (written on 2026-12-27) |
 | `up.sh`, `before.sh`, `archives.sh`, `check.sh`, `after.sh`, `failures.sh`, `down.sh` | The stage, the proof, the clean-up |
 
 The parts of the platform are installed by the functions of `reference/gitops/bootstrap/parts.sh`, the same that `up.sh` of the bootstrap calls for a new one. The list of tenants is made and written by `tenant-manager` itself (`reference/control-plane/README.md`, "After a disaster").

@@ -29,6 +29,8 @@ Two people: one acts, one reads aloud. Every step is `REBUILD_BY=<name> ./rebuil
 | | An offboarder looks at each database and records its restore: `POST /data-restorations`. **Somebody else** resumes each tenant, one by one: `DELETE /tenants/<id>/suspension` | `ready` |
 | 15 | `15`: backups into new folders, a new archive. Suspend and resume one tenant. Stop the clock | The new archive |
 
+**`KEYS OF NOBODY` on the list.** Step 11 reads the names of the keys in OpenBao (`read-transit-keys.sh`), and the list names at its end each one that belongs to no tenant and to no move under way, with the reason. The writing deletes none. After step 15 the platform team looks at each once more, also at the other hub if the tenant moved, and deletes it by name. `KEYS NOT READ` means that nobody looked: OpenBao refused the names, for example a copy from before the role `platform-key-names`. It does not mean that there are none.
+
 **`--move-records` in step 11: has a tenant ever moved from or to another hub?** An empty registry cannot know, so a person says it, and the list that two people sign has it.
 
 | | Say | Before |

@@ -104,6 +104,9 @@ internal sealed class RecoveryScenario : IDisposable
 
     public bool ListMissing { get; set; }
 
+    /// <summary>The names of the keys in OpenBao; null: they were not read.</summary>
+    public IReadOnlyList<string>? TransitKeys { get; set; }
+
     public Func<string, Task>? Step { get; set; }
 
     /// <summary>The product of a tenant has an Application of its own.</summary>
@@ -240,7 +243,7 @@ internal sealed class RecoveryScenario : IDisposable
                 ["madeAt"] = ListMadeAt.ToString("O"), ["recordStore"] = RecordStoreOfTheList, ["tenants"] = new JsonArray(_known.Values.Select(n => (JsonNode?)n.DeepClone()).ToArray()),
             }),
             new Dictionary<string, string?> { ["pool-a"] = StampLost ? null : cluster, ["pool-b"] = Write("pool-b.json", ListOf(_onPoolB)) },
-            acceptEmpty, Restored, NoMovesBy) { StoreBy = StoreBy };
+            acceptEmpty, Restored, NoMovesBy) { StoreBy = StoreBy, TransitKeysFile = TransitKeys is null ? null : Write("transit.json", new JsonObject { ["kind"] = "TransitKeyNames", ["keys"] = new JsonArray(TransitKeys.Select(k => (JsonNode?)k).ToArray()) }) };
     }
 
     private RecoveryRun Run() => new(Registry, Repo.Options("recovery"), new RecoveryOptions

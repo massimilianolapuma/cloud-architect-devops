@@ -30,6 +30,9 @@ public sealed record RecoverySources(
 
     /// <summary>The product of a tenant has an Application of its own (<see cref="ProductLayout"/>).</summary>
     public bool ProductApart { get; init; }
+
+    /// <summary>The names of the keys in OpenBao's Transit; null when they were not read.</summary>
+    public TransitKeys? Keys { get; init; }
 }
 
 /// <summary>What the signed list does to a tenant file; <paramref name="Content"/> null: removes it.</summary>
@@ -78,6 +81,7 @@ public sealed class Comparison
 {
     private const string Heading = "COMPARISON OF THE TENANTS, incident ";
     private const string MadeAtHeading = "made at ";
+    private const string KeysName = "keys in OpenBao";
     private const string HourFormat = "yyyy-MM-ddTHH:mm:ssZ";
 
     /// <summary>What one copy says of the settings, for the generation it speaks of.</summary>
@@ -94,6 +98,9 @@ public sealed class Comparison
     public IReadOnlyList<(string Name, string State)> Sources { get; }
 
     public IReadOnlyList<Entry> Entries { get; }
+
+    /// <summary>What the keys in OpenBao are beside this list; null when their names were not read.</summary>
+    public KeyFindings? Keys { get; private init; }
 
     private readonly Lazy<string> _text;
 
@@ -138,7 +145,7 @@ public sealed class Comparison
             .Select(t => EntryOf(t.Key, sources, madeAt, rows.GetValueOrDefault(t.Key), files.GetValueOrDefault(t.Key),
                 offboards.GetValueOrDefault(t.Key), known.GetValueOrDefault(t.Key), t.Value, moves.GetValueOrDefault(t.Key) ?? Standing.None))
             .ToList();
-        return new Comparison(sources.Incident.Incident, madeAt, SourcesOf(sources), entries, oneMoment, sources.Signers);
+        return new Comparison(sources.Incident.Incident, madeAt, SourcesOf(sources), entries, oneMoment, sources.Signers) { Keys = sources.Keys?.Beside(entries) };
     }
 
     /// <summary>
@@ -1046,6 +1053,7 @@ public sealed class Comparison
             .Select(c => ($"cluster {c.Key}", c.Value is null ? "LOST, and a person said so" : $"{c.Value.Tenants.Count} tenants ({c.Value.Counts}), {c.Value.Digest}")));
         list.Add((Copies.Records, s.Moves is null ? $"NONE, and {s.NoMovesBy} says that this hub has taken part in no move" : $"{s.Moves.Records.Count} of {s.Moves.Hub}, {s.Moves.Digest}{(s.StoreBy is null ? "" : $"; OLDER than others knew it, and {s.StoreBy} say that what it lacked was brought back")}"
             + (s.Known?.Tenants.Any(t => t.Departed is null) == true ? "; the last known list does not say which ids have left, which is not a no" : "")));
+        list.Add((KeysName, s.Keys is null ? "NOT READ" : $"{s.Keys.Names.Count} names, {s.Keys.Digest}"));
         list.Add(("restored to", s.Restored.Text));
         list.Add(("incident file", $"{s.Incident.Orders.Count} orders, {s.Incident.Digest}"));
         return list;
@@ -1098,6 +1106,11 @@ public sealed class Comparison
         {
             Line($"IN DOUBT, written as closed, and closed until their records are here or two people settle it: {inDoubt}");
         }
+        Line(Keys is null ? "KEYS NOT READ: nobody looked in OpenBao, and this list does not say which keys there belong to nobody (read-transit-keys.sh, --transit-keys)."
+            : Keys.Without.Count > 0 ? $"KEYS IN OPENBAO: NOT THE WHOLE LIST, or not of this hub's OpenBao: {Keys.Without.Count} tenants that live here have no key in it. See the end of this list."
+            : Keys.Nobodys.Count > 0 ? $"KEYS OF NOBODY in OpenBao: {Keys.Nobodys.Count}, at the end of this list. The writing of this list deletes none: a person does, by name."
+            : Keys.Unclear.Count > 0 ? $"Keys in OpenBao: {Keys.Unclear.Count} cannot be told yet, because their tenants are not decided. See the end of this list."
+            : "Keys in OpenBao: none belongs to nobody.");
         if (!oneMoment)
         {
             Line("CONDITION: nobody said that the registry and OpenBao are of one moment (step 8). If OpenBao is older, keys of deleted tenants are back and are not counted here: see their notes.");
@@ -1158,6 +1171,27 @@ public sealed class Comparison
             if (e.Undecided is null && e.Row is null && e.File is null)
             {
                 Field("write", "nothing");
+            }
+        }
+        if (Keys is not null)
+        {
+            sb.Append('\n');
+            Line("KEYS IN OPENBAO, by their names in Transit; nobody read a key");
+            foreach (var (key, why) in Keys.Nobodys)
+            {
+                Field("nobody", $"{key}: {why}. A person looks once more, then deletes it by name");
+            }
+            foreach (var (key, why) in Keys.Unclear)
+            {
+                Field("open", $"{key}: {why}");
+            }
+            foreach (var id in Keys.Without)
+            {
+                Field("lacks", $"no key tenant-{id}, and that tenant lives here");
+            }
+            if (Keys.Others.Count > 0)
+            {
+                Field("other", $"not of a tenant: {string.Join(", ", Keys.Others)}");
             }
         }
         return sb.ToString();

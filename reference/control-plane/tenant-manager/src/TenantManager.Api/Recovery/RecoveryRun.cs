@@ -20,6 +20,9 @@ public sealed record RecoveryInputs(string IncidentFile, string? KnownListFile, 
     /// both lost shows nowhere. Without a sign that something is missing nobody is asked, and nothing is said.
     /// </summary>
     public IReadOnlyList<string> StoreBy { get; init; } = [];
+
+    /// <summary>The names of the keys in OpenBao's Transit; null: nobody read them, and the list says so.</summary>
+    public string? TransitKeysFile { get; init; }
 }
 
 /// <summary>What was written, and by whose signatures.</summary>
@@ -162,7 +165,7 @@ public sealed class RecoveryRun(IRecoveryStore store, GitOpsOptions gitOps, Reco
             throw new RecoveryRefusedException("the tenants repository is empty: if that is right, say so with --accept-empty-repository");
         }
         var removals = head.Sha is null ? [] : await repository.RemovalsAsync(head.Sha, ct);
-        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct), ProductApart = ProductApart };
+        return new RecoverySources(incident, await store.SnapshotAsync(ct), head, removals, known, clusters, inputs.Restored, moves, inputs.NoMovesBy, options.Signers.Select(g => $"{g.Name.Trim()} ({g.Fingerprint.ToUpperInvariant()})").Order(StringComparer.Ordinal).ToList(), storeBy) { ClosedIds = await store.ClosedIdsAsync(ct), ProductApart = ProductApart, Keys = inputs.TransitKeysFile is null ? null : TransitKeys.Parse(await TextAsync(inputs.TransitKeysFile, "names of the keys in OpenBao", ct)) };
     }
 
     /// <summary>

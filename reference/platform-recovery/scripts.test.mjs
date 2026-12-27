@@ -170,11 +170,34 @@ test('the root token of a try is revoked before the stop, or its owner is told',
 });
 test('steps 11 and 12 of a rebuild hand the witness of the moves to the comparison, and to the writing', () => {
   const text = readFileSync(join(here, 'rebuild.sh'), 'utf8'), part = (n) => new RegExp(`^step_${n}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)[0];
-  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${/^applied_says.*$/m.exec(text)[0]}\n${part(11)}\n${part(12)}\n`;
+  const start = `INC=INC-1 MOMENT=unknown FILE='{"clusters":["a=lost","b=f"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >&2; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }; read_transit_keys() { return 1; }\n${/^applied_says.*$/m.exec(text)[0]}\n${/^names_of_keys.*$/m.exec(text)[0]}\n${part(11)}\n${part(12)}\n`;
   let r = bash(`${start}step_11 --move-records "none:Bea" a=lost b=f; echo "$MADE" | jq -c .`); assert.equal(r.code, 0, r.err);
   assert.match(r.err, /SAID compare --move-records none:Bea --cluster a=lost --cluster b=f --out /); assert.match(r.out, /\{"moves":"none:Bea","clusters":\["a=lost","b=f"\]\}/);
   for (const args of ['', 'a=lost', '--move-records', '--move-records none a=lost', '--move-records none:Bea', '--move-records a=lost b=lost']) { r = bash(`${start}step_11 ${args}`); assert.notEqual(r.code, 0, args); assert.doesNotMatch(r.err, /SAID/, args); }
   r = bash(`${start}recovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "WARNING y"; echo "FOR THE OTHER HUB: /f"; echo "OK x"; }\nstep_12 l s t; echo "[$SAID]"`); assert.equal(r.code, 0, r.err);
   assert.match(r.out, /\[x\nFOR THE OTHER HUB: \/f\]/, 'what goes on the screen and into the incident file');
   assert.equal(readFileSync(join(r.dir, 'said'), 'utf8'), 'SAID apply --move-records none:Bea --cluster a=lost --cluster b=f --list l --signature s --signature t\n');
+});
+test('the names of the keys in OpenBao: a list, or nothing and a failure, never an empty list in its place', () => {
+  const run = (login, status, body) => bash(`. "${here}/read-transit-keys.sh"; BAO=http://b
+kc() { echo "$*" >> "$TMPDIR/asked"; echo a.jwt; }
+curl() { case "$*" in *auth/kubernetes/login*) cat >> "$TMPDIR/asked"; echo '${login}' ;; *"-X LIST"*/v1/transit/keys) local out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; ${status === 0 ? 'return 7' : `printf '%s' '${body}' > "$out"; printf ${status}`} ;; *) echo "asked for $*" >&2; return 9 ;; esac; }
+transit_names`);
+  const signed = '{"auth":{"client_token":"t"}}';
+  const good = run(signed, 200, '{"data":{"keys":["tenant-b","tenant-a--move-2","release"]}}'); assert.equal(good.code, 0, good.err);
+  assert.deepEqual(JSON.parse(good.out), { kind: 'TransitKeyNames', keys: ['release', 'tenant-a--move-2', 'tenant-b'] });
+  assert.match(readFileSync(join(good.dir, 'asked'), 'utf8'), /create token platform-key-names[^]*"role":"platform-key-names"/);
+  assert.deepEqual(JSON.parse(run(signed, 404, '{"errors":[]}').out).keys, []); // Transit is there and has none
+  for (const [login, status, body] of [['{"errors":["permission denied"]}', 200, '{"data":{"keys":[]}}'], [signed, 403, '{"errors":["permission denied"]}'], [signed, 404, '{"errors":["no handler for route"]}'], [signed, 200, '{}'], [signed, 200, '{"data":{"keys":null}}'], [signed, 503, 'sealed'], [signed, 0, '']]) {
+    const r = run(login, status, body); assert.notEqual(r.code, 0, `${status} ${body}`); assert.equal(r.out, ''); assert.match(r.err, /read-transit-keys: /);
+  }
+});
+test('a rebuild gives the comparison the names of the keys, the same ones to the writing, and goes on without them', () => {
+  const text = readFileSync(join(here, 'rebuild.sh'), 'utf8'), part = (n) => new RegExp(`^step_${n}\\(\\) \\{[^]*?^\\}`, 'm').exec(text)[0];
+  const start = `INC=INC-1 MOMENT=unknown CTX=cad FILE='{"clusters":["a=lost"],"moves":"none:Bea"}'\nrecovery() { echo "SAID $*" >> "$TMPDIR/said"; echo "OK x"; }; still() { :; }; git_writers_agree() { :; }; kc() { :; }\n${/^applied_says.*$/m.exec(text)[0]}\n${/^names_of_keys.*$/m.exec(text)[0]}\n${part(11)}\n${part(12)}\n`;
+  const r = bash(`${start}read_transit_keys() { echo '{"kind":"TransitKeyNames","keys":[]}'; }\nstep_11 --move-records none:Bea a=lost; L="$(ls "\${STATE}"/lists/*.json)"; step_12 "\${L%.keys.json}.txt" s t`); assert.equal(r.code, 0, r.err);
+  const [compare, apply] = readFileSync(join(r.dir, 'said'), 'utf8').trim().split('\n'), file = / --transit-keys (\S+\.keys\.json)/;
+  assert.match(compare, file); assert.equal(file.exec(apply)[1], file.exec(compare)[1]);
+  const without = bash(`${start}read_transit_keys() { return 1; }\nstep_11 --move-records none:Bea a=lost; ls "\${STATE}/lists"`); assert.equal(without.code, 0, without.err);
+  assert.doesNotMatch(readFileSync(join(without.dir, 'said'), 'utf8'), /transit-keys/); assert.match(without.out, /NOT read/); assert.doesNotMatch(without.out, /json/);
 });
