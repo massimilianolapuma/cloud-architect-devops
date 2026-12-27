@@ -8,7 +8,8 @@ import { STEPS, build, builds, cleanup, commit, git, keys, productSchema, step, 
 import { chmodSync, writeFileSync } from 'node:fs';
 import { parseRelease, renderRelease } from './format.mjs';
 import { Repo } from './repo.mjs';
-import { adopt, follow, giveBack, snapshot } from './release-writer.mjs';
+import { logins } from './logins.mjs';
+import { adopt, approve, follow, giveBack, snapshot } from './release-writer.mjs';
 
 after(cleanup);
 const OWN = ['1.5.0', '1.6.0', '1.7.0', '1.7.1', '1.8.0', '1.8.1', '1.9.0'];
@@ -199,14 +200,22 @@ test('F12 a premium tenant in its window does not get what was taken back either
     await go_(); assert.equal(at(w, 'prime'), '1.6.2', `with the state: ${state}`);
   }
 });
-test('F12 an emergency way back passes over a tenant that never had that release, and says that it stays where it is', async () => {
-  const w = start({ id: 'acme' }, { id: 'bare' }); await go(w, '1.6.0'); await go(w, '1.7.0'); put(w, { id: 'bare', logins: ['1.7'] }, { id: 'young', logins: ['1.7'] }, { id: 'other', logins: ['1.7', '1.6'] }); await run(w); assert.deepEqual([buildOf(w, 'young'), buildOf(w, 'other')], ['1.7.0', '1.7.0']);
+test('F12 an emergency way back passes over a tenant whose file does not name the login of that release, and says that it stays where it is', async () => {
+  const w = start({ id: 'acme' }, { id: 'bare' }); await go(w, '1.6.0'); await go(w, '1.7.0'); put(w, { id: 'bare', logins: ['1.7'] }, { id: 'young', logins: ['1.7'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.0', 'a new tenant: its first list has its first release alone');
   const said = []; const r = await go(w, '1.6.0', { ...urgent, log: (l) => said.push(l) });
-  assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), buildOf(w, 'other')], ['1.6.0', '1.7.0', '1.7.0']); assert.equal(buildOf(w, 'bare'), '1.7.0'); assert.deepEqual(r.stays, ['bare', 'other', 'young']);
-  assert.match(said.join('\n'), /bare: STAYS ON 1\.7\.0, a person has to act: .*does not name the login of 1\.6/); assert.match(said.join('\n'), /other: STAYS ON 1\.7\.0, a person has to act: it never had 1\.6/);
-  assert.match(git(w.nonprod, 'log', '-1', '--format=%B', 'origin/main'), /Stays-behind: bare, other, young/);
+  assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'bare'), buildOf(w, 'young'), r.stays], ['1.6.0', '1.7.0', '1.7.0', ['bare', 'young']]);
+  for (const id of ['bare', 'young']) assert.match(said.join('\n'), new RegExp(`${id}: STAYS ON 1\\.7\\.0, a person has to act: .*does not name the login of 1\\.6`));
+  assert.match(git(w.nonprod, 'log', '-1', '--format=%B', 'origin/main'), /Stays-behind: bare, young/);
   // Alone at its step: nothing is written, and the refusal says why.
-  const v = start({ id: 'young', logins: ['1.7'] }); await go(v, '1.7.0'); await writesNothing(v, 'test', () => go(v, '1.6.0', urgent), /nobody at step all can take 1\.6\.0.*young: it never had 1\.6/);
+  const v = start({ id: 'young', logins: ['1.7'] }); await go(v, '1.7.0'); await writesNothing(v, 'test', () => go(v, '1.6.0', urgent), /nobody at step all can take 1\.6\.0.*young: .*login of 1\.6/);
+});
+test('F12 an emergency takes a tenant along that arrived with the later release, or was restored to it', async () => {
+  for (const [older, later, newer, logins] of [['1.6.0', '1.7.0', '1.7.1', ['1.7', '1.6']], ['1.6.2', '1.7.5', '1.7.6', undefined]]) {
+    const w = start({ id: 'acme', logins }, { id: 'rest', logins }); w.record('1.7.6'); for (const v of [older, later, newer]) await go(w, v); put(w, { id: 'rest', logins, lifecycle: 'suspended' });
+    await giveBack(w.opts('test', { tenant: 'rest', build: later, approval: { action: 'return', env: 'test', build: later, tenant: 'rest', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } }));
+    put(w, { id: 'rest', logins }, { id: 'arr', logins, arrivalChart: builds[later].chart }, { id: 'young', logins: logins && ['1.7'] }); await run(w); assert.deepEqual(['rest', 'arr', 'young'].map((id) => buildOf(w, id)), [newer, later, newer]);
+    const r = await go(w, older, urgent); assert.deepEqual([['acme', 'rest', 'arr', 'young'].map((id) => buildOf(w, id)), r.stays], [[older, older, older, newer], ['young']]);
+  }
 });
 test('F12 an emergency back to a build that works as the owner is not held up by a tenant that the owner has left', async () => {
   const w = start({ id: 'acme', logins: ['1.7', 'owner'] }); await go(w, '1.6.2'); await go(w, '1.7.0'); put(w, { id: 'young', logins: ['1.7'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.0');
@@ -231,8 +240,44 @@ test('F12 a history that cannot be read is not taken for a first release', async
   const w = start({ id: 'acme', logins: undefined }); commit(w.nonprod, keys.writer, 'odd', { [pathOf('acme')]: 'what: "is this"\n' }); commit(w.nonprod, keys.writer, 'gone', { [pathOf('acme')]: null });
   await writesNothing(w, 'test', () => go(w, '1.6.2', { state: undefined }), /nobody.*history of its release file cannot be read/);
 });
-test('F12 an emergency is not held up by a newer tenant whose file the older chart refuses', async () => {
-  const old = productSchema(); for (const f of ['logins', 'loginsLeave', 'loginsRequest']) delete old.properties[f]; build('1.6.3', { extra: withSchema(old) });
-  const w = start({ id: 'acme', logins: undefined }); w.record('1.6.3'); await go(w, '1.6.3'); await go(w, '1.7.5'); put(w, { id: 'young', logins: ['1.7', 'owner'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.5');
-  const r = await go(w, '1.6.3', urgent); assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'young'), r.stays], ['1.6.3', '1.7.5', ['young']]);
+const before_ = () => { const old = productSchema(); for (const f of ['logins', 'loginsLeave', 'loginsRequest']) delete old.properties[f]; return withSchema(old); };
+test('F12 an emergency is not held up by a tenant whose file the older chart refuses', async () => {
+  build('1.6.3', { extra: before_() }); const w = start({ id: 'acme', logins: undefined }, { id: 'ahead', logins: undefined }); w.record('1.6.3'); await go(w, '1.6.3'); await go(w, '1.7.5');
+  // `ahead` had 1.6.3 and has got the list for 1.8 since: the pipeline asks for it although 1.6.3 would refuse the file, or no tenant would ever begin.
+  let list; await logins(w.opts('test', { state: w.state('test'), build: '1.8.0', tenant: 'ahead', ask: async (_, __, l) => { list = l; return { status: 202 }; } })); assert.deepEqual(list, ['1.8', 'owner']);
+  put(w, { id: 'ahead', logins: list }, { id: 'young', logins: ['1.7', 'owner'] }); await run(w); assert.equal(buildOf(w, 'young'), '1.7.5'); const said = [];
+  const r = await go(w, '1.6.3', { ...urgent, log: (l) => said.push(l) }); assert.deepEqual([['acme', 'ahead', 'young'].map((id) => buildOf(w, id)), r.stays], [['1.6.3', '1.7.5', '1.7.5'], ['ahead', 'young']]);
+  assert.match(said.join('\n'), /ahead: STAYS ON 1\.7\.5, a person has to act: the chart of 1\.6\.3 refuses its file .*logins/);
+});
+test('F12 nor by one on another build of the same release', async () => {
+  build('1.7.4', { extra: before_() }); const w = start({ id: 'acme', logins: undefined }, { id: 'ahead', logins: undefined }); w.record('1.7.4'); await go(w, '1.7.4'); await go(w, '1.7.5'); put(w, { id: 'ahead', logins: ['1.8', 'owner'] });
+  const r = await go(w, '1.7.4', urgent); assert.deepEqual([buildOf(w, 'acme'), buildOf(w, 'ahead'), r.stays], ['1.7.4', '1.7.5', ['ahead']]);
+  await go(w, '1.7.5'); await writesNothing(w, 'test', () => go(w, '1.7.4', { ...urgent, again: 'ahead' }), /not in place/);
+});
+test('F12 what is wrong with the build itself still stops an emergency for everybody', async () => {
+  const job = 'apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: n}\nspec: {jobTemplate: {spec: {activeDeadlineSeconds: 60}}}\n';
+  build('1.6.5', { extra: { 'later.yaml': `{{- if .Values.logins }}\n${job}{{- end }}\n` } }); // leaves a CronJob on, in the file of one tenant alone
+  const w = start({ id: 'acme', logins: undefined }, { id: 'ahead', logins: ['1.8', 'owner'] }); w.record('1.6.5'); await go(w, '1.6.2'); await go(w, '1.7.5');
+  await writesNothing(w, 'test', () => go(w, '1.6.5', urgent), /CronJob/);
+  w.record('1.6.0', { chart: `sha256:${'0'.repeat(64)}` }); await writesNothing(w, 'test', () => go(w, '1.6.0', urgent), /./); w.record('1.6.0', { commit: 'd'.repeat(40) }); await writesNothing(w, 'test', () => go(w, '1.6.0', urgent), /commit/);
+});
+test('F12 an older build than the newest one is no ordinary promotion, although nobody at the first step has the newer; follow names what it withholds', async () => {
+  const w = world(); for (const v of PROD) w.record(v); const hq = { id: 'hq', ring: 'internal' }; await prod(w, '1.6.1'); putProd(w, { ...hq, lifecycle: 'suspended' }); await prod(w, '1.7.5'); putProd(w, hq, { id: 'late' });
+  await assert.rejects(prod(w, '1.6.2', ['internal']), /1\.6\.2 is older than 1\.7\.5.*emergency/s); assert.equal(at(w, 'hq'), '1.6.1');
+  const said = []; const log = (l) => said.push(l); await follows(w, { log }); assert.deepEqual([at(w, 'hq'), at(w, 'late')], ['1.7.5', '1.7.5']); assert.equal(said.filter((l) => /withheld/.test(l)).length, 0, 'nothing is withheld');
+  await prod(w, '1.7.6', ['internal']); assert.equal(at(w, 'hq'), '1.7.6', 'control: a newer build');
+  // The emergency takes both back; whoever is behind them is told why nothing comes.
+  await prod(w, '1.6.2', ['internal'], urgent); putProd(w, { id: 'later' }); await follows(w, { log }); assert.equal(at(w, 'later'), '1.6.1'); const held = said.filter((l) => /withheld/.test(l)).join('\n');
+  for (const v of ['1.7.5', '1.7.6']) assert.match(held, new RegExp(`${v.replaceAll('.', '\\.')} is withheld: .*1\\.6\\.2.*internal`));
+});
+test('F12 follow names a build that was refused, and one that a premium tenant does not get yet', async () => {
+  const w = world(); for (const v of PROD) w.record(v); await prod(w, '1.6.1'); await prod(w, '1.6.2', STEPS, urgent); const said = async (more) => { const l = []; await follows(w, { log: (x) => l.push(x), ...more }); return l.join('\n'); };
+  putProd(w, { id: 'late' }); assert.match(await said({ openWindows: ['prime'] }), /1\.6\.2 is withheld from premium tenants: .*approval/); assert.equal(at(w, 'prime'), '1.6.1');
+  await approve(w.opts('prod', { build: '1.6.2', decision: 'approved', approval: { action: 'approve', env: 'prod', build: '1.6.2', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } }));
+  assert.doesNotMatch(await said({}), /withheld/, 'control: approved, and no premium window is open'); await prod(w, '1.7.5', ['internal'], urgent);
+  await approve(w.opts('prod', { build: '1.7.5', decision: 'refused', approval: { action: 'approve', env: 'prod', build: '1.7.5', startedBy: 'sara', approvedBy: 'piero', url: 'https://x.invalid' } })); assert.match(await said({}), /1\.7\.5 is withheld: it was refused/);
+});
+test('F12 follow names a build whose approval is overdue', async () => {
+  const w = world(); for (const v of PROD) w.record(v); await prod(w, '1.6.1'); await prod(w, '1.6.2', STEPS, urgent); const said = async (more) => { const l = []; await follows(w, { log: (x) => l.push(x), ...more }); return l.join('\n'); };
+  putProd(w, { id: 'later' }); assert.match(await said({ now: new Date(Date.now() + 30 * 86400e3) }), /1\.6\.2 is withheld: .*overdue/); assert.equal(at(w, 'later'), '1.6.1');
 });

@@ -28,7 +28,8 @@ export function renderChart(chart, { tenantText, releaseText, expected }) {
     for (const [k, v] of Object.entries(expected)) args.push('--set-string', `${k}=${v}`);
     const rendered = execFileSync('helm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); renders.set(key, rendered); return rendered;
   } catch (e) {
-    throw new Error(`the chart refuses the files: ${(e.stderr || e.message).trim()}`);
+    // refused: Helm ran and said no. Without it something is wrong here, and nothing is known about the chart.
+    throw Object.assign(new Error(`the chart refuses the files: ${(e.stderr || e.message).trim()}`), { refused: Number.isInteger(e.status) && Boolean(e.stderr) });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -192,6 +193,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const without = (fields) => tenantText.replace(new RegExp(`^(${fields.join('|')}):.*\n`, 'gm'), '');
   const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
   const checked = new Set(); // most states render the same
+  let ownFile = true; // the tenant's own file, open and closed; the sweep below asks about the chart
   let look = (what, text, suspended, mayFail = false) => {
     try {
       let rendered;
@@ -199,7 +201,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
       if (checked.has(`${suspended} ${rendered}`)) return;
       checkObjects(rendered, { suspended, allowHooks });
       checked.add(`${suspended} ${rendered}`);
-    } catch (e) { throw new Error(`with ${what}: ${e.message}`); }
+    } catch (e) { throw Object.assign(new Error(`with ${what}: ${e.message}`), { refused: ownFile && e.refused === true }); }
   };
   const check = (lifecycle, move) => look(`lifecycle ${lifecycle}${move ? ` and move ${move}` : ''}`,
     `${without(['lifecycle', 'move', 'productWaits'])}lifecycle: "${lifecycle}"\n${move ? `move: "${move}"\n` : ''}`,
@@ -213,7 +215,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   // The other words once for each chart in a run, with the first tenant: so many renders for each would be minutes.
   const chart = digest(tgz);
   if (swept.has(chart)) return;
-  const all = []; const later = look; look = (...one) => all.push(one);
+  ownFile = false; const all = []; const later = look; look = (...one) => all.push(one);
   for (const move of Object.keys(MOVES)) check('active', move);
   check('purge', '');
   const rest = without(['lifecycle', 'move', 'productWaits', 'tier', 'ring', 'oldCopy', 'arrival', 'rehearsal', 'encryptedColumns', ...Object.keys(LEFT)]);
