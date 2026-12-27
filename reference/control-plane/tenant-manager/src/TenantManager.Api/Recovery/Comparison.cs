@@ -880,7 +880,9 @@ public sealed class Comparison
         }
     }
 
-    /// <summary>Whether the logins of the row that is there need no writing: one that is of this incident already, and was settled since, stays settled.</summary>
+    /// <summary>Whether the logins of the row that is there need no writing: it has the lists and the value of this
+    /// incident already. One that was settled since stays settled only if nothing left with it: the value counts what leaves, so after a second file, or
+    /// an ordinary request, it is another one, and row and file are written again. That costs one more Job, which changes nothing.</summary>
     private static bool SameLogins(Tenant wanted, Tenant now) => wanted.Logins == now.Logins && wanted.LoginsRequest == now.LoginsRequest
         && (wanted.LoginsLeave == now.LoginsLeave || (now.LoginsLeave is null && wanted.LoginsLeave is null or { Count: 0 }));
 

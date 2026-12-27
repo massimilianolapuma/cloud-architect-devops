@@ -96,7 +96,9 @@ over turns it on last of all: `reference/gitops/split/README.md`, "Days later".
   disaster reads the same, and writes both fields.
 - **After a disaster** the file has the say. A login that only the living cluster knows goes into `loginsLeave`; `owner` is never added to a list.
   **Every list gets a new `loginsRequest`, and waits, also where row and file agree**: a later request, and what its Job did, may be lost. The value comes from the name
-  of the incident, the tenant and the lists, so a comparison that is made again writes the same files. It costs one Job for each tenant with a list.
+  of the incident, the tenant and the lists, so a comparison that is repeated before the service works again writes the same files. It costs one Job for each tenant with a list.
+  Once the service has worked in between, what leaves may be gone or a request may have come: then the same incident gives another value, row and file are written
+  again, and one more Job runs, which does no harm.
 
 They stand after `lifecycle`, `move` and `productWaits`, and before `oldCopy`, one line each, a space after every comma. Examples: `examples-logins/`, byte for byte
 what the service writes.
