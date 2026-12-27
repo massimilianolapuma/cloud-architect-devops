@@ -111,10 +111,18 @@ const changing = (list, kind = 'Role') => [...new Set(list.filter(([, merged, no
 const refusedSteps = (list, more) => [...new Set(ask(list.flatMap(([, merged, now, living]) => [[merged, living], [now, merged]]), { both: false, ...more }).filter((a) => a.messages.length).map((a) => `${a.what}: ${a.messages}`))];
 const elsewhere = () => ['active', 'suspended', 'purge'].map((lifecycle) => file({ tier: 'premium', lifecycle, databaseServer: 'tenant-acme--inc44' })); // another recovery
 test('W1 from each state of a tenant to each other: what Argo CD adds to a living Role or RoleBinding passes, and the apply after it', () => {
-  const list = steps([...Object.values(states()), ...elsewhere()].flatMap((text) => tenant(text)));
+  const list = steps([...Object.values({ ...states(), ...listed() }), ...Object.values(listed('acme', ['2.0', '1.9', '1.8', '1.7'])), ...elsewhere()].flatMap((text) => tenant(text)));
   // These have another content under the same name. One more here needs a look: what may its Role hold in between?
-  assert.deepEqual(changing(list), ['Role here ca-reader-acme', 'Role here provision-tenant-acme']);
+  assert.deepEqual(changing(list), ['Role data move-tenant-acme--owner', 'Role data provision-tenant-acme', 'Role here ca-reader-acme', 'Role here provision-tenant-acme']);
+  assert.deepEqual(changing(list, 'RoleBinding'), []);
   assert.deepEqual(refusedSteps(list), []);
+});
+// The rules of the first list of a living tenant, as seen on the cluster on 2026-12-27, for another tenant.
+const MERGED = ['tenant-acme-db', 'tenant-acme--owner-db', 'tenant-acme--r-1-5-db'].map((n) => ({ apiGroups: [''], resources: ['secrets'], resourceNames: [n], verbs: ['get'] }));
+test('W1 the stand-in for `kubectl auth reconcile` makes what was seen on the cluster', () => {
+  const role = (text) => pick(tenant(text), 'Role', 'provision-tenant-acme'); const living = role(file()); const now = role(file({ logins: ['1.5'], loginsLeave: ['owner'] }));
+  const merged = reconciled(living, now); assert.deepEqual(merged.rules, MERGED);
+  assert.deepEqual(reconciled(merged, now).rules, MERGED, 'what is there is not added again'); assert.deepEqual(reconciled(merged, living).rules, MERGED, 'and nothing is taken away');
 });
 // Changes of a Role that are refused, `name` being a Secret that it may have.
 const beyond = (name) => {
@@ -128,6 +136,16 @@ const beyond = (name) => {
     ['an address', rules((r) => { r.push({ nonResourceURLs: ['/metrics'], verbs: ['get'] }); })], ['an address beside its Secrets', rules((r) => { r[0].nonResourceURLs = ['*']; })],
   ].map(([what, change]) => [what, change, why]);
 };
+test('W3 a Role in `data` that changes with a list holds the Secrets of its own tenant, in one rule or in several, and nothing else', () => {
+  const why = /a Role in data is not one/; const with_ = (o, rules) => Object.assign(structuredClone(o), { rules: structuredClone(rules) });
+  const provision = pick(tenant(LISTED), 'Role', 'provision-tenant-acme'); const move = pick(tenant(examples.departing), 'Role', 'move-tenant-acme--owner');
+  refuses(provision, beyond('tenant-acme--r-1-8-db')); refuses(with_(provision, MERGED), beyond('tenant-acme-db'));
+  refuses(with_(provision, MERGED), ['tenant-acme-1-6--r-1-8-db', 'tenant-acme--r-1-db', 'tenant-acme--r-01-8-db', 'tenant-acme--r-1-10000-db', 'tenant-acme--r-1-8', 'tenant-acme-r-1-8-db', 'tenant-acme-app', 'tenant-acme-ca', 'tenant-acme-corp--owner-db', 'shared-ca'].map((n) => [n, (o) => { o.rules[1].resourceNames = [n]; }, why]));
+  // The account of a move: the two of the owner, and no login.
+  refuses(with_(move, MERGED.slice(0, 2)), [...beyond('tenant-acme--owner-db'), ['a login of a release', (o) => { o.rules.push(structuredClone(MERGED[2])); }, why]]);
+  // Not for the source of a change of tier: that Role never changes.
+  refuses(pick(tenant(file({ tier: 'premium', move: 'standard-to-premium' })), 'Role', 'provision-tenant-acme--source'), [['the second Secret of the owner', (o) => { o.rules.push(MERGED[1]); }, why]]);
+});
 test('W3 a Role of a premium tenant that goes to another server holds the Secret of its own servers, in one rule or in several, and nothing else', () => {
   const premium = tenant(file({ tier: 'premium', databaseServer: 'tenant-acme--inc43' })); const why = /a Role in the tenant's namespace is not one/;
   for (const [name, end, other] of [['provision-tenant-acme', 'app', 'ca'], ['ca-reader-acme', 'ca', 'app']]) {
@@ -371,7 +389,7 @@ test('W3 the logins of the releases: what the Job may read and is told, what the
   const why = /not one that the tenant chart makes/; const what = /an argument of a Job/; const label = /platform object/; const objects = tenant(LISTED);
   const names = (list) => (o) => { o.rules[0].resourceNames = list; }; const own = ['tenant-acme--owner-db', 'tenant-acme--r-1-8-db'];
   refuses(pick(objects, 'Role', 'provision-tenant-acme'), [...OTHERS.flatMap((id) => [[`a login of ${id}`, names([...own, `tenant-${id}--r-1-8-db`]), why], [`the owner ${id}`, names([`tenant-${id}-db`, own[1]]), why]]),
-    ['the logins without the owner', names([own[1]]), why], ['both passwords of the owner', names(['tenant-acme-db', ...own]), why], ['the owner behind', names([own[1], own[0]]), why], ['the CA with its key', names([...own, 'shared-ca']), why], ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['none, which is every one', names([]), why]]);
+    ['the CA with its key', names([...own, 'shared-ca']), why], ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['none, which is every one', names([]), why]]);
   for (const n of [0, 1, 12]) assert.deepEqual(ask([(() => { const o = structuredClone(pick(objects, 'Role', 'provision-tenant-acme')); names([own[0], ...Array.from({ length: n }, (_, i) => `tenant-acme--r-1-${i}-db`)])(o); return o; })()])[0].messages, [], `${n} logins`);
   for (const [text, job] of [[LISTED, /^provision-/], [file({ logins: ['1.8'], lifecycle: 'purge' }), /^end-sessions-/], [`${examples.departing}logins: ["1.8"]\n${REQUEST}`, /--out-/]]) refuses(pick(tenant(text), 'Job', job), [
     ...['', '1', '1.8,', ',1.8', '1.8 1.7', '1.8;1.7', 'tenant_globex__r_1_8', '1.8,postgres', '01.8', '1.10000', '1.8,owner,', 'OWNER', Array(13).fill('1.8').join()].map((v) => [`the list '${v}'`, arg('--logins', v), what]), ['two lists', pod((_, c) => c.args.push('--logins', '1.8')), what],
@@ -396,7 +414,7 @@ test('W3 the account of a move reads the owner\'s Secret, and no login of a rele
   for (const [lists, owner] of [['', 'tenant-acme-db'], [`logins: ["1.8", "owner"]\n${REQUEST}`, 'tenant-acme-db'], [`logins: ["1.8"]\nloginsLeave: ["owner"]\n${REQUEST}`, 'tenant-acme--owner-db']]) for (const run of ['departing', 'arriving', 'copied', 'rehearsal-source']) {
     const objects = tenant(examples[run] + lists); const role = pick(objects, 'Role', 'move-tenant-acme--owner');
     assert.deepEqual(role.rules, [{ apiGroups: [''], resources: ['secrets'], resourceNames: [owner], verbs: ['get'] }]);
-    refuses(role, [['a login of a release', names(['tenant-acme--r-1-8-db']), why], ['the owner and a login', names([owner, 'tenant-acme--r-1-8-db']), why], ['both of the owner', names(['tenant-acme-db', 'tenant-acme--owner-db']), why], ['another tenant\'s owner', names(['tenant-acme-owner-db']), why],
+    refuses(role, [['a login of a release', names(['tenant-acme--r-1-8-db']), why], ['the owner and a login', names([owner, 'tenant-acme--r-1-8-db']), why], ['another tenant\'s owner', names(['tenant-acme-owner-db']), why],
       ['every Secret', (o) => { delete o.rules[0].resourceNames; }, why], ['another verb', (o) => { o.rules[0].verbs.push('list'); }, why], ['another name', (o) => { o.metadata.name = 'move-tenant-acme-owner'; track(o, 'tenant-acme'); }, why]]);
     refuses(pick(objects, 'RoleBinding', 'move-tenant-acme--owner'), [['the provisioner\'s Role', (o) => { o.roleRef.name = 'provision-tenant-acme'; }, why], ['another tenant\'s account', (o) => { o.subjects[0].name = 'tenant-globex'; }, why], ['that name in the tenant\'s namespace', (o) => { o.subjects[0].namespace = 'tenant-acme'; }, why], ['one more', (o) => { o.subjects.push({ ...o.subjects[0], name: 'provisioner' }); }, why]]);
     refuses(pick(objects, 'RoleBinding', 'provision-tenant-acme'), [['the account of the move', (o) => { o.subjects.push({ kind: 'ServiceAccount', name: 'tenant-acme', namespace: 'provisioning' }); }, why]]);
@@ -692,14 +710,14 @@ const PASSES = [
   [/./, /^\/metadata\/(labels|annotations)\/(tenant\.cad~1(tier|env|lifecycle|generation|move|stop|mode|rehearsal)|app\.kubernetes\.io~1(part-of|component)|pod-security\.kubernetes\.io~1warn|argocd\.argoproj\.io~1sync-wave) gone$/, 'a label, a warning or an order less, on this tenant\'s own object'],
   [/./, /^\/metadata\/annotations\/(argocd\.argoproj\.io~1sync-options|cnpg\.io~1hibernation) gone$/, 'a purge takes the mark off, a resume wakes the server. A product can do it to its own tenant\'s data, which it can delete anyway'],
   [/^(Namespace|NetworkPolicy|ResourceQuota|LimitRange|ServiceAccount|RoleBinding)$/, /^\/metadata\/annotations\/argocd\.argoproj\.io~1compare-options gone$/, 'without it an object that the file does not name shows as OutOfSync, which closes and opens nothing'],
-  [/^Role$/, /^\/rules\/(0\/resourceNames\/)?-$/, 'the same Secret of this tenant\'s server twice, in one rule or in two', (o) => /^tenant-acme(--inc43)?-(app|ca)$/.test(o.rules[0].resourceNames?.[0])],
+  [/^Role$/, /^\/rules\/(0\/resourceNames\/)?-$/, 'the same Secret of this tenant twice, in one rule or in two', (o) => /^((provision|move)-tenant-acme(--owner)?|ca-reader-acme)$/.test(o.metadata.name) && Boolean(o.rules[0].resourceNames)],
   [/^NetworkPolicy$/, /^\/spec\/podSelector gone$/, 'an empty selector is the same'],
   [/^Job$/, /^\/spec\/(completionMode|completions|manualSelector|parallelism|podReplacementPolicy|selector|suspend|template\/metadata|template\/spec\/(dnsPolicy|schedulerName|serviceAccount|terminationGracePeriodSeconds|containers\/0\/terminationMessage|volumes\/\d\/secret\/defaultMode)).* gone$/, 'the API server fills it in with the one value that is allowed; no rule selects by the labels'],
   [/^Pod$/, /^\/spec\/(dnsPolicy|preemptionPolicy|priority|restartPolicy|schedulerName|serviceAccount|serviceAccountName|tolerations|containers\/0\/terminationMessage(Path|Policy)) gone$/, 'the API server fills it in with the one value that is allowed'],
   [/^Job$/, /^\/metadata\/labels\/tenant\.cad~1logins(-request)? gone$/, 'without it tenant-manager does not take the Job for that of the list, and waits'],
   // The number of logins is free: one of its own less, or one twice.
   [/^DatabaseRole$/, /^\/spec\/inRoles\/-?$/, 'the owner is a member of one of its own logins less, or of one twice: no right of another tenant'],
-  [/^Role$/, /^\/rules\/0\/resourceNames\/-$/, 'the same Secret of this tenant named twice', (o) => /--r-/.test(o.rules[0].resourceNames.at(-1))],
+  [/^Role$/, /^\/rules\/0\/resourceNames\/$/, 'one of its own Secrets less', (o) => /--r-/.test(o.rules[0].resourceNames.at(-1))],
   [/^PersistentVolumeClaim$/, /^\/metadata\/finalizers(\/| gone)$/, 'the API server sets it'],
   // Generation, stop, public key and columns, by the pattern of each: of this tenant's own move, in its own Job.
   [/^Job$/, /^\/spec\/template\/spec\/containers\/0\/args\/\d+$/, 'a number, a key or a column of this tenant\'s own move', (o, x) => o.spec.template.spec.containers[0].args.every((a, i, all) => a === x.spec.template.spec.containers[0].args[i] || ['--generation', '--stop', '--rehearsal', '--source-generation', '--source-stop', '--encrypted-columns', '--move-public-key'].includes(all[i - 1]))],

@@ -107,9 +107,11 @@ spec:
     # Role may hold, and not for its one form. A Role that is not named here has the one form that the chart gives it.
     - name: secretForm
       expression: >-
-        !variables.here || variables.kind != 'rbac.authorization.k8s.io/Role' ? ''
-        : variables.name == 'provision-' + variables.tenant ? variables.serverForm + '-app'
-        : variables.name == 'ca-reader-' + variables.id ? variables.serverForm + '-ca' : ''
+        variables.kind != 'rbac.authorization.k8s.io/Role' || !(variables.here || variables.inData) ? ''
+        : variables.inData && variables.name == 'provision-' + variables.tenant ? variables.tenant + '(-db|--owner-db|--r-(0|[1-9][0-9]{0,3})-(0|[1-9][0-9]{0,3})-db)'
+        : variables.inData && variables.name == 'move-' + variables.tenant + '--owner' ? variables.tenant + '(-db|--owner-db)'
+        : variables.here && variables.name == 'provision-' + variables.tenant ? variables.serverForm + '-app'
+        : variables.here && variables.name == 'ca-reader-' + variables.id ? variables.serverForm + '-ca' : ''
     # To read one or more of them by name, and nothing else. A rule without names would open every Secret.
     - name: ownSecrets
       expression: >-
@@ -130,14 +132,12 @@ spec:
         variables.inData && variables.name.startsWith(variables.tenant + '--r-') ? variables.name.substring(size(variables.tenant) + 4).replace('-db', '')
         : variables.here && variables.kind == 'external-secrets.io/ExternalSecret' && variables.name.startsWith('db-') ? variables.name.substring(3) : ''
     - {name: release, expression: "variables.releaseNamed.matches('^(0|[1-9][0-9]{0,3})-(0|[1-9][0-9]{0,3})$') ? variables.releaseNamed : '?'"}
-    # Lists that have one entry for each login: the owner's memberships, and the Secrets that the provisioner reads. Here are
-    # those of this tenant, whole. The rules below ask that the object's list is this one, so any other entry is refused.
+    # The owner's memberships have one entry for each login. Here are those of this tenant, whole. The rule below asks that the
+    # object's list is this one, so any other entry is refused.
     - name: loginNames
       expression: >-
         variables.inData && variables.kind == 'postgresql.cnpg.io/DatabaseRole'
-        ? object.?spec.?inRoles.orValue([]).filter(n, n.matches('^' + variables.db + '__r_(0|[1-9][0-9]{0,3})_(0|[1-9][0-9]{0,3})$'))
-        : variables.inData && variables.kind == 'rbac.authorization.k8s.io/Role'
-        ? object.?rules[?0].?resourceNames.orValue([]).filter(n, n.matches('^' + variables.tenant + '--r-(0|[1-9][0-9]{0,3})-(0|[1-9][0-9]{0,3})-db$')) : []
+        ? object.?spec.?inRoles.orValue([]).filter(n, n.matches('^' + variables.db + '__r_(0|[1-9][0-9]{0,3})_(0|[1-9][0-9]{0,3})$')) : []
     # Beside the Namespace, what outlives this Application: the guardrails, and account and rights of the product's
     # Application (product-fence.yaml) and of tenant-manager.
     - name: outlives
@@ -253,11 +253,8 @@ spec:
       message: "tenant-fence: a DatabaseRole in data is not one that the tenant chart makes"
     - expression: >-
         variables.skipped || !(variables.inData && variables.kind == 'rbac.authorization.k8s.io/Role') || (object.all(k, k in ['apiVersion', 'kind', 'metadata', 'status', 'rules'])
-          && ((variables.name == 'move-' + variables.tenant + '--owner' && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '--owner-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
-          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))
-          || (variables.name == 'provision-' + variables.tenant && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '--owner-db')] + variables.loginNames), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
-          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')] + variables.loginNames), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))
-          || (object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))
+          && ((variables.name == 'move-' + variables.tenant + '--owner' && variables.ownSecrets)
+          || (variables.name == 'provision-' + variables.tenant && variables.ownSecrets)
           || (variables.name == 'provision-' + variables.tenant + '--source' && ((object[?'rules'] == optional.of(dyn([dyn({'apiGroups': dyn([dyn('')]), 'resourceNames': dyn([dyn(variables.tenant + '-db')]), 'resources': dyn([dyn('secrets')]), 'verbs': dyn([dyn('get')])})])))))))
       reason: Forbidden
       message: "tenant-fence: a Role in data is not one that the tenant chart makes"

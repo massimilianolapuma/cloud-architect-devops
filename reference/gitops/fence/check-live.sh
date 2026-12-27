@@ -68,6 +68,11 @@ expect_eq "$(jq -c .spec.inRoles <<<"$member")" '["tenant_fenceprobe__r_1_8","te
 refused_object "a login of a release for another tenant" "$release" '.spec.name = "tenant_other__r_1_8"'
 refused_object "an owner who is a member of another tenant's login" "$member" '.spec.inRoles += ["tenant_other__r_1_8"]'
 refused_object "an owner who may end every session of the server" "$member" '.spec.inRoles += ["pg_signal_backend"]'
+# What `kubectl auth reconcile` writes before Argo CD applies a Role: the old name, and each new one in a rule of its own.
+merged="$(jq -c '.rules = [.rules[0] as $r | ("tenant-fenceprobe-db", $r.resourceNames[]) | $r + {resourceNames: [.]}]' <<<"$reader")"
+admitted "a Role between two lists of logins" "$merged"
+refused_object "the same with another tenant's Secret in it" "$merged" '.rules[1].resourceNames = ["tenant-other-db"]'
+refused_object "the same with a rule for every Secret" "$merged" 'del(.rules[1].resourceNames)'
 refused_object "a Role that opens another tenant's login" "$reader" '.rules[0].resourceNames += ["tenant-other--r-1-8-db"]'
 refused_object "a Job with a list that is none" "$told" "${c}.args |= map(if . == \"1.8\" then \"1.8,postgres\" else . end)"
 refused_object "a copy of another database" "$database" '.spec.template = "tenant_other"'
