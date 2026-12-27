@@ -17,7 +17,7 @@ The runnable piece of the chapter "Recovery of the platform" (ADR 0017). The pro
 | `rebuild.sh` | `rebuild.sh <incident> <step>`: one step of the runbook. It reads the incident file in the store, refuses if the state is not the one it expects, and ends with a line that begins with `OK` |
 | `incident.mjs` | The incident file: each change is a new numbered object in the store, written only if the number is free, so that two people cannot undo each other |
 | `rebuild.mjs` | The rules, without a cluster: order of the steps, who takes over, the one moment, the accepted gap, when a copy of OpenBao is not whole |
-| `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens |
+| `openbao-copy.mjs` | The four checks of a copy that was opened, its Transit keys against those kept outside, the end of its old tokens. What it expects of a tenant in each state is the table beside `PARTS`. Until 2026-12-27 it refused every OpenBao of a hub that one tenant had left, or to which one was moving. The case on a cluster, P2f of `check.sh`, **has not run yet**; its two rows are written by hand, because the proof has no second hub |
 | `archive.sh` | The daily archive, the envelopes, and how both are opened |
 | `store.sh`, `s3.mjs` | The store: a container on the machine `cad`, outside the profile, and its client. It has a network of its own and joins the profile's while the cluster needs it, because no packet passes between two Podman networks there |
 | `lib.sh` | Archives of the servers, recovery to a moment, living Secrets compared with OpenBao |
