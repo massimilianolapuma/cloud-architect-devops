@@ -110,7 +110,7 @@ public static class DbTls
     }
 
     /// <summary>A CA that cannot be used is an error, never a reason to go on without it.</summary>
-    private static void CheckCa(string path)
+    internal static void CheckCa(string path)
     {
         try
         {

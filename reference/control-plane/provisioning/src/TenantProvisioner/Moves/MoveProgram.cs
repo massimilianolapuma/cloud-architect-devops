@@ -18,7 +18,7 @@ public static class MoveProgram
             Say(JobSays.Of(o.SourceResult!, sha256), compared);
             return compared;
         }
-        using var http = new HttpClient { BaseAddress = new Uri(o.OpenBaoAddress), Timeout = TimeSpan.FromSeconds(30) };
+        using var http = BaoTls.Client(o.OpenBaoAddress, o.OpenBaoCaFile);
         var bao = new OpenBaoClient(http);
         await bao.SignInAsync(o.Mounts.AuthMount, o.OpenBaoRole, KubernetesSecrets.ServiceAccountToken, ct);
         var pair = new MovePair(bao, o.Mounts.TransitMount, o.Pair);

@@ -60,7 +60,7 @@ try
         var options = JobOptions.Parse(args);
         Console.WriteLine($"tenant-provisioner: {options}");
         var credential = await KubernetesSecrets.ReadCredentialAsync(options.SecretNamespace, options.SecretName, ct);
-        using var http = new HttpClient { BaseAddress = new Uri(options.OpenBaoAddress), Timeout = TimeSpan.FromSeconds(30) };
+        using var http = BaoTls.Client(options.OpenBaoAddress, options.OpenBaoCaFile);
         var bao = new OpenBaoClient(http);
         await bao.LoginKubernetesAsync(options.OpenBaoAuthMount, options.OpenBaoRole, KubernetesSecrets.ServiceAccountToken(), ct);
 

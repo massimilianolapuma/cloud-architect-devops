@@ -19,7 +19,7 @@ public enum MoveMode
 /// </summary>
 public sealed partial record MoveOptions
 {
-    private static readonly string[] Bao = ["--openbao-address", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount"];
+    private static readonly string[] Bao = ["--openbao-address", "--openbao-ca-file", "--openbao-auth-mount", "--openbao-role", "--kv-mount", "--transit-mount"];
     private static readonly string[] Database = ["--tenant-namespace", "--credential-secret", "--db-host", "--db-name", "--db-ca-file", "--transit-key"];
 
     /// <summary>What may be missing: a tenant can have no encrypted column, and the chart does not give the folder yet.</summary>
@@ -36,6 +36,7 @@ public sealed partial record MoveOptions
 
     public required string Pair { get; init; }
     public required string OpenBaoAddress { get; init; }
+    public required string OpenBaoCaFile { get; init; }
     public required string OpenBaoRole { get; init; }
     public required BaoSettings Mounts { get; init; }
 
@@ -97,7 +98,7 @@ public sealed partial record MoveOptions
             // No login, no key, no lock: a file is compared with a file.
             return new MoveOptions
             {
-                Mode = MoveMode.Erasures, Tenant = id, Generation = generation, Pair = MoveNames.Pair(id, generation), OpenBaoAddress = "", OpenBaoRole = "", Mounts = new BaoSettings(),
+                Mode = MoveMode.Erasures, Tenant = id, Generation = generation, Pair = MoveNames.Pair(id, generation), OpenBaoAddress = "", OpenBaoCaFile = "", OpenBaoRole = "", Mounts = new BaoSettings(),
                 Header = new ListHeader(id, JobOptions.Number("--source-generation", Get("--source-generation")), JobOptions.Number("--stop", Get("--stop"))),
                 SourceResult = ResultHash(Get("--source-result")), Folder = Get("--move-folder"),
             };
@@ -108,7 +109,8 @@ public sealed partial record MoveOptions
             Tenant = id,
             Generation = generation,
             Pair = MoveNames.Pair(id, generation),
-            OpenBaoAddress = Get("--openbao-address"),
+            OpenBaoAddress = BaoTls.Address(Get("--openbao-address")).OriginalString,
+            OpenBaoCaFile = Get("--openbao-ca-file"),
             OpenBaoRole = Get("--openbao-role"),
             Mounts = new BaoSettings(Get("--kv-mount"), Get("--transit-mount"), Get("--openbao-auth-mount")),
         };
