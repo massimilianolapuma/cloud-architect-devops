@@ -2,6 +2,10 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-27: the logins of the releases, on a real PostgreSQL
+
+`task services:test:db`, commit `c9622a8`, 17:16 to 17:22 local time: **exit 0**, 82 tests of `tenant-manager` and 64 of the provisioning Job. New are the three columns of the logins in the registry (`logins`, `logins_leave`, `logins_request`) and `LoginsDatabaseTests`, 28 cases. Then eleven rules of the provisioner were taken out by hand, one at a time, in a copy: each time the tests of that rule failed. **Nothing of this ran on a cluster**: that the operator makes and closes the logins is not shown here.
+
 ## 2026-12-27: OpenBao with TLS only
 
 `task ref:control-plane`, commit `168b4e4`, on a profile made new for it, 09:23 to 10:33 local time: **exit 0**, 4,170 s, all 16 assertions, nobody helped. Lowest free disk 4,911 MiB. Every provisioning Job and every tenant's store checked OpenBao's certificate, and the fence held address and CA. The slow and failure cases were not run again.
