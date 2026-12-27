@@ -6,16 +6,16 @@ import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build, builds, cleanup, commit, keys, step, tenantFile, text, world } from './testkit.mjs';
+import { build, builds, cleanup, commit, keys, productSchema, step, tenantFile, withSchema, world } from './testkit.mjs';
 import { renderRelease } from './format.mjs';
 import { logins, wanted } from './logins.mjs';
 import { giveBack, promote } from './release-writer.mjs';
 
 after(cleanup);
 before(() => {
-  const schema = JSON.parse(text(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url)))); delete schema.properties.logins; delete schema.properties.loginsLeave;
-  build('1.6.1', { extra: { '../values.schema.json': JSON.stringify(schema) } }); // before the fields
+  const schema = productSchema(); for (const f of ['logins', 'loginsLeave', 'loginsRequest']) delete schema.properties[f];
+  build('1.6.1', { extra: withSchema(schema) }); // before the fields
+  const half = productSchema(); delete half.properties.loginsRequest; build('1.6.3', { extra: withSchema(half) }); // knows the lists alone
   build('1.6.2'); for (const v of ['1.7.0', '1.7.1', '1.8.0', '1.9.0', '1.10.0']) build(v, { ownLogin: true });
 });
 const ALL = ['1.6.1', '1.6.2', '1.7.0', '1.7.1', '1.8.0', '1.9.0', '1.10.0'];
@@ -103,6 +103,11 @@ test('F11 a history that is cut short or cannot be read proves nothing', async (
   // A version of the file that is signed and is no release file: of which generation, nobody can say.
   const v = start(); v.acme({ logins: ['1.7', 'owner'] }); commit(v.nonprod, keys.writer, 'by hand', { 'test/releases/local/acme.yaml': 'generation: ?\n' }); lose(v);
   for (const r of await both(v)) assert.match(r.why, /history.*cannot be read/);
+});
+test('F11 no list for a tenant whose chart knows the lists and not `loginsRequest`: it would refuse the file that closes the tenant too', async () => {
+  const w = start(); w.record('1.6.3'); await roll(w, '1.6.3');
+  const r = await asked(w, { build: '1.7.0' }); assert.equal(r.list, null); assert.match(r.why, /1\.6\.3 does not accept.*patch build.*loginsRequest/);
+  build('1.6.4'); w.record('1.6.4'); await roll(w, '1.6.4'); assert.deepEqual((await asked(w, { build: '1.7.0' })).list, ['1.7', 'owner'], 'control: the patch build knows it');
 });
 test('F11 the owner stays while nobody can tell how the release before works: a tenant whose first file here is a later one', async () => {
   // It arrived with 1.7, or was restored: its history here begins there, and one release back is 1.6.

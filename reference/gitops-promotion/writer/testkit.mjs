@@ -1,9 +1,11 @@
 // Throwaway keys, repositories and charts for the tests of the release writer. All names invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { packageProduct } from '../charts/build.mjs';
 import { parseRelease, parseYaml } from './format.mjs';
 import { packChart, writeLayout } from './oci.mjs';
@@ -72,8 +74,15 @@ function filesAt(dir, paths) {
 export const layout = join(root, 'charts');
 export const COMMIT = 'c'.repeat(40);
 export const builds = {};
-export function build(version, { as = version, commit: c = COMMIT, ...more } = {}) {
-  const tgz = packageProduct({ version, commit: c, imageDigest: IMAGE, out: join(root, 'tgz', as), ...more });
+/** The schema of the product chart with every field that a tenant file has: `loginsRequest` too, while the chart does not have it yet. */
+export function productSchema() {
+  const schema = JSON.parse(readFileSync(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url)), 'utf8'));
+  schema.properties.loginsRequest ??= { type: 'string', pattern: '^[0-9a-f]{8}$' };
+  return schema;
+}
+export const withSchema = (schema) => ({ '../values.schema.json': JSON.stringify(schema) });
+export function build(version, { as = version, commit: c = COMMIT, extra = {}, ...more } = {}) {
+  const tgz = packageProduct({ version, commit: c, imageDigest: IMAGE, out: join(root, 'tgz', as), extra: { ...withSchema(productSchema()), ...extra }, ...more });
   const chart = packChart(tgz);
   writeLayout(layout, chart);
   builds[as] = { tgz, chart: chart.digest, version, commit: c };
@@ -85,8 +94,14 @@ const before = (version) => { const [major, minor] = version.split('.').map(Numb
 
 let n = 0;
 export const WAVES = (env) => `env: "${env}"\nsteps:\n`;
+// As tenant-manager writes it: after a list comes `loginsRequest`, another one for each other list. null: a file without it.
+const requested = ({ loginsRequest, ...t }) => {
+  if (loginsRequest === null || (!t.logins && !t.loginsLeave)) return t;
+  const request = loginsRequest ?? createHash('sha256').update(JSON.stringify([t.logins, t.loginsLeave])).digest('hex').slice(0, 8); const last = t.loginsLeave ? 'loginsLeave' : 'logins';
+  return Object.fromEntries(Object.entries(t).flatMap(([k, v]) => (k === last ? [[k, v], ['loginsRequest', request]] : [[k, v]])));
+};
 export const tenantFile = (t) =>
-  Object.entries({ generation: 1, tier: 'standard', class: 'customer', cluster: 'std-1', lifecycle: 'active', ring: 'standard', ...t })
+  Object.entries({ generation: 1, tier: 'standard', class: 'customer', cluster: 'std-1', lifecycle: 'active', ring: 'standard', ...requested(t) })
     .map(([k, v]) => `${k}: ${JSON.stringify(v)}\n`).join('');
 
 export const TENANTS = [

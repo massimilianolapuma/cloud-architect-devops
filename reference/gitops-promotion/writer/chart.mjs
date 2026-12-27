@@ -222,9 +222,11 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
     `${rest}tier: "${tier}"\nring: "${tier === 'premium' ? 'premium' : ring}"\nlifecycle: "active"\n${move && `move: "${move}"\n`}productWaits: true\n${left.map((f) => LEFT[f]).join('')}`, true, closed);
   // The logins of the releases can be in any file but those of a tier change. The writer renders the tenant's own file above;
   // these are for the tenant that gets its first list later. A chart from before the fields may refuse them, see logins.mjs.
-  const bare = without(['lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave']); const unread = refusesTheField(tgz, 'logins');
+  // `loginsRequest` comes with a list, but a file with a list and without it is valid too: a restored tenant can have one.
+  const bare = without(['lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave', 'loginsRequest']); const unread = refusesTheField(tgz, 'logins'); const unasked = refusesTheField(tgz, 'loginsRequest');
   for (const [what, words, suspended] of [['active', 'lifecycle: "active"\n', false], ['suspended', 'lifecycle: "suspended"\n', true], ['purge', 'lifecycle: "purge"\n', true], ['productWaits', 'lifecycle: "active"\nproductWaits: true\n', true]])
-    for (const leave of ['', 'loginsLeave: ["9999.9998"]\n']) look(`logins, ${what}${leave && ', loginsLeave'}`, `${bare}${words}logins: ["9999.9999", "owner"]\n${leave}`, suspended, unread || (what === 'productWaits' && closed));
+    for (const leave of ['', 'loginsLeave: ["9999.9998"]\n']) for (const request of ['loginsRequest: "00000000"\n', '']) look(`logins, ${what}${leave && ', loginsLeave'}${request ? '' : ', no loginsRequest'}`, `${bare}${words}logins: ["9999.9999", "owner"]\n${leave}${request}`,
+      suspended, unread || (request !== '' && unasked) || (what === 'productWaits' && closed));
   renderAhead(tgz, all.map(([, text]) => text), { releaseText, expected });
   for (const one of all) later(...one);
   swept.add(chart);

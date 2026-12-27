@@ -5,9 +5,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, root, step, tenantFile, text, world, writesNothing } from './testkit.mjs';
+import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, productSchema, root, step, tenantFile, withSchema, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves, renderRelease } from './format.mjs';
 import { checkObjects, checkTemplates, usesOwner } from './chart.mjs';
 import { approve, promote, snapshot } from './release-writer.mjs';
@@ -35,13 +34,16 @@ before(() => {
   waiting('at-an-acceptance', '1.6.19', '.Values.accepting .Values.stop');
   waiting('after-a-call-off', '1.6.20', '.Values.stop (not .Values.arrivalChart)');
   waiting('premium-is-opened', '1.6.21', '(eq .Values.tier "premium") (not .Values.move)');
-  const schema = JSON.parse(text(fileURLToPath(new URL('../charts/product/values.schema.json', import.meta.url))));
+  const schema = productSchema();
   delete schema.properties.productWaits;
   const before_ = (as, v, more, extra = {}) => build(v, { as, extra: { '../values.schema.json': JSON.stringify({ ...schema, ...more }), ...extra } });
   before_('before-the-field', '1.6.16', {});
   build('1.6.1', { as: 'own', ownLogin: true });
   build('1.6.26', { as: 'with-logins', extra: { 'later.yaml': `{{- if and .Values.logins (eq .Values.lifecycle "suspended") }}\napiVersion: batch/v1\nkind: CronJob\nmetadata: {name: n}\nspec: {jobTemplate: {spec: {activeDeadlineSeconds: 60}}}\n{{- end }}\n` } });
   build('1.6.27', { as: 'while-one-leaves', extra: { 'later.yaml': `{{- if .Values.loginsLeave }}\n${job}{{- end }}\n` } });
+  build('1.6.28', { as: 'by-its-request', extra: { 'later.yaml': `{{- if .Values.loginsRequest }}\n${job}{{- end }}\n` } });
+  build('1.6.29', { as: 'without-a-request', extra: { 'later.yaml': `{{- if and .Values.logins (not .Values.loginsRequest) }}\n${job}{{- end }}\n` } });
+  const half = productSchema(); delete half.properties.loginsRequest; build('1.6.30', { as: 'lists-alone', extra: withSchema(half) });
   // The property is not in these schemas either, and the field passes them all the same.
   const runs = { 'later.yaml': `{{- if .Values.productWaits }}\n${here}{{- end }}\n` };
   before_('open-schema', '1.6.22', { additionalProperties: true }, runs);
@@ -146,7 +148,14 @@ test('F2 whether a chart works as the owner is read from its workload, in whatev
 });
 test('F2 refuses a chart that misbehaves only where the tenant has logins', async () => {
   const w = world();
-  for (const [as, v] of [['with-logins', '1.6.26'], ['while-one-leaves', '1.6.27']]) { w.record(as); await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /logins.*(CronJob|namespace)/); }
+  for (const [as, v] of [['with-logins', '1.6.26'], ['while-one-leaves', '1.6.27'], ['by-its-request', '1.6.28'], ['without-a-request', '1.6.29']]) { w.record(as); await writesNothing(w, 'test', () => step(w, 'test', v, 'all'), /logins.*(CronJob|namespace)/); }
+});
+test('F2 a chart that knows the lists and not `loginsRequest` still goes to a tenant without it, and to none that has it', async () => {
+  const w = world(); w.record('lists-alone'); await step(w, 'test', '1.6.30', 'all'); const list = { id: 'qa', env: 'test', logins: ['1.7', 'owner'] };
+  for (const [more, ok] of [[{ loginsRequest: null }, true], [{}, false]]) {
+    const v = world(); v.record('lists-alone'); commit(v.tenants, keys['tenant-manager'], 'a list', { 'tenants/qa.yaml': tenantFile({ ...list, ...more }) });
+    if (ok) await step(v, 'test', '1.6.30', 'all'); else await writesNothing(v, 'test', () => step(v, 'test', '1.6.30', 'all'), /loginsRequest/);
+  }
 });
 test('F2 refuses a chart with a forbidden kind, another namespace, a hook, or something that a suspension leaves on', async () => {
   const w = world();

@@ -34,13 +34,13 @@ function leftBehind(ctx, t) {
   return before && compare(before.build, now.build) > 0 ? before.number : null;
 }
 
-// The chart that a tenant runs has to read a file with both fields, open and closed: its schema is closed, and a file that
+// The chart that a tenant runs has to read a file with all three fields, `loginsRequest` too, open and closed: its schema is closed, and a file that
 // it refuses closes nothing.
 function reads(t, tgz, text, list) {
-  const { release } = parseRelease(fileOf(t), text); const bare = t.text.replace(/^(lifecycle|logins|loginsLeave):.*\n/gm, '');
+  const { release } = parseRelease(fileOf(t), text); const bare = t.text.replace(/^(lifecycle|logins|loginsLeave|loginsRequest):.*\n/gm, '');
   const expected = { expectedId: t.id, expectedEnv: t.env, expectedGeneration: String(t.generation), expectedChart: release.chart };
   for (const lifecycle of ['active', 'suspended']) try {
-    renderChart(tgz, { tenantText: `${bare}lifecycle: "${lifecycle}"\nlogins: ${JSON.stringify(list)}\nloginsLeave: ["9999.9999"]\n`, releaseText: text, expected });
+    renderChart(tgz, { tenantText: `${bare}lifecycle: "${lifecycle}"\nlogins: ${JSON.stringify(list)}\nloginsLeave: ["9999.9999"]\nloginsRequest: "00000000"\n`, releaseText: text, expected });
   } catch (e) { return `the chart of ${release.build} does not accept a tenant file with logins, a patch build that does comes first (${e.message.split('\n').at(-1).trim()})`; }
   return null;
 }
