@@ -73,7 +73,7 @@ file and gives each tenant its own chart. Names are invented.
 
 ## Run it
 
-    task release-files:check      # F1 to F12; Git, GnuPG, Helm, yq, Node; no network, no cluster; about five minutes
+    task release-files:check      # F1 to F12; Git, GnuPG, Helm, yq, Node; no network, no cluster; about a minute and a half
     task ref:gitops-promotion     # G1 to G11 on minikube profile cad; a little over an hour
     task ref:gitops-promotion-failures   # on request: the slow cases of G5, mostly waiting for the retries of Argo CD
 

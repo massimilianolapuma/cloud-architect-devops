@@ -1,7 +1,7 @@
 // changeover.sh against a cluster that is a file (testkit.mjs): the order of what it does, what it refuses, that no Pod is
 // made anew, and that the way back ends where it began. Git, Helm and the script are real. Part of
 // `task release-files:check`. The same on minikube, with Argo CD: check.sh changeover.
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,6 +12,7 @@ import { COMMIT, build, builds, cleanup, layout, root, tenantFile } from '../../
 import { renderRelease } from '../../gitops-promotion/writer/format.mjs';
 import { packChart, writeLayout } from '../../gitops-promotion/writer/oci.mjs';
 import { MARK } from './plan.mjs';
+import { call } from './testkit.mjs';
 
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 let NEW; const REAL_HELM = execFileSync('which', ['helm'], { encoding: 'utf8' }).trim();
@@ -23,6 +24,12 @@ before(async () => {
   const placeholder = packChart(join(root, 'product-0.0.1.tgz')); writeLayout(layout, placeholder); NEW = placeholder.digest;
   // The registry: the charts of the layout, and the placeholder by its version.
   server = createServer((q, r) => {
+    if (q.method === 'POST') { // kubectl or helm: what it is, the folder of the cluster, how many arguments, these, standard input
+      const parts = []; q.on('data', (d) => parts.push(d)); q.on('end', () => {
+        const [as, dir, count, ...rest] = Buffer.concat(parts).toString('utf8').split('\0'); const { ok: fine, text } = call(as, dir, rest.slice(0, Number(count)), rest.slice(Number(count)).join('\0'));
+        r.writeHead(fine ? 200 : 500); r.end(text);
+      }); return;
+    }
     const name = q.url.split('/').at(-1);
     if (name === '0.0.1') { r.writeHead(200, { 'docker-content-digest': NEW }); r.end(); return; }
     const f = join(layout, name.replace(':', '-')); if (existsSync(f)) r.end(readFileSync(f)); else { r.writeHead(name === '' ? 200 : 404); r.end(); }
@@ -30,8 +37,9 @@ before(async () => {
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); }); port = server.address().port;
   tool('podman', 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; *) exit 1 ;; esac');
   tool('minikube', 'exit 1'); tool('sleep', 'exec /bin/sleep 0.02');
-  tool('kubectl', `exec node "${at('./testkit.mjs')}" kubectl "$FAKE" "$@"`);
-  tool('helm', `[ "$1" = --kube-context ] || exec "${REAL_HELM}" "$@"\nexec node "${at('./testkit.mjs')}" helm "$FAKE" "$@"`);
+  const ask = (as) => `code="$({ printf '%s\\0' ${as} "$FAKE" "$#" "$@"; case "$*" in (*"-f -"*) cat ;; esac; } | curl -s -o "$FAKE/answer.$$" -w '%{http_code}' --data-binary @- "http://127.0.0.1:${port}/call")"
+if [ "$code" = 200 ]; then printf '%s\\n' "$(<"$FAKE/answer.$$")"; else printf '%s\\n' "$(<"$FAKE/answer.$$")" >&2; exit 1; fi`;
+  tool('kubectl', ask('kubectl')); tool('helm', `[ "$1" = --kube-context ] || exec "${REAL_HELM}" "$@"\n${ask('helm')}`);
 });
 after(() => { server.close(); cleanup(); });
 
@@ -74,7 +82,7 @@ function cluster() {
     tenant: (t) => { const work = join(dir, 'work', 'tenants'); writeFileSync(join(work, `tenants/${t.id}.yaml`), tenantFile(t)); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'y'); git(work, 'push', '-q', join(dir, 'git', 'tenants.git'), 'main'); c.write((x) => { x.heads['http://git.gitops.svc.cluster.local.:8080/git/tenants.git'] = git(work, 'rev-parse', 'HEAD'); }); },
     marks: () => Object.fromEntries(c.read().objects.map((o) => [`${o.metadata.namespace}/${o.metadata.name}`, o.metadata.annotations[MARK].split(':')[0]])),
   };
-  writeFileSync(join(dir, 'state.json'), JSON.stringify(state)); execFileSync(join(bin, 'kubectl'), ['--context', 'cad', 'annotate'], { env: { ...process.env, FAKE: dir } }); // the first comparison
+  writeFileSync(join(dir, 'state.json'), JSON.stringify(state)); assert.ok(call('kubectl', dir, ['--context', 'cad', 'annotate']).ok); // the first comparison
   return c;
 }
 // The new layout is the real one, as reference/gitops/applicationsets.sh prints it.
@@ -89,6 +97,8 @@ const ok = async (c, ...args) => { const r = await changeover(c, ...args); asser
 const refused = async (c, why, ...args) => { const r = await changeover(c, ...args); assert.notEqual(r.status, 0, r.said); assert.match(r.said, why); return r.said; };
 const open = (c) => { const x = c.read(); return [Object.values(x.projects).map((p) => p.spec.syncWindows ?? null), x.replicas]; };
 
+// Each test has a cluster, a folder and repositories of its own; the script mostly waits for other programs.
+describe('changeover.sh', { concurrency: 4 }, () => {
 test('plan writes the list for a person and changes nothing', async () => {
   const c = cluster(); const was = c.read().objects;
   const said = await ok(c, 'plan', c.folder);
@@ -205,4 +215,5 @@ test('when the limit is over nothing is opened', async () => {
   c.env = { SPLIT_LIMIT_MINUTES: '0' };
   await refused(c, /limit/, 'apply', c.folder, '--writer-stopped');
   assert.ok(!c.did().some((l) => /open|PRUNED|CASCADE/.test(l)), c.did().join('\n'));
+});
 });

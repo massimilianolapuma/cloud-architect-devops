@@ -2,6 +2,8 @@
 // Real Git, GnuPG and Helm on throwaway repositories; no network, no cluster.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { COMMIT, STEPS, build, builds, cleanup, commit, git, keys, step, tenantFile, world, writesNothing } from './testkit.mjs';
 import { parseRelease, parseWaves } from './format.mjs';
 import { Repo } from './repo.mjs';
@@ -197,4 +199,24 @@ test('F9 the generation written is that of the tenant file', async () => {
   commit(w.tenants, keys['tenant-manager'], 'g3', { 'tenants/hq.yaml': tenantFile({ id: 'hq', env: 'prod', ring: 'internal', generation: 3 }) });
   await step(w, 'prod', '1.6.1', 'internal');
   assert.equal(parseRelease(HQ, w.read('prod', HQ)).generation, 3);
+});
+
+// --- what is kept for the length of a run ------------------------------------------------------
+test('F8 what a run remembers of a clone is of the commit that it fetched: not of what the clone has checked out, not of before', async () => {
+  const w = world(); w.record('1.6.1'); const repo = new Repo(w.prod); assert.throws(() => repo.read(HQ), /was not fetched/); assert.throws(() => repo.log(), /was not fetched|shallow/);
+  repo.fetch(); assert.equal(repo.read(HQ), null); assert.equal(repo.log().length, 1);
+  await step(w, 'prod', '1.6.1', 'internal'); // by another clone of this run: the same folder, another Repo
+  assert.equal(repo.read(HQ), null, 'one round, one answer'); repo.fetch(); assert.match(repo.read(HQ), /1\.6\.1/); assert.equal(repo.log().length, 2);
+  // Left behind by a run that was stopped: neither the commit of the next one nor what it checks takes it from there.
+  git(w.prod, 'checkout', '-q', '--detach', 'HEAD~1'); writeFileSync(`${w.prod}/prod/waves.yaml`, 'x'); writeFileSync(`${w.prod}/left.yaml`, 'x'); git(w.prod, 'add', '-A');
+  const from = w.head('prod'); await step(w, 'prod', '1.6.1', 'early'); assert.deepEqual(w.changed('prod', from), ['prod/releases/local/acme.yaml', 'prod/waves.yaml']);
+});
+test('F8 a signature by a key that is not known yet is asked for again; a good one stays', async () => {
+  const w = world(); const [sha] = [commit(w.prod, keys.stranger, 'x')]; const signer = () => new Repo(w.prod).fetch().log()[0].signer;
+  const ring = process.env.GNUPGHOME; const other = `${w.dir}/ring`; mkdirSync(other, { mode: 0o700 });
+  try {
+    process.env.GNUPGHOME = other; assert.equal(signer(), null, 'this keyring does not have it');
+    execFileSync('gpg', ['--batch', '--quiet', '--import'], { input: execFileSync('gpg', ['--batch', '--export', keys.stranger], { env: { ...process.env, GNUPGHOME: ring } }), stdio: ['pipe', 'ignore', 'ignore'] }); assert.equal(signer(), keys.stranger);
+  } finally { process.env.GNUPGHOME = ring; try { execFileSync('gpgconf', ['--homedir', other, '--kill', 'all'], { stdio: 'ignore' }); } catch { /* no agent */ } }
+  assert.equal(signer(), keys.stranger); assert.equal(sha, w.head('prod'));
 });

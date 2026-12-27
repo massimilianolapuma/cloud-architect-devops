@@ -1,7 +1,7 @@
 // What the writer checks on a packaged product chart: what it says it is, and what it renders.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { parseYaml } from './format.mjs';
@@ -12,17 +12,38 @@ import { chartFile } from './oci.mjs';
 export const KINDS = new Set(['ConfigMap', 'CronJob', 'Deployment', 'HorizontalPodAutoscaler', 'Job', 'PodDisruptionBudget', 'Service', 'ServiceAccount']);
 const OFF_WHEN_SUSPENDED = new Set(['CronJob', 'HorizontalPodAutoscaler', 'Job']);
 
+const digest = (x) => createHash('sha256').update(x).digest('hex');
+// The same chart with the same files gives the same objects: rendered and read once in a run. A failure is not kept.
+const renders = new Map(); const reads = new Map();
 // Renders as Argo CD does: tenant file, release file, then the chart's own values, then the parameters.
+const renderKey = (tgz, { tenantText, releaseText, expected }) => digest(JSON.stringify([digest(tgz), tenantText, releaseText, expected]));
 export function renderChart(chart, { tenantText, releaseText, expected }) {
+  const tgz = Buffer.isBuffer(chart) ? chart : readFileSync(chart);
+  const key = renderKey(tgz, { tenantText, releaseText, expected });
+  if (renders.has(key)) return renders.get(key);
   const dir = mkdtempSync(join(tmpdir(), 'gp-render-'));
   try {
-    const tgz = Buffer.isBuffer(chart) ? chart : readFileSync(chart);
     const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
     const args = ['template', 'product', file('product.tgz', tgz), '-f', file('tenant.yaml', tenantText), '-f', file('release.yaml', releaseText), '-f', file('values.yaml', chartFile(tgz, 'product/values.yaml'))];
     for (const [k, v] of Object.entries(expected)) args.push('--set-string', `${k}=${v}`);
-    return execFileSync('helm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const rendered = execFileSync('helm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); renders.set(key, rendered); return rendered;
   } catch (e) {
     throw new Error(`the chart refuses the files: ${(e.stderr || e.message).trim()}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Many tenant files for one chart, four at a time. Only what went well is kept: renderChart asks again for the rest, and
+// gives the reason.
+function renderAhead(tgz, tenantTexts, { releaseText, expected }) {
+  const keys = tenantTexts.map((tenantText) => renderKey(tgz, { tenantText, releaseText, expected })); const todo = keys.map((_, i) => i).filter((i) => !renders.has(keys[i]) && keys.indexOf(keys[i]) === i);
+  const dir = mkdtempSync(join(tmpdir(), 'gp-render-'));
+  try {
+    for (const [name, text] of [['product.tgz', tgz], ['release.yaml', releaseText], ['values.yaml', chartFile(tgz, 'product/values.yaml')], ...todo.map((i) => [`tenant-${i}.yaml`, tenantTexts[i]])]) writeFileSync(join(dir, name), text);
+    const sets = Object.entries(expected).flatMap(([k, v]) => ['--set-string', `${k}=${v}`]);
+    // $0 is the number, the arguments are the parameters. A file $0.ok says that the text in $0.out is whole.
+    const one = 'helm template product product.tgz -f "tenant-$0.yaml" -f release.yaml -f values.yaml "$@" > "$0.out" 2>/dev/null && : > "$0.ok"; exit 0';
+    execFileSync('xargs', ['-P', '4', '-I', '{}', 'sh', '-c', one, '{}', ...sets], { cwd: dir, input: todo.map((i) => `${i}\n`).join(''), stdio: ['pipe', 'ignore', 'pipe'] });
+    for (const i of todo) if (existsSync(join(dir, `${i}.ok`))) renders.set(keys[i], readFileSync(join(dir, `${i}.out`), 'utf8'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -35,13 +56,20 @@ function yq(text, ...args) {
 // another form. What readers may take differently is refused before the conversion to JSON: keys given
 // twice, anchors, aliases, merge keys, and any key or value outside the plain tags (`...` visits keys too).
 const TAGS = ['map', 'seq', 'str', 'int', 'float', 'bool', 'null', 'timestamp'].map((t) => `tag != "!!${t}"`).join(' and ');
+const ODD = [
+  ['... | select(kind == "alias")', 'an anchor or an alias'], ['... | select(anchor != "")', 'an anchor or an alias'], [`... | select(${TAGS})`, 'a merge key or a tag that is not plain'],
+  ['.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")', 'a key that is not a string'], ['.. | select(tag == "!!map") | keys | select(length != (unique | length))', 'a key twice']];
+function readOnce(rendered) {
+  // One line for each document: how often each of the five is there.
+  const found = yq(rendered, '-o=json', '-I=0', `[${ODD.map(([what]) => `([${what}] | length)`).join(', ')}]`).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  ODD.forEach(([, why], i) => { if (found.some((counts) => counts.length !== ODD.length || counts[i] !== 0)) throw new Error(`the chart renders ${why}`); });
+  return yq(rendered, '-o=json', '-I=0', '.');
+}
 export function objects(rendered) {
-  const count = (what) => yq(rendered, `[${what}] | length`).split('\n').some((l) => l.trim() && !['0', '---'].includes(l.trim()));
-  if (count('... | select(kind == "alias")') || count('... | select(anchor != "")')) throw new Error('the chart renders an anchor or an alias');
-  if (count(`... | select(${TAGS})`)) throw new Error('the chart renders a merge key or a tag that is not plain');
-  if (count('.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")')) throw new Error('the chart renders a key that is not a string');
-  if (count('.. | select(tag == "!!map") | keys | select(length != (unique | length))')) throw new Error('the chart renders a key twice');
-  return yq(rendered, '-o=json', '-I=0', '.').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o !== null).map((o) => {
+  const key = digest(rendered);
+  if (!reads.has(key)) reads.set(key, readOnce(rendered));
+  // Parsed anew for each who asks: nobody gets an object that somebody else has changed.
+  return reads.get(key).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o !== null).map((o) => {
     if (typeof o !== 'object' || Array.isArray(o) || typeof o.kind !== 'string' || o.metadata === null || typeof o.metadata !== 'object') throw new Error(`the chart renders a document that is not an object that can be read: ${JSON.stringify(o).slice(0, 200)}`);
     return o;
   });
@@ -104,7 +132,9 @@ export function checkIdentity(tgz, record) {
 // machine. `tpl` could put any of them together from text.
 const UNSTABLE = new Set(['now', 'ago', 'date', 'dateInZone', 'dateModify', 'mustDateModify', 'date_in_zone', 'date_modify', 'must_date_modify', 'htmlDate', 'htmlDateInZone', 'lookup', 'tpl', 'env', 'expandenv', 'getHostByName',
   'randAlpha', 'randAlphaNum', 'randAscii', 'randBytes', 'randInt', 'randNumeric', 'shuffle', 'uuidv4', 'bcrypt', 'htpasswd', 'genCA', 'genCAWithKey', 'genPrivateKey', 'genSelfSignedCert', 'genSelfSignedCertWithKey', 'genSignedCert', 'genSignedCertWithKey', 'encryptAES']);
+const readable = new Set(); // archives that passed, by digest
 export function checkTemplates(tgz) {
+  if (readable.has(digest(tgz))) return;
   const lines = (options) => execFileSync('tar', [options, '-'], { input: tgz, encoding: 'utf8' }).split('\n').filter(Boolean);
   const members = lines('-tzf');
   const odd = lines('-tvzf').find((l) => !/^[-d]/.test(l));
@@ -124,6 +154,7 @@ export function checkTemplates(tgz) {
     const bad = [...code.matchAll(/(?<![.$\w])[A-Za-z_]\w*/g)].map(([w]) => w).find((w) => UNSTABLE.has(w)) ?? (/\.Capabilities\b/.test(code) ? '.Capabilities' : null);
     if (bad) throw new Error(`${name} uses ${bad}: Argo CD would render something else than what is checked here`);
   }
+  readable.add(digest(tgz));
 }
 
 // The words that a tenant file can have, and which of them close the tenant. Argo CD renders the chart again at
@@ -161,7 +192,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const without = (fields) => tenantText.replace(new RegExp(`^(${fields.join('|')}):.*\n`, 'gm'), '');
   const now = (field, none) => new RegExp(`^${field}: *"?([a-z-]+)"?`, 'm').exec(tenantText)?.[1] ?? none;
   const checked = new Set(); // most states render the same
-  const look = (what, text, suspended, mayFail = false) => {
+  let look = (what, text, suspended, mayFail = false) => {
     try {
       let rendered;
       try { rendered = renderChart(tgz, { tenantText: text, releaseText, expected }); } catch (e) { if (mayFail) return; throw e; }
@@ -180,8 +211,9 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   else look('productWaits', tenantText, true, closed);
   check('suspended', '');
   // The other words once for each chart in a run, with the first tenant: so many renders for each would be minutes.
-  const chart = createHash('sha256').update(tgz).digest('hex');
+  const chart = digest(tgz);
   if (swept.has(chart)) return;
+  const all = []; const later = look; look = (...one) => all.push(one);
   for (const move of Object.keys(MOVES)) check('active', move);
   check('purge', '');
   const rest = without(['lifecycle', 'move', 'productWaits', 'tier', 'ring', 'oldCopy', 'arrival', 'rehearsal', 'encryptedColumns', ...Object.keys(LEFT)]);
@@ -193,5 +225,7 @@ export function checkRender(tgz, { tenantText, releaseText, expected, allowHooks
   const bare = without(['lifecycle', 'move', 'productWaits', 'logins', 'loginsLeave']); const unread = refusesTheField(tgz, 'logins');
   for (const [what, words, suspended] of [['active', 'lifecycle: "active"\n', false], ['suspended', 'lifecycle: "suspended"\n', true], ['purge', 'lifecycle: "purge"\n', true], ['productWaits', 'lifecycle: "active"\nproductWaits: true\n', true]])
     for (const leave of ['', 'loginsLeave: ["9999.9998"]\n']) look(`logins, ${what}${leave && ', loginsLeave'}`, `${bare}${words}logins: ["9999.9999", "owner"]\n${leave}`, suspended, unread || (what === 'productWaits' && closed));
+  renderAhead(tgz, all.map(([, text]) => text), { releaseText, expected });
+  for (const one of all) later(...one);
   swept.add(chart);
 }

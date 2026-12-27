@@ -61,20 +61,22 @@ function requireOwnHead({ o, releases }) {
 }
 
 // The live tenants of the environment, from the signed tenants repository of each hub, and the head that was read.
-export function liveTenants({ o }) {
-  const live = []; const heads = {};
+export function liveTenants({ o, releases }) {
+  const live = []; const heads = {}; const repos = {};
   for (const [target, { dir, key }] of Object.entries(o.tenants)) {
     const repo = new Repo(dir).fetch();
     if (!repo.trust(key).trusted) stop(`the tenants repository of ${target} has a commit not signed by tenant-manager: nothing is written`);
-    heads[target] = repo.head;
-    for (const path of repo.list('tenants')) {
+    heads[target] = repo.head; repos[target] = repo;
+    const paths = repo.list('tenants'); repo.readAll(paths.map((path) => ({ path })));
+    for (const path of paths) {
       const text = repo.read(path);
       const t = parseYaml(text);
       if (path !== `tenants/${t.id}.yaml`) stop(`${path}: the path differs from the id ${t.id}`);
       if (t.env === o.env) live.push({ ...t, target, text });
     }
   }
-  return { live, heads };
+  releases.readAll(live.map((t) => ({ path: fileOf(t) }))); // asked for one by one from here on
+  return { live, heads, repos };
 }
 // The second look, right before the push: the files of the tenants that are written are what they were when this run
 // decided, or the round starts again. A commit about another tenant is no reason: a wave of logins is a row of them. From this look on the writer has 20 s to publish, then it gives up: tenant-manager, which has
@@ -112,9 +114,9 @@ export function assertLive(live, f, target) {
 
 // Configuration is copied from the environments repository at one commit: <env>/values.yaml, then
 // <env>/tenants/<id>.yaml. That repository is written by people and is not verified.
-export function configuration({ o }, at) {
-  const repo = new Repo(o.environments).fetch();
-  const commit = at ?? repo.head;
+export function configuration(ctx, at) {
+  const { o } = ctx; const repo = (ctx.environments ??= new Repo(o.environments).fetch()); // once for a round
+  const commit = at ?? repo.head; repo.readAll(['clusters.yaml', `${o.env}/values.yaml`].map((path) => ({ path, at: commit })));
   const file = (path) => { const text = repo.read(path, commit); return text === null ? {} : parseYaml(text); };
   const clusters = file('clusters.yaml').clusters ?? {};
   return { commit, clusters, values: (id) => ({ ...file(`${o.env}/values.yaml`), ...file(`${o.env}/tenants/${id}.yaml`) }) };
@@ -264,7 +266,8 @@ const readWaves = ({ o, releases }) => parseWaves(o.env, releases.read(`${o.env}
 
 // The trusted versions of a tenant's release file, for its present generation, newest first.
 export function* history({ o, releases }, t) {
-  for (const c of releases.log('HEAD', '--', fileOf(t))) {
+  const all = releases.log('HEAD', '--', fileOf(t)); releases.readAll(all.map(({ sha }) => ({ path: fileOf(t), at: sha })));
+  for (const c of all) {
     if (![o.key, o.emergencyKey].includes(c.signer)) continue;
     const text = releases.read(fileOf(t), c.sha);
     if (text === null) continue;
@@ -358,14 +361,14 @@ export const promote = (o) => again(o, async () => {
   changes[`${o.env}/waves.yaml`] = renderWaves(waves);
   log('  not checked by this writer: slot, wait, holds');
   const message = `release(${o.env}): ${o.build} to ${o.step}${o.again ? `, ${o.again} again` : ''}\n\nStep: ${o.step}\nStarted-by: ${o.actor}\nApproval: ${approval.state}\n${approval.approvedBy ? `Approved-by: ${approval.approvedBy}\nEvidence: ${approval.url}\n` : ''}${o.emergency ? `Reason: ${o.reason}\n` : ''}`;
-  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads, written.map(({ t }) => t))) && { files: Object.keys(changes), commit: releases.git('rev-parse', 'HEAD').trim() };
+  return releases.commit(changes, message, o.offline ? o.emergencyKey : o.key, secondLook(ctx, heads, written.map(({ t }) => t))) && { files: Object.keys(changes), commit: releases.head };
 });
 
 export const follow = (o) => again(o, async () => {
   const ctx = context(o); const { releases, steps, rules, log } = ctx;
   requireOwnHead(ctx);
   const waves = readWaves(ctx);
-  const { live, heads } = liveTenants(ctx);
+  const { live, heads, repos } = liveTenants(ctx);
   const { clusters, commit: headConfig } = configuration(ctx);
   // What `follow` may bring by itself: no step of a build that was refused, or whose approval is overdue;
   // to a premium tenant, which waits for a complete release, also nothing that still waits for one.
@@ -446,7 +449,7 @@ export const follow = (o) => again(o, async () => {
     const [, , target, id] = RELEASE_PATH.exec(path);
     const hub = o.tenants[target];
     if (!hub || live.some((t) => t.target === target && t.id === id)) continue;
-    const [end] = new Repo(hub.dir).log('HEAD', '--', `tenants/${id}.yaml`);
+    const [end] = repos[target].log('HEAD', '--', `tenants/${id}.yaml`);
     if (end?.subject === `tenant(${id}): offboard`) { changes[path] = null; gone.push({ target, id }); allowed.add('offboard'); } else log(`  ${path}: its tenant file is missing without an offboard: left as it is`);
   }
 
@@ -463,7 +466,7 @@ export const snapshot = (o) => again(o, async () => {
   const built = await buildOf(ctx, o.build);
   if (built.record.checks !== 'passed') stop(`build ${o.build}: its checks have not passed`);
   const product = new Repo(o.product).fetch();
-  try { product.git('merge-base', '--is-ancestor', built.record.commit, 'HEAD'); } catch { stop(`build ${o.build}: commit ${built.record.commit} is not on main`); }
+  try { product.git('merge-base', '--is-ancestor', built.record.commit, product.head); } catch { stop(`build ${o.build}: commit ${built.record.commit} is not on main`); }
   const { live, heads } = liveTenants(ctx); const config = configuration(ctx);
   const changes = {}; const written = [];
   for (const t of live.filter((x) => x.ring === 'snapshot' && x.lifecycle === 'active' && !moving(x))) {
@@ -532,7 +535,7 @@ export const seal = (o) => again(o, async () => {
   if (t.trusted) stop('every commit is trusted: nothing to seal');
   twoPeople(o);
   if (!t.last) stop('no trusted commit to go back to');
-  releases.git('read-tree', '--reset', '-u', t.last.sha);
+  releases.settle(); releases.git('read-tree', '--reset', '-u', t.last.sha);
   log(`  content of ${t.last.sha}, over ${t.head.sha}`);
   const message = `release(${o.env}): seal\n\nArgocd-gpg-seal: content of ${t.last.sha} restored over ${t.head.sha}: ${o.reason.replace(/\s+/g, ' ')}\nSealed-by: ${o.actor}\nSecond-person: ${o.second}\n`;
   return releases.signAndPush(message, o.emergencyKey, o.beforePush) && { files: [], restored: t.last.sha };
@@ -544,7 +547,7 @@ export const adopt = (o) => again(o, async () => {
   if (!t.trusted || t.head.signer !== o.emergencyKey) stop('adopt takes over from a head signed with the emergency key, on trusted commits');
   const a = checkApproval(o, { action: 'adopt', env: o.env, head: t.head.sha });
   const own = releases.log().find((c) => c.signer === o.key) ?? stop('no earlier commit of the writer');
-  const changed = releases.git('diff', '--name-only', '--no-renames', own.sha, 'HEAD').split('\n').filter(Boolean);
+  const changed = releases.git('diff', '--name-only', '--no-renames', own.sha, releases.head).split('\n').filter(Boolean);
   if (changed.length) {
     // An emergency release: its files are checked as if the writer were about to write them.
     checkTree(Object.fromEntries(releases.list('.').map((p) => [p, releases.read(p)])));
