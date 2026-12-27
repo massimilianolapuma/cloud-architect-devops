@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end proof of the tenant control plane (plan Task 11; design
 # .work/control-plane/design.md, "Planned runnable piece", assertions A0-A11; A12-A14 for the layout of
-# ADR 0012) on the bootstrap of reference/gitops/bootstrap/ (task controlplane:up), minikube profile cad.
+# ADR 0012; in A13, A14, A7b and A8 the logins of the releases, ADR 0014) on the bootstrap of reference/gitops/bootstrap/ (task controlplane:up), minikube profile cad.
 # The slow and the failure cases are in check-failures.sh (task ref:control-plane-failures).
 #
 # Run order: preflight, A0, A1, A2, A3, A4, A5, A12, A11, A13, A14, A6, A7, A7b, A8, A9.
+# hooli and ops-hq have logins of their releases, which none of the other tenants has. Those parts have not run yet.
 # - A failed assertion prints "FAIL: ..." and exits 1.
 # - Anything that stops the proof without being an assertion (a missing component, a Pod
 #   left Pending for memory, a container OOMKilled, a tool that does not answer) prints
@@ -38,6 +39,7 @@ bao_login() { # bao_login <namespace> <service account> <role>: prints a token
 bao_code() { # bao_code <token> <path>: HTTP status of a read
   bao_curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s\n' "$1") "${BAO}/v1/$2"
 }
+logins_entry() { bao_code "$(bao_login provisioning provisioner provisioner)" "secret/metadata/tenants/tenant-$1/logins"; } # HTTP status of the entry with the logins of the releases
 bao_absent() { # bao_absent <id>: the Transit key and the credential of the tenant answer 404
   local tok
   tok="$(bao_login provisioning provisioner provisioner)"
@@ -70,12 +72,12 @@ running_b="$(kc get pods -A -o json | jq '[.items[] | select(.status.phase == "R
   | .spec.containers[] | .resources.requests.memory // "0"] | map(
     if test("Gi$") then (.[:-2] | tonumber * 1073741824) elif test("Mi$") then (.[:-2] | tonumber * 1048576)
     elif test("Ki$") then (.[:-2] | tonumber * 1024) else tonumber end) | add | floor')"
-# Peak of the run: the bootstrap as running now, four standard tenants (one of the internal class), globex, acme during
+# Peak of the run: the bootstrap as running now, five standard tenants (one of the internal class), globex, acme during
 # its move (the move render includes the freeze Job and the new cluster), and this script's
 # own pods (three probes of 64 MiB, the writer of 64 MiB, two web pods and a client of 32 MiB), and the
-# product of umbrella (two Pods of 16 MiB while a build changes, and its migration).
-check_b=$(( (3 * 64 + 64 + 3 * 32 + 3 * 16) * 1048576 ))
-planned=$(( running_b + 4 * std_b + prem_b + move_b + check_b ))
+# products of umbrella and hooli (for each two Pods of 16 MiB while a build changes, and its migration).
+check_b=$(( (3 * 64 + 64 + 3 * 32 + 6 * 16) * 1048576 ))
+planned=$(( running_b + 5 * std_b + prem_b + move_b + check_b ))
 mb() { echo "$(( $1 / 1048576 )) MiB"; }
 note "node container memory limit: $(mb "$node_limit")"
 note "requests of the running pods: $(mb "$running_b"); per tenant (charts:check tool): standard $(mb "$std_b"), premium $(mb "$prem_b"), premium during the move $(mb "$move_b")"
@@ -268,6 +270,9 @@ api POST /tenants "$T_OPERATOR" '{"id":"ops-hq","displayName":"Internal unit","e
 api POST /tenants "$T_OPERATOR" '{"id":"ops-hq","displayName":"Internal unit","env":"prod","tier":"standard","class":"internal"}'; expect_eq "$CODE" 202 "POST /tenants, an internal unit"
 THQ="$(date +%s)"
 expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.class) \(.ring)"')" "internal internal" "class and ring of ops-hq"
+# For A13, A14 and A7b: a tenant whose releases have logins of their own, in an environment of its own, beside umbrella, which has none.
+api POST /tenants "$T_OPERATOR" "$(onboard_body hooli standard preprod)"; expect_eq "$CODE" 202 "POST /tenants, hooli"
+THOOLI="$(date +%s)"
 pass "A12: an internal unit gets the ring internal, and no premium tier; 400 without a known environment and for a cluster of the caller's choice; 409 with a reason for a change of either; file and destination name the cluster"
 
 # ================================================================== A11
@@ -346,8 +351,65 @@ expect_eq "$(kc -n tenant-umbrella get deployment app -o json | jq -r '.metadata
 expect_eq "$(field acme .product.placeholder)" true "acme still without a product"
 pass "A13: placeholder shown for four ready tenants; the release writer's commit gave umbrella its product, the API shows its digest, the state stayed ready; acme untouched"
 
+# ------------------------------------------------------------------ A13, a tenant with a list (ADR 0014)
+step "A13 the logins of the releases: asked for, waited for, seen; only then a release starts"
+wait_state hooli ready $(( THOOLI + FAILED_AFTER )) "A13, hooli"
+expect_eq "$(field hooli '"\(.logins) \(.loginsWait) \(.product.placeholder)"')" "null false true" "hooli before its first list"
+expect_logins hooli in "A13, before a list" owner
+hooli_owner="$(login_sums hooli owner)"
+# In this environment all builds sign in as their release. 1.7.1 is the first; before 1.8.1 comes 1.7.
+HOOLI_1="$(publish_build 1.7.1 1.6 own)"; HOOLI_2="$(publish_build 1.8.1 1.7 own)"
+releases_head() { git -C "${RELEASE}/releases" ls-remote origin refs/heads/main | cut -f1; }
+ask_login preprod hooli 1.7.1
+T13L=$SECONDS
+# ops-hq gets one too, for A8. It has no product, so a releaser may take the owner out.
+put_logins ops-hq "$T_RELEASER" '["1.7"]' 202
+# The control: the same promotion while the list waits, and after. The state that the writer reads says that it waits.
+save_hub
+expect_eq "$(jq -r '.[] | select(.id == "hooli") | "\(.state) \(.loginsWait) \(.logins | tojson)"' "${WORK}/hub.json")" 'ready true ["1.7"]' "what the hub shows while the list waits"
+head_before="$(releases_head)"
+early="$(promote_in preprod 1.7.1 2>&1 || true)"
+sed 's/^/    /' <<<"$early"
+grep -E 'hooli: passed over: (its tenant file does not name the login of 1\.7|the login of 1\.7 is not seen made yet)' <<<"$early" >/dev/null || fail "A13: the writer does not pass over hooli for want of the login"
+grep -F "nobody at step all can take 1.7.1" <<<"$early" >/dev/null || fail "A13: the writer does not refuse a step that nobody can take"
+expect_eq "$(releases_head)" "$head_before" "head of the releases after a promotion that came too early"
+wait_logins hooli '["1.7"]' "A13"
+measure "A13 a first list asked for to settled, the owner's password changed with it: $((SECONDS - T13L)) s"
+expect_eq "$(events_of hooli | jq -r '[.[].kind | select(startswith("change-logins") or . == "logins-settled" or . == "logins-late" or . == "failed")] | join(",")')" "change-logins,change-logins,logins-settled" "events of hooli: two files, then settled"
+expect_logins hooli in "A13, the login is there before any release" 1.7 owner
+expect_eq "$(login_roles hooli)" "tenant_hooli tenant_hooli__r_1_7" "roles of hooli"
+expect_eq "$(field hooli .product.placeholder)" true "hooli has a login and no release"
+[ "$(login_sums hooli owner)" != "$hooli_owner" ] || fail "A13: the owner of hooli has the password that it had before it left the list"
+expect_eq "$(kc -n data get secret tenant-hooli-db --ignore-not-found -o name)" "" "the Secret with the owner's old password"
+expect_eq "$(kc -n tenant-hooli get secret db-1-7 db-ca db-credentials -o name | wc -l | tr -d ' ')" 3 "what hooli's product gets: its login, the certificate, the owner's credential for the migration"
+# runs_as <release> <build>: the product runs, and its sessions are those of the release
+hooli_applied() { [ "$(field hooli '"\(.product.applied) \(.product.chart)"')" = "true $1" ]; }
+runs_hooli() { [ "$(replicas hooli)" = 1/1 ]; }
+sessions_of() { shared postgres "SELECT coalesce(string_agg(DISTINCT usename, ' ' ORDER BY usename), '') FROM pg_stat_activity WHERE datname = '$(db_of "$1")' AND application_name = 'app'"; }
+works_as() { [ "$(sessions_of hooli)" = "$(login_role hooli "$1")" ]; }
+save_hub; promote_in preprod 1.7.1 | sed 's/^/  /'
+T13P=$SECONDS
+wait_for 600 "hooli on 1.7.1" hooli_applied "$HOOLI_1" || fail "A13: hooli is not seen on 1.7.1: $(field hooli '.product | tojson')"
+measure "A13 release commit to seen applied, with a login of its own: $((SECONDS - T13P)) s"
+wait_for 120 "hooli's product to run" runs_hooli || fail "A13: hooli's product does not run: $(replicas hooli)"
+wait_for 60 "sessions as 1.7" works_as 1.7 || fail "A13: hooli's product works as '$(sessions_of hooli)'"
+wait_logins ops-hq '["1.7"]' "A13, ops-hq"
+# The next release: the login that runs stays beside the new one.
+ask_login preprod hooli 1.8.1
+wait_logins hooli '["1.8","1.7"]' "A13, the second list"
+expect_logins hooli in "A13, both releases" 1.8 1.7 owner
+expect_eq "$(sessions_of hooli)" "$(login_role hooli 1.7)" "whose sessions are open while 1.8 has a login and no build"
+save_hub; promote_in preprod 1.8.1 | sed 's/^/  /'
+wait_for 600 "hooli on 1.8.1" hooli_applied "$HOOLI_2" || fail "A13: hooli is not seen on 1.8.1: $(field hooli '.product | tojson')"
+wait_for 180 "sessions as 1.8" works_as 1.8 || fail "A13: hooli's product works as '$(sessions_of hooli)'"
+expect_eq "$(events_of hooli | jq '[.[] | select(.kind == "ready" or .kind == "failed")] | length')" 1 "times that hooli became ready, or failed: a list is no state"
+expect_eq "$(field umbrella '"\(.logins) \(.loginsWait)"') $(login_roles umbrella)" "null false tenant_umbrella" "umbrella (control): no list, one role"
+pass "A13: a promotion passed over hooli while its list waited, and wrote nothing; the login was there before any release; the owner's old password is gone; the product of 1.7 and then that of 1.8 work as their own release; ready at every look"
+
 # ================================================================== A14
 step "A14 a suspension is asked for, then applied; a resume brings the same product back"
+expect_logins hooli in "A14, control: before the suspension" owner 1.8 1.7
+hooli_sums="$(login_sums hooli owner 1.8 1.7)"
 api POST /tenants/umbrella/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "POST /tenants/umbrella/suspension"
 T14=$SECONDS
 expect_eq "$(printf '%s' "$BODY" | jq -r '"\(.state) \(.suspension)"')" "suspended asked" "umbrella after the request"
@@ -361,11 +423,26 @@ for _ in $(seq 1 24); do [ "$(app_pods umbrella)" = 0 ] && [ "$(sessions umbrell
 expect_eq "$(app_pods umbrella) $(sessions umbrella)" "0 0" "Pods and sessions of umbrella"
 expect_eq "$(events_of umbrella | jq -r '[.[] | select(.kind == "suspension-applied")] | length')" 1 "suspension-applied events"
 expect_eq "$(field umbrella '"\(.state) \(.purgeAfter)"')" "suspended null" "umbrella: suspended by an operator, no purge ahead"
+# The same with a list: whatever may log in is closed, and not only the owner.
+api POST /tenants/hooli/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "POST /tenants/hooli/suspension"
+wait_field hooli .suspension applied 900 "A14, hooli"
+expect_logins hooli closed "A14, suspended" owner 1.8 1.7
+expect_eq "$(kc -n tenant-hooli get secret db-1-8 db-1-7 db-ca db-credentials --ignore-not-found -o name)" "" "hooli's delivered credentials"
+hooli_quiet() { [ "$(app_pods hooli)" = 0 ] && [ -z "$(sessions_of hooli)" ]; }
+wait_for 120 "hooli's last Pod and session" hooli_quiet || fail "A14: hooli has $(app_pods hooli) Pods and sessions of '$(sessions_of hooli)'"
+api DELETE /tenants/hooli/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "DELETE /tenants/hooli/suspension"
+THR="$(date +%s)"
 api DELETE /tenants/umbrella/suspension "$T_OPERATOR"; expect_eq "$CODE" 202 "DELETE /tenants/umbrella/suspension"
 wait_state umbrella ready $(( $(date +%s) + FAILED_AFTER )) "A14 resume"
 expect_eq "$(field umbrella '"\(.suspension) \(.product.chart)"')" "null ${BUILD_CHART}" "umbrella after the resume"
 expect_eq "$(replicas umbrella)" "1/1" "replicas after the resume"
 expect_eq "$(commits_of umbrella)" "onboard,open-product,suspend,resume,open-product" "commits of umbrella"
+wait_state hooli ready $(( THR + FAILED_AFTER )) "A14, hooli's resume"
+expect_logins hooli in "A14, resumed" owner 1.8 1.7
+expect_eq "$(login_sums hooli owner 1.8 1.7)" "$hooli_sums" "passwords of hooli, compared by digest"
+expect_eq "$(field hooli '"\(.logins | tojson) \(.loginsWait) \(.product.chart)"')" "[\"1.8\",\"1.7\"] false ${HOOLI_2}" "list and build of hooli after the resume"
+wait_for 300 "sessions as 1.8" works_as 1.8 || fail "A14: hooli's product works as '$(sessions_of hooli)'"
+pass "A14, a tenant with a list: the owner and both releases sign in before, are refused with the right password while it is suspended, and sign in with the same passwords afterwards"
 pass "A14: asked, then applied with no Pod, no session and logins refused; resumed on the same build, in two commits"
 
 # ================================================================== A6
@@ -524,6 +601,9 @@ expect_eq "$(probe tenant-umbrella probe exec --db tenant_umbrella --sql "CREATE
 api DELETE /tenants/umbrella "$T_OFF1"; expect_eq "$CODE" 202 "DELETE /tenants/umbrella"
 api POST /tenants/umbrella/offboarding/approval "$T_OFF2"; expect_eq "$CODE" 202 "approval of umbrella by offboarder-2"; expect_eq "$(printf '%s' "$BODY" | jq -r .state)" suspended "umbrella after the approval"
 T7B="$(date +%s)"
+expect_eq "$(login_roles hooli) $(logins_entry hooli)" "tenant_hooli tenant_hooli__r_1_7 tenant_hooli__r_1_8 200" "hooli before its purge (control): roles, and the entry of its logins"
+api DELETE /tenants/hooli "$T_OFF1"; expect_eq "$CODE" 202 "DELETE /tenants/hooli"
+api POST /tenants/hooli/offboarding/approval "$T_OFF2"; expect_eq "$CODE" 202 "approval of hooli by offboarder-2"
 # The Pod `probe` is still there. "Applied" does not say that every Pod has ended, and a namespace that ends takes its
 # network policies away first: so the purge waits, and says for what.
 wait_field umbrella .suspension applied 900 "A7b"
@@ -546,6 +626,15 @@ expect_eq "$(kc get namespace tenant-umbrella -o name 2>/dev/null || true)" "" "
 bao_absent umbrella
 api GET /tenants/umbrella/events "$T_READER"
 expect_eq "$(printf '%s' "$BODY" | jq -r '[.[] | select(.kind == "deleted" and .generation == 1)][-1].detail | .requestedBy + "," + .approvedBy')" "offboarder-1,offboarder-2" "subjects in umbrella's evidence record"
+# With a list, by the same purge: no login, no password and no entry is left.
+wait_state hooli deleted $(( T7B + FAILED_AFTER )) "A7b, hooli"
+purge_order hooli 1
+expect_eq "$(login_roles hooli)" "" "roles of hooli"
+expect_eq "$(login_objects hooli)" "" "logins, passwords and Secrets of hooli in data"
+expect_eq "$(logins_entry hooli)" 404 "OpenBao entry of hooli's logins"
+bao_absent hooli
+expect_eq "$(login_roles ops-hq) $(logins_entry ops-hq)" "tenant_ops_hq tenant_ops_hq__r_1_7 200" "ops-hq (control), which has a list too"
+pass "A7b, a tenant with a list: every login went with the owner, with objects, Secrets and the entry in OpenBao; ops-hq kept its own"
 api POST /tenants "$T_OPERATOR" "$(onboard_body umbrella standard test)"
 T202_umbrella2="$(date +%s)"
 expect_eq "$CODE" 202 "POST /tenants umbrella again"
@@ -560,13 +649,19 @@ expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's r
 pass "A7b: no purge while a Pod was left, and it began by itself once that had ended; database and role dropped, objects and Secret gone with none Terminating, namespace and OpenBao objects gone; deleted with both subjects; generation 2 ready and empty; initech untouched; the old release file gave the new generation nothing"
 
 # ================================================================== A8
-step "A8 a commit signed with the service key, made outside the service, removes the files of acme, initech and umbrella without a purge"
+step "A8 a commit signed with the service key, made outside the service, removes the files of acme, initech, umbrella and ops-hq without a purge"
 expect_eq "$(probe tenant-acme probe exec --db tenant_acme --sql "CREATE TABLE IF NOT EXISTS marks (note text); INSERT INTO marks VALUES ('acme before A8'); SELECT count(*) FROM marks")" "1" "marker row in acme's own cluster"
 for t in acme initech; do
   copy_secret "tenant-$t" db-credentials a8-credential
   probe_pod "tenant-$t" a8-probe a8-credential
   expect_eq "$(probe "tenant-$t" a8-probe connect --db "tenant_$t")" ok "control: what the Pod of ${t} reaches with the file"
 done
+# ops-hq has a list: a login with a right on a table, which it reads. Passwords and rights are nowhere but here.
+shared tenant_ops_hq "CREATE TABLE IF NOT EXISTS marks (note text); INSERT INTO marks VALUES ('ops-hq before A8'); GRANT SELECT ON marks TO $(login_role ops-hq 1.7)" >/dev/null
+expect_logins ops-hq in "A8, control: with the file" owner 1.7
+ops_sums="$(login_sums ops-hq owner 1.7)"; ops_objects="$(login_objects ops-hq)"; ops_file="$(file_lists ops-hq)"
+expect_eq "$ops_file" '[["1.7"],null]' "the lists in the file of ops-hq"
+may_read() { shared tenant_ops_hq "SELECT has_table_privilege('$(login_role ops-hq 1.7)', 'marks', 'SELECT')"; }
 # umbrella has a product, and loses its file at a bad moment: a migration runs, and its Pod takes its time to end. The
 # migration loses its network, fails, and the deletion waits for ten retries of that sync, a quarter of an hour. Both of
 # its Applications go; the guardrails of the namespace have to outlive the last Pod. Something looks at both all the time.
@@ -591,20 +686,20 @@ watch_guards() { # one line for each look: how many Pods live, and how many of d
 }
 watch_guards & WATCH_PID=$!; disown "$WATCH_PID" 2>/dev/null || true; PF_PIDS+=("$WATCH_PID") # the end of the script ends it too
 fresh_clone
-g -C "${WORK}/tenants" rm --quiet tenants/acme.yaml tenants/initech.yaml tenants/umbrella.yaml
-g -C "${WORK}/tenants" -c "user.name=fault" -c "user.email=fault@cad.local" commit --quiet -S"$FPR" -m "remove acme, initech and umbrella without a purge (A8)"
+g -C "${WORK}/tenants" rm --quiet tenants/acme.yaml tenants/initech.yaml tenants/umbrella.yaml tenants/ops-hq.yaml
+g -C "${WORK}/tenants" -c "user.name=fault" -c "user.email=fault@cad.local" commit --quiet -S"$FPR" -m "remove acme, initech, umbrella and ops-hq without a purge (A8)"
 g_push -C "${WORK}/tenants" push --quiet origin HEAD:refs/heads/main
 T8="$(date +%s)"
 note "pushed $(head_sha | cut -c1-12), signature $(g -C "${WORK}/tenants" log -1 --format='%G? %GF')"
 gone=""
 while [ -z "$gone" ]; do
   guard
-  if apps_gone acme && apps_gone initech && apps_gone umbrella; then gone=yes; break; fi
-  [ -n "$(signed_log | grep -E ' tenant\((acme|initech|umbrella)\): restore$' || true)" ] && fail "A8: a file was restored before the Applications were gone"
-  [ $(( $(date +%s) - T8 )) -lt 1800 ] || setup_fail "A8: Applications still there 30 minutes after the removal: $(apps_left acme) $(apps_left initech) $(apps_left umbrella)"
+  if apps_gone acme && apps_gone initech && apps_gone umbrella && apps_gone ops-hq; then gone=yes; break; fi
+  [ -n "$(signed_log | grep -E ' tenant\((acme|initech|umbrella|ops-hq)\): restore$' || true)" ] && fail "A8: a file was restored before the Applications were gone"
+  [ $(( $(date +%s) - T8 )) -lt 1800 ] || setup_fail "A8: Applications still there 30 minutes after the removal: $(apps_left acme) $(apps_left initech) $(apps_left umbrella) $(apps_left ops-hq)"
   sleep 1
 done
-note "all six Applications gone $(( $(date +%s) - T8 )) s after the push"
+note "all eight Applications gone $(( $(date +%s) - T8 )) s after the push"
 last_pod_gone() { [ "$(app_pods umbrella)" = 0 ]; }
 wait_for 180 "umbrella's last Pod" last_pod_gone || fail "A8: a Pod of umbrella runs on without an Application"
 kill "$WATCH_PID" >/dev/null 2>&1 || true
@@ -624,6 +719,9 @@ expect_eq "$(kc -n data get secret tenant-initech-db -o name)" "secret/tenant-in
 expect_eq "$(shared postgres "SELECT count(*) FROM pg_database WHERE datname = 'tenant_initech'")" 1 "database tenant_initech"
 expect_eq "$(kc -n tenant-acme get clusters.postgresql.cnpg.io tenant-acme -o name)" "cluster.postgresql.cnpg.io/tenant-acme" "acme's CloudNativePG cluster"
 expect_eq "$(kc -n tenant-acme get pvc -o json | jq '[.items[] | select(.status.phase == "Bound")] | length')" 1 "acme's bound volume claims"
+# With its Application gone, nothing of a login has gone: its objects and its role stay by their marks.
+expect_eq "$(login_objects ops-hq)" "$ops_objects" "logins, passwords and Secrets of ops-hq in data"
+expect_eq "$(login_roles ops-hq) $(may_read)" "tenant_ops_hq tenant_ops_hq__r_1_7 t" "roles of ops-hq, and the right of its login"
 # The rows are there. Nobody of the tenant reaches them: default-deny outlives the rules that open something, so a tenant
 # without its file is closed, not open. Until 2026-12-26 all rules went together, and a Pod that stayed had every network.
 expect_eq "$(shared tenant_initech "SELECT count(*) FROM marks")" 1 "initech's row"
@@ -650,8 +748,8 @@ T8="$(date +%s)"
 restored=""
 while :; do
   guard
-  restored="$(signed_log | grep -E ' tenant\((acme|initech|umbrella)\): restore$' || true)"
-  [ "$(printf '%s\n' "$restored" | grep -c restore || true)" -ge 3 ] && break
+  restored="$(signed_log | grep -E ' tenant\((acme|initech|umbrella|ops-hq)\): restore$' || true)"
+  [ "$(printf '%s\n' "$restored" | grep -c restore || true)" -ge 4 ] && break
   [ $(( $(date +%s) - T8 )) -lt 600 ] || fail "A8: the files were not restored within 10 minutes"
   sleep 2
 done
@@ -659,14 +757,19 @@ T8R="$(date +%s)"
 note "restore commits: $(printf '%s\n' "$restored" | awk '{ print substr($1, 1, 10), $2, $NF }' | paste -sd ';' -)"
 printf '%s\n' "$restored" | awk -v f="$FPR" '!(($2 == "G" || $2 == "U") && toupper($3) == toupper(f)) { bad = 1 } END { exit bad }' \
   || fail "A8: a restore commit is not signed with the service key"
-measure "A8 confirmation to the three files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
+measure "A8 confirmation to the four files restored: $(( T8R - T8 )) s (reconciler period ${RECONCILER_PERIOD} s)"
 [ $(( T8R - T8 )) -le $(( 2 * RECONCILER_PERIOD + 10 )) ] || fail "A8: restore took $(( T8R - T8 )) s, more than two periods (+10 s for git)"
-for t in acme initech umbrella; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
+for t in acme initech umbrella ops-hq; do wait_state "$t" ready $(( T8R + FAILED_AFTER )) "A8 ${t}"; done
 d=$(( $(date +%s) - T8R )); [ "$d" -gt "$APPLY_MAX" ] && APPLY_MAX=$d
-measure "A8 restore to all three ready: ${d} s"
+measure "A8 restore to all four ready: ${d} s"
 expect_eq "$(probe tenant-initech a8-probe exec --db tenant_initech --sql "SELECT count(*) FROM marks")" 1 "initech's row after the restore, with its unchanged credential"
 expect_eq "$(probe tenant-acme a8-probe exec --db tenant_acme --sql "SELECT count(*) FROM marks")" 1 "acme's row after the restore, with its unchanged credential"
 expect_eq "$(field umbrella .product.chart) $(replicas umbrella)" "${A8_BUILD} 1/1" "umbrella's product after the restore"
+expect_eq "$(file_lists ops-hq)" "$ops_file" "the lists in the restored file of ops-hq"
+expect_logins ops-hq in "A8, after the restore" owner 1.7
+expect_eq "$(login_sums ops-hq owner 1.7)" "$ops_sums" "passwords of ops-hq, compared by digest"
+expect_eq "$(may_read) $(field ops-hq '"\(.logins | tojson) \(.loginsWait)"')" 't ["1.7"] false' "ops-hq: the right of its login, its list, does it wait"
+pass "A8, a tenant with a list: with its file lost and its Applications gone the login, its password and its right stayed; the file came back with the same list, and the same passwords sign in (control: initech, which has no list)"
 pass "A8: umbrella's product went once the retries of its sync were used up, its migration cut off from the network: ${looks} looks at a living Pod, none without default-deny, quota and limits; it is back on the same build; with all Applications gone the namespaces, initech's Database, DatabaseRole, Secret and database, acme's cluster and volume stayed, the rows were there and no Pod of either tenant reached them; nothing written before two offboarders had confirmed the head, then the files restored within two reconciler periods; all ready again"
 
 # ================================================================== A9

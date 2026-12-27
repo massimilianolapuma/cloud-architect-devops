@@ -4,7 +4,8 @@
 #   check.sh application   (task ref:product-application)
 #     S4  a project without an entry for impersonation does not sync; with the entry it does
 #     S6  with impersonation switched off the fence refuses the product's sync; switched on again it is synced
-#     O6  an unsigned release commit: a suspension closes the login, and does not count as applied until the seal
+#     O6  an unsigned release commit: a suspension closes the login, and does not count as applied until the seal. With a
+#         login for a release beside the owner's (ADR 0014): that one closes too, although no release file is read
 #     S1  RBAC refuses a product chart with a Role, a NetworkPolicy, a namespace, a Job in `provisioning` or an object
 #         in another tenant's namespace. Control: the same chart synced as the controller
 #     S2  the same with Replace, Force and as a hook, over what lives there. Control: its own ConfigMap is replaced
@@ -192,13 +193,20 @@ pass "S6: refused by the fence while impersonation is off, synced as ${WHO} when
 
 # ================================================================== O6
 step "O6 an unsigned release commit, then a suspension"
+# The tenant works as the owner, and has the login of its next release already.
+put_logins spl-a "$T_RELEASER" '["1.7","owner"]' 202
+wait_logins spl-a '["1.7","owner"]' "O6, the login of the next release"
+expect_logins spl-a in "O6, control: before the unsigned commit" owner 1.7
+SPL_SUMS="$(login_sums spl-a owner 1.7)"
 releases_clone; releases_push none "unsigned"
 until_true 420 "Argo CD reports the commit that it refuses" app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | length > 0'
 # As long as the refused commit changes nothing that is rendered, the status stays as it was (trial T9).
 expect_eq "$(app "$A" | jq -r '"\(.status.sync.status) \(.status.health.status)"')" "Synced Healthy" "status of the product's Application, which does not show the error"
+expect_logins spl-a in "O6, control: under the unsigned commit, before the suspension" owner 1.7
 suspend spl-a
 closed() { [ "$(role_login spl-a)" = f ]; }
 until_true 600 "the login is closed" closed
+expect_logins spl-a closed "O6, suspended under an unsigned release commit" owner 1.7
 asked() { [ "$(field spl-a .suspension)" = asked ]; }
 stays 180 "O6: the suspension counts as applied beside a refused commit" asked
 # Now it renders something else, and shows it. Nothing of a refused comparison is applied: the product runs on, without a login.
@@ -206,11 +214,14 @@ app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | le
 runs spl-a || fail "O6: something of the refused comparison was applied"
 writer seal --second piero --reason "an unsigned commit"
 wait_field spl-a .suspension applied 900 "O6, after the seal"
+expect_logins spl-a closed "O6, after the seal" owner 1.7
 releases_clone
 jq -n --arg h "$(g -C "${RELEASE}/releases" rev-parse HEAD)" '{action: "adopt", env: "test", head: $h, startedBy: "sara", approvedBy: "piero", url: "https://ci.example.invalid/approval"}' > "${WORK}/adopt.json"
 writer adopt --approval "${WORK}/adopt.json"
 resume spl-a; wait_field spl-a .state ready 1200 "O6, the resume"; until_true 300 "spl-a runs again" runs spl-a
-pass "O6: login closed under an unsigned commit; not applied for 180 s, and nothing of the refused comparison either; before the suspension the Application said Synced and Healthy beside the error; applied after the seal"
+expect_logins spl-a in "O6, resumed" owner 1.7
+expect_eq "$(login_sums spl-a owner 1.7) $(field spl-a '"\(.logins | tojson) \(.loginsWait)"')" "${SPL_SUMS} [\"1.7\",\"owner\"] false" "passwords of spl-a by digest, its list, does it wait"
+pass "O6: the owner's login and that of the next release closed under an unsigned commit; not applied for 180 s, and nothing of the refused comparison either; before the suspension the Application said Synced and Healthy beside the error; applied after the seal"
 
 # ================================================================== S1
 step "S1 what a product chart may not make: RBAC refuses it, with the fence off and the project wide open"
