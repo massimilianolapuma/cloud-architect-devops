@@ -29,7 +29,9 @@ before(async () => {
   });
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); }); port = server.address().port;
   tool('podman', 'case "$*" in "machine list"*) echo "cad true" ;; "machine inspect"*) echo true ;; *) exit 1 ;; esac');
-  tool('minikube', 'exit 1'); tool('sleep', 'exec /bin/sleep 0.02');
+  tool('minikube', 'exit 1'); 
+  // Half a second is the wait for a port-forward, 60 times (lib.sh): made too short, a busy computer has not answered by then.
+  tool('sleep', 'case "$1" in 0.5) exec /bin/sleep 0.15 ;; *) exec /bin/sleep 0.02 ;; esac');
   tool('kubectl', `exec node "${at('./testkit.mjs')}" kubectl "$FAKE" "$@"`);
   tool('helm', `[ "$1" = --kube-context ] || exec "${REAL_HELM}" "$@"\nexec node "${at('./testkit.mjs')}" helm "$FAKE" "$@"`);
 });
