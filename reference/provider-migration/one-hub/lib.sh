@@ -113,6 +113,24 @@ shut() { ! opens "$1"; }
 as_tenant() { # as_tenant <id>: SQL on standard input, as the tenant itself
   { password_of "$1"; echo; cat; } | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD; export PGPASSWORD; psql -X -v ON_ERROR_STOP=1 -qtA 'host=127.0.0.1 user=tenant_$(tr - _ <<<"$1") dbname=tenant_$(tr - _ <<<"$1") sslmode=require'"
 }
+# ------------------------------------------------------------------ the logins of the releases (ADR 0014; L12, added on 2026-12-27, NOT RUN YET)
+# The product of these proofs works as the owner, so every list keeps `owner`, and the releases are numbers that no build has.
+login_role() { echo "tenant_$(tr - _ <<<"$1")__r_$(tr . _ <<<"$2")"; }       # <id> <release>
+login_object() { echo "tenant-$1--r-$(tr . - <<<"$2")"; }                     # <id> <release>
+logins_of() { api GET "/tenants/$1" "$T_READER"; jq -c '.logins' <<<"$BODY"; } # <id>
+give_logins() { # give_logins <id> <list as JSON>: asked for by an operator, and seen applied
+  request 202 PUT "/tenants/$1/logins" "$T_OPERATOR" "{\"logins\":$2}"
+  wait_field "$1" .loginsWait false 900 "the logins of $1"
+  expect_eq "$(logins_of "$1") $(field "$1" .state)" "$2 ready" "the logins and the state of $1"
+}
+# as_release <id> <release> <sql>: signed in as that release, with the password that the hub made
+as_release() {
+  secret_field data "$(login_object "$1" "$2")-db" password | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD || true; export PGPASSWORD; psql -X -qtA 'host=127.0.0.1 user=$(login_role "$1" "$2") dbname=tenant_$(tr - _ <<<"$1") sslmode=require connect_timeout=5' -c '$3'" 2>&1
+}
+release_sessions() { shared postgres "SELECT count(*) FROM pg_stat_activity WHERE usename = '$(login_role "$1" "$2")'"; }
+# What is left of a login: its role, and its objects beside the database.
+left_of_login() { echo "$(shared postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$(login_role "$1" "$2")'") $(kc -n data get databaseroles.postgresql.cnpg.io,passwords.generators.external-secrets.io,externalsecrets.external-secrets.io,secrets -o name | grep -cE "/$(login_object "$1" "$2")(-db)?\$" || true)"; }
+
 carry_pod() { echo "carry-${ID}--$1"; }
 # in_folder <run> <command...>, through the Pod that carries the files
 in_folder() { local pod; pod="$(carry_pod "$1")"; shift; kc -n provisioning exec -i "$pod" -c carry -- "$@"; }
@@ -183,7 +201,7 @@ near_is() { as_tenant "$NEAR" <<<"SELECT count(*) || ' ' || md5(string_agg(id ||
 no_pods_of_product() { [ "$(app_pods "$ID")" = 0 ]; }
 arrive_there() { # ID is prepared at the other hub, `arrival` is in both stores; sets TO
   request 200 GET "/tenants/${ID}/move/highest-generation" "$T_READER"; HIGHEST="$(jq .highestGeneration <<<"$BODY")"
-  b_api 202 POST "/tenants/${ID}/move/arrival" "$(jq -n --arg from "$A" --argjson g "$HIGHEST" --arg c "$CHART" '{from: $from, sourceGeneration: $g, build: $c, displayName: "Moves", env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: []}')"
+  b_api 202 POST "/tenants/${ID}/move/arrival" "$(jq -n --arg from "$A" --argjson g "$HIGHEST" --arg c "$CHART" --argjson l "$(logins_of "$ID")" '{from: $from, sourceGeneration: $g, build: $c, displayName: "Moves", env: "test", tier: "standard", class: "customer", ring: "standard", encryptedColumns: []} + (if $l then {logins: $l} else {} end)')"
   TO="$(jq .generation <<<"$B_BODY")"
   peer "{\"do\":\"pair\",\"id\":\"${ID}\",\"generation\":${TO}}"
   b_api 202 POST "/tenants/${ID}/move/arrival/record" '{}'

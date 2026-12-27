@@ -207,10 +207,18 @@ export class Move {
     }
     await this.highest();
     const { displayName, env, tier, class: kind, ring } = was;
+    // The logins of the releases as the file of the source has them (ADR 0014). Asked once: with another list it would be another arrival.
+    if (this.m.logins === undefined) {
+      const now = await source.tenant(tenant);
+      if (now?.loginsWait) throw new NotYet(`${tenant}: its logins are being changed at ${from}, and that is not settled. ${from} would not stop it either`);
+      this.m.logins = now?.logins ?? null;
+      await this.state.save();
+    }
+    const { logins } = this.m;
     // Once `arrival` is said the target waits for the tenant, and the first call has nothing to go on with.
     const there = await target.tenant(tenant);
     const waits = there?.state === 'arriving' && there.generation === this.m.generation && there.move?.record && there.move.hub === from;
-    const row = waits ? there : await target.post(tenant, 'arrival', { from, sourceGeneration: this.m.sourceGeneration, build, displayName, env, tier, class: kind, ring, encryptedColumns: columns });
+    const row = waits ? there : await target.post(tenant, 'arrival', { from, sourceGeneration: this.m.sourceGeneration, build, displayName, env, tier, class: kind, ring, encryptedColumns: columns, ...(logins && { logins }) });
     this.m.generation = row.generation;
     await this.state.save();
     if (!(await target.record(tenant, row.generation, 'arrival'))) {
@@ -218,7 +226,7 @@ export class Move {
       await target.post(tenant, 'arrival/record');
     }
     await this.record('arrival', target, source);
-    return `arriving at ${target.name}, generation ${row.generation}, build ${build}; \`arrival\` is in both stores`;
+    return `arriving at ${target.name}, generation ${row.generation}, build ${build}${logins ? `, logins ${logins.join(', ')}` : ''}; \`arrival\` is in both stores`;
   }
 
   /** From the run at the source into the folder of the move. `erasures.json` goes first: the Job waits for it. */
@@ -283,6 +291,16 @@ export class Move {
     return `${this.m.agreed.by} agreed to the stop of ${this.m.tenant} on ${this.m.agreed.at}. A person has the tenant's releases held until step 5: no service does it, and step 5 looks at the build`;
   }
 
+  /** What the target has to make up for after the acceptance, in words; nothing when it was given the list that the source has now. */
+  otherLogins(now) {
+    const { logins: given, from, to, tenant } = this.m;
+    const said = (l) => (l ? l.join(', ') : 'none');
+    if (said(now) === said(given) && given !== undefined) return '';
+    // The mark that the owner was shut out travels with the data. With `owner` in the list there, the writer would take a build that works as the owner.
+    if (now && !now.includes('owner') && (!given || given.includes('owner'))) throw new NotYet(`\`owner\` has left the logins of ${tenant} at ${from} since \`arrival\` was prepared, and the target would make it again: refuse this arrival at ${to} (POST /tenants/${tenant}/move/refusal) and open another move`);
+    return `. THE LOGINS HAVE CHANGED: ${from} has ${said(now)}, and \`arrival\` was prepared with ${given === undefined ? 'a list that nobody wrote down' : said(given)}. After the acceptance somebody asks at ${to} for what is missing, before the next release`;
+  }
+
   /** 5. */
   async stop(o) {
     if (!this.m.agreed) throw new Usage('nobody has agreed to a moment: step 4');
@@ -294,13 +312,14 @@ export class Move {
       // The target accepts only the build that `arrival` names, and would say so after the stop.
       const runs = row?.product?.chart;
       if (runs && runs !== this.m.build) throw new NotYet(`${tenant} runs ${runs} at ${from}, and \`arrival\` names ${this.m.build}: a release changed it. Take that release back and run step 5 again, or refuse this arrival at ${this.m.to} (POST /tenants/${tenant}/move/refusal) and open another move`);
+      this.m.loginsAtTheStop = this.otherLogins(row?.logins ?? null);
       this.m.buildAtTheStop = runs ? { build: runs } : { nobodyKnows: `${from} shows no product` };
       if (o.unsent !== '0') throw new Usage('--unsent 0 --seen-by <name>: the relay has emptied the outbox of the product');
       this.m.unsent = { events: 0, by: person(o, 'seen-by') };
       this.m.stoppedAt = this.now().toISOString();
       this.m.stop = (await this.source.post(tenant, 'stop', { generation, encryptedColumns: columns })).move.stop;
     }
-    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}${this.m.buildAtTheStop?.nobodyKnows ? `. NOT COMPARED: ${this.m.buildAtTheStop.nobodyKnows}, so nobody knows whether it still ran the build of \`arrival\`` : ''}`;
+    return `0 events unsent; ${tenant} is stopped at ${from}, stop ${this.m.stop}${this.m.buildAtTheStop?.nobodyKnows ? `. NOT COMPARED: ${this.m.buildAtTheStop.nobodyKnows}, so nobody knows whether it still ran the build of \`arrival\`` : ''}${this.m.loginsAtTheStop ?? ''}`;
   }
 
   /** 6. */
