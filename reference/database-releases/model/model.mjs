@@ -20,6 +20,7 @@ export const RULES = {
   twoReleases: '4d: two releases have rights, not three',
   suspendedNotAdvanced: '1: a suspended tenant is not advanced',
   ownerPassword: '17: the password of the owner is changed after the adoption',
+  ownerSessions: '17: the Job ends the sessions of the owner before it writes the mark',
   ownerMark: '17, OPEN 10: a backfill asks for the mark "password of the owner changed"',
   tierRerun: '15: the migrator runs again after a change of tier',
   closedByR2: '4d: a release that reads the new shape closes the backfill',
@@ -109,7 +110,7 @@ act('early1', 'early copy: shuts out $ (10)');
 act('early2', 'early copy: ends the sessions of $ (10)');
 act('early3', 'early copy: copy (10)');
 act('early4', 'early copy: compare (10)');
-act('takeout', 'a later commit takes the login of $ out (3)');
+act('takeout', 'a later request takes the login of $ out (3)');
 act('slice', 'backfill: one slice (9)');
 act('slicer', 'backfill: a slice reads the row and the state (9)');
 act('slicew', 'backfill: the slice writes what it computed (9)');
@@ -130,7 +131,10 @@ act('restore', 'the database is restored to the backup point (14)');
 act('jump', 'time passes with any number of actions; then the database is restored to this moment (14)');
 act('prepare', 'after the restore: provisioning Job, and the file of $ (14, 2)');
 act('tier', 'change of tier: writes frozen, copied without rights, new server (15, 2)');
-act('owner', 'the password of the owner is changed, its other sessions end (17)');
+act('owner', 'the password of the owner is changed (17)');
+act('ownermark', 'provisioning Job: the other sessions of the owner end, then the mark is written (17)');
+act('busy', 'migrator of $: the login of its own release is not there: is busy, runs again (3)');
+act('login', 'provisioning Job: the login of $ is made (2)');
 
 export const ACTIONS = TEXT;
 
@@ -139,7 +143,8 @@ export function createModel(opts = {}) {
     engine: 'tx', // tx | mongo | shared | mongo-shared
     off: [], on: [], rows: 1, zombies: 0, start: 'R0', newAt: 1,
     inexact: false, inexactWrites: false, deletes: false, patches: false, tier: false, hand: false, broken: [], early: false, badCopy: false,
-    contained: false, takeout: true, startedSince: 'change', barrier: 'all', mongoOrder: ['pair', 'rights', 'bf'],
+    contained: false, takeout: true, loginLate: false, startedSince: 'change', barrier: 'all', mongoOrder: ['pair', 'rights', 'bf'],
+    // loginLate: a commit does not wait for the login of its release
     restoreJump: false, // restore without a snapshot in the state: see jump()
     withdrawals: 0, restores: 0, suspensions: 0, returns: Infinity, crashes: Infinity, writes: Infinity, commits: Infinity,
     ...opts,
@@ -218,7 +223,8 @@ export function createModel(opts = {}) {
     n[fr] = r; n[fp] = p; n[js] = PEND;
     // Rule 1: the logins of the pair in the database and of the new pair; a login without rights leaves with this commit (3).
     const want = bit(r) | bit(prev(r)) | pairMask(s);
-    n[ex] = want | (s[ex] & s[ri]); n[pw] = n[pw] | want;
+    n[ex] = want | (s[ex] & s[ri]); if (o.loginLate && !(s[ex] & bit(r))) n[ex] &= ~bit(r);
+    n[pw] = n[pw] | want;
     if (o.withdrawals && role(r) > n[high]) n[high] = role(r);
   }
 
@@ -305,7 +311,8 @@ export function createModel(opts = {}) {
   }
   const emitEarly = (code, to) => { n[js] = to; out(code, s[pP], 1); };
   function hStep(r, step) {
-    go(); let give = pairMask(s) & s[ex]; if (R.shutKept) give &= ~s[sh];
+    go(); if (!(s[ex] & bit(r))) return step(A.busy, PEND); // without its login the application would be left without rights
+    let give = pairMask(s) & s[ex]; if (R.shutKept) give &= ~s[sh];
     if (!R.newTenantAlone && s[nw]) give |= bit(prev(r)) & s[ex];
     n[ri] |= give; return step(A.h, LOG);
   }
@@ -422,7 +429,9 @@ export function createModel(opts = {}) {
         const free = (R.takeOutNoRights ? !(s[ri] & bit(l)) : true) && !(pairMask(s) & bit(l) && R.takeOutNoRights);
         if (s[ex] & bit(l) && free && l !== r && (l !== prev(r) || !R.takeOutNoRights)) { go(); n[ex] &= ~bit(l); n[ri] &= ~bit(l); out(A.takeout, l, 0); }
       }
-      if (s[z + OWNER] || !s[own]) if (healthy && !s[own]) { go(); n[own] = 1; n[mk] = 1; if (R.ownerPassword) n[z + OWNER] = 0; else endSessions(bit(OWNER)); out(A.owner, 0); }
+      if (s[z + OWNER] || !s[own]) if (healthy && !s[own]) { go(); n[own] = 1; if (R.ownerPassword && n[z + OWNER] === 1) n[z + OWNER] = 0; out(A.owner, 0); } // without a session it cannot come back
+      if (s[own] && !s[mk]) { go(); n[mk] = 1; if (R.ownerSessions) { if (R.ownerPassword) n[z + OWNER] = 0; else endSessions(bit(OWNER)); } out(A.ownermark, 0); }
+      if (!(s[ex] & bit(r))) { go(); n[ex] |= bit(r); n[pw] |= bit(r); out(A.login, r); }
       if (o.suspensions && quiet) { go(); if (spend(cS, o.suspensions)) { down(); out(A.suspend, 0, 0); } }
     } else {
       if (s[rst]) {
@@ -430,7 +439,9 @@ export function createModel(opts = {}) {
         if (R.withdrawnFirstBack && s[wd] && t === s[wd]) { t = prev(t); p = 0; }
         if (R.restoreFile) { n[fr] = t; n[fp] = p; n[pf] = t; n[pfp] = p; } else t = s[fr];
         const want = bit(n[fr]) | bit(prev(n[fr])) | pairMask(s);
-        n[pw] = R.passwordAlways ? n[pw] | want : n[pw] | (o.contained ? 0 : want & ~s[ex]); n[ex] |= want; n[mk] = n[own]; n[rst] = 0; out(A.prepare, t);
+        n[pw] = R.passwordAlways ? n[pw] | want : n[pw] | (o.contained ? 0 : want & ~s[ex]); n[ex] |= want; n[mk] = n[own]; n[rst] = 0;
+        if (s[own] && R.ownerPassword && R.ownerSessions) n[z + OWNER] = 0; // the same Job, in the same order
+        out(A.prepare, t);
       } else {
         go(); let t = r; n[actv] = 1; n[js] = PEND;
         if (R.withdrawnFirstBack && s[wd] && r === s[wd]) { t = prev(r); n[pf] = t; n[pfp] = 0; n[fr] = t; n[fp] = 0; const want = bit(t) | bit(prev(t)) | pairMask(s); n[ex] |= want; n[pw] |= want; }
@@ -514,7 +525,7 @@ export function createModel(opts = {}) {
       log: rn(b[la], w), started: !!b[st], bf: b[bk] === 1 || b[bk] === 2 ? `${BK[b[bk]]}(${b[bpos]})` : BK[b[bk]],
       copy: b[cp] ? 'made' : 'none', old: b[co] ? 'present' : 'removed',
       zombies: [0, 1, 2, 3, 4, 5, 6].filter((r) => b[z + r]).map((r) => `${rn(r, w)}:${['', 'no session', 'session', 'transaction', 'transaction'][b[z + r]]}`),
-      owner: b[own] ? 'password changed' : 'old password', passwords: names(b[pw]),
+      owner: b[own] ? 'password changed' : 'old password', mark: !!b[mk], passwords: names(b[pw]),
       rows: Array.from({ length: NR }, (_, i) => { const q = row + i * RW; return `meant ${val(b[q])}, old ${val(b[q + 1])}, new ${val(b[q + 2])}, copy ${val(b[q + 3])}${b[q + 4] ? ', unsettled' : ''}`; }),
     };
     return d;

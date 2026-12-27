@@ -174,3 +174,27 @@ test('OPEN 4, the other choice: no barrier when a run migrates and closes nothin
   const path = (o) => toR2({ zombies: 1, engine: 'shared', ...o }).go(/process of R1 is frozen/, /frozen R1 .*opens/, /raises the attempt/, /^migrator/, /^migrator/).d().job;
   assert.equal(path({}), 'refused'); assert.equal(path({ barrier: 'affected' }), 'running');
 });
+test('17: the password of the owner changes first; its old session goes on until the Job ends it, and the mark comes last', () => {
+  const w = walker({ zombies: 1, start: 'adoption', on: ['markInMigrator'] }).go(/password of the owner is changed/);
+  assert.deepEqual([w.d().owner, w.d().mark], ['password changed', false]); assert.ok(w.d().zombies.some((z) => z.startsWith('L:')), 'the old process still has its session');
+  assert.equal(walker({ zombies: 1, start: 'adoption', on: ['markInMigrator'] }).go(/password of the owner is changed/, /commit R1/).run().d().job, 'refused', 'no mark, no R1');
+  w.go(/sessions of the owner end, then the mark/); assert.equal(w.d().mark, true); assert.deepEqual(w.d().zombies, []);
+  w.go(/commit R1/).run(); assert.equal(w.d().job, 'exit 0');
+});
+test('17, rule off: the mark is written although the old session is there', () => {
+  const w = walker({ zombies: 1, start: 'adoption', off: ['ownerSessions'] }).go(/password of the owner is changed/, /then the mark/);
+  assert.equal(w.d().mark, true); assert.ok(w.d().zombies.some((z) => z.startsWith('L:')));
+});
+test('18: a new tenant has the mark from its first run, and no owner to take out', () => {
+  const w = walker({ start: 'new', newAt: 1, on: ['markInMigrator'] }); assert.equal(w.d().mark, true); assert.ok(!w.can(/owner/));
+});
+test('3: without the login of its own release the migrator is busy and gives nothing; with it, it ends well', () => {
+  const w = walker({ loginLate: true }).go(/commit R1/); while (!w.can(/is busy/)) w.go(/^migrator/);
+  w.go(/is busy/); assert.equal(w.d().job, 'to run'); assert.deepEqual(w.d().rights, ['R0']); assert.ok(!w.can(/process of R1 starts/));
+  w.go(/the login of R1 is made/).run(); assert.equal(w.d().job, 'exit 0'); assert.deepEqual(w.d().rights, ['R0', 'R1']);
+});
+test('3: a request takes out a login without rights that is not in the pair, and no other', () => {
+  const w = toR2(); assert.ok(w.can(/takes the login of R0 out/)); assert.ok(!w.can(/takes the login of R1 out/)); assert.ok(!w.can(/takes the login of R2 out/));
+  // After the final pass the release before has no rights, and is still the way back.
+  const f = toR1().fill(); assert.deepEqual(f.d().rights, ['R1']); assert.ok(!f.can(/takes the login of R0 out/));
+});
