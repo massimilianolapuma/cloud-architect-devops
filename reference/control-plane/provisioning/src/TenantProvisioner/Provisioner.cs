@@ -11,6 +11,8 @@ namespace TenantProvisioner;
 /// <item>in OpenBao, a policy and a Kubernetes-auth role bound to the tenant's service
 /// account and namespace (CP-D19), a transit key, and the database credential at the
 /// tenant's KV v2 path, from which External Secrets delivers it;</item>
+/// <item>for a tenant with a list of logins (ADR 0014): CONNECT for each listed release and for none that leaves, their
+/// credentials in one more entry, and the end of whoever still works as the owner;</item>
 /// <item>the postconditions, verified before the run ends.</item>
 /// </list>
 /// Every step reads first and writes only what differs, so a second run changes nothing
@@ -31,15 +33,26 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     // (reference/gitops/bootstrap/parts.sh). The Job writes no policy and no role: a name cannot limit what is in one.
     private string KvPath(TenantTarget t) => $"{settings.KvMount}/data/tenants/{t.BaoName}/db";
     private string KvMetadataPath(TenantTarget t) => $"{settings.KvMount}/metadata/tenants/{t.BaoName}/db";
+    // One entry for all releases, written whole: a login that has left is gone from it.
+    private string LoginsPath(TenantTarget t) => $"{settings.KvMount}/data/tenants/{t.BaoName}/logins";
+    private string LoginsMetadataPath(TenantTarget t) => $"{settings.KvMount}/metadata/tenants/{t.BaoName}/logins";
     private string KeyPath(TenantTarget t) => $"{settings.TransitMount}/keys/{t.BaoName}";
 
-    public async Task<Report> ProvisionAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, CancellationToken ct)
+    /// <summary>Called after each step, where a test ends the Job.</summary>
+    internal Action<string> Done { get; init; } = _ => { };
+
+    /// <param name="logins">
+    /// Null for a tenant without a list. A list that would lock out a release with rights is refused before anything
+    /// but PUBLIC's CONNECT and the mark of the owner is changed.
+    /// </param>
+    public async Task<Report> ProvisionAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, CancellationToken ct, TenantLogins? logins = null)
     {
         var report = new Report();
+        string[] leaving = [];
 
         // 1. REVOKE CONNECT ... FROM PUBLIC, as the database's owner. The statement is
         //    built by the server with format('%I'): the name is never concatenated.
-        await using (var c = await WaitForDatabaseAsync(connect, credential, t.DbName, ct))
+        await using (var c = await OpenWhenReadyAsync(connect, credential, t.DbName, databaseWait, ct, OwnSession))
         {
             if (await ScalarAsync<bool>(c, PublicCanConnectSql, ct))
             {
@@ -47,6 +60,20 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 await ExecuteAsync(c, sql, ct);
                 report.Changes.Add($"database {t.DbName}: REVOKE CONNECT FROM PUBLIC");
             }
+            Done("public");
+            // Whoever gets the owner's credential below may work as the owner. A mark that stayed true would keep the next
+            // leaving from ending that session. It holds also if the list is refused, and no session is ended here.
+            if (logins is not { List.Owner: false } && await LoginsInDatabase.OwnerMarkAsync(c, ct) == true)
+            {
+                await LoginsInDatabase.MarkOwnerAsync(c, false, ct);
+                report.Changes.Add($"database {t.DbName}: the mark is gone, somebody may work as the owner");
+            }
+            Done("unmarked");
+            if (logins is not null)
+            {
+                leaving = await LoginsInDatabase.LeavingAsync(c, t.DbName, logins.List, ct);
+            }
+            Done("looked");
         }
 
         // 2. Transit key of the tenant (envelope encryption of selected fields, ADR 0005).
@@ -55,6 +82,7 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await bao.WriteAsync(KeyPath(t), new { type = "aes256-gcm96" }, ct);
             report.Changes.Add($"transit key {t.BaoName}");
         }
+        Done("key");
 
         // 3. The database credential at the tenant's KV v2 path.
         var wanted = CredentialData(t, credential);
@@ -64,22 +92,97 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
             await bao.WriteAsync(KvPath(t), new { data = wanted }, ct);
             report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db");
         }
+        Done("credential");
+
+        // 4. The logins of the releases. The mark of the owner is the last act of the Job.
+        if (logins is not null)
+        {
+            await LoginsAsync(t, credential, connect, logins, leaving, report, ct);
+        }
 
         await VerifyProvisionedAsync(t, credential, connect, wanted, report, ct);
         return report;
     }
 
+    /// <summary>
+    /// Each step can be repeated, and none asks what an earlier run has done, so a Job killed anywhere is made good by the
+    /// next one. While the mark is not there every run ends the owner's sessions: an old process may hold one with the
+    /// old password. It cannot open another, because the operator set the new password before this Job began.
+    /// </summary>
+    private async Task LoginsAsync(TenantTarget t, DbCredential credential, DbEndpoint connect, TenantLogins logins, string[] leaving, Report report, CancellationToken ct)
+    {
+        await using var c = await OpenWhenReadyAsync(connect, credential, t.DbName, databaseWait, ct, OwnSession);
+        await LoginsInDatabase.ConnectAsync(c, t.DbName, logins.List.Roles(t.DbName), leaving, report, ct);
+        Done("connect");
+
+        var wanted = logins.List.Releases.Zip(logins.Credentials).ToDictionary(x => LoginNames.Property(x.First), x => CredentialData(t, x.Second), StringComparer.Ordinal);
+        var stored = await bao.ReadAsync(LoginsPath(t), ct);
+        if (stored is null ? wanted.Count > 0 : !SameLogins(stored.Value, wanted))
+        {
+            await bao.WriteAsync(LoginsPath(t), new { data = wanted }, ct);
+            report.Changes.Add($"credentials {settings.KvMount}/tenants/{t.BaoName}/logins: {(wanted.Count == 0 ? "none" : string.Join(", ", wanted.Keys))}");
+        }
+        stored = await bao.ReadAsync(LoginsPath(t), ct);
+        Check(stored is null ? wanted.Count == 0 : SameLogins(stored.Value, wanted), $"credentials at {settings.KvMount}/tenants/{t.BaoName}/logins differ");
+        report.Verified.Add($"OpenBao: the credentials of {logins.List.Releases.Count} login(s) of {t.BaoName} as declared, and of no other");
+        Done("entry");
+
+        if (logins.List.Owner)
+        {
+            return;
+        }
+        var mark = await LoginsInDatabase.OwnerMarkAsync(c, ct);
+        if (mark == true)
+        {
+            report.Verified.Add($"nobody works as the owner {t.DbName}: the mark is there");
+            return;
+        }
+        var ended = await EndOthersAsync(c, credential.Username, [], DateTime.UtcNow + databaseWait, ct);
+        if (ended > 0)
+        {
+            report.Changes.Add($"role {credential.Username}: ended {ended} session(s) of whoever still worked as the owner");
+        }
+        report.Verified.Add($"role {credential.Username} has no other session");
+        Done("sessions");
+        if (mark is null)
+        {
+            return; // no release yet: the migrator makes the table, and the mark with it
+        }
+        await LoginsInDatabase.MarkOwnerAsync(c, true, ct);
+        report.Changes.Add($"database {t.DbName}: the mark that nobody works as the owner");
+        Done("mark");
+    }
+
+    /// <summary>PostgreSQL only asks a session to end, so this repeats until none is left. Gives the most that it saw.</summary>
+    private static async Task<long> EndOthersAsync(NpgsqlConnection c, string owner, string[] logins, DateTime end, CancellationToken ct)
+    {
+        long ended = 0;
+        long left;
+        while ((left = await Moves.MoveSession.EndOthersAsync(c, logins, ct)) > 0)
+        {
+            Check(DateTime.UtcNow < end, $"role {owner}{(logins.Length == 0 ? "" : $" and the logins {string.Join(", ", logins)}")} still have {left} session(s)");
+            ended = Math.Max(ended, left);
+            await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+        }
+        return ended;
+    }
+
+    private static bool SameLogins(JsonElement answer, Dictionary<string, Dictionary<string, string>> wanted) =>
+        answer.GetProperty("data").GetProperty("data") is { ValueKind: JsonValueKind.Object } data
+        && data.EnumerateObject().Count() == wanted.Count
+        && wanted.All(login => data.TryGetProperty(login.Key, out var stored) && SameData(stored, login.Value));
+
     private async Task VerifyProvisionedAsync(TenantTarget t, DbCredential credential, DbEndpoint connect,
         Dictionary<string, string> wanted, Report report, CancellationToken ct)
     {
-        await using (var c = await OpenAsync(connect, credential.Username, credential.Password, t.DbName, ct))
+        await using (var c = await WaitForDatabaseAsync(connect, credential, t.DbName, ct))
         {
             Check(!await ScalarAsync<bool>(c, PublicCanConnectSql, ct), $"PUBLIC still has CONNECT on {t.DbName}");
             report.Verified.Add($"database {t.DbName} opens with the tenant's credential; PUBLIC has no CONNECT");
         }
         try
         {
-            await using var other = await OpenAsync(connect, credential.Username, credential.Password, "postgres", ct);
+            await using var other = await WaitForDatabaseAsync(connect, credential, "postgres", ct);
             throw new PostconditionException($"role {credential.Username} can open database postgres");
         }
         catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InsufficientPrivilege))
@@ -98,7 +201,8 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     /// On a return to a hub that still has the tenant's old copy (ADR 0018): the database and the credential go, and the
     /// Transit key stays. The returned tenant uses it again, and this hub's older backups open only with it.
     /// </param>
-    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct, bool keepKey = false)
+    /// <param name="logins">Null for a tenant without a list: then nothing is asked of the entry of the logins.</param>
+    public async Task<Report> DeprovisionAsync(TenantTarget t, DbCredential? credential, DbEndpoint connect, CancellationToken ct, bool keepKey = false, LoginList? logins = null)
     {
         var report = new Report();
 
@@ -106,6 +210,16 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
         {
             await bao.DeleteAsync(KvMetadataPath(t), ct);
             report.Changes.Add($"credential {settings.KvMount}/tenants/{t.BaoName}/db deleted, all versions");
+        }
+        if (logins is not null)
+        {
+            if (await bao.ReadAsync(LoginsMetadataPath(t), ct) is not null)
+            {
+                await bao.DeleteAsync(LoginsMetadataPath(t), ct);
+                report.Changes.Add($"credentials {settings.KvMount}/tenants/{t.BaoName}/logins deleted, all versions");
+            }
+            Check(await bao.ReadAsync(LoginsMetadataPath(t), ct) is null, $"credentials {LoginsMetadataPath(t)} still exist");
+            report.Verified.Add($"OpenBao: credentials of the logins of {t.BaoName} absent");
         }
         if (!keepKey && await bao.ReadAsync(KeyPath(t), ct) is not null)
         {
@@ -227,18 +341,20 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
     /// credential: not pg_signal_backend, which reaches every tenant of the server. A database that is
     /// already gone (3D000) has nothing to end. Idempotent.
     /// </summary>
-    public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct, Action? closedForTests = null)
+    /// <param name="logins">
+    /// The logins of the releases, by their whole names. The owner is a member of each, for the migrator, and a member may
+    /// end the sessions of that role: no right of its own is needed here either.
+    /// </param>
+    public static async Task<Report> EndSessionsAsync(DbEndpoint connect, DbCredential credential, string db, TimeSpan wait, CancellationToken ct, Action? closedForTests = null, LoginList? logins = null)
     {
-        const string EndSql = """
-            SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()
-            """;
         const string CloseSql = """
             SELECT string_agg(format('ALTER DATABASE %I SET %s = 1', current_database(), setting), '; ')
               FROM unnest(ARRAY['idle_session_timeout', 'idle_in_transaction_session_timeout', 'statement_timeout']) setting
             """;
         var report = new Report();
         var end = DateTime.UtcNow + wait;
-        long ended = 0;
+        var releases = logins?.Roles(db) ?? [];
+        var of = $"role {credential.Username}{string.Concat(releases.Select(r => $", {r}"))}";
         while (true)
         {
             try
@@ -247,19 +363,12 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 await ExecuteAsync(c, await ScalarAsync<string>(c, CloseSql, ct), ct);
                 report.Changes.Add($"database {db}: new sessions end after a millisecond");
                 closedForTests?.Invoke();
-                // pg_terminate_backend only asks: repeat until none is left.
-                long left;
-                while ((left = await ScalarAsync<long>(c, EndSql, ct)) > 0 && DateTime.UtcNow < end)
-                {
-                    ended = Math.Max(ended, left);
-                    await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
-                }
-                Check(left == 0, $"role {credential.Username} still has {left} session(s) on {connect.Host}");
+                var ended = await EndOthersAsync(c, credential.Username, releases, end, ct);
                 if (ended > 0)
                 {
-                    report.Changes.Add($"role {credential.Username}: ended {ended} session(s)");
+                    report.Changes.Add($"{of}: ended {ended} session(s)");
                 }
-                report.Verified.Add($"role {credential.Username} has no other session");
+                report.Verified.Add($"{of}: no other session");
                 return report;
             }
             catch (PostgresException e) when (DbTls.Says(connect, e, PostgresErrorCodes.InvalidCatalogName))
@@ -267,9 +376,8 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
                 report.Verified.Add($"database {db} is absent ({e.SqlState}): nothing to end");
                 return report;
             }
-            // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously. Or its
-            // connections are all taken for a moment (53300), by a product that connects again.
-            catch (Exception e) when (DateTime.UtcNow < end && (NotYet(e) || e is PostgresException { SqlState: PostgresErrorCodes.TooManyConnections }))
+            // The role may not log in yet: CloudNativePG lifts the suspension's refusal asynchronously.
+            catch (Exception e) when (DateTime.UtcNow < end && NotYet(e))
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), ct);
             }
@@ -344,13 +452,15 @@ public sealed class Provisioner(OpenBaoClient bao, BaoSettings settings, TimeSpa
 
     /// <summary>
     /// What CloudNativePG has not applied yet: the database (3D000), the role or its password
-    /// (28P01, 28000), or a connection that could not be made. Anything else fails at once.
+    /// (28P01, 28000), or a connection that could not be made. Or all connections of the role are taken for a moment
+    /// (53300): a tenant that works as the owner can hold every one. Anything else fails at once.
     /// This decides only to try again until the time is up. It is evidence of nothing.
     /// </summary>
     internal static bool NotYet(Exception e) => e switch
     {
         PostgresException p => p.SqlState is PostgresErrorCodes.InvalidCatalogName
-            or PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification,
+            or PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification
+            or PostgresErrorCodes.TooManyConnections,
         NpgsqlException n => n.IsTransient,
         _ => false,
     };

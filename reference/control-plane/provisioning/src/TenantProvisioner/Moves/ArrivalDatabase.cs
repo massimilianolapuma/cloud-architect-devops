@@ -227,7 +227,7 @@ public sealed class PostgresArrival(DbEndpoint server, string role, string db, T
         public async Task EndOthersAsync(CancellationToken ct)
         {
             var clock = Stopwatch.StartNew();
-            while (await MoveSession.ScalarAsync<long>(c, MoveSession.EndOthers, ct) > 0) // it only asks: until none is found
+            while (await MoveSession.EndOthersAsync(c, [], ct) > 0) // it only asks: until none is found
             {
                 if (clock.Elapsed > wait)
                 {

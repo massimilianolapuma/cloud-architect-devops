@@ -19,9 +19,16 @@ internal static class MoveSession
     public const string Options =
         $"-c default_transaction_read_only=off -c idle_session_timeout=0 -c idle_in_transaction_session_timeout=0 -c statement_timeout=0 {Alive}";
 
-    /// <summary>PostgreSQL lets a role end its own sessions. It is asked only: the number is of those that were there.</summary>
-    public const string EndOthers =
-        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()";
+    /// <summary>
+    /// PostgreSQL lets a role end its own sessions, and those of the roles that it is a member of: the owner is one of each
+    /// login of its releases. It is asked only: the number is of those that were there. Whole names, given as values.
+    /// </summary>
+    public static async Task<long> EndOthersAsync(NpgsqlConnection c, string[] logins, CancellationToken ct)
+    {
+        await using var command = Command(c, "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE (usename = current_user OR usename = ANY (@logins::name[])) AND pid <> pg_backend_pid()");
+        command.Parameters.Add(new NpgsqlParameter("logins", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = logins });
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     public static Task<NpgsqlConnection> OpenAsync(DbEndpoint server, DbCredential credential, string db, CancellationToken ct) =>
         Provisioner.OpenAsync(server, credential.Username, credential.Password, db, ct, Options);
@@ -68,7 +75,8 @@ internal static class MoveSession
 }
 
 /// <summary>The tenant's login on its server. PostgreSQL lets a role change its own password and end its own sessions.</summary>
-public sealed class PostgresLogin(DbEndpoint server, string role, string db, TimeSpan wait = default) : ITenantLogin
+/// <param name="logins">The logins of the releases, whose sessions count as the tenant's own.</param>
+public sealed class PostgresLogin(DbEndpoint server, string role, string db, TimeSpan wait = default, string[]? logins = null) : ITenantLogin
 {
     /// <summary>The number of the lock, one for each database. Any number that no product uses.</summary>
     private const long Lock = 0x7465_6e61_6e74_6d76;
@@ -80,7 +88,7 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
         {
             try
             {
-                return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct));
+                return new Session(await MoveSession.OpenAsync(server, new DbCredential(role, password), db, ct), role, logins ?? []);
             }
             catch (PostgresException e) when (DbTls.Says(server, e, PostgresErrorCodes.InvalidPassword))
             {
@@ -102,7 +110,7 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
         }
     }
 
-    private sealed class Session(NpgsqlConnection c) : ILoginSession
+    private sealed class Session(NpgsqlConnection c, string role, string[] logins) : ILoginSession
     {
         public Task LockAsync(CancellationToken ct) => TakeLockAsync(c, ct);
 
@@ -110,7 +118,22 @@ public sealed class PostgresLogin(DbEndpoint server, string role, string db, Tim
         public Task SetPasswordAsync(string password, CancellationToken ct) =>
             MoveSession.ExecuteAsync(c, $"ALTER ROLE CURRENT_USER PASSWORD '{ScramVerifier.Of(password)}'", ct);
 
-        public Task<long> EndOwnSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c, MoveSession.EndOthers, ct);
+        public Task<long> EndOwnSessionsAsync(CancellationToken ct) => MoveSession.EndOthersAsync(c, logins, ct);
+
+        public async Task<IReadOnlyList<string>> OpenLoginsAsync(CancellationToken ct)
+        {
+            var open = new List<string>();
+            await using var command = MoveSession.Command(c, "SELECT rolname::text FROM pg_roles WHERE rolcanlogin AND starts_with(rolname::text, current_user::text) ORDER BY 1");
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.GetString(0) is var name && LoginNames.Release(role, name) is not null)
+                {
+                    open.Add(name);
+                }
+            }
+            return open;
+        }
 
         /// <summary>Sessions of other roles show no backend_type to this one, so a process of the server is told by its missing role.</summary>
         public Task<long> OtherSessionsAsync(CancellationToken ct) => MoveSession.ScalarAsync<long>(c,

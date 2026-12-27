@@ -27,7 +27,8 @@ public interface ITenantData
 }
 
 /// <summary>
-/// Mode <c>out</c>, at the source, in a stop: waits until the tenant has no Pod, closes the login, sees that nothing runs, makes the files, and looks
+/// Mode <c>out</c>, at the source, in a stop: waits until the tenant has no Pod, closes the login, sees that
+/// the logins of the releases are closed and that nothing runs, makes the files, and looks
 /// again. If one thing is not so it fails and there is no result. The login stays closed: a later Job opens it
 /// (<see cref="StopPassword.ReopenAsync"/>).
 /// </summary>
@@ -49,10 +50,15 @@ public sealed class OutJob(StopPassword password, ITenantPods pods, ITenantData 
         var erasures = await SourceFiles.ErasuresAsync(files, ct); // before the login is closed: a person brings it
         await WaitForPodsAsync(task.Header.Tenant, ct);
         await using var login = await password.CloseAsync(stop, ct); // holds the lock until the end
+        await CheckLoginsAreClosedAsync(login.Session, Wait, ct); // before the sessions: an open login would only open the next
         await CheckNothingRunsAsync(task, login.Session, ct);
         var (lists, result) = await SourceFiles.MakeAsync(task, target, login.Password, erasures, data, cipher, files, ct);
+        // A login that is open now may have written behind the files, so nobody waits here. Asked again at the very end: the
+        // sessions in between can take minutes.
+        await CheckLoginsAreClosedAsync(login.Session, TimeSpan.Zero, ct);
         await CheckNothingRunsAsync(task, login.Session, ct);
         await password.CheckOldIsRefusedAsync(ct);
+        await CheckLoginsAreClosedAsync(login.Session, TimeSpan.Zero, ct);
         await files.FinishAsync(lists, result.ToString(), ct);
         return result;
     }
@@ -76,6 +82,24 @@ public sealed class OutJob(StopPassword password, ITenantPods pods, ITenantData 
                 said = clock.Elapsed;
             }
             await Task.Delay(left < PodsPause ? left : PodsPause, ct);
+        }
+    }
+
+    /// <summary>
+    /// The chart closes the logins of the releases before this Job begins, and in an ordinary run they are closed. An
+    /// administrator can have opened one, no tenant file may name it, or the stop is being called off while this Job works.
+    /// </summary>
+    private async Task CheckLoginsAreClosedAsync(ILoginSession session, TimeSpan wait, CancellationToken ct)
+    {
+        var clock = Stopwatch.StartNew();
+        IReadOnlyList<string> open;
+        while ((open = await session.OpenLoginsAsync(ct)).Count > 0)
+        {
+            if (clock.Elapsed >= wait)
+            {
+                throw new PostconditionException($"still open in a stop: {string.Join(", ", open)}");
+            }
+            await Task.Delay(Pause, ct);
         }
     }
 

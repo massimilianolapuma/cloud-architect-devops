@@ -54,6 +54,19 @@ public class MoveOptionsTests
         Assert.Throws<ArgumentException>(() => JobOptions.Parse([.. Args("departing", "provision-"), Flag, "60"]));
     }
 
+    /// <summary>The sessions of the releases' logins end in a stop, and only there: a rehearsal ends none, and at the target there are none.</summary>
+    [Fact]
+    public void TheLogins_AreAnArgumentOfOutOnly_AndCanBeMissing()
+    {
+        string[] args = [.. Args("departing", "move-").Chunk(2).Where(a => a[0] != "--logins").SelectMany(a => a)];
+
+        Assert.Null(MoveOptions.Parse(args).Logins);
+        Assert.Equal(["tenant_acme__r_1_8", "tenant_acme__r_1_7"], MoveOptions.Parse([.. args, "--logins", "1.8,1.7,owner"]).Logins!.Roles("tenant_acme"));
+        Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. args, "--logins", "1.8,"]));
+        string[][] others = [Args("copied", "move-acme--in-"), Args("prepared", "move-"), Args("rehearsal-source--rehearsal", "move-")];
+        Assert.All(others, other => Assert.Throws<ArgumentException>(() => MoveOptions.Parse([.. other, "--logins", "1.8"])));
+    }
+
     /// <summary>The lists have the generation of the source at both hubs, or they could not be compared.</summary>
     [Fact]
     public void In_HasTheListsHeaderOfTheSource_AndItsOwnPair()
