@@ -187,6 +187,16 @@ public sealed class MoveRecordTests(SigningKeyFixture keys) : IClassFixture<Sign
         }
     }
 
+    /// <summary>The hour is GnuPG's own, inside the signature: the text of a record has none.</summary>
+    [Fact]
+    public async Task ARecord_SaysWhenItWasSigned()
+    {
+        var before = DateTimeOffset.UtcNow.AddSeconds(-2);
+        var file = await SignAsync(Records.Arrival().Render(), keys.OtherFingerprint);
+
+        Assert.InRange((await Book(Records.A).OpenAsync(file, CancellationToken.None)).SignedAt, before, DateTimeOffset.UtcNow.AddSeconds(2));
+    }
+
     /// <summary>Another key: the other hub's, the emergency key, or one that nobody knows. A signature that is good says nothing of who may.</summary>
     [Fact]
     public async Task EachKind_SignedWithAnotherKey_IsRefused()

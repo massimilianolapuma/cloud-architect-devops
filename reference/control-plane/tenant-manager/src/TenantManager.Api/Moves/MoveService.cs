@@ -522,6 +522,9 @@ public sealed class MoveService(ITenantRegistry registry, IRecordStore store, Mo
         }
     }
 
+    /// <summary>When the <c>arrival</c> of this generation was signed; null when the store has none.</summary>
+    public async Task<DateTimeOffset?> ArrivalSignedAtAsync(string id, int generation, CancellationToken ct) => (await FindAsync(id, generation, RecordKinds.Arrival, ct))?.SignedAt;
+
     /// <summary>The Jobs of this tenant's moves as the cluster has them, with what each said. Only shown: nothing is tried again because of it.</summary>
     public Task<IReadOnlyList<MoveJob>> JobsAsync(string id, CancellationToken ct) => AskAsync(c => c.JobsAsync(id, ct));
 

@@ -308,6 +308,9 @@ public static class EventKinds
     /// <summary>A purge is not applied long after it started, or Applications or namespace are still there long after the tenant file was removed.</summary>
     public const string DeletionLate = "deletion-late";
 
+    /// <summary>A move between hubs has been under way for longer than the limit. It goes on: this is only a report.</summary>
+    public const string MoveLate = "move-late";
+
     /// <summary>The copy phase of a tier change was applied: the data is on the new cluster.</summary>
     public const string MoveCopied = "move-copied";
 

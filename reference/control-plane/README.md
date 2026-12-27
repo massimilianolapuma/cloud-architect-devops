@@ -373,6 +373,14 @@ fields **and dump**, each once. The erasures of the source travel in the sealed 
 
 `409`: refused, with the reason. `503`: the store, the cluster or the head of the tenants repository cannot be read, so nothing was decided.
 
+- **A move of more than a day is reported**, at both hubs, once: the event `move-late` and an `ALERT` in the log after `Observer:MoveLateMinutes`
+  (1,440), and `move.underWaySince` and `move.late` in the API. It is only a report: nothing is called off, and nobody is closed.
+  - *Under way*: from the preparation, the stop or the rehearsal until nothing of the move is at this hub: called off, answered (source), or its files
+    gone after the acceptance or the refusal (target). A tenant accepted while it was closed counts until its first resume: its files are here until then.
+  - *Since when*: the hour inside the signature of `arrival`. It is the first record of a move, the same file in both stores, and is never written anew;
+    a `copied` is made again with every stop. So a restart, or a registry from a backup, does not set the time back. The records' text has no hour, and
+    the event names what was counted (`countedFrom`). Before the key pair is made nothing is signed: then it is the registry's own event.
+  - The hour is that of the hub that signed. *Limits*: a registry that lost the event says it once more. A tenant in doubt, or a hub that stops, has its own alert and not this one.
 - **An order to close** is written down in every state. In `departing`, `prepared` and `arriving` it is accepted, and the move carries it.
   Where the tenant is at the other hub the answer is `409` and names that hub; the API shows it as `move.notInForce`, and the event kind ends
   in `-not-in-force`. An offboarding at a hub whose tenant was taken is of the copy that is left there, and the answer says so.

@@ -117,17 +117,21 @@ internal sealed class StandInCluster : IMoveCluster
 /// <summary>A seal without GnuPG, for the many moves of the replay. That a signature cannot be forged is shown with the real one.</summary>
 internal sealed class WordSeal(string key) : IMoveSeal
 {
-    public static string Sign(string text, string key) => $"{text}signed: {key} {MoveText.Digest(text)}\n";
+    /// <summary>When every signature here was made, but one that says another hour.</summary>
+    public static readonly DateTimeOffset Always = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public static string Sign(string text, string key, DateTimeOffset? at = null) => $"{text}signed: {key} {MoveText.Digest(text)}{(at is { } t ? $" {t.ToUnixTimeSeconds()}" : "")}\n";
 
     public static string TextOf(string file) => file[..file.LastIndexOf("signed: ", StringComparison.Ordinal)];
 
     public Task<string> SignAsync(string text, CancellationToken ct) => Task.FromResult(Sign(text, key));
 
-    public Task<(string Text, string Fingerprint)> OpenAsync(string file, CancellationToken ct)
+    public Task<(string Text, string Fingerprint, DateTimeOffset At)> OpenAsync(string file, CancellationToken ct)
     {
         var at = file.LastIndexOf("signed: ", StringComparison.Ordinal);
         var words = at < 0 ? [] : file[at..].TrimEnd('\n').Split(' ');
-        return words.Length == 3 && words[2] == MoveText.Digest(file[..at]) ? Task.FromResult((file[..at], words[1])) : throw new MoveRefusedException("no good signature of this text");
+        return words.Length is 3 or 4 && words[2] == MoveText.Digest(file[..at])
+            ? Task.FromResult((file[..at], words[1], words.Length == 4 ? DateTimeOffset.FromUnixTimeSeconds(long.Parse(words[3], System.Globalization.CultureInfo.InvariantCulture)) : Always)) : throw new MoveRefusedException("no good signature of this text");
     }
 }
 
