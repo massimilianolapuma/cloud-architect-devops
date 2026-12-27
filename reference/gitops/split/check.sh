@@ -98,6 +98,9 @@ until_true() { # until_true <seconds> <what> <command>...
 app_says() { app "$1" 2>/dev/null | jq -e "$2" >/dev/null; } # app_says <Application> <jq test>
 CALM='.status.sync.status == "Synced" and .status.health.status == "Healthy" and (.status.operationState.phase // "Succeeded") == "Succeeded" and .operation == null and ([.status.conditions[]? | select(.type | test("Error$"))] | length) == 0'
 on_chart() { app_says "tenant-$1--product" "${CALM} and ([.status.sync.comparedTo.sources[] | select(.helm.releaseName == \"product\") | .targetRevision][0] == \"$2\")"; }
+# back_on <id> <digest>: at rest on that chart. A sync that was refused before it wrote anything leaves nothing to do on the
+# way back: Argo CD then keeps the ended operation beside Synced.
+back_on() { app_says "tenant-$1--product" '.status.sync.status == "Synced" and .status.health.status == "Healthy" and .operation == null and .status.operationState.phase != "Running" and ([.status.sync.comparedTo.sources[] | select(.helm.releaseName == "product") | .targetRevision][0] == "'"$2"'")'; }
 runs() { [ "$(replicas "$1")" = 1/1 ]; }
 # A failed sync is retried for about 15 minutes with the chart that it began with. This ends it.
 end_sync() { kc -n argocd patch application "$1" --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}' >/dev/null 2>&1 || true; }
@@ -191,19 +194,23 @@ pass "S6: refused by the fence while impersonation is off, synced as ${WHO} when
 step "O6 an unsigned release commit, then a suspension"
 releases_clone; releases_push none "unsigned"
 until_true 420 "Argo CD reports the commit that it refuses" app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | length > 0'
+# As long as the refused commit changes nothing that is rendered, the status stays as it was (trial T9).
+expect_eq "$(app "$A" | jq -r '"\(.status.sync.status) \(.status.health.status)"')" "Synced Healthy" "status of the product's Application, which does not show the error"
 suspend spl-a
 closed() { [ "$(role_login spl-a)" = f ]; }
 until_true 600 "the login is closed" closed
 asked() { [ "$(field spl-a .suspension)" = asked ]; }
 stays 180 "O6: the suspension counts as applied beside a refused commit" asked
-expect_eq "$(app "$A" | jq -r .status.sync.status)" Synced "status of the product's Application, which does not show it"
+# Now it renders something else, and shows it. Nothing of a refused comparison is applied: the product runs on, without a login.
+app_says "$A" '[.status.conditions[]? | select(.type == "ComparisonError")] | length > 0' || fail "O6: the error has gone, although the commit is still unsigned"
+runs spl-a || fail "O6: something of the refused comparison was applied"
 writer seal --second piero --reason "an unsigned commit"
 wait_field spl-a .suspension applied 900 "O6, after the seal"
 releases_clone
 jq -n --arg h "$(g -C "${RELEASE}/releases" rev-parse HEAD)" '{action: "adopt", env: "test", head: $h, startedBy: "sara", approvedBy: "piero", url: "https://ci.example.invalid/approval"}' > "${WORK}/adopt.json"
 writer adopt --approval "${WORK}/adopt.json"
 resume spl-a; wait_field spl-a .state ready 1200 "O6, the resume"; until_true 300 "spl-a runs again" runs spl-a
-pass "O6: login closed under an unsigned commit; not applied for 180 s although the Application says Synced; applied after the seal"
+pass "O6: login closed under an unsigned commit; not applied for 180 s, and nothing of the refused comparison either; before the suspension the Application said Synced and Healthy beside the error; applied after the seal"
 
 # ================================================================== S1
 step "S1 what a product chart may not make: RBAC refuses it, with the fence off and the project wide open"
@@ -278,20 +285,24 @@ alive() {
     && kc -n provisioning get serviceaccount provisioner -o json | jq -c '[.metadata.uid, .metadata.resourceVersion]'
 }
 before="$(alive)" && [ -n "$before" ] || setup_fail "the shared server or the account cannot be read"
-S2='apiVersion: postgresql.cnpg.io/v1
+# Each in a chart of its own: a hook that fails before the sync would keep the replacement from being tried at all.
+over() { # over <kind/name> <what> <template>
+  PATCH=$((PATCH + 1)); V="1.6.$((PATCH + 3))"; C="$(publish "$V" "$3")"; by_hand spl-a "$V" "$C"
+  until_true 420 "$2: forbidden for ${WHO}" refused_as_deployer "$1"
+  note "$(app "$A" | jq -r --arg o "$1" '[.status.operationState.syncResult.resources[]? | select("\(.kind)/\(.name)" == $o) | .message][0]' | tr '\n' ' ' | cut -c1-300)"
+  sleep 60
+  expect_eq "$(alive)" "$before" "the shared server and the provisioner's account, after ${2}"
+  end_sync "$A"; by_hand spl-a "$GOOD" "$GOOD_CHART"; until_true 1200 "spl-a is on ${GOOD} again" back_on spl-a "$GOOD_CHART"
+}
+over Cluster/shared "Replace and Force over data/shared" 'apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata: {name: shared, namespace: data, annotations: {argocd.argoproj.io/sync-options: "Replace=true,Force=true"}}
 spec: {instances: 1, storage: {size: 1Gi}}
----
-apiVersion: v1
+'
+over ServiceAccount/provisioner "a hook over provisioning/provisioner" 'apiVersion: v1
 kind: ServiceAccount
 metadata: {name: provisioner, namespace: provisioning, annotations: {argocd.argoproj.io/hook: PreSync, argocd.argoproj.io/hook-delete-policy: BeforeHookCreation}}
 '
-V="1.6.$((PATCH + 4))"; C="$(publish "$V" "$S2")"; by_hand spl-a "$V" "$C"
-until_true 420 "both are forbidden for ${WHO}" refused_as_deployer Cluster/shared ServiceAccount/provisioner
-sleep 60
-expect_eq "$(alive)" "$before" "the shared server and the provisioner's account"
-end_sync "$A"; by_hand spl-a "$GOOD" "$GOOD_CHART"; until_true 1200 "spl-a is on ${GOOD} again" on_chart spl-a "$GOOD_CHART"
 pass "S2: Replace, Force and a hook over data/shared and provisioning/provisioner refused; its own ConfigMap replaced"
 
 # ================================================================== S3
@@ -358,7 +369,9 @@ jq -n '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "foreign", namespa
   "argocd.argoproj.io/compare-options": "IgnoreExtraneous", "argocd.argoproj.io/sync-options": "Prune=false"}}}' | kc apply -f - >/dev/null
 refusal "a foreign object with the old mark" "tenant-spx-std/foreign" plan "$KEPT"
 kc -n tenant-spx-std delete configmap foreign >/dev/null
-app tenant-spx-std | jq '{apiVersion, kind, metadata: {name: "tenant-spx-std--product", namespace: "argocd"}, operation: {initiatedBy: {username: "check"}, sync: {}},
+# An operation has options of its own: those of the Application are for the syncs that Argo CD starts. Without this one
+# product-fence refuses each object instead, because the living one has another Application's mark (seen on 2026-12-26).
+app tenant-spx-std | jq '{apiVersion, kind, metadata: {name: "tenant-spx-std--product", namespace: "argocd"}, operation: {initiatedBy: {username: "check"}, sync: {syncOptions: ["FailOnSharedResource=true"]}},
   spec: (.spec | {project: "products", destination, sources: [.sources[] | select(.helm.releaseName != "tenant")], syncPolicy: {syncOptions: ["FailOnSharedResource=true"]}})}' | kc apply -f - >/dev/null
 until_true 300 "the second Application fails without the marks" app_says tenant-spx-std--product '.status.operationState.phase == "Failed" and (.status.operationState.message | test("[Ss]hared"))'
 kc -n argocd delete application tenant-spx-std--product >/dev/null # it has no finalizer: its objects stay
@@ -394,6 +407,10 @@ tm_forward
 pass "X2: back and forward again with the same Pods; a suspension is applied in each layout; back refused while a tenant is being opened"
 step "the end of the tenants"
 for id in spx-std spx-prem spx-susp spx-new; do offboard "$id"; done
+# A premium tenant's volume is kept until a person removes it (PC16): only then the tenant is deleted.
+namespace_gone() { [ -z "$(kc get namespace tenant-spx-prem --ignore-not-found -o name)" ]; }
+until_true 1200 "the namespace of spx-prem is gone" namespace_gone
+bash "${ROOT}/reference/control-plane/purge-volumes.sh" spx-prem
 for id in spx-std spx-prem spx-susp spx-new; do wait_field "$id" .state deleted 1800 "$id"; done
 rm -rf "$KEPT"
 fi

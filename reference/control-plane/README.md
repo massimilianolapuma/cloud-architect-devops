@@ -36,8 +36,8 @@ window past the 30 minutes (C1), the syncs that the service may start (C2), no p
 before an applied suspension (C3), a statement that outlives its Pod and does not block
 the purge (C4), a tier change that is refused or called off because of a product, and one without a product beside a Pod that keeps connecting (C5), another placement setting that moves nobody (C6),
 a provisioning Job held for longer than a migration may take (C7), a suspension during a migration (C8), one of the two Applications that hangs (C9), a Pod that does not end before a purge (C11). Run it after
-`ref:control-plane` or after `controlplane:up`. C1 to C6 passed in one run on 2026-12-24, in
-4412 s (`RESULTS.md`), when a tenant had one Application. **The script as it is now, and C7 to C11, have not run yet.** `check-failures.sh C4` and `C7` start there. It
+`ref:control-plane` or after `controlplane:up`. All of them passed in one run on 2026-12-26, in
+9299 s (`RESULTS.md`). `check-failures.sh C4` and `C7` start there. It
 offboards its own tenants (`cpf-*`) and puts back the shared things it changes. `lib.sh`
 holds what both scripts use.
 

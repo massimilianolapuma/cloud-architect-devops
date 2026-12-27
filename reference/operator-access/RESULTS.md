@@ -2,6 +2,10 @@
 
 Only facts seen in this session are recorded here. Run of **2026-12-10**. The 2026-12-09 entry at the end records why the first build stopped.
 
+## 2026-12-26: under enforced impersonation
+
+`task ref:operator-access`, commit `a08799e`, 23:30 to 23:41 local time: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 633 s.`. Lowest free disk 4,020 MiB. The hub has two Applications for each tenant now; no tenant was on it.
+
 ## Environment
 
 - **Machine:** Podman machine `cad` (applehv, Rosetta, 6 CPUs, 16384 MiB). `task machine:status` printed `project machine "cad" is active` before each cluster command.

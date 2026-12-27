@@ -4,6 +4,21 @@
 databases and OpenBao in containers; two real services with stand-ins for the Jobs; and one half of a move at a time on
 the real hub `cad`, with the other hub as a service without a cluster.
 
+## 2026-12-27: with two Applications for each tenant
+
+Commit `a08799e`, local times, nobody helped. Each half on a profile made new for it; the other hub as before, a service without a cluster.
+
+| Task | Time | Result | Lowest free disk |
+|---|---|---|---|
+| `task ref:provider-migration-source` | 00:53 to 01:31 | **Passed**, 2,279 s, 15 cases in 2,037 s | 6,048 MiB |
+| `task ref:provider-migration-target` | 01:31 to 02:09 | **Passed**, 2,264 s, 12 cases in 2,004 s | 5,990 MiB |
+| `task ref:provider-migration-records` | 04:32 to 04:38 | **Passed**, 369 s | 5,688 MiB |
+| `task ref:provider-migration-jobs` | 04:38 to 04:44 | **Passed**, 378 s | 5,473 MiB |
+
+- **At the source**, with a Pod of the tenant left, the Job of the stop waits, names the Pod and ends without a second try; the login was not touched (S1). The wait was set to 120 s here, not the default.
+- **At the target** the product starts only after the acceptance (A1, A4, A5).
+- The tenants beside the move wrote 8,252 and 7,235 times: none refused, none lost (P5).
+
 ## On the cluster `cad`, one hub at a time
 
 A run that failed, or in which somebody helped, is no pass.
@@ -23,7 +38,7 @@ A run that failed, or in which somebody helped, is no pass.
 | **`task ref:provider-migration-source`** | `edcf920` | **Passed**, 1,846 s, 14 cases; nobody helped | |
 | **`task ref:provider-migration-target`** | `edcf920` | **Passed**, 2,022 s, 12 cases; nobody helped | |
 
-The last three are one commit, and `task verify` ended with exit 0 on it. In P9 the source was a service, a record store,
+The last three are commit `edcf920`, and `task verify` ended with exit 0 on it. In P9 the source was a service, a record store,
 a PostgreSQL and an OpenBao in containers, **not a cluster**. Its server has the same host name as the one at `cad`, so a host
 left behind would not show by its name; its password, CA, keys and the address of its service would.
 

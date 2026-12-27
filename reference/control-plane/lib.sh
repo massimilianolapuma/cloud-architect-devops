@@ -299,6 +299,8 @@ slow_migration() {
 }
 # drain <seconds>: how long a Pod of the next build takes to end, in the environment test
 drain() {
+  # The release writer leaves its clone on a commit, not on main.
+  g -C "${RELEASE}/environments" checkout --quiet --force main
   printf 'message: "test"\ndrainSeconds: %s\n' "$1" > "${RELEASE}/environments/test/values.yaml"
   g -C "${RELEASE}/environments" commit --quiet -am "drain $1 s"
 }
