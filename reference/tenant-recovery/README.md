@@ -14,6 +14,7 @@ The runnable piece of the chapter "Backup and recovery of a tenant" (ADR 0016). 
 |---|---|
 | `restore.sh` | `restore.sh <incident> <step>`: one step of the runbook. It reads the incident file, refuses if the state is not the one it expects, and ends with a line that begins with `OK` |
 | `incident.mjs` | The rules, without a cluster: order of the steps, who takes over, the moment with its offset, `copy` or `switch`, names, the SQL of the erasures |
+| `restore-sh.test.mjs` | What step 9 does with the rights of the releases' logins, without a database |
 | `sql/name.sql` | "The tenant's name belongs to the database marked `restored`": a target, not an exchange |
 | `sql/sums.sql` | Rows and checksum of every table |
 | `lib.sh` | A recovered server, the erasures, the rewrite of the tables, the store's objects for the plugin |
@@ -32,7 +33,7 @@ The tenant chart (`reference/charts/tenant`) has two optional parts for this, bo
 | The piece's own Git server and key, and commits by `restore.sh` | `tenant-manager`, after its approvals. **It does not know the field `databaseServer`**, and would write its file back without it |
 | Tenants of this piece have one Application and no product | A tenant of `tenant-manager` has two. Steps 7, 9 and 12 wait for both (`whyNotApplied`, tested without a cluster; **no restore of such a tenant has run**). In step 12 `tenant-manager` opens it, the platform's part first and the product by a second commit; `restore.sh` would open both at once |
 | Names given with `--signed`, `--owner`, `--accepted-by` | A system that knows who approved. The script writes the names down and does not verify them |
-| A release's login and rights, given by hand | The migrator (ADR 0014) |
+| A release's login and rights, given by hand; no list of logins in the tenant file | The tenant chart makes the login that the tenant file names, the migrator gives the rights (ADR 0014). `restore.sh` keeps both lists of the file as they are; an operator asks for the list of the restored database (`RUNBOOK.md`) |
 | `recovery_check` filled by the proof | One row a minute |
 | `kubectl exec` as the administrator | The elevated access of ADR 0008 |
 
