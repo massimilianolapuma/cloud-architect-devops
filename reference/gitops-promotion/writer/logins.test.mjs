@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, builds, cleanup, commit, keys, step, tenantFile, text, world } from './testkit.mjs';
@@ -103,6 +103,15 @@ test('F11 a history that is cut short or cannot be read proves nothing', async (
   // A version of the file that is signed and is no release file: of which generation, nobody can say.
   const v = start(); v.acme({ logins: ['1.7', 'owner'] }); commit(v.nonprod, keys.writer, 'by hand', { 'test/releases/local/acme.yaml': 'generation: ?\n' }); lose(v);
   for (const r of await both(v)) assert.match(r.why, /history.*cannot be read/);
+});
+test('F11 the owner stays while nobody can tell how the release before works: a tenant whose first file here is a later one', async () => {
+  // It arrived with 1.7, or was restored: its history here begins there, and one release back is 1.6.
+  const begins = async () => { const w = start(); w.acme({ logins: ['1.7', 'owner'] }); await roll(w, '1.7.0'); return w; };
+  const w = await begins(); const stays = async (why) => { const r = await asked(w, { ownerLeaves: true }); assert.equal(r.list, null); assert.match(r.why, why); }; const forget = (v) => rmSync(join(w.evidence, `${v}.json`));
+  await stays(/whether 1\.6\.1, one release back, works as the owner cannot be told/); forget('1.6.1'); await stays(/one release back, 1\.6\.2 works as the owner/); forget('1.6.2');
+  await stays(/1\.6.*neither.*history.* nor.*evidence.*a person has to look/);
+  build('1.6.9', { ownLogin: true }); w.record('1.6.9'); assert.deepEqual((await asked(w, { ownerLeaves: true })).list, ['1.7'], 'control: every build of 1.6 has its own login');
+  w.record('1.7.0', { previous: null }); rmSync(join(w.evidence, '1.6.9.json')); assert.deepEqual((await asked(w, { ownerLeaves: true })).list, ['1.7'], 'control: the first release there is');
 });
 test('F11 one tenant, one step, and what the service refuses', async () => {
   const w = start(); await roll(w, '1.6.2'); put(w, { id: 'other' });

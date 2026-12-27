@@ -7,10 +7,10 @@
 //   logins --owner-leaves  the owner's own way in goes, once for a tenant, with the token of an operator. There is no way back
 //
 // Which logins a tenant keeps is read from its release file and its history, never from the database.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { numberOf, parseRelease } from './format.mjs';
+import { RELEASE_BUILD, numberOf, parseRelease } from './format.mjs';
 import { renderChart } from './chart.mjs';
 import { buildOf, compare, configuration, context, everHad, fileOf, life, liveTenants, moving, releaseText, shows, stepOf, worksAsOwner } from './release-writer.mjs';
 
@@ -45,6 +45,21 @@ function reads(t, tgz, text, list) {
   return null;
 }
 
+// Whether one release back still needs the owner. A tenant that arrived or was restored has no file of that release in its
+// history here: then every build of it in the evidence has to have its own login.
+async function whyOwnerStays(ctx, t, previous, config, live) {
+  if (previous === null) return null; // the first release there is
+  const back = [...life(ctx, t)].find(({ f }) => f.release.number === previous);
+  const builds = back ? [back.f.release.build] : readdirSync(ctx.o.evidence).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((b) => RELEASE_BUILD.test(b) && numberOf(b) === previous);
+  if (!builds.length) return `${previous}, one release back, is neither in its history here nor in the evidence: a person has to look`;
+  for (const b of builds) {
+    let owner;
+    try { const built = await buildOf(ctx, b); owner = worksAsOwner(t, built.tgz, back?.text ?? releaseText(ctx, live, t, built, config, 1)); } catch (e) { return `whether ${b}, one release back, works as the owner cannot be told: ${e.message.split('\n').at(-1).trim()}`; }
+    if (owner) return `one release back, ${b} works as the owner: wait for the next release`;
+  }
+  return null;
+}
+
 async function forTenant(ctx, t, config, live) {
   const { o } = ctx; const s = ctx.state(t);
   if (moving(t)) return { why: `it is ${moving(t)}` };
@@ -72,8 +87,7 @@ async function forTenant(ctx, t, config, live) {
     if (now) {
       if (!shows(s, now.chart)) return { why: `${now.build} is not seen applied` };
       if (worksAsOwner(t, running.tgz, text)) return { why: `${now.build} works as the owner` };
-      const back = [...life(ctx, t)].find(({ f }) => f.release.number === running.record.previous);
-      if (back && worksAsOwner(t, (await buildOf(ctx, back.f.release.build)).tgz, back.text)) return { why: `one release back, ${back.f.release.build} works as the owner: wait for the next release` };
+      const why = await whyOwnerStays(ctx, t, running.record.previous, config, live); if (why) return { why };
     }
   } else {
     const built = ctx.built; const next = numberOf(built.record.build);
