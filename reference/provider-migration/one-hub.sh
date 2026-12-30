@@ -155,7 +155,7 @@ shown S2 "called off after the wait, and in the middle: password, product and da
 step "stopped while a migration runs: the login stays open until it has ended (T2)"
 probe_pod "tenant-${ID}" migration db-credentials # in the place of the product's migration: a Pod with the tenant's own login
 # L12: a process of release 9.1 that hangs has a session from before the stop. Its login is off from the stop on, which ends no session.
-as_release "$ID" 9.1 'SELECT pg_sleep(3600)' >/dev/null 2>&1 & RELEASE=$!
+as_release "$ID" 9.1 'SELECT pg_sleep(3600)' >/dev/null 2>&1 & LOGIN_SESSION=$!
 release_in() { [ "$(release_sessions "$ID" 9.1)" = 1 ]; }
 wait_for 60 "the session of release 9.1" release_in || setup_fail "no session of release 9.1 was opened"
 order_stop; hold_session; give_erasures "out-${STOP}"
@@ -177,7 +177,7 @@ done
 operator_looks
 shut "$ID" || fail "after the kills and the operator the old password opens"
 end_session
-wait "$RELEASE" 2>/dev/null || true
+wait "$LOGIN_SESSION" 2>/dev/null || true
 # The session of a killed Pod, and the lock with it, is given up by the server after 30 s. Nobody helps.
 if ! wait_for 300 "the Job out" job_done "$OUT"; then fail "the Job out: failed $(job_failed "$OUT" && echo yes || echo no); $(kc -n provisioning logs -l "batch.kubernetes.io/job-name=${OUT}" --tail=5)"; fi
 operator_looks
