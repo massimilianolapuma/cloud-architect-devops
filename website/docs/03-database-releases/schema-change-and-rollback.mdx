@@ -763,11 +763,11 @@ Statements about products were read from their documentation on 2026-12-23. The 
   - "Restore" is a copy of the database taken earlier, not a restore to a chosen moment.
   - On the cluster the release files are signed by the check itself with a test key; approvals are not in the way. The mark that nobody works as the owner is written by the check. Both are true of the runs up to 2026-12-27, commit `6c0b330`.
 - **Not exercised:**
-  - **The logins on the platform, on the cluster**: a restore, a move and a rebuild with a list. Built and tested without a cluster on 2026-12-27. How a login comes and leaves, the adoption, a suspension and a purge ran on 2026-12-30, as above.
+  - **A restore of a tenant with a list of logins, through the control plane**, and the way forward after it. On 2026-12-30 only one part ran: [a login with rights in the damaged database can leave after step 9](/04-business-continuity/tenant-recovery.mdx#verification-status). A [rebuild](/04-business-continuity/platform-recovery.mdx#verification-status) and [one half of a move at a time](/04-business-continuity/provider-migration.mdx#verification-status) are in their chapters.
   - A login for each release on SQL Server and MongoDB, and for a premium tenant: not built.
   - **Every cloud or managed service**, so every statement about them comes from documentation. RKE2 as well.
   - A server with another CA or another name, asked from a Pod with the .NET image. In containers Npgsql refused another CA (E0). SQL Server and MongoDB have no case on the cluster, and so TypeScript, which here serves MongoDB, has none.
-  - OpenBao as the way to the logins' credentials, on the cluster; a change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
+  - A change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
   - A migration repaired after a failure with these charts. In the sample of ADR 0012 it took [42 s with `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
   - A migration longer than its deadline; the deadline of 1,800 s; exit 12 with a retry by Kubernetes; a suspension with a long statement.
   - The writer's groups of 10 tenants on a cluster; a real pipeline with the test of neighbours, with flags on and off; forges and approvals.
