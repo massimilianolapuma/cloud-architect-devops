@@ -480,6 +480,20 @@ In that order the good value stayed for the 150 seconds observed (seen, F2b).
 
 After a theft it is the other way round: **the stolen passwords go on working** until they are replaced. The password's Secret is deleted, [and a new one is made](https://raw.githubusercontent.com/external-secrets/external-secrets/v2.15.0/docs/api/externalsecret.md). Until the provisioning Job has run, new connections fail (inference). This part is not built.
 
+### The logins of the releases
+
+**A tenant can have [one database login for each release](/01-multi-tenant/control-plane.mdx#one-login-for-each-release).** The two lists in its tenant file, who may sign in and who is leaving, come back with the tenants repository. All passwords are made new. Built on 2026-12-27.
+
+- **Every list waits after a rebuild**, also where row and file agree. A later request may be lost, with what its Job had done. So the comparison gives each list a new request number, and the provisioning Job runs again at the resume. Until then the tenant gets no new release.
+- **A login that only the living cluster knows** is put among those that leave, with a note on the list. If it is in use, an operator asks for a list that has it.
+- **`owner` is never put back** into a list that lacks it. If the owner of a living database takes its password from another Secret than the lists lead to, the list says so, and a person looks which is right.
+- **In step 14 the login of a release that the tenant's row does not name is a stranger**, as an unknown database is. It has its old password, and nobody would look after it. A named person decides: `extra tenant_<id>__r_<a>_<b> stay <reason>` closes it, `remove` drops it. `remove` is refused for the release that runs, the one before, and a login that owns something in the database.
+- **More than eight that have to leave** do not fit into the file. A person closes the others by hand.
+- **A suspended tenant with a list cannot move to another hub until it was resumed once**: the service answers `409`, because only a tenant that is `ready` settles its list. Accepted on purpose. Its suspension, its offboarding and its purge go on.
+- **A restore after the service was back at work is a new incident, with a new name**, even if it is for the same loss. The request number is made from that name. Under the old name an old list could get its old number again, and a Job of then would vouch for it.
+
+On a stamp that lives, the Secrets to compare are `db-credentials` and the `db-<a>-<b>` of each release.
+
 ## The comparison
 
 A registry that is older than a suspension would write that tenant as active into Git, and Argo CD would open it. An older Git does the same without the registry. **So nobody asks which copy is older.** Five voices are heard, each with the generation it speaks of:
@@ -774,7 +788,7 @@ export REBUILD_BY=ada
 **In operation**
 
 - [ ] After every rotation of a Transit key, put version and public key outside before the new version is used.
-- [ ] After any restore of the registry, start `tenant-manager` in recovery mode, and compare.
+- [ ] After any restore of the registry, start `tenant-manager` in recovery mode, and compare. Give the incident a name that was never used.
 - [ ] Open one pair of envelopes every quarter, and seal it again.
 - [ ] Rebuild a hub every six months. Treat an exercise that did not take place as failed.
 
@@ -785,6 +799,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
 **State on 2026-12-25: the piece ran again as a whole after its correction**, with the cases that the review had asked for. The first runs of that day, on commits `23b5230` and `f11c402`, are in RESULTS.md. **In the evening it passed once more**, on commit `edcf920`, after the moves between hubs and the fence were added to the platform. **Those runs had one Application for each tenant. In the night of 2026-12-27 it passed with two**, on commit `a08799e`; the scripts then close and open two projects.
 
 - **Exercised live locally** (one Mac, Podman machine `cad`, minikube profile `cad`, one node). For the `ref:` tasks, `t2.sh` and the larger searches of the model the records are in `reference/platform-recovery/RESULTS.md`. **For the first three results, which are offline, this chapter is the only record**; they can be repeated with Node and `tsort`:
+  - `task ref:platform-recovery`, 2026-12-30, commit `4a62be9`: **exit 0** in 3,120 s, of which the proof 2,353 s. P1 to P3 again, and L13, which is new: a list of logins and an owner that had left came back with the rebuild. The login had a new password that opened, the old one did not, and `owner` was not in the list again.
   - With OpenBao over TLS, and with what moves leave behind:
     - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **failed**. P1 to P3c had passed; then step 15 hung on the look at the new archive and was ended by hand after 31 minutes ([the fault](#the-archive)). At step 9 it had already opened the OpenBao of a hub with moves (P2f).
     - The same, commit `2eadf28`: **exit 0** in 2,923 s, P1 to P3 and P2f in 2,164 s. OpenBao came back with a certificate that step 9 made before its start, by the CA in the envelope. P2f: step 9 opened the OpenBao of a hub that one tenant had left and to which another one was moving, and refused the key pair of a tenant that nobody knows. **The rows of the two tenants were written by hand.** The assertions of the bootstrap, 25 now, held on the rebuilt platform.
@@ -825,6 +840,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - **A rebuild from the archive and the envelopes alone**, as after the sudden loss of a provider: the databases always came from the backups. An hourly archive.
   - A tenant whose Application does not become `Synced` at step 14, on a cluster; an archive from before the split. The first is tested offline.
   - **A whole rebuild of a hub with a tenant that has departed.** The proof of step 9 writes the rows of such tenants by hand, because it has no second hub.
+  - A login that only the living cluster knows, and an unknown login at step 14: in the tests without a cluster only.
   - Step 3, the old hub shut out, and step 13, Keycloak.
   - A second cluster; a rebuild while a stamp lives through all steps. F2 shows the order for its secrets only.
   - OpenBao opened by shares *in a rebuild*; several servers of OpenBao; a change of its key.

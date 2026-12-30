@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-04
-source_sha256: 4b7d210df9f437e3a007f5b40bc94b29a5936e570993b11a4ffdef0e4f6bea27
+source_sha256: a50abf9ebb312b4771be07e0069f1da48a1dae60d33e4a1779cb933fde5ca873
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -273,7 +273,7 @@ Un tenant sotto un pacchetto di controlli Assured Workloads che impone customer-
 
 - **Le unità interne usano il livello standard (decisione del 2026-11-18).** È un modello in meno che il control plane deve fornire e il pezzo eseguibile dimostrare (inferenza).
 - **Ogni tabella o collection di proprietà del tenant mantiene un `tenant_id`, in ogni livello (decisione).** Microsoft dà questa regola [per i database condivisi](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/sql-database). Mantenuto ovunque, permette a un database di spostarsi tra i livelli e alla deroga di usare lo stesso schema (inferenza).
-- **Una credenziale per database di tenant, custodita nel secret store sotto il percorso o il namespace del tenant.**
+- **Una credenziale per database di tenant, custodita nel secret store sotto il percorso o il namespace del tenant.** Dal 2026-12-27 un tenant standard su PostgreSQL può averne più di una: un login per ogni release del prodotto, e quello dell'owner solo per la migrazione. Ciascuno apre questo database e nessun altro, quindi l'isolamento tra tenant è lo stesso. Ciò che aggiunge è che [una vecchia release può essere esclusa](/03-database-releases/schema-change-and-rollback.mdx#un-login-per-release).
   - In un vault condiviso, ["a compromise of that identity can expose all of those secrets"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/key-vault), e una convenzione sui nomi ["doesn't enforce access control"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/key-vault). I namespace di OpenBao ["support secure multi-tenancy (SMT) within a single OpenBao instance"](https://openbao.org/docs/concepts/namespaces/); i namespace di HashiCorp Vault [richiedono una licenza Enterprise](https://developer.hashicorp.com/vault/docs/enterprise/namespaces).
   - PostgreSQL: `REVOKE CONNECT ... FROM PUBLIC` su ogni database di tenant, e ruoli di tenant creati in SQL. Sulle istanze Cloud SQL premium, gli utenti creati tramite l'API di Cloud SQL [ricevono gli attributi dell'utente `postgres`, `CREATEROLE` e `CREATEDB` inclusi](https://docs.cloud.google.com/sql/docs/postgres/users), quindi i ruoli di tenant si creano in SQL con grant minimi, o come utenti IAM, che [non ricevono automaticamente ruoli di database](https://docs.cloud.google.com/sql/docs/postgres/iam-authentication) (inferenza). L'autenticazione Microsoft Entra ["doesn't isolate tenant data on its own"](https://learn.microsoft.com/azure/architecture/guide/multitenant/service/postgresql).
   - SQL Server: nessun login applicativo può raggiungere ogni database di tenant, perché `USE` con un altro nome attraverserebbe i tenant (inferenza).

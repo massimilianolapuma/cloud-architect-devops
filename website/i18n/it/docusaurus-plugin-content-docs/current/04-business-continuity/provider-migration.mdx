@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 1b5ceb69ab51a3f76bd2fe811cced45989e7903f951d0e806653fa823c0af85d
+source_sha256: b44a9447b71a809c40add476b7023f2735122576ddb78afb88eabedf82ec85bf
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -265,7 +265,10 @@ La purge della vecchia copia e il ritorno di un tenant sono diversi: lì è il s
 
 - **Nessun amministratore fa dump o caricamenti.** Un dump porta con sé il codice del tenant, e PostgreSQL avverte che ripristinarlo [esegue codice scelto dai superuser dell'origine](https://www.postgresql.org/docs/17/app-pgdump.html). Perciò il Job fa entrambe le cose con il ruolo del tenant stesso, in una transazione. Il codice del tenant ha provato a diventare amministratore e non ha ottenuto alcun diritto (visto).
 - **Il Job svuota un database solo se è già vuoto o porta il segno di un caricamento non finito**, e solo dopo aver aperto i file con la coppia di chiavi. L'accettazione cancella la coppia. Così un Job che arriva tardi non la trova e non tocca nulla (visto).
-- **Il Job cambia la password del tenant al fermo**, perché oggi un tenant ha un solo login. La nuova è memorizzata prima di essere impostata, e ogni Job successivo comincia rimettendo la vecchia. Ucciso a ogni passo, una password nota ha sempre aperto (visto). Questo sparisce con i login applicativi dell'[ADR 0014](/adr/0014-schema-change-and-rollback.md).
+- **Il Job cambia la password dell'owner al fermo.** La nuova è memorizzata prima di essere impostata, e ogni Job successivo comincia rimettendo la vecchia. Ucciso a ogni passo, una password nota ha sempre aperto (visto).
+- **I login delle release sono chiusi dal file che ferma il tenant**, dove [ogni release ne ha uno proprio](/01-multi-tenant/control-plane.mdx#un-login-per-ogni-release). Il Job termina le loro sessioni aperte e verifica due volte, prima della copia e dopo di essa, che ciascuno sia chiuso.
+- **Il loro elenco viaggia con l'arrivo.** Lo script lo legge all'origine al passo 2 e lo consegna alla destinazione, che crea gli stessi login con password proprie: chiusi mentre il tenant sta arrivando, aperti con il tenant. Così il fermo non si allunga. I file non portano diritti; li dà la prima esecuzione del migrator del prodotto a destinazione. Nessun record firmato nomina i login.
+- **Dal passo 2 in poi nessuno dovrebbe cambiare l'elenco all'origine.** Il servizio lo rifiuta solo dal fermo in poi. Nessun fermo e nessuna prova generale iniziano mentre un elenco è in attesa. Se `owner` è uscito nel frattempo, il passo 5 dice `NOT YET`: l'arrivo è rifiutato, e si apre un altro spostamento. Per qualsiasi altra modifica dice `THE LOGINS HAVE CHANGED` e va avanti, e qualcuno chiede a destinazione il login mancante dopo il passo 10.
 - **L'elenco delle cancellazioni viaggia.** Altrimenti un restore successivo riporterebbe una persona che era stata cancellata nell'altro hub.
 - **Il tenant parte con la build che aveva.** Un file di rilascio con un altro digest è rifiutato. Se la destinazione non ha un record firmato di quella build, chi scrive i rilasci salta questo tenant con un alert e prosegue con gli altri.
 - **Il vecchio indirizzo deve rifiutare chiaramente**, perché un resolver [può continuare a usare un record scaduto](https://www.rfc-editor.org/rfc/rfc8767.html). Gli indirizzi pubblici cambiano: i clienti con elenchi di indirizzi sono avvisati al passo 1.
@@ -358,7 +361,7 @@ Una sola forma, cinque tipi, firmati dal `tenant-manager` di ciascun hub. Tutti 
 |---|---|---|
 | **Fino al passo 9** | Il fermo viene annullato, e il tenant torna a lavorare all'origine | Il tempo |
 | **Tra 9 e 10** | La destinazione rimuove il suo database, poi la coppia di chiavi, e firma `refused`. L'origine ha di nuovo il tenant, sospeso, e una persona lo riprende | Il tempo |
-| **Dopo il 10** | Il problema si corregge a destinazione, oppure il tenant torna indietro con gli stessi passi | Un secondo fermo |
+| **Dopo il 10** | Il problema si corregge a destinazione, oppure il tenant torna indietro con gli stessi passi. Se la vecchia copia è ancora lì, i login della vita precedente se ne vanno con essa, qualunque cosa dica il nuovo elenco | Un secondo fermo |
 
 - **Dopo il passo 10 il traffico non torna indietro.** Microsoft dice lo stesso: no, [a meno che una sincronizzazione inversa o una riconciliazione testata](https://learn.microsoft.com/azure/migration/migrate-n-tier-from-on-premises-3-execute) non abbia riportato l'origine a uno stato completo e coerente.
 - **La copia all'origine resta 30 giorni** (proposto), il periodo di grazia dell'ADR 0006. È superata dalla prima scrittura a destinazione.
@@ -732,6 +735,7 @@ cd reference/provider-migration
 
 - [ ] Controlla che sia un tenant standard su PostgreSQL: nessun altro può ancora spostarsi.
 - [ ] Prima del passo 2, copia le immagini della build che esegue, e verifica firma e attestazione a destinazione.
+- [ ] Dire al team delle release di non cambiare i login del tenant all'origine dal passo 2 in poi.
 - [ ] Elenca colonne cifrate, estensioni, impostazioni ed elenchi di indirizzi, e fai guardare l'elenco a qualcuno esterno al team di prodotto.
 - [ ] Di' al tenant per iscritto che nessun momento precedente allo spostamento si può ripristinare.
 - [ ] Fai la prova generale, e confronta il doppio del fermo misurato con ciò che il tenant accetta.
@@ -766,6 +770,8 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
     | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
 
+  - TODO-RUN: `task ref:provider-migration-source` (L12, a stop with a list of logins, and a return whose old copy has logins)
+  - TODO-RUN: `task ref:provider-migration-target` (L12, a tenant that arrives with a list of logins)
   - Con OpenBao su TLS, dove ogni Job di uno spostamento ha controllato il suo certificato e il suo nome:
     - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 casi, in container.
     - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2.409 s, 15 casi. Il sostituto è quello delle esecuzioni qui sotto.
@@ -802,6 +808,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - Un solo script ha interpretato ogni persona. Che siano persone diverse non è mostrato.
   - Nelle esecuzioni fino al commit `a08799e` OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
 - **Non provato:**
+  - **Uno spostamento di un tenant con un login per ogni release**, sul cluster. Costruito il 2026-12-27.
   - **Uno spostamento tra due cluster reali: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
   - `move.sh` su un cluster, con una persona o due. Un primo backup a destinazione: quell'hub non ha uno store per i backup, e la domanda del passo 8 non ne ha trovato alcuno, come deve.
   - Su un cluster: un Job di un fermo o di un caricamento che arriva troppo tardi, e ciò che dice allora il log del server di database. Entrambi si sono visti in container.

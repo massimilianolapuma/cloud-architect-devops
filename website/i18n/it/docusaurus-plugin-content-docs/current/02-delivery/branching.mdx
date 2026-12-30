@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-22
-source_sha256: a00e4cc3796fd54b86875c52017c81a065bc8f36e93da0cd218572426cb80a2b
+source_sha256: 63176571e8a4e2c7d1449d8efc9b6b46787c58b9a4b011f920ea45d7465454ef
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -417,7 +417,7 @@ Il workflow che taglia le release e copia le correzioni appartiene a `02-deliver
 |---|---|
 | La candidata | Riparte dal primo passo (BR-D4): 216 ore di attese. L'ADR 0009 conta tre giorni lavorativi di margine per uno slot del lunedì, quindi una patch che entra più tardi perde lo slot, 7 giorni (inferenza). La procedura di emergenza può accorciare le attese |
 | La release corrente | Attraversa i ring accanto al train. Se anche la candidata ha il bug, la sua patch viene prima, con il costo di cui sopra |
-| La release precedente | Solo percorso di emergenza. Nessun effetto sul train se il bug è solo in quella release |
+| La release precedente | Solo percorso di emergenza. Nessun effetto sul train se il bug è solo in quella release. **Il release writer non ha ancora un comando che porti una correzione di quella release ai soli tenant premium, e nessuno per un tenant premium la cui finestra è chiusa.** Un'emergenza parte dal primo ring e lì ritira la release più recente, per ogni tenant che la ha; dove un tenant è due release avanti, il writer la rifiuta (leggendo il codice; [una correzione critica](/02-delivery/packaging-gitops.mdx#una-correzione-critica)) |
 | Una release preparata (sostituita) | La nuova percorre di nuovo da DEV a PREPROD, con tutto ciò di cui nel frattempo è stato fatto il merge. Se perde lo slot, prende il successivo, 7 giorni dopo |
 
 *Perché la candidata riparte.* Erano aperte altre due letture. La patch poteva seguire dietro la candidata, che mantiene le sue attese: allora un tenant corretto sulla 1.5 perde la correzione quando raggiunge la 1.6.0, finché non arriva la 1.6.1. Oppure la candidata procede senza la correzione: allora quei tenant la perdono fino alla release successiva, e per una correzione di sicurezza critica ciò si discosta dall'ADR 0009.
