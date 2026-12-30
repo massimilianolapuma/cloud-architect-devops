@@ -23,6 +23,7 @@ fence_shut() { # fails if an object that is not this tenant's still passes
   local out
   fence_archive backup rec-store && fence_set_proofs "" || return 1
   asked() { out="$(jq -n '{apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: {name: "provision-tenant-rec-globex", namespace: "tenant-rec-globex",
+      labels: {"tenant.cad/id": "rec-globex"},
       annotations: {"argocd.argoproj.io/tracking-id": "tenant-rec-globex:rbac.authorization.k8s.io/Role:tenant-rec-globex/provision-tenant-rec-globex"}},
       rules: [{apiGroups: [""], resources: ["secrets"], resourceNames: ["tenant-other-app"], verbs: ["get"]}]}' \
     | kc replace --as system:serviceaccount:argocd:argocd-application-controller --dry-run=server -f - 2>&1)"; [[ "$out" == *"tenant-fence: a Role in the tenant's namespace"* ]]; }
