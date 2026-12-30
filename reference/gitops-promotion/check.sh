@@ -44,15 +44,17 @@ G5_LIMIT=1800
 block() { sql "$(db "$1")" "create table proof_blocked ()" >/dev/null; }
 unblock() { sql "$(db "$1")" "drop table proof_blocked" >/dev/null; }
 slow() { sql "$(db "$1")" "create table proof_slow as select 240 as seconds" >/dev/null; sql "$(db "$1")" "grant select on proof_slow to $(db "$1")" >/dev/null; }
+# A Pod that is being ended is left out: after a rollout the old one stays in the list for its grace period, and no longer counts.
+beta_pod() { kc -n tenant-gp-beta get pods -l app.kubernetes.io/name=app -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null) | .metadata.uid] | join(" ")'; }
 g5_failure() { # g5_failure <build> <form>: gp-beta, at step early, from the build it runs now
   local v="$1" form="$2" old pod
   old="$(running gp-beta)"
-  pod="$(kc -n tenant-gp-beta get pods -l app.kubernetes.io/name=app -o jsonpath='{.items[*].metadata.uid}')"
+  pod="$(beta_pod)"
   block gp-beta
   promote prod "$v" early; deployed gp-new "$v"
   expect 420 "the migration of gp-beta failed" gp-beta job_is gp-beta "${v}-1" Failed
   expect 300 "its sync was tried again" gp-beta retried gp-beta 1
-  [ "$(kc -n tenant-gp-beta get pods -l app.kubernetes.io/name=app -o jsonpath='{.items[*].metadata.uid}')" = "$pod" ] && [ "$(running gp-beta)" = "$old" ] || fail "G5: gp-beta no longer runs its old Pod: $(line gp-beta)"
+  [ "$(beta_pod)" = "$pod" ] && [ "$(running gp-beta)" = "$old" ] || fail "G5: gp-beta no longer runs its old Pod: $(line gp-beta)"
   note "$(line gp-beta)"
   pass "G5 (${form}) a failed migration stops gp-beta only: gp-new runs ${v}, gp-beta still the same Pod of ${old}"
   unblock gp-beta

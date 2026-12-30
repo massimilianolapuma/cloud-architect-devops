@@ -16,6 +16,30 @@ STATE="${TMPDIR:-/tmp}/cad-tenant-recovery"
 export GNUPGHOME="${STATE}/gpg"
 L=cad.piece=tenant-recovery
 FENCE=tenant-rec- # the piece's Applications
+# The premium tenant is what the platform's chart makes, but for its archive. So it can go through the fence as in an
+# installation: fence_shut lets nobody through any more, and gives the fence the values of this archive. fence_ajar: as before.
+fence_archive() { kc -n argocd patch configmap tenant-fence --type merge -p "$(jq -nc --arg o "$1" --arg n "$2" '{data: {backupObjectStore: $o, backupNamespace: $n}}')" >/dev/null; }
+fence_shut() { # fails if an object that is not this tenant's still passes
+  local out
+  fence_archive backup rec-store && fence_set_proofs "" || return 1
+  asked() { out="$(jq -n '{apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: {name: "provision-tenant-rec-globex", namespace: "tenant-rec-globex",
+      annotations: {"argocd.argoproj.io/tracking-id": "tenant-rec-globex:rbac.authorization.k8s.io/Role:tenant-rec-globex/provision-tenant-rec-globex"}},
+      rules: [{apiGroups: [""], resources: ["secrets"], resourceNames: ["tenant-other-app"], verbs: ["get"]}]}' \
+    | kc replace --as system:serviceaccount:argocd:argocd-application-controller --dry-run=server -f - 2>&1)"; [[ "$out" == *"tenant-fence: a Role in the tenant's namespace"* ]]; }
+  until_ok 60 asked || { echo "the fence is not shut: ${out}" >&2; return 1; }
+}
+archive_forgotten() { # for down.sh: the fence knows this piece's archive no more. Another one's values stay
+  local now; now="$(kc -n argocd get configmap tenant-fence --ignore-not-found -o json)" || return 1
+  if [ -n "$now" ] && [ "$(jq -r .data.backupNamespace <<<"$now")" = rec-store ]; then fence_archive none none; fi
+}
+fence_ajar() { fence_set_proofs "$FENCE" && fence_archive none none; }
+# own_roles <id> <server>: both Roles whose content follows the server have exactly the rule of the chart, and no name of before
+own_roles() {
+  local r name
+  for r in "provision-tenant-$1 $2-app" "ca-reader-$1 $2-ca"; do read -r r name <<<"$r"
+    kc -n "tenant-$1" get role "$r" -o json | jq -e --arg n "$name" '.rules == [{apiGroups: [""], resources: ["secrets"], resourceNames: [$n], verbs: ["get"]}]' >/dev/null || return 1
+  done
+}
 REC_CA=rec-shared-ca-cert # in `provisioning`: the CA of the piece's shared server
 # rec_values <address of the API server> <port> <CA of OpenBao>: this cluster's values for the platform's tenant chart
 rec_values() {

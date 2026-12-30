@@ -55,7 +55,8 @@ job_name() { case "$1" in 1.3.*) echo "migrate-$1" ;; *) echo "migrate-$1-standa
 job_end() { kc -n "$TNS" get job "$(job_name "$1")" -o json 2>/dev/null | jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty'; }
 ended() { [ -n "$(job_end "$1")" ]; }
 exit_code() { kc -n "$TNS" get pods -l "batch.kubernetes.io/job-name=$(job_name "$1")" -o json | jq -r '[.items[].status.containerStatuses[0].state.terminated.exitCode // empty] | last // empty'; }
-pod() { kc -n "$TNS" get pods -l app.kubernetes.io/name=app -o jsonpath='{.items[*].metadata.uid}'; }
+# A Pod that is being ended is left out: after a rollout the old one stays in the list for its grace period, and no longer counts.
+pod() { kc -n "$TNS" get pods -l app.kubernetes.io/name=app -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null) | .metadata.uid] | join(" ")'; }
 running() { # the build of the ready Pod, only when the rollout is over
   kc -n "$TNS" get deployment app -o json 2>/dev/null | jq -r 'if .status.observedGeneration == .metadata.generation and .spec.replicas > 0
     and .status.updatedReplicas == .spec.replicas and .status.availableReplicas == .spec.replicas and .status.replicas == .spec.replicas

@@ -14,9 +14,13 @@ A=tenant_rec_acme U=tenant_rec_umbrella G=tenant_rec_globex GNS=tenant-rec-globe
 VALUE_A="Erased Person of Acme 7f3a91" VALUE_G="Erased Person of Globex 5c20de"
 VALUE_L="Erased Person of the Last Hour 3e88b0"
 
-step "R7, first part: a file that names a server that does not exist"
+step "R7, first part: a file that names a server that does not exist, with the fence as in an installation"
+fence_shut || setup_fail "the fence cannot be shut for the premium tenant"
+own_roles rec-globex tenant-rec-globex || fail "control: the Roles of rec-globex before the change"
 set_field rec-globex databaseServer tenant-rec-globex--inc99 "a mistake: no such server"
 chart_refused() { app rec-globex | jq -e --arg r "$(tip)" '.status.sync.revisions[1] == $r and ((.status.operationState.message // "") + ([.status.operationState.syncResult.resources[]?.message] | join(" ")) | contains("only-a-recovery-makes-this-server"))' >/dev/null; }
+reader_follows() { [ "$(kc -n "$GNS" get role provision-tenant-rec-globex -o json | jq -c '[.rules[].resourceNames[]]')" = '["tenant-rec-globex--inc99-app"]' ]; }
+until_ok 120 reader_follows || fail "the provisioner's Role did not follow the file: $(app_line rec-globex)"
 until_ok 240 chart_refused || fail "no refusal seen: $(app_line rec-globex)"
 note "$(app rec-globex | jq -r '[.status.operationState.syncResult.resources[]? | select(.kind == "Cluster") | .message] | first' | cut -c1-300)"
 ! kc -n "$GNS" get clusters.postgresql.cnpg.io tenant-rec-globex--inc99 >/dev/null 2>&1 || fail "an empty server was made"
@@ -25,7 +29,9 @@ record "while the wrong name stood, the operator's network rule selected: $(kc -
 set_field rec-globex databaseServer "" "back to its server"
 wait_applied rec-globex 420
 healthy "$GNS" tenant-rec-globex || fail "rec-globex is not healthy after the mistake"
-pass "R7a a server that does not exist: refused by CloudNativePG, no empty server"
+own_roles rec-globex tenant-rec-globex || fail "the Roles of rec-globex do not name its own server alone after the way back"
+fence_ajar
+pass "R7a a server that does not exist: refused by CloudNativePG, no empty server; the Roles of a living premium tenant changed and changed back through the shut fence"
 
 step "R1: good data, counted; people erased; the lock"
 migrator; probe_pod
@@ -206,7 +212,8 @@ refused 3 "is closed" inc42 14 --by bruno
 T_COPY=$((SECONDS - T0))
 pass "R6 a release's login opens the restored data; the damaged database is whole and closed; umbrella's credential is refused; the namespace is a new one, from Git; nothing left of the copy"
 
-step "R7: switch, for the tenant with a server of its own"
+step "R7: switch, for the tenant with a server of its own, with the fence as in an installation"
+fence_shut || setup_fail "the fence cannot be shut for the premium tenant"
 T1=$SECONDS
 run inc43 1 --by anna --tenant rec-globex --question-file "${WORK}/q-globex"
 run inc43 2 --by anna --moment "$MOMENT" --confirm "$(utc_of "$MOMENT")"
@@ -252,8 +259,10 @@ scan "$N" 2026-01-01T00:00:00Z "$VALUE_G" > "${WORK}/scan"
 [ "$(sed -n 's/^SEARCHED //p' "${WORK}/scan")" -gt 3 ] || fail "too few files searched: $(cat "${WORK}/scan")"
 scan tenant-rec-globex 2026-01-01T00:00:00Z "$VALUE_G" > "${WORK}/scan-old"
 grep HOLDS "${WORK}/scan-old" >/dev/null || fail "control: the old archive does not hold the value, so the search proves nothing"
+own_roles rec-globex "$N" || fail "the Roles of rec-globex do not name ${N} alone after the switch"
+fence_ajar
 T_SWITCH=$((SECONDS - T1))
-pass "R7 switch through Argo CD, with a store credential that read this server's folder only and is gone: same server and volume before and after, refused while it held two tenants; the erased value is in none of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files of the new archive (control: in $(grep -c HOLDS "${WORK}/scan-old") of the old one)"
+pass "R7 switch through Argo CD and through the shut fence, with a store credential that read this server's folder only and is gone: same server and volume before and after, refused while it held two tenants; the erased value is in none of $(sed -n 's/^SEARCHED //p' "${WORK}/scan") files of the new archive (control: in $(grep -c HOLDS "${WORK}/scan-old") of the old one)"
 
 step "R8: the neighbour"
 sums rec-data shared "$U" | cmp - "${STATE}/umbrella.good" || fail "umbrella has changed"

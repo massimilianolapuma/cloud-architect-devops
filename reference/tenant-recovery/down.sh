@@ -8,7 +8,7 @@ set -euo pipefail
 require_machine "$ROOT"
 # On every way out, also halfway: the fence looks at this piece's Applications again.
 CLUSTER=no
-closed() { local rc=$?; if [ "$CLUSTER" = yes ]; then fence_close "$FENCE" || [ "$rc" != 0 ] || rc=1; fi; finish "$rc"; }
+closed() { local rc=$?; if [ "$CLUSTER" = yes ]; then fence_close "$FENCE" || [ "$rc" != 0 ] || rc=1; archive_forgotten || [ "$rc" != 0 ] || rc=1; fi; finish "$rc"; }
 trap closed EXIT
 if ! kc get nodes >/dev/null 2>&1; then echo "profile cad is not running: nothing to remove on it"; else
   CLUSTER=yes
