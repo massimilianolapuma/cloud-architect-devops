@@ -1,5 +1,9 @@
 # gitops-promotion: results
 
+## 2026-12-30, after the logins of the releases came in
+
+`task ref:gitops-promotion`, commit `4a62be9`, 16:52 to 17:55 local time, **exit 0**: `G1 to G11 passed, in 3675 s`. Lowest free disk 4,278 MiB. The chart of this piece has no list of logins. New is that a Pod that is being ended is no longer counted.
+
 ## With two Applications for each tenant
 
 `task ref:gitops-promotion`, commit `a08799e`, 2026-12-26 22:09 to 23:09 local time, **exit 0**: `G1 to G11 passed, in 3538 s`, 26 assertions. Lowest free disk 4,789 MiB. This piece keeps its own chart, with product and tenant in one Application. New is that its syncs run under enforced impersonation. As before, the fence let `tenant-gp-*` through.

@@ -2,6 +2,10 @@
 
 Date: 2026-12-07. Every result below was seen in this session; nothing is copied from what a command should print.
 
+## 2026-12-30: with the entry of the logins
+
+`task ref:gitops-bootstrap`, each time from a deleted profile, local times: 17:56 to 18:03 at commit `4a62be9`, **exit 0** in 442 s, and 20:32 to 20:39 at `36f8552`, **exit 0** in 443 s. `All 25 bootstrap assertions passed.` both times. New is that the rights in OpenBao are asked for the entry `logins` too, and that `tenant-manager` takes lists of logins. Lowest free disk 5,186 MiB.
+
 ## 2026-12-27: OpenBao with TLS only, and the role that lists the names of keys
 
 `task ref:gitops-bootstrap`, local times, each time from a deleted profile (the first and the second after `task ref:isolation`).

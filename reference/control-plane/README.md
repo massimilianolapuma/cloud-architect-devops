@@ -25,7 +25,7 @@ limit asserted is the 30-minute `failed` deadline; every other duration is
 measured and printed under `Measured:` at the end. Results: `RESULTS.md`.
 
 **The logins of the releases** (ADR 0014) have cases of their own in the same assertions, with two tenants beside the
-others. Every other tenant has no list, and its cases are as before: they are the control. **These parts have not run on a cluster yet.**
+others. Every other tenant has no list, and its cases are as before: they are the control. These parts ran on 2026-12-30 (`RESULTS.md`).
 
 | In | Shown | Control |
 |---|---|---|
@@ -50,7 +50,7 @@ before an applied suspension (C3), a statement that outlives its Pod and does no
 the purge (C4), a tier change that is refused or called off because of a product, and one without a product beside a Pod that keeps connecting (C5), another placement setting that moves nobody (C6),
 a provisioning Job held for longer than a migration may take (C7), a suspension during a migration (C8), one of the two Applications that hangs (C9), a Pod that does not end before a purge (C11), a list of logins and a suspension (C12). Run it after
 `ref:control-plane` or after `controlplane:up`. C1 to C11 passed in one run on 2026-12-26, in
-9299 s (`RESULTS.md`). **C12 has not run on a cluster yet.** `check-failures.sh C4`, `C7` and `C12` start there. It
+9299 s (`RESULTS.md`). C12 passed on 2026-12-30, in 2168 s, as a run of its own. `check-failures.sh C4`, `C7` and `C12` start there. It
 offboards its own tenants (`cpf-*`) and puts back the shared things it changes. `lib.sh`
 holds what both scripts use.
 

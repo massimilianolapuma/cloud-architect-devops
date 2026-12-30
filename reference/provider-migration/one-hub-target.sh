@@ -31,7 +31,7 @@ STARTED=$SECONDS
 . "${PM}/one-hub/lib.sh"
 
 # ------------------------------------------------------------------ an arrival at cad
-LIST='["9.1","owner"]' # L12, added on 2026-12-27, NOT RUN YET: the logins that every arrival brings along
+LIST='["9.1","owner"]' # L12, added on 2026-12-27: the logins that every arrival brings along
 arrive() { # arrive [what a former life left here]: ID is prepared here, its pair is made, `arrival` is in both stores; sets TO and KEY
   local from
   b_api 200 GET "/tenants/${ID}/move/highest-generation"; from="$(jq .highestGeneration <<<"$B_BODY")"

@@ -4,6 +4,12 @@ Everything here ran on the Podman machine `cad`, minikube profile `cad`, on one 
 
 The trial T2, the comparison with living tenants in four disasters, has its own part below ("Trial T2").
 
+## 2026-12-30: with a list of logins
+
+`task ref:platform-recovery`, commit `4a62be9`, 19:17 to 20:09 local time: **exit 0**, 3,120 s; P1 to P3 in 2,353 s. Lowest free disk 3,966 MiB. `ref:platform-recovery-failures` and T2 were not run again.
+
+- **L13, for the first time:** a list of logins and an owner that had left came back with the rebuild. The login had a new password that opened, the old one did not, and `owner` was not in the list again. One tenant with one login.
+
 ## 2026-12-27: with OpenBao over TLS, and what a move leaves in it
 
 Local times, each on a profile made new for it.

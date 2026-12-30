@@ -27,7 +27,7 @@ known_list() { api GET /known-list "$T_READER"; expect_eq "$CODE" 200 "GET /know
 for id in pr-acme pr-initech gone-pr; do onboard "$id"; done
 for id in pr-acme pr-initech gone-pr; do wait_state "$id" ready $(($(date +%s) + 900)) "onboarding"; done
 rows pr-acme 5000; rows pr-initech 1000
-# L13 of ADR 0014, added on 2026-12-27, NOT RUN YET: pr-acme has the login of a release, and its owner has left the list. It has no
+# L13 of ADR 0014, added on 2026-12-27: pr-acme has the login of a release, and its owner has left the list. It has no
 # product, so nobody works there as the owner.
 api PUT /tenants/pr-acme/logins "$T_OPERATOR" '{"logins":["1.8"]}'; expect_eq "$CODE" 202 "the logins of pr-acme"
 wait_field pr-acme .loginsWait false 900 "the logins of pr-acme"

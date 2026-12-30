@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The slow and the failure cases of the tenant control plane with two Applications for each tenant (ADR 0012), on the
 # bootstrap of reference/gitops/bootstrap/ (task ref:control-plane-failures). Not part of `task e2e`. C1 and C7 take
-# half an hour each; the whole took 2 h 35 min on 2026-12-26, without C12, which has not run yet.
+# half an hour each; the whole took 2 h 35 min on 2026-12-26, without C12, which takes 36 minutes more.
 #
 #   C1  a tenant that waits for a closed window is held past the 30 minutes, not failed; it becomes ready
 #       once the window opens; a ready tenant without a product is reported after 30 minutes

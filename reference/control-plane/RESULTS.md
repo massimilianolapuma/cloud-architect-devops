@@ -2,6 +2,27 @@
 
 Observed with `task ref:control-plane` (`reference/gitops/bootstrap/up.sh`, then `check.sh`), each time from a deleted profile: `task testbed:down`, `task controlplane:up`, then the task (run 6: `task testbed:down`, then the task, whose `up.sh` brings the bootstrap up). Times are UTC. Only facts seen in these runs are recorded; nothing is copied from what a command should print.
 
+## 2026-12-30: the logins of the releases, on the cluster
+
+Local times, each on a profile made new for it, nobody helped.
+
+| Task | Commit | Time | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:control-plane` | `4a62be9` | 11:35 to 12:47 | **Exit 0**, 4,307 s, all 20 assertions | 3,647 MiB |
+| `task ref:control-plane-failures` | `4a62be9` | 12:51 to 15:42 | **Exit 201**, 10,284 s: C1 to C9, C11 and C12 a to c passed, C12d stopped in its preparation | 3,284 MiB |
+| `check-failures.sh C12` alone | `36f8552` | 21:04 to 21:40 | **Exit 0**, 2,168 s, 5 assertions, C12 a to e | 4,811 MiB |
+
+**What stopped C12d** was a mistake of the proof. It required that the completed Job of the list before is still there after a failed sync. Argo CD had pruned it. Since `c361f54` both cases record what they find: in C12d it was gone, in C12e it was still there. So C12e shows the case for which `loginsRequest` exists: the old Job carried the same lists, and the service waited for a Job of its own. Why it was pruned once and not the other time was not looked for. **The whole task has not run again since the correction.**
+
+Single observations of C12, second run and, where it got that far, first run:
+
+| What | Seconds |
+|---|---|
+| A first list asked for to settled, two files | 158; 168 |
+| C12a: a list asked for to refused and reported; the suspension behind it, asked to applied | 127; 133 and 41; 56 |
+| C12b: the Job let go to the suspension applied | 31; 36 |
+| C12d: a list asked for to failed and reported; taken back to settled | 127; 133 and 110 |
+
 ## 2026-12-27: the logins of the releases, on a real PostgreSQL
 
 `task services:test:db`, commit `c9622a8`, 17:16 to 17:22 local time: **exit 0**, 82 tests of `tenant-manager` and 64 of the provisioning Job. New are the three columns of the logins in the registry (`logins`, `logins_leave`, `logins_request`) and `LoginsDatabaseTests`, 28 cases. Then eleven rules of the provisioner were taken out by hand, one at a time, in a copy: each time the tests of that rule failed. **Nothing of this ran on a cluster**: that the operator makes and closes the logins is not shown here.

@@ -77,11 +77,11 @@ After the change of project and fence, `back` refuses until the kinds are in the
 
 Both parts of `check.sh` passed on 2026-12-26 (`RESULTS.md`, with what was not exercised). They need a hub without a living tenant: `task testbed:down` and `task controlplane:up`, then `task ref:product-application` or `task ref:product-changeover`.
 
-**New in `changeover` and not run on a cluster yet**, since a hub takes lists of logins (ADR 0014) by a setting:
+**New in `changeover`, run on 2026-12-30** (`RESULTS.md`), since a hub takes lists of logins (ADR 0014) by a setting:
 
 - The old layout is made with `logins.enabled` off, because the chart refuses it with one Application for each tenant.
 - X2: a list is refused with 409. The last act is refused under the fence of step 0, and turns the setting on under that of the end. There `back` cannot go on, which shows its first change by itself: the setting is off again, by one revision of the Helm release, and windows, sets, Applications and controllers are as they were. Then a whole way back from a hub that takes lists while no tenant has one (the control).
 - X3, after the second change-over: the same request is refused before the last act and taken after it, and its tenant can be closed. With that list `back` stops, and nothing has changed, the setting neither.
 - A run that fails while the setting is off says so at its end. It does not turn it on, because it cannot know which layout the hub is in.
 
-**New in O6 and not run on a cluster yet**: the tenant has the login of its next release beside the owner's (ADR 0014). Under the unsigned release commit both sign in; the suspension closes both, although no release file is read; after the seal and the resume both sign in again with the same passwords.
+**New in O6, run on 2026-12-30**: the tenant has the login of its next release beside the owner's (ADR 0014). Under the unsigned release commit both sign in; the suspension closes both, although no release file is read; after the seal and the resume both sign in again with the same passwords.

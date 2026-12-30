@@ -29,7 +29,11 @@ Run on 2026-12-24 on this Mac (arm64) and machine `cad` (Podman 6.1.4, applehv, 
 | The same, commit `a08799e` | 2026-12-26 23:48 to 2026-12-27 00:08, exit 0 in 1178 s, 12 PASS, under enforced impersonation; the fence let `tenant-gp-*` through again. Lowest free disk 2,068 MiB |
 | The same, commit `03828ff`, Python and then .NET | 2026-12-27, 05:41 to 06:15, exit 201 in 2040 s: Python 12 PASS; .NET 5 PASS and then a fault of the check, which asked the list of EF Core for a column that it does not have |
 | `task ref:database-releases-cluster -- dotnet python`, commit `6c0b330` | 2026-12-27, 06:15 to 06:58, exit 0 in 2570 s: **.NET 12 PASS** (1096 s), Python 12 PASS (980 s). Lowest free disk 4,914 MiB |
-| `task ref:database-releases-cluster-failures` | **Not run as a task.** Its one measure was taken by hand, see K2 |
+| `task ref:database-releases-cluster -- dotnet` on the platform itself, commit `fe5c899` | 2026-12-27, 17:34 to 17:52, exit 201 in 1091 s. **A fault of the fence, not of the proof**: it refused the changed Role of a living tenant's first list, because Argo CD merges a Role before it applies it. Corrected (`reference/gitops/fence/README.md`) |
+| The same, commit `830262b` | 2026-12-27, 18:30 to 19:04, exit 201 in 2058 s. A fault of the proof: it counted a Pod that was being ended |
+| `task ref:database-releases-cluster -- dotnet`, commit `4a62be9`, **on the platform itself, with lists of logins** (L8, L9) | 2026-12-30, 09:49 to 10:37, exit 0 in 2843 s, 16 PASS, on a hub made new. Lowest free disk 3,882 MiB |
+| `task ref:database-releases-cluster -- python`, the same commit and form | 2026-12-30, 10:41 to 11:31, exit 0 in 2994 s, 16 PASS, on a hub made new. Lowest free disk 4,010 MiB |
+| `task ref:database-releases-cluster-failures`, commit `4a62be9`, Python (L10) | 2026-12-30, 20:13 to 20:31, exit 0 in 1112 s: with five retries, and nobody ending the old sync, the returned file was applied after 379 s. Lowest free disk 4,814 MiB. Before that its one measure had been taken by hand, see K2 |
 | `task db-releases:model` | exit 0 in 313.7 s on 2026-12-24: 11 scenarios, each 'complete, nothing found' (5,549 to 6,302,385 states). With one rule off at a time, four show no violation: `listForward`, `withdrawnFirstBack`, `oneWayBack`, `newTenantAlone` |
 
 **The runs on the cluster before 2026-12-27 used the Python image only.** 201 is the exit code of `task` when one of its commands fails.
@@ -134,7 +138,7 @@ Versions: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (Developer edition, under R
 - "Restore" is a copy of the database taken earlier (`TEMPLATE`, a copy-only backup, the collections), with every right removed. It is not a point-in-time restore.
 - The gate runs as `sa` on SQL Server; on PostgreSQL and MongoDB with a backup login. The store is a folder of the Mac.
 - On the cluster the files are decided by `writer/` and signed with the writer's test key by the check itself: approvals and evidence of the real writer are not in the way. The mark "owner's password changed" is written by the check.
-- The charts are those of `reference/gitops-promotion/` with files laid over them. **The platform's tenant chart, its provisioning Job and the notifications are unchanged**: T1 to T8, P1 and P2 of ADR 0014, section 'Changes this decision asks for', are still to be made there.
+- The charts are those of `reference/gitops-promotion/` with files laid over them. That was the form until 2026-12-27; since then the proof uses the platform's own tenant chart, provisioning Job and writer.
 
 ## Not exercised live
 
@@ -145,7 +149,7 @@ Versions: PostgreSQL 17.12, SQL Server 2022 CU27-GDR (Developer edition, under R
 - **A change of tier (K3)**, and so the owner of a premium tenant as a `DatabaseRole`.
 - **R3, R4 and the gate on the cluster**, and a purge with registered copies.
 - **The list "Failures, on request"** except the returned file: a repaired migration with `retry.refresh: true`, a migration longer than its deadline, a suspension with a long statement, SQL Server with a login made again after a restore, MongoDB with three members and a change of primary. No task exists for them.
-- **The proof on the platform (L8, L9, L10)**, written on 2026-12-27 and not run. **Every run on the cluster in the table above is of the proof before it**: a stage of its own, with a tenant chart, a writer and tenant files of this piece, which are gone. Offline its way was gone through with the real release writer and the real charts (`cluster/plan.test.mjs`); `tenant-manager`, Argo CD and the databases were played there.
+- **The proof on the platform with SQL Server or MongoDB**, or with a premium tenant. The runs of 2026-12-30 (L8, L9, L10) are on PostgreSQL and the standard tier. The runs on the cluster before them, in the table above, are of the proof before: a stage of its own, with a tenant chart, a writer and tenant files of this piece, which are gone.
 - **Of the engines, since the run of commit `457ee43`**: the case of E3 "a new tenant whose list names a second release already", with its correction for .NET (the schema `app` is not named before it exists), and 1.4 as the `previous` of 1.5.1.
 - **A missing own login on the cluster**: the platform makes the login before the release, so no case there meets it.
 - Exit 12 with a retry by Kubernetes; the writer's waves on a cluster; the deadline of 1,800 s.

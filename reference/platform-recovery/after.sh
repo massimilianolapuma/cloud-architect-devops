@@ -23,7 +23,7 @@ SIGNING_KEY="$(secret_field control-plane tenant-manager-auth signing-key)" # th
 T_SAME="$(mint operator offboarder-1)" # the person who records the restores, with the operator's role
 unset SIGNING_KEY
 
-# L13 of ADR 0014, added on 2026-12-27, NOT RUN YET: the list came back with the tenants repository.
+# L13 of ADR 0014, added on 2026-12-27: the list came back with the tenants repository.
 release_opens() { # with the password of that file, over TCP
   { cat "$1"; echo; } | kc -n data exec -i shared-1 -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -X -tA "host=127.0.0.1 sslmode=require user=tenant_pr_acme__r_1_8 dbname=tenant_pr_acme connect_timeout=5" -c "SELECT 1"' >/dev/null 2>&1; }
 

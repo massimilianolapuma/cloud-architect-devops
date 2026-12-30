@@ -142,7 +142,7 @@ pass "R4 no Pod of a tenant, nor one with no rule of its own, reaches the copy; 
 erase rec-acme rec-data shared 9002
 sums_without rec-data shared "$A" > "${STATE}/acme.damaged"
 
-# L11 of ADR 0014, added on 2026-12-27, NOT RUN YET: a login of a release of now, which the restored database will not know. This
+# L11 of ADR 0014, added on 2026-12-27: a login of a release of now, which the restored database will not know. This
 # stage has no list of logins and no writer: that the tenant then goes forward again, one release at a time, is not shown here.
 LATER=tenant_rec_acme__r_1_9
 sql rec-data shared postgres <<<"CREATE ROLE ${LATER} LOGIN; GRANT CONNECT ON DATABASE ${A} TO ${LATER}"

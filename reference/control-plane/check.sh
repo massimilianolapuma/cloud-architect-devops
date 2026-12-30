@@ -5,7 +5,7 @@
 # The slow and the failure cases are in check-failures.sh (task ref:control-plane-failures).
 #
 # Run order: preflight, A0, A1, A2, A3, A4, A5, A12, A11, A13, A14, A6, A7, A7b, A8, A9.
-# hooli and ops-hq have logins of their releases, which none of the other tenants has. Those parts have not run yet.
+# hooli and ops-hq have logins of their releases, which none of the other tenants has. Those parts ran on 2026-12-30.
 # - A failed assertion prints "FAIL: ..." and exits 1.
 # - Anything that stops the proof without being an assertion (a missing component, a Pod
 #   left Pending for memory, a container OOMKilled, a tool that does not answer) prints

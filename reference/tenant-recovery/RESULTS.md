@@ -1,5 +1,17 @@
 # Restore of one tenant: results
 
+## 2026-12-30: with a login that must be able to leave
+
+| Command | Commit | When | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:tenant-recovery` | `4a62be9` | 18:03 to 18:08 | **Exit 201** at R7a | 3,910 MiB |
+| The same | `36f8552` | 20:39 to 20:59, 1203 s | **Exit 0**: `R1 to R10 passed in 832 s` | 3,172 MiB |
+
+- **L11, for the first time:** a login with rights in the damaged database only. Before step 9 PostgreSQL refused to drop it; after step 9 it could go. The login and its rights were made by hand: this piece has no list of logins, no control plane and no writer, so the way forward after a restore is not shown.
+- **The first run** stopped at a mistake of the proof: the Role with which it asks whether the fence is shut lacked the label of its tenant, so another rule of the fence answered.
+
+`task ref:tenant-recovery-failures` was not run again.
+
 ## 2026-12-27: with OpenBao over TLS
 
 | Command | Commit | When | Result | Lowest free disk |

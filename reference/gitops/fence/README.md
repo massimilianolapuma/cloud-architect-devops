@@ -38,6 +38,14 @@ out, one at a time (39,610 changes, the objects with logins among them), and exp
 
 **From the published chart to this one.** `published-chart/` is the tenant chart of commit e7e647c, whole, as test data: W1 takes every object from every state under it to every state under the present one. One RoleBinding loses a subject on that way, `provision-tenant-<id>` in `data`, which also had the account of a move. That passes, because the merge writes only when it has something to add (`ReconcileNone` in `k8s.io/component-helpers`, `auth/rbac/reconciliation`), and the apply sends the one account that stays. So the policy does not know the old form, and refuses it from anybody. **On the way back it is refused**: with the published chart and this fence no tenant gets its second account, so chart and fence go back together. When an installation runs another chart, `published-chart/` becomes that one.
 
+**An upgrade of an installation: chart and fence go together.** The fence admits the objects of one tenant chart.
+
+1. See that no tenant is on the move: none `departing` or `arriving`, no rehearsal, no list of logins that waits. Begin none until step 3 is done.
+2. Replace the fence, then the chart, one right after the other. In this order a living tenant's way to the new chart passes (W1). Between the two an onboarding or the account of a move is refused, because the fence does not know the old form.
+3. Look at every Application `tenant-<id>` for `tenant-fence:` in its message, and start one sync by hand where a tenant was stopped.
+
+**The way back takes both back**, for the same reason, and also with no move under way. **It is closed once a tenant has a list of logins**: the chart before renders no file with that field, not even one that closes the tenant, and no list goes back to none. So turn `logins.enabled` on only when the new pair is there to stay. These steps are read from the policy and its offline checks; no installation has been upgraded on a cluster.
+
 **After the policy was replaced because it refused something**, a tenant that it had stopped does not go on by itself. Argo CD gives up after ten tries, some 15 minutes, and does not try the same commit again. `tenant-manager` reports a list of logins that waits (`logins-late`). Start one sync of its Application `tenant-<id>` by hand; seen on 2026-12-27, when the policy refused the changed Role of a tenant's logins.
 
 **What outlives an Application.** Six objects of the tenant's namespace carry `Prune=false,Delete=false` and `IgnoreExtraneous`: `default-deny`, the quota, the limits, the account `product-deployer`, and the RoleBindings `product-deployer` and `tenant-manager-pods`. The policy knows them by name and gives the second mark to no other object but the Namespace. At a purge the first three lose both marks; the namespace takes the other three along.
@@ -57,7 +65,7 @@ What the account may touch is a right: eight kinds in its own namespace, five ve
 5. No Pod runs as `product-deployer`, `tenant-secrets` or `tenant-*`, and no account of the product has such a name.
 6. No Pod has a `priorityClassName` or a `priority`: it could push Pods of the platform, or of another tenant, out of a full node. The release writer refuses it too.
 
-It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. B24 asks a cluster for it, `task ref:product-application` with a real sync; neither has run yet.
+It has no ConfigMap and no exception for proofs. Its messages begin with `product-fence:`; look at them on the Application `tenant-<id>--product`, in the way of the next section. **If impersonation is switched off**, the product's objects arrive as the controller's, and `tenant-fence` refuses them, because no Application name may end in `--product` there. *What it does not stop*: a product that harms its own tenant within its own objects, or mounts any Secret of its namespace. B24 asks a cluster for it, `task ref:product-application` with a real sync; both have run (`../bootstrap/RESULTS.md`, `../split/RESULTS.md`).
 
 ## When the fence refuses a sync in the night
 
