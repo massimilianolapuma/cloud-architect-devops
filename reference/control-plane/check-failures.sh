@@ -535,7 +535,7 @@ measure "C12d list asked for to failed and reported: $((SECONDS - C12)) s"
 JOB="$(list_job '["1.8","1.9"]' "$L2")"; [ -n "$JOB" ] || fail "C12d: the Job of the failed list is not there"
 expect_eq "$(job_word "$JOB")" Failed "the Job of the list with 1.9"
 grep -F "release.state has no row" <<<"$(kc -n provisioning logs "job/${JOB}" 2>&1 || true)" >/dev/null || fail "C12d: the Job did not fail at its last act"
-# Argo CD prunes the Job of the list before in the wave of the new one, also when that sync then fails: seen on 2026-12-30. So it may be gone.
+# Argo CD may have pruned the Job of the list before, also when the sync then fails: on 2026-12-30 it was gone here and still there in C12e.
 OLD_JOB="$(list_job '["1.8"]' "$L1")"; measure "C12d the Job of the list before, after the failure: ${OLD_JOB:-pruned}"
 expect_eq "$(may_connect 1.9)" t "the CONNECT that the failed Job gave to 1.9"
 shared "$O" "DROP SCHEMA release CASCADE" >/dev/null
