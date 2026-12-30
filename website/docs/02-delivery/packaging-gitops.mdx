@@ -802,8 +802,8 @@ The sums are printed under each matrix, so they can be checked by hand. The figu
 - **Exercised live locally** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 with PostgreSQL 17.12, Helm v4.3.3; one cluster, a stand-in product, test keys). **The runs up to commit `a2cc505` had one Application for each tenant:**
   - With two Applications for each tenant:
     - `task ref:gitops-bootstrap`, three runs: 2026-12-26 at commit `0c1b77e`, on a new profile, **exit 0** in 397 s, and at `a08799e`, after `task ref:isolation`, **exit 0** in 337 s; 2026-12-27 at `a08799e`, on a new profile, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` each time, and the six cluster tests of the provisioning Job. The account of a product has five verbs on eight kinds in its own namespace and nothing elsewhere; the sample product passes the fence, thirteen other requests do not (B24).
-    - TODO-RUN: `task ref:product-application` (L7 in O6, an unsigned release commit and a suspension: the logins of the releases close too)
-    - TODO-RUN: `task ref:product-changeover` (X2 and X3, the setting for the logins, off and on, and the refusals of `back`, `plan` and `apply`)
+    - `task ref:product-application`, 2026-12-30, commit `4a62be9`: **exit 0**, the same 6 cases. O6 now has a tenant with a list: beside an unsigned release commit the suspension closed the owner's login and that of the next release.
+    - `task ref:product-changeover`, 2026-12-30, commit `4a62be9`: **exit 0** in 1,701 s, 3 cases. In X2 the lists of logins were turned on only under the fence of the end, and off by `back` before anything else. X3 is new: a list that was refused before the last act was taken after it, and `back` stopped for a tenant with a list, with nothing changed.
     - `task ref:product-application`, 2026-12-26, commit `e73f3c7`: **exit 0** in 1,807 s, 6 cases passed (`reference/gitops/split/RESULTS.md`).
 
       | Id | What was seen |
