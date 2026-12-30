@@ -4,7 +4,7 @@
 // forbids it. What it leaves out the real test shows (check.sh changeover).
 // The test's own server answers for it: a program started for each call of kubectl would be most of the test's time.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { KINDS, MARK } from './plan.mjs';
@@ -114,6 +114,8 @@ function helm() {
 }
 const was = structuredClone(s);
 if (as === 'helm') helm(); else kubectl();
-if (ok || s.failOn !== was.failOn) { controllers(); writeFileSync(file, JSON.stringify(s)); } else if (!isDeepStrictEqual(s.touched, was.touched)) { writeFileSync(file, JSON.stringify(s)); }
+// Whole or not at all: the test reads the file while a call may run. A port-forward changes nothing, so it writes nothing.
+const save = () => { writeFileSync(`${file}.new`, JSON.stringify(s)); renameSync(`${file}.new`, file); };
+if (args.includes('port-forward') && s.failOn === was.failOn) { /* nothing to keep */ } else if (ok || s.failOn !== was.failOn) { controllers(); save(); } else if (!isDeepStrictEqual(s.touched, was.touched)) { save(); }
 return { ok, text: said };
 }

@@ -770,7 +770,7 @@ Statements about products were read from their documentation on 2026-12-24 and 2
     | **Records**: trouble | The service killed at each write to its store went on with the same call. A lost target was refused by two people only without a `taken`. A registry put back to before the move: the records beat it |
 
   - TODO-RUN: `task ref:provider-migration-source` (L12, a stop with a list of logins, and a return whose old copy has logins)
-  - TODO-RUN: `task ref:provider-migration-target` (L12, a tenant that arrives with a list of logins)
+  - `task ref:provider-migration-target`, 2026-12-30, commit `4a62be9`: **exit 0** in 2,269 s, 13 cases. Every arrival now brings a list of logins (L12): the login of the release was made closed while the tenant arrived, and signed in once it was accepted, 102 s and 112 s after the acceptance was asked for. Where a tenant came back, the login of its old copy, which the arrival did not name, was gone with its objects.
   - With OpenBao over TLS, where every Job of a move checked its certificate and name:
     - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 cases, in containers.
     - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2,409 s, 15 cases. The stand-in is that of the runs below.

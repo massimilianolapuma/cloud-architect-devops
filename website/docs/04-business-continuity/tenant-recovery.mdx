@@ -682,7 +682,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
 
 - **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, CloudNativePG 1.30.2, Barman Cloud plugin 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 in place of Ceph). The live results are in `reference/tenant-recovery/RESULTS.md`:
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
-  - TODO-RUN: `task ref:tenant-recovery` (L11, a login with rights in the damaged database can leave after step 9, and not before)
+  - `task ref:tenant-recovery`, 2026-12-30, commit `36f8552`: **exit 0** in 1,203 s, R1 to R10 in 832 s. New is L11, a login of a later release, which the restored database does not know: before step 9 PostgreSQL refused to drop it, after step 9 it could go. The login and its rights were made by hand. A run at `4a62be9` had stopped in R7 with exit 201: the proof's own question to the fence lacked the tenant's label.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, F1 to F4. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,077 s. These runs came before the tenant chart had the account, the marks and the second lock of 2026-12-26.
   - `task ref:tenant-recovery`, 2026-12-27, with OpenBao over TLS. At commit `cda7353` it stopped in the set-up with **exit 201**: the values that this piece gives the platform's tenant chart had no CA of OpenBao, and the chart does not render without one. With them, at `168b4e4`: **exit 0** in 2,194 s, R1 to R10 in 836 s. A test without a cluster renders the chart with these values now. `task ref:tenant-recovery-failures` was not run again.
@@ -719,7 +719,7 @@ Statements about products were read from their documentation on 2026-12-24. The 
   - A lock of 32 days and its end; the store's lifecycle; the hold.
   - A recovery cluster; the automatic test; an exercise by two people.
   - A tenant with two Applications, the platform's part and the product, in any step; `restore.sh` opening both at once at step 12; step 12 done by `tenant-manager`.
-  - `tenant-manager` with `databaseServer`; the approvals; the migrator; the list of logins and the release of step 12, and the way forward after it; the comparison of objects; the list for each receiver.
+  - `tenant-manager` with `databaseServer`; the approvals; the migrator; the list of logins asked for in the control plane and the release of step 12, and the way forward after it; the comparison of objects; the list for each receiver.
   - The daily schedule of base backups; a row a minute in `recovery_check`; the alerts; the Jobs that delete copies and damaged databases; the weekly rewrite, its erasures in the damaged databases that are kept, and its lock on a table in use.
   - The way back of a switch; a refused restore from step 6 to step 14 on the cluster (the rule is tested offline); a tenant that changed tier since the moment; a tenant suspended before step 7.
   - Real sizes; more than one instance; SQL Server and MongoDB; volume snapshots. Backups of OpenBao were not part of these runs; [the recovery of the platform](/04-business-continuity/platform-recovery.mdx#verification-status) has them.

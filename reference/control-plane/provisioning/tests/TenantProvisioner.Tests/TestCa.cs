@@ -12,7 +12,9 @@ internal sealed class TestCa : IDisposable
 
     public TestCa()
     {
-        var request = new CertificateRequest("CN=test ca", _key, HashAlgorithmName.SHA256);
+        // A name of its own, as the bootstrap gives each CA of OpenBao: OpenSSL looks for the issuer by its name, and of two
+        // CAs with one name it takes the first, whose key does not fit (seen on Linux only).
+        var request = new CertificateRequest($"CN=test ca {Guid.NewGuid():N}", _key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         _certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddDays(1));
         File = Path.Combine(Path.GetTempPath(), $"test-ca-{Guid.NewGuid():N}.crt");

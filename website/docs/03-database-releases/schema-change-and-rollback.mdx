@@ -301,7 +301,7 @@ All of this was seen in E1. One case is open: a MongoDB write that keeps trying 
 
 ### Where the logins come from
 
-**The list is in the tenant file, and only `tenant-manager` writes it.** The file that says whether a tenant is open or closed also says who may sign in to its database. So the commit that suspends a tenant closes every login, and nothing that goes wrong with a release can hold that up. The release file knows nothing of logins. Built since 2026-12-27, for standard tenants on PostgreSQL.
+**The list is in the tenant file, and only `tenant-manager` writes it.** The file that says whether a tenant is open or closed also says who may sign in to its database. By design the commit that suspends a tenant therefore closes every login, and a release that fails, or an unsigned commit among the release files, does not hold that up. **One thing does: a provisioning Job that is just running for a change of the list.** The suspension waits for it: normally seconds, at most its 900 s and the pause before the next try. Suspensions of a tenant with a list ran on the cluster on 2026-12-30 ([what ran](#verification-status)). The release file knows nothing of logins. Built since 2026-12-27, for standard tenants on PostgreSQL.
 
 ```yaml
 # Three fields of the tenant file, reference/gitops/tenants/README.md
@@ -465,7 +465,7 @@ A second mark, **long**, applies to any class: work whose duration depends on th
 
 **A returned file does not arrive by itself.** After a refusal, Argo CD keeps trying the refused build again. That sync keeps the refused build's chart and reads the newest files, which now name another chart, so every retry fails, **even with `retry.refresh: true`**. Left alone, the Job of the returned file appeared about **16 minutes** after its commit; with that sync ended by hand the tenant was in order after **71 s** (K2, one observation each). So **end the sync of the refused build**, as `argocd app terminate-op` does. A person does it: a right for the control plane was left out. The tenant works meanwhile, on the build that it had.
 
-**Since 2026-12-27 the products have five retries instead of ten.** The retries of a refused build can only fail, so fewer of them cost nothing here: their pauses add up to 270 seconds instead of 870 (arithmetic; the wait with five has not been measured). The price is paid elsewhere: if the registry or the API server is away for longer than that, the product stays unsynced until the next commit, or until a person sends the build again.
+**Since 2026-12-27 the products have five retries instead of ten.** The retries of a refused build can only fail, so fewer of them cost nothing here: their pauses add up to 270 seconds instead of 870 (arithmetic). With five the returned file was applied 379 s after its commit, in one run on 2026-12-30. The price is paid elsewhere: if the registry or the API server is away for longer than that, the product stays unsynced until the next commit, or until a person sends the build again.
 
 ### Limits
 
@@ -485,7 +485,7 @@ All proposed. Lock, statement and Job are each shorter than the next, so that th
 
 **What follows for a suspension.** ADR 0012 left it [without a bound](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait). With these limits the workload goes to zero after the Job's deadline, one pause of up to 2 minutes, and the sync: **about 13 minutes, about 33 with a gate** (arithmetic, not measured). During a backfill it took 88 to 119 s in three runs (K3). **The login closes without this wait**, because the platform's part is an Application of its own since 2026-12-26 ([ADR 0012](/adr/0012-packaging-gitops-and-promotion.md)). Sessions that are open go on until the Pod ends, the migration's own included, and the suspension counts as applied only when both parts are. K1 to K3 run the sample of ADR 0012, which keeps one Application.
 
-**After a refusal that figure does not hold.** Once the returned file is committed, every retry of the refused sync fails, and a suspension waits behind the same retries: up to about **16 minutes** from the return of the file, the time seen for that file in K2 with ten retries (inference; no suspension was tried there; with five retries it should be about a third). It is not an upper limit. So before suspending a tenant that was just refused, end the sync of the refused build. **If access has to be cut now, do not wait for a sync at all**: [a person does it by hand](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
+**After a refusal that figure does not hold.** Once the returned file is committed, every retry of the refused sync fails, and a suspension waits behind the same retries: up to about **16 minutes** from the return of the file, the time seen for that file in K2 with ten retries (inference; no suspension was tried there). With five retries the file took 379 s, a little over six minutes. It is not an upper limit. So before suspending a tenant that was just refused, end the sync of the refused build. **If access has to be cut now, do not wait for a sync at all**: [a person does it by hand](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
 
 ## Long work
 
@@ -609,7 +609,7 @@ Runnable piece: `reference/database-releases/`. One change of shape, a renamed a
 task db-releases:check              # offline: the rules, the class check, the charts, the way through the platform's release writer; seconds
 task ref:database-releases          # E0 to E7 on three engines, containers only; about 17 minutes
 task ref:database-releases -- postgres   # one engine only
-task ref:database-releases-cluster  # L8 and L9 on the platform, PostgreSQL only: the rules with both images, and the adoption
+task ref:database-releases-cluster  # on the platform, PostgreSQL only: L0 and L8 (K1 to K3) with both images; L9, the adoption
 task db-releases:model              # on request: the rules explored in full; 5 to 7 minutes
 ```
 
@@ -728,10 +728,24 @@ Statements about products were read from their documentation on 2026-12-23. The 
 
   - **The runs on the cluster listed next are of the form before 2026-12-27**: a stage of its own, with a tenant chart, a writer and release files of the piece, which are gone. They show the rules, not the platform. `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s, and at `a08799e`, from 23:48 to 00:08 on 2026-12-27, under enforced impersonation: **exit 0, 12 PASS**, in 1,178 s. **Those runs used the image of the Python stack only.**
   - **The same with both images**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2,570 s, **12 PASS with .NET** (1,096 s) and 12 with Python (980 s). With .NET the login of 1.5 left the server 63 s after the commit that took it out, 37 s with Python. The probe of a server with another CA and another name ran with Python only.
-  - TODO-RUN: `task ref:database-releases` (E0 to E7 on the three engines at the present commit, with the missing own login and the mark of a new tenant, L0 and L14)
-  - TODO-RUN: `task ref:database-releases-cluster` (L0 and L8, K1 to K3 on the platform with both images; L9, the adoption line by line)
-  - TODO-RUN: `task ref:database-releases-cluster-failures` (L10, a returned file with five retries when nobody ends the sync)
-  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 cases: PostgreSQL 66, SQL Server 37, MongoDB 37. New is a login that was shut out and is then dropped. With the correction taken out by hand that case, and no other, failed with .NET on PostgreSQL (commit `ee626e8`, exit 201 as expected). At commit `ffb90f9`, the same day: **exit 0** in 832 s, 144 cases. New there is a new tenant whose list names a second release already: the first migration gives rights to its own login only. In between, at commit `457ee43`: **exit 0** in 785 s, 148 cases: PostgreSQL 70, SQL Server 39, MongoDB 39. New there are a release whose own login is missing, which ends with 12 and completes once the login is there, and a new tenant that gets the owner's mark from its first migration. With the programs from before that correction both cases failed on all four stacks, as expected.
+  - `task ref:database-releases`, 2026-12-27 at 17:55, commit `24d9df4`, the engines with the programs of the platform: **exit 0** in 754 s, 152 cases. The cases of a missing own login and of the mark of a new tenant (L0, L14) are among them.
+  - **On the platform, through `tenant-manager`, the release writer and Argo CD, with the list of logins**: `task ref:database-releases-cluster`, 2026-12-30, commit `4a62be9`, PostgreSQL, each image on a hub made new: **exit 0 with .NET** in 2,843 s and **exit 0 with Python** in 2,994 s. L8 is a tenant that is new, L9 one whose product worked as the owner:
+
+    | Id | What passed | .NET | Python |
+    |---|---|---|---|
+    | L8, K1 | Forward | 34 s | 35 s |
+    | L8, K1 | A list from which a login leaves, until both files were applied | 117 s | 122 s |
+    | L8, K1 | One release back | 28 s | 53 s |
+    | L8, K1 | Forward again, without a request for a login | 60 s | 59 s |
+    | L8, K2 | A refused build: the running Pod stayed; the returned file applied, with the old sync ended by hand | 49 s | 52 s |
+    | L8, K3 | A suspension during a backfill: every login off, the backfill completed after the resume | 72 s | 66 s |
+    | L8, K3 | A purge that left no database, login or Secret; the neighbour with a similar name was not touched | 240 s | 211 s |
+    | L9 | The adoption line by line; one release back to the build that works as the owner | 60 s | 56 s |
+    | L9 | The owner leaves: its open session ended, its password refused, the mark written, the product ran on | 128 s | 194 s |
+
+    One local run each. An earlier run of the .NET half, on 2026-12-27 at commit `830262b`, passed L8 and failed in L9: the check had counted a Pod that was being ended. The check was corrected, not the product.
+  - `task ref:database-releases-cluster-failures`, 2026-12-30, commit `4a62be9`, with the Python image: **exit 0** in 1,112 s (L10). With five retries, and nobody ending the sync of the refused build, the returned file was applied 379 s after its commit.
+  - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 cases: PostgreSQL 66, SQL Server 37, MongoDB 37. New is a login that was shut out and is then dropped. With the correction taken out by hand that case, and no other, failed with .NET on PostgreSQL (commit `ee626e8`, exit 201 as expected). At 07:17, commit `457ee43`, on the branch that brought the logins into the platform: **exit 0** in 785 s, 148 cases: PostgreSQL 70, SQL Server 39, MongoDB 39. New there are a release whose own login is missing, which ends with 12 and completes once the login is there, and a new tenant that gets the owner's mark from its first migration. With the programs from before that correction both cases failed on all four stacks, as expected. At 16:44, commit `ffb90f9`, on the published branch, which did not have that work yet: **exit 0** in 832 s, 144 cases. New there is a new tenant whose list names a second release already: the first migration gives rights to its own login only.
   - The part of the platform, without a cluster: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 tests of the control plane and 64 of the provisioner, with PostgreSQL in a container. Among them: a login that has a right does not leave; the owner's sessions end before the mark is written; the mark goes back to false when the owner may be used again.
 
     The table is of the first run:
@@ -749,12 +763,11 @@ Statements about products were read from their documentation on 2026-12-23. The 
   - "Restore" is a copy of the database taken earlier, not a restore to a chosen moment.
   - On the cluster the release files are signed by the check itself with a test key; approvals are not in the way. The mark that nobody works as the owner is written by the check. Both are true of the runs up to 2026-12-27, commit `6c0b330`.
 - **Not exercised:**
-  - **The logins on the platform, on the cluster**: how one comes and leaves, the adoption of a tenant, a suspension, a purge, a restore, a move and a rebuild with a list. Built and tested without a cluster on 2026-12-27.
+  - **A restore of a tenant with a list of logins, through the control plane**, and the way forward after it. On 2026-12-30 only one part ran: [a login with rights in the damaged database can leave after step 9](/04-business-continuity/tenant-recovery.mdx#verification-status). A [rebuild](/04-business-continuity/platform-recovery.mdx#verification-status) and [one half of a move at a time](/04-business-continuity/provider-migration.mdx#verification-status) are in their chapters.
   - A login for each release on SQL Server and MongoDB, and for a premium tenant: not built.
   - **Every cloud or managed service**, so every statement about them comes from documentation. RKE2 as well.
   - A server with another CA or another name, asked from a Pod with the .NET image. In containers Npgsql refused another CA (E0). SQL Server and MongoDB have no case on the cluster, and so TypeScript, which here serves MongoDB, has none.
-  - `task ref:database-releases-cluster-failures` as a task. Its one measure, 16 minutes with ten retries, was taken by hand.
-  - OpenBao as the way to the logins' credentials, on the cluster; a change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
+  - A change of tier; R3, R4 and the gate on the cluster; a purge with registered copies.
   - A migration repaired after a failure with these charts. In the sample of ADR 0012 it took [42 s with `retry.refresh: true`](/02-delivery/packaging-gitops.mdx#how-long-a-suspension-can-wait).
   - A migration longer than its deadline; the deadline of 1,800 s; exit 12 with a retry by Kubernetes; a suspension with a long statement.
   - The writer's groups of 10 tenants on a cluster; a real pipeline with the test of neighbours, with flags on and off; forges and approvals.
