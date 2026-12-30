@@ -728,8 +728,22 @@ Statements about products were read from their documentation on 2026-12-23. The 
 
   - **The runs on the cluster listed next are of the form before 2026-12-27**: a stage of its own, with a tenant chart, a writer and release files of the piece, which are gone. They show the rules, not the platform. `task ref:database-releases-cluster`, 2026-12-24, PostgreSQL through Argo CD: **exit 0, 12 PASS**, in 20 min 18 s, with `gp-dr` and `gp-dr-1-5` side by side. Every client checked the certificate of the server; another authority and a wrong name were refused. Again on 2026-12-26 at commit `a2cc505`: **exit 0, 12 PASS**, in 1,137 s, and at `a08799e`, from 23:48 to 00:08 on 2026-12-27, under enforced impersonation: **exit 0, 12 PASS**, in 1,178 s. **Those runs used the image of the Python stack only.**
   - **The same with both images**, `task ref:database-releases-cluster -- dotnet python`, 2026-12-27, commit `6c0b330`: **exit 0** in 2,570 s, **12 PASS with .NET** (1,096 s) and 12 with Python (980 s). With .NET the login of 1.5 left the server 63 s after the commit that took it out, 37 s with Python. The probe of a server with another CA and another name ran with Python only.
-  - TODO-RUN: `task ref:database-releases` (E0 to E7 on the three engines at the present commit, with the missing own login and the mark of a new tenant, L0 and L14)
-  - TODO-RUN: `task ref:database-releases-cluster` (on the platform: L0 and L8, K1 to K3, with both images; L9, the adoption line by line)
+  - `task ref:database-releases`, 2026-12-27 at 17:55, commit `24d9df4`, the engines with the programs of the platform: **exit 0** in 754 s, 152 cases. The cases of a missing own login and of the mark of a new tenant (L0, L14) are among them.
+  - **On the platform, through `tenant-manager`, the release writer and Argo CD, with the list of logins**: `task ref:database-releases-cluster`, 2026-12-30, commit `4a62be9`, PostgreSQL, each image on a hub made new: **exit 0 with .NET** in 2,843 s and **exit 0 with Python** in 2,994 s. L8 is a tenant that is new, L9 one whose product worked as the owner:
+
+    | Id | What passed | .NET | Python |
+    |---|---|---|---|
+    | L8, K1 | Forward | 34 s | 35 s |
+    | L8, K1 | A list from which a login leaves, until both files were applied | 117 s | 122 s |
+    | L8, K1 | One release back | 28 s | 53 s |
+    | L8, K1 | Forward again, without a request for a login | 60 s | 59 s |
+    | L8, K2 | A refused build: the running Pod stayed; the returned file applied, with the old sync ended by hand | 49 s | 52 s |
+    | L8, K3 | A suspension during a backfill: every login off, the backfill completed after the resume | 72 s | 66 s |
+    | L8, K3 | A purge that left no database, login or Secret; the neighbour with a similar name was not touched | 240 s | 211 s |
+    | L9 | The adoption line by line; one release back to the build that works as the owner | 60 s | 56 s |
+    | L9 | The owner leaves: its open session ended, its password refused, the mark written, the product ran on | 128 s | 194 s |
+
+    One local run each. An earlier run of the .NET half, on 2026-12-27 at commit `830262b`, passed L8 and failed in L9: the check had counted a Pod that was being ended. The check was corrected, not the product.
   - TODO-RUN: `task ref:database-releases-cluster-failures` (L10, a returned file with five retries when nobody ends the sync)
   - `task ref:database-releases`, 2026-12-27, commit `03828ff`: **exit 0** in 692 s, 140 cases: PostgreSQL 66, SQL Server 37, MongoDB 37. New is a login that was shut out and is then dropped. With the correction taken out by hand that case, and no other, failed with .NET on PostgreSQL (commit `ee626e8`, exit 201 as expected). At 07:17, commit `457ee43`, on the branch that brought the logins into the platform: **exit 0** in 785 s, 148 cases: PostgreSQL 70, SQL Server 39, MongoDB 39. New there are a release whose own login is missing, which ends with 12 and completes once the login is there, and a new tenant that gets the owner's mark from its first migration. With the programs from before that correction both cases failed on all four stacks, as expected. At 16:44, commit `ffb90f9`, on the published branch, which did not have that work yet: **exit 0** in 832 s, 144 cases. New there is a new tenant whose list names a second release already: the first migration gives rights to its own login only.
   - The part of the platform, without a cluster: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 tests of the control plane and 64 of the provisioner, with PostgreSQL in a container. Among them: a login that has a right does not leave; the owner's sessions end before the mark is written; the mark goes back to false when the owner may be used again.
@@ -749,7 +763,7 @@ Statements about products were read from their documentation on 2026-12-23. The 
   - "Restore" is a copy of the database taken earlier, not a restore to a chosen moment.
   - On the cluster the release files are signed by the check itself with a test key; approvals are not in the way. The mark that nobody works as the owner is written by the check. Both are true of the runs up to 2026-12-27, commit `6c0b330`.
 - **Not exercised:**
-  - **The logins on the platform, on the cluster**: how one comes and leaves, the adoption of a tenant, a suspension, a purge, a restore, a move and a rebuild with a list. Built and tested without a cluster on 2026-12-27.
+  - **The logins on the platform, on the cluster**: a restore, a move and a rebuild with a list. Built and tested without a cluster on 2026-12-27. How a login comes and leaves, the adoption, a suspension and a purge ran on 2026-12-30, as above.
   - A login for each release on SQL Server and MongoDB, and for a premium tenant: not built.
   - **Every cloud or managed service**, so every statement about them comes from documentation. RKE2 as well.
   - A server with another CA or another name, asked from a Pod with the .NET image. In containers Npgsql refused another CA (E0). SQL Server and MongoDB have no case on the cluster, and so TypeScript, which here serves MongoDB, has none.
