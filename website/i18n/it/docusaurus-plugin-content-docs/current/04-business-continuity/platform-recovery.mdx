@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 8a2d2059c5344b26571597b1e1dac84574119553d2575e16de1c7f8cf2911798
+source_sha256: 64faf00fa9ff87da0c3a25e96065e57f2b13e2be5f237be0b6c65984cbde7a8a
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -800,7 +800,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
-  - TODO-RUN: `task ref:platform-recovery` (L13, a list of logins, and an owner that had left, after a rebuild)
+  - `task ref:platform-recovery`, 2026-12-30, commit `4a62be9`: **exit 0** in 3120 s, di cui la prova 2353 s. Di nuovo da P1 a P3, e L13, che è nuovo: un elenco di login e un owner che era uscito sono tornati con la ricostruzione. Il login aveva una password nuova che apriva, la vecchia no, e `owner` non era di nuovo nell'elenco.
   - Con OpenBao su TLS, e con ciò che gli spostamenti lasciano dietro di sé:
     - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti ([il difetto](#larchivio)). Al passo 9 aveva già aperto l'OpenBao di un hub con spostamenti (P2f).
     - Lo stesso, commit `2eadf28`: **exit 0** in 2923 s, da P1 a P3 e P2f in 2164 s. OpenBao è tornato con un certificato che il passo 9 ha creato prima del suo avvio, con la CA della busta. P2f: il passo 9 ha aperto l'OpenBao di un hub che un tenant aveva lasciato e verso cui un altro si stava spostando, e ha rifiutato la coppia di chiavi di un tenant che nessuno conosce. **Le righe dei due tenant sono state scritte a mano.** Le asserzioni del bootstrap, ora 25, hanno tenuto sulla piattaforma ricostruita.

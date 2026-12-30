@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: c0c3334c9e8db52d8df562c1245efb5a0329dab490f39035a616024a013c855b
+source_sha256: b5e94019af11fbe5bca9989c27e99967fc2c844cf9fc750ff593fefdeefbf2d3
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -683,7 +683,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
-  - TODO-RUN: `task ref:tenant-recovery` (L11, a login with rights in the damaged database can leave after step 9, and not before)
+  - `task ref:tenant-recovery`, 2026-12-30, commit `36f8552`: **exit 0** in 1.203 s, da R1 a R10 in 832 s. La novità è L11, un login di una release successiva, che il database ripristinato non conosce: prima del passo 9 PostgreSQL ha rifiutato di eliminarlo, dopo il passo 9 poteva uscire. Il login e i suoi diritti sono stati creati a mano. Un'esecuzione a `4a62be9` si era fermata in R7 con exit 201: alla domanda che la prova stessa faceva al recinto mancava l'etichetta del tenant.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.
   - `task ref:tenant-recovery-failures`, 2026-12-24: **exit 0** in 16 min 25 s, da F1 a F4. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.077 s. Queste esecuzioni sono precedenti all'introduzione nel chart del tenant dell'account, dei marcatori e del secondo blocco del 2026-12-26.
   - `task ref:tenant-recovery`, 2026-12-27, con OpenBao su TLS. Al commit `cda7353` si è fermato nella preparazione con **exit 201**: i valori che questo pezzo dà al chart del tenant della piattaforma non avevano la CA di OpenBao, e il chart non si renderizza senza. Con essa, a `168b4e4`: **exit 0** in 2.194 s, da R1 a R10 in 836 s. Ora un test senza cluster renderizza il chart con questi valori. `task ref:tenant-recovery-failures` non è stato rieseguito.
@@ -720,7 +720,7 @@ Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-
   - Un blocco di 32 giorni e la sua fine; il lifecycle dello store; l'hold.
   - Un cluster di recupero; il test automatico; un'esercitazione con due persone.
   - Un tenant con due Application, la parte della piattaforma e il prodotto, in qualsiasi passo; `restore.sh` che le apre entrambe insieme al passo 12; il passo 12 compiuto da `tenant-manager`.
-  - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; l'elenco dei login e la release del passo 12, e la via in avanti dopo di essa; il confronto degli oggetti; la lista per ciascun ricevente.
+  - `tenant-manager` con `databaseServer`; le approvazioni; il migrator; l'elenco dei login richiesto nel control plane e la release del passo 12, e la via in avanti dopo di essa; il confronto degli oggetti; la lista per ciascun ricevente.
   - La pianificazione giornaliera dei backup di base; una riga al minuto in `recovery_check`; gli allarmi; i Job che cancellano copie e database danneggiati; la riscrittura settimanale, le sue cancellazioni nei database danneggiati che sono conservati, e il suo lock su una tabella in uso.
   - La via di ritorno di uno switch; un ripristino rifiutato dal passo 6 al passo 14 sul cluster (la regola è testata offline); un tenant che ha cambiato fascia dopo l'istante; un tenant sospeso prima del passo 7.
   - Dimensioni reali; più di un'istanza; SQL Server e MongoDB; gli snapshot dei volumi. I backup di OpenBao non facevano parte di queste esecuzioni; li contiene [il ripristino della piattaforma](/04-business-continuity/platform-recovery.mdx#stato-di-verifica).

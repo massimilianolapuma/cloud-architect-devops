@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: aaec1820a2ea81d244d512adb2355344f142116b2774b43090e9d0d1126449e2
+source_sha256: 6ffdcfcff8bc8632ed62ed97971bae9eb37d8e0f109431a8069ace53f06bf107
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -620,7 +620,7 @@ L'hook è migliore in un solo caso, e blocca un tenant in due. Il Job deve resta
 1. Un operatore nominativo esegue `promote --emergency` con una motivazione. Le attese e l'approvazione preventiva sono saltate. I controlli di firma, digest e chart **e le evidenze dell'ambiente precedente restano**. La correzione parte comunque dal primo passo.
 2. Se la pipeline è fuori servizio, lo stesso programma gira offline con la chiave di emergenza, che si apre solo con due persone. Segue `adopt`.
 3. Entro la fine del giorno lavorativo successivo un approvatore che non l'ha richiesta, non ha tagliato la build e non ha scritto un commit in essa approva o rifiuta, con `approve`. Dopo la scadenza il writer rifiuta il passo normale successivo. **Non rifiuta un altro `--emergency`**, quindi una build può superare ogni passo senza che un'approvazione sia mai data. Il writer non lancia alcun allarme: qualcuno fuori dal team che rilascia deve controllare in `waves.yaml` le approvazioni che restano `pending`. Chi lo fa non è deciso.
-4. **Anche tornare a una build precedente è un'emergenza**, al massimo di una release, e per l'intera ondata. Una seconda aspetta finché lo stato dell'hub non mostra la prima applicata. Ciò che un'emergenza ha ritirato, `follow` non lo dà a nessuno, a nessun passo: va promosso di nuovo, oppure deve arrivare una build più recente. `follow` nomina ogni build che trattiene, e perché. La via di ritorno di un singolo tenant la cui migrazione è stata rifiutata non richiede un'emergenza: è `return`. Una prova con il tenant sintetico ([ADR 0014](/adr/0014-schema-change-and-rollback.md)) non ha ancora una via propria.
+4. **Anche tornare a una build precedente è un'emergenza**, al massimo di una release, e per l'intera ondata. Una seconda aspetta finché lo stato dell'hub non mostra la prima applicata. Ciò che un'emergenza ha ritirato, `follow` non lo dà a nessuno, a nessun passo: va promosso di nuovo, oppure deve arrivare una build più recente. `follow` nomina ogni build che trattiene, e perché. La via di ritorno di un singolo tenant la cui migrazione è stata rifiutata non richiede un'emergenza: è `return`. Anche una prova con il tenant sintetico non dovrebbe richiederne una ([ADR 0014](/adr/0014-schema-change-and-rollback.md)), ma il writer non ha ancora una via per essa: solo un'emergenza riporta indietro quel tenant, e con esso ogni tenant del suo passo.
 5. **Anche una patch della release precedente, quando la successiva è in rollout o completa, è un'emergenza.** Al suo passo ritira quella più recente, per ogni tenant che la ha. Quindi correggi prima la release più recente.
 6. **Una correzione con un nuovo numero di release richiede il suo login**, anche in emergenza. Perciò una correzione è una patch build della release in esecuzione ovunque possa esserlo. Se `tenant-manager` è fuori servizio, basta uno stato salvato in precedenza, se mostra quel login.
 
@@ -700,6 +700,7 @@ L'accesso per farlo è personale e a tempo limitato, su AKS per esempio con [Pri
 
 - Argo CD avverte che [50 o più Application su un solo repository](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/) possono rallentarlo, e centinaia di tenant, con due Application ciascuno, la superano di molto. Quanto costi la seconda in memoria e tempo non è misurato. Un'annotazione, [`manifest-generate-paths`](https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/), riduce il lavoro; il suo supporto ai webhook non elenca Azure DevOps. Solo un test di carico può decidere.
 - **Aggiorna il motore senza ritardi.** Solo [le tre versioni minor più recenti](https://argo-cd.readthedocs.io/en/stable/developer-guide/release-process-and-cadence/) ricevono correzioni, e [falle critiche](https://github.com/argoproj/argo-cd/security/advisories) sono state pubblicate in ottobre e in dicembre 2026.
+- **Aggiorna insieme il chart del tenant e il recinto, e riportali indietro insieme.** Il recinto ammette gli oggetti di un solo chart. Nessuno spostamento tra hub, nessuna sua prova generale e nessun elenco di login in attesa possono essere in corso, e nessuno inizia tra i due passi. Quando un tenant ha un elenco di login non c'è via di ritorno a un chart che non conosce il campo. L'ordine è in `reference/gitops/fence/README.md`; è controllato offline, e nessuna installazione è stata aggiornata su un cluster.
 - **Le anteprime di una pull request** possono usare il [generatore pull request](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Pull-Request/) di Argo CD sull'hub non di produzione, tramite label.
 
 ## Copiare
@@ -803,8 +804,8 @@ Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. 
 - **Provato dal vivo in locale** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 con PostgreSQL 17.12, Helm v4.3.3; un cluster, un prodotto fittizio, chiavi di test). **Le esecuzioni fino al commit `a2cc505` avevano una sola Application per ogni tenant:**
   - Con due Application per ogni tenant:
     - `task ref:gitops-bootstrap`, tre esecuzioni: il 2026-12-26 al commit `0c1b77e`, su un profilo nuovo, **exit 0** in 397 s, e a `a08799e`, dopo `task ref:isolation`, **exit 0** in 337 s; il 2026-12-27 a `a08799e`, su un profilo nuovo, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` ogni volta, e i sei test su cluster del Job di provisioning. L'account di un prodotto ha cinque verbi su otto tipi nel proprio namespace e nulla altrove; il prodotto di esempio passa il recinto, altre tredici richieste no (B24).
-    - TODO-RUN: `task ref:product-application` (L7 in O6, an unsigned release commit and a suspension: the logins of the releases close too)
-    - TODO-RUN: `task ref:product-changeover` (X2 and X3, the setting for the logins, off and on, and the refusals of `back`, `plan` and `apply`)
+    - `task ref:product-application`, 2026-12-30, commit `4a62be9`: **exit 0**, gli stessi 6 casi. O6 ora ha un tenant con un elenco: accanto a un commit di release non firmato la sospensione ha chiuso il login dell'owner e quello della release successiva.
+    - `task ref:product-changeover`, 2026-12-30, commit `4a62be9`: **exit 0** in 1.701 s, 3 casi. In X2 gli elenchi di login sono stati accesi solo sotto il recinto finale, e spenti da `back` prima di ogni altra cosa. X3 è nuovo: un elenco rifiutato prima dell'ultimo atto è stato accettato dopo di esso, e `back` si è fermato per un tenant con un elenco, senza cambiare nulla.
     - `task ref:product-application`, 2026-12-26, commit `e73f3c7`: **exit 0** in 1.807 s, 6 casi superati (`reference/gitops/split/RESULTS.md`).
 
       | Id | Che cosa si è visto |
