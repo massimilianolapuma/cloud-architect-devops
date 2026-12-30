@@ -80,7 +80,7 @@ over turns it on last of all: `reference/gitops/split/README.md`, "Days later".
   settled once the second file is seen applied too. Until then `loginsWait` is `true` in the API, no other list is asked for by a `releaser`,
   and no stop or rehearsal of a move begins. A list that only adds has one file, and waits in the same way.
 - **A Job speaks for one request, never for a list.** Take 1.6 out, let the Job fail after it took the right to connect, and go back: the lists are the old
-  ones, and their old completed Job is still there, but 1.6 cannot connect. So `loginsRequest` is new whenever either list changes, whoever
+  ones, but 1.6 cannot connect, and their old completed Job, if it is still there, would say that all is well. So `loginsRequest` is new whenever either list changes, whoever
   changes it: a request, an arrival, a comparison. Only the second file is of the same request as the first, and has the same Job. A list without the field, from an
   older copy, is written as it is, because nothing may stand in the way of closing a tenant; once the tenant is `ready` the
   service gives it a value, and the list waits.

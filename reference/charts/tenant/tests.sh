@@ -884,7 +884,7 @@ expect "not for a tenant that has only the owner" "$(delivery acme)$(q 'select(.
 expect "and the owner is in no role" "$(q "$(sel DatabaseRole tenant-acme) | .spec | has(\"inRoles\")")" "false"
 
 # The name of the Job says which change it served, and not only which list: a list may be taken back to the one before it,
-# whose Job has run and is still there where a sync failed. Under the same name that one would vouch for what it never saw.
+# whose Job has run and may still be there. Under the same name that one would vouch for what it never saw.
 CASE="each change of a list has a Job of its own"
 job_of() { q "${PJOB} | ... comments=\"\""; } # a comment may be of the template behind it
 said() { yq 'del(.metadata.name) | del(.metadata.labels["tenant.cad/logins-request"])' <<<"$1"; } # said <job>: all but the name and the label

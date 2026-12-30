@@ -127,8 +127,8 @@ public sealed class LoginsObserverTests
     private Task Asked(LoginList list) => _registry.MoveAsync("acme", new Audit("olga", "r"), (t, _) => TenantRules.ChangeLogins(t, list, operator_: true, onPlaceholder: false, _requests.New()), default);
 
     /// <summary>
-    /// A list is settled, the next one fails after its Job gave or took a CONNECT, and an operator goes back. The completed Job of the list before was
-    /// never pruned. With one login more it would vouch for one that leaves (1.9 has CONNECT); with one less nothing leaves, and even the
+    /// A list is settled, the next one fails after its Job gave or took a CONNECT, and an operator goes back. The completed Job of the list before is
+    /// still there, as when nothing has pruned it. With one login more it would vouch for one that leaves (1.9 has CONNECT); with one less nothing leaves, and even the
     /// file would be the old one (1.7 has none). The second file of a request waits for no other Job.
     /// </summary>
     [Theory]

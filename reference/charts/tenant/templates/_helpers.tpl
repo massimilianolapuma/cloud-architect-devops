@@ -288,8 +288,8 @@ would wait for it, with a suspension behind it (trial 1 g of the design).
   loginsRequest  the label tenant.cad/logins-request of the Jobs: the change that the lists are from, as the file has it
   loginWord      in the name of the Jobs: the list, because it is in their arguments, in the order of the file, with those
                  that leave where the arguments have them too; and the change that it is from. A list that failed may be taken
-                 back to the one before it, whose Job has run and is still there, because a sync that fails prunes nothing.
-                 Under the same name that Job would vouch for what it never saw. File 2 is of the same change: no new Job.
+                 back to the one before it, whose Job has run. Argo CD prunes that Job as it makes the next one; one that is still there
+                 would, under the same name, vouch for what it never saw. File 2 is of the same change: no new Job.
                  A restored file may lack the change. It renders without the word, or nobody could close the tenant
   loginArgument  `--logins`: at a purge, and in the run `out`, also those that leave, whose sessions have to end
 A file that closes a tenant always renders: with another tier the fields are left out (tenant.check refuses an active one).
