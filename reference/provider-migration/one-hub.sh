@@ -37,7 +37,7 @@ step "four tenants with a product and data; ${STAY} writes from now on"
 tenants_up "$ID" "$NEAR" "$BACK"
 shown M2 "four tenants with product and data" "service, chart, writer of releases, Argo CD, fence" "none"
 
-# L12, added on 2026-12-27, NOT RUN YET: here and where it is named below.
+# L12, added on 2026-12-27: here and where it is named below.
 step "two of them get a login of a release"
 give_logins "$ID" '["9.1","owner"]'; give_logins "$BACK" '["9.2","owner"]'
 expect_eq "$(as_release "$ID" 9.1 'SELECT 1')" 1 "a sign-in as release 9.1"

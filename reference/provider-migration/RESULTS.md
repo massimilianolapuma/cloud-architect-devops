@@ -4,6 +4,22 @@
 databases and OpenBao in containers; two real services with stand-ins for the Jobs; and one half of a move at a time on
 the real hub `cad`, with the other hub as a service without a cluster.
 
+## 2026-12-30: with a list of logins
+
+Local times, nobody helped. The other hub is a service without a cluster, as before. The product works as the owner; the releases in the lists are numbers that no build has.
+
+| Task | Commit | Time | Result | Lowest free disk |
+|---|---|---|---|---|
+| `task ref:provider-migration-source` | `4a62be9` | 18:08 to 18:39 | **Exit 201**, 1,846 s, at the departure | 3,911 MiB |
+| `task ref:provider-migration-target` | `4a62be9` | 18:39 to 19:17 | **Passed**, 2,269 s, 13 cases | 4,294 MiB |
+| `task ref:provider-migration-source` | `36f8552` | 21:40 to 22:20 | **Passed**, 2,395 s, 18 cases in 2,161 s | 4,248 MiB |
+
+- **L12, at the source, for the first time:** a list was applied while the product ran. In a stop the Job ended the session of a release's login, and the login was off. At a return the logins of the old copy went with it, and only then the key pair was made.
+- **L12, at the target, for the first time:** the login of the release was made closed while the tenant arrived, and signed in 102 s and 112 s after the acceptance was asked for. The login of an old copy, which the arrival did not name, was gone with its objects.
+- **The first run** stopped on a mistake of the proof: the variable `RELEASE` was used for two things.
+
+`-jobs` and `-records` were not run again.
+
 ## 2026-12-27: with OpenBao over TLS, and a move that lasts too long
 
 Local times, nobody helped. The two halves each on a profile made new for them; the other hub is a service without a cluster.

@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: b44a9447b71a809c40add476b7023f2735122576ddb78afb88eabedf82ec85bf
+source_sha256: 0e2ce0ee0a88647e30d1800d8265893a88fadaf23a0f7206691b26c9962dc108
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -770,8 +770,8 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
     | **Record**: i passi | Due `tenant-manager` reali, ciascuno con un PostgreSQL e un record store. Un tenant è andato, è tornato ed è andato di nuovo. I dodici passi di `move.sh`, e ogni via d'uscita da essi, non hanno lasciato file né diritti |
     | **Record**: guai | Il servizio ucciso a ogni scrittura sul suo store ha proseguito con la stessa chiamata. Una destinazione persa è stata rifiutata da due persone solo senza un `taken`. Un registro riportato a prima dello spostamento: i record hanno prevalso |
 
-  - TODO-RUN: `task ref:provider-migration-source` (L12, a stop with a list of logins, and a return whose old copy has logins)
-  - TODO-RUN: `task ref:provider-migration-target` (L12, a tenant that arrives with a list of logins)
+  - `task ref:provider-migration-source`, 2026-12-30, commit `36f8552`: **exit 0, 18 casi**, 2.395 s. La novità è L12, con un elenco di login per due tenant. In un fermo il Job ha terminato la sessione del login di una release, e il login era spento. Quando un ritorno è stato concordato, i login della vecchia copia sono andati via con essa, e solo allora è stata creata la coppia di chiavi. La controparte simulata è quella delle esecuzioni qui sotto. Un'esecuzione a `4a62be9` si era fermata a metà con exit 201: la prova usava una sola variabile per due cose.
+  - `task ref:provider-migration-target`, 2026-12-30, commit `4a62be9`: **exit 0** in 2.269 s, 13 casi. Ogni arrivo ora porta un elenco di login (L12): il login della release è stato creato chiuso mentre il tenant arrivava, e ha potuto accedere una volta accettato, 102 s e 112 s dopo la richiesta di accettazione. Dove un tenant è tornato, il login della sua vecchia copia, che l'arrivo non nominava, è sparito insieme ai suoi oggetti.
   - Con OpenBao su TLS, dove ogni Job di uno spostamento ha controllato il suo certificato e il suo nome:
     - `task ref:provider-migration-jobs`, 2026-12-27, commit `0473937`: **exit 0** in 394 s, 15 casi, in container.
     - `task ref:provider-migration-source`, 2026-12-27, commit `168b4e4`: **exit 0** in 2.409 s, 15 casi. Il sostituto è quello delle esecuzioni qui sotto.
@@ -808,7 +808,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
   - Un solo script ha interpretato ogni persona. Che siano persone diverse non è mostrato.
   - Nelle esecuzioni fino al commit `a08799e` OpenBao è stato raggiunto senza TLS. Nessun prodotto reale, nessuna dimensione reale: **nessun tempo qui sostiene una stima di un fermo.**
 - **Non provato:**
-  - **Uno spostamento di un tenant con un login per ogni release**, sul cluster. Costruito il 2026-12-27.
+  - **Un tenant con un login per ogni release, il cui prodotto lavora davvero con quei login, in uno spostamento.** Nelle due esecuzioni del 2026-12-30 il prodotto lavorava come owner, le release negli elenchi erano numeri che nessuna build ha, e ogni esecuzione era metà di uno spostamento.
   - **Uno spostamento tra due cluster reali: un tenant attraverso tutti i dodici passi tra due hub interi, con il primo spento alla fine.** Il task relativo non è costruito, e `fit.sh`, che misura se un secondo hub ci sta, non è stato eseguito sulla macchina.
   - `move.sh` su un cluster, con una persona o due. Un primo backup a destinazione: quell'hub non ha uno store per i backup, e la domanda del passo 8 non ne ha trovato alcuno, come deve.
   - Su un cluster: un Job di un fermo o di un caricamento che arriva troppo tardi, e ciò che dice allora il log del server di database. Entrambi si sono visti in container.

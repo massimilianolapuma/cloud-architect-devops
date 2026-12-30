@@ -113,7 +113,7 @@ shut() { ! opens "$1"; }
 as_tenant() { # as_tenant <id>: SQL on standard input, as the tenant itself
   { password_of "$1"; echo; cat; } | kc -n data exec -i shared-1 -c postgres -- sh -c "read -r PGPASSWORD; export PGPASSWORD; psql -X -v ON_ERROR_STOP=1 -qtA 'host=127.0.0.1 user=tenant_$(tr - _ <<<"$1") dbname=tenant_$(tr - _ <<<"$1") sslmode=require'"
 }
-# ------------------------------------------------------------------ the logins of the releases (ADR 0014; L12, added on 2026-12-27, NOT RUN YET)
+# ------------------------------------------------------------------ the logins of the releases (ADR 0014; L12, added on 2026-12-27)
 # The product of these proofs works as the owner, so every list keeps `owner`, and the releases are numbers that no build has.
 login_role() { echo "tenant_$(tr - _ <<<"$1")__r_$(tr . _ <<<"$2")"; }       # <id> <release>
 login_object() { echo "tenant-$1--r-$(tr . - <<<"$2")"; }                     # <id> <release>
