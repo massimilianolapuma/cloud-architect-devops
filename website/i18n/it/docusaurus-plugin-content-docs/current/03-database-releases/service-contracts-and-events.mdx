@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: 8628ad0337d0e781ede278e20fe31f6da385d8b69c0aadee2994d0eb7bd746c2
+source_sha256: 04251d732f848cb77297d1bfe0db9e03cabd802c8d06c39d386df5b775afbe99
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -650,6 +650,7 @@ Nessuna delle tre cose è stata fatta, e lo sforzo non è stimato. Non eliminare
 Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-24. I totali delle due matrici e le loro variazioni di peso sono stati ricalcolati per questo capitolo lo stesso giorno.
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Node 26.15.1, PostgreSQL 17.12, NATS 2.15.4, oasdiff 1.46.0). I servizi sono processi sul Mac, il motore e il broker sono container con TLS. Salvo diversa indicazione in una riga, i risultati sono in `reference/service-contracts/RESULTS.md`:
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:service-contracts` ha superato K4, 11 su 11, e 46 casi su 46.
   - `task service-contracts:check`, 2026-12-24: **exit 0, 27 test superati, 11 saltati**, in 4-5 s. Gli 11 sono K4 con oasdiff, che non è installato su questo Mac.
   - `task ref:service-contracts`, 2026-12-24: **exit 0** in 127 s, da uno stato pulito: K4 11 su 11, con oasdiff 1.46.0 in un container senza rete sulla macchina `cad`, 20 controlli della connessione, **46 casi su 46**. La prima esecuzione dal vivo ne aveva 30 su 33; i tre fallimenti erano difetti della suite, non dei servizi.
 

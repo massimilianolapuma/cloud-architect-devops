@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-21
-source_sha256: a66e3793767d3b51924a6a6bd530c086da2a459b7e07a04859284a52cb8137f6
+source_sha256: aebe7cf86c0bf06ed8b3c8fcdcdb9f799f0e1c927f1554339f117decf7822d57
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -577,7 +577,7 @@ IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity
 
 È girato da uno stato pulito ed è uscito con 0 con `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).`; il task rimuove ciò che un'esecuzione precedente ha lasciato, installa, verifica e rimuove di nuovo, in circa 3 minuti una volta che le immagini sono in cache.
 
-**Quali id dei tenant.** `task ref:identity` semplice usa gli id `acme` e `globex`, e può girare solo dove i namespace `tenant-acme` e `tenant-globex` sono liberi. Non sono liberi su un test bed dove è girato `task ref:control-plane`, perché quel pezzo lascia namespace con gli stessi nomi. Il pezzo di identità tocca solo namespace etichettati `cad.local/piece=identity`, e il 2026-12-21 il comando semplice si è fermato al preflight con exit 2 (`namespace tenant-acme exists without the label cad.local/piece=identity: it belongs to another piece and is not touched`). Quindi o si impostano le due variabili come sopra, o si ricrea prima il profilo (`task testbed:down`, che elimina tutto ciò che contiene). L'id del tenant è l'unica variabile dei template del pezzo, ma **non esiste alcuna esecuzione con `acme` e `globex`**. `task e2e` esegue `ref:control-plane` prima di `ref:identity`, quindi passa questi due id a questo pezzo; `task e2e` nel suo insieme non è stato eseguito.
+**Quali id dei tenant.** `task ref:identity` semplice usa gli id `acme` e `globex`, e può girare solo dove i namespace `tenant-acme` e `tenant-globex` sono liberi. Non sono liberi su un test bed dove è girato `task ref:control-plane`, perché quel pezzo lascia namespace con gli stessi nomi. Il pezzo di identità tocca solo namespace etichettati `cad.local/piece=identity`, e il 2026-12-21 il comando semplice si è fermato al preflight con exit 2 (`namespace tenant-acme exists without the label cad.local/piece=identity: it belongs to another piece and is not touched`). Quindi o si impostano le due variabili come sopra, o si ricrea prima il profilo (`task testbed:down`, che elimina tutto ciò che contiene). L'id del tenant è l'unica variabile dei template del pezzo. `task e2e` ricrea il profilo prima di questo pezzo, quindi lì gira con `acme` e `globex`, e con questi è passato il 2026-12-31.
 
 **Prerequisiti**, dal `README.md` del pezzo:
 
@@ -676,6 +676,7 @@ L'indirizzo e la porta del validatore (8080 è la porta del Service del validato
 Le affermazioni sui prodotti in questo capitolo sono state lette da documentazione o codice sorgente dai filoni di ricerca di questo argomento il 2026-11-20 (Azure, Google Cloud, on-prem), il 2026-11-21 (Traefik Proxy con un validatore) e il 2026-12-05 (come si aggancia una policy di rate limit di Envoy Gateway; citazioni come riportate da un agente di fetch). Diversi comportamenti di Traefik sono stati letti sul ramo master e non sulla v3.7 fissata. Di questi, l'esecuzione qui sotto ne ha osservati tre alla v3.7.19: il rifiuto del validatore che raggiunge il client, il `500` quando il validatore è assente, e il `429`. Il quarto, la chiave vuota del rate limit, non è stato osservato.
 
 - **Provato dal vivo in locale:** ogni voce viene da `reference/identity/RESULTS.md`, che registra le esecuzioni del 2026-12-21, e una del 2026-12-26, sulla macchina Podman `cad`, profilo minikube `cad`: Kubernetes v1.37.0, Calico, CRD di Gateway API v1.6.3 (canale Standard), Traefik v3.7.19 dal chart 42.4.1, Keycloak e il suo Operator 26.8.2.
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:identity` è stato eseguito su un profilo creato apposta, per la prima volta con gli id `acme` e `globex`: `All 26 assertions passed in 72 s`.
   - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:identity` è stato eseguito per ultimo, dopo ogni altro pezzo della fase, con gli id `idr-acme` e `idr-globex`: `All 26 assertions passed in 74 s`. Un `task e2e` precedente dello stesso giorno si è fermato a questo pezzo, perché la policy di Kyverno `require-limits` ha rifiutato i workload dei tenant, che non avevano un limite di CPU; ora ce l'hanno.
   - `IDENTITY_TENANT_A=idr-acme IDENTITY_TENANT_B=idr-globex task ref:identity`, da uno stato pulito, 2026-12-21: **exit 0**, `All 26 assertions passed in 72 s (tenants idr-acme and idr-globex).` Che cosa hanno mostrato le asserzioni, con il validatore di esempio:
     - un token utente e un token macchina di un tenant sull'host di quel tenant: `200`, e il servizio ha ricevuto il token e `X-Tenant-Id` (A1, A1b, A1c);

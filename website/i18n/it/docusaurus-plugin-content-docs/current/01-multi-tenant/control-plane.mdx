@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-08
-source_sha256: da45298ba42a539da7779956e3f0621bfa048d8b60da87ce6992f371f9fdf0d2
+source_sha256: 6c8a362d05ffb8a593fb6e17bf2c4aeda5eccb1756c493d408b20516910c2c63
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -570,6 +570,7 @@ Gli offboarding ora sospendono prima, quindi durano di più: `deleted` 229 s dop
 Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documentazione il 2026-11-20 dalle linee di ricerca di questo topic e, per l'audit logging della API di Kubernetes, da quelle del topic `01-multi-tenant/operator-access`. L'evidenza di esecuzione conta solo come registrata in `reference/control-plane/RESULTS.md` e `reference/gitops/bootstrap/RESULTS.md`, o come eseguita mentre questo capitolo veniva scritto.
 
 - **Provato dal vivo in locale.** Le esecuzioni fino al commit `edcf920` avevano una sola Application per ogni tenant:
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:control-plane`, `All 20 control-plane assertions passed.`; `task ref:gitops-bootstrap`, `All 25 bootstrap assertions passed.`; `task services:test:db`, 82 e 64 test. Il cambio di livello di A6 ha rifiutato scritture per 82,7 secondi per 26 MB.
   - **I login delle release, senza cluster**: `task services:test:db`, 2026-12-27, commit `c9622a8`: **exit 0**, 82 test del servizio e 64 del provisioner, con PostgreSQL in un container. Togliendo una alla volta una di undici regole del provisioner, i test di quella regola sono falliti (`reference/control-plane/RESULTS.md`).
   - `task ref:gitops-bootstrap`, 2026-12-30, commit `4a62be9`: **exit 0** in 442 s, `All 25 bootstrap assertions passed.` I diritti in OpenBao sono richiesti anche per la voce `logins`: il provisioner può scrivere la voce propria di un tenant e nulla accanto a essa.
   - **Con elenchi di login**, `task ref:control-plane`, 2026-12-30, commit `4a62be9`: **exit 0** in 4307 s, `All 20 control-plane assertions passed.` I casi di prima valgono per i tenant senza elenco. Novità: un primo elenco si è concluso dopo 140 s, e con esso è cambiata la password dell'owner; una promozione ha saltato il tenant mentre il suo elenco era in attesa; una sospensione ha rifiutato l'owner ed entrambe le release con le loro password corrette, e le stesse password hanno aperto dopo la riattivazione; una purge ha portato via ogni login, i suoi oggetti, i Secret e la voce in OpenBao; con il file del tenant perso il login, la sua password e il suo diritto sono rimasti. Una sospensione con un prodotto è stata applicata dopo 87 s, e le scritture sono state rifiutate per 128 s durante il cambio di livello di 26 MB.

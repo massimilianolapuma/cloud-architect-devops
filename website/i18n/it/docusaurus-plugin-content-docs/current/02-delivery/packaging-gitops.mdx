@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-23
-source_sha256: 6ffdcfcff8bc8632ed62ed97971bae9eb37d8e0f109431a8069ace53f06bf107
+source_sha256: 11faaee8e268297e0dd4a56754c3b2836d759fa1ea0ca48fa152379d4e533106
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -802,6 +802,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 Le somme sono stampate sotto ogni matrice, così si possono controllare a mano. Le cifre per i pesi spostati sono state calcolate con uno script che non è stato conservato.
 
 - **Provato dal vivo in locale** (macOS 27.3 arm64; Argo CD v3.6.7, Kubernetes v1.37.0, CloudNativePG 1.30.2 con PostgreSQL 17.12, Helm v4.3.3; un cluster, un prodotto fittizio, chiavi di test). **Le esecuzioni fino al commit `a2cc505` avevano una sola Application per ogni tenant:**
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:gitops-bootstrap`, `All 25 bootstrap assertions passed.`; `task ref:gitops-promotion`, da G1 a G11 in 3.576 s; `task ref:product-application`, 6 casi; `task ref:product-changeover`, da X1 a X3. Un'esecuzione precedente si era fermata perché l'id di una chiave di firma aveva solo cifre ed era nell'AppProject senza virgolette: Argo CD ha rifiutato un numero. Da allora gli id sono tra virgolette.
   - Con due Application per ogni tenant:
     - `task ref:gitops-bootstrap`, tre esecuzioni: il 2026-12-26 al commit `0c1b77e`, su un profilo nuovo, **exit 0** in 397 s, e a `a08799e`, dopo `task ref:isolation`, **exit 0** in 337 s; il 2026-12-27 a `a08799e`, su un profilo nuovo, **exit 0** in 478 s. `All 24 bootstrap assertions passed.` ogni volta, e i sei test su cluster del Job di provisioning. L'account di un prodotto ha cinque verbi su otto tipi nel proprio namespace e nulla altrove; il prodotto di esempio passa il recinto, altre tredici richieste no (B24).
     - `task ref:product-application`, 2026-12-30, commit `4a62be9`: **exit 0**, gli stessi 6 casi. O6 ora ha un tenant con un elenco: accanto a un commit di release non firmato la sospensione ha chiuso il login dell'owner e quello della release successiva.

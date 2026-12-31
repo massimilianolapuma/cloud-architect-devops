@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: aa1db3dec2a705568e8c52b06164453d9f0e6508187a175de3ec499fc9f320ac
+source_sha256: ed0ec183f12b03f61f27d0022e5b2d897e848fa74e4c30cb8cf3df52228951f4
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -780,6 +780,7 @@ Il primo richiede Node, Git, GnuPG, Helm, yq, actionlint e `pnpm install`: il su
 Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-23 dalle research lane di questo tema. I totali e i 20 spostamenti di peso sono stati ricalcolati per questo capitolo il 2026-12-24, con uno script che non è stato conservato; le somme sono riportate sotto ogni scheda.
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, Kyverno 1.20.0 con una replica, `registry:3.0.0`, Cosign 3.1.7, ORAS 1.5.0, Trivy 0.77.0, Helm 4.3.2, OpenBao 2.7.3 in modalità dev, act 0.2.99; chiavi di test). Risultati in `reference/pipelines/RESULTS.md`:
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:pipelines` ha superato le sue 40 asserzioni, con 2 osservazioni registrate.
   - `task pipelines:check`, 2026-12-24: **exit 0, 110 test superati**, in 31 s, dopo l'ultima modifica ai wrapper e alle policy. Da quel giorno fa parte di `task verify` e del workflow di CI di questo repository.
 
     | Id | Che cosa è passato |

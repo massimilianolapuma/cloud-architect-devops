@@ -2,7 +2,9 @@
 
 Only facts seen in the runs of **2026-12-21** and in the two reruns of **2026-12-22** (one listed under "Commands and outcome", one in its own section) are recorded here.
 
-**The runs that passed used the tenant ids `idr-acme` and `idr-globex`, not the design's `acme` and `globex`.** With `acme` and `globex` the task stopped at its guard (exit 2, IR-D9), because `tenant-acme` and `tenant-globex` on the profile belong to `ref:control-plane`. They were not touched, and the profile was not deleted. The tenant id is the only variable of the templates, but a run with `acme` and `globex` has not been made.
+**On 2026-12-31 it passed with the design's ids `acme` and `globex`**, on a profile made new for it, in the whole `task e2e` at commit `6857e58`: `All 26 assertions passed in 72 s (tenants acme and globex).` (`reference/RESULTS-e2e.md`).
+
+**The runs before that used the tenant ids `idr-acme` and `idr-globex`.** With `acme` and `globex` the task stopped at its guard (exit 2, IR-D9), because `tenant-acme` and `tenant-globex` on the profile belong to `ref:control-plane`. They were not touched, and the profile was not deleted. The tenant id is the only variable of the templates.
 
 ## 2026-12-26: under enforced impersonation
 
@@ -105,7 +107,6 @@ Node container (`podman stats`, limit 6.442 GB), clean run: 3.115 GB before `up.
 
 ## Not exercised live
 
-- The tenant ids `acme` and `globex` (see the top).
 - A validator fit for production: latency, throughput, a validator that hangs (only one that is absent was tried), several replicas, key rotation, Keycloak down.
 - On the routes keyed by Keycloak: an expired token, another audience, another issuer signed by a trusted key. A13 to A15 ran against `validator-local`, the same image with a local key set.
 - RKE2's bundled Traefik (chart, DaemonSet, hardened image), MetalLB, ServiceLB; AKS and GKE, their managed CRDs and load balancers; any Azure or Google Cloud service.

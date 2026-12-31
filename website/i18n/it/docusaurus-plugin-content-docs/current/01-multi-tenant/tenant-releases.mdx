@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-10
-source_sha256: 1a597a228fb52f274e812bf80a52236a77ee415228f9c74e3f53f4fd1dc796de
+source_sha256: 04cee80e945df42a370ad959f80b91661d86158e08fda95726b98d62032a1abc
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -856,6 +856,7 @@ La pagina dichiara che quando entrambe sono attive ["deny windows override allow
 Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documentazione il 2026-11-20 dalle corsie di ricerca di questo argomento. L'evidenza di esecuzione conta solo come registrata in un `RESULTS.md` sotto `reference/`, o come eseguita mentre questo capitolo veniva scritto.
 
 - **Provato dal vivo in locale:**
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:tenant-releases` ha superato il preflight e da E1 a E5, con E6 registrata, in 1.368 s.
   - `task ref:tenant-releases`, 2026-12-26, commit `a08799e`, su un hub che impone l'impersonation: **exit 0** in 1212 s; preflight e da E1 a E5 superati, E6 registrato, come nell'esecuzione qui sotto (`reference/tenant-releases/RESULTS.md`). Il pezzo ha Application proprie, una per ogni tenant di prova.
   - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:tenant-releases` è stato eseguito con Argo CD v3.6.7: preflight e da E1 a E5 superati, E6 registrata. E6 ha dato lo stesso quadro di v3.6.4: sincronizzazione automatica disattivata sulle cinque Application, e il secondo tenant del passo fallito non sincronizzato 338 secondi dopo il commit.
   - La dimostrazione locale di questo capitolo: `task ref:tenant-releases`, eseguito il 2026-12-10 dalle 08:37:51Z alle 08:59:48Z sulla macchina Podman `cad` (profilo minikube `cad`, Kubernetes v1.37.0, l'Argo CD v3.6.4 del bootstrap), registrato in `reference/tenant-releases/RESULTS.md`: **uscita 0**. Per asserzione, come quel record dichiara:

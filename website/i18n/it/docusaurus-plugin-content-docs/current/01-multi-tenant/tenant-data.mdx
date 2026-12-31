@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-04
-source_sha256: a50abf9ebb312b4771be07e0069f1da48a1dae60d33e4a1779cb933fde5ca873
+source_sha256: 3894edf7e63acf6f00933c92d2ca065e27b33d79ec243e9690ee9b4f5c054835
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -471,6 +471,7 @@ Limiti del pezzo e dell'esecuzione:
 Ogni affermazione su un prodotto in questo capitolo è stata letta dalla documentazione il 2026-11-18: dalle linee di ricerca di questo topic e, per CloudNativePG, PostgreSQL su AKS e GKE, Cloud EKM sui dischi GKE, i percorsi di export dei servizi gestiti e la licenza di OpenBao, da quelle del topic `01-multi-tenant/agnostic-vs-native`. La prova delle regole di isolamento è `task ref:tenant-data`; i suoi risultati contano solo come registrati in `reference/tenant-data/RESULTS.md`.
 
 - **Provato dal vivo in locale:**
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:tenant-data` ha superato ogni controllo (P1-P15, B1-B2, Q1-Q10, M1-M4).
   - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:tenant-data` ha superato ogni controllo (P1-P15, B1-B2, Q1-Q10, M1-M4).
   - `task ref:tenant-data`, eseguito il 2026-12-04 sulla macchina Podman `cad` e registrato in `reference/tenant-data/RESULTS.md`. Esecuzione finale, dalle 21:32:33 alle 21:33:02, da uno stato pulito: uscita 0, ogni controllo PASS, ultima riga `All tenant-data checks passed (P1-P15, B1-B2, Q1-Q10, M1-M4).`, nessun container rimasto. Motori: PostgreSQL 17.12, PgBouncer 1.26.1, MongoDB 8.3.17, SQL Server 2022 RTM-CU28 Developer Edition (`linux/amd64` sotto Rosetta, una configurazione che Microsoft non supporta). Che cosa ha mostrato su quei container:
     - Database per tenant: la credenziale di un tenant ha letto il proprio database ed è stata rifiutata su quello dell'altro tenant, su PostgreSQL (`42501` alla connessione, `0A000` su una query cross-database), su SQL Server (4060 al login, 916 su `USE`, `SELECT` e `INSERT`) e su MongoDB (codice 13 su `find` e `insertOne`). Un database PostgreSQL il cui `CONNECT` non era stato revocato a `PUBLIC` è rimasto aperto al ruolo dell'altro tenant.

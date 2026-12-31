@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-24
-source_sha256: b5e94019af11fbe5bca9989c27e99967fc2c844cf9fc750ff593fefdeefbf2d3
+source_sha256: e7663c29476eed725c46ff5dc7d79db7be13b6d41feedf691d4d4f7c133e19c8
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -682,6 +682,7 @@ databaseServer: "tenant-globex--inc43"
 Le affermazioni sui prodotti sono state lette dalla loro documentazione il 2026-12-24. I totali delle due matrici, le loro variazioni di peso e i costi sono stati ricalcolati per questo capitolo lo stesso giorno.
 
 - **Provato dal vivo in locale** (un Mac Apple silicon; Kubernetes 1.37.0 su minikube, CloudNativePG 1.30.2, plugin Barman Cloud 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 al posto di Ceph). I risultati dal vivo sono in `reference/tenant-recovery/RESULTS.md`:
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:tenant-recovery` ha superato da R1 a R10 in 702 s.
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 test superati**.
   - `task ref:tenant-recovery`, 2026-12-30, commit `36f8552`: **exit 0** in 1.203 s, da R1 a R10 in 832 s. La novità è L11, un login di una release successiva, che il database ripristinato non conosce: prima del passo 9 PostgreSQL ha rifiutato di eliminarlo, dopo il passo 9 poteva uscire. Il login e i suoi diritti sono stati creati a mano. Un'esecuzione a `4a62be9` si era fermata in R7 con exit 201: alla domanda che la prova stessa faceva al recinto mancava l'etichetta del tenant.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, da R1 a R10. Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0** in 1.061 s.

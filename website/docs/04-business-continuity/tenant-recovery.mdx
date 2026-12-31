@@ -681,6 +681,7 @@ databaseServer: "tenant-globex--inc43"
 Statements about products were read from their documentation on 2026-12-24. The totals of the two matrices, their changes of weight and the costs were computed again for this chapter on the same day.
 
 - **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, CloudNativePG 1.30.2, Barman Cloud plugin 0.16.0, PostgreSQL 17.12, Argo CD v3.6.7, RustFS 1.0.6 in place of Ceph). The live results are in `reference/tenant-recovery/RESULTS.md`:
+  - The whole `task e2e`, 2026-12-31 to 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32,070 s. In it, `task ref:tenant-recovery` passed R1 to R10 in 702 s.
   - `task tenant-recovery:check`, 2026-12-24: **exit 0, 23 tests passed**.
   - `task ref:tenant-recovery`, 2026-12-30, commit `36f8552`: **exit 0** in 1,203 s, R1 to R10 in 832 s. New is L11, a login of a later release, which the restored database does not know: before step 9 PostgreSQL refused to drop it, after step 9 it could go. The login and its rights were made by hand. A run at `4a62be9` had stopped in R7 with exit 201: the proof's own question to the fence lacked the tenant's label.
   - `task ref:tenant-recovery`, 2026-12-24: **exit 0** in 18 min 22 s, R1 to R10. Again on 2026-12-26 at commit `a2cc505`: **exit 0** in 1,061 s.

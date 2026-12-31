@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 91fffa912f6b13fc1b34e51d23f4d1bb1703335fa8149ac5b5c905b9b8b98fb9
+source_sha256: a13c6d982a0dbd3208bdced0a16dc5dacf8c47fda15816ecb1cb38ed3aa24d88
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -802,6 +802,7 @@ Le affermazioni sui prodotti sono state lette nella loro documentazione il 2026-
 **Stato al 2026-12-25: dopo la correzione il pezzo è stato rieseguito per intero**, con i casi che la revisione aveva chiesto. Le prime esecuzioni di quel giorno, sui commit `23b5230` e `f11c402`, sono in RESULTS.md. **In serata è passato ancora una volta**, sul commit `edcf920`, dopo che alla piattaforma erano stati aggiunti gli spostamenti tra hub e il recinto. **Quelle esecuzioni avevano una sola Application per ogni tenant. Nella notte del 2026-12-27 è passato con due**, sul commit `a08799e`; gli script allora chiudono e aprono due progetti.
 
 - **Provato dal vivo in locale** (un Mac, macchina Podman `cad`, profilo minikube `cad`, un nodo). Per i task `ref:`, `t2.sh` e le ricerche più ampie del modello i resoconti sono in `reference/platform-recovery/RESULTS.md`. **Per i primi tre risultati, che sono offline, questo capitolo è l'unico resoconto**; si possono ripetere con Node e `tsort`:
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:platform-recovery` è stato eseguito per ultimo: da P1 a P3 in 2.339 s, e le 25 asserzioni del bootstrap sulla piattaforma ricostruita.
   - `task ref:platform-recovery`, 2026-12-30, commit `4a62be9`: **exit 0** in 3120 s, di cui la prova 2353 s. Di nuovo da P1 a P3, e L13, che è nuovo: un elenco di login e un owner che era uscito sono tornati con la ricostruzione. Il login aveva una password nuova che apriva, la vecchia no, e `owner` non era di nuovo nell'elenco.
   - Con OpenBao su TLS, e con ciò che gli spostamenti lasciano dietro di sé:
     - `task ref:platform-recovery`, 2026-12-27, commit `168b4e4`: **fallito**. Da P1 a P3c erano passati; poi il passo 15 si è bloccato sul controllo del nuovo archivio ed è stato terminato a mano dopo 31 minuti ([il difetto](#larchivio)). Al passo 9 aveva già aperto l'OpenBao di un hub con spostamenti (P2f).

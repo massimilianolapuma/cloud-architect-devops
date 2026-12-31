@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-09
-source_sha256: cf6c10b95c84e2d458e2d3ede915bccf38a182a2e8a4606413444927d90e004f
+source_sha256: 64a166dbe27b69432bdf62abc8aa838d72cd57f653ea055ef5b552e5e0dff6e7
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -1102,6 +1102,7 @@ Ciò che il pezzo non può mostrare, per progetto: la condizione C1; ogni serviz
 ## Stato di verifica
 
 - **Provato dal vivo in locale:**
+  - L'intero `task e2e`, dal 2026-12-31 al 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32.070 s. Al suo interno `task ref:operator-access` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.`
   - `task ref:operator-access`, 2026-12-27, commit `cda7353`, con OpenBao su TLS: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 641 s.` Ogni richiesta degli script ha controllato il certificato e il nome di OpenBao.
   - `task e2e`, 2026-12-22, sulla macchina Podman `cad` da un profilo nuovo (`reference/RESULTS-phase-1.md`): **exit 0**. Al suo interno `task ref:operator-access` ha stampato `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 632 s.` È l'esecuzione che copre la policy di admission `oa-openbao-issuer`: sei tentativi di OpenBao fuori dal prefisso `oa-bao-` rifiutati, e i controlli superati (E7). Quella policy non controllava ancora il Role di un binding.
   - `task ref:operator-access`, 2026-12-22, dopo quell'esecuzione, con la policy mostrata in questo capitolo: **exit 0**, `All assertions passed (PREFLIGHT, E1-E10, E12 recorded) in 631 s.` Un settimo tentativo, il binding del Role proprio di OpenBao, è rifiutato (E7). Di nuovo il 2026-12-26 al commit `a2cc505`: **exit 0**, le stesse asserzioni, in 634 s. Di nuovo, a tarda sera dello stesso giorno al commit `a08799e`, su un hub che impone l'impersonation: **exit 0**, le stesse asserzioni, in 633 s.

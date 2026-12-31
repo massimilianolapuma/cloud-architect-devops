@@ -779,6 +779,7 @@ The first needs Node, Git, GnuPG, Helm, yq, actionlint and `pnpm install`: its s
 Statements about products were read from their documentation on 2026-12-23 by the research lanes of this topic. Totals and the 20 moves of weight were computed again for this chapter on 2026-12-24, with a script that was not kept; the sums are printed under each sheet.
 
 - **Exercised live locally** (one Apple silicon Mac; Kubernetes 1.37.0 on minikube, Kyverno 1.20.0 with one replica, `registry:3.0.0`, Cosign 3.1.7, ORAS 1.5.0, Trivy 0.77.0, Helm 4.3.2, OpenBao 2.7.3 in dev mode, act 0.2.99; test keys). Results in `reference/pipelines/RESULTS.md`:
+  - The whole `task e2e`, 2026-12-31 to 2027-01-01, commit `6857e58` (`reference/RESULTS-e2e.md`): **exit 0** in 32,070 s. In it, `task ref:pipelines` passed its 40 assertions, with 2 observations recorded.
   - `task pipelines:check`, 2026-12-24: **exit 0, 110 tests passed**, in 31 s, after the last change to the wrappers and the policies. Since that day it is part of `task verify` and of this repository's CI workflow.
 
     | Id | What passed |
