@@ -207,16 +207,21 @@ tasks:
       - task: ref:control-plane
       - task: ref:tenant-releases
       - task: ref:operator-access
-      # ref:control-plane leaves tenant-acme and tenant-globex on the profile, and the identity
-      # piece stops at its guard on them (exit 2), so e2e runs it with ids of its own.
+      # One profile for every piece fills the 60 GB disk of the machine (2026-12-31: no room left for the image of
+      # Keycloak), so the profile is made again here and twice more below. Each part brings up what its pieces need.
+      - task: testbed:down
       - task: ref:identity
-        vars:
-          IDENTITY_TENANT_A: idr-acme
-          IDENTITY_TENANT_B: idr-globex
+      - task: testbed:down
+      # Kyverno, for ref:pipelines.
+      - task: ref:isolation
+      - task: controlplane:up
       - task: ref:gitops-promotion
       - task: ref:pipelines
       - task: ref:database-releases
       - task: ref:service-contracts
+      # It needs 3 GB of free disk.
+      - task: testbed:down
+      - task: controlplane:up
       - task: ref:tenant-recovery
       - task: ref:provider-migration-records
       - task: ref:provider-migration-jobs
