@@ -44,14 +44,14 @@ spec:
             - url: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
           gpg:
             mode: strict
-            keys: [__SERVICE_KEY_ID__]
+            keys: ["__SERVICE_KEY_ID__"]
         - repos:
             - url: http://git.gitops.svc.cluster.local.:8080/git/releases.git
           gpg:
             mode: strict
-            keys: [__WRITER_KEY_ID__, __EMERGENCY_KEY_ID__]
+            keys: ["__WRITER_KEY_ID__", "__EMERGENCY_KEY_ID__"]
         - repos:
             - url: http://git.gitops.svc.cluster.local.:8080/git/releases-prod.git
           gpg:
             mode: strict
-            keys: [__WRITER_PROD_KEY_ID__, __EMERGENCY_KEY_ID__]
+            keys: ["__WRITER_PROD_KEY_ID__", "__EMERGENCY_KEY_ID__"]

@@ -58,4 +58,4 @@ spec:
             - url: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
           gpg:
             mode: strict
-            keys: [__SERVICE_KEY_ID__]
+            keys: ["__SERVICE_KEY_ID__"]

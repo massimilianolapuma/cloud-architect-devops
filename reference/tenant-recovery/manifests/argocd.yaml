@@ -34,7 +34,7 @@ spec:
     git:
       policies:
         - repos: [{url: "http://git.rec-platform.svc.cluster.local.:8080/git/tenants.git"}]
-          gpg: {mode: strict, keys: [__KEY_ID__]}
+          gpg: {mode: strict, keys: ["__KEY_ID__"]}
 ---
 # reference/gitops/applicationset.yaml without the product: the same chart, order of values, comparison and retry.
 apiVersion: argoproj.io/v1alpha1
