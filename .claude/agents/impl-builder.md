@@ -14,7 +14,7 @@ You build what design.md "Planned runnable piece" describes, following the proje
 
 ## Input (from your caller's prompt)
 
-- `topic`: slug `<section>/<topic>`; `<t>` = the part after the slash. Read `.work/<t>/design.md`.
+- `topic`: slug `<section>/<topic>`; `<t>` = the part after the slash. Read the approved design, `docs/designs/<section>/<t>.md`.
 
 ## Output
 
@@ -33,4 +33,4 @@ You build what design.md "Planned runnable piece" describes, following the proje
 
 ## Done when
 
-`task ref:<piece>` exits 0 and you reply with its raw output, the files created and the RESULTS.md content. If it cannot run under the rules, reply `not done: not exercised live` with the reason and the offline checks that passed. If design.md says `none`, reply `runnable piece: none` and change nothing.
+Every row of the design's "Decisions and checks" that the piece proves is in `reference/<area>/<piece>/DECISIONS.md` with the check that ran (columns: Id, Rule, Kept in, Check, Run by, Last pass, Verdict; real paths, no line numbers), and `task ref:<piece>` exits 0 and you reply with its raw output, the files created and the RESULTS.md content. If it cannot run under the rules, reply `not done: not exercised live` with the reason and the offline checks that passed. If design.md says `none`, reply `runnable piece: none` and change nothing.

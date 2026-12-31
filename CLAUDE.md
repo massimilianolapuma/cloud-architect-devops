@@ -19,8 +19,9 @@ Enterprise architecture guidelines (multi-tenant, cloud-agnostic across Azure, G
 | `tools/` | ESM `.mjs` gate scripts with `node --test` tests |
 | `.github/` | The CI workflow that runs the gates (`workflows/verify.yml`) and `CODEOWNERS` |
 | `.claude/` | `skills/`, `agents/`, `workflows/` of the agentic chain |
-| `docs/superpowers/` | Approved design spec (`specs/`) and plans (`plans/`). The root `docs/` holds nothing else |
-| `.work/<topic>/` | Git-ignored working files of a topic: research, `design.md`, `review.md` |
+| `docs/superpowers/` | Approved design spec (`specs/`) and plans (`plans/`). The root `docs/` holds only this and `docs/designs/` |
+| `docs/designs/<section>/<topic>.md` | Approved designs, from 2026-12-31 on. The earlier ones stay in `.work/` |
+| `.work/<topic>/` | Git-ignored working files of a topic: research, the draft `design.md`, `review.md` |
 
 Guideline content lives in `website/docs/`, never in the root `docs/`.
 
@@ -47,8 +48,10 @@ Chapters and ADRs start from `templates/` (`chapter.en.md`, `adr.en.md`, and the
 ## How a topic is made
 
 1. Workflow `topic-design` (`.claude/workflows/`): research (azure, gcp, onprem) -> design -> adversarial check. Output in `.work/<topic>/` plus a proposed ADR.
-2. The user reviews and approves the design. Nothing is built before that.
+2. The user reviews and approves the design. Nothing is built before that. The approved design is read for secrets, client names, internal paths and long quotes (the repository is public), then copied to `docs/designs/<section>/<topic>.md` with `Status: approved by the user on YYYY-MM-DD` and committed.
 3. Workflow `topic-build`: chapter, diagrams, runnable piece -> verify -> adversarial review -> fix -> Italian translation -> final verify.
+
+A decision names the check that proves it: `reference/<area>/<piece>/DECISIONS.md` holds the table decision, check, last pass. When a decision changes, read and run again the checks of its row, and correct the row in the same commit. `task agentic:lint` checks the form of the designs and that every path in these tables exists.
 
 Agents and skills for each step are in `.claude/agents/` and `.claude/skills/`; read the skill before doing that kind of work.
 

@@ -50,7 +50,7 @@ A runnable piece proves what a chapter claims. It lives under `reference/`, is b
 
 **REQUIRED SUB-SKILL:** superpowers:test-driven-development.
 
-1. Read design.md "Planned runnable piece". If it says `none`, do nothing and report `runnable piece: none`.
+1. Read the approved design, `docs/designs/<section>/<topic>.md`, called design.md here: "Planned runnable piece". If it says `none`, do nothing and report `runnable piece: none`.
 2. Choose the directory `reference/<area>/<piece>/` (areas in use or planned: `testbed`, `control-plane`, `services`, `charts`, `gitops`, `infra`, `pipelines`, `db`, `multirepo-sample`).
 3. Write the check first: a script in the piece directory (e.g. `verify.sh`, `set -euo pipefail`) that asserts the behaviour the chapter will claim. Add the task:
    ```yaml

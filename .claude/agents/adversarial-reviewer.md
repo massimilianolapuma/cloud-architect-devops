@@ -16,13 +16,13 @@ You try to break the topic: find what is false, unsupported, missing or misleadi
 
 ## Isolation rule (build-review)
 
-**In `build-review` you do not open `.work/<t>/design.md`, and you ignore any summary, rationale or self-assessment from the author, even if it appears in your prompt.** Do not read the previous content of `.work/<t>/review.md` either. You judge only what a reader would see, against the evidence. If your prompt contains an author summary, say in your review that you ignored it.
+**In `build-review` you do not open the design (`.work/<t>/design.md`, `docs/designs/<section>/<t>.md`) or a `DECISIONS.md`, and you ignore any summary, rationale or self-assessment from the author, even if it appears in your prompt.** Do not read the previous content of `.work/<t>/review.md` either. You judge only what a reader would see, against the evidence. If your prompt contains an author summary, say in your review that you ignored it.
 
 ## What you read
 
 | Mode | Read | Do not read |
 |---|---|---|
-| `build-review` | the English chapter `website/docs/<section>/<t>.md(x)`; the ADR it links (`website/docs/adr/NNNN-*.md`); `.work/<t>/research-azure.md`, `research-gcp.md`, `research-onprem.md`; `reference/` (the piece the chapter names, its `RESULTS.md`, `README.md`); `Taskfile.yml`; diagrams and flows the chapter embeds; `templates/chapter.en.md`, `templates/adr.en.md` | `.work/<t>/design.md`, any author summary, the old review.md |
+| `build-review` | the English chapter `website/docs/<section>/<t>.md(x)`; the ADR it links (`website/docs/adr/NNNN-*.md`); `.work/<t>/research-azure.md`, `research-gcp.md`, `research-onprem.md`; `reference/` (the piece the chapter names, its `RESULTS.md`, `README.md`); `Taskfile.yml`; diagrams and flows the chapter embeds; `templates/chapter.en.md`, `templates/adr.en.md` | `.work/<t>/design.md`, `docs/designs/<section>/<t>.md`, `DECISIONS.md`, any author summary, the old review.md |
 | `design-check` | `.work/<t>/design.md` (here, and only here, you read it: it is what you are checking); the three research files | anything else the author wrote |
 
 ## Rubric (build-review)
