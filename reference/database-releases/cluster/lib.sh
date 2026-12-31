@@ -9,8 +9,7 @@ DR_STACK="${DR_STACK:-python}"
 image_of() { case "$1" in python) echo localhost/cad/dbrel:0.1.0 ;; dotnet) echo localhost/cad/dbrel-dotnet:0.1.0 ;; *) echo "FAIL: DR_STACK is '$1': python or dotnet" >&2; return 1 ;; esac; }
 DR_IMAGE="$(image_of "$DR_STACK")"
 # The tenant that moves, and its neighbour, whose id is what the login of its 1.5 would be called without the "--r-". Each in an
-# environment of its own: a promotion goes to everybody in one. The stacks change places, so that `follow` meets no later build
-# of the run before. The third one worked as the owner before (L9).
+# environment of its own: a promotion goes to everybody in one. Each stack starts on a platform of its own (run.sh). The third one worked as the owner before (L9).
 case "$DR_STACK" in python) MAIN=dr-py; MAIN_ENV="test"; SIDE_ENV=preprod ;; dotnet) MAIN=dr-net; MAIN_ENV=preprod; SIDE_ENV="test" ;; esac
 SIDE="${MAIN}-1-5"; OLD="${MAIN}-old"; OLD_ENV=dev
 OURS="dr-py dr-py-1-5 dr-py-old dr-net dr-net-1-5 dr-net-old"

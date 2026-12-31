@@ -43,7 +43,7 @@ It needs a hub without a living tenant, because a promotion goes to everybody in
 | L9 | A tenant whose product worked as the owner of the database, line by line; after the owner has left, no emergency brings the old build back | With `-- python` only | Yes |
 | L10, `task ref:database-releases-cluster-failures` | How long a returned file waits when nobody ends the sync of the refused build | Yes | With `DR_STACK=dotnet` |
 
-`cluster/run.sh` makes L8 on each image and L9 on the last one: L9 is about the platform and the writer. This is what the scripts do; which runs were made is in `RESULTS.md`. `cluster/plan.test.mjs` goes the same way offline, with the real writer and charts, and is part of `task db-releases:check`. SQL Server and MongoDB have no case on the cluster.
+`cluster/run.sh` makes L8 on each image and L9 on the last one: L9 is about the platform and the writer. Between two stacks it deletes the profile and makes the platform again, because an environment keeps the build that it has reached and the writer refuses an older one there. This is what the scripts do; which runs were made is in `RESULTS.md`. `cluster/plan.test.mjs` goes the same way offline, with the real writer and charts, and is part of `task db-releases:check`. SQL Server and MongoDB have no case on the cluster.
 
 ## A login that leaves
 

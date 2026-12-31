@@ -396,7 +396,7 @@ tasks:
       - bash reference/database-releases/check.sh {{.CLI_ARGS}}
 
   ref:database-releases-cluster:
-    desc: Prove the releases of a product on the platform of minikube cad, PostgreSQL only, through tenant-manager and the release writer (one login per release, forward, back, a refused build, a suspension during a backfill, a purge, L8, with the Python image and then the .NET one; a tenant that worked as the owner, L9, on the last); needs controlplane:up and a hub without a living tenant; name python or dotnet after -- to run one; about 2 hours, estimated
+    desc: Prove the releases of a product on the platform of minikube cad, PostgreSQL only, through tenant-manager and the release writer (one login per release, forward, back, a refused build, a suspension during a backfill, a purge, L8, with the Python image and then the .NET one; a tenant that worked as the owner, L9, on the last); needs controlplane:up and a hub without a living tenant; deletes the profile and makes it again between the two images; name python or dotnet after -- to run one; about 2 hours, estimated
     cmds:
       - task: machine:status
       - bash reference/database-releases/cluster/run.sh {{.CLI_ARGS}}
