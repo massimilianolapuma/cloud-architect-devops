@@ -217,10 +217,11 @@ tasks:
       - task: controlplane:up
       - task: ref:gitops-promotion
       - task: ref:pipelines
+      # These two use containers only: the profile goes first, so that its disk is free for their images.
+      - task: testbed:down
       - task: ref:database-releases
       - task: ref:service-contracts
       # It needs 3 GB of free disk.
-      - task: testbed:down
       - task: controlplane:up
       - task: ref:tenant-recovery
       - task: ref:provider-migration-records
