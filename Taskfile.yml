@@ -206,10 +206,12 @@ tasks:
       - task: services:test:db
       - task: ref:gitops-bootstrap
       - task: ref:control-plane
+      # One profile for every piece fills the 60 GB disk of the machine (2026-12-31: no room left for the image of
+      # Keycloak), so the profile is made again here and several times below. Each part brings up what its pieces need.
+      - task: testbed:down
+      - task: controlplane:up
       - task: ref:tenant-releases
       - task: ref:operator-access
-      # One profile for every piece fills the 60 GB disk of the machine (2026-12-31: no room left for the image of
-      # Keycloak), so the profile is made again here and twice more below. Each part brings up what its pieces need.
       - task: testbed:down
       - task: ref:identity
       - task: testbed:down
