@@ -23,7 +23,7 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 | Command | Takes | Needs |
 |---|---|---|
 | `task provider-migration:check` | About 30 s | Node, Git, OpenSSL, `jq` |
-| `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof** | .NET, Node, Git, GnuPG |
+| `task provider-migration:records` | About 3 min: the cases of stage A with registries in memory. It checks that they can run and **is not the proof**. Part of `task verify` | .NET, Node, Git, GnuPG |
 | `task ref:provider-migration-records` | 6 to 8 min: stage A with PostgreSQL and record stores in containers | The machine `cad`, its lock |
 | `task ref:provider-migration-jobs` | 6 to 7 min, 3 of them one time limit of a Job: K2 to K4 | The machine `cad`, its lock |
 | `task ref:provider-migration-source` | About 40 min: C1, the source half. The task makes the hub with `CAD_PODS_WAIT_SECONDS=120`: S1 waits that long, and without it 45 min. It deletes the profile, makes it again and leaves it used up | The machine `cad`; .NET, Node, GnuPG |
@@ -35,7 +35,9 @@ The service that keeps the rules is `reference/control-plane/tenant-manager/`; i
 ## The cases on one hub, and what each shows
 
 Both scripts work with one Argo CD Application for each tenant and with two (`tenant-<id>` and `tenant-<id>--product`): they look which
-ApplicationSets the hub has, and "applied" then means both. Only the helpers were tested so (`scripts.test.mjs`); no run on a cluster had two.
+ApplicationSets the hub has, and "applied" then means both. Every run on the cluster since 2026-12-27 had two (`RESULTS.md`).
+
+`DECISIONS.md` ties each decision about a move to the check that proves it. When a decision changes, read and run again the checks of its row.
 
 `one-hub.sh` prints behind each PASS what was real and what was a stand-in.
 

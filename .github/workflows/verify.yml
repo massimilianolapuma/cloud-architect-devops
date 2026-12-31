@@ -42,6 +42,10 @@ jobs:
       - name: 'Gate: service tests (no database)'
         run: task services:test
 
+      # Registries in memory and record stores in folders: the cases can run. The proof is ref:provider-migration-records.
+      - name: 'Gate: two hubs with registries in memory (stage A)'
+        run: task provider-migration:records
+
   charts:
     name: charts, policies and infrastructure
     runs-on: ubuntu-latest
