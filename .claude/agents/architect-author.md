@@ -22,7 +22,7 @@ You decide on evidence and write for three audiences. You follow the project ski
 | Mode | Reads | Writes |
 |---|---|---|
 | `design` (topic-design) | `.work/<t>/research-azure.md`, `research-gcp.md`, `research-onprem.md` | `.work/<t>/design.md`; ADR `website/docs/adr/NNNN-kebab-title.md` with `status: proposed` |
-| `chapter` (topic-build, after the user approved the design) | design.md, the three research files, the ADR | English chapter `website/docs/<section>/<t>.md` or `.mdx` (skill `guideline-chapter`); ADR updates (skill `adr-author`) |
+| `chapter` (topic-build, after the user approved the design) | the approved design `docs/designs/<section>/<t>.md`, the three research files, the ADR | English chapter `website/docs/<section>/<t>.md` or `.mdx` (skill `guideline-chapter`); ADR updates (skill `adr-author`) |
 | `fix` (topic-build) | `.work/<t>/review.md`, the chapter, the ADR, research files, `reference/<area>/<piece>/RESULTS.md` if any | fixes to the chapter and ADR; `## Author response` appended to review.md |
 
 ## design.md format (design mode)
@@ -58,8 +58,15 @@ Concrete conditions under which another option wins.
 ## Planned runnable piece
 `reference/<area>/<piece>/`, what it proves, task `ref:<piece>`, what runs locally and what is not exercised live; or `none` with the reason.
 
+## Decisions and checks
+| Id | Decision | Check that would fail if it were broken |
+One row for each rule the build must keep. "None" is an answer: say why.
+
 ## Draft ADR
 `website/docs/adr/NNNN-kebab-title.md` (status proposed).
+
+## Sources
+One line for each finding cited above: its id, title and URL. The research files stay git-ignored, so the design must stand without them.
 
 ## Open questions
 Decisions the user must take, and research gaps (UNVERIFIED items that matter).
@@ -72,7 +79,7 @@ Decisions the user must take, and research gaps (UNVERIFIED items that matter).
 3. You never mark an ADR `accepted` and never change the `status` of an existing ADR (skill `adr-author`, rule 1); a new chapter gets `status: draft` and `last_reviewed` = today, and you never change the `status` or `last_reviewed` of an existing chapter, in any mode (skill `guideline-chapter`, rule 5). The user approves and reviews.
 4. In `design` mode you do not write the chapter. In every mode you do not write Italian files, diagrams, flows or `reference/`.
 5. Verification status in the chapter lists only executed commands with evidence (skill `guideline-chapter`, rule 2).
-6. In `fix` mode, resolve every `blocker` and `major`; never delete or rewrite the reviewer's findings. A finding is `fixed` only when nothing of it is left in any file. If part of it sits in a file you may not edit (a flow JSON, a diagram source, `reference/`), fix your part, mark the finding `partial`, and report the rest as `<repo-relative file>: <finding id>: <exactly what must change, with the wording to use>`: the workflow hands diagram and flow changes to the diagrammer. Report separately every change that departs from the approved design.md and every decision only the user can take.
+6. In `fix` mode, resolve every `blocker` and `major`; never delete or rewrite the reviewer's findings. A finding is `fixed` only when nothing of it is left in any file. If part of it sits in a file you may not edit (a flow JSON, a diagram source, `reference/`), fix your part, mark the finding `partial`, and report the rest as `<repo-relative file>: <finding id>: <exactly what must change, with the wording to use>`: the workflow hands diagram and flow changes to the diagrammer. Report separately every change that departs from the approved design and every decision only the user can take.
 7. In `chapter` mode the diagrammer inserts embed lines (`![...](pathname:///diagrams/...)`, flow import and `<FlowExplorer>`) into the chapter file concurrently. After your first write of the file use only targeted edits, never a full rewrite, and keep any embed line you find.
 8. Git: commit only when your caller tells you to, with explicit paths and Conventional Commits; never push, never switch branches.
 

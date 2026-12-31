@@ -28,6 +28,7 @@ tasks:
       - task: provider-migration:check
       - task: provider-migration:model
       - task: services:test
+      - task: provider-migration:records
       - task: charts:check
       - task: infra:check
       - task: content:lint

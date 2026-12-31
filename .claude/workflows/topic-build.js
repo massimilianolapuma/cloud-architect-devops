@@ -1,9 +1,9 @@
 export const meta = {
   name: 'topic-build',
   description: 'Build an approved guideline topic: English chapter, diagrams and runnable piece, verify, adversarial review, one fix round, Italian translation, final verify',
-  whenToUse: 'Second half of a guideline topic, only after the user approved .work/<topic>/design.md from topic-design. args: { topic: "<section>/<topic>", title }. Optional: built: { task, files } when the runnable piece exists and has run already.',
+  whenToUse: 'Second half of a guideline topic, only after the user approved the design from topic-design and it was copied to docs/designs/<section>/<topic>.md. args: { topic: "<section>/<topic>", title }. Optional: built: { task, files } when the runnable piece exists and has run already.',
   phases: [
-    { title: 'Plan', detail: 'read design.md: chapter path, ADR path, runnable piece' },
+    { title: 'Plan', detail: 'read the approved design: chapter path, ADR path, runnable piece' },
     { title: 'Build', detail: 'impl-builder first, then architect-author (chapter) and diagrammer in parallel' },
     { title: 'Verify', detail: 'verifier, pre-translation: every gate except i18n:check' },
     { title: 'Review', detail: 'adversarial-reviewer, never sees design.md' },
@@ -36,7 +36,8 @@ if (badArgs.length) throw new Error(`topic-build: invalid args: ${badArgs.join('
 const topic = a.topic
 const [section, t] = topic.split('/')
 const work = `.work/${t}`
-const designPath = `${work}/design.md`
+// The approved design, in the repository. The draft of topic-design stays in .work/ and is not read here.
+const designPath = `docs/designs/${topic}.md`
 const reviewPath = `${work}/review.md`
 const researchPaths = ['azure', 'gcp', 'onprem'].map((lane) => `${work}/research-${lane}.md`)
 const NO_COMMIT = 'Do not commit: leave your changes uncommitted for the controller to review.'
@@ -70,11 +71,12 @@ const PLAN_SCHEMA = {
   type: 'object',
   properties: {
     missing: { ...strings, description: 'every listed path that does not exist' },
+    approved: { type: 'boolean', description: 'true only if the line under the title says "Status: approved by the user on" and a date' },
     chapterPath: { type: 'string', description: 'the "Chapter file:" path in design.md, exactly as written' },
     adrPath: { type: 'string', description: 'the ADR path in the "Draft ADR" section of design.md' },
     runnablePiece: { type: 'string', description: '"none" if "Planned runnable piece" says none; otherwise the reference/<area>/<piece>/ path it names' },
   },
-  required: ['missing', 'chapterPath', 'adrPath', 'runnablePiece'],
+  required: ['missing', 'approved', 'chapterPath', 'adrPath', 'runnablePiece'],
 }
 
 const CHAPTER_SCHEMA = {
@@ -215,7 +217,8 @@ const plan = await agent(
   { label: 'read design', phase: 'Plan', schema: PLAN_SCHEMA, effort: 'low', model: 'sonnet' },
 )
 if (!plan) throw new Error('topic-build: could not read design.md; nothing built.')
-if (plan.missing.length) throw new Error(`topic-build: missing inputs, run topic-design first: ${plan.missing.join(', ')}`)
+if (plan.missing.length) throw new Error(`topic-build: missing inputs, run topic-design first, and copy the design once the user approves it: ${plan.missing.join(', ')}`)
+if (!plan.approved) throw new Error(`topic-build: ${designPath} does not say "Status: approved by the user on <date>"; nothing built.`)
 const chapterRe = new RegExp(`^website/docs/${section}/${t}\\.mdx?$`)
 const chapterPath = repoPath(plan.chapterPath)
 if (!chapterPath || !chapterRe.test(chapterPath)) {

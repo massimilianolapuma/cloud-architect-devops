@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { access, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import matter from 'gray-matter';
@@ -13,6 +13,8 @@ export const EXPECTED = {
 const SKILLS_DIR = '.claude/skills';
 const AGENTS_DIR = '.claude/agents';
 const WORKFLOWS_DIR = '.claude/workflows';
+
+const DESIGNS_DIR = 'docs/designs';
 
 const isBlank = (v) => v === undefined || v === null || String(v).trim() === '';
 
@@ -113,11 +115,100 @@ async function lintWorkflows(rootDir) {
   return errors;
 }
 
+// Approved designs, one for each topic: docs/designs/<section>/<topic>.md. No folder yet is no error.
+export const DESIGN_SECTIONS = ['Options', 'Recommendation', 'Decisions and checks', 'Sources'];
+
+async function lintDesigns(rootDir) {
+  const errors = [];
+  for (const section of (await list(rootDir, DESIGNS_DIR)) ?? []) {
+    if (section.name.startsWith('.')) continue;
+    if (!section.isDirectory()) {
+      errors.push(`${DESIGNS_DIR}/${section.name}: a design lives at ${DESIGNS_DIR}/<section>/<topic>.md`);
+      continue;
+    }
+    for (const entry of await list(rootDir, `${DESIGNS_DIR}/${section.name}`)) {
+      if (entry.name.startsWith('.')) continue;
+      const rel = `${DESIGNS_DIR}/${section.name}/${entry.name}`;
+      if (!entry.isFile() || !/^[a-z0-9-]+\.md$/.test(entry.name)) {
+        errors.push(`${rel}: a design lives at ${DESIGNS_DIR}/<section>/<topic>.md`);
+        continue;
+      }
+      const text = await readText(rootDir, rel);
+      if (!/Status: approved by the user on \d{4}-\d{2}-\d{2}/.test(text)) {
+        errors.push(`${rel}: must say "Status: approved by the user on YYYY-MM-DD"`);
+      }
+      const topic = `${section.name}/${entry.name.replace(/\.md$/, '')}`;
+      if (!text.split('\n').some((l) => l === `Topic: ${topic}` || l.startsWith(`Topic: ${topic} `))) {
+        errors.push(`${rel}: must say "Topic: ${topic}"`);
+      }
+      const headings = new Set([...text.matchAll(/^## (.+?)\s*$/gm)].map((m) => m[1]));
+      for (const h of DESIGN_SECTIONS) {
+        if (!headings.has(h)) errors.push(`${rel}: missing section "## ${h}"`);
+      }
+    }
+  }
+  return errors;
+}
+
+// Every DECISIONS.md under reference/: the columns, a known verdict, and paths that exist.
+export const DECISION_COLUMNS = ['Id', 'Rule', 'Kept in', 'Check', 'Run by', 'Last pass', 'Verdict'];
+export const VERDICTS = ['proved', 'stand-in', 'no check', 'stale'];
+const REPO_PATH = /`((?:reference|website|tools)\/[^`\s]*|Taskfile\.yml)`/g;
+
+async function decisionFiles(rootDir, dir = 'reference') {
+  const found = [];
+  for (const e of (await list(rootDir, dir)) ?? []) {
+    if (e.isDirectory() && !['node_modules', 'bin', 'obj', '.venv'].includes(e.name)) {
+      found.push(...(await decisionFiles(rootDir, `${dir}/${e.name}`)));
+    } else if (e.name === 'DECISIONS.md') found.push(`${dir}/${e.name}`);
+  }
+  return found.sort();
+}
+
+const cells = (line) => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim());
+
+async function lintDecisions(rootDir) {
+  const errors = [];
+  for (const rel of await decisionFiles(rootDir)) {
+    const text = await readText(rootDir, rel);
+    const ids = new Set();
+    let inTable = false;
+    text.split('\n').forEach((line, i) => {
+      if (!line.startsWith('|')) { inTable = false; return; }
+      const row = cells(line);
+      if (row[0] === 'Id') {
+        inTable = true;
+        if (row.join('|') !== DECISION_COLUMNS.join('|')) errors.push(`${rel}:${i + 1}: columns must be ${DECISION_COLUMNS.join(', ')}`);
+        return;
+      }
+      if (!inTable || /^:?-+:?$/.test(row[0])) return;
+      if (row.length !== DECISION_COLUMNS.length) {
+        errors.push(`${rel}:${i + 1}: ${row.length} cells, expected ${DECISION_COLUMNS.length}`);
+        return;
+      }
+      if (ids.has(row[0])) errors.push(`${rel}:${i + 1}: id "${row[0]}" is used twice`);
+      ids.add(row[0]);
+      if (!VERDICTS.includes(row[6])) errors.push(`${rel}:${i + 1}: verdict "${row[6]}" is not one of ${VERDICTS.join(', ')}`);
+    });
+    if (!ids.size) errors.push(`${rel}: no table of decisions`);
+    for (const p of new Set([...text.matchAll(REPO_PATH)].map((m) => m[1]))) {
+      try {
+        await access(path.join(rootDir, ...p.split('/')));
+      } catch {
+        errors.push(`${rel}: path "${p}" does not exist`);
+      }
+    }
+  }
+  return errors;
+}
+
 export async function lintAgentic(rootDir) {
   return [
     ...(await lintSkills(rootDir)),
     ...(await lintAgents(rootDir)),
     ...(await lintWorkflows(rootDir)),
+    ...(await lintDesigns(rootDir)),
+    ...(await lintDecisions(rootDir)),
   ];
 }
 

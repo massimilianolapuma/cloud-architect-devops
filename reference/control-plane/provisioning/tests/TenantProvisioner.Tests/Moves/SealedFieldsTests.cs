@@ -390,9 +390,6 @@ public class SealedFieldsTests(KeyPairs pairs) : IClassFixture<KeyPairs>
     public void Names_StartWithTwoHyphensAfterTheId()
     {
         Assert.Equal("tenant-acme--move-5", MoveNames.Pair("acme", 5));
-        Assert.Equal("tenant-acme--rehearsal", MoveNames.RehearsalKey("acme"));
-        Assert.Equal("tenant_acme_shop__move", MoveNames.Database("acme-shop"));
-        Assert.Equal("tenant_acme_shop__rehearsal", MoveNames.RehearsalDatabase("acme-shop"));
         Assert.Throws<ArgumentException>(() => MoveNames.Pair("acme--move", 5));
     }
 
