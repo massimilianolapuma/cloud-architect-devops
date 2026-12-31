@@ -1,0 +1,50 @@
+# Every namespace of the piece carries cad.local/piece=identity (IR-D9): up.sh refuses to
+# touch one of these names without it, down.sh deletes by it. The label
+# cad.local/tenant-routes admits a namespace's HTTPRoutes to the Gateway.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: edge
+  labels:
+    cad.local/piece: identity
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: keycloak
+  labels:
+    cad.local/piece: identity
+    pod-security.kubernetes.io/enforce: baseline
+---
+# Test fixture, not a tenant: no egress deny. The probes and the echo backend live here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: identity-control
+  labels:
+    cad.local/piece: identity
+    cad.local/tenant-routes: "true"
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-__TENANT_A__
+  labels:
+    cad.local/piece: identity
+    cad.local/tenant-routes: "true"
+    tenant.cad/id: __TENANT_A__
+    tenant.cad/tier: standard
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-__TENANT_B__
+  labels:
+    cad.local/piece: identity
+    cad.local/tenant-routes: "true"
+    tenant.cad/id: __TENANT_B__
+    tenant.cad/tier: standard
+    pod-security.kubernetes.io/enforce: restricted

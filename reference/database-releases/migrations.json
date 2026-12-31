@@ -1,0 +1,8 @@
+{
+  "init": {"file": "20260101000000_init", "release": "1.5", "class": "additive"},
+  "number": {"file": "20260201000000_number", "release": "1.6", "class": "additive"},
+  "note": {"file": "20260301000000_note", "release": "1.7", "class": "additive"},
+  "fix": {"file": "20260401000000_fix", "release": "1.6", "class": "additive"},
+  "relax": {"file": "20260501000000_relax", "release": "1.8", "class": "transforming"},
+  "remove": {"file": "20260601000000_remove", "release": "1.9", "class": "destructive", "last_used": "1.7", "holds_data": true}
+}

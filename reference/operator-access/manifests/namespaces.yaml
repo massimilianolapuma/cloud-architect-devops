@@ -1,0 +1,46 @@
+# Namespaces of the operator-access proof. The namespace operator-access itself belongs to
+# the bootstrap (reference/gitops/bootstrap), with the service account that OpenBao's role
+# operator-access-admin is bound to.
+#
+# Two tenant namespaces, as ADR 0004 sets them (label tenant.cad/id, Pod Security restricted).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-oa-a
+  labels:
+    tenant.cad/id: oa-a
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-oa-b
+  labels:
+    tenant.cad/id: oa-b
+    pod-security.kubernetes.io/enforce: restricted
+---
+# The piece's own CloudNativePG cluster with the two tenant databases.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oa-data
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# One runner namespace per tenant (OA-D19): the Job that reaches the tenant's database runs
+# here, with the credential OpenBao issued for that tenant only.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oa-runner-a
+  labels:
+    operator-access.cad/runner-for: oa-a
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oa-runner-b
+  labels:
+    operator-access.cad/runner-for: oa-b
+    pod-security.kubernetes.io/enforce: restricted

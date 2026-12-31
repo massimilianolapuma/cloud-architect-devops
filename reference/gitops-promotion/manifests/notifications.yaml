@@ -1,0 +1,17 @@
+# Entries gp-* of argocd-notifications-cm, merged by up.sh and removed by down.sh. The migration Job names
+# a deployment, build and attempt: one event when the Application is in sync with it and healthy, and no
+# other for the same Job (a resume, or a commit about another tenant, makes none). The last sync operation
+# is not used for this: a partial sync by self-heal often follows a deployment at once and replaces it.
+data:
+  trigger.gp-on-deployed: |
+    - when: app.status.sync.status == 'Synced' and app.status.health.status == 'Healthy' and app.status.operationState?.phase == 'Succeeded' and any(app.status.resources ?? [], {.kind == 'Job' and .name startsWith 'migrate-'})
+      send: [gp-deployed]
+      oncePer: join(map(filter(app.status.resources ?? [], {.kind == 'Job'}), {.name}), ',')
+  template.gp-deployed: |
+    webhook:
+      gp-receiver:
+        method: POST
+        body: '{{- $job := "" -}}{{- range .app.status.resources -}}{{- if and (eq .kind "Job") (hasPrefix "migrate-" .name) -}}{{- $job = trimPrefix "migrate-" .name -}}{{- end -}}{{- end -}}{"tenant":"{{ index .app.metadata.labels "tenant.cad/id" }}","build":"{{ regexReplaceAll "-[0-9]+$" $job "" }}","attempt":"{{ regexFind "[0-9]+$" $job }}","chart":"{{ index .app.status.sync.revisions 1 }}","commit":"{{ index .app.status.sync.revisions 3 }}","finishedAt":"{{ .app.status.operationState.finishedAt }}"}'
+  service.webhook.gp-receiver: |
+    url: http://receiver.gitops-promotion.svc.cluster.local.:8080/cgi-bin/log
+    headers: [{name: Content-Type, value: application/json}]

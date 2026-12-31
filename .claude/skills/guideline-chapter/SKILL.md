@@ -1,6 +1,6 @@
 ---
 name: guideline-chapter
-description: Use when writing or fixing the English chapter of a guideline topic in this repository (website/docs/<section>/<topic>.md or .mdx), from an approved .work/<topic>/design.md and its research files, or when resolving review findings on a chapter.
+description: Use when writing or fixing the English chapter of a guideline topic in this repository (website/docs/<section>/<topic>.md or .mdx), from its approved design (docs/designs/<section>/<topic>.md) and its research files, or when resolving review findings on a chapter.
 ---
 
 # Guideline chapter
@@ -22,7 +22,7 @@ A chapter gives three audiences what they need: **Understand** (stakeholders), *
 | Item | Path |
 |---|---|
 | Topic slug | `<section>/<topic>`, e.g. `00-foundations/docs-as-code`; work dir `.work/<topic>/` |
-| Design | `.work/<topic>/design.md` (outline, options, matrix, recommendation, planned diagrams, planned runnable piece, ADR path) |
+| Design | `docs/designs/<section>/<topic>.md`, called design.md below (outline, options, matrix, recommendation, planned diagrams, planned runnable piece, ADR path) |
 | Research | `.work/<topic>/research-azure.md`, `research-gcp.md`, `research-onprem.md` |
 | Template | `templates/chapter.en.md` |
 | **Output** | `website/docs/<section>/<topic>.mdx` if design.md plans an interactive flow, otherwise `website/docs/<section>/<topic>.md` |

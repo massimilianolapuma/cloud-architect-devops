@@ -1,0 +1,56 @@
+{{- if not (or (include "tenant.absent" .) (include "tenant.onlyRehearsal" .)) }}
+{{- $ns := include "tenant.ns" . -}}
+# The account that Argo CD takes for the product's Application, `tenant-<id>--product`, and its right: the kinds of a
+# product, in this namespace only (reference/gitops/bootstrap/manifests/tenant-access.yaml). What it may do with
+# them is in reference/gitops/fence/product-fence.yaml. Right after the namespace, and always with these marks, at a
+# purge too: the product's Application can end later than this one, and needs the right to delete what it made. The
+# namespace takes all three along.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: product-deployer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.outlives" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: product-deployer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.outlives" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenant-product-deployer
+subjects:
+  - kind: ServiceAccount
+    name: product-deployer
+    namespace: {{ $ns }}
+---
+# tenant-manager starts a purge only when no Pod is left here: a namespace that ends deletes its network
+# policies without waiting for Pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-manager-pods
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    {{- include "tenant.outlives" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenant-pods-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.platform.controlPlane.serviceAccount }}
+    namespace: {{ .Values.platform.controlPlane.namespace }}
+{{- end }}

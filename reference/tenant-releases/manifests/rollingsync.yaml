@@ -1,0 +1,18 @@
+# E6 only (merge patch on ApplicationSet tenant-releases, removed by restore_progressive):
+# a RollingSync strategy with one step per ring, in ring order, and at most one standard
+# tenant at a time (design E6; finding onprem F8). Has an effect only while
+# applicationsetcontroller.enable.progressive.syncs is "true".
+spec:
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - {key: tenant.cad/ring, operator: In, values: [internal]}
+        - matchExpressions:
+            - {key: tenant.cad/ring, operator: In, values: [early]}
+        - matchExpressions:
+            - {key: tenant.cad/ring, operator: In, values: [standard]}
+          maxUpdate: 1
+        - matchExpressions:
+            - {key: tenant.cad/ring, operator: In, values: [premium]}

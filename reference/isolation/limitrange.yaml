@@ -1,0 +1,27 @@
+# defaultRequest ONLY. A `default` here would inject limits at the mutating
+# admission phase and hide the missing-limits rule (require-limits): an inference
+# from the admission order, not run. `max` is avoided too: whether the API fills
+# `default` from `max` is unverified.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tenant-defaults
+  namespace: tenant-a
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tenant-defaults
+  namespace: tenant-b
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi

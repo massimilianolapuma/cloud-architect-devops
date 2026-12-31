@@ -1,0 +1,64 @@
+# One Application per tenant file tenants/<id>.yaml of the piece's repository (design
+# point 2, as ADR 0006 sets for its own ApplicationSet):
+# - `project` is fixed, never templated.
+# - The Application's spec takes the id only, from the file name; the chart reads the
+#   tenant file and the tenant's release file releases/<id>.yaml as values files of the
+#   same repository, at the revision Argo CD syncs, and refuses a tenant file whose id is
+#   not its file name (expectedId).
+# - The Application's labels also carry the ring from the tenant file: the RollingSync
+#   steps of E6 select Applications by label, and nothing else can give them the ring.
+# - Each Application subscribes to the piece's trigger tr-on-deployed on the piece's
+#   webhook service tr-receiver (E5); no other Application does.
+# - The generator polls every 30 s, a setting of the proof (as the bootstrap's).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: tenant-releases
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: http://git.tenant-releases.svc.cluster.local.:8080/git/releases.git
+        revision: main
+        requeueAfterSeconds: 30
+        files:
+          - path: "tenants/*.yaml"
+  template:
+    metadata:
+      name: '{{ trimSuffix ".yaml" .path.filename }}'
+      labels:
+        tenant.cad/id: '{{ trimSuffix ".yaml" .path.filename }}'
+        tenant.cad/ring: '{{ .ring }}'
+      annotations:
+        notifications.argoproj.io/subscribe.tr-on-deployed.tr-receiver: ""
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: tenant-releases
+      source:
+        repoURL: http://git.tenant-releases.svc.cluster.local.:8080/git/releases.git
+        targetRevision: main
+        path: chart
+        helm:
+          releaseName: tenant
+          valueFiles:
+            - '../tenants/{{ .path.filename }}'
+            - '../releases/{{ .path.filename }}'
+          parameters:
+            - name: expectedId
+              value: '{{ trimSuffix ".yaml" .path.filename }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'tenant-{{ trimSuffix ".yaml" .path.filename }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: false
+        retry:
+          limit: 2
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 30s

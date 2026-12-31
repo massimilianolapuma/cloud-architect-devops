@@ -1,0 +1,122 @@
+# A release or a patch build, started by the signed tag. Three jobs with three identities: Build runs
+# the product's code, Check scans, Sign holds the only identity that opens the signing key.
+# A snapshot build is the same three jobs on main, with the snapshot key; it is not written here.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+  REPOSITORY: ${{ github.repository }}
+  REGISTRY: shop.azurecr.io
+  REGISTRY_AUTH: acr
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # The token's subject names this environment, so the cloud can tell this job from the others. It admits tags v* only.
+    environment: build-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: task tag:verify
+      - run: task product:test
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_BUILD }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: task registry:login
+      - run: task product:build
+      - run: task product:push
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: out/
+
+  check:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # The token's subject names this environment, so the cloud can tell this job from the others. It admits tags v* only.
+    environment: check-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: out/
+      - run: task handover:verify
+      - run: task exceptions:check
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_CHECK }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: task registry:login
+      - run: task check:sbom
+      - run: task check:scan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check
+          path: out/
+
+  sign:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # The token's subject names this environment: each job has one of its own. It admits tags v* only.
+    environment: sign-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SIGNING_KEY: ${{ vars.SIGNING_KEY }}
+      PUBLIC_KEY_FILE: /etc/shop/release.pub
+      EVIDENCE_STORE: ${{ vars.EVIDENCE_STORE }}
+      BUILDER_ID: https://github.com/${{ github.workflow_ref }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check
+          path: out/
+      - run: task tag:verify
+      - run: task handover:verify
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID_SIGN }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: task registry:login
+      - run: task chart:push
+      - run: task sign:release
+      - run: task verify:release
+      - run: task evidence:store

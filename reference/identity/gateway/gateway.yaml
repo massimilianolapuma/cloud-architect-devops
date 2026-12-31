@@ -1,0 +1,21 @@
+# One HTTP listener for every tenant host. Its port is the port of Traefik's entry point
+# `web`, read from the installed Pod. No TLS in this piece (IR-D8).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: tenants
+  namespace: edge
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: tenants
+      protocol: HTTP
+      port: __WEB_PORT__
+      hostname: "*.__BASE_DOMAIN__"
+      allowedRoutes:
+        kinds: [{kind: HTTPRoute}]
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              cad.local/tenant-routes: "true"

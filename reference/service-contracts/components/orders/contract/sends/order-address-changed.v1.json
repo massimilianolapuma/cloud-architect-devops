@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.com/shop/orders/order-address-changed.v1.json",
+  "title": "The address of an order changed. Carries the whole state that a copy keeps",
+  "type": "object",
+  "required": [
+    "order",
+    "address",
+    "status",
+    "total"
+  ],
+  "properties": {
+    "order": {
+      "type": "string"
+    },
+    "address": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "placed",
+        "packed",
+        "shipped",
+        "cancelled"
+      ]
+    },
+    "total": {
+      "type": "integer",
+      "description": "Cents, always EUR"
+    }
+  }
+}

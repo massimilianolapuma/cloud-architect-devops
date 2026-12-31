@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The real tenant-manager, started with a stand-in for its cluster. For the proof only: never in an image. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>ProviderMigration.StageA</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../control-plane/tenant-manager/src/TenantManager.Api/TenantManager.Api.csproj" />
+    <!-- For the check without a machine (HUB_MEMORY): the registry of the service's own tests. -->
+    <Compile Include="../../../control-plane/tenant-manager/tests/TenantManager.Tests/Support/InMemoryTenantRegistry.cs" Link="InMemoryTenantRegistry.cs" />
+  </ItemGroup>
+
+</Project>

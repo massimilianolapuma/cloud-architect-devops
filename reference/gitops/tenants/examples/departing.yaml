@@ -1,0 +1,12 @@
+id: "acme"
+env: "prod"
+generation: 3
+tier: "standard"
+class: "customer"
+cluster: "in-cluster"
+ring: "standard"
+lifecycle: "active"
+move: "departing"
+stop: 123456789
+arrival: {"generation": 5, "publicKey": "TUlJQ0lqQU4="}
+encryptedColumns: "public.orders.card,public.orders.note"

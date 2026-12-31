@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.com/shop/orders/order-placed.v2.json",
+  "title": "An order was placed. Carries the whole state that a copy keeps",
+  "type": "object",
+  "required": [
+    "order",
+    "address",
+    "status",
+    "total"
+  ],
+  "properties": {
+    "order": {
+      "type": "string"
+    },
+    "address": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "placed",
+        "packed",
+        "shipped",
+        "cancelled"
+      ]
+    },
+    "total": {
+      "type": "object",
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "properties": {
+        "amount": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

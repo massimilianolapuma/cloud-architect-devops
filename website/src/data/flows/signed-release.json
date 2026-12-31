@@ -1,0 +1,158 @@
+{
+  "id": "signed-release",
+  "title": {
+    "en": "A signed release, from the tag to the tenant",
+    "it": "Una release firmata, dal tag al tenant"
+  },
+  "nodes": [
+    { "id": "person", "label": { "en": "A person cuts", "it": "Una persona taglia" }, "x": 0, "y": 0 },
+    { "id": "tag", "label": { "en": "Signed tag", "it": "Tag firmato" }, "x": 154, "y": 0 },
+    { "id": "build", "label": { "en": "Build", "it": "Build" }, "x": 308, "y": 0 },
+    { "id": "check", "label": { "en": "Check", "it": "Check" }, "x": 0, "y": 70 },
+    { "id": "sign", "label": { "en": "Sign", "it": "Sign" }, "x": 154, "y": 70 },
+    { "id": "registry", "label": { "en": "Registry", "it": "Registry" }, "x": 308, "y": 70 },
+    { "id": "writer", "label": { "en": "Release writer", "it": "Release writer" }, "x": 0, "y": 140 },
+    { "id": "hub", "label": { "en": "Hub: Argo CD", "it": "Hub: Argo CD" }, "x": 154, "y": 140 },
+    { "id": "gate", "label": { "en": "Kyverno", "it": "Kyverno" }, "x": 308, "y": 140 },
+    { "id": "pod", "label": { "en": "Tenant's Pod runs", "it": "Il Pod del tenant parte" }, "x": 308, "y": 210 },
+    { "id": "unsigned", "label": { "en": "Unsigned", "it": "Senza firma" }, "x": 0, "y": 410 },
+    { "id": "otherkey", "label": { "en": "Other key", "it": "Altra chiave" }, "x": 154, "y": 410 },
+    { "id": "noprov", "label": { "en": "No provenance", "it": "Senza provenance" }, "x": 308, "y": 410 },
+    { "id": "refused", "label": { "en": "Pod refused", "it": "Pod rifiutato" }, "x": 154, "y": 480 },
+    { "id": "moved", "label": { "en": "Moved tag", "it": "Tag spostato" }, "x": 0, "y": 550 },
+    { "id": "newdigest", "label": { "en": "New digest refused", "it": "Nuovo digest rifiutato" }, "x": 154, "y": 550 },
+    { "id": "olddigest", "label": { "en": "Old digest starts", "it": "Il vecchio digest parte" }, "x": 308, "y": 550 },
+    { "id": "kyvdown", "label": { "en": "Verifier down", "it": "Verificatore fermo" }, "x": 0, "y": 620 },
+    { "id": "nonew", "label": { "en": "New Pods refused", "it": "Nuovi Pod rifiutati" }, "x": 154, "y": 620 },
+    { "id": "running", "label": { "en": "Running Pods go on", "it": "I Pod attivi continuano" }, "x": 308, "y": 620 },
+    { "id": "regdown", "label": { "en": "Registry down", "it": "Registry fermo" }, "x": 0, "y": 690 },
+    { "id": "memory", "label": { "en": "Seen lately: starts", "it": "Visto da poco: parte" }, "x": 154, "y": 690 },
+    { "id": "expired", "label": { "en": "Otherwise: refused", "it": "Altrimenti: rifiutato" }, "x": 308, "y": 690 }
+  ],
+  "edges": [
+    { "from": "person", "to": "tag" },
+    { "from": "tag", "to": "build" },
+    { "from": "build", "to": "check" },
+    { "from": "check", "to": "sign" },
+    { "from": "sign", "to": "registry" },
+    { "from": "registry", "to": "writer" },
+    { "from": "writer", "to": "hub" },
+    { "from": "hub", "to": "gate" },
+    { "from": "gate", "to": "pod" },
+    { "from": "unsigned", "to": "refused" },
+    { "from": "otherkey", "to": "refused" },
+    { "from": "noprov", "to": "refused" },
+    { "from": "moved", "to": "newdigest" },
+    { "from": "newdigest", "to": "olddigest" },
+    { "from": "kyvdown", "to": "nonew" },
+    { "from": "nonew", "to": "running" },
+    { "from": "regdown", "to": "memory" },
+    { "from": "memory", "to": "expired" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "A person cuts the release", "it": "Una persona taglia la release" },
+      "body": {
+        "en": "A release approver starts the release workflow, which computes the number and shows it. When the person confirms, it puts a tag on that commit and signs it with the cut key. The workflow asks whether the fix list has been signed, but never reads it and never stops for it: that judgement stays with a person.",
+        "it": "Chi approva le release avvia il workflow di release, che calcola il numero e lo mostra. Quando la persona conferma, il workflow mette un tag su quel commit e lo firma con la chiave di taglio. Chiede se la lista delle correzioni è stata firmata, ma non la legge e non si ferma mai per questo: il giudizio resta a una persona."
+      },
+      "highlight": ["person", "tag"]
+    },
+    {
+      "title": { "en": "Build checks the tag, then builds once", "it": "Build controlla il tag, poi costruisce una volta sola" },
+      "body": {
+        "en": "Before anything else the job checks that the tag is signed by the cut key and that its commit is on main or on a release branch. Then it runs the tests, builds every service and pushes the images. This job runs the product's code, so it cannot open the signing key. It hands over digests, not tags.",
+        "it": "Prima di tutto il job controlla che il tag sia firmato dalla chiave di taglio e che il suo commit sia su main o su un branch di release. Poi esegue i test, costruisce ogni servizio e pubblica le immagini. Questo job esegue il codice del prodotto, quindi non può aprire la chiave di firma. Consegna digest, non tag."
+      },
+      "highlight": ["tag", "build"]
+    },
+    {
+      "title": { "en": "Check scans what was pushed", "it": "Check scansiona ciò che è stato pubblicato" },
+      "body": {
+        "en": "For each image digest the job makes the SBOM and scans it. A Critical or High flaw that has a fix stops the release here, unless an exception with a reason, a ticket and an end date is still valid. The scanner is outside software too: it can read the registry, and cannot reach the key.",
+        "it": "Per ogni digest di immagine il job produce l'SBOM ed esegue la scansione. Una vulnerabilità Critical o High che ha una correzione ferma qui la release, a meno che sia ancora valida un'eccezione con motivo, ticket e data di fine. Anche lo scanner è software esterno: può leggere il registry e non può raggiungere la chiave."
+      },
+      "highlight": ["build", "check"]
+    },
+    {
+      "title": { "en": "Sign signs, without the product's services or libraries", "it": "Sign firma, senza i servizi né le librerie del prodotto" },
+      "body": {
+        "en": "The job checks the tag again, packages the chart with the image digests and pushes it. With the release key it signs images and chart and attaches provenance to both; the images also get their SBOM and scan result. Then it verifies everything with the public key and stores the evidence. It does run the Taskfile and the scripts in ci/ of the product's repository, so the platform team has to own those files. Only this job's identity opens the key.",
+        "it": "Il job controlla di nuovo il tag, impacchetta il chart con i digest delle immagini e lo pubblica. Con la chiave di release firma immagini e chart e allega a entrambi la provenance; le immagini ricevono anche l'SBOM e il risultato della scansione. Poi verifica tutto con la chiave pubblica e archivia le evidenze. Esegue però il Taskfile e gli script in ci/ del repository del prodotto, quindi il responsabile di quei file deve essere il team di piattaforma. Solo l'identità di questo job apre la chiave."
+      },
+      "highlight": ["sign", "registry"]
+    },
+    {
+      "title": { "en": "The release writer checks before it commits", "it": "Il release writer controlla prima di scrivere" },
+      "body": {
+        "en": "After an approval the writer is to verify the signature and provenance of the chart and of every image, and each image's scan. Nobody else checks the chart. Then it puts the chart's digest in the release file and signs the commit with its own key. The verification exists as a task and refused bad charts in the local proof; the writer does not call it yet.",
+        "it": "Dopo un'approvazione il writer deve verificare la firma e la provenance del chart e di ogni immagine, e la scansione di ogni immagine. Nessun altro controlla il chart. Poi scrive il digest del chart nel file di release e firma il commit con la propria chiave. La verifica esiste come task e nella prova locale ha rifiutato i chart non validi; il writer non la chiama ancora."
+      },
+      "highlight": ["registry", "writer"]
+    },
+    {
+      "title": { "en": "Argo CD checks the commit", "it": "Argo CD controlla il commit" },
+      "body": {
+        "en": "The hub checks the writer's signature on the Git commit and applies the tenant's release file. It checks who chose the chart, not who made it: Argo CD cannot verify the signature of a chart or an image. That is why another check follows in the cluster.",
+        "it": "L'hub controlla la firma del writer sul commit Git e applica il file di release del tenant. Controlla chi ha scelto il chart, non chi lo ha prodotto: Argo CD non può verificare la firma di un chart o di un'immagine. Per questo nel cluster segue un altro controllo."
+      },
+      "highlight": ["writer", "hub"]
+    },
+    {
+      "title": { "en": "Kyverno checks, and the Pod starts", "it": "Kyverno controlla, e il Pod parte" },
+      "body": {
+        "en": "For each new Pod in the tenant's namespace Kyverno asks three things of a product image: a digest, a signature of the release key, and a provenance signed by the same key. The public key is in the policy, so the key service is not needed. In the local proof the images were admitted and a Pod ran.",
+        "it": "Per ogni nuovo Pod nel namespace del tenant Kyverno chiede tre cose a un'immagine del prodotto: un digest, una firma della chiave di release e una provenance firmata dalla stessa chiave. La chiave pubblica è nella policy, quindi il servizio di gestione delle chiavi non serve. Nella prova locale le immagini sono state ammesse e un Pod è partito."
+      },
+      "highlight": ["hub", "gate", "pod"]
+    },
+    {
+      "title": { "en": "If the image is unsigned", "it": "Se l'immagine non è firmata" },
+      "body": {
+        "en": "Refused. In the proof this also held for an init container and for a debug container added to a running Pod, and a Deployment was already refused when it was applied. The way out is not an exception at the gate: the image goes through the pipeline.",
+        "it": "Rifiutata. Nella prova è valso anche per un init container e per un container di debug aggiunto a un Pod attivo, e un Deployment è stato rifiutato già all'apply. La via d'uscita non è un'eccezione al controllo: l'immagine passa dalla pipeline."
+      },
+      "highlight": ["unsigned", "refused", "gate"]
+    },
+    {
+      "title": { "en": "If another key signed it", "it": "Se l'ha firmata un'altra chiave" },
+      "body": {
+        "en": "Refused: a signature counts only if a key that this namespace trusts made it. The snapshot key, used for builds of main, is a case of this: DEV accepts it, and in the proof PROD refused it.",
+        "it": "Rifiutata: una firma conta solo se l'ha fatta una chiave di cui questo namespace si fida. La chiave degli snapshot, usata per le build di main, è un caso di questo tipo: DEV la accetta, e nella prova PROD l'ha rifiutata."
+      },
+      "highlight": ["otherkey", "refused", "gate"]
+    },
+    {
+      "title": { "en": "If the provenance is missing", "it": "Se manca la provenance" },
+      "body": {
+        "en": "Refused, also when the image is signed, and also when another key signed the provenance. One limit: a provenance of our key that names another repository is admitted, because by default the policy does not read the repository. The verification before a release does read it.",
+        "it": "Rifiutata, anche se l'immagine è firmata, e anche se la provenance è firmata da un'altra chiave. Un limite: una provenance della nostra chiave che indica un altro repository viene ammessa, perché di norma la policy non legge il repository. La verifica prima di una release invece lo legge."
+      },
+      "highlight": ["noprov", "refused", "gate"]
+    },
+    {
+      "title": { "en": "If somebody moves a tag", "it": "Se qualcuno sposta un tag" },
+      "body": {
+        "en": "A Pod that names an image by tag is refused in any case. After the tag was moved to a foreign image, the proof asked for the new digest and it was refused; the old digest still started. Releases name digests, so moving a tag changes nothing for a tenant.",
+        "it": "Un Pod che indica un'immagine per tag viene rifiutato in ogni caso. Dopo aver spostato il tag su un'immagine estranea, la prova ha chiesto il nuovo digest, che è stato rifiutato; il vecchio digest è partito ancora. Le release indicano digest, quindi spostare un tag non cambia nulla per un tenant."
+      },
+      "highlight": ["moved", "newdigest", "olddigest"]
+    },
+    {
+      "title": { "en": "If the verifier is down", "it": "Se il verificatore è fermo" },
+      "body": {
+        "en": "In an outage of Kyverno new Pods in covered namespaces are refused and running ones go on. In the proof a good image was admitted again 32 seconds after Kyverno's return. Never stop it by scaling it to zero: it then deletes its own webhook configurations, and an unsigned image was admitted.",
+        "it": "Durante un guasto di Kyverno i nuovi Pod nei namespace coperti vengono rifiutati e quelli attivi continuano. Nella prova un'immagine valida è stata ammessa di nuovo 32 secondi dopo il ritorno di Kyverno. Non fermarlo mai scalandolo a zero: in quel caso cancella le proprie configurazioni webhook, e un'immagine non firmata è stata ammessa."
+      },
+      "highlight": ["kyvdown", "nonew", "running", "gate"]
+    },
+    {
+      "title": { "en": "If the registry is down", "it": "Se il registry è fermo" },
+      "body": {
+        "en": "An image that Kyverno verified lately is still admitted, provenance included; any other is refused. Kyverno remembers for 60 minutes by default. The proof set 2 minutes: the image was refused 133 seconds after its verification, and admitted 1 second after the registry was back. The node still has to have the image. Running Pods are not checked again.",
+        "it": "Un'immagine che Kyverno ha verificato da poco viene ancora ammessa, provenance compresa; ogni altra viene rifiutata. Di norma Kyverno ricorda per 60 minuti. La prova ha impostato 2 minuti: l'immagine è stata rifiutata 133 secondi dopo la verifica, e ammessa 1 secondo dopo il ritorno del registry. Il nodo deve comunque avere già l'immagine. I Pod attivi non vengono ricontrollati."
+      },
+      "highlight": ["regdown", "memory", "expired", "registry"]
+    }
+  ]
+}

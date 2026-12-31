@@ -1,0 +1,5 @@
+apiVersion: v2
+name: tr-tenant
+description: A tenant of the release-rings proof (reference/tenant-releases); a stub application and a stub migration per release
+type: application
+version: 0.1.0

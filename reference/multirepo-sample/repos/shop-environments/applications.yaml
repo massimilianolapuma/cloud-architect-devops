@@ -1,0 +1,4 @@
+shop:
+  tenants: true
+mail-relay:
+  tenants: false

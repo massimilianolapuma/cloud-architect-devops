@@ -1,0 +1,5 @@
+{
+  "name": "@shop/root",
+  "private": true,
+  "workspaces": ["components/*", "libs/*"]
+}

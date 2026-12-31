@@ -1,0 +1,23 @@
+# The shared server of the piece, as in the bootstrap, with an archive.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: shared, namespace: rec-data}
+spec:
+  instances: 1
+  imageName: __PG_IMAGE__
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE app FROM PUBLIC
+  storage: {size: 1Gi}
+  resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 384Mi}}
+  postgresql: {parameters: {shared_buffers: 64MB, max_connections: "60"}}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: backup}

@@ -1,0 +1,25 @@
+# Keycloak through its Operator. The hostname is fixed, so the issuer in every token is the
+# same whichever address a caller used. HTTP only (IR-D8: no TLS in this piece).
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  instances: 1
+  db:
+    vendor: postgres
+    host: keycloak-db
+    database: keycloak
+    usernameSecret: {name: keycloak-db, key: username}
+    passwordSecret: {name: keycloak-db, key: password}
+    poolMaxSize: 10
+  http:
+    httpEnabled: true
+  hostname:
+    hostname: http://__KC_HOST__:8080
+  ingress:
+    enabled: false
+  resources:
+    requests: {cpu: 200m, memory: 700Mi}
+    limits: {memory: 1200Mi}

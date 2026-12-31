@@ -1,0 +1,9 @@
+apiVersion: v2
+name: tenant-manager
+description: >-
+  The tenant control plane service of ADR 0006 in namespace control-plane: API, registry
+  on its own CloudNativePG cluster, outbox worker that writes signed commits to the
+  tenants repository, and read-only access to Argo CD Applications.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

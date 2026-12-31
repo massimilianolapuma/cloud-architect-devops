@@ -1,0 +1,38 @@
+# Build on Cloud Build, started by the tag. The push belongs to the wrapper: provenance is made only for
+# the images listed under `images`, not for one pushed by a step.
+steps:
+  - name: ghcr.io/example/shop-ci-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: task
+    args:
+      - tag:verify
+      - product:test
+      - registry:login
+      - product:build
+  - name: gcr.io/cloud-builders/docker@sha256:437b6f5371dbf48293e0c5188fb2fe2a3ac2413359b643dcff6d24c099dc7dc6
+    args: [load, --input, build/orders.tar]
+  - name: gcr.io/cloud-builders/docker@sha256:437b6f5371dbf48293e0c5188fb2fe2a3ac2413359b643dcff6d24c099dc7dc6
+    args: [load, --input, build/storefront.tar]
+
+images:
+  - $_REGISTRY/shop/orders:$TAG_NAME
+  - $_REGISTRY/shop/storefront:$TAG_NAME
+
+artifacts:
+  objects:
+    location: gs://shop-build-handover/$TAG_NAME/build
+    paths: [out/tests.tap]
+
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/shop-build@$PROJECT_ID.iam.gserviceaccount.com
+timeout: 1800s
+
+substitutions:
+  _REGISTRY: europe-west8-docker.pkg.dev/shop-delivery
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  requestedVerifyOption: VERIFIED
+  env:
+    - TAG=$TAG_NAME
+    - REPOSITORY=$REPO_FULL_NAME
+    - REGISTRY=$_REGISTRY
+    - REGISTRY_AUTH=gcp

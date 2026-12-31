@@ -46,6 +46,8 @@ Copy the structure of `repo-map.drawio`:
 - Escape XML in `value`: `&amp;` `&lt;` `&gt;` `&quot;`. A line break inside an `html=1` label is `&lt;br&gt;`.
 - Legibility (export is light theme on a white card in both site themes): always set `fontColor=#1a1a1a`, `fontSize` 14 or more, shapes at least 160 wide, at least 40px between shapes, flow left to right or top to bottom, at most about 12 shapes; split a bigger picture into two diagrams.
 - Set `pageWidth`/`pageHeight` to roughly cover the drawing.
+- Text must fit its shape: at `fontSize` 14 count about 17px per line after wrapping, and leave 10px. An edge label needs a gap wider than the label, and an arrow must not cross a container's title.
+- A note such as "nothing in this picture is exercised" goes stale when the runnable piece runs. Write it from the piece's `RESULTS.md`, with the date, and check it again when that file changes.
 
 ## Steps
 
@@ -53,7 +55,8 @@ Copy the structure of `repo-map.drawio`:
 2. `xmllint --noout diagrams/<section>/<name>.drawio` (no output = well-formed).
 3. `task diagrams:export` (prints `exported <section>/<name>.drawio`).
 4. `task diagrams:check`.
-5. If you were asked to embed it, insert only the embed line into the English chapter (see your agent definition for what else you may not change).
+5. Look at the exported SVG when you have a way to render it, and fix text outside its shape. If you cannot render it, say so in your reply: `diagrams:check` does not see the drawing.
+6. If you were asked to embed it, insert only the embed line into the English chapter (see your agent definition for what else you may not change).
 
 ## Done only when
 

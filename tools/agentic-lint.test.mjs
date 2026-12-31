@@ -137,3 +137,56 @@ test('main prints one line per error and returns 1, or an OK line and 0', async 
   assert.equal(bad.code, 1);
   assert.deepEqual(bad.logs, ['.claude/agents/verifier.md: missing expected agent "verifier"']);
 });
+
+const design = (over = {}) => ({
+  'docs/designs/02-delivery/hotfix.md': '# Design: Hotfix\n\nTopic: 02-delivery/hotfix · Date: 2027-01-02 · Status: approved by the user on 2027-01-03\n\n' +
+    '## Options\n\n## Recommendation\n\n## Decisions and checks\n\n## Sources\n',
+  ...over,
+});
+
+test('an approved design in its place has no errors', async () => {
+  assert.deepEqual(await lint(completeTree(design())), []);
+});
+
+test('a design that is not approved, names another topic or lacks a section is reported', async () => {
+  const rel = 'docs/designs/02-delivery/hotfix.md';
+  const errors = await lint(completeTree({ [rel]: '# D\n\nTopic: 02-delivery/hotfix-paths · Status: awaiting user approval\n\n## Options\n' }));
+  assert.deepEqual(errors, [
+    `${rel}: must say "Status: approved by the user on YYYY-MM-DD"`,
+    `${rel}: must say "Topic: 02-delivery/hotfix"`,
+    `${rel}: missing section "## Recommendation"`,
+    `${rel}: missing section "## Decisions and checks"`,
+    `${rel}: missing section "## Sources"`,
+  ]);
+});
+
+test('a design outside a section folder is reported', async () => {
+  const errors = await lint(completeTree(design({ 'docs/designs/loose.md': 'x' })));
+  assert.deepEqual(errors, ['docs/designs/loose.md: a design lives at docs/designs/<section>/<topic>.md']);
+});
+
+const decisions = (rows) => '# D\n\n| Id | Rule | Kept in | Check | Run by | Last pass | Verdict |\n|---|---|---|---|---|---|---|\n' + rows.join('\n') + '\n';
+
+test('a table of decisions with real paths has no errors', async () => {
+  const table = decisions(['| M01 | One writer | `reference/x/a.sh` | `reference/x/a.sh` case A | `task verify` | 2027-01-02 `abc1234` | proved |']);
+  assert.deepEqual(await lint(completeTree({ 'reference/x/a.sh': '', 'reference/x/DECISIONS.md': table })), []);
+});
+
+test('a table of decisions: a lost path, a double id, an unknown verdict and a short row are reported', async () => {
+  const rel = 'reference/x/DECISIONS.md';
+  const table = decisions([
+    '| M01 | A | `reference/x/gone.sh` | - | - | never | proved |',
+    '| M01 | B | - | - | - | never | maybe |',
+    '| M02 | C | - |',
+  ]);
+  assert.deepEqual(await lint(completeTree({ [rel]: table })), [
+    `${rel}:6: id "M01" is used twice`,
+    `${rel}:6: verdict "maybe" is not one of proved, stand-in, no check, stale`,
+    `${rel}:7: 3 cells, expected 7`,
+    `${rel}: path "reference/x/gone.sh" does not exist`,
+  ]);
+});
+
+test('a file of decisions without a table is reported', async () => {
+  assert.deepEqual(await lint(completeTree({ 'reference/x/DECISIONS.md': '# D\n' })), ['reference/x/DECISIONS.md: no table of decisions']);
+});

@@ -1,0 +1,121 @@
+# What one tenant has at the edge and behind it. The tenant id is the only variable.
+# The namespace is in gateway/namespaces.yaml, the NetworkPolicies in networkpolicy.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: tenant-__ID__
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: main
+          image: __IMAGE__
+          imagePullPolicy: Never
+          env:
+            - {name: MODE, value: service}
+            - {name: TENANT_ID, value: "__ID__"}
+            - {name: ISSUER, value: "__ISSUER__"}
+            - {name: JWKS_URL, value: "__KC_URL__/realms/cad/protocol/openid-connect/certs"}
+            - {name: AUDIENCE, value: cad-api}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 2
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /livez, port: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 160Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: tenant-__ID__
+spec:
+  selector: {app: web}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+# The gateway's half of the tenant check. trustForwardHeader is never set: Traefik then builds
+# X-Forwarded-Host from the request's own host (D2).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: tenant-auth
+  namespace: tenant-__ID__
+spec:
+  forwardAuth:
+    address: http://validator.edge.svc.cluster.local.:8080/verify
+    authResponseHeaders: [X-Tenant-Id]
+---
+# One bucket per value of the header the validator sets (IR-D20b). High enough not to act;
+# check.sh lowers it for A10.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: tenant-limit
+  namespace: tenant-__ID__
+spec:
+  rateLimit:
+    average: 1000
+    period: 1s
+    burst: 1000
+    sourceCriterion:
+      requestHeaderName: X-Tenant-Id
+---
+# The order of the filters is the order of the checks: first the token, then the limit.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+  namespace: tenant-__ID__
+spec:
+  parentRefs: [{name: tenants, namespace: edge}]
+  hostnames: ["__ID__.__BASE_DOMAIN__"]
+  rules:
+    - filters:
+        - type: ExtensionRef
+          extensionRef: {group: traefik.io, kind: Middleware, name: tenant-auth}
+        - type: ExtensionRef
+          extensionRef: {group: traefik.io, kind: Middleware, name: tenant-limit}
+      backendRefs: [{name: web, port: 8080}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: tenant-__ID__
+  labels: {app: client}
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: main
+      image: curlimages/curl:8.23.0
+      command: [sleep, infinity]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 64Mi}

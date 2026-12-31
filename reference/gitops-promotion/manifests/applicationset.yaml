@@ -1,0 +1,79 @@
+# One Application per tenant, with a product chart of its own (ADR 0012). up.sh applies this file twice,
+# once per release repository: __NAME__, __ENVS__ and __RELEASES__ change. With a hub per environment
+# group each hub reads its own tenants repository and no selector is needed; here one Argo CD stands
+# for two hubs.
+#
+# - Merge: the tenant files are the base, the release files are joined on flat keys. A tenant without a
+#   release file stays; a release file without its tenant is dropped.
+# - Five values come from the generator: env, id, generation, cluster and the chart digest. `path` is
+#   not used: the second generator overrides it. Every other value comes from the verified files.
+# - __CHART__ is the digest of the tenant's release file, or of the placeholder where there is none.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: __NAME__
+  namespace: argocd
+  labels: {cad.piece: gitops-promotion}
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - merge:
+        mergeKeys: [env, id, generation]
+        generators:
+          - git:
+              repoURL: http://git.gitops-promotion.svc.cluster.local.:8080/git/tenants.git
+              revision: main
+              requeueAfterSeconds: 20
+              files: [{path: "tenants/*.yaml"}]
+          - git:
+              repoURL: http://git.gitops-promotion.svc.cluster.local.:8080/git/__RELEASES__.git
+              revision: main
+              requeueAfterSeconds: 20
+              files: [{path: "*/releases/local/*.yaml"}]
+      selector:
+        matchExpressions: [{key: env, operator: In, values: [__ENVS__]}]
+  template:
+    metadata:
+      name: 'tenant-{{ .id }}'
+      labels: {tenant.cad/id: '{{ .id }}', cad.piece: gitops-promotion}
+      annotations:
+        notifications.argoproj.io/subscribe.gp-on-deployed.gp-receiver: ""
+      finalizers: [resources-finalizer.argocd.argoproj.io]
+    spec:
+      project: gitops-promotion
+      sources:
+        # 1. The platform's tenant chart. The tenant file comes first, the chart's own values win.
+        - repoURL: http://git.gitops-promotion.svc.cluster.local.:8080/git/platform.git
+          targetRevision: main
+          path: tenant
+          helm:
+            releaseName: tenant
+            valueFiles: ['$tenants/tenants/{{ .id }}.yaml', values.yaml]
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedCluster, value: '{{ .cluster }}', forceString: true}
+        # 2. The product chart, by digest. The release file may be missing: only the placeholder accepts it.
+        - repoURL: oci://registry.gitops-promotion.svc.cluster.local.:5000/charts/product
+          targetRevision: '__CHART__'
+          path: .
+          helm:
+            releaseName: product
+            ignoreMissingValueFiles: true
+            valueFiles:
+              - '$tenants/tenants/{{ .id }}.yaml'
+              - '$releases/{{ .env }}/releases/local/{{ .id }}.yaml'
+              - values.yaml
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedEnv, value: '{{ .env }}', forceString: true}
+              - {name: expectedGeneration, value: '{{ .generation }}', forceString: true}
+              - {name: expectedChart, value: '__CHART__', forceString: true}
+        # 3 and 4. The files. The path makes Argo CD generate these sources too, and so verify their
+        # revision; the pattern matches no file, so they render nothing.
+        - {repoURL: "http://git.gitops-promotion.svc.cluster.local.:8080/git/tenants.git", targetRevision: main, ref: tenants, path: ., directory: {include: verify-only.none}}
+        - {repoURL: "http://git.gitops-promotion.svc.cluster.local.:8080/git/__RELEASES__.git", targetRevision: main, ref: releases, path: ., directory: {include: verify-only.none}}
+      destination: {name: '{{ .cluster }}', namespace: 'tenant-{{ .id }}'}
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}
+        retry: {limit: 10, refresh: __REFRESH__, backoff: {duration: 10s, factor: 2, maxDuration: 2m}}

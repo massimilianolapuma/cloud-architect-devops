@@ -11,7 +11,10 @@ export const meta = {
 
 // Agents: 3 researcher + 1 architect-author + 1 adversarial-reviewer = 5.
 // Nothing is committed here: the controller shows design.md, the ADR and the open
-// questions to the user, and commits only after the user approves.
+// questions to the user, and commits only after the user approves. On approval the controller reads the
+// design for what a public repository must not hold (secrets, names of clients, internal paths and keys,
+// long quotes), copies it to docs/designs/<section>/<topic>.md with "Status: approved by the user on
+// YYYY-MM-DD", and commits it with the ADR. topic-build reads that copy, never the draft.
 
 // The researcher model is set per call as well as in .claude/agents/researcher.md (keep the two equal).
 // It is opus: on 2026-11-14 three sonnet researchers finished in under two minutes with 13 to 22 findings

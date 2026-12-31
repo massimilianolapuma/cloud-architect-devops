@@ -1,0 +1,2 @@
+# Types that orders receives and does not want. A type that is neither here nor in accepts/ is set aside.
+- billing.invoice-made.v1

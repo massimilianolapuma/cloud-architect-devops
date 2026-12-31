@@ -1,0 +1,115 @@
+{
+  "id": "agnostic-or-native",
+  "title": {
+    "en": "Choosing agnostic or native for one capability",
+    "it": "Scegliere agnostico o nativo per una capability"
+  },
+  "nodes": [
+    { "id": "p1", "label": { "en": "P1 Open interface?", "it": "P1 Interfaccia aperta?" }, "x": 0, "y": 0 },
+    { "id": "g1", "label": { "en": "G1 Admissible open?", "it": "G1 Componente ammesso?" }, "x": 0, "y": 70 },
+    { "id": "g2", "label": { "en": "G2 Provider-only control", "it": "G2 Solo dal provider?" }, "x": 0, "y": 140 },
+    { "id": "g3", "label": { "en": "G3 No open alternative?", "it": "G3 Nessuna alternativa?" }, "x": 0, "y": 210 },
+    { "id": "native", "label": { "en": "Native, in register", "it": "Nativo, nel registro" }, "x": 308, "y": 175 },
+    { "id": "split", "label": { "en": "On-prem: alone or split?", "it": "On-prem: solo o split?" }, "x": 0, "y": 410 },
+    { "id": "score", "label": { "en": "P3 Score K1 to K5", "it": "P3 Punteggio K1-K5" }, "x": 154, "y": 410 },
+    { "id": "evidence", "label": { "en": "P3 Evidence-only check", "it": "P3 Verifica sulle prove" }, "x": 308, "y": 410 },
+    { "id": "threshold", "label": { "en": "P4 Below 300?", "it": "P4 Sotto 300?" }, "x": 308, "y": 480 },
+    { "id": "obligations", "label": { "en": "P5 Obligations", "it": "P5 Obblighi" }, "x": 154, "y": 550 },
+    { "id": "out", "label": { "en": "Out of the substrate", "it": "Fuori dal substrato" }, "x": 308, "y": 550 }
+  ],
+  "edges": [
+    { "from": "p1", "to": "g1" },
+    { "from": "g1", "to": "g2" },
+    { "from": "g2", "to": "g3" },
+    { "from": "g2", "to": "native" },
+    { "from": "g3", "to": "native" },
+    { "from": "g3", "to": "split" },
+    { "from": "split", "to": "score" },
+    { "from": "score", "to": "evidence" },
+    { "from": "evidence", "to": "threshold" },
+    { "from": "threshold", "to": "obligations" },
+    { "from": "threshold", "to": "out" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Start from the open interface (P1)", "it": "Parti dall'interfaccia aperta (P1)" },
+      "body": {
+        "en": "Workloads and manifests use the open interface where one exists: the conformant Kubernetes API, OCI, OTLP and PromQL, the Gateway API standard channel, ACME and X.509, Kubernetes Secrets, the S3 API. Provider-only objects live only in a per-provider overlay and in the lock-in register. For PostgreSQL the interface is the database's own standard tools, such as pg_dump and logical replication.",
+        "it": "Workload e manifest usano l'interfaccia aperta dove esiste: la Kubernetes API conforme, OCI, OTLP e PromQL, il canale standard della Gateway API, ACME e X.509, i Kubernetes Secret, la S3 API. Gli oggetti che esistono solo presso un provider stanno solo in un overlay per provider e nel registro dei lock-in. Per PostgreSQL l'interfaccia sono gli strumenti standard del database, come pg_dump e la replica logica."
+      },
+      "highlight": ["p1"]
+    },
+    {
+      "title": { "en": "Admit only maintained open components (G1)", "it": "Ammetti solo componenti aperti mantenuti (G1)" },
+      "body": {
+        "en": "An open component passes with an open-source licence (not source-available), active maintenance and a support path. If the licence is not confirmed, the verdict is conditional until it is. If the support path is missing, the component is flagged, and a regulated tenant needs a support path before production. Vault, the MinIO community edition and ingress-nginx fail this gate. Commercial products are scored as vendor products.",
+        "it": "Un componente aperto passa con una licenza open source (non source-available), una manutenzione attiva e un canale di supporto. Se la licenza non è confermata, il verdetto resta condizionato finché non lo è. Se manca il canale di supporto, il componente viene segnalato, e un tenant regolamentato ne ha bisogno prima della produzione. Vault, la community edition di MinIO e ingress-nginx non superano questo controllo. I prodotti commerciali vengono valutati come prodotti di un vendor."
+      },
+      "highlight": ["g1"]
+    },
+    {
+      "title": { "en": "A control only a provider offers (G2)", "it": "Un controllo che offre solo un provider (G2)" },
+      "body": {
+        "en": "When a tenant's regulation or tier requires a control that only a provider's service gives, that tenant uses the service native, and the control is recorded as one to re-establish on exit. PostgreSQL example: premium, own-key and own-restore tenants get a managed instance on cloud (Flexible Server, Cloud SQL), with a customer-managed key per instance, which ADR 0005 sets at creation, recorded in the register with its logical-replication exit path.",
+        "it": "Quando la normativa o il livello di servizio di un tenant richiede un controllo che dà solo il servizio di un provider, quel tenant usa il servizio nativo, e il controllo viene registrato come da ricostruire all'uscita. Esempio PostgreSQL: i tenant premium, con chiave propria o con restore proprio ricevono un'istanza gestita sul cloud (Flexible Server, Cloud SQL), con una chiave gestita dal cliente per istanza, che l'ADR 0005 imposta alla creazione, registrata con il suo percorso di uscita per replica logica."
+      },
+      "highlight": ["g2", "native"]
+    },
+    {
+      "title": { "en": "No agnostic alternative (G3)", "it": "Nessuna alternativa agnostica (G3)" },
+      "body": {
+        "en": "Where no agnostic alternative exists, the native service is used. Workload identity federation is per provider by design: the portable part is the mechanism, Kubernetes service-account tokens exchanged through OIDC federation, and exit means re-binding every identity.",
+        "it": "Dove non esiste un'alternativa agnostica si usa il servizio nativo. La federazione delle identità dei workload è per provider per costruzione: la parte portabile è il meccanismo, i token dei service account Kubernetes scambiati tramite federazione OIDC, e l'uscita significa ricollegare ogni identità."
+      },
+      "highlight": ["g3", "native"]
+    },
+    {
+      "title": { "en": "Can the native service run on-prem alone?", "it": "Il servizio nativo può girare da solo on-prem?" },
+      "body": {
+        "en": "With on-prem as a target, a native service that cannot run on-prem becomes a split: native on cloud, the row's best open or vendor candidate on-prem. The split takes the on-prem part's on-prem availability and, on every other criterion, the lower of its two parts, so it never scores above its on-prem part run everywhere. A cloud service that both providers document for use from on-prem (the secret stores) stays a candidate on its own; the telemetry backends do not, because no finding covers Azure Monitor as a target for collectors outside Azure. No managed PostgreSQL runs on-prem, so the managed services enter as a split with CloudNativePG.",
+        "it": "Con l'on-prem come destinazione, un servizio nativo che non può girare on-prem diventa uno split: nativo sul cloud, il miglior candidato aperto o di un vendor della riga on-prem. Lo split prende la disponibilità on-prem della parte on-prem e, su ogni altro criterio, il valore più basso delle sue due parti, quindi non supera mai la sua parte on-prem usata ovunque. Un servizio cloud che entrambi i provider documentano per l'uso dall'on-prem (i secret store) resta un candidato da solo; i backend di telemetria no, perché nessuna evidenza copre Azure Monitor come destinazione per collector esterni ad Azure. Nessun PostgreSQL gestito gira on-prem, quindi i servizi gestiti entrano come split con CloudNativePG."
+      },
+      "highlight": ["split"]
+    },
+    {
+      "title": { "en": "Score on five criteria (P3)", "it": "Assegna il punteggio su cinque criteri (P3)" },
+      "body": {
+        "en": "Each candidate is scored 1 to 5 on operational gain (25), exit cost (30), availability on-prem (15), equivalent open standard (15) and licence and support risk (15), with the basis of every cell recorded. A difference of 15 points or less is a tie, won by the higher exit-cost score, then the higher operational gain, then by the topic that uses the capability. PostgreSQL: CloudNativePG 350, the split and AlloyDB Omni 290.",
+        "it": "Ogni candidato riceve da 1 a 5 su guadagno operativo (25), costo di uscita (30), disponibilità on-prem (15), standard aperto equivalente (15) e rischio di licenza e supporto (15), registrando la base di ogni cella. Una differenza di 15 punti o meno è un pareggio, vinto dal punteggio più alto sul costo di uscita, poi dal guadagno operativo più alto, poi dal topic che usa la capability. PostgreSQL: CloudNativePG 350, lo split e AlloyDB Omni 290."
+      },
+      "highlight": ["score"]
+    },
+    {
+      "title": { "en": "Is the lead backed by evidence? (P3)", "it": "Il vantaggio poggia sulle prove? (P3)" },
+      "body": {
+        "en": "The leader must also be ahead on the criteria where neither candidate's cell rests on a definition or an UNVERIFIED item. If it is not, the candidate whose definitions made the difference is ineligible in that row and the ranking is repeated without it. Provider SDKs, which no research covers, are ineligible outright.",
+        "it": "Il candidato in testa deve essere avanti anche sui criteri in cui la cella di nessuno dei due poggia su una definizione o su un elemento UNVERIFIED. Se non lo è, il candidato le cui definizioni hanno fatto la differenza non è ammissibile in quella riga e la classifica si ripete senza di lui. Gli SDK dei provider, che nessuna ricerca copre, non sono ammissibili in partenza."
+      },
+      "highlight": ["evidence"]
+    },
+    {
+      "title": { "en": "Below 300? (P4)", "it": "Sotto 300? (P4)" },
+      "body": {
+        "en": "If the best eligible total is below 300, the capability stays out of the common substrate until a topic needs it, and that topic decides with its own matrix: in-cluster provisioning, best score 250. A capability another verdict depends on is kept, flagged in the register and re-scored first: the secret store, 290, because secret delivery needs it.",
+        "it": "Se il miglior totale ammissibile è sotto 300, la capability resta fuori dal substrato comune finché un topic non ne ha bisogno, e quel topic decide con la sua matrice: il provisioning dall'interno del cluster, miglior punteggio 250. Una capability da cui dipende un altro verdetto viene mantenuta, segnalata nel registro e rivalutata per prima: il secret store, 290, perché serve alla distribuzione dei secret."
+      },
+      "highlight": ["threshold", "out"]
+    },
+    {
+      "title": { "en": "Obligations of the winner (P5)", "it": "Obblighi del vincitore (P5)" },
+      "body": {
+        "en": "An open winner: licence confirmed, pinned to a supported minor, installed from a supported build where one exists, support source named (on AKS, software the customer deploys is outside Microsoft's support), and a written fallback when its licence and support score is 2 or less. A native winner: open interface kept, on-prem counterpart named, and a lock-in register entry with exit path, data movement and last rehearsal.",
+        "it": "Un vincitore aperto: licenza confermata, fissato a una minor supportata, installato da una build supportata dove esiste, fonte di supporto indicata (su AKS il software installato dal cliente è fuori dal supporto Microsoft) e un piano di riserva scritto quando il suo punteggio su licenza e supporto è 2 o meno. Un vincitore nativo: interfaccia aperta mantenuta, controparte on-prem indicata e una voce nel registro dei lock-in con percorso di uscita, spostamento dei dati e ultima prova."
+      },
+      "highlight": ["obligations", "native"]
+    },
+    {
+      "title": { "en": "The PostgreSQL verdict", "it": "Il verdetto per PostgreSQL" },
+      "body": {
+        "en": "Standard tier and internal units: CloudNativePG on Azure, Google Cloud and on-prem, with a commercial support contract for regulated tenants. Premium, own-key and own-restore tenants: a managed instance on cloud under G2. Without on-prem tenants the managed services would win (360 against 325): dropping on-prem is a re-score trigger.",
+        "it": "Livello standard e unità interne: CloudNativePG su Azure, Google Cloud e on-prem, con un contratto di supporto commerciale per i tenant regolamentati. Tenant premium, con chiave propria o con restore proprio: un'istanza gestita sul cloud sotto G2. Senza tenant on-prem vincerebbero i servizi gestiti (360 contro 325): rinunciare all'on-prem fa rivalutare la riga."
+      },
+      "highlight": ["g2", "split", "score", "obligations", "native"]
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "id": "repository-cut",
+  "title": {
+    "en": "Does this part leave the product repository?",
+    "it": "Questa parte lascia il repository del prodotto?"
+  },
+  "nodes": [
+    { "id": "readers", "label": { "en": "Who may read it?", "it": "Chi può leggerla?" }, "x": 0, "y": 0 },
+    { "id": "approver", "label": { "en": "Who approves it?", "it": "Chi la approva?" }, "x": 0, "y": 70 },
+    { "id": "cut", "label": { "en": "Cut: own repo", "it": "Taglio: repo a sé" }, "x": 154, "y": 35 },
+    { "id": "hybrid-cost", "label": { "en": "Packages, manifest", "it": "Pacchetti, manifest" }, "x": 308, "y": 35 },
+    { "id": "products", "label": { "en": "How many products?", "it": "Quanti prodotti?" }, "x": 0, "y": 270 },
+    { "id": "shared", "label": { "en": "Shared: own repo", "it": "Condivisa: repo a sé" }, "x": 154, "y": 270 },
+    { "id": "package", "label": { "en": "Exact version", "it": "Versione esatta" }, "x": 308, "y": 270 },
+    { "id": "own-product", "label": { "en": "Another product?", "it": "Un altro prodotto?" }, "x": 0, "y": 340 },
+    { "id": "new-product", "label": { "en": "Own product repo", "it": "Repo di prodotto" }, "x": 154, "y": 340 },
+    { "id": "cadence", "label": { "en": "Own cadence?", "it": "Cadenza propria?" }, "x": 0, "y": 410 },
+    { "id": "reopen", "label": { "en": "Reopens ADR 0009", "it": "Riapre l'ADR 0009" }, "x": 154, "y": 410 },
+    { "id": "stays", "label": { "en": "Stays in the product", "it": "Resta nel prodotto" }, "x": 0, "y": 480 }
+  ],
+  "edges": [
+    { "from": "readers", "to": "approver" },
+    { "from": "readers", "to": "cut" },
+    { "from": "approver", "to": "cut" },
+    { "from": "cut", "to": "hybrid-cost" },
+    { "from": "approver", "to": "products" },
+    { "from": "products", "to": "shared" },
+    { "from": "shared", "to": "package" },
+    { "from": "products", "to": "own-product" },
+    { "from": "own-product", "to": "new-product" },
+    { "from": "own-product", "to": "cadence" },
+    { "from": "cadence", "to": "reopen" },
+    { "from": "cadence", "to": "stays" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "Who may read it?", "it": "Chi può leggerla?" },
+      "body": {
+        "en": "Start from one part of the product: a component, a library, a piece of infrastructure code. If somebody who works on the product may not read it, or somebody outside the product must, it leaves. This condition is mandatory: the design relies on the repository as the read boundary. If the readers are the same, go to the next question.",
+        "it": "Parti da un pezzo del prodotto: un componente, una libreria, del codice di infrastruttura. Se qualcuno che lavora sul prodotto non può leggerlo, o qualcuno esterno al prodotto deve poterlo leggere, quella parte esce. Questa condizione è obbligatoria: il design si affida al repository come confine di lettura. Se i lettori sono gli stessi, passa alla domanda successiva."
+      },
+      "highlight": ["readers", "cut"]
+    },
+    {
+      "title": { "en": "Who approves it, and can the forge enforce it?", "it": "Chi la approva, e il forge può imporlo?" },
+      "body": {
+        "en": "A different approving owner is not enough to leave: approval by path, inside the product repository, covers it. The part leaves only when the owner differs and the forge or plan in use cannot enforce approval by path, for example GitLab Free, or a private GitHub repository on a plan without code owners.",
+        "it": "Un responsabile dell'approvazione diverso non basta per uscire: lo copre l'approvazione per percorso, dentro il repository del prodotto. La parte esce solo quando il responsabile è diverso e il forge o il piano in uso non può imporre l'approvazione per percorso, per esempio GitLab Free, o un repository GitHub privato con un piano senza code owner."
+      },
+      "highlight": ["approver", "cut"]
+    },
+    {
+      "title": { "en": "What a cut costs", "it": "Quanto costa un taglio" },
+      "body": {
+        "en": "When a deployable component leaves for one of these two reasons, the product becomes a hybrid. Code shared across the cut travels as packages or images at an exact version. The commit of the product no longer names all that a release contains, so an umbrella repository holds a manifest: one file per build, with the repository, version and commit of every component. A change that touches both sides becomes several pull requests in order. Owners, protected branches and pipelines are kept aligned twice.",
+        "it": "Quando un componente rilasciabile esce per uno di questi due motivi, il prodotto diventa un ibrido. Il codice condiviso attraverso il taglio viaggia come pacchetti o immagini a versione esatta. Il commit del prodotto non indica più tutto ciò che un rilascio contiene, quindi un repository umbrella conserva un manifest: un file per build, con repository, versione e commit di ogni componente. Una modifica che tocca entrambi i lati diventa una serie di pull request in ordine. Responsabili, branch protetti e pipeline vanno tenuti allineati due volte."
+      },
+      "highlight": ["cut", "hybrid-cost"]
+    },
+    {
+      "title": { "en": "How many products use it?", "it": "Quanti prodotti la usano?" },
+      "body": {
+        "en": "Code that more than one product uses was never only this product's. It gets a repository and versions of its own, and is consumed as a package, an image or a pinned module. A shared library needs no manifest: its exact version is written in the product's own files, so the product's commit still names the set. A library that only this product uses stays, by direct reference.",
+        "it": "Il codice usato da più di un prodotto non è mai stato solo di questo prodotto. Riceve un repository e versioni proprie, e viene usato come pacchetto, immagine o modulo a versione fissata. Una libreria condivisa non richiede un manifest: la sua versione esatta è scritta nei file del prodotto, quindi il commit del prodotto indica ancora l'insieme. Una libreria usata solo da questo prodotto resta, con riferimento diretto."
+      },
+      "highlight": ["products", "shared", "package"]
+    },
+    {
+      "title": { "en": "Is it a product of its own?", "it": "È un prodotto a sé?" },
+      "body": {
+        "en": "If it is released to its own users on its own cadence, it is another product, and it gets its own product repository. Size and number of teams are not conditions: no source gives a threshold.",
+        "it": "Se viene rilasciata ai propri utenti con una propria cadenza, è un altro prodotto e riceve un proprio repository di prodotto. La dimensione e il numero di team non sono condizioni: nessuna fonte indica una soglia."
+      },
+      "highlight": ["own-product", "new-product"]
+    },
+    {
+      "title": { "en": "A component that wants its own release cadence", "it": "Un componente che vuole una cadenza di rilascio propria" },
+      "body": {
+        "en": "This is not a cut. The unit of release is the whole product, with one version number, and ADR 0009 assumes it: one numbered release, limits on how far tenants may stay behind, one release file per tenant. Releasing single components reopens the release unit, and ADR 0009 is rewritten first.",
+        "it": "Questo non è un taglio. L'unità di rilascio è l'intero prodotto, con un solo numero di versione, e l'ADR 0009 lo presuppone: un rilascio numerato, limiti a quanto i tenant possono restare indietro, un file di rilascio per tenant. Rilasciare singoli componenti riapre l'unità di rilascio, e prima si riscrive l'ADR 0009."
+      },
+      "highlight": ["cadence", "reopen"]
+    },
+    {
+      "title": { "en": "None of these: it stays", "it": "Nessuno di questi casi: resta" },
+      "body": {
+        "en": "The part stays in the product repository, in its own folder with an owner by path. It uses the product's libraries by direct reference, and a change across components is one pull request. No registry for the product's own libraries, no manifest: the commit names the set. If a part does leave, the README of its new repository says which condition holds.",
+        "it": "La parte resta nel repository del prodotto, nella propria cartella con un responsabile per percorso. Usa le librerie del prodotto con riferimenti diretti, e una modifica che attraversa più componenti è una sola pull request. Nessun registry per le librerie del prodotto, nessun manifest: il commit indica l'insieme. Se invece una parte esce, il README del suo nuovo repository dice quale condizione vale."
+      },
+      "highlight": ["stays"]
+    }
+  ]
+}

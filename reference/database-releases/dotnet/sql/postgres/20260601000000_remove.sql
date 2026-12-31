@@ -1,0 +1,1 @@
+ALTER TABLE app.item DROP COLUMN code;

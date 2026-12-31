@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.example.com/shop/billing/checkout-answered.v1.json",
+  "title": "What billing holds for a checkout, after what it was asked",
+  "type": "object",
+  "required": [
+    "saga",
+    "credit",
+    "invoice"
+  ],
+  "properties": {
+    "saga": {
+      "type": "string"
+    },
+    "credit": {
+      "type": "string",
+      "enum": [
+        "none",
+        "reserved",
+        "refused",
+        "released"
+      ]
+    },
+    "invoice": {
+      "type": "string",
+      "enum": [
+        "none",
+        "made",
+        "refused"
+      ]
+    }
+  }
+}

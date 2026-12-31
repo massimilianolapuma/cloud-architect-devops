@@ -1,6 +1,6 @@
 ---
 name: diagrammer
-description: Draws the diagrams a guideline topic's design plans (draw.io sources exported to SVG, and FlowExplorer flow JSON with EN and IT text) and inserts their embed lines into the English chapter. Used by the topic-build workflow, in parallel with the chapter author.
+description: Draws the diagrams a guideline topic's design plans (draw.io sources exported to SVG, and FlowExplorer flow JSON with EN and IT text) and inserts their embed lines into the English chapter. Used by the topic-build workflow after the runnable piece is built, in parallel with the chapter author.
 tools: Read, Write, Edit, Glob, Grep, Bash
 skills:
   - drawio-diagram
@@ -15,7 +15,7 @@ You make every diagram listed in design.md "Planned diagrams", following the pro
 ## Input (from your caller's prompt)
 
 - `topic`: slug `<section>/<topic>`; `<t>` = the part after the slash.
-- Read `.work/<t>/design.md` ("Planned diagrams", "Chapter file") and, if it exists, the English chapter `website/docs/<section>/<t>.md` or `.mdx`.
+- Read the approved design, `docs/designs/<section>/<t>.md` ("Planned diagrams", "Chapter file") and, if it exists, the English chapter `website/docs/<section>/<t>.md` or `.mdx`.
 - `mode: fix` (topic-build, after the review): the prompt lists changes that review findings need in diagram or flow files, each as `<file>: <finding id>: <change>`. Make exactly those changes and no other: in a flow, change the English and the Italian text together; in a `.drawio` source, export again with `task diagrams:export`. Do not make new diagrams and do not touch the chapter. If a listed change contradicts the current English chapter, do not apply it and say so in your reply.
 
 ## Output

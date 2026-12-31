@@ -1,0 +1,122 @@
+{
+  "id": "operator-access-request",
+  "title": {
+    "en": "One elevated access to a tenant's data, step by step",
+    "it": "Un accesso elevato ai dati di un tenant, passo per passo"
+  },
+  "nodes": [
+    { "id": "closed", "label": { "en": "Closed by default", "it": "Chiuso di default" }, "x": 0, "y": 0 },
+    { "id": "signin", "label": { "en": "Sign-in to OpenBao", "it": "Accesso a OpenBao" }, "x": 154, "y": 0 },
+    { "id": "request", "label": { "en": "Request held", "it": "Richiesta trattenuta" }, "x": 308, "y": 0 },
+    { "id": "approve", "label": { "en": "Second person approves", "it": "Seconda persona approva" }, "x": 308, "y": 70 },
+    { "id": "issue", "label": { "en": "Credential issued", "it": "Credenziale emessa" }, "x": 154, "y": 70 },
+    { "id": "job", "label": { "en": "Job on one tenant DB", "it": "Job sul DB del tenant" }, "x": 0, "y": 70 },
+    { "id": "expiry", "label": { "en": "Expiry and revocation", "it": "Scadenza e revoca" }, "x": 0, "y": 140 },
+    { "id": "records", "label": { "en": "Records in each log", "it": "Registrazioni nei log" }, "x": 154, "y": 140 },
+    { "id": "sealed", "label": { "en": "Sealed credential", "it": "Credenziale sigillata" }, "x": 0, "y": 340 },
+    { "id": "alert", "label": { "en": "Alert on use", "it": "Allerta all'uso" }, "x": 154, "y": 340 },
+    { "id": "review", "label": { "en": "Review after use", "it": "Revisione dopo l'uso" }, "x": 308, "y": 340 }
+  ],
+  "edges": [
+    { "from": "closed", "to": "signin" },
+    { "from": "signin", "to": "request" },
+    { "from": "request", "to": "approve" },
+    { "from": "approve", "to": "issue" },
+    { "from": "issue", "to": "job" },
+    { "from": "job", "to": "expiry" },
+    { "from": "expiry", "to": "records" },
+    { "from": "sealed", "to": "alert" },
+    { "from": "alert", "to": "review" },
+    { "from": "alert", "to": "records" }
+  ],
+  "steps": [
+    {
+      "title": { "en": "The closed state", "it": "Lo stato chiuso" },
+      "body": {
+        "en": "In its normal state no operator holds a permission that reaches a tenant's data: no binding to pods/exec, pods/log, Secrets or workload creation in a tenant namespace, no database login, no standing cloud role. Being in the requester group is eligibility, not access: it gives the right to ask, and nothing is issued before a second person authorises. This flow shows the design. Its request, approval, expiry and records were run on the local proof on 2026-12-10; what was run and what was not is under Verification status.",
+        "it": "Nel suo stato normale nessun operatore ha un permesso che raggiunga i dati di un tenant: nessun binding a pods/exec, pods/log, ai Secret o alla creazione di workload in un namespace di tenant, nessun login al database, nessun ruolo cloud permanente. Far parte del gruppo dei richiedenti è un'idoneità, non un accesso: dà il diritto di chiedere, e nulla viene emesso prima che una seconda persona autorizzi. Questo flusso mostra il design. La richiesta, l'approvazione, la scadenza e le registrazioni sono state eseguite sulla prova locale il 2026-12-10; ciò che è stato eseguito e ciò che non lo è stato è nello stato di verifica."
+      },
+      "highlight": ["closed"]
+    },
+    {
+      "title": { "en": "Sign in to OpenBao", "it": "Accedi a OpenBao" },
+      "body": {
+        "en": "The operator signs in to OpenBao through the group's directory, usually Entra ID, with the JWT/OIDC method. The directory's groups become OpenBao identity groups, and the groups carry the policies. The groups are read at sign-in; whether they are read again when the token is renewed is not verified for this sign-in method. On the local proof a credential ended with the sign-in token that requested it, so the token is kept renewed for the length of the access.",
+        "it": "L'operatore accede a OpenBao tramite la directory del gruppo, di solito Entra ID, con il metodo JWT/OIDC. I gruppi della directory diventano gruppi di identità di OpenBao, e i gruppi portano le policy. I gruppi vengono letti all'accesso; se vengano riletti quando il token viene rinnovato non è verificato per questo metodo di accesso. Sulla prova locale una credenziale è terminata insieme al token di accesso che l'aveva richiesta, quindi il token viene mantenuto rinnovato per tutta la durata dell'accesso."
+      },
+      "highlight": ["signin"]
+    },
+    {
+      "title": { "en": "Ask for one tenant, one level", "it": "Chiedi un tenant, un livello" },
+      "body": {
+        "en": "The operator asks for a credential of one tenant at one level: L1 reads, L2 changes data. The policy on that path carries a control group, so OpenBao stores the request and returns a wrapped response with no credential in it. OpenBao sends no notification: the requester alerts an approver through the channel the access request record names, and the statements to run are written in that record before anyone approves.",
+        "it": "L'operatore chiede una credenziale di un tenant a un livello: L1 legge, L2 modifica i dati. La policy su quel percorso ha un control group, quindi OpenBao conserva la richiesta e restituisce una risposta incapsulata senza credenziale. OpenBao non invia notifiche: il richiedente avvisa un approvatore sul canale indicato nel registro della richiesta di accesso, e le istruzioni da eseguire sono scritte in quel registro prima di qualsiasi approvazione."
+      },
+      "highlight": ["request"]
+    },
+    {
+      "title": { "en": "A second person authorises", "it": "Una seconda persona autorizza" },
+      "body": {
+        "en": "A member of the approver group reviews the stored request and authorises it in OpenBao. The requester cannot authorise their own request, because self-authorisation stays off. The second person is only as strong as the administration of the two groups: whoever can edit them, or create a second account, holds both rights, so changes to them go through a reviewed request and raise an alert. On managed premium instances the provider's elevation (PIM for Groups, PAM) takes this place.",
+        "it": "Un membro del gruppo degli approvatori esamina la richiesta conservata e la autorizza in OpenBao. Il richiedente non può autorizzare la propria richiesta, perché l'autoautorizzazione resta disattivata. La seconda persona vale quanto l'amministrazione dei due gruppi: chi può modificarli, o creare un secondo account, ha entrambi i diritti, quindi le loro modifiche passano da una richiesta revisionata e generano un'allerta. Sulle istanze gestite premium questo ruolo lo svolge l'elevazione del provider (PIM for Groups, PAM)."
+      },
+      "highlight": ["approve"]
+    },
+    {
+      "title": { "en": "The credential is issued", "it": "La credenziale viene emessa" },
+      "body": {
+        "en": "The requester unwraps the response, which runs the original request. For the database OpenBao creates a PostgreSQL role that expires and belongs to a group role of that tenant and level, so it opens that tenant's database only (on the local proof it was refused on another tenant's database). For the Kubernetes API it creates a service account and a RoleBinding in tenant-<id>. Lifetime: 1 hour by default, 8 hours at most. Whether AKS accepts such a token is not verified, and on GKE it needs a setting that is off by default.",
+        "it": "Il richiedente estrae la risposta, il che esegue la richiesta originale. Per il database OpenBao crea un ruolo PostgreSQL che scade e appartiene a un ruolo di gruppo di quel tenant e livello, quindi apre solo il database di quel tenant (sulla prova locale è stato rifiutato sul database di un altro tenant). Per l'API di Kubernetes crea un service account e un RoleBinding in tenant-<id>. Durata: 1 ora di default, 8 ore al massimo. Che AKS accetti un token così non è verificato, e su GKE serve un'impostazione disattivata di default."
+      },
+      "highlight": ["issue"]
+    },
+    {
+      "title": { "en": "A Job runs the statements", "it": "Un Job esegue le istruzioni" },
+      "body": {
+        "en": "On the standard tier no operator's client connects to the shared database below break-glass. The statements the approver saw run in a Job inside the cluster, in a runner namespace created with the tenant, with the credential just issued. Four requirements hold: the person, not a service account, requests and unwraps; the right to start the Job reaches no other tenant; what runs is what was approved; the output, which is tenant data, does not go to container stdout.",
+        "it": "Sul tier standard nessun client di un operatore si collega al database condiviso sotto il break-glass. Le istruzioni che l'approvatore ha visto girano in un Job dentro il cluster, in un namespace di esecuzione creato con il tenant, con la credenziale appena emessa. Valgono quattro requisiti: richiede ed estrae la persona, non un service account; il diritto di avviare il Job non raggiunge nessun altro tenant; gira quello che è stato approvato; l'output, che è un dato del tenant, non va sullo stdout del container."
+      },
+      "highlight": ["job"]
+    },
+    {
+      "title": { "en": "Expiry and revocation", "it": "Scadenza e revoca" },
+      "body": {
+        "en": "When the lease ends, OpenBao runs the role's revocation statements, which the platform writes: they end the role's sessions, take it out of its group role and drop it. OpenBao deletes the service account and the RoleBinding. Kubernetes cannot invalidate a token it has issued, so the lifetime is the control. On the local proof the open database session was ended, and the token was refused (HTTP 401) once its service account was gone.",
+        "it": "Quando il lease finisce, OpenBao esegue le istruzioni di revoca del ruolo, che la piattaforma scrive: chiudono le sessioni del ruolo, lo tolgono dal suo ruolo di gruppo e lo eliminano. OpenBao cancella il service account e il RoleBinding. Kubernetes non può invalidare un token che ha emesso, quindi il controllo è la durata. Sulla prova locale la sessione aperta sul database è stata chiusa, e il token è stato rifiutato (HTTP 401) una volta eliminato il suo service account."
+      },
+      "highlight": ["expiry"]
+    },
+    {
+      "title": { "en": "The records left behind", "it": "Le registrazioni che restano" },
+      "body": {
+        "en": "OpenBao's audit devices record the request and the issue. On the local proof (OpenBao 2.7.3) they showed the requester, the tenant and level in the request path and the approver's authorisation in clear, and the join to the activity logs needed no hash lookup; these fields are observed, not documented. pgaudit records the database name and the generated user; Kubernetes audit records the service account in tenant-<id>. The records are copied to a bucket with object lock under the tenant's prefix, and every tenant is notified after the fact of each operator access to its data.",
+        "it": "I dispositivi di audit di OpenBao registrano la richiesta e l'emissione. Sulla prova locale (OpenBao 2.7.3) hanno mostrato in chiaro il richiedente, il tenant e il livello nel percorso della richiesta e l'autorizzazione dell'approvatore, e il collegamento ai log delle attività non ha richiesto di risalire a un hash; questi campi sono osservati, non documentati. pgaudit registra il nome del database e l'utente generato; l'audit di Kubernetes registra il service account in tenant-<id>. Le registrazioni vengono copiate in un bucket con object lock sotto il prefisso del tenant, e ogni tenant viene avvisato a posteriori di ogni accesso di un operatore ai suoi dati."
+      },
+      "highlight": ["records"]
+    },
+    {
+      "title": { "en": "Break-glass: the sealed credential", "it": "Break-glass: la credenziale sigillata" },
+      "body": {
+        "en": "When OpenBao or the identity provider is down, or the work needs L3 (pods/exec, Secrets, a superuser, a node, self-hosted SQL Server), the normal path does not exist. The emergency credentials are native to each target, sealed and split between two holders, and each use has a window of 4 hours.",
+        "it": "Quando OpenBao o l'identity provider non sono disponibili, o il lavoro richiede L3 (pods/exec, Secret, un superuser, un nodo, SQL Server self-hosted), il percorso normale non esiste. Le credenziali di emergenza sono native di ogni target, sigillate e divise fra due custodi, e ogni uso ha una finestra di 4 ore."
+      },
+      "highlight": ["sealed"]
+    },
+    {
+      "title": { "en": "Every use raises an alert", "it": "Ogni uso genera un'allerta" },
+      "body": {
+        "en": "Every use of a break-glass credential raises an alert, and the credential is rotated afterwards where it can be. The use leaves records too: Kubernetes audit records a pods/exec request with the user and the pod, not the content of the session, which nothing in this design records.",
+        "it": "Ogni uso di una credenziale di break-glass genera un'allerta, e la credenziale viene ruotata dopo, dove si può. Anche l'uso lascia registrazioni: l'audit di Kubernetes registra una richiesta pods/exec con l'utente e il pod, non il contenuto della sessione, che nulla in questo design registra."
+      },
+      "highlight": ["alert", "records"]
+    },
+    {
+      "title": { "en": "Review after use", "it": "Revisione dopo l'uso" },
+      "body": {
+        "en": "A written review is due within 3 working days of the use, and the break-glass path is tested every quarter.",
+        "it": "Una revisione scritta è dovuta entro 3 giorni lavorativi dall'uso, e il percorso di break-glass viene provato ogni trimestre."
+      },
+      "highlight": ["review"]
+    }
+  ]
+}

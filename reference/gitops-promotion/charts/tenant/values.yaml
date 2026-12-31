@@ -1,0 +1,4 @@
+# The chart's own values: named after the tenant file in valueFiles, so the tenant file cannot change them.
+platform:
+  database: {namespace: data, cluster: shared}
+  quota: {cpu: 200m, memory: 128Mi, pods: "8"}

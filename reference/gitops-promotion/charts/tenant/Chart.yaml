@@ -1,0 +1,4 @@
+apiVersion: v2
+name: tenant
+description: Stand-in for the platform tenant chart
+version: 0.1.0

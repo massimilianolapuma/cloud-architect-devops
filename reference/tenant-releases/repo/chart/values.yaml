@@ -1,0 +1,11 @@
+# Defaults. The Application adds ../tenants/<id>.yaml (id, tier, ring) and
+# ../releases/<id>.yaml (release, migration.fail) as values files, and expectedId.
+id: ""
+expectedId: ""
+tier: ""
+ring: ""
+release: ""
+migration:
+  fail: false
+# Replaced with the pinned image (versions.sh, TR_IMAGE) when up.sh seeds the repository.
+image: __TR_IMAGE__

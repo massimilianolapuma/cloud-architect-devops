@@ -1,0 +1,7 @@
+# The last matching line decides. Every folder under components/ needs a line of its own.
+/components/orders/ @example-org/orders
+/components/storefront/ @example-org/storefront
+/libs/ @example-org/orders @example-org/storefront
+/ci/ @example-org/platform
+/components.json @example-org/platform
+/.github/ @example-org/platform

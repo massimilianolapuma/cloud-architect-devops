@@ -1,0 +1,69 @@
+openapi: 3.0.3
+info: { title: orders, version: '1' }
+paths:
+  /v1/orders:
+    post:
+      operationId: placeOrder
+      parameters:
+        - { name: Request-Id, in: header, required: true, schema: { type: string, format: uuid }, description: The same id again gets the order that the first call made }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address, amount]
+              properties:
+                address: { type: string }
+                amount: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: The order as it is now
+          content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+  /v1/orders/{order}:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getOrder
+      responses:
+        '200':
+          description: The order as it is now
+          content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+    patch:
+      operationId: changeOrder
+      description: From placed to packed, shipped or cancelled; from packed to shipped or cancelled. What the order already is counts as no change
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                address: { type: string }
+                status: { type: string, enum: [packed, shipped, cancelled] }
+      responses:
+        '200':
+          description: The order as it is now
+          content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+        '409':
+          description: Nothing was changed. The order is shipped or cancelled, or a checkout of it is open and it cannot be cancelled or shipped now
+  /v1/orders/{order}/checkout:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: startCheckout
+      description: Starts one checkout for an order that is placed or packed. Otherwise nothing starts and the answer is the order as it is
+      responses:
+        '200':
+          description: The order as it is now
+          content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } }
+components:
+  schemas:
+    Order:
+      type: object
+      required: [order, address, status, amount]
+      properties:
+        order: { type: string, format: uuid }
+        address: { type: string }
+        status: { type: string, enum: [placed, packed, shipped, cancelled] }
+        amount: { type: integer }

@@ -1,0 +1,90 @@
+# Three CloudNativePG clusters (PC1): the registry of tenant-manager on its own cluster in
+# namespace control-plane, the storage of OpenBao in namespace openbao (ADR 0017), and the shared cluster of the standard tier in namespace data,
+# for tenant databases only. No superuser Secret is created (enableSuperuserAccess false):
+# tenant databases and roles come from Database and DatabaseRole resources.
+# CONNECT is revoked from PUBLIC on every database that is not a tenant's, so a tenant
+# role opens its own database only (ADR 0005; A3 of the design).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: registry
+  namespace: control-plane
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: registry
+      owner: tenant_manager
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE registry FROM PUBLIC
+  storage:
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  postgresql:
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "50"
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: openbao-db
+  namespace: openbao
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: openbao
+      owner: openbao
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE openbao FROM PUBLIC
+  storage:
+    size: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  postgresql:
+    # Nobody comes in over the network without TLS, whatever the client is content with.
+    pg_hba:
+      - hostnossl all all all reject
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "50"
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: shared
+  namespace: data
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.12-minimal-trixie
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      # CloudNativePG always creates an application database; nothing uses this one.
+      database: app
+      owner: app
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE app FROM PUBLIC
+  storage:
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+    limits: {cpu: 1000m, memory: 384Mi}
+  postgresql:
+    parameters:
+      shared_buffers: 64MB
+      max_connections: "100"

@@ -12,6 +12,12 @@ if ! bash "${HERE}/podman/machine.sh" status; then
   echo "refusing to run: stop your running machine and start cad first (see CLAUDE.md)" >&2
   exit 1
 fi
+# Assertion 6 needs Rosetta; without it SQL Server segfaults under QEMU after
+# minutes of setup. Fail now and print the start command instead.
+if ! bash "${HERE}/podman/machine.sh" rosetta >&2; then
+  echo "refusing to run: assertion 6 (SQL Server) needs Rosetta" >&2
+  exit 1
+fi
 
 MACHINE="cad"
 # Every container command and minikube use this connection explicitly; the
@@ -25,7 +31,8 @@ CTX="cad"
 CNI="${CAD_CNI:-calico}"
 PG_IMAGE="postgres:17"
 MONGO_IMAGE="mongo:8"
-MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-latest"
+# Pinned: the floating tag 2022-latest changed build overnight (RESULTS.md).
+MSSQL_IMAGE="mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 # Throwaway, local-only password (containers are not published on any port).
 DB_PASSWORD="Cad-Smoke-Local-1!"
 
@@ -67,9 +74,9 @@ wait_for() { # wait_for <seconds> <description> <command...>
 }
 
 # --- 1. cluster with an enforcing CNI ---
-assert "1. minikube start -p ${PROFILE} (cni=${CNI})"
-minikube start -p "$PROFILE" --driver=podman --container-runtime=containerd \
-  --cni="$CNI" --memory=6g --cpus=4 --wait=all --wait-timeout=10m
+assert "1. minikube profile ${PROFILE} (cni=${CNI}) through profile.sh, with the API-server audit flags"
+# One helper creates the profile for every script (OA-D27); CAD_CNI is passed through.
+CAD_PROFILE="$PROFILE" CAD_CNI="$CNI" bash "${HERE}/profile.sh"
 restore_context
 kc get nodes
 pass

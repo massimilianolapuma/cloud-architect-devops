@@ -1,0 +1,58 @@
+# The same image keyed with a local key set (ConfigMap written by check.sh from a key pair
+# made for the run), so that the piece can mint tokens Keycloak would not issue.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: validator-local
+  namespace: edge
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: validator-local}
+  template:
+    metadata:
+      labels: {app: validator-local}
+      annotations: {cad.local/keys: "__KEYS_HASH__"}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: main
+          image: __IMAGE__
+          imagePullPolicy: Never
+          env:
+            - {name: MODE, value: validator}
+            - {name: ISSUER, value: "https://issuer.test"}
+            - {name: JWKS_FILE, value: /keys/jwks.json}
+            - {name: AUDIENCE, value: cad-api}
+            - {name: BASE_DOMAIN, value: __BASE_DOMAIN__}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 2
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /livez, port: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 160Mi}
+          volumeMounts: [{name: keys, mountPath: /keys, readOnly: true}]
+      volumes:
+        - name: keys
+          configMap: {name: validator-local-keys}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: validator-local
+  namespace: edge
+spec:
+  selector: {app: validator-local}
+  ports: [{port: 8080, targetPort: 8080}]

@@ -1,0 +1,12 @@
+id: "acme"
+env: "prod"
+generation: 5
+tier: "standard"
+class: "customer"
+cluster: "in-cluster"
+ring: "standard"
+lifecycle: "suspended"
+move: "arriving"
+arrivalChart: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+copied: {"result": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "generation": 3, "stop": 123456789}
+encryptedColumns: "public.orders.card,public.orders.note"

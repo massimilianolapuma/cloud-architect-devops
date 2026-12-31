@@ -1,0 +1,26 @@
+# The piece's entries in Argo CD's argocd-notifications-cm (design point 3a), merged by
+# up.sh and removed by down.sh; every key is named tr-. Only the piece's Applications
+# subscribe (annotation in manifests/applicationset.yaml).
+# - trigger.tr-on-deployed: the catalog trigger on-deployed of Argo CD v3.6.4
+#   (notifications_catalog/triggers/on-deployed.yaml), condition and oncePer copied as they
+#   are; it sends the piece's template.
+# - template.tr-deployed: the payload is the piece's, one JSON line: tenant (the
+#   Application's label), release (the release of the operation's PreSync Job,
+#   migrate-<release>), commit (the operation's revision), finishedAt (the operation's end).
+# - service.webhook.tr-receiver: the receiver in the namespace tenant-releases.
+data:
+  trigger.tr-on-deployed: |
+    - when: app.status.operationState != nil and app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy' and (!time.Parse(app.status.health.lastTransitionTime).Add(1 * time.Minute).Before(time.Parse(app.status.operationState.finishedAt)) or time.Parse(app.status.health.lastTransitionTime).Before(time.Parse(app.status.operationState.startedAt)))
+      description: Application is synced and healthy. Triggered once per commit.
+      send: [tr-deployed]
+      oncePer: app.status.operationState?.syncResult?.revision
+  template.tr-deployed: |
+    webhook:
+      tr-receiver:
+        method: POST
+        body: '{{- $release := "" -}}{{- range .app.status.operationState.syncResult.resources -}}{{- if and (eq .kind "Job") (hasPrefix "migrate-" .name) -}}{{- $release = trimPrefix "migrate-" .name -}}{{- end -}}{{- end -}}{"tenant":"{{ index .app.metadata.labels "tenant.cad/id" }}","release":"{{ $release }}","commit":"{{ .app.status.operationState.syncResult.revision }}","finishedAt":"{{ .app.status.operationState.finishedAt }}"}'
+  service.webhook.tr-receiver: |
+    url: http://receiver.tenant-releases.svc.cluster.local.:8080/cgi-bin/log
+    headers:
+      - name: Content-Type
+        value: application/json

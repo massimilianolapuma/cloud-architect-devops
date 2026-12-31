@@ -1,0 +1,8 @@
+id: "globex"
+env: "prod"
+generation: 1
+tier: "premium"
+class: "customer"
+cluster: "in-cluster"
+ring: "premium"
+lifecycle: "active"

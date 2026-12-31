@@ -1,0 +1,8 @@
+id: "acme"
+env: "prod"
+generation: 1
+tier: "standard"
+class: "customer"
+cluster: "in-cluster"
+ring: "standard"
+lifecycle: "active"

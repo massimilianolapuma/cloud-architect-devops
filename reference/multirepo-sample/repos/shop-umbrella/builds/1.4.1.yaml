@@ -1,0 +1,16 @@
+product: shop
+release: "1.4"
+build: 1.4.1
+components:
+  - name: orders
+    repository: shop
+    version: 1.4.1
+    commit: e08d3a6f514bc7290fd8a1e6c53b7294d06fbe18
+  - name: storefront
+    repository: shop
+    version: 1.4.1
+    commit: e08d3a6f514bc7290fd8a1e6c53b7294d06fbe18
+  - name: notify
+    repository: shop-notify
+    version: 2.3.1
+    commit: c41f0b7d92ae5836f1d4e7a09b3c5d2816fae074

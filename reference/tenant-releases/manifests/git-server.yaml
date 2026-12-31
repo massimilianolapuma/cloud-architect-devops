@@ -1,0 +1,113 @@
+# The piece's Git server, in its own namespace: the bootstrap's image (lighttpd running
+# git-http-backend, built in the cluster by reference/gitops/bootstrap/up.sh) with this
+# piece's configuration and one bare repository, releases.git, on an emptyDir (the
+# repository lives as long as the run). Reads are anonymous (Argo CD); a push needs HTTP
+# basic authentication as user releaser, whose password up.sh generates per run into the
+# Secret git-users. up.sh replaces __GIT_SERVER_IMAGE__.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: git-server
+  namespace: tenant-releases
+data:
+  entrypoint.sh: |
+    #!/bin/sh
+    set -eu
+    if [ ! -d /srv/git/releases.git ]; then
+      git init --quiet --bare --initial-branch=main /srv/git/releases.git
+      echo "created releases.git"
+    fi
+    exec lighttpd -D -f /etc/tr-git/lighttpd.conf
+  lighttpd.conf: |
+    server.modules = ("mod_alias", "mod_auth", "mod_authn_file", "mod_cgi", "mod_setenv", "mod_accesslog")
+    server.port = 8080
+    server.document-root = "/srv/git"
+    server.pid-file = "/tmp/lighttpd.pid"
+    server.upload-dirs = ("/tmp")
+    server.errorlog = "/dev/stderr"
+    accesslog.filename = "/dev/stderr"
+    auth.backend = "plain"
+    auth.backend.plain.userfile = "/etc/git-server/users"
+    alias.url = ("/git" => "/usr/libexec/git-core/git-http-backend")
+    $HTTP["url"] =~ "^/git" {
+      cgi.assign = ("" => "")
+      setenv.set-environment = ("GIT_PROJECT_ROOT" => "/srv/git", "GIT_HTTP_EXPORT_ALL" => "1", "HOME" => "/tmp")
+    }
+    $HTTP["url"] =~ "^/git/releases\.git/" {
+      $HTTP["querystring"] =~ "service=git-receive-pack" {
+        auth.require = ("/" => ("method" => "basic", "realm" => "releases", "require" => "user=releaser"))
+      }
+      $HTTP["url"] =~ "/git-receive-pack$" {
+        auth.require = ("/" => ("method" => "basic", "realm" => "releases", "require" => "user=releaser"))
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git
+  namespace: tenant-releases
+  labels:
+    app.kubernetes.io/name: git
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: git
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: git
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: git
+          image: __GIT_SERVER_IMAGE__
+          imagePullPolicy: Never
+          command: ["/bin/sh", "/etc/tr-git/entrypoint.sh"]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 96Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /srv/git}
+            - {name: config, mountPath: /etc/tr-git, readOnly: true}
+            - {name: users, mountPath: /etc/git-server, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 64Mi}
+        - name: config
+          configMap: {name: git-server}
+        - name: users
+          secret:
+            secretName: git-users
+            defaultMode: 0440
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: git
+  namespace: tenant-releases
+spec:
+  selector:
+    app.kubernetes.io/name: git
+  ports:
+    - {name: http, port: 8080, targetPort: http}

@@ -1,0 +1,93 @@
+# The fence around a product's own Application, `tenant-<id>--product`, at the API server.
+#
+# Argo CD writes that Application as the account `product-deployer` of the tenant's namespace, so what it may touch is
+# a matter of rights: eight kinds, in this one namespace (../bootstrap/manifests/tenant-access.yaml, bound by the tenant
+# chart). Rights know kinds, not names or contents: those are here. The tenant's Application is another account's, and
+# has a policy of its own, tenant-fence.yaml.
+#
+# Whose object it is: the annotation argocd.argoproj.io/tracking-id, `<Application>:<group>/<kind>:<ns>/<name>`.
+# Argo CD writes it over whatever a chart put there (README.md names the places in its source).
+#
+# No ConfigMap and no exception: a proof with charts of its own syncs as Argo CD's controller. Every refusal has the
+# reason Forbidden, as in tenant-fence.yaml.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: product-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["*"]
+  matchConditions:
+    - name: from-a-product
+      expression: request.userInfo.username.matches('^system:serviceaccount:tenant-[a-z0-9-]+:product-deployer$')
+    # A question about rights stores nothing.
+    - name: stores-something
+      expression: request.kind.group != 'authorization.k8s.io'
+  variables:
+    # The namespace of the account that asks is the tenant.
+    - {name: tenant, expression: "request.userInfo.username.split(':')[2]"}
+    - {name: kind, expression: "request.kind.group + '/' + request.kind.kind"}
+    - {name: gone, expression: "request.operation == 'DELETE'"}
+    - {name: named, expression: "variables.gone ? oldObject.metadata.?name.orValue('') : object.metadata.?name.orValue('')"}
+    - {name: mark, expression: "variables.tenant + '--product:' + variables.kind + ':' + variables.tenant + '/' + variables.named"}
+    # The template of its Pods: empty for a kind without one, and at a deletion. Not an optional: kept in a variable, it
+    # was always empty to the rules below, which then let everything pass (seen offline, W8).
+    - name: template
+      expression: >-
+        variables.gone ? dyn({})
+        : variables.kind == 'batch/CronJob' ? object.?spec.?jobTemplate.?spec.?template.orValue(dyn({}))
+        : variables.kind in ['apps/Deployment', 'batch/Job'] ? object.?spec.?template.orValue(dyn({})) : dyn({})
+    - {name: accounts, expression: "[variables.template.?spec.?serviceAccountName.orValue(''), variables.template.?spec.?serviceAccount.orValue('')]"}
+  validations:
+    # 1. The new object and the living one: so none of the platform, of the database operator, or of a person.
+    - expression: >-
+        (variables.gone || object.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('') == variables.mark)
+        && (request.operation == 'CREATE' || oldObject.metadata.?annotations[?'argocd.argoproj.io/tracking-id'].orValue('') == variables.mark)
+      reason: Forbidden
+      message: "product-fence: this object does not have the mark of this tenant's product: a product makes, changes and deletes only its own"
+    # 2.
+    - expression: >-
+        variables.gone || variables.kind != '/Service' || (object.spec.?type.orValue('ClusterIP') == 'ClusterIP'
+          && object.spec.all(k, k in ['type', 'ports', 'selector', 'clusterIP', 'clusterIPs', 'ipFamilies', 'ipFamilyPolicy', 'sessionAffinity',
+            'sessionAffinityConfig', 'internalTrafficPolicy', 'publishNotReadyAddresses']))
+      reason: Forbidden
+      message: "product-fence: a Service of a product is inside the cluster only"
+    # 3. The network rules of a premium tenant's server follow this label.
+    - expression: "variables.template.?metadata.?labels.orValue({}).all(k, !k.contains('cnpg.io/'))"
+      reason: Forbidden
+      message: "product-fence: a Pod of a product takes the label of a database server"
+    # 4. Sync options and hooks let Argo CD delete an object before it makes the new one. A finalizer that nobody
+    # removes holds up an offboarding for ever. Also in the templates: every Pod, and every Job of a CronJob, would have it.
+    - expression: >-
+        variables.gone || (
+          object.metadata.?annotations.orValue({}).all(k, !k.startsWith('helm.sh/') && (!k.startsWith('argocd.argoproj.io/')
+            || k in ['argocd.argoproj.io/tracking-id', 'argocd.argoproj.io/sync-wave']))
+          && object.metadata.all(k, !(k in ['ownerReferences', 'finalizers']) || (request.operation == 'UPDATE' && object.metadata[?k] == oldObject.metadata[?k]))
+          && [variables.template.?metadata.orValue(dyn({})), variables.kind == 'batch/CronJob' ? object.?spec.?jobTemplate.?metadata.orValue(dyn({})) : dyn({})].all(m,
+            !has(m.ownerReferences) && !has(m.finalizers)))
+      reason: Forbidden
+      message: "product-fence: an object of a product has a hook, a sync option, an owner or a finalizer"
+    # 5. Whoever makes a Pod can use every account of the namespace. These are the platform's, `tenant-*` with that of the
+    # tenant's own database server; and their names are not free where the platform has not made them yet.
+    - expression: >-
+        variables.accounts.all(a, a != 'product-deployer' && !a.startsWith('tenant-'))
+        && (variables.gone || variables.kind != '/ServiceAccount' || (variables.named != 'product-deployer' && !variables.named.startsWith('tenant-')))
+      reason: Forbidden
+      message: "product-fence: a Pod of a product runs as an account of the platform, or takes the name of one"
+    # 6. A Pod with a higher priority pushes others out of a full node: the platform's, or another tenant's.
+    - expression: "variables.template.?spec.?priorityClassName.orValue('') == '' && !variables.template.?spec.?priority.hasValue()"
+      reason: Forbidden
+      message: "product-fence: a Pod of a product takes a priority"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: product-fence
+spec:
+  policyName: product-fence
+  validationActions: [Deny]

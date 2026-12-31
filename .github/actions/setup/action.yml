@@ -1,0 +1,78 @@
+# Everything a job of verify.yml needs before its gates: Node, pnpm, the task runner and the dependencies,
+# and on request .NET and the command line tools.
+name: Set up the gates
+description: Node, pnpm, the task runner and the dependencies; .NET and the command line tools on request
+
+inputs:
+  dotnet:
+    description: "'true' installs .NET"
+    default: 'false'
+  tools:
+    description: "'true' installs helm, kubeconform, yq, actionlint and OpenTofu"
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: 10.33.0
+
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 26
+        cache: pnpm
+
+    - name: Install the task runner
+      shell: bash
+      run: npm install --global @go-task/cli@3.54.0
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Set up .NET
+      if: inputs.dotnet == 'true'
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 11.0.100
+
+    # helm, kubeconform, yq, actionlint and OpenTofu at the versions used on the workstation, each checked
+    # against the SHA-256 its release publishes (no third-party action).
+    - name: Install helm, kubeconform, yq, actionlint and OpenTofu
+      if: inputs.tools == 'true'
+      env:
+        HELM_VERSION: v4.3.2
+        HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+        KUBECONFORM_VERSION: v0.8.0
+        KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+        YQ_VERSION: v4.54.3
+        YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+        ACTIONLINT_VERSION: 1.7.12
+        ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        TOFU_VERSION: 1.13.12
+        TOFU_SHA256: febcebe26ebe2929634b30af516666aa37ca41a96d327c05282180e3f135eaa7
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin="${RUNNER_TEMP}/bin"
+        mkdir -p "$bin"
+        cd "$RUNNER_TEMP"
+        curl -fsSLo helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+        echo "${HELM_SHA256}  helm.tgz" | sha256sum -c -
+        tar -xzf helm.tgz linux-amd64/helm && mv linux-amd64/helm "$bin/helm"
+        curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+        echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
+        tar -xzf kubeconform.tgz kubeconform && mv kubeconform "$bin/kubeconform"
+        curl -fsSLo yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+        echo "${YQ_SHA256}  yq" | sha256sum -c -
+        chmod +x yq && mv yq "$bin/yq"
+        curl -fsSLo actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+        echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
+        tar -xzf actionlint.tgz actionlint && mv actionlint "$bin/actionlint"
+        curl -fsSLo tofu.tgz "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+        echo "${TOFU_SHA256}  tofu.tgz" | sha256sum -c -
+        tar -xzf tofu.tgz tofu && mv tofu "$bin/tofu"
+        echo "$bin" >> "$GITHUB_PATH"

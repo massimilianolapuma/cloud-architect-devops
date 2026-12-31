@@ -1,0 +1,114 @@
+# The product of each tenant: one Argo CD Application, `tenant-<id>--product`, beside the platform's `tenant-<id>`
+# (ADR 0012; applicationset.yaml). A template: applicationsets.sh prints it twice, once per release repository, and
+# replaces __NAME__, __ENVS__, __RELEASES__ and __PLACEHOLDER__. The model, and what was measured on it:
+# reference/gitops-promotion.
+#
+# - Argo CD writes it as the account `product-deployer` of the tenant's namespace, which the project `products` names
+#   and the tenant chart makes. So it cannot reach `data`, `provisioning` or another tenant, whatever its chart renders.
+# - It is always there, on the placeholder where there is no release file. "No Application" would mean both that nothing
+#   runs and that Argo CD has not made it yet.
+# - Merge: the tenant files are the base, the release files are joined on the flat keys env, id and
+#   generation. A tenant without a release file stays; a release file without its tenant is dropped.
+# - The order: nothing here waits for the platform's part. The tenant file says `productWaits` until tenant-manager has
+#   seen that part applied, and the product's chart then renders no Pod and no Job.
+# - `project` is fixed, never templated, for the reason in applicationset.yaml.
+# - Five values come from the generator: env, id, generation, cluster and the chart digest of the
+#   release file, or that of the placeholder where there is none. `path` is not used: the second
+#   generator overrides it. Every other value comes from the files at the revision that Argo CD
+#   verified, and the chart refuses a file that differs from what the generator read.
+# - Between a first release and the next look of the generator, up to 30 s here, the placeholder fails because a release
+#   waits: that is no failure of the release (reference/gitops-promotion/charts/placeholder).
+# - `allowEmpty`: a product is empty often (the placeholder, an arrival, a refusal). Without it Argo CD keeps the last
+#   objects and says "auto-sync will wipe out all resources".
+# - Both generators poll every 30 s (requeueAfterSeconds), a setting of the proof.
+# - `retry.refresh`: a sync that is being retried takes the newest commit, but the chart that it began with. So a new
+#   build waits until the retries of a failed one have ended; a file that closes the tenant does not.
+# - `limit: 5`, where the platform's sets have 10: the retries of a refused build repeat its chart and can only fail, and
+#   the file that takes the tenant back waits for their end. Five pauses are 270 s, ten are 870 s (arithmetic). The price:
+#   after a fault of the registry or of the API server that lasts longer, the product stays unsynced until the next commit;
+#   `promote --again <id>` makes one (ADR 0014).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: __NAME__
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - merge:
+        mergeKeys: [env, id, generation]
+        generators:
+          - git:
+              repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+              revision: main
+              requeueAfterSeconds: 30
+              files: [{path: "tenants/*.yaml"}]
+          - git:
+              repoURL: http://git.gitops.svc.cluster.local.:8080/git/__RELEASES__.git
+              revision: main
+              requeueAfterSeconds: 30
+              # The second folder is the target (aks, gke, rke2): `local` in the proof.
+              files: [{path: "*/releases/local/*.yaml"}]
+      selector:
+        matchExpressions: [{key: env, operator: In, values: [__ENVS__]}]
+  template:
+    metadata:
+      name: 'tenant-{{ .id }}--product'
+      # Not tenant.cad/id: that label names the platform's Application.
+      labels:
+        tenant.cad/product-of: '{{ .id }}'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: products
+      # tenant-manager finds the tenants repository by its `ref` and the product by its release name.
+      sources:
+        # 1. The product, by digest. The same order of values. The release file may be missing: only
+        #    the placeholder, which renders nothing, accepts that.
+        - repoURL: oci://registry.gitops.svc.cluster.local.:5000/charts/product
+          targetRevision: '{{ dig "release" "chart" "__PLACEHOLDER__" . }}'
+          path: .
+          helm:
+            releaseName: product
+            ignoreMissingValueFiles: true
+            valueFiles:
+              - '$tenants/tenants/{{ .id }}.yaml'
+              - '$releases/{{ .env }}/releases/local/{{ .id }}.yaml'
+              - values.yaml
+            parameters:
+              - {name: expectedId, value: '{{ .id }}', forceString: true}
+              - {name: expectedEnv, value: '{{ .env }}', forceString: true}
+              - {name: expectedGeneration, value: '{{ .generation }}', forceString: true}
+              - {name: expectedChart, value: '{{ dig "release" "chart" "__PLACEHOLDER__" . }}', forceString: true}
+        # 2 and 3. The files, each with a path, so that Argo CD verifies its revision, and a pattern that matches no
+        #    file, so that it renders nothing (the reason is in applicationset.yaml).
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/tenants.git
+          targetRevision: main
+          ref: tenants
+          path: .
+          directory: {include: verify-only.none}
+        - repoURL: http://git.gitops.svc.cluster.local.:8080/git/__RELEASES__.git
+          targetRevision: main
+          ref: releases
+          path: .
+          directory: {include: verify-only.none}
+      destination:
+        name: '{{ .cluster }}'
+        namespace: 'tenant-{{ .id }}'
+      syncPolicy:
+        syncOptions:
+          # A sync that renders an object with another Application's tracking id fails before it writes or deletes anything.
+          # What the account may do with its own objects is in fence/product-fence.yaml.
+          - FailOnSharedResource=true
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: true
+        retry:
+          limit: 5
+          refresh: true
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 2m

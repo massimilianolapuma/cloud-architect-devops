@@ -19,8 +19,9 @@ Enterprise architecture guidelines (multi-tenant, cloud-agnostic across Azure, G
 | `tools/` | ESM `.mjs` gate scripts with `node --test` tests |
 | `.github/` | The CI workflow that runs the gates (`workflows/verify.yml`) and `CODEOWNERS` |
 | `.claude/` | `skills/`, `agents/`, `workflows/` of the agentic chain |
-| `docs/superpowers/` | Approved design spec (`specs/`) and plans (`plans/`). The root `docs/` holds nothing else |
-| `.work/<topic>/` | Git-ignored working files of a topic: research, `design.md`, `review.md` |
+| `docs/superpowers/` | Approved design spec (`specs/`) and plans (`plans/`). The root `docs/` holds only this and `docs/designs/` |
+| `docs/designs/<section>/<topic>.md` | Approved designs, from 2026-12-31 on. The earlier ones stay in `.work/` |
+| `.work/<topic>/` | Git-ignored working files of a topic: research, the draft `design.md`, `review.md` |
 
 Guideline content lives in `website/docs/`, never in the root `docs/`.
 
@@ -29,10 +30,10 @@ Guideline content lives in `website/docs/`, never in the root `docs/`.
 1. **Local-first.** Everything is tested on the user's Mac. No cloud resources, no cloud credentials, no cloud spend, unless the user explicitly asks for the optional cloud phase.
 2. **Podman.** The test bed (minikube profile `cad`, PostgreSQL, MongoDB, SQL Server) runs in a DEDICATED Podman machine named `cad` (provider `applehv`, Rosetta). Podman allows one active machine at a time, so `cad` and the user's default machine never run together.
    - Never start, stop or switch Podman machines. Never change Podman configuration (`podman system connection`, `podman machine init/set/rm/start/stop`, `containers.conf`) without the user's explicit go-ahead at that moment.
-   - Before any container or cluster work run `podman machine list` (or `task machine:status` once that task exists). If `cad` is not the running machine, stop and report. Do not use the default machine as a substitute.
-   - The machine `cad` and the `machine:status` task are not available yet: treat them as absent.
-   - The existing `testbed:*` tasks still target the user's default Podman machine and must not be run by agents until they have been moved to the machine `cad` (a later task does this and will remove this sentence). `ref:*` tasks require `cad` to be the running machine.
-3. **Kubernetes.** Never touch kube context `dol-lab-aks`. Never stop, modify or delete minikube profile `minikube`. Always pass `--context cad` / `-p cad` explicitly.
+   - Before any container or cluster work run `task machine:status` (exit 0 only when `cad` is the running machine). If `cad` is not the running machine, stop and report. Do not use the default machine as a substitute.
+   - `testbed:*`, `ref:*` and `e2e` tasks require `cad` to be the running machine.
+   - Rosetta is set at every start of the machine, not at creation: a plain `podman machine start cad` turns it off and SQL Server then crashes. The user starts `cad` with the command that `task machine:status` and `task machine:init` print. If `task machine:status` warns that Rosetta is off, report it and ask the user to restart the machine with that command.
+3. **Kubernetes.** Never touch kube context `dol-lab-aks`. Never stop, modify or delete minikube profile `minikube`. Always pass `--context cad` / `-p cad` explicitly. A second profile and context, `cad-b`, on the same Podman machine, is allowed only for the provider migration proof; name it just as explicitly (`--context cad-b` / `-p cad-b`), and delete it when the proof ends.
 4. **Git.** No `git push` without the user's confirmation. Commit on feature branches, Conventional Commits, `git add` with explicit paths (never `git add -A` or `.`).
 5. **Status is the user's.** Only the user changes a document's `status` (ADR to `accepted`, chapter to `reviewed` / `approved`) and a chapter's `last_reviewed` after creation. A new chapter is `draft` with `last_reviewed` = today; a new ADR is `proposed`.
 6. **Honesty.** A chapter's "Verification status" lists only what was actually executed, with command, date and result. Anything not run live is stated as not exercised. Never fake, simulate or substitute a result.
@@ -47,8 +48,10 @@ Chapters and ADRs start from `templates/` (`chapter.en.md`, `adr.en.md`, and the
 ## How a topic is made
 
 1. Workflow `topic-design` (`.claude/workflows/`): research (azure, gcp, onprem) -> design -> adversarial check. Output in `.work/<topic>/` plus a proposed ADR.
-2. The user reviews and approves the design. Nothing is built before that.
+2. The user reviews and approves the design. Nothing is built before that. The approved design is read for secrets, client names, internal paths and long quotes (the repository is public), then copied to `docs/designs/<section>/<topic>.md` with `Status: approved by the user on YYYY-MM-DD` and committed.
 3. Workflow `topic-build`: chapter, diagrams, runnable piece -> verify -> adversarial review -> fix -> Italian translation -> final verify.
+
+A decision names the check that proves it: `reference/<area>/<piece>/DECISIONS.md` holds the table decision, check, last pass. When a decision changes, read and run again the checks of its row, and correct the row in the same commit. `task agentic:lint` checks the form of the designs and that every path in these tables exists.
 
 Agents and skills for each step are in `.claude/agents/` and `.claude/skills/`; read the skill before doing that kind of work.
 

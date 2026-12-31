@@ -1,0 +1,22 @@
+# Volumes of premium tenants (CP-D17, PC16): the provisioner of the profile's default
+# StorageClass, read from the cluster by up.sh (it replaces __DEFAULT_PROVISIONER__ and
+# __DEFAULT_BINDING_MODE__: a provisioner may need to know the node first, or may not be able to look it up), with
+# reclaimPolicy Retain, so deleting a claim or a namespace leaves the volume and its data;
+# the purge deletes them in an explicit step.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: tenant-data-retain
+provisioner: __DEFAULT_PROVISIONER__
+reclaimPolicy: Retain
+volumeBindingMode: __DEFAULT_BINDING_MODE__
+---
+# The files of a move to another hub (`moveVolume` of the tenant chart): exports of a tenant's data, sealed. They
+# go with their claim, at the end of the run.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: move-files
+provisioner: __DEFAULT_PROVISIONER__
+reclaimPolicy: Delete
+volumeBindingMode: __DEFAULT_BINDING_MODE__

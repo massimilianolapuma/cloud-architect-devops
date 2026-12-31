@@ -1,0 +1,4 @@
+# Tenant record of the proof (the attributes ADR 0009 asks of the tenant record).
+id: tr-std-b
+tier: standard
+ring: standard

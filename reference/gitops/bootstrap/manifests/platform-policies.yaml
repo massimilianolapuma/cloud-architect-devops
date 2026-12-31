@@ -1,0 +1,112 @@
+# Who may reach the platform's databases and OpenBao. kubectl port-forward, which the
+# bootstrap and the tests use, does not pass through these policies.
+#
+# Shared cluster of the standard tier: the tenant namespaces (whose own egress policy
+# allows 5432 to this cluster only), the provisioning Job, the CloudNativePG operator,
+# and the namespace itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shared-database-clients
+  namespace: data
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: tenant.cad/id, operator: Exists}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: provisioning
+      ports:
+        - {protocol: TCP, port: 5432}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {protocol: TCP, port: 8000}
+        - {protocol: TCP, port: 5432}
+---
+# Registry: tenant-manager and the operator only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: registry-clients
+  namespace: control-plane
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {protocol: TCP, port: 8000}
+        - {protocol: TCP, port: 5432}
+---
+# OpenBao: External Secrets (with each tenant's own role) and the provisioning Job. Its database: OpenBao's
+# namespace and the operator.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openbao-clients
+  namespace: openbao
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: external-secrets
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: provisioning
+      ports:
+        - {protocol: TCP, port: 8200}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {protocol: TCP, port: 8000}
+        - {protocol: TCP, port: 5432}
+---
+# What only holds or reads the files of a move, the Pod `carry` and the run `erasures`, reaches nothing and is
+# reached by nothing. The tenant chart sets the label; `task charts:check` fails if no policy here selects it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: no-network
+  namespace: provisioning
+spec:
+  podSelector:
+    matchLabels:
+      tenant.cad/network: none
+  policyTypes: [Ingress, Egress]
+---
+# The provisioning Jobs: one service account, bound in OpenBao to the role `provisioner`
+# and in Kubernetes, per tenant, to a Role that reads that tenant's credential Secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: provisioner
+  namespace: provisioning
+---
+# The administrative identity of reference/operator-access in OpenBao (role
+# operator-access-admin, policy oa-admin; OA-D26). No RoleBinding in Kubernetes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: operator-access-admin
+  namespace: operator-access

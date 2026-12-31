@@ -1,0 +1,6 @@
+# State and the files that an apply writes: of one machine, never committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+facts.json*
+target.json*

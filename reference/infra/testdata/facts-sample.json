@@ -1,0 +1,1 @@
+{"kube_context":"cad","api_server":{"address":"192.0.2.3","port":8443},"storage_provisioner":"example.invalid/disk"}

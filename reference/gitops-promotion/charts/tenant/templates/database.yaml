@@ -1,0 +1,77 @@
+{{- $db := .Values.platform.database -}}
+{{- $purge := eq .Values.lifecycle "purge" -}}
+# As in reference/charts/tenant: password, role and database on the shared cluster. A suspension
+# refuses the login; a purge drops the database.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ include "t.ns" . }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 1 "keep" true) | nindent 4 }}
+spec: {length: 32, digits: 8, symbols: 0, noUpper: false, allowRepeat: true}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ include "t.ns" . }}-db
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 1 "keep" true) | nindent 4 }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ include "t.ns" . }}-db
+    creationPolicy: Owner
+    immutable: true
+    template:
+      type: kubernetes.io/basic-auth
+      metadata:
+        labels: {cnpg.io/reload: "true"}
+      data:
+        username: {{ include "t.role" . }}
+        password: "{{ `{{ .password }}` }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: Password, name: {{ include "t.ns" . }}-db}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ include "t.ns" . }}
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 2 "keep" true) | nindent 4 }}
+spec:
+  cluster: {name: {{ $db.cluster }}}
+  name: {{ include "t.role" . }}
+  login: {{ ne .Values.lifecycle "suspended" }}
+  superuser: false
+  createdb: false
+  createrole: false
+  inherit: true
+  connectionLimit: 20
+  passwordSecret: {name: {{ include "t.ns" . }}-db}
+  databaseRoleReclaimPolicy: {{ if $purge }}delete{{ else }}retain{{ end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ include "t.ns" . }}
+  namespace: {{ $db.namespace }}
+  labels:
+    {{- include "t.labels" . | nindent 4 }}
+  annotations:
+    {{- include "t.wave" (dict "root" . "wave" 3 "keep" true) | nindent 4 }}
+spec:
+  cluster: {name: {{ $db.cluster }}}
+  name: {{ include "t.role" . }}
+  owner: {{ include "t.role" . }}
+  ensure: {{ if $purge }}absent{{ else }}present{{ end }}
+  databaseReclaimPolicy: retain

@@ -1,0 +1,7 @@
+# Settings of the local proof (plan Task 10): grace period 0, everything on the one cluster, which
+# Argo CD knows as in-cluster.
+offboarding:
+  graceDays: 0
+placement:
+  standardCluster: in-cluster
+  premiumCluster: in-cluster

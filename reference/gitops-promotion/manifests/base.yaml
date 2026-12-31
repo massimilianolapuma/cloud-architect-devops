@@ -1,0 +1,154 @@
+# The piece's own services: a Git server (the bootstrap's image), an OCI registry without TLS, and a
+# receiver that writes down the deployment events. All data is on emptyDir volumes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitops-promotion
+  labels: {cad.piece: gitops-promotion, pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: git, namespace: gitops-promotion}
+data:
+  start.sh: |
+    #!/bin/sh
+    set -eu
+    repo() { # repo <name> <environments, for a release repository>
+      [ -d "/srv/git/$1.git" ] || git init --quiet --bare --initial-branch=main "/srv/git/$1.git"
+      [ -z "$2" ] || { git -C "/srv/git/$1.git" config cad.environments "$2"; git -C "/srv/git/$1.git" config core.hooksPath /etc/gp-hooks; }
+    }
+    repo platform ''; repo tenants ''; repo releases 'dev test preprod'; repo releases-prod prod
+    git -C /srv/git/tenants.git config core.hooksPath /usr/local/share/git-hooks/tenants
+    exec lighttpd -D -f /etc/gp-git/lighttpd.conf
+  # Reads are anonymous, a push needs a password. The release repositories have one writer.
+  lighttpd.conf: |
+    server.modules = ("mod_alias", "mod_auth", "mod_authn_file", "mod_cgi", "mod_setenv")
+    server.port = 8080
+    server.document-root = "/srv/git"
+    server.pid-file = "/tmp/lighttpd.pid"
+    server.upload-dirs = ("/tmp")
+    server.errorlog = "/dev/stderr"
+    auth.backend = "plain"
+    auth.backend.plain.userfile = "/etc/git-server/users"
+    alias.url = ("/git" => "/usr/libexec/git-core/git-http-backend")
+    $HTTP["url"] =~ "^/git" {
+      cgi.assign = ("" => "")
+      setenv.set-environment = ("GIT_PROJECT_ROOT" => "/srv/git", "GIT_HTTP_EXPORT_ALL" => "1", "HOME" => "/tmp")
+    }
+    $HTTP["url"] =~ "^/git/releases" {
+      $HTTP["querystring"] =~ "service=git-receive-pack" { auth.require = ("/" => ("method" => "basic", "realm" => "releases", "require" => "user=release-writer")) }
+      $HTTP["url"] =~ "/git-receive-pack$" { auth.require = ("/" => ("method" => "basic", "realm" => "releases", "require" => "user=release-writer")) }
+    }
+    $HTTP["url"] =~ "^/git/(tenants|platform)" {
+      $HTTP["querystring"] =~ "service=git-receive-pack" { auth.require = ("/" => ("method" => "basic", "realm" => "platform", "require" => "user=platform")) }
+      $HTTP["url"] =~ "/git-receive-pack$" { auth.require = ("/" => ("method" => "basic", "realm" => "platform", "require" => "user=platform")) }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: git, namespace: gitops-promotion}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: git}}
+  template:
+    metadata: {labels: {app: git}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: git
+          image: __GIT_SERVER_IMAGE__
+          imagePullPolicy: Never
+          command: [sh, /etc/gp-git/start.sh]
+          readinessProbe: {tcpSocket: {port: 8080}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 300m, memory: 96Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /srv/git}
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /etc/gp-git, readOnly: true}
+            - {name: hooks, mountPath: /etc/gp-hooks, readOnly: true}
+            - {name: users, mountPath: /etc/git-server, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {sizeLimit: 64Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        - {name: config, configMap: {name: git}}
+        - {name: hooks, configMap: {name: git-hooks, defaultMode: 0555}}
+        - {name: users, secret: {secretName: git-users, defaultMode: 0440}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: registry, namespace: gitops-promotion}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: registry}}
+  template:
+    metadata: {labels: {app: registry}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: registry
+          image: __REGISTRY_IMAGE__
+          readinessProbe: {tcpSocket: {port: 5000}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 200m, memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/registry}]
+      volumes: [{name: data, emptyDir: {sizeLimit: 32Mi}}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: receiver, namespace: gitops-promotion}
+data:
+  log: |
+    #!/bin/sh
+    head -c "${CONTENT_LENGTH:-0}" | tr '\n' ' ' >> /data/events.log
+    echo >> /data/events.log
+    printf 'Status: 200 OK\r\nContent-Type: text/plain\r\n\r\nok\n'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: receiver, namespace: gitops-promotion}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: receiver}}
+  template:
+    metadata: {labels: {app: receiver}}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 2
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: receiver
+          image: __BUSYBOX_IMAGE__
+          command: [sh, -c, "touch /data/events.log; exec httpd -f -p 8080 -h /www"]
+          readinessProbe: {tcpSocket: {port: 8080}}
+          resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {cpu: 100m, memory: 32Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cgi, mountPath: /www/cgi-bin, readOnly: true}, {name: data, mountPath: /data}]
+      volumes: [{name: cgi, configMap: {name: receiver, defaultMode: 0555}}, {name: data, emptyDir: {sizeLimit: 8Mi}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: git, namespace: gitops-promotion}
+spec: {selector: {app: git}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: registry, namespace: gitops-promotion}
+spec: {selector: {app: registry}, ports: [{port: 5000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: receiver, namespace: gitops-promotion}
+spec: {selector: {app: receiver}, ports: [{port: 8080}]}
+---
+# Only Argo CD reaches them; the scripts use port-forward, which network policies do not see.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: argocd-only, namespace: gitops-promotion}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: argocd}}}]

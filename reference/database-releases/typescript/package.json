@@ -1,0 +1,7 @@
+{
+  "name": "database-releases-typescript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "migrate-mongo": "14.0.7", "mongodb": "7.10.1" }
+}

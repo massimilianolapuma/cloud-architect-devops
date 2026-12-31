@@ -1,0 +1,4 @@
+application: shop
+version: 1.4.1
+configuration:
+  logLevel: debug
