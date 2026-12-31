@@ -105,6 +105,7 @@ new_key() { kc -n control-plane annotate secretstore/platform externalsecret/ten
 wait_for 300 "the new key" new_key || fail "F3: the new key did not arrive"
 NEW_FPR="$(secret_field control-plane tenant-manager-gpg fingerprint)"
 kc -n argocd patch configmap argocd-gpg-keys-cm --type merge -p "$(jq -n --arg i "${NEW_FPR: -16}" --rawfile p <(secret_field control-plane tenant-manager-gpg public-key) '{data: {($i): $p}}')" >/dev/null
+argocd_has_keys 240 "$NEW_FPR" || fail "F3: the new key did not reach the repo-server"
 for p in tenants products; do
   kc -n argocd get appproject "$p" -o json | jq --arg o "${OLD_FPR: -16}" --arg n "${NEW_FPR: -16}" '{spec: {sourceIntegrity: (.spec.sourceIntegrity | (.git.policies[].gpg.keys) |= map(if . == $o then $n else . end))}}' > "${WORK}/keys"
   kc -n argocd patch appproject "$p" --type merge --patch-file "${WORK}/keys" >/dev/null

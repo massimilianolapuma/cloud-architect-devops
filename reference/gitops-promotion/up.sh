@@ -49,11 +49,8 @@ for k in tenant-manager writer writer-prod emergency stranger; do
 done
 short() { local f; f="$(fpr "$1")"; echo "${f: -16}"; }
 sed "s/__TENANTS__/$(short tenant-manager)/; s/__WRITER_PROD__/$(short writer-prod)/; s/__WRITER__/$(short writer)/; s/__EMERGENCY__/$(short emergency)/" "${GP}/manifests/appproject.yaml" | kc apply -f -
-in_keyring() {
-  local ring k; ring="$(kc -n argocd exec deploy/argocd-repo-server -c repo-server -- sh -c 'GNUPGHOME=/app/config/gpg/keys gpg --batch --with-colons --list-keys 2>/dev/null')"
-  for k in "${STATE}"/keys/*; do case "$ring" in *"$(cat "$k")"*) ;; *) return 1 ;; esac; done
-}
-until_ok 240 in_keyring || setup_fail "the keys did not reach the repo-server"
+# shellcheck disable=SC2046 # one word for each fingerprint
+argocd_has_keys 240 $(cat "${STATE}"/keys/*) || setup_fail "the keys did not reach the repo-server"
 note "all keys are in the repo-server's keyring"
 
 step "charts: the placeholder and builds 1.6.1, 1.6.2, 1.6.3, 1.7.0 (its migration is a PreSync hook)"

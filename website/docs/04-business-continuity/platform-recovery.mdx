@@ -637,6 +637,8 @@ After a plain loss the signing keys come back with OpenBao and are replaced with
 
 *A planned change* needs no gap: both keys trusted, then the seal, then the old key out. The tenants showed no error at any moment (trial).
 
+**Whenever a public key is added, look whether Argo CD has read it before anything is signed with it.** Argo CD [reads the folder of its keys at a change, and does not try again if that fails](https://github.com/argoproj/argo-cd/blob/v3.6.7/reposerver/gpgwatcher.go). On 2026-12-31 it failed once: Kubernetes was replacing the folder at that moment, the log said `Could not sync keyring`, and the key was in the ConfigMap but not in the keyring. Every commit signed with it would have been refused. A restart of the repo-server read it (seen); `reference/gitops/bootstrap/keyring.sh` does both, the look and the restart.
+
 ## Exercises
 
 Microsoft's benchmark suggests recovery tests [every quarter for critical systems and every six months for standard ones](https://learn.microsoft.com/security/benchmark/azure/mcsb-v2-backup-recovery). We count the hub as standard, because tenants run without it (proposed). None of these is scheduled yet:

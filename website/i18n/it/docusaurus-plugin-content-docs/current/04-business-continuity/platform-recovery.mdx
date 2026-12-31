@@ -5,7 +5,7 @@ owner: Massimiliano La Puma
 owner_handle: '@massilp'
 status: draft
 last_reviewed: 2026-12-25
-source_sha256: 64faf00fa9ff87da0c3a25e96065e57f2b13e2be5f237be0b6c65984cbde7a8a
+source_sha256: 91fffa912f6b13fc1b34e51d23f4d1bb1703335fa8149ac5b5c905b9b8b98fb9
 ---
 
 import FlowExplorer from '@site/src/components/FlowExplorer';
@@ -637,6 +637,8 @@ Dopo una semplice perdita le chiavi di firma tornano con OpenBao e sono sostitui
 **Dopo che il vecchio id era stato tolto**, un commit con la chiave rubata non ha aperto nessuno (visto, F3a). Che cosa faccia un tale commit prima di allora non è stato provato, e nemmeno il ritiro della credenziale di push: nell'esecuzione il ladro ne aveva ancora una viva. **Fino al sigillo nessuno può essere nemmeno sospeso.** Un tenant da chiudere subito si chiude a mano, come break-glass. Dopo il sigillo, confermato da due persone, la sospensione in attesa è stata applicata (visto, F3b).
 
 *Un cambio pianificato* non richiede interruzioni: entrambe le chiavi fidate, poi il sigillo, poi la vecchia chiave fuori. I tenant non hanno mostrato errori in nessun momento (prova preliminare).
+
+**Ogni volta che si aggiunge una chiave pubblica, controllare che Argo CD l'abbia letta prima di firmare qualcosa con quella chiave.** Argo CD [legge la cartella delle sue chiavi quando cambia, e se la lettura fallisce non riprova](https://github.com/argoproj/argo-cd/blob/v3.6.7/reposerver/gpgwatcher.go). Il 2026-12-31 è fallita una volta: in quel momento Kubernetes stava sostituendo la cartella, il log diceva `Could not sync keyring`, e la chiave era nella ConfigMap ma non nel portachiavi. Ogni commit firmato con quella chiave sarebbe stato rifiutato. Un riavvio del repo-server l'ha letta (visto); `reference/gitops/bootstrap/keyring.sh` fa entrambe le cose, il controllo e il riavvio.
 
 ## Esercitazioni
 

@@ -13,6 +13,8 @@
 kc() { kubectl --context "$CTX" "$@"; }
 hc() { helm --kube-context "$CTX" "$@"; }
 mk() { minikube -p "$PROFILE" "$@"; }
+# shellcheck source=keyring.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/keyring.sh"
 
 step() { echo; echo "==> $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }

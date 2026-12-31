@@ -88,8 +88,7 @@ key="$(cat "${STATE}/key")"; key="${key: -16}"
 gpg --batch --armor --export "$(cat "${STATE}/key")" > "${STATE}/key.asc"
 kc -n argocd patch configmap argocd-gpg-keys-cm --type merge -p "$(jq -n --arg i "$key" --rawfile p "${STATE}/key.asc" '{data: {($i): $p}}')" >/dev/null
 kc annotate namespace rec-store "cad.recovery/gpg-key=${key}" --overwrite >/dev/null
-in_keyring() { kc -n argocd exec deploy/argocd-repo-server -c repo-server -- sh -c 'GNUPGHOME=/app/config/gpg/keys gpg --batch --with-colons --list-keys 2>/dev/null' </dev/null | grep "$(cat "${STATE}/key")" >/dev/null; }
-until_ok 240 in_keyring || setup_fail "the key did not reach the repo-server"
+argocd_has_keys 240 "$(cat "${STATE}/key")" || setup_fail "the key did not reach the repo-server"
 connect
 mkdir -p "${STATE}/platform/charts/tenant" "${STATE}/tenants/tenants"
 CH="${ROOT}/reference/charts/tenant"
