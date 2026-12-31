@@ -6,6 +6,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../gitops/bootstrap/lib.sh
 . "${HERE}/../../gitops/bootstrap/lib.sh" # for these two questions; lib.sh stops where there is no platform
 trap cleanup EXIT
+# First: without the name of the machine minikube asks another one, and a living profile reads as one that is not running.
+require_machine "$(cd "${HERE}/../../.." && pwd)"
 if ! mk status >/dev/null 2>&1; then echo "profile ${PROFILE} is not running: nothing to remove on it"; exit 0; fi
 if [ -z "$(kc -n control-plane get deployment tenant-manager --ignore-not-found -o name 2>/dev/null)" ]; then echo "no platform on profile ${PROFILE}: nothing to remove"; exit 0; fi
 cleanup

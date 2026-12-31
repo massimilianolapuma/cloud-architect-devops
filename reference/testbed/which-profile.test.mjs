@@ -82,3 +82,20 @@ test('the name comes from which-profile.sh, or is cad', () => {
   const set = files.flatMap((f) => lines(f).flatMap((l) => [...l.matchAll(/(?:^|[;\s])(?:export )?(CTX|PROFILE|MACHINE|CAD_PROFILE)=(\S*)/g)].map(([, k, v]) => `${k}=${v}`)));
   assert.deepEqual([...new Set(set)].sort(), ['CAD_PROFILE="$CLUSTER_NAME"', 'CAD_PROFILE="$PROFILE"', 'CAD_PROFILE="${1:?usage:', 'CTX="$PROFILE"', 'CTX="cad"', 'MACHINE="cad"', 'PROFILE="${CAD_PROFILE:-cad}"', 'PROFILE="cad"'].sort());
 });
+// Without CONTAINER_CONNECTION minikube asks the default machine, and a living profile reads as one that is not running.
+// A file is read as it runs: each file that it sources stands in its place, found by the comment for shellcheck above it.
+const asRun = (f, seen = []) => seen.includes(f) ? [] : readFileSync(join(ROOT, f), 'utf8').replace(/# shellcheck (?:source-path=SCRIPTDIR )?source=(\S+)\n\s*\. .*/g, '@source $1')
+  .split('\n').filter((l) => !/^\s*#/.test(l)).flatMap((l) => { const m = l.match(/^\s*@source (\S+)/); return m ? asRun([join(f, '..', m[1]), m[1]].find((x) => existsSync(join(ROOT, x))), [...seen, f]) : [l]; });
+// What stands in a function runs only when it is called: one of a single line is passed over, one of several until its "}".
+const outside = (ls) => { let inside = false; return ls.filter((l) => { if (inside) { inside = l !== '}'; return false; } const f = /^[\w-]+\(\) *[{(]/.test(l); inside = f && !/[})]\s*(?:#.*)?$/.test(l); return !f; }); };
+const names = (l) => /(?:^|[\s;(])(?:require_machine(?:\s|$)|(?:export )?CONTAINER_CONNECTION=)/.test(l);
+const asks = (l) => /(?:^|[\s;|&({!`])(?:mk|minikube) \S/.test(l) && !/^\s*echo /.test(l);
+const early = (all) => { const ls = outside(all); const at = ls.findIndex(asks); return at >= 0 && !ls.slice(0, at + 1).some(names); };
+test('a script names the machine before it asks minikube anything', () => {
+  const run = files.filter((f) => f.endsWith('.sh'));
+  assert.ok(run.filter((f) => outside(asRun(f)).some(asks)).length > 10);
+  assert.deepEqual(run.filter((f) => early(asRun(f))), []);
+  assert.ok(early(['if ! mk status; then exit 0; fi', 'require_machine x']));
+  assert.ok(early(['f() {', '  require_machine x', '}', 'mk status']));
+  assert.ok(!early(['require_machine x', 'mk status']));
+});
